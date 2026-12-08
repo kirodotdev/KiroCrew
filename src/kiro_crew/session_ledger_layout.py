@@ -31,6 +31,7 @@ from kiro_crew.platform_compat import (
     strip_extended_length_prefix,
     try_acquire_lock,
 )
+from kiro_crew.resolved_pass import held, hold
 
 SCHEMA_VERSION = 1
 
@@ -211,6 +212,18 @@ _WORK_UNIT_ORDER_FILE = "work-unit-order"
 #: older past the unit holding the newest one, and the panel fold takes the newest
 #: entry whole.
 _PANEL_UNIT_ORDER_FILE = "panel-unit-order"
+#: The caller spellings the slot's ledger was recorded under that are not the slot itself,
+#: one per line: a ``cron:<id>`` session recording into the unit its slot heads
+#: (:func:`canonical_slot`). A read under such a spelling joins the units HEADED with it,
+#: and the slot carry joins the same units, or the state it writes for the slot would
+#: replace what they recorded for that reader.
+_ALIAS_FILE = "aliases"
+#: How many spellings one slot keeps, newest kept. A slot is reached under one or two.
+_MAX_ALIASES = 16
+#: Longest spelling the file retains. A longer one is not recorded.
+_MAX_ALIAS_BYTES = 512
+#: Read bound for that file, derived from the two above so a full file is read whole.
+_MAX_ALIAS_READ_BYTES = _MAX_ALIASES * (_MAX_ALIAS_BYTES + 1)
 #: How many of a slot's units the order log keeps, newest kept. A slot gains one
 #: per reset, so this is generous. Past it the oldest recorded ids drop out and
 #: those units fold with the never-recorded ones, which the fold applies BEFORE
@@ -309,6 +322,22 @@ def resolved_within(base: Path, name: str) -> Path | None:
     return resolved
 
 
+def resolved_within_once(base: Path, name: str) -> Path | None:
+    """:func:`resolved_within`, checked once per pass (:mod:`kiro_crew.resolved_pass`).
+
+    Outside a pass it checks every time. Only a path that stayed inside *base* is
+    held; a refusal is checked again on the next call.
+    """
+    key = ("within", str(base), name)
+    found = held(key)
+    if isinstance(found, Path):
+        return found
+    resolved = resolved_within(base, name)
+    if resolved is not None:
+        hold(key, resolved)
+    return resolved
+
+
 def ledger_dir(slot_key: str) -> Path:
     """Validated per-session ledger directory for *slot_key*.
 
@@ -319,7 +348,7 @@ def ledger_dir(slot_key: str) -> Path:
     """
     if not slot_key or "\0" in slot_key or "/" in slot_key or "\\" in slot_key:
         raise ValueError(f"Invalid slot key for ledger: {slot_key!r}")
-    resolved = resolved_within(_ledger_root(), _store_name(slot_key))
+    resolved = resolved_within_once(_ledger_root(), _store_name(slot_key))
     if resolved is None:
         raise ValueError(f"Path traversal blocked for slot key: {slot_key!r}")
     return resolved
@@ -336,10 +365,10 @@ def control_dir(slot_key: str) -> Path:
     """
     if not slot_key or "\0" in slot_key or "/" in slot_key or "\\" in slot_key:
         raise ValueError(f"Invalid slot key for ledger: {slot_key!r}")
-    root = resolved_within(_ledger_root(), _CONTROL_DIR_NAME)
+    root = resolved_within_once(_ledger_root(), _CONTROL_DIR_NAME)
     if root is None:
         raise ValueError("Path traversal blocked for the ledger control root")
-    resolved = resolved_within(root, _store_name(slot_key))
+    resolved = resolved_within_once(root, _store_name(slot_key))
     if resolved is None:
         raise ValueError(f"Path traversal blocked for slot key: {slot_key!r}")
     return resolved

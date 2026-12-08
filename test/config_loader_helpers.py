@@ -30,9 +30,7 @@ from kiro_crew.config.loader import (
 )
 from kiro_crew.memory_stores import memory_store_name_defect
 
-# ---------------------------------------------------------------------------
 # Helpers / Strategies
-# ---------------------------------------------------------------------------
 
 
 def _load_from_dict(data: object) -> KiroCrewConfig:

@@ -720,6 +720,35 @@ class TestApiSpawnStatus:
         assert data["result"].strip() == "all good"
         assert "orphaned by restart" in data["error"]
 
+    @pytest.mark.parametrize("stale", [95.0, None, "95"])
+    def test_disk_fallback_keeps_the_watchdog_warning(
+        self, monkeypatch, tmp_path: Path, stale
+    ) -> None:
+        agent_dir = tmp_path / "a1"
+        agent_dir.mkdir()
+        (agent_dir / "result.txt").write_text("Work in progress\n", encoding="utf-8")
+        (agent_dir / "tombstone.json").write_text(
+            json.dumps({"cause": "gateway_restart", "recovery_action": "delivered"}),
+            encoding="utf-8",
+        )
+        state = {"task": "t", "started": 1.0, "result_complete": True}
+        if stale is not None:
+            state["stale_idle_secs"] = stale
+        mgr = _mgr()
+        mgr.get.return_value = None
+        monkeypatch.setattr(mod, "read_state", lambda aid: state)
+        monkeypatch.setattr(mod, "_agent_dir", lambda aid: agent_dir)
+        req = _Req(_state(subagents=mgr), None, match_info={"agent_id": "a1"})
+        data = _payload(_run(mod.api_spawn_status, req))
+        assert data["done"] is True
+        if stale == 95.0:
+            assert data["stale_turn_end"] == (
+                "stopped producing output for 95 seconds, so the watchdog ended the turn. "
+                "Any file or step still in progress may be incomplete; verify the artifact."
+            )
+        else:
+            assert "stale_turn_end" not in data
+
     def test_disk_fallback_reads_tombstone_off_event_loop(
         self, monkeypatch, tmp_path: Path
     ) -> None:

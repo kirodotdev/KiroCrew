@@ -659,7 +659,8 @@ def _skill_package(
             scan.diagnostic("skills", "credential_bearing_skill")
             return None
         if path.name == "SKILL.md":
-            metadata, _ = _frontmatter(text)
+            screened_manifest = strip_utf8_bom(text)
+            metadata, _ = _frontmatter(screened_manifest)
             # ``_frontmatter`` maps ANY ``key:`` line (indented prose included,
             # last write wins) and stops at an indented ``---``, while the
             # loader honors only column-0 keys and closes only at a column-0
@@ -668,7 +669,7 @@ def _skill_package(
             # key rules; the ``triggers`` presence check on the map is kept as
             # an extra conservative layer (an indented mention only ever makes
             # the gate stricter).
-            if _column0_activation_declared(text) or "triggers" in metadata:
+            if _column0_activation_declared(screened_manifest) or "triggers" in metadata:
                 scan.diagnostic(
                     "skills",
                     "automatic_activation_excluded",
@@ -771,6 +772,7 @@ def _column0_activation_declared(text: str) -> bool:
     the loader's last-wins on duplicate keys, which only ever diverges in the
     conservative direction.
     """
+    text = strip_utf8_bom(text)
     if not text.startswith("---"):
         return False
     for line in text.splitlines()[1:]:

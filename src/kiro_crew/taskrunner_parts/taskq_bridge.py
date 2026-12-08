@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kiro_crew.task_models import PROGRESS_FILE, Project, Task
+from kiro_crew.taskrunner_parts.workflow_port import WorkflowInitializing, await_workflow_attachment
 
 if TYPE_CHECKING:
     from kiro_crew.taskq.adapters import runner as _runner_adapter
@@ -114,6 +115,25 @@ async def adopt_task_rows(self: TaskRunner) -> "_runner_adapter.AdoptReport | No
         row_of[run_id] = rec.id
         return True
 
+    async def _paused_run_of(rec_id: str) -> Project | None:
+        # The row's own ``params.task_id`` names its run, as ``_resume`` reads it: the
+        # id ends in ``~N`` for a resumed or retried run, and a spec stem may hold a
+        # ``~`` too, so parsing the id is only the fallback for a row without one: the
+        # exact id, then ``owner_of``, which drops the ``~N`` but cuts at the first ``~``.
+        try:
+            rec = await store.run(store.get, rec_id)
+        except TaskStoreUnavailable:
+            rec = None
+        run_id = str(rec.params.get("task_id") or "") if rec is not None else ""
+        if run_id:
+            run = self._runs.get(run_id)
+        else:
+            run = self._runs.get(rec_id[len(_runner_adapter.TASKRUNNER_ID_PREFIX) :])
+            if run is None:
+                owner = _runner_adapter.owner_of(rec_id)
+                run = self._runs.get(owner[1]) if owner is not None else None
+        return run if run is not None and run.status == "paused" else None
+
     try:
         report = await asyncio.to_thread(
             _runner_adapter.adopt_orphaned_rows,
@@ -121,10 +141,14 @@ async def adopt_task_rows(self: TaskRunner) -> "_runner_adapter.AdoptReport | No
             kinds=(_taskq_model.KIND_TASKRUNNER_STEP,),
             resume=_resume,
         )
+        if resumable:
+            # The gateway arms this sweep at the task-store boundary, which does not
+            # wait for workflow recovery: hold the resumes until attachment settles.
+            await await_workflow_attachment(self)
         for run_id in resumable:
             try:
                 await self.execute_plan(run_id, adopting=True)
-            except ValueError as exc:
+            except (ValueError, WorkflowInitializing) as exc:
                 logger.warning("taskq adopt: could not resume run %s: %s", run_id, exc)
                 # An operator's cancel of a run the sweep had not reached ended the run,
                 # but its adopted row has no handle for the cancel to settle.
@@ -148,8 +172,8 @@ async def adopt_task_rows(self: TaskRunner) -> "_runner_adapter.AdoptReport | No
     for rec_id in report.unknown_side_effect:
         if ":task" in rec_id:
             continue
-        run = self._runs.get(rec_id[len(_runner_adapter.TASKRUNNER_ID_PREFIX) :])
-        if run is not None and run.status == "paused":
+        run = await _paused_run_of(rec_id)
+        if run is not None:
             await self._notify(
                 "Run not auto-resumed",
                 "The interrupted step may have had a side effect (no git worktree "
@@ -157,11 +181,8 @@ async def adopt_task_rows(self: TaskRunner) -> "_runner_adapter.AdoptReport | No
                 run=run,
             )
     for rec_id in report.lost_owner_limit:
-        # ``owner_of`` drops the ``~N`` of the row a manual resume opens once the
-        # run's earlier row has ended, which slicing the prefix off would keep.
-        owner = _runner_adapter.owner_of(rec_id)
-        run = self._runs.get(owner[1]) if owner is not None else None
-        if run is not None and run.status == "paused":
+        run = await _paused_run_of(rec_id)
+        if run is not None:
             await self._notify(
                 "Run not auto-resumed",
                 f"This run was resumed automatically {_taskq_model.RECOVERY_MAX_ATTEMPTS} "

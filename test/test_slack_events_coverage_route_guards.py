@@ -62,9 +62,7 @@ def _history_texts(orch: MagicMock, channel: str = "D1") -> list[str]:
     return [e.text for e in orch.channel_history._channels.get(channel, ())]
 
 
-# ---------------------------------------------------------------------------
 # _route_message guard branches
-# ---------------------------------------------------------------------------
 
 
 def _rich_text_scalar_block(element: dict) -> dict:

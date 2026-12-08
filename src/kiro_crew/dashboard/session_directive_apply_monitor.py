@@ -840,7 +840,11 @@ async def _structured_monitor_update(
     # holds no brief, so the field has nowhere to go here -- and an owner who is told
     # their criterion was armed, while every tick keeps firing on the typed probe
     # alone, has no way to discover that from the acknowledgement.
-    legacy_only = sorted(set(patch) & {"message", "max_cycles", "active", "banner", "judge"})
+    #
+    # ``watch`` names a prompt loop's subject (``work-ledger``); a structured monitor
+    # keeps its own kind and target, so this path never reads it either.
+    fields = set(patch)
+    legacy_only = sorted(fields & {"message", "max_cycles", "active", "banner", "judge", "watch"})
     if legacy_only:
         raise _DirectiveDenied(
             "monitor_update cannot apply legacy fields to a structured monitor: "

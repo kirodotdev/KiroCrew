@@ -41,6 +41,7 @@ from kiro_crew.slack.code_channels.workspace import git_ops, service
 from kiro_crew.slack.code_channels.workspace.pr import PrLookup
 from kiro_crew.slack.code_channels.workspace.store import WorkspaceStore
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # ── shared fixtures ─────────────────────────────────────────────────────────
 
@@ -185,7 +186,13 @@ def _row(item_id="it_00000001", state=model.WORKING, **kw) -> model.WorkerRow:
 
 def _git(*args: str, cwd: Path) -> str:
     return subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8"
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 
@@ -753,7 +760,14 @@ def _repo_template(tmp_path_factory) -> Path:
     env = _fixture_git_env()
 
     def git(*args: str, cwd: Path) -> None:
-        subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True)
+        subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            env=env,
+            check=True,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
 
     remote = base / "remote.git"
     git("init", "-q", "--bare", "-b", "main", str(remote), cwd=base)

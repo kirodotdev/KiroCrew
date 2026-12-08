@@ -7,7 +7,10 @@ project's conventions in prose.
 
 Resolution order (most-specific-wins):
   1. .prepare-pr.toml at the repo root   -> explicit config
-  2. Kiro Crew markers present            -> bundled profiles/kirocrew.json
+  2. Kiro Crew markers present            -> bundled profiles/kirocrew.json,
+                                            refused (exit 2) when it does not
+                                            resolve to the base ref's copy of
+                                            that file
   3. a detectable stack                  -> auto-detected gates + reviewers
      (pyproject / package.json /            globbed from .github/workflows
       Cargo.toml / go.mod / Makefile)
@@ -36,7 +39,8 @@ Usage:  python3 resolve_profile.py [repo_root] [base_ref]
         input, and a branch name there means its origin copy. When omitted, the
         remote default branch is used if one exists; only a repo with no remote
         is read from the working tree.)
-Exit:   0 resolved (JSON on stdout) - 2 env / parse / usage error
+Exit:   0 resolved (JSON on stdout) - 2 env / parse / usage error, or a bundled
+        profile that is not the base ref's
 """
 
 import fnmatch
@@ -44,6 +48,7 @@ import importlib
 import importlib.util
 import json
 import os
+import posixpath
 import subprocess
 import sys
 
@@ -69,6 +74,9 @@ def _sibling(filename, name):
 _tool_argv = _sibling("_tool_argv.py", "_prepare_pr_profile_tool_argv")
 # How a base_ref argument is read, the same in every prepare-pr script.
 _base_ref = _sibling("_base_ref.py", "_prepare_pr_profile_base_ref")
+# The commands a refusal prints and their per-shell lines, the same ones
+# local_review.py prints.
+_quoting = _sibling("_review_quoting.py", "_prepare_pr_profile_quoting")
 
 # Files whose combined presence identifies the Kiro Crew repo (or a faithful
 # fork) with a very low false-positive rate. All must be present to match.
@@ -77,6 +85,9 @@ _KIROCREW_MARKERS = (
     ".github/workflows/codex-review.yml",
     ".github/workflows/claude-review.yml",
 )
+
+# Where the Kiro Crew repository keeps the bundled profile, as git names the path.
+_KIROCREW_PROFILE = posixpath.join(*_quoting.SKILL_REPO_PARTS, "profiles", "kirocrew.json")
 
 
 def err(msg):
@@ -334,6 +345,68 @@ def load_bundled(name):
         return json.load(fh)
 
 
+def _counted(count, noun):
+    return "{} {}{}".format(count, noun, "" if count == 1 else "s")
+
+
+def _base_commit_profile(root, base_sha, pinned):
+    """The base commit's copy of the Kiro Crew profile, normalized; None when it has none.
+
+    ``git ls-tree`` answers an absent path with no output and exit 0, so a listing or a
+    read that fails is an error, never an absent file: an unread base copy must not let
+    the running copy through. The blob is read by its id, which needs no history and no
+    path lookup.
+    """
+    rc, listed, _ = _git(root, "ls-tree", "--full-tree", base_sha, "--", _KIROCREW_PROFILE)
+    if rc != 0:
+        raise RuntimeError("cannot list {} to compare the profile with it".format(pinned))
+    if not listed:
+        return None
+    entry, _, path = listed.partition("\t")
+    fields = entry.split()
+    if path != _KIROCREW_PROFILE or len(fields) != 3 or fields[1] != "blob":
+        raise RuntimeError("cannot read {}: git lists {!r}".format(pinned, listed))
+    rc, text, _ = _git(root, "cat-file", "blob", fields[2])
+    if rc != 0:
+        raise RuntimeError("cannot read {} to compare the profile with it".format(pinned))
+    return normalize(json.loads(text), "kirocrew")
+
+
+def _refuse_a_bundled_profile_unlike_the_base(root, base_ref, base_sha, profile, rerun):
+    """Raise RuntimeError unless ``profile`` is the profile ``base_ref``'s copy resolves to.
+
+    ``profile`` is the normalized copy beside this script: usually the installed skill,
+    sometimes the checkout's own copy, which is compared like any other because a branch
+    that is behind the base, or edits the file, would otherwise gate itself with its own
+    list. Every field is compared after ``normalize``, so line endings and formatting do
+    not count and any other difference does. A copy no base commit held is refused too: a
+    local edit of an earlier install carries an earlier gate list that only the content
+    shows. A base ref with no file at that path has nothing to compare with. ``rerun`` is
+    the ``(script, arguments)`` the refusal prints to run from the base commit's copy.
+    """
+    pinned = "{}:{}".format(base_ref, _KIROCREW_PROFILE)
+    base = _base_commit_profile(root, base_sha, pinned)
+    if base is None:
+        return
+    differ = [field for field in profile if profile[field] != base[field]]
+    if not differ:
+        return
+    script, arguments = rerun
+    commands = _quoting.base_copy_commands(os.path.abspath(root), base_sha, script, arguments)
+    named = differ[0] if len(differ) == 1 else ", ".join(differ[:-1]) + " and " + differ[-1]
+    lines = [
+        "the kirocrew-prepare-pr profile beside this script is not the base ref's: it "
+        "differs in {}.".format(named),
+        "  running copy: {} ({})".format(
+            os.path.join(PROFILES_DIR, "kirocrew.json"), _counted(len(profile["gates"]), "gate")
+        ),
+        "  base ref:     {} ({})".format(pinned, _counted(len(base["gates"]), "gate")),
+        "Rebase onto {} first if this branch is behind it, then run the base commit's "
+        "copy of the skill:".format(base_ref),
+    ]
+    raise RuntimeError("\n".join(lines + _quoting.shell_lines(commands, windows=os.name == "nt")))
+
+
 def detect_gates(reader: TreeReader) -> list[str]:
     """Infer local gate commands from ecosystem marker files."""
     gates = []
@@ -378,21 +451,27 @@ def detect_reviewers(reader: TreeReader) -> list[dict]:
     return reviewers
 
 
-def resolve(root, base_ref=None):
+def resolve(root, base_ref=None, rerun=None):
     """Apply the resolution order and return a normalized profile dict.
 
     With ``base_ref``, EVERY profile input -- the config file, the Kiro Crew
     markers, and gate/reviewer auto-detection -- is read from that pinned ref,
     never the branch checkout, so a branch under review cannot edit its own
-    review authority. Without it (standalone CLI use), the working tree is
+    review authority. The bundled Kiro Crew profile is read from this script's
+    own copy, and :func:`_refuse_a_bundled_profile_unlike_the_base` refuses one
+    that does not resolve to the pinned ref's copy. ``rerun`` is the
+    ``(script, arguments)`` that refusal prints to run from the base commit's
+    copy of the skill; it defaults to this script with ``root`` and
+    ``base_ref``. Without ``base_ref`` (standalone CLI use), the working tree is
     read as before.
     """
+    base_sha = None
     if base_ref:
         # An unresolvable ref is a hard error, never a silent fallback that
         # would quietly hand resolution back to the branch checkout. ``~0`` peels to
         # a commit as ``^{commit}`` does, without the ``^`` _tool_argv refuses for a
         # batch-launcher git.
-        rc, _, _ = _git(root, "rev-parse", "--verify", base_ref + "~0")
+        rc, base_sha, _ = _git(root, "rev-parse", "--verify", base_ref + "~0")
         if rc != 0:
             raise RuntimeError("cannot resolve base ref {!r}".format(base_ref))
         reader: TreeReader = PinnedTreeReader(root, base_ref)
@@ -420,7 +499,12 @@ def resolve(root, base_ref=None):
             profile["reviewers"] = detect_reviewers(reader)
         return profile
     if detect_kirocrew(reader):
-        return normalize(load_bundled("kirocrew"), "kirocrew")
+        profile = normalize(load_bundled("kirocrew"), "kirocrew")
+        if base_ref:
+            if rerun is None:
+                rerun = (os.path.basename(__file__), [os.path.abspath(root), base_ref])
+            _refuse_a_bundled_profile_unlike_the_base(root, base_ref, base_sha, profile, rerun)
+        return profile
     gates = detect_gates(reader)
     reviewers = detect_reviewers(reader)
     if gates or reviewers:

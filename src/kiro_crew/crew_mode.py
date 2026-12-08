@@ -142,7 +142,7 @@ def mate_lists_sessions(agent: Any) -> bool:
     """Whether Bot *agent*'s sessions stay in the person's lists, by the live config.
 
     On for every Bot while ``dashboard.show_bot_sessions_in_list`` is on; otherwise
-    the Bot's own ``show_sessions_in_list``, which the loader reads as on when the
+    the Bot's own ``show_sessions_in_list``, which the loader reads as off when the
     Bot's config leaves it unset. Off when no live config or Bot record is read, or
     the value is not a real bool. No I/O.
     """

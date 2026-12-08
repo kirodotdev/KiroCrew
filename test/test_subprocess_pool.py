@@ -326,6 +326,41 @@ class TestFailClosed:
         assert "credential-store-name" not in str(caught.value)
 
 
+class TestIdleStop:
+    """A pool nobody asks stops its children, and the next request brings them back."""
+
+    def test_an_idle_pool_stops_its_children_and_the_next_request_respawns_them(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+    ) -> None:
+        # The idle period is read off the executor module's own clock; the reaper's
+        # tick and every pipe wait keep real time.
+        clock = ManualClock()
+        clock.install(monkeypatch, executor_mod)
+        executor = SubprocessPoolExecutor(workers=2)
+        target = tmp_path / "real"
+        target.mkdir()
+        try:
+            expected = _resolved_spellings(str(target))
+            answer = executor.realpath_spellings(str(target), timeout=FALLBACK_TIMEOUT_SECS)
+            assert answer == expected
+            wait_until(lambda: executor.live_children() == 2)
+            before = [child.proc for child in executor._children]
+            # The idle period, read off the module so a tree without it fails at the wait.
+            clock.advance(getattr(executor_mod, "_IDLE_STOP_SECS", 60.0))
+            wait_until(
+                lambda: executor.live_children() == 0
+                and all(proc is not None and proc.poll() is not None for proc in before),
+                describe=lambda: f"{executor.live_children()} children live, "
+                f"{sum(p is None or p.poll() is None for p in before)} unexited after idling",
+            )
+            answer = executor.realpath_spellings(str(target), timeout=FALLBACK_TIMEOUT_SECS)
+            assert answer == expected
+            wait_until(lambda: executor.live_children() == 2)
+            assert all(child.proc not in before for child in executor._children)
+        finally:
+            executor.shutdown(wait=False)
+
+
 class TestCallerThreadDispatch:
     """The transport must stay on the thread that wants the answer.
 

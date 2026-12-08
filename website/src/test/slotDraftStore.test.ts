@@ -389,6 +389,129 @@ describe('slotDraftStore', () => {
       expect(firstTab.peek()).toEqual({ 'chat-x': 'fresh text' })
     })
 
+    it('stamp moves on a set of the slot, not on a save of a map read before it', () => {
+      vi.useFakeTimers(); vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+      const s = createSlotDraftStore<string>({ key: 'k', storage: 'local', ttlMs: TTL, sanitize: isString })
+      const stale = s.load()
+      s.set(stale, 'chat-x', 'old'); s.save(stale)
+      vi.setSystemTime(Date.now() + 1000)
+      const live = s.load()
+      s.set(live, 'chat-x', 'new'); s.save(live)
+      const edited = s.stamp('chat-x')
+      expect(edited).toBe(Date.now())
+      vi.setSystemTime(Date.now() + 1000)
+      s.set(stale, 'chat-y', 'other'); s.save(stale)
+      expect(s.load()['chat-x']).toBe('old')
+      expect(s.stamp('chat-x')).toBe(edited)
+    })
+
+    it('a save of a map read before set emptied a slot does not bring the slot back', () => {
+      vi.useFakeTimers(); vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+      const s = createSlotDraftStore<string>({ key: 'k', storage: 'local', ttlMs: TTL, sanitize: isString })
+      const otherTab = createSlotDraftStore<string>({ key: 'k', storage: 'local', ttlMs: TTL, sanitize: isString })
+      const live: Record<string, string> = {}
+      s.set(live, 'chat-x', 'sent'); s.save(live)
+      const stale = s.load()
+      vi.setSystemTime(Date.now() + 1000)
+      s.set(live, 'chat-x', ''); s.save(live)
+      vi.setSystemTime(Date.now() + 1000)
+      s.set(stale, 'chat-y', 'other'); s.save(stale)
+      expect(otherTab.load()).toEqual({ 'chat-y': 'other' })
+      expect(s.load()).toEqual({ 'chat-y': 'other' })
+      expect(stale).toEqual({ 'chat-y': 'other' })
+    })
+
+    it('a dropped stale entry does not take an entry-cap place from a real draft', () => {
+      vi.useFakeTimers(); vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+      const s = createSlotDraftStore<string>({ key: 'k', storage: 'local', ttlMs: TTL, maxEntries: 2, sanitize: isString })
+      const live: Record<string, string> = {}
+      s.set(live, 'chat-old', 'keep me'); s.set(live, 'chat-x', 'sent'); s.save(live)
+      const stale = s.load()
+      s.set(live, 'chat-x', ''); s.save(live)
+      s.set(stale, 'chat-y', 'other'); s.save(stale)
+      expect(s.load()).toEqual({ 'chat-old': 'keep me', 'chat-y': 'other' })
+    })
+
+    it('text written straight into a slot emptied while it held nothing is kept', () => {
+      vi.useFakeTimers(); vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+      const s = createSlotDraftStore<string>({ key: 'k', storage: 'local', ttlMs: TTL, sanitize: isString })
+      const live: Record<string, string> = {}
+      s.set(live, 'chat-new', ''); s.save(live)
+      live['chat-new'] = 'carried here'; s.save(live)
+      expect(s.load()['chat-new']).toBe('carried here')
+    })
+
+    it('a copy holding an earlier text of the emptied draft does not come back', () => {
+      vi.useFakeTimers(); vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+      const s = createSlotDraftStore<string>({ key: 'k', storage: 'local', ttlMs: TTL, sanitize: isString })
+      const live: Record<string, string> = {}
+      s.set(live, 'chat-x', 'sen'); s.save(live)
+      const stale = s.load()
+      vi.setSystemTime(Date.now() + 1000)
+      s.set(live, 'chat-x', 'sent in full'); s.save(live)
+      s.set(live, 'chat-x', ''); s.save(live)
+      s.set(stale, 'chat-y', 'other'); s.save(stale)
+      expect(s.load()).toEqual({ 'chat-y': 'other' })
+    })
+
+    it('a slot emptied again while it holds nothing still keeps an older copy out', () => {
+      vi.useFakeTimers(); vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+      const s = createSlotDraftStore<string>({ key: 'k', storage: 'local', ttlMs: TTL, sanitize: isString })
+      const live: Record<string, string> = {}
+      s.set(live, 'chat-x', 'sent'); s.save(live)
+      const stale = s.load()
+      s.set(live, 'chat-x', ''); s.save(live)
+      s.set(live, 'chat-x', ''); s.save(live)
+      s.set(stale, 'chat-y', 'other'); s.save(stale)
+      expect(s.load()).toEqual({ 'chat-y': 'other' })
+    })
+
+    it('the same words set again after the slot was emptied are kept by a later save', () => {
+      vi.useFakeTimers(); vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+      const s = createSlotDraftStore<string>({ key: 'k', storage: 'local', ttlMs: TTL, sanitize: isString })
+      const live: Record<string, string> = {}
+      s.set(live, 'chat-x', 'sent'); s.save(live)
+      vi.setSystemTime(Date.now() + 1000)
+      s.set(live, 'chat-x', ''); s.save(live)
+      s.set(live, 'chat-x', 'sent'); s.save(live)
+      const again = s.load()
+      s.save({})
+      vi.setSystemTime(Date.now() + 1000)
+      s.save(again)
+      expect(s.load()['chat-x']).toBe('sent')
+    })
+
+    it('a slot this tab emptied keeps the draft another tab typed into it since', () => {
+      vi.useFakeTimers(); vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+      const s = createSlotDraftStore<string>({ key: 'k', storage: 'local', ttlMs: TTL, sanitize: isString })
+      const otherTab = createSlotDraftStore<string>({ key: 'k', storage: 'local', ttlMs: TTL, sanitize: isString })
+      const live: Record<string, string> = {}
+      s.set(live, 'chat-x', 'sent'); s.save(live)
+      vi.setSystemTime(Date.now() + 1000)
+      s.set(live, 'chat-x', ''); s.save(live)
+      vi.setSystemTime(Date.now() + 1000)
+      const theirs = otherTab.load()
+      otherTab.set(theirs, 'chat-x', 'typed there'); otherTab.save(theirs)
+      const mine = s.load()
+      s.set(mine, 'chat-y', 'other'); s.save(mine)
+      expect(otherTab.load()['chat-x']).toBe('typed there')
+    })
+
+    it("stamp reads another tab's newer stamp without writing", () => {
+      vi.useFakeTimers(); vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+      const firstTab = createSlotDraftStore<string>({ key: 'k', storage: 'local', ttlMs: TTL, sanitize: isString })
+      const secondTab = createSlotDraftStore<string>({ key: 'k', storage: 'local', ttlMs: TTL, sanitize: isString })
+      const drafts: Record<string, string> = {}
+      firstTab.set(drafts, 'chat-x', 'old'); firstTab.save(drafts)
+      vi.setSystemTime(Date.now() + 1000)
+      const theirs = secondTab.load()
+      secondTab.set(theirs, 'chat-x', 'new'); secondTab.save(theirs)
+      const before = localStorage.getItem('k-ts')
+      expect(firstTab.stamp('chat-x')).toBe(Date.now())
+      expect(firstTab.stamp('chat-none')).toBeUndefined()
+      expect(localStorage.getItem('k-ts')).toBe(before)
+    })
+
     it('no ttlMs = no timestamp sidecar written', () => {
       const s = createSlotDraftStore<string[]>({ key: 'k', storage: 'session', sanitize: isStringArray })
       s.save({ 'chat-1': ['/a'] })

@@ -49,6 +49,7 @@ WATCHED = (
     "exists",
     "get",
     "breadcrumb",
+    "breadcrumbs",
     "resolve_path",
     "list_with_counts",
     "create",
@@ -127,7 +128,7 @@ async def test_folder_list_reads_off_loop(stores, threads) -> None:
     resp = await api_artifact_folders(_request())
 
     assert resp.status == 200
-    _assert_off_loop(threads, "list_with_counts", "breadcrumb")
+    _assert_off_loop(threads, "list_with_counts", "breadcrumbs")
 
 
 @pytest.mark.asyncio

@@ -8,6 +8,7 @@ directly. This keeps the dispatch logic in one place and makes the
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import subprocess
@@ -581,9 +582,13 @@ def service_alias_holder() -> "linux.AliasHolder | None":
 
 def stale_unit_notes() -> list[str]:
     """One line per way an installed systemd unit lags this build's unit, with
-    its remedy (:func:`linux.stale_unit_notes`); empty off systemd."""
-    if current_platform() == Platform.SYSTEMD:
+    its remedy (:func:`linux.stale_unit_notes`), or the line saying the launchd
+    agent's launcher cannot start the gateway (:func:`macos.launcher_notes`)."""
+    plat = current_platform()
+    if plat == Platform.SYSTEMD:
         return linux.stale_unit_notes()
+    if plat == Platform.LAUNCHD:
+        return macos.launcher_notes()
     return []
 
 
@@ -663,6 +668,7 @@ def restart_service() -> RestartReport:
         # would send `kirocrew restart` to the foreground path and spawn an
         # unmanaged gateway beside the KeepAlive one.
         if macos.is_loaded():
+            _repair_dead_launchd_launcher()
             ok = macos.restart()
             return RestartReport(
                 (
@@ -677,6 +683,25 @@ def restart_service() -> RestartReport:
             )
         return RestartReport()
     return RestartReport()
+
+
+def _repair_dead_launchd_launcher() -> None:
+    """Heal the real service's launcher before a restart kickstarts it.
+
+    Only for the default data home: the launcher is one per-user file that
+    ``KIROCREW_HOME`` does not scope, so a dev or pod home must not rewrite the
+    user's real agent. Any failure is logged and the restart goes on: launchd
+    may still hold a job that a kickstart brings up.
+    """
+    try:
+        from kiro_crew.beacon import is_default_home
+
+        if is_default_home():
+            macos.repair_dead_launcher()
+    except Exception as exc:  # noqa: BLE001 - a repair must never stop the restart
+        logging.getLogger(__name__).warning(
+            "Could not repair the launchd live-gateway launcher: %s", exc
+        )
 
 
 def manual_restart_hint() -> str:

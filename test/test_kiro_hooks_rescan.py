@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from hook_root_helpers import admitted_tmp_path_fixture, hook_plant_root_fixture  # noqa: F401
 from webhooks_api_helpers import _payload, _req
 
 from kiro_crew import agent
@@ -27,7 +28,7 @@ def agents_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(agent, "kiro_agents_dir_path", lambda: agents)
     monkeypatch.setattr(agent, "_decline_shared_agent_home", lambda **_k: None)
     monkeypatch.setattr(H, "_sel", lambda: MagicMock())
-    # The conftest pins the default hooks folder to this test's own directory.
+    # hook_root_helpers pins the default hooks folder inside this test's admitted root.
     agent._DEFAULT_KIRO_HOOKS_DIR.mkdir(parents=True)
     agent.rebuild_agent_config()
     return agents

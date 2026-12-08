@@ -658,8 +658,10 @@ async def test_the_response_headers_left_out_are_the_ones_the_mark_names(client,
 # One kept turn, changed at every path in its file (a credential, another type, removed,
 # and for a text every other text the record holds), read in three ways.
 # The three reads of one changed file agree: all 404 with the file moved aside, or all
-# 200 with no trace of the planted credential. A 200 stream is whole (numbered without
-# a gap, opened, closed) and ends on the very Response the JSON read answers. Never a
+# 200 with no trace of the planted credential. A different valid created_by_grant
+# instead requires 404 with the record unchanged for its own caller. A 200 stream is
+# whole (numbered without a gap, opened, closed) and ends on the very Response the
+# JSON read answers. Never a
 # 500 and never a stream that stops short. A field added to the record is walked like
 # the rest.
 
@@ -771,7 +773,23 @@ async def _broken_reads(client, record: dict[str, Any]) -> list[str]:
                 aside = [p for p in directory.iterdir() if ".damaged-" in p.name]
                 for moved in aside:
                     moved.unlink()
-                if response.status == 404:
+                if at == ("created_by_grant",) and isinstance(
+                    json.loads(changed).get("created_by_grant"), str
+                ):
+                    # These mutations are valid strings identifying another caller,
+                    # not damaged records. All reads must deny and preserve them.
+                    if (
+                        response.status != 404
+                        or aside
+                        or not path.exists()
+                        or path.read_text(encoding="utf-8") != changed
+                        or '"not_found"' not in raw
+                        or SECRET in raw
+                    ):
+                        broken.append(
+                            f"{where}, GET {read}: another caller's record was exposed or changed"
+                        )
+                elif response.status == 404:
                     if path.exists() or len(aside) != 1 or '"not_found"' not in raw:
                         broken.append(f"{where}, GET {read}: 404 without the file moved aside")
                 elif response.status != 200:

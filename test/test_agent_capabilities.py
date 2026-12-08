@@ -558,7 +558,9 @@ async def test_http_owner_boundary(editor, caller, app_id, expected):
         return await handler(request)
 
     app = web.Application(middlewares=[identity])
-    app["state"] = SimpleNamespace(owner_id="owner", push_refresh=lambda _: None)
+    app["state"] = SimpleNamespace(
+        owner_id="owner", push_refresh=lambda _: None, _agent_folder_signatures={}
+    )
     app[_SERVICE] = service
     register(app)
     async with TestClient(TestServer(app)) as client:

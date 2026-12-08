@@ -182,8 +182,8 @@ without the watch must be fixed with
 `monitor_update(watch="work-ledger")` before anything else. Leave gate at its default. Never pass gate:false on a patrol. Pass no
 `interval_secs`, no `max_cycles` and no `max_runtime_secs`: a
 `watch="work-ledger"` loop runs every 300 seconds with no
-cycle cap, and its one bound is the gateway's 7-day runaway backstop, so it runs
-until you stop it. A reply saying
+cycle cap, and its one bound is the gateway's runaway backstop, which ends it
+only after 7 days with no ledger activity, so it runs until you stop it. A reply saying
 *requested* confirms receipt only — do not retry it in the same turn.
 Confirm activation from the gateway arm notice or `monitor_inspect` on a later turn. If arming is refused, say no loop is running: the [Worker report] turns stay your patrol. When every ledger item is terminal and nothing is queued, or the user says
 stop, end the patrol in two steps. First send the user ONE final report: what

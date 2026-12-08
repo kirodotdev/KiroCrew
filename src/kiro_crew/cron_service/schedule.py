@@ -931,14 +931,16 @@ def _compute_next_run_ts_raw(job: CronJob, now: float | None = None) -> float | 
 def jitter_bound(job: CronJob) -> float:
     """The longest jitter wait *job* can get, in seconds: the band :func:`compute_jitter` draws from.
 
-    - strict_schedule=True or one-shot 'at' jobs: no jitter
+    - strict_schedule=True, a notify_only reminder or one-shot 'at' jobs: no
+      jitter. Jitter spreads agent turns; a reminder runs none, so a wait
+      would only deliver it late.
     - Sub-hourly (every < 3600s or cron whose parsed minute field fires
       more than once per hour): no jitter
     - Hourly (every 3600–86399s or cron firing hourly): 0–5 min
     - Daily (every >= 86400s or cron firing daily): 0–59 min
     - Unrecognized cron patterns (fallback): 0–5 min
     """
-    if job.strict_schedule:
+    if job.strict_schedule or job.notify_only is True:
         return 0.0
     sched = job.schedule
     if sched.kind == "at":

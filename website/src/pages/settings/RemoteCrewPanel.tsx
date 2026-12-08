@@ -60,6 +60,7 @@ import {
 } from '../../utils/remoteCrew'
 import { Card, Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
 import StatusNotice from '../../components/StatusNotice'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 import ErrorBoundary from '../../components/ErrorBoundary'
@@ -101,7 +102,8 @@ import {
   isInProgress, CLOUD_PROFILE_KEY, CLOUD_REGION_KEY, CLOUD_SIZE_KEY, CLOUD_PROVISIONER_KEY,
   DEFAULT_REGION, launchGuardKey, isTerminal, isRemoving, isRegistered, needsSignin, type SizeTier, SIZE_TIERS, X86_TIERS,
   type SigninNotice, cancelledRowShown,
-  LAUNCH_CARD_SHOWN_MS, launchCardDismissable, readDismissedLaunches, writeDismissedLaunches,
+  LAUNCH_CARD_SHOWN_MS, launchCardClosable, launchCardDismissable, readDismissedLaunches, writeDismissedLaunches,
+  readLaunchesClosedBefore, writeLaunchesClosedBefore,
 } from './remoteCrewPanelModel'
 import {
   ProvisionerCard, SettingUpRow, LaunchProgressCard,
@@ -1104,8 +1106,37 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       return next
     })
   }, [])
+  // A failed card closes for good, and so does every finished launch from before
+  // it: the panel would otherwise fall back to the newest one left.
+  const [closedBefore, setClosedBefore] = useState<number>(readLaunchesClosedBefore)
   const cardJob =
-    activeJob && launchCardDismissable(activeJob) && dismissedLaunches.includes(activeJob.id) ? null : activeJob
+    activeJob && (
+      (launchCardClosable(activeJob) && dismissedLaunches.includes(activeJob.id))
+      || (closedBefore > 0 && isTerminal(activeJob) && activeJob.created_at <= closedBefore)
+    ) ? null : activeJob
+  // Closing a failed launch that left nothing also drops its record. The card is
+  // closed either way; a delete that fails is said in the panel's closable notice,
+  // and the next launch's own cleanup removes the record. A 404 means another close
+  // or that cleanup removed it first.
+  const closeLaunchCard = useCallback((id: string) => {
+    if (cardJob?.id !== id || cardJob.status !== 'failed') {
+      dismissLaunch(id)
+      return
+    }
+    const at = Math.max(closedBefore, cardJob.created_at)
+    setClosedBefore(at)
+    writeLaunchesClosedBefore(at)
+    if (cardJob.left_nothing) {
+      api.cloudLaunchDelete(id)
+        .catch((e: unknown) => {
+          if (e instanceof ApiError && e.status === 404) return
+          setActionErr(i18nT('pages.settings.remoteCrewPanel.launch_record_delete_failed', {
+            error: errMsg(e, i18nT('pages.settings.remoteCrewPanel.launch_record_delete_unknown')),
+          }))
+        })
+        .finally(reloadLaunches)
+    }
+  }, [cardJob, closedBefore, dismissLaunch, errMsg, reloadLaunches])
   const cardTimerId = cardJob && launchCardDismissable(cardJob) ? cardJob.id : null
   const cardDoneAt = cardJob?.updated_at ?? 0
   useEffect(() => {
@@ -1152,6 +1183,9 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   const launchFailedCrewListed = launchFailed && isRegistered(activeJob)
     && !!activeJob.instance_id && instances.some(i => i.ssm_target === activeJob.instance_id)
   const alreadyLaunched = launchedKey === builtinLaunchKey && !launchFailedNothingCreated
+  // The launch these settings went out with was cancelled: its line says so, not "Launched".
+  const launchCancelled = launchedKey === builtinLaunchKey
+    && !!activeJob && activeJob.id === activeLaunchId && activeJob.status === 'cancelled'
   // The gateway refuses a launch while any crew setup is still running
   // (`launch_already_running`), so neither launch button is offered until it ends.
   const setupRunning = !!activeJob && !isTerminal(activeJob)
@@ -1224,16 +1258,18 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
           <div className="flex items-center gap-2 text-text font-medium mb-1" data-setting-label={i18nT('pages.settings.instancesPanel.enable_remote_crew_management')}>
             <Server className="lucide-inline" /> {i18nT('pages.settings.instancesPanel.multi_instance_management_is_off')}
           </div>
-          <p className="text-[13px] text-muted mb-3">{i18nT('pages.settings.instancesPanel.enable_it_to_let_this_gateway_open_ssh_tunnels_t')}</p>
           {restartPending && (
-            <div role="status" className="flex items-start gap-2 px-3 py-2 mb-3 text-[13px] rounded-md bg-warn/10 text-warn-text border border-warn/30">
+            <div role="status" className="flex items-start gap-2 px-3 py-2 mt-3 text-[13px] rounded-md bg-warn/10 text-warn-text border border-warn/30">
               <AlertTriangle size={14} className="lucide-inline mt-0.5 shrink-0" />
               <span><Trans i18nKey="pages.settings.instancesPanel.disabled_restart_to_tear_down_tunnels" components={{ cmd: <code className="text-text">{i18nT('pages.settings.instancesPanel.kirocrew_restart')}</code> }} /></span>
             </div>
           )}
-          <Btn primary onClick={() => enableMutation.mutate()} disabled={enableMutation.isPending}>
-            <Power className="lucide-inline" /> {enableMutation.isPending ? i18nT('pages.settings.instancesPanel.enabling') : i18nT('pages.settings.instancesPanel.enable_remote_crew_management')}
-          </Btn>
+          <div className="mt-3 flex items-center gap-1.5">
+            <Btn primary onClick={() => enableMutation.mutate()} disabled={enableMutation.isPending}>
+              <Power className="lucide-inline" /> {enableMutation.isPending ? i18nT('pages.settings.instancesPanel.enabling') : i18nT('pages.settings.instancesPanel.enable_remote_crew_management')}
+            </Btn>
+            <InfoTip text={i18nT('pages.settings.instancesPanel.enable_it_to_let_this_gateway_open_ssh_tunnels_t')} />
+          </div>
           <ErrorNotice message={actionErr} askAgent className="mt-2" />
         </Card>
         <SharedCrewsCards />
@@ -1383,7 +1419,8 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
           identityRegionOk={identityRegionOk} onIdentity={chooseIdentity} launchBuiltin={launchBuiltin}
           launchReady={launchReady} alreadyLaunched={alreadyLaunched} launching={launchMutation.isPending}
           setupRunning={setupRunning} launchFailed={launchFailed} launchFailedNothingCreated={launchFailedNothingCreated}
-          launchFailedCrewListed={launchFailedCrewListed} identityResolving={identityResolving} identityUnknown={identityUnknown}
+          launchFailedCrewListed={launchFailedCrewListed} launchCancelled={launchCancelled}
+          identityResolving={identityResolving} identityUnknown={identityUnknown}
           identityOk={identityOk} regionOk={regionOk} blockingOk={blockingOk} blockingCheck={blockingCheck}
           signinOnLaunch={signinOnLaunch} setSigninOnLaunch={setSigninOnLaunch}
         />
@@ -1438,7 +1475,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
         {cardJob && (
           <LaunchProgressCard
             job={cardJob}
-            onDismiss={dismissLaunch}
+            onDismiss={closeLaunchCard}
             cancelling={cancelMutation.isPending && cancelMutation.variables === cardJob.id}
             onCancel={id => cancelMutation.mutate(id)}
             onRestartSignin={id => signinRestartMutation.mutate(id)}

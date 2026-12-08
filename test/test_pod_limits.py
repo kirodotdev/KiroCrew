@@ -269,7 +269,15 @@ class TestCli:
         pod_cli._ls(c, argparse.Namespace(json=True))
         rows = json.loads(capsys.readouterr().out)
         assert rows == [
-            {"name": "demo", "port": 7811, "health": 403, "memory": "12G", "cpu": "200%"}
+            {
+                "name": "demo",
+                "port": 7811,
+                "health": 403,
+                "memory": "12G",
+                "cpu": "200%",
+                "unit": rt.pod_unit(c, "demo"),
+                "home": str(c.home_dir("demo")),
+            }
         ]
 
     def test_restart_records_new_ceilings_and_keeps_the_home(

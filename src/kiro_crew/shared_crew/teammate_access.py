@@ -35,6 +35,11 @@ owner's (:func:`is_owner_only_for_teammates`):
   open tunnels from this machine or name who is let in
   (:func:`is_admission_config_key`), which the config PATCH refuses a teammate.
 
+The Kiro sign-in, sign-out and profile change stay the machine owner's as well,
+refused in their own handlers (``kas_login._require_machine_owner`` for the
+sign-in and sign-out, ``kas_login._refuse_profile_change`` for the profile), since
+the account decides the credit pool every session on the Crew uses.
+
 A teammate is not the owner for redaction either: what they read stays redacted
 while the owner's switch is off (the recorded credential-redaction decision: the
 owner's OFF covers only what the owner alone sees), so the redaction audience asks ``is_host_owner_dashboard_request`` and a

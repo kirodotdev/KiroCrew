@@ -229,6 +229,8 @@ def _sanitize_imported_crons(
     # rewrite follow it and truncate whatever it names. A rename replaces the
     # directory entry and never follows it, so what lands is what was judged.
     dir_fd: int | None = None
+    if not crons_path.parent.is_dir():
+        return [], [], []  # a bundle without crons has no store directory either
     try:
         if pinned_fs.supports_pinned_walk():
             dir_fd = pinned_fs.pin_parent(

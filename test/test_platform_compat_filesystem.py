@@ -329,13 +329,11 @@ class TestPinDirectoryLinksOnly:
             links.pin_directory(tmp_path / "placeholder.txt", links_only=True)
 
 
-# ---------------------------------------------------------------------------
 # POSIX-branch coverage for the new platform_compat helpers. The
 # tests below deliberately exercise the ``if IS_POSIX:`` / Linux ``/proc`` paths
 # and the POSIX ``except`` fall-throughs that run on the Linux build fleet. The
 # Windows branches (msvcrt / ctypes / wintypes / netstat / taskkill / WMI /
 # OpenProcess) cannot execute here and are intentionally left to Windows CI.
-# ---------------------------------------------------------------------------
 
 
 class TestFileLockContention:

@@ -3,7 +3,7 @@
  * action) and the bell popover's hint row (Allow / Not now).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render as rtlRender, fireEvent, screen, act, waitFor } from '@testing-library/react'
+import { render as rtlRender, fireEvent, screen, act, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { NotificationsPanel } from '../pages/settings/NotificationsPanel'
@@ -56,7 +56,8 @@ describe('Settings › Notifications › System notifications row', () => {
     const row = screen.getByTestId('system-notifications-row')
     expect(row.textContent).toContain('System notifications when this window is in the background')
     expect(row.textContent).toContain('Allowed')
-    expect(row.querySelector('button')).toBeNull()
+    expect(within(row).queryByRole('button', { name: 'Allow system notifications' })).toBeNull()
+    expect(within(row).getByTitle(/Shows a notification on your desktop/)).toBeTruthy()
   })
 
   it('default: offers the Allow button, which asks the browser and re-reads the verdict', async () => {
@@ -74,7 +75,7 @@ describe('Settings › Notifications › System notifications row', () => {
     render(<NotificationsPanel />)
     const row = screen.getByTestId('system-notifications-row')
     expect(row.textContent).toContain("Blocked in your browser. Turn it back on in the site's permission settings.")
-    expect(row.querySelector('button')).toBeNull()
+    expect(within(row).queryByRole('button', { name: 'Allow system notifications' })).toBeNull()
   })
 
   it('is absent where the platform has no Notification API', () => {

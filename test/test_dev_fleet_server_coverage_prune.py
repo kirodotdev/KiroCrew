@@ -25,9 +25,7 @@ from kiro_crew.apps.builtins.dev_fleet import fleet_state, repository, runtime, 
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 
-# --------------------------------------------------------------------------
 # prune verdicts
-# --------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_prunable_dirty_check_failure(monkeypatch):
     monkeypatch.setattr(fleet_state, "_pr_status_cached", AsyncMock(return_value=None))
@@ -303,7 +301,7 @@ async def test_prune_candidates_surfaces_closed_unmerged_flag(monkeypatch):
         return {"ok": True, "code": "merged"}
 
     monkeypatch.setattr(worktree_ops, "_prunable", fake_prunable)
-    monkeypatch.setattr(worktree_ops, "_fetch_pr_rows", AsyncMock(return_value={}))
+    monkeypatch.setattr(fleet_state, "_fetch_pr_rows", AsyncMock(return_value={}))
     out = await worktree_ops._prune_candidates()
     by_name = {c["name"]: c for c in out["candidates"]}
     assert by_name["wt-closed"]["code"] == "closed"
@@ -340,7 +338,7 @@ async def test_prune_candidates_closed_dirty_lands_in_kept_with_loss_counts(monk
         }
 
     monkeypatch.setattr(worktree_ops, "_prunable", fake_prunable)
-    monkeypatch.setattr(worktree_ops, "_fetch_pr_rows", AsyncMock(return_value={}))
+    monkeypatch.setattr(fleet_state, "_fetch_pr_rows", AsyncMock(return_value={}))
     out = await worktree_ops._prune_candidates()
     assert [c["name"] for c in out["candidates"]] == []
     kept = {k["name"]: k for k in out["kept"]}
@@ -391,16 +389,14 @@ async def test_prune_candidates_splits_and_skips_main(monkeypatch):
         return {"ok": ok, "code": "merged" if ok else "active"}
 
     monkeypatch.setattr(worktree_ops, "_prunable", fake_prunable)
-    monkeypatch.setattr(worktree_ops, "_fetch_pr_rows", AsyncMock(return_value={}))
+    monkeypatch.setattr(fleet_state, "_fetch_pr_rows", AsyncMock(return_value={}))
     out = await worktree_ops._prune_candidates()
     assert out["scanned"] == 2
     assert [c["name"] for c in out["candidates"]] == ["wt-a"]
     assert [k["name"] for k in out["kept"]] == ["wt-b"]
 
 
-# --------------------------------------------------------------------------
 # _prune_candidates -- concurrent bounded scan, deterministic output (Defect 1)
-# --------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_prune_candidates_scans_concurrently(monkeypatch):
     """The per-worktree verdicts must run CONCURRENTLY, not one-at-a-time.
@@ -436,7 +432,7 @@ async def test_prune_candidates_scans_concurrently(monkeypatch):
 
     monkeypatch.setattr(repository, "_discover_worktrees", AsyncMock(return_value=wts))
     monkeypatch.setattr(worktree_ops, "_prunable", fake_prunable)
-    monkeypatch.setattr(worktree_ops, "_fetch_pr_rows", AsyncMock(return_value={}))
+    monkeypatch.setattr(fleet_state, "_fetch_pr_rows", AsyncMock(return_value={}))
 
     out = await worktree_ops._prune_candidates()
 
@@ -487,7 +483,7 @@ async def test_prune_candidates_output_order_is_deterministic(monkeypatch):
 
     monkeypatch.setattr(repository, "_discover_worktrees", AsyncMock(return_value=wts))
     monkeypatch.setattr(worktree_ops, "_prunable", fake_prunable)
-    monkeypatch.setattr(worktree_ops, "_fetch_pr_rows", AsyncMock(return_value={}))
+    monkeypatch.setattr(fleet_state, "_fetch_pr_rows", AsyncMock(return_value={}))
 
     scan = asyncio.ensure_future(worktree_ops._prune_candidates())
     for path in sorted(delays, key=delays.get):
@@ -537,7 +533,7 @@ async def test_prune_candidates_batches_pr_lookups_and_keeps_per_head_verdicts(m
     )
     monkeypatch.setattr(repository, "_real_dirty", AsyncMock(return_value=False))
     monkeypatch.setattr(fleet_state, "_get_owner_repo", AsyncMock(return_value="o/r"))
-    monkeypatch.setattr(worktree_ops, "_PR_BATCH_HEADS", 2)
+    monkeypatch.setattr(fleet_state, "_PR_BATCH_HEADS", 2)
     monkeypatch.setattr(runtime, "_run_cmd", gh)
 
     out = await worktree_ops._prune_candidates()

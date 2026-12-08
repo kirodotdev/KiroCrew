@@ -75,9 +75,6 @@ KNOWN_OVER_BUDGET_SITES: dict[str, str] = {
         "no bound: _listed_row walks a unit with any skipped line whole on every "
         f"listing; {_GAP}"
     ),
-    "apps/builtins/issue_radar/backend/crew_store_log.py _landed_since": (
-        f"no bound: iter_from with no mark re-reads the unit below after_seq; {_GAP}"
-    ),
     "crew_log/slot_prime.py _read_backfilled": (
         "no bound: with the backfill child off or failed, the slot folds cold on the "
         f"gateway thread; {_GAP}"
@@ -89,6 +86,11 @@ KNOWN_OVER_BUDGET_SITES: dict[str, str] = {
     "crew_log/slot_backfill_child.py _stage": (
         "allowed: runs in the backfill child, which never marks the gateway; only a "
         "test calls it in-process"
+    ),
+    "crew_log/projection_slot_share.py _prime_group": (
+        "allowed: one cold walk for a group of folds, in the backfill child's _stage or, "
+        "with the child off, on the prime thread where _read_backfilled would walk the "
+        "slot once per fold"
     ),
 }
 

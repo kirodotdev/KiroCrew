@@ -13,6 +13,7 @@ import errno
 import logging
 import os
 import select
+import shlex
 import sys
 import threading
 from pathlib import Path
@@ -1613,7 +1614,10 @@ class TestTheProbeRunsTheSpawnBinary:
         """
         binary = path_only_cli(_NEW_HELP)
         pid_file = tmp_path / "child.pid"
-        binary.write_text(f"#!/bin/sh\nsleep 300 &\necho $! > {pid_file}\nwait\n", encoding="utf-8")
+        binary.write_text(
+            f"#!/bin/sh\nsleep 300 &\necho $! > {shlex.quote(str(pid_file))}\nwait\n",
+            encoding="utf-8",
+        )
         # The stand-in never answers, so this only bounds the test's length.
         monkeypatch.setattr(kiro_cli, "_KAS_HELP_PROBE_TIMEOUT_SECS", 2)  # flake-ok: hang bound
         assert acp_driver.kas_engine_verdict() == (None, None)
@@ -1670,7 +1674,7 @@ class TestTheProbeRunsTheSpawnBinary:
         binary = path_only_cli(_NEW_HELP)
         pid_file = tmp_path / "child.pid"
         binary.write_text(
-            f"#!/bin/sh\nsleep 300 &\necho $! > {pid_file}\ncat <<'EOF'\n{_NEW_HELP}EOF\nexit 0\n",
+            f"#!/bin/sh\nsleep 300 &\necho $! > {shlex.quote(str(pid_file))}\ncat <<'EOF'\n{_NEW_HELP}EOF\nexit 0\n",
             encoding="utf-8",
         )
         # Without the survivor reap the open pipe runs the probe into this bound.
@@ -1693,7 +1697,7 @@ def test_a_pinned_link_flipped_after_the_check_never_runs_unsandboxed(tmp_path, 
     pinned.chmod(0o755)
     planted = tmp_path / "planted"
     marker = tmp_path / "ran-unsandboxed"
-    planted.write_text(f"#!/bin/sh\ntouch {marker}\n", encoding="utf-8")
+    planted.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\n", encoding="utf-8")
     planted.chmod(0o755)
     link = tmp_path / "path-bin" / "kiro-cli"
     link.parent.mkdir()

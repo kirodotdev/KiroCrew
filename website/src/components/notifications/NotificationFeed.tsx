@@ -15,7 +15,6 @@ import ErrorNotice from '../ErrorNotice'
 import MarkdownRenderer from '../MarkdownRenderer'
 import MessageErrorBoundary from '../MessageErrorBoundary'
 import StatusNotice from '../StatusNotice'
-import { disintegrate } from '../../lib/disintegrate'
 import type { Notification } from '../../types'
 import {
   parseTs, dateGroup, KIND_META, DEFAULT_META, fmtTime, stripMd, notePriority, noteText, safeInternalUrl,
@@ -34,6 +33,20 @@ import { uiLocation } from '../../uiLocations/uiLocation'
 /** localStorage key for app channels the user has already decided on (keep or
  *  mute) via the first-notification prompt. System channels never prompt. */
 export const SEEN_CHANNELS_STORAGE_KEY = 'mc:notif:seenChannels'
+
+/** The dismiss dust effect and its animation library load with the first
+ *  dismissal; a chunk that will not load dismisses the row without the effect.
+ *  The `.then` stays chained on `import()`: Vite's build runs it inside its
+ *  preload wrapper, so the failure never reaches `vite:preloadError` and
+ *  main.tsx's stale-chunk reload does not fire over a dismiss. That holds while
+ *  the chunk has no preload dependencies (its deps list is empty in the build).
+ *  shortcut: the first dismissal waits for the chunk's fetch, and Chromium keeps
+ *  a failed module fetch for the page's life, so after a failure the effect stays
+ *  off until reload; prefetch it on the close button's hover if that wait shows. */
+const disintegrate = async (row: HTMLElement | null): Promise<void> => {
+  const effect = await import('../../lib/disintegrate').then(m => m, () => undefined)
+  await effect?.disintegrate(row)
+}
 
 const withChannel = (set: ReadonlySet<string>, channel: string): ReadonlySet<string> =>
   set.has(channel) ? set : new Set(set).add(channel)

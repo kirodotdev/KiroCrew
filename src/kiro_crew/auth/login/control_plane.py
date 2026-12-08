@@ -22,11 +22,24 @@ answers an invalid bearer with HTTP 400 ``AccessDeniedException`` rather than a
 connection error, which is how a reachable-but-unauthorized call is told apart from
 a wrong host. Every failure path here surfaces as a coded error rather than a
 stored-but-unusable credential.
+
+A page is rate-limited when its status line says 429, read before the body, or
+when its error body's ``__type`` is ``ThrottlingException``, whatever the status
+(the control plane has answered that type with HTTP 400). No page is asked again.
+:func:`list_available_profiles` is the one place that names a failed listing
+rate-limited: once a page was refused as rate-limited and no profile was read, it
+raises :class:`ControlPlaneThrottled` whatever else failed.
+
+A refusal's log line and exception text carry the HTTP status and the error type
+only, never the body. :class:`ControlPlaneError` holds the same two as ``status``
+and ``kind``, so the sign-in can show them; an answer that came as a 200 and could
+not be read as a listing carries the status alone.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -35,6 +48,7 @@ import aiohttp
 
 from kiro_crew.auth.login.endpoints import USER_AGENT
 from kiro_crew.http_proxy import resolve_proxy
+from kiro_crew.relay_client.lease import error_type
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +60,9 @@ _MAX_RESULTS = 10
 # cannot hold a sign-in open. 20 pages of 10 is far beyond any real account.
 _MAX_PAGES = 20
 _TARGET = "AmazonCodeWhispererService.ListAvailableProfiles"
+# The status of an answer that arrived as a success and could not be used as a
+# listing: the failure names it, so the reader can tell it from a refusal.
+_OK = 200
 
 # Control-plane (CPS) endpoints per region, mirroring kiro-cli's
 # ``Endpoint::cps_for_region``. Regions without a dedicated CPS fall back to
@@ -69,7 +86,35 @@ _PROFILE_ARN_RE = re.compile(
 
 
 class ControlPlaneError(Exception):
-    """Profile resolution against the Kiro control plane failed."""
+    """Profile resolution against the Kiro control plane failed.
+
+    ``status`` is the HTTP status of the answer that failed and ``kind`` its error
+    type, a bare name (:func:`_error_type`). They are ``None`` and ``""`` when the
+    failure had no answer to read them from. Nothing else of the answer is kept.
+    """
+
+    def __init__(self, message: str, *, status: int | None = None, kind: str = "") -> None:
+        super().__init__(message)
+        self.status = status
+        self.kind = kind
+
+
+class ControlPlaneThrottled(ControlPlaneError):
+    """The control plane refused a call as rate-limited."""
+
+
+def _error_type(text: str) -> str:
+    """The exception name in an awsJson error body's ``__type``, or ``""``.
+
+    The relay client's :func:`~kiro_crew.relay_client.lease.error_type` cuts the
+    namespace and URL off and reads anything that is not a bare name as none, so no
+    other text of the body can reach a log line through it.
+    """
+    try:
+        body = json.loads(text)
+    except (ValueError, RecursionError):
+        return ""
+    return (error_type(body.get("__type")) if isinstance(body, dict) else None) or ""
 
 
 @dataclass
@@ -83,12 +128,14 @@ class ProfileListing:
     """Every profile one listing returned, plus where and how it was read.
 
     ``url`` and ``pages`` exist for diagnostics: an empty listing is reported with
-    the host that answered and how many pages it took to say so.
+    the host that answered and how many pages it took to say so. ``incomplete``
+    says a host failed or stopped early, so a profile may be missing.
     """
 
     profiles: list[KiroProfile]
     url: str
     pages: int
+    incomplete: bool = False
 
 
 def control_plane_url(region: str) -> str:
@@ -155,35 +202,45 @@ async def _profiles_page(
 
     The token is ``None`` when the listing is complete. Raises ControlPlaneError on
     a non-200, an undecodable or malformed body, or a ``nextToken`` that is not a
-    string.
+    string; a rate-limited answer raises its subclass ControlPlaneThrottled.
     """
     async with session.post(url, json=body, headers=headers, proxy=resolve_proxy(url)) as resp:
         if resp.status != 200:
-            # The body is only log material. A mislabelled or unknown charset makes
-            # decoding raise, and that must still end as ControlPlaneError so the
-            # caller can move on to the next host.
-            try:
-                text = await resp.text()
-            except (ValueError, LookupError):
-                text = "<undecodable body>"
-            raise ControlPlaneError(
-                f"ListAvailableProfiles failed: HTTP {resp.status} {text[:500]}"
-            )
+            throttled = resp.status == 429
+            kind = ""
+            if not throttled:
+                # A 429 says rate-limited in its status line, so its body is not
+                # read. Any other body only names the error type. A mislabelled or
+                # unknown charset makes decoding raise, and that must still end as
+                # ControlPlaneError so the caller can move on to the next host.
+                try:
+                    kind = _error_type(await resp.text())
+                except (ValueError, LookupError):
+                    kind = ""
+                throttled = kind == "ThrottlingException"
+            message = f"ListAvailableProfiles failed: HTTP {resp.status} {kind}".rstrip()
+            if throttled:
+                raise ControlPlaneThrottled(message, status=resp.status, kind=kind)
+            raise ControlPlaneError(message, status=resp.status, kind=kind)
         try:
             # content_type=None: AWS JSON 1.0 replies carry
             # `application/x-amz-json-1.0`, which aiohttp's default
             # application/json gate would reject as ContentTypeError.
             data = await resp.json(content_type=None)
         except (aiohttp.ClientError, ValueError) as err:
-            raise ControlPlaneError("ListAvailableProfiles returned an undecodable body") from err
+            raise ControlPlaneError(
+                "ListAvailableProfiles returned an undecodable body", status=_OK
+            ) from err
     if not isinstance(data, dict):
-        raise ControlPlaneError("ListAvailableProfiles returned a non-object body")
+        raise ControlPlaneError("ListAvailableProfiles returned a non-object body", status=_OK)
     raw = data.get("profiles")
     if not isinstance(raw, list):
-        raise ControlPlaneError("ListAvailableProfiles response has no 'profiles' list")
+        raise ControlPlaneError("ListAvailableProfiles response has no 'profiles' list", status=_OK)
     next_token = data.get("nextToken")
     if next_token is not None and not isinstance(next_token, str):
-        raise ControlPlaneError("ListAvailableProfiles response has a non-string 'nextToken'")
+        raise ControlPlaneError(
+            "ListAvailableProfiles response has a non-string 'nextToken'", status=_OK
+        )
     profiles: list[KiroProfile] = []
     for entry in raw:
         if not isinstance(entry, dict):
@@ -200,6 +257,7 @@ async def list_available_profiles(
     region: str,
     session: aiohttp.ClientSession,
     viewer_cps_url: str = "",
+    token_type: str = "",
 ) -> ProfileListing:
     """Return every Kiro profile the caller can use, deduped by ARN in first-seen order.
 
@@ -210,10 +268,14 @@ async def list_available_profiles(
     (:func:`_list_profiles_at`). Before any profile has been read, a host that
     refuses or answers malformed is logged and skipped, and a transport error
     raises; once one has, any failure only ends that host's listing. A non-empty
-    result is returned whatever failed. An empty one raises the first refusal, since
-    the refusing host may hold the profile and an empty list would wrongly say there
-    is none; when every host answered and listed none, the empty result names those
-    hosts and the pages they took, for the diagnostic log.
+    result is returned whatever failed, marked ``incomplete`` when a host did. An
+    empty one raises the first refusal, since the refusing host may hold the
+    profile and an empty list would wrongly say there is none; when every host
+    answered and listed none, the empty result names those hosts and the pages
+    they took, for the diagnostic log.
+    When a page was refused as rate-limited and the listing then fails, for any
+    reason at any host, the failure raised is the first such ControlPlaneThrottled:
+    this function is the only place that decides it.
 
     *viewer_cps_url* is the relay viewer's own control plane
     (``tunnel.relay_viewer_cps_url``, held to https:// or a loopback http:// when the
@@ -223,16 +285,50 @@ async def list_available_profiles(
     this sign-in to that host, so asking it here shares the token with no new party.
     Any failure there, a transport error included, counts as a refusal and the prod
     hosts are asked next.
+
+    *token_type* is passed to :func:`cps_headers` (``EXTERNAL_IDP`` for an
+    External IdP token).
+    """
+    limited: list[ControlPlaneThrottled] = []
+    try:
+        return await _profiles_of_every_host(
+            access_token, region, session, viewer_cps_url, limited, token_type
+        )
+    except (ControlPlaneError, aiohttp.ClientError, asyncio.TimeoutError) as err:
+        if not limited or limited[0] is err:
+            raise
+        raise limited[0] from err
+
+
+async def _profiles_of_every_host(
+    access_token: str,
+    region: str,
+    session: aiohttp.ClientSession,
+    viewer_cps_url: str,
+    limited: list[ControlPlaneThrottled],
+    token_type: str = "",
+) -> ProfileListing:
+    """The listing :func:`list_available_profiles` documents, host by host.
+
+    Every page refused as rate-limited is added to *limited*.
     """
     errors: list[ControlPlaneError] = []
     empty: list[ProfileListing] = []
     if viewer_cps_url:
         try:
-            listing = await _list_profiles_at(viewer_cps_url, access_token, session)
+            listing = await _list_profiles_at(
+                viewer_cps_url, access_token, session, limited, token_type=token_type
+            )
         except (ControlPlaneError, aiohttp.ClientError, asyncio.TimeoutError) as err:
             detail = _failure_detail(err)
             logger.warning("ListAvailableProfiles at %s failed: %s", viewer_cps_url, detail)
-            errors.append(ControlPlaneError(f"the relay viewer control plane failed: {detail}"))
+            errors.append(
+                ControlPlaneError(
+                    f"the relay viewer control plane failed: {detail}",
+                    status=getattr(err, "status", None),
+                    kind=getattr(err, "kind", ""),
+                )
+            )
         else:
             if listing.profiles:
                 return _deduped(listing.profiles, [listing])
@@ -243,7 +339,9 @@ async def list_available_profiles(
         if url.rstrip("/") == viewer_cps_url.rstrip("/"):
             continue  # already asked above
         try:
-            listing = await _list_profiles_at(url, access_token, session, listed=bool(found))
+            listing = await _list_profiles_at(
+                url, access_token, session, limited, listed=bool(found), token_type=token_type
+            )
         except ControlPlaneError as err:
             logger.warning("ListAvailableProfiles at %s failed: %s", url, err)
             errors.append(err)
@@ -254,7 +352,8 @@ async def list_available_profiles(
         else:
             empty.append(listing)
     if found:
-        return _deduped(found, listed)
+        failed = bool(errors) or any(listing.incomplete for listing in empty)
+        return _deduped(found, listed, incomplete=failed)
     if errors:
         raise errors[0]
     return ProfileListing(
@@ -264,7 +363,9 @@ async def list_available_profiles(
     )
 
 
-def _deduped(profiles: list[KiroProfile], listings: list[ProfileListing]) -> ProfileListing:
+def _deduped(
+    profiles: list[KiroProfile], listings: list[ProfileListing], *, incomplete: bool = False
+) -> ProfileListing:
     """*profiles* with each ARN once, first-seen order, read from *listings*' hosts."""
     by_arn: dict[str, KiroProfile] = {}
     for profile in profiles:
@@ -273,6 +374,7 @@ def _deduped(profiles: list[KiroProfile], listings: list[ProfileListing]) -> Pro
         profiles=list(by_arn.values()),
         url=", ".join(listing.url for listing in listings),
         pages=sum(listing.pages for listing in listings),
+        incomplete=incomplete or any(listing.incomplete for listing in listings),
     )
 
 
@@ -283,7 +385,13 @@ def _failure_detail(err: Exception) -> object:
 
 
 async def _list_profiles_at(
-    url: str, access_token: str, session: aiohttp.ClientSession, *, listed: bool = False
+    url: str,
+    access_token: str,
+    session: aiohttp.ClientSession,
+    limited: list[ControlPlaneThrottled],
+    *,
+    listed: bool = False,
+    token_type: str = "",
 ) -> ProfileListing:
     """Every profile CPS host *url* lists, following ``nextToken`` to the last page.
 
@@ -291,9 +399,10 @@ async def _list_profiles_at(
     handed out (a loop), and past :data:`_MAX_PAGES` pages. Such a failure, or a
     transport error, raises while no profile has been read, here or by an earlier
     host (*listed*); after that it is logged and ends this host's listing with the
-    profiles already read.
+    profiles already read. A page refused as rate-limited is added to *limited*
+    either way.
     """
-    headers = cps_headers(_TARGET, access_token)
+    headers = cps_headers(_TARGET, access_token, token_type=token_type)
     seen_tokens: set[str] = set()
     next_token: str | None = None
     profiles: list[KiroProfile] = []
@@ -303,16 +412,23 @@ async def _list_profiles_at(
             body: dict[str, object] = {"maxResults": _MAX_RESULTS}
             if next_token is not None:
                 body["nextToken"] = next_token
-            page_profiles, next_token = await _profiles_page(url, body, headers, session)
+            try:
+                page_profiles, next_token = await _profiles_page(url, body, headers, session)
+            except ControlPlaneThrottled as err:
+                limited.append(err)
+                raise
             profiles.extend(page_profiles)
             if next_token is None:
                 return ProfileListing(profiles=profiles, url=url, pages=page)
             if next_token in seen_tokens:
                 raise ControlPlaneError(
-                    f"ListAvailableProfiles repeated a page token after {page} page(s)"
+                    f"ListAvailableProfiles repeated a page token after {page} page(s)",
+                    status=_OK,
                 )
             seen_tokens.add(next_token)
-        raise ControlPlaneError(f"ListAvailableProfiles did not finish within {_MAX_PAGES} pages")
+        raise ControlPlaneError(
+            f"ListAvailableProfiles did not finish within {_MAX_PAGES} pages", status=_OK
+        )
     except (ControlPlaneError, aiohttp.ClientError, asyncio.TimeoutError) as err:
         if not (profiles or listed):
             raise
@@ -323,4 +439,4 @@ async def _list_profiles_at(
             len(profiles),
             _failure_detail(err),
         )
-        return ProfileListing(profiles=profiles, url=url, pages=page)
+        return ProfileListing(profiles=profiles, url=url, pages=page, incomplete=True)

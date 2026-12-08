@@ -38,7 +38,7 @@ Episode model (the dedupe/hysteresis core, kept pure for testability):
 A note names the memory its figure measured. When the agent slice's ceiling is
 the tighter reading (``ResourceStatus.agent_ceiling``), the note says "Agent
 memory" and adds the host's own figure, which is what the dashboard's memory
-gauge shows; otherwise it says "Host memory", as it always did.
+gauge shows; otherwise it says "Host memory".
 
 Thresholds are the existing ``agent.resource_pressure_gb`` /
 ``agent.resource_critical_gb`` config keys (read by ``resource_status.probe``
@@ -652,7 +652,7 @@ class ResourcePressureNotifier:
         ``avg10`` takes about 13 s to fall below the bar after a stall ends, and
         each sample in between would stop another tree.
         """
-        if not status.critical_gb or status.critical_gb <= 0:
+        if status.critical_gb <= 0:
             return None
         decision_posture = status.decision_posture
         if decision_posture == POSTURE_CRITICAL:

@@ -64,13 +64,14 @@ def _nosleep(monkeypatch):
 @pytest.fixture
 def ledger(monkeypatch):
     """Make every loop a work-ledger watch whose ledger answers ``state["open"]``."""
-    state = {"open": True, "backstop": 7 * 24 * 3600, "asked": []}
+    state = {"open": True, "backstop": 7 * 24 * 3600, "asked": [], "last_activity": None}
 
     def _open(key: str) -> bool:
         state["asked"].append(key)
         return state["open"]
 
     monkeypatch.setattr(firing, "_ledger_has_open_items", _open)
+    monkeypatch.setattr(firing, "_ledger_last_activity", lambda key: state["last_activity"])
     monkeypatch.setattr(firing, "_ledger_backstop_secs", lambda: state["backstop"])
     monkeypatch.setattr(AutoNudgeService, "_observes_work_ledger", lambda self, loop: True)
     return state
@@ -384,3 +385,339 @@ async def test_a_budget_spent_during_the_turn_is_extended_not_stopped(
     assert refreshed.stopped_reason == ""
     assert refreshed.max_runtime_secs == 7300 + 3600
     await _drain(svc)
+
+
+# The runaway backstop is measured from the ledger's last activity, not the loop's age.
+# A patrol is armed with its budget AT the ceiling (``patrol_max_runtime_secs``), so
+# these arm one the same way: a raise is impossible and only the clock can move.
+
+_DAY = 24 * 3600
+_WEEK = 7 * _DAY
+
+
+def _expired_spy(svc, monkeypatch) -> list[str]:
+    seen: list[str] = []
+    real = svc._emit
+
+    def _spy(event, loop):
+        if event == "expired" and loop is not None:
+            seen.append(loop.id)
+        return real(event, loop)
+
+    monkeypatch.setattr(svc, "_emit", _spy)
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_an_active_ledger_keeps_its_patrol_past_the_ceiling(
+    svc, _nosleep, ledger, monkeypatch
+):
+    """Eight days old, a worker reported an hour ago: the patrol keeps running."""
+    loop = await _armed(svc, max_runtime_secs=_WEEK)
+    clock = _ScriptedClock()
+    for module in (firing, model):
+        monkeypatch.setattr(module, "time", clock)
+    now = clock.time()
+    loop.created_ts = now - 8 * _DAY
+    ledger["last_activity"] = now - 3600
+    svc._cancel_timer(loop.id)
+
+    await svc._timer(loop)
+
+    refreshed = svc._loops[loop.id]
+    assert refreshed.active is True, f"stopped as {refreshed.stopped_reason!r}"
+    assert refreshed.stopped_reason == ""
+    assert refreshed.max_runtime_secs == _WEEK, "the budget itself is never raised past the ceiling"
+    assert refreshed.created_ts == now - 3600, "the budget clock moves to the last activity"
+    assert not _an.runtime_budget_exceeded(refreshed)
+    assert refreshed.id in svc._timers and not svc._timers[refreshed.id].done()
+    await _drain(svc)
+
+
+@pytest.mark.asyncio
+async def test_a_renewed_patrol_budget_is_capped_at_the_lowered_ceiling(
+    svc, _nosleep, ledger, monkeypatch
+):
+    """Renewal caps an existing seven-day budget at the current one-day ceiling."""
+    loop = await _armed(svc, max_runtime_secs=_WEEK)
+    clock = _ScriptedClock()
+    for module in (firing, model):
+        monkeypatch.setattr(module, "time", clock)
+    now = clock.time()
+    loop.created_ts = now - 8 * _DAY
+    ledger["backstop"] = _DAY
+    ledger["last_activity"] = now - 3600
+    svc._cancel_timer(loop.id)
+
+    await svc._timer(loop)
+
+    refreshed = svc._loops[loop.id]
+    assert refreshed.active is True, f"stopped as {refreshed.stopped_reason!r}"
+    assert refreshed.max_runtime_secs == _DAY
+    assert refreshed.created_ts == now - 3600
+    assert not _an.runtime_budget_exceeded(refreshed)
+    await _drain(svc)
+
+
+@pytest.mark.asyncio
+async def test_an_active_ledger_keeps_a_spent_cycle_cap_past_the_ceiling(
+    svc, _nosleep, ledger, monkeypatch
+):
+    """The cycle-cap bound reads the same backstop: an old loop on a live ledger is extended."""
+    loop = await _armed(svc, max_cycles=40)
+    clock = _ScriptedClock()
+    for module in (firing, model):
+        monkeypatch.setattr(module, "time", clock)
+    loop.cycle_count = 40
+    loop.created_ts = clock.time() - 8 * _DAY
+    ledger["last_activity"] = clock.time() - 60
+    svc._cancel_timer(loop.id)
+
+    await svc._timer(loop)
+
+    refreshed = svc._loops[loop.id]
+    assert refreshed.active is True, f"stopped as {refreshed.stopped_reason!r}"
+    assert refreshed.max_cycles == 40 + firing._LEDGER_EXTEND_MIN_CYCLES
+    await _drain(svc)
+
+
+@pytest.mark.asyncio
+async def test_a_patrol_ends_one_ceiling_after_its_ledger_last_moved(
+    svc, _nosleep, ledger, monkeypatch
+):
+    """The backstop end to end: kept while the ledger moves, ended once it goes quiet.
+
+    Day 7: the budget is spent, the ledger moved a day ago, so the clock moves and the
+    loop runs on. Six days later nothing has moved since: the ledger has been quiet
+    for the whole ceiling, so the spent budget ends the loop and ``expired`` fires.
+    """
+    loop = await _armed(svc, max_runtime_secs=_WEEK)
+    clock = _ScriptedClock()
+    for module in (firing, model):
+        monkeypatch.setattr(module, "time", clock)
+    loop.created_ts = clock.time()
+    assert not _an.runtime_budget_exceeded(loop)
+    expired = _expired_spy(svc, monkeypatch)
+    clock.advance(_WEEK)
+    ledger["last_activity"] = clock.time() - _DAY
+    svc._cancel_timer(loop.id)
+
+    await svc._timer(loop)
+    assert svc._loops[loop.id].active is True
+    assert expired == []
+
+    clock.advance(6 * _DAY)
+    live = svc._loops[loop.id]
+    assert _an.runtime_budget_exceeded(live)
+    svc._cancel_timer(loop.id)
+
+    await svc._timer(live)
+
+    refreshed = svc._loops[loop.id]
+    assert refreshed.active is False
+    assert refreshed.stopped_reason == "runtime_budget"
+    assert expired == [loop.id], "the user is told the patrol ended, as before"
+    await _drain(svc)
+
+
+@pytest.mark.asyncio
+async def test_a_quiet_ledger_still_ends_at_the_ceiling(svc, _nosleep, ledger, monkeypatch, caplog):
+    """No ledger activity for the whole ceiling: the runaway backstop ends the patrol."""
+    loop = await _armed(svc, max_runtime_secs=_WEEK)
+    now = 1_900_000_000.0
+    _freeze_clock(monkeypatch, now)
+    loop.created_ts = now - 8 * _DAY
+    ledger["last_activity"] = now - _WEEK - 1
+    expired = _expired_spy(svc, monkeypatch)
+    svc._cancel_timer(loop.id)
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.autonudge"):
+        await svc._timer(loop)
+
+    refreshed = svc._loops[loop.id]
+    assert refreshed.active is False
+    assert refreshed.stopped_reason == "runtime_budget"
+    assert refreshed.created_ts == now - 8 * _DAY, "a refused extension moves nothing"
+    assert expired == [loop.id]
+    assert any("runaway backstop" in r.getMessage() for r in caplog.records)
+    await _drain(svc)
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_ledger_activity_falls_back_to_the_age(
+    svc, _nosleep, ledger, monkeypatch
+):
+    """No readable event stamp: the loop's age is the measure, as before the change."""
+    loop = await _armed(svc, max_runtime_secs=_WEEK)
+    now = 1_900_000_000.0
+    _freeze_clock(monkeypatch, now)
+    loop.created_ts = now - 8 * _DAY
+    ledger["last_activity"] = None
+    svc._cancel_timer(loop.id)
+
+    await svc._timer(loop)
+
+    assert svc._loops[loop.id].stopped_reason == "runtime_budget"
+    await _drain(svc)
+
+
+@pytest.mark.asyncio
+async def test_activity_older_than_the_loop_never_ends_it_sooner(
+    svc, _nosleep, ledger, monkeypatch
+):
+    """A forward wall-clock step, or a ledger last written before the loop, is capped at
+    the loop's age: a cycle cap spent on day 2 is still extended."""
+    loop = await _armed(svc, max_cycles=3)
+    clock = _ScriptedClock()
+    for module in (firing, model):
+        monkeypatch.setattr(module, "time", clock)
+    loop.cycle_count = 3
+    loop.created_ts = clock.time() - 2 * _DAY
+    ledger["last_activity"] = clock.time() - 30 * _DAY
+    svc._cancel_timer(loop.id)
+
+    await svc._timer(loop)
+
+    assert svc._loops[loop.id].active is True
+    await _drain(svc)
+
+
+@pytest.mark.asyncio
+async def test_an_activity_stamp_ahead_of_the_clock_keeps_the_patrol(
+    svc, _nosleep, ledger, monkeypatch
+):
+    """The wall clock stepped back after the last report: the stamp reads as just now."""
+    loop = await _armed(svc, max_runtime_secs=_WEEK)
+    clock = _ScriptedClock()
+    for module in (firing, model):
+        monkeypatch.setattr(module, "time", clock)
+    now = clock.time()
+    loop.created_ts = now - 8 * _DAY
+    ledger["last_activity"] = now + firing._LEDGER_ACTIVITY_SKEW_SECS / 2
+    svc._cancel_timer(loop.id)
+
+    await svc._timer(loop)
+
+    refreshed = svc._loops[loop.id]
+    assert refreshed.active is True
+    assert refreshed.created_ts == now
+    assert not _an.runtime_budget_exceeded(refreshed)
+    await _drain(svc)
+
+
+@pytest.mark.asyncio
+async def test_a_stamp_far_ahead_of_the_clock_is_not_activity(svc, _nosleep, ledger, monkeypatch):
+    """A stamp weeks ahead would hold the loop until the clock caught up: the age rules."""
+    loop = await _armed(svc, max_runtime_secs=_WEEK)
+    now = 1_900_000_000.0
+    _freeze_clock(monkeypatch, now)
+    loop.created_ts = now - 8 * _DAY
+    ledger["last_activity"] = now + 30 * _DAY
+    svc._cancel_timer(loop.id)
+
+    await svc._timer(loop)
+
+    assert svc._loops[loop.id].stopped_reason == "runtime_budget"
+    await _drain(svc)
+
+
+@pytest.mark.asyncio
+async def test_a_clock_another_writer_moved_is_not_moved_again(svc, _nosleep, ledger):
+    """The shift was measured against one ``created_ts``; a moved one is left alone."""
+    loop = await _armed(svc, max_runtime_secs=_WEEK)
+    created = loop.created_ts
+
+    assert not await firing._reanchor_budget(svc, loop, 3600.0, read_for=created - 5, budget=_WEEK)
+    assert loop.created_ts == created
+    assert await firing._reanchor_budget(svc, loop, 3600.0, read_for=created, budget=_WEEK)
+    assert loop.created_ts == created + 3600.0
+    await _drain(svc)
+
+
+@pytest.mark.asyncio
+async def test_the_moved_budget_clock_survives_a_restart(svc, _nosleep, ledger, monkeypatch):
+    """The store holds the moved ``created_ts``, so a reload does not find the budget spent."""
+    loop = await _armed(svc, max_runtime_secs=_WEEK)
+    clock = _ScriptedClock()
+    for module in (firing, model):
+        monkeypatch.setattr(module, "time", clock)
+    now = clock.time()
+    loop.created_ts = now - 8 * _DAY
+    ledger["last_activity"] = now - 3600
+    svc._cancel_timer(loop.id)
+    await svc._timer(loop)
+    await _drain(svc)
+
+    restored = AutoNudgeService(base_dir=svc._base_dir)
+    restored._load()
+    try:
+        row = restored.get_by_id(loop.id)
+        assert row is not None
+        assert row.active is True
+        assert row.created_ts == now - 3600
+        assert not _an.runtime_budget_exceeded(row)
+    finally:
+        restored.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_loop_with_no_created_ts_is_not_extended(svc, _nosleep, ledger, monkeypatch):
+    """No anchor to measure from: the spent cycle cap stops it, and no ledger is read."""
+    loop = await _armed(svc, max_cycles=3)
+    clock = _ScriptedClock()
+    for module in (firing, model):
+        monkeypatch.setattr(module, "time", clock)
+    loop.cycle_count = 3
+    loop.created_ts = 0.0
+    ledger["last_activity"] = clock.time()
+    svc._cancel_timer(loop.id)
+
+    await svc._timer(loop)
+
+    assert svc._loops[loop.id].stopped_reason == "cycle_cap"
+    assert ledger["asked"] == []
+    await _drain(svc)
+
+
+def test_last_activity_is_the_newest_event_on_any_item(monkeypatch):
+    """A closed item's close counts: a ledger closed and then reopened reads its newest event."""
+    from kiro_crew.probes import work_ledger as probe
+
+    _freeze_clock(monkeypatch, _ScriptedClock().time())
+    work_ledger = probe.work_ledger
+    items = [SimpleNamespace(item_id="it_a"), SimpleNamespace(item_id="it_b")]
+    events = {
+        "it_a": [SimpleNamespace(ts="2026-12-01T10:00:00+00:00")],
+        "it_b": [SimpleNamespace(ts="2026-12-03T10:00:00+00:00")],
+    }
+    monkeypatch.setattr(work_ledger, "list_work_items", lambda key: items)
+    monkeypatch.setattr(
+        work_ledger,
+        "read_events",
+        lambda key, iid, limit=None: events[iid][-limit:] if limit else events[iid],
+    )
+    newest = firing._ledger_last_activity("chat-7-777")
+    from datetime import datetime
+
+    assert newest == datetime.fromisoformat("2026-12-03T10:00:00+00:00").timestamp()
+
+    events["it_b"] = [SimpleNamespace(ts="not a stamp")]
+    assert newest > firing._ledger_last_activity("chat-7-777")
+
+    # One stamp far ahead of the clock is skipped, not allowed to hide the others.
+    events["it_b"] = [SimpleNamespace(ts="2999-01-01T00:00:00+00:00")]
+    older = datetime.fromisoformat("2026-12-01T10:00:00+00:00").timestamp()
+    assert firing._ledger_last_activity("chat-7-777") == older
+
+    # An untrusted tail must not hide a trusted event on the same item either.
+    events["it_b"].insert(0, SimpleNamespace(ts="2026-12-03T10:00:00+00:00"))
+    assert firing._ledger_last_activity("chat-7-777") == newest
+
+    monkeypatch.setattr(work_ledger, "list_work_items", lambda key: [])
+    assert firing._ledger_last_activity("chat-7-777") is None
+
+    def _boom(key):
+        raise OSError("torn")
+
+    monkeypatch.setattr(work_ledger, "list_work_items", _boom)
+    assert firing._ledger_last_activity("chat-7-777") is None

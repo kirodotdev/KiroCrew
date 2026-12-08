@@ -43,6 +43,7 @@ from kiro_crew import sel as _sel_mod
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard.chat_utils import slot_transcript_key
+from kiro_crew.dashboard.handlers.telemetry_folder_spend import _with_folder_spend_per_view
 from kiro_crew.dashboard.handlers.usage import (
     SPEND_WINDOW_DAYS,
     TimeWindow,
@@ -61,6 +62,7 @@ from kiro_crew.dashboard.state import NEW_SESSION_TITLE
 from kiro_crew.hooks import validate_file_path
 from kiro_crew.jsonl_util import bounded_records
 from kiro_crew.metrics import kiro_export
+from kiro_crew.metrics.product_metrics import HELD_FROM_EXPORT
 from kiro_crew.metrics.provider import (
     TELEMETRY_ENV_VAR,
     _held_consent,
@@ -827,7 +829,9 @@ def _iter_metric_points(
 ) -> Iterator[tuple[str, dict[str, Any], str, str, str, dict[str, Any]]]:
     """Yield ``(name, data point, shard day, shard pid, identity, data block)``.
 
-    Every ``kirocrew.*`` data point is yielded; the name filter is load-bearing
+    Every ``kirocrew.*`` data point is yielded except a name in
+    ``product_metrics.HELD_FROM_EXPORT``: this route answers a Shared Crew
+    teammate too, so a held name stays on disk only. The name filter is load-bearing
     rather than defensive. One meter carries all three namespaces the recorder
     accepts — ``kirocrew.*``, ``gen_ai.*`` and ``app.<app_id>.*``
     (``metrics/schema.py``) — so points from every one of them reach this shard.
@@ -897,6 +901,8 @@ def _iter_metric_points(
                 for metric in _dict_items(sm.get("metrics")):
                     name = metric.get("name")
                     if not isinstance(name, str) or not name.startswith("kirocrew."):
+                        continue
+                    if name in HELD_FROM_EXPORT:
                         continue
                     data = metric.get("data")
                     if not isinstance(data, dict):
@@ -1556,6 +1562,7 @@ async def api_telemetry_startup(request: web.Request) -> web.Response:
         cost = await _with_conversation_titles(request, cost)
         if isinstance(cost.get("usd"), dict):
             cost = {**cost, "usd": await _with_conversation_titles(request, cost["usd"])}
+        cost = await _with_folder_spend_per_view(request, cost)
     # Built while every chain that gave an outcome is held: a tightened one is dropped.
     return await respond_with_session_outcomes(
         request,

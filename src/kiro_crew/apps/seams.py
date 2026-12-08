@@ -84,15 +84,15 @@ ADOPTED_SEAMS_HOOK = "backend.seams:register"
 
 
 class CrewRuntime(Protocol):
-    """The crew container runtime: its directory on disk, and its bundle digest."""
+    """The crew container runtime: its directory on disk.
+
+    The bundle digest the image cache keys on is not asked here: core's own bundle
+    builder (:mod:`kiro_crew.crew_packaging.build`) computes it.
+    """
 
     @property
     def runtime_dir(self) -> Path:
         """The directory that holds ``Dockerfile``, ``Dockerfile.crew`` and ``container/``."""
-        ...
-
-    def bundle_digest(self, bundle_dir: Path) -> str:
-        """The digest the image cache keys a crew bundle on. Refusals propagate."""
         ...
 
 

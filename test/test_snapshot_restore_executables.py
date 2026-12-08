@@ -20,6 +20,7 @@ import pytest
 import snapshot_helpers
 from snapshot_helpers import unpinnable_argv
 
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.snapshot import restore_main, snapshot_main
 
 _no_gateway = snapshot_helpers._no_gateway
@@ -92,7 +93,7 @@ def _restore(bundle: Path, home: Path, monkeypatch, *extra: str) -> int:
 
 
 def _jobs(home: Path) -> dict[str, dict]:
-    return {j["name"]: j for j in json.loads((home / "crons.json").read_text())["jobs"]}
+    return {j["name"]: j for j in json.loads((home / _CRONS_FILE).read_text())["jobs"]}
 
 
 def _hooks(home: Path) -> dict:
@@ -137,7 +138,8 @@ def test_merge_restore_into_home_without_crons_or_hooks(tmp_path, monkeypatch, c
 def test_merge_restore_into_existing_cron_store_pauses_incoming(tmp_path, monkeypatch):
     home = tmp_path / "home"
     home.mkdir()
-    (home / "crons.json").write_text(json.dumps({"jobs": [_job("l1", "local", message="hi")]}))
+    (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (home / _CRONS_FILE).write_text(json.dumps({"jobs": [_job("l1", "local", message="hi")]}))
     assert _restore(_full_bundle(tmp_path), home, monkeypatch, "--mode", "merge") == 0
     jobs = _jobs(home)
     assert jobs["cmd-job"]["user_paused"] is True and jobs["cmd-job"]["enabled"] is False
@@ -149,7 +151,8 @@ def test_merge_does_not_name_a_bundle_job_the_home_already_has(tmp_path, monkeyp
     home = tmp_path / "home"
     home.mkdir()
     mine = _job("l1", "cmd-job", command="echo mine")
-    (home / "crons.json").write_text(json.dumps({"jobs": [mine]}))
+    (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (home / _CRONS_FILE).write_text(json.dumps({"jobs": [mine]}))
     assert _restore(_full_bundle(tmp_path), home, monkeypatch, "--mode", "merge") == 0
     jobs = _jobs(home)
     # The merge kept the user's own job; the bundle's same-named one never landed.
@@ -179,7 +182,8 @@ def test_a_command_cron_windows_cannot_run_is_not_listed_to_resume(tmp_path, mon
 def test_refused_cron_merge_names_no_paused_job(tmp_path, monkeypatch, capsys):
     home = tmp_path / "home"
     home.mkdir()
-    (home / "crons.json").write_text("{not json", encoding="utf-8")
+    (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (home / _CRONS_FILE).write_text("{not json", encoding="utf-8")
     _restore(_full_bundle(tmp_path), home, monkeypatch, "--mode", "merge")
     assert "Restored PAUSED" not in capsys.readouterr().out
 
@@ -187,11 +191,11 @@ def test_refused_cron_merge_names_no_paused_job(tmp_path, monkeypatch, capsys):
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs")
 def test_merge_restore_does_not_hang_on_a_fifo_cron_store(tmp_path, monkeypatch):
     home = tmp_path / "home"
-    home.mkdir()
-    os.mkfifo(home / "crons.json")
+    (home / _CRONS_FILE).parent.mkdir(parents=True)
+    os.mkfifo(home / _CRONS_FILE)
     # Returns at all (no writer ever opens the FIFO); the merge then reports the skip.
     _restore(_full_bundle(tmp_path), home, monkeypatch, "--mode", "merge", "--components", "crons")
-    assert (home / "crons.json").exists()
+    assert (home / _CRONS_FILE).exists()
 
 
 def test_deeply_nested_hooks_and_crons_do_not_abort_the_dashboard_import(tmp_path):
@@ -269,7 +273,7 @@ def test_a_failed_staging_rewrite_refuses_cleanly(tmp_path, monkeypatch, capsys)
     assert _restore(_full_bundle(tmp_path), home, monkeypatch) == 1
     out = capsys.readouterr().out
     assert "Nothing was restored" in out
-    assert not (home / "crons.json").exists()
+    assert not (home / _CRONS_FILE).exists()
 
 
 def test_restore_drops_cron_command_failing_the_vet(tmp_path, monkeypatch, capsys):
@@ -286,7 +290,7 @@ def test_message_only_bundle_is_unchanged(tmp_path, monkeypatch, capsys):
     bundle = _write_bundle(tmp_path / "b.tar.gz", {"crons.json": json.dumps(store)})
     home = tmp_path / "home"
     assert _restore(bundle, home, monkeypatch) == 0
-    assert json.loads((home / "crons.json").read_text()) == store
+    assert json.loads((home / _CRONS_FILE).read_text()) == store
     out = capsys.readouterr().out
     assert "Restored PAUSED" not in out and "Not restored" not in out
 

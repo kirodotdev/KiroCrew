@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
+import { api } from '../../api/client'
 import ErrorNotice from '../../components/ErrorNotice'
 import { i18nT } from '../../i18n/t'
+import { WorkConfirmDeclined } from '../../utils/workInFlight'
 import { RestartGatewayButton } from './AboutPanelUpdateFlow'
 
 /**
@@ -15,6 +17,10 @@ import { RestartGatewayButton } from './AboutPanelUpdateFlow'
  *
  * `available` is read by the panel too: where it is true, the gateway-side
  * restart controls stand down so the card shows one.
+ *
+ * Before the app stops the gateway, the gateway is asked what that would cut
+ * (`api.confirmRestartIfWorkRunning`), so running work gets the same "Work is
+ * still running" question and "Restart anyway" as every other restart control.
  */
 export function useDesktopGatewayRestart() {
   const [available, setAvailable] = useState(false)
@@ -23,10 +29,10 @@ export function useDesktopGatewayRestart() {
   const [error, setError] = useState('')
 
   useEffect(() => {
-    const api = window.gatewayRestartAPI
-    if (!api) return
+    const bridge = window.gatewayRestartAPI
+    if (!bridge) return
     let live = true
-    api.available().then(
+    bridge.available().then(
       ok => { if (live) setAvailable(ok === true) },
       () => { if (live) setAvailable(false) },
     )
@@ -34,19 +40,22 @@ export function useDesktopGatewayRestart() {
   }, [])
 
   const restart = useCallback(async () => {
-    const api = window.gatewayRestartAPI
-    if (!api) return
+    const bridge = window.gatewayRestartAPI
+    if (!bridge) return
     setPending(true)
     setError('')
     try {
+      await api.confirmRestartIfWorkRunning()
       // "restarting" replaces this page with the app's splash, so the button
       // stays busy until the page goes.
-      if ((await api.restart()) === 'restarting') {
+      if ((await bridge.restart()) === 'restarting') {
         setRestarting(true)
         return
       }
       setError(i18nT('pages.settings.aboutPanel.desktop_restart_unavailable'))
-    } catch {
+    } catch (err) {
+      // Declining the "work is running" question is a quiet cancel.
+      if (err instanceof WorkConfirmDeclined) return
       setError(i18nT('pages.settings.aboutPanel.desktop_restart_unavailable'))
     } finally {
       setPending(false)

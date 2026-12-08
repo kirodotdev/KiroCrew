@@ -462,6 +462,29 @@ class TestActions:
         assert seen == [tmp_path]
         assert "sha256" in progress.snapshot()["error"]
 
+    def test_status_read_as_an_install_finishes_is_not_a_bare_not_configured(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The install writes its record, then clears ``running``. A status read
+        # that lands between its disk read and its progress read must still
+        # report the install, never "not installed and not installing".
+        progress = install_mod.InstallProgress()
+        progress.running = True
+        monkeypatch.setattr(install_mod, "PROGRESS", progress)
+        monkeypatch.setattr(install_mod, "current_os", lambda: "linux")
+        monkeypatch.setattr(session_mod, "detect", lambda: X11)
+        monkeypatch.setattr(setup, "asset_for", lambda os_id: TEST_ASSET)
+        real_state = install_mod.install_state
+
+        def state_then_finish(home, **kw):  # type: ignore[no-untyped-def]
+            state = real_state(home, **kw)
+            progress.running = False  # the install thread ends right here
+            return state
+
+        monkeypatch.setattr(install_mod, "install_state", state_then_finish)
+        doc = setup.get_setup_status(tmp_path)
+        assert doc["state"] == setup.INSTALLING, doc
+
     def test_status_never_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(setup, "_keystone", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
         doc = setup.get_setup_status("/nonexistent")

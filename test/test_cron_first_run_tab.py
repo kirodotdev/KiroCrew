@@ -363,23 +363,27 @@ class TestPreCreateGuard:
         state = _make_state()
         job = self._arm_lifecycle(_make_job())
 
+        import threading
+
+        loop = asyncio.get_running_loop()
         started = asyncio.Event()
+        released = threading.Event()
 
         def _hang(*a, **k):
             # read_messages runs off-loop via prefetch; block it until cancelled.
-            started.set()
-            # A short sync sleep keeps the await pending long enough to cancel.
-            import time as _time
-
-            _time.sleep(0.05)
+            loop.call_soon_threadsafe(started.set)
+            assert released.wait(30), "the test never released the read"
             return []
 
         state.conversation_log.read_messages.side_effect = _hang
         task = asyncio.ensure_future(_pre_create_cron_slot(state, job))
-        await started.wait()
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        try:
+            await asyncio.wait_for(started.wait(), 30)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            released.set()
 
         assert (
             job.run_never_started is True

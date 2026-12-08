@@ -72,6 +72,11 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import _facade_mirror
+from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    STOP_CLASS_CANCELLED,
+    STOP_CLASS_SUCCEEDED,
+    classify_stop_reason,
+)
 from kiro_crew.constants import (
     DENY_CAUSE_APPROVAL_TIMEOUT,
     split_trailing_protocol_suffix,
@@ -91,9 +96,10 @@ from kiro_crew.discord.renderer_approval import DiscordApprovalDecider, approval
 from kiro_crew.discord.renderer_components import (
     _STYLE_DANGER,
     _STYLE_SUCCESS,
-    build_option_components,
+    build_option_rows,
     build_stop_components,
     register_stop_turn,
+    retire_option_selects,
     retire_stop_turn,
 )
 from kiro_crew.discord.renderer_text import (
@@ -160,6 +166,8 @@ logger = logging.getLogger("kiro_crew.discord.renderer")
 #: Sent in place of a length-rotation part that could not be delivered, so the
 #: parts on either side of the gap do not read as one continuous answer.
 LOST_PART_NOTICE = "Part of this reply may not have been delivered."
+#: The stop classes a turn reads as done on; every other class closes as failed.
+_ENDED_WELL = frozenset({STOP_CLASS_SUCCEEDED, STOP_CLASS_CANCELLED})
 
 _UPLOAD_LIMITS = ExtractLimits(
     max_files=DISCORD_MAX_FILES_PER_MESSAGE,
@@ -334,9 +342,7 @@ class DiscordRenderer(Renderer):
         # near-limit answer with over-cap options seals past the transport cap.
         await self._rotate_on_length()
         components = (
-            build_option_components(opts, session_provenance_tag(self._session_key))
-            if opts
-            else None
+            build_option_rows(opts, session_provenance_tag(self._session_key)) if opts else None
         )
         sealed = bool(self._segment_text().strip()) or components is not None
         await self._seal_rotated_part(components=components, extract_uploads=True)
@@ -588,10 +594,13 @@ class DiscordRenderer(Renderer):
         A length rotation and a steer boundary both drop the part's text once it is
         sealed and move on, so a part whose every send failed is gone for good while
         the parts after it still go out. Without a mark the reader sees the parts on
-        either side of the gap as one continuous answer. A part with nothing to send
-        attempts nothing and gets no mark; a part whose fallback send landed is
-        delivered and gets none. ``components`` and ``extract_uploads`` pass through
-        to :meth:`_seal_current`; a steer seal is semantic, so it extracts.
+        either side of the gap as one continuous answer. The final seal drops its part
+        too, as the turn ends, and a lost last part leaves the parts above it, or a
+        live bubble stopped mid-sentence, reading as the whole answer. A part with
+        nothing to send attempts nothing and gets no mark; a part whose fallback send
+        landed is delivered and gets none. ``components`` and ``extract_uploads`` pass
+        through to :meth:`_seal_current`; a steer seal and the final seal are
+        semantic, so they extract.
 
         The notice is not counted as a delivery: ``delivery_failed`` stays about
         whether any of the reply reached the reader.
@@ -1355,7 +1364,11 @@ class DiscordRenderer(Renderer):
         # raise or cancellation in the finalization below can skip it.
         retire_stop_turn(self._stop_nonce)
         self._stop_typing()
-        ok = stop_reason != "error"
+        # Only a succeeded or cancelled stop reads as done. Every other class is a
+        # failure: the ``error:`` family the ACP layer synthesises (a tool stall,
+        # a pipe death), a refusal, the limit and timeout stops, and the bare
+        # ``error`` this renderer's own teardown passes.
+        ok = classify_stop_reason(stop_reason).name in _ENDED_WELL
         if self._ladder is not None:
             self._ladder.finalize(error=not ok)
         # Reasoning that arrived without any answer text still belongs to the
@@ -1376,9 +1389,7 @@ class DiscordRenderer(Renderer):
         self._buf = []
         self._delivery_text = body_text
         components = (
-            build_option_components(opts, session_provenance_tag(self._session_key))
-            if opts
-            else None
+            build_option_rows(opts, session_provenance_tag(self._session_key)) if opts else None
         )
         # No-rotation fallback: steers were injected but no marker rotated —
         # prepend one summary chip so they're still shown. The chip is the USER's
@@ -1404,8 +1415,11 @@ class DiscordRenderer(Renderer):
             # `_seal_current` posts nothing for it. The driver's verdict is the
             # authority on "the whole turn had no text" -- when it holds one,
             # this is the only chance to say so, and the dispatcher is about to
-            # record the notice as posted.
-            if self._seal_count > 0 and components is None and not self.empty_turn_notice:
+            # record the notice as posted. A turn that failed (an ``error:`` stop
+            # such as a tool stall included) is not carried: the live bubble its
+            # `🔧 {tool}…` frame opened gets the failure text below.
+            carried = self._seal_count > 0 and components is None and not self.empty_turn_notice
+            if carried and ok:
                 await self._maybe_send_redaction_notice()
                 return
             # The driver's verdict first: a turn that CLOSED with no text is
@@ -1476,7 +1490,7 @@ class DiscordRenderer(Renderer):
         # by construction, which is what this snapshot is for; the canonical text
         # history and the transcript read is untouched.
         self._delivery_text = self._with_turn_footer(self._segment_text())
-        await self._seal_current(components=components)
+        await self._seal_rotated_part(components=components, extract_uploads=True)
         await self._maybe_send_redaction_notice()
 
     def bind_context_source(self, provider: "LLMProvider | None") -> None:
@@ -1484,8 +1498,13 @@ class DiscordRenderer(Renderer):
 
         Bound by the dispatcher once the session exists; read at turn END, so
         the chip reports the window as the user leaves it, not as it started.
+
+        Bound once the turn holds the session, which is also when this turn
+        supersedes the choice menus the session's last answer offered: a turn
+        that waited for the session retires menus the turn before it posted.
         """
         self._context_source = provider
+        retire_option_selects(session_provenance_tag(self._session_key))
 
     def _limit(self) -> int:
         # Leave headroom below the 2000-char cap for the chip/footer overhead
@@ -1602,23 +1621,39 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.discord.renderer_components import (  # noqa: F401
         _BUTTON_LABEL_CHARS,
         _BUTTONS_PER_ROW,
+        _BUTTONS_WITH_SELECT,
         _FULL_CHOICE_MAX_CHARS,
         _FULL_CHOICES,
         _FULL_CHOICES_LOCK,
         _FULL_CHOICES_MAX,
         _MAX_ACTION_ROWS,
         _MAX_BUTTONS,
+        _OPTION_SELECTS,
+        _OPTION_SELECTS_LOCK,
+        _OPTION_SELECTS_MAX,
+        _SELECT_LABEL_CHARS,
+        _SELECT_OPTIONS_MAX,
         _STOP_TURNS,
         _STOP_TURNS_LOCK,
         _STOP_TURNS_MAX,
         _STYLE_PRIMARY,
         _STYLE_SECONDARY,
+        MAX_OPTION_CHOICES,
+        SELECT_ANSWERED,
+        SELECT_INVALID,
+        SELECT_PREFIX,
+        SELECT_STALE,
         STOP_PREFIX,
         _choice_ref,
+        _OptionSelect,
+        _register_option_select,
         _remember_full_choice,
+        _select_label,
         build_model_components,
+        build_option_components,
         full_choice_text,
         stop_turn_target,
+        take_option_select,
     )
     from kiro_crew.discord.renderer_status import (  # noqa: F401
         _TYPING_REFRESH_S,

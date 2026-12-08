@@ -26,7 +26,9 @@ from kiro_crew import embeddings
 from kiro_crew import history_vectors_fill as fill
 from kiro_crew import history_vectors_index as chunking
 from kiro_crew import history_vectors_search as meaning
+from kiro_crew._sqlite_compat import fts5_available
 from kiro_crew.history import ConversationLog
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 @pytest.fixture
@@ -890,3 +892,35 @@ class TestSurfaces:
         assert top.label == RELATED_MARKER + top.title
         assert not top.title.startswith(RELATED_MARKER), "a resume notice quotes the bare title"
         assert note == "Meaning search is still indexing some sessions."
+
+
+@pytest.mark.skipif(not fts5_available(), reason="SQLite without FTS5")
+def test_the_route_reads_an_indexed_keyword_top_from_the_index(
+    tmp_path: Path, leg_on: _Embedder, monkeypatch: pytest.MonkeyPatch
+):
+    """The search drops an indexed session's fold memo, so the route must not refold it."""
+    from kiro_crew import history_search
+
+    monkeypatch.setattr(history_search, "_INDEX_QUIET_WINDOW_SECS", 0.0)
+    _corpus(tmp_path)
+    _build(tmp_path)
+    log = ConversationLog(base_dir=tmp_path)
+    projection = log._catalog_projection
+    try:
+        assert projection.backfill_index(budget_secs=FALLBACK_TIMEOUT_SECS)["remaining"] == 0
+        folded: list[str] = []
+        real = projection._folded_content
+
+        def counting(key: str) -> tuple[int, str]:
+            folded.append(key)
+            return real(key)
+
+        monkeypatch.setattr(projection, "_folded_content", counting)
+        for _ in range(2):
+            rows = log.search_sessions("pipeline")
+            assert rows[0]["key"] == "ship"
+        assert getattr(rows, "semantic", None) is not None
+        assert folded == []
+    finally:
+        projection.vector_leg.release()
+        projection.search_index.close()

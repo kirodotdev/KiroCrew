@@ -18,6 +18,7 @@ import logging
 import re
 from typing import Any, Callable, Optional
 
+from kiro_crew import platform_compat
 from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key
 from kiro_crew.dashboard.state import (
@@ -57,16 +58,44 @@ def _fallback_slot_at_cap(state: DashboardState, run_id: str) -> bool:
 # Matches absolute POSIX paths to a file with an extension (artifacts a workflow
 # may have written, e.g. "/home/u/report.md"). Conservative: absolute only, must
 # have a dotted file extension, so prose rarely false-matches. `+` reads like `-`:
-# a temp dir or a `C++` folder holds it.
-_PATH_RE = re.compile(r"(?<![\w./])(/[\w.+\-]+(?:/[\w.+\-]+)+\.[A-Za-z0-9]{1,8})\b")
+# a temp dir or a `C++` folder holds it. A path right after `~`, `}` or `)` is
+# relative to a home or a variable (`~/r.md`, `${HOME}/r.md`, `$(pwd)/r.md`): the
+# first branch takes it with no group up to a space, quote, bracket, `,`, `;` or
+# `|`, so the caller skips it and the scan never starts again inside it
+# (`~/C++/notes/q3.md` and `~/a@b/q3.md` are not `/notes/q3.md` or `/q3.md`).
+_PATH_RE = re.compile(
+    r"(?:[~})]/[^\s'\"`()\[\]{}<>,;|]*"
+    r"|(?<![\w./])(/[\w.+\-]+(?:/[\w.+\-]+)+\.[A-Za-z0-9]{1,8})\b)"
+)
+# The Windows spelling, read on a Windows gateway only: a drive-letter path
+# (`C:\work\Q3 plans\report.md`, `C:/Program Files (x86)/app/r.md`). Folder names
+# may hold a space between words and parentheses; `~` is a short name (`RUNNER~1`).
+# The folder loop is greedy, so a folder holding a dot (`v1.2.3`, `Node.js Projects`)
+# stays inside the path, and it gives folders back until a file fits: prose after a
+# file (`and/or`, `km/h`) never drops it. A folder word cannot end in a dot, as on
+# Windows, so `notes.md. Next see docs\x.md` ends at `notes.md`. The cost:
+# `C:\a\x.py and test\y.py` reads as one path, since it has a folder's shape. A file
+# name with a space is not read: it cannot be told from prose that names a file
+# further on. The POSIX branch never starts right after a drive colon (a lone
+# letter, not the end of a word such as `Output:`), so a drive path this grammar
+# rejects (or `https://host/C:/x/y.md`) is not listed as the `/x/y.md` that opens
+# nothing.
+_WINDOWS_PATH_RE = re.compile(
+    r"(?<![\w./\\])([A-Za-z]:[\\/]"
+    r"(?:[\w.+\-~()]*[\w+\-~()](?: [\w.+\-~()]*[\w+\-~()])*[\\/])*"
+    r"[\w.+\-~]+\.[A-Za-z0-9]{1,8})(?![\w+\-~\\/]|\.[\w+\-~])"
+    r"|(?<!\b[A-Za-z]:)" + _PATH_RE.pattern
+)
 
 
 def _collect_artifact_paths(value: object, out: list[str]) -> None:
     """Walk a JSON-able result collecting file-path-like strings (artifacts)."""
     if isinstance(value, str):
-        for m in _PATH_RE.findall(value):
-            if m not in out:
-                out.append(m)
+        pattern = _WINDOWS_PATH_RE if platform_compat.IS_WINDOWS else _PATH_RE
+        for m in pattern.finditer(value):
+            path = next((g for g in m.groups() if g), None)
+            if path and path not in out:
+                out.append(path)
     elif isinstance(value, dict):
         for v in value.values():
             _collect_artifact_paths(v, out)
@@ -98,6 +127,15 @@ def _summarize(snapshot: dict) -> str:
             body, fence = json.dumps(result, indent=2, default=str), "json"
         except Exception:  # noqa: BLE001
             body, fence = str(result), "text"
+        if fence == "json":
+            try:
+                # Non-ASCII text reads as written and counts once against the cap.
+                shown = json.dumps(result, indent=2, default=str, ensure_ascii=False)
+                # A lone surrogate is not valid UTF-8, so that result keeps its \u escapes.
+                shown.encode("utf-8")
+                body = shown
+            except Exception:  # noqa: BLE001
+                pass
         if len(body) <= _MAX_RESULT_CHARS:
             lines.append(f"\nResult:\n```{fence}\n{body}\n```")
         else:

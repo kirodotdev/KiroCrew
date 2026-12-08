@@ -59,6 +59,9 @@ class _Transport:
         self.sent.append((conversation_id, text, thread_id))
         return self._ids.pop(0) if self._ids else "MSG"
 
+    async def send_markdown(self, conversation_id: str, text: str, thread_id: Any = None) -> str:
+        return await self.send_message(conversation_id, text, thread_id)
+
     async def resolve_configured_target(self, target_id: str) -> Any:
         return None
 

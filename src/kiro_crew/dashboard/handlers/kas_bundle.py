@@ -31,7 +31,10 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.dashboard.handlers._shared import _owner_denial_response
-from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+from kiro_crew.dashboard.handlers.source_providers import (
+    is_host_owner_dashboard_request,
+    is_owner_dashboard_request,
+)
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -172,30 +175,47 @@ def _sign_in_moves_to_engine() -> bool:
     return kas and kas_bundle.crew_sign_in_moves_to_bundle()
 
 
+def _reply_fields(app: web.Application, *, owner: bool, host_owner: bool) -> dict[str, Any]:
+    """Blocking: the whole reply, from one read of kiro-cli's sign-in store.
+
+    Each sign-in question below reads that store, and each read writes a
+    synchronous SEL audit row; the dashboard polls this reply, so the questions
+    share one read (``lts_sign_in.one_kiro_cli_store_read``).
+    """
+    from kiro_crew.agent_sdk.engine_sign_in import API_KEY, engine_sign_in
+    from kiro_crew.lts_sign_in import one_kiro_cli_store_read
+
+    with one_kiro_cli_store_read():
+        payload = _status_payload(app)
+        # Owner gate: this is the Crew's state, which a teammate's Overview reads
+        # too. Signing in on it is the machine owner's
+        # (``kas_login._require_machine_owner``), so the dashboard offers a
+        # teammate no sign-in for it.
+        payload["chat_needs_sign_in"] = owner and _chat_needs_sign_in()
+        # Owner only as well: which sign-in this host's chats run on is the owner's
+        # to see. warn=False: the dashboard polls this.
+        signin = engine_sign_in(warn=False) if owner else None
+        payload["api_key_in_use"] = signin is not None and signin.kind == API_KEY
+        payload["api_key_ignored"] = signin is not None and signin.key_ignored
+        # Machine owner only: it feeds nothing but sign-in offers.
+        payload["sign_in_moves_to_engine"] = (
+            host_owner and not payload["chat_needs_sign_in"] and _sign_in_moves_to_engine()
+        )
+    return payload
+
+
 async def _reply_payload(request: web.Request) -> dict[str, Any]:
     """The status both routes answer with, so every reply carries every field.
 
     The dashboard stores either reply in one cache entry: an install reply that
     left ``chat_needs_sign_in`` out would hide the chat's sign-in mid-flow.
     """
-    from kiro_crew.agent_sdk.engine_sign_in import API_KEY, engine_sign_in
-
-    payload = await asyncio.to_thread(_status_payload, request.app)
-    # Owner only: signing in is an owner action (``kas_login._require_owner``),
-    # so a prompt to sign in is no use to anyone else.
-    owner = is_owner_dashboard_request(request)
-    payload["chat_needs_sign_in"] = owner and (await asyncio.to_thread(_chat_needs_sign_in))
-    # Owner only as well: which sign-in this host's chats run on is the owner's to see.
-    # warn=False: the dashboard polls this.
-    signin = await asyncio.to_thread(engine_sign_in, warn=False) if owner else None
-    payload["api_key_in_use"] = signin is not None and signin.kind == API_KEY
-    payload["api_key_ignored"] = signin is not None and signin.key_ignored
-    payload["sign_in_moves_to_engine"] = (
-        owner
-        and not payload["chat_needs_sign_in"]
-        and (await asyncio.to_thread(_sign_in_moves_to_engine))
+    return await asyncio.to_thread(
+        _reply_fields,
+        request.app,
+        owner=is_owner_dashboard_request(request),
+        host_owner=is_host_owner_dashboard_request(request),
     )
-    return payload
 
 
 async def api_kas_bundle_status(request: web.Request) -> web.Response:

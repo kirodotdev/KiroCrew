@@ -135,3 +135,24 @@ describe('CommentsSidebar resolved toggle', () => {
     expect(screen.getByText('settled thread')).toBeInTheDocument()
   })
 })
+
+describe('CommentsSidebar comments an app wrote', () => {
+  it('names the author as from an app, never the stored author, and shows the text as plain text', () => {
+    const body = '<img src=x onerror="alert(1)"> **bold** <mcwidget>x</mcwidget>'
+    const { container } = render(
+      <CommentsSidebar comments={[mk({ id: 'p', thread_id: 'p', author: 'app', body, from_app: true })]} {...base()} />,
+    )
+    expect(screen.getByText('From an app')).toBeInTheDocument()
+    expect(screen.queryByText('app')).toBeNull()
+    expect(screen.getByText(body)).toBeInTheDocument()
+    expect(container.querySelector('img')).toBeNull()
+    expect(container.querySelector('strong')).toBeNull()
+    expect(container.querySelector('iframe')).toBeNull()
+  })
+
+  it('leaves a person\'s comment under their own name', () => {
+    render(<CommentsSidebar comments={[mk()]} {...base()} />)
+    expect(screen.getByText('alex')).toBeInTheDocument()
+    expect(screen.queryByText('From an app')).toBeNull()
+  })
+})

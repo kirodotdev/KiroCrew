@@ -23,7 +23,7 @@ type Settlement = Pick<SharedDecision, 'decision_id' | 'revision'>
 const settlementKey = (d: Settlement) => `${d.decision_id}@${d.revision}`
 const forCard = (d: Settlement, id: string) => d.decision_id === `question:${id}` || d.decision_id.endsWith(`:${id}`)
 
-export function useResolvedElsewhere(sessionKey: string | null, enabled: boolean, viewerId: string, cards: readonly string[], onSettled: (line: string, decision: SharedDecision) => void) {
+export function useResolvedElsewhere(sessionKey: string | null, enabled: boolean, viewerIds: readonly string[], cards: readonly string[], onSettled: (line: string, decision: SharedDecision) => void) {
   const items = useSessionDecisions(enabled ? sessionKey : null, false).data?.items
   const latest = useRef(items)
   latest.current = items
@@ -41,16 +41,16 @@ export function useResolvedElsewhere(sessionKey: string | null, enabled: boolean
     }
   }, [sessionKey, shownKey])
   useEffect(() => {
-    if (!sessionKey || !items || !viewerId || state.current.key !== sessionKey) return
+    if (!sessionKey || !items || viewerIds.length === 0 || state.current.key !== sessionKey) return
     const { shown, reported } = state.current
     for (const d of items) {
       if (d.state !== 'resolved' || reported.has(settlementKey(d))) continue
       if (!Array.from(shown).some(id => forCard(d, id))) continue
       reported.add(settlementKey(d))
-      if (d.settled_by === 'host' || !d.responder || isUnknownPrincipal(d.responder) || d.responder.id === viewerId) continue
+      if (d.settled_by === 'host' || !d.responder || isUnknownPrincipal(d.responder) || viewerIds.includes(d.responder.id)) continue
       if (d.kind === 'question' && d.outcome !== 'answered') continue
-      report.current(resolvedByLine(d, viewerId), d)
+      report.current(resolvedByLine(d, viewerIds), d)
     }
-  }, [sessionKey, items, viewerId])
+  }, [sessionKey, items, viewerIds])
   return useCallback((d: Settlement) => { state.current.reported.add(settlementKey(d)) }, [])
 }

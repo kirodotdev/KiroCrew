@@ -165,6 +165,38 @@ def clean_url(url: object) -> str:
     return kept[:MAX_URL_CHARS]
 
 
+def shown_title(title: str, url: object) -> str:
+    """*title* as the live card may show it.
+
+    Chrome titles a page that has no title of its own with its address, query
+    included, so a form sent with GET puts its fields (a password among them) in
+    the title. Such a title starts with the page's host, or ``https://`` and the
+    host, and a ``/``: it is shown as the address :func:`clean_url` keeps, with
+    ``http://`` left out as Chrome leaves it out. Any other title is the page's
+    own and is kept.
+    """
+    kept = clean_url(url)
+    scheme, sep, rest = kept.partition("://")
+    host = rest.split(_URL_SEP, 1)[0]
+    if not sep or not host:
+        return title
+    # Chrome titles an internationalized host in Unicode, not its "xn--" form.
+    labels = []
+    for label in host.split("."):
+        name, colon, port = label.partition(":")
+        if name.startswith("xn--"):
+            try:
+                name = name[4:].encode("ascii").decode("punycode")
+            except UnicodeError:
+                pass
+        labels.append(name + colon + port)
+    hosts = {host, ".".join(labels)}
+    lowered = title.lower()
+    if not any(lowered.startswith((f"{h}/", f"{scheme}://{h}/")) for h in hosts):
+        return title
+    return rest if scheme == "http" else kept
+
+
 def sanitize_args(op: str, args: Mapping[str, Any] | None, *, secret: bool = False) -> dict:
     """The op's args as they may be kept: allowlisted, bounded, secrets as a length.
 

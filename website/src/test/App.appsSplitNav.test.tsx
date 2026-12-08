@@ -135,10 +135,10 @@ describe('App Store split — route resolution', () => {
   })
 
   it('/apps/detail/:name and /apps/migrate/:name keep working unchanged', async () => {
-    const { unmount } = renderAt('/apps/detail/code-review-sage')
+    const { unmount } = renderAt('/apps/detail/issue-radar')
     await waitFor(() => expect(screen.getByTestId('app-detail-page')).toBeInTheDocument(), LAZY_ROUTE_CHUNK)
     unmount()
-    renderAt('/apps/migrate/code-review-sage')
+    renderAt('/apps/migrate/issue-radar')
     await waitFor(() => expect(screen.getByTestId('migration-page')).toBeInTheDocument(), LAZY_ROUTE_CHUNK)
   })
 
@@ -164,12 +164,12 @@ describe('App Store split — sidebar active states', () => {
   })
 
   it('/apps/detail/* and /apps/migrate/* light Discover (storefront flows)', async () => {
-    const { unmount } = renderAt('/apps/detail/code-review-sage')
+    const { unmount } = renderAt('/apps/detail/issue-radar')
     await waitFor(() => expect(navRow('Discover')).toBeInTheDocument())
     expect(isActive(navRow('Discover'))).toBe(true)
     expect(isActive(navRow('Library'))).toBe(false)
     unmount()
-    renderAt('/apps/migrate/code-review-sage')
+    renderAt('/apps/migrate/issue-radar')
     await waitFor(() => expect(navRow('Discover')).toBeInTheDocument())
     expect(isActive(navRow('Discover'))).toBe(true)
   })

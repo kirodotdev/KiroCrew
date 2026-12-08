@@ -938,11 +938,15 @@ def apply(member: str, body: Any) -> dict[str, Any]:
     return apply_reporting(member, body)[0]
 
 
-def apply_reporting(member: str, body: Any) -> tuple[dict[str, Any], bool, dict[str, Any]]:
+def apply_reporting(
+    member: str, body: Any, *, caller: str = "owner", source: str = "dashboard"
+) -> tuple[dict[str, Any], bool, dict[str, Any]]:
     """:func:`apply`, plus whether the file's hooks, permissions or tool settings
     changed, so the caller reloads the crewmate's live workers onto them, and
     the ``mcpServers`` entries the add wrote, by name, so it can route them
-    through the MCP gateway."""
+    through the MCP gateway. *caller* and *source* name who made the add on its
+    Security Event Log row: the owner from the dashboard, or an app adding one of
+    its own agents to its own Bot (``app_members_agent``)."""
     from kiro_crew import mate_approval_revocations as revocations
     from kiro_crew.agent import agents_spec_lock
     from kiro_crew.atomic_write import atomic_write
@@ -974,10 +978,10 @@ def apply_reporting(member: str, body: Any) -> tuple[dict[str, Any], bool, dict[
         from kiro_crew.sel import sel
 
         sel().log_api_access(
-            caller="owner",
+            caller=caller,
             operation="member_worker_kit.add",
             outcome="success",
-            source="dashboard",
+            source=source,
             resources=member,
         )
     except Exception:  # noqa: BLE001 - the audit must not undo a landed write

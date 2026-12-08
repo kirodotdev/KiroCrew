@@ -528,9 +528,7 @@ def test_each_owner_names_the_fields_it_writes_and_reads(owner: str) -> None:
     assert _listed(doc, r"class attributes of\s+``ConversationLog``") == registries
 
 
-# --------------------------------------------------------------------------- #
 # ``type(self).<registry>`` reads the class's object only while no subclass binds its own.
-# --------------------------------------------------------------------------- #
 
 
 def _class_names_binding_registries(source: str) -> list[str]:
@@ -627,9 +625,7 @@ def test_no_subclass_binds_its_own_registry() -> None:
         assert not _REGISTRIES & set(vars(sub)), f"{sub.__qualname__} binds a registry"
 
 
-# --------------------------------------------------------------------------- #
 # Identity: the logger and the moved classes.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("owner", history._OWNERS)
@@ -658,9 +654,7 @@ def test_every_moved_exception_is_one_class_named_through_the_facade() -> None:
     assert issubclass(history.TranscriptBusy, history.TranscriptWithheld)
 
 
-# --------------------------------------------------------------------------- #
 # A write through the facade reaches every owner that binds the name.
-# --------------------------------------------------------------------------- #
 
 
 def _reads(module: ModuleType) -> set[str]:

@@ -70,9 +70,12 @@ def config_read_buffer_limit() -> int:
     a launch over.
     """
     try:
-        from kiro_crew.config.loader import _raw_config
+        from kiro_crew.config.loader import _raw_config, config_local_path, read_merged_config_files
+        from kiro_crew.config.resolution import _deep_merge
 
-        cfg_val = (_raw_config().get("mcp_gateway") or {}).get("read_buffer_limit_bytes")
+        # config.local.json merged over config.json, as the loader reads them.
+        merged = _deep_merge(_raw_config(), read_merged_config_files(config_local_path()))
+        cfg_val = (merged.get("mcp_gateway") or {}).get("read_buffer_limit_bytes")
         if isinstance(cfg_val, int) and not isinstance(cfg_val, bool) and cfg_val >= 1024:
             return cfg_val
     except Exception:

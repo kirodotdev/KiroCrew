@@ -207,6 +207,67 @@ async def test_send_handler_maps_a_busy_transcript_to_the_retryable_503(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_send_handler_maps_an_unreadable_archive_to_an_audited_503(monkeypatch):
+    """A rotated archive that will not read sends nothing and answers a coded,
+    audited retry instead of an uncoded 500."""
+    from kiro_crew.dashboard import handlers_instances as hi
+    from kiro_crew.dashboard import session_transfer as st
+
+    monkeypatch.setattr(
+        hi.KiroCrewConfig,
+        "load",
+        staticmethod(lambda: SimpleNamespace(instances=SimpleNamespace(enabled=True))),
+    )
+    audits: list = []
+    monkeypatch.setattr(hi, "_audit", lambda *a, **kw: audits.append((a, kw)))
+
+    class _Log(_PersistentLine):
+        def read_messages_chained(self, _key):
+            return list(MSGS)
+
+        def derive_messages_chained_full_with_keys(self, _key):
+            raise OSError("rotated segment s1.jsonl could not be stat'd")
+
+    slot = _slot(MSGS)
+    slot.key = "slot-1"
+
+    async def _save(_state, s, best_effort=True):
+        return True
+
+    monkeypatch.setattr(st, "save_slot_off_loop", _save)
+    sent: list = []
+
+    class _Mgr:
+        async def send_session_bundle(self, _id, bundle, **_kw):
+            sent.append(bundle)
+            return True, {"key": "remote-1"}
+
+    state = SimpleNamespace(
+        _slots={"slot-1": slot},
+        conversation_log=_Log(),
+        instances_manager=_Mgr(),
+        instances_registry=SimpleNamespace(get=lambda _i: SimpleNamespace(id="peer")),
+        owner_id="owner",
+    )
+    request = _OwnerReq(
+        app={"state": state},
+        match_info={"id": "peer"},
+        headers={},
+        json=_async_value({"slot": "slot-1"}),
+    )
+
+    resp = await hi.api_instances_send_session(request)
+
+    assert resp.status == 503, resp.body
+    assert json.loads(resp.body)["code"] == "transfer_snapshot_unstable"
+    assert sent == []
+    assert (
+        ("send_session", "failure"),
+        {"request_id": "peer", "error": "transcript unreadable"},
+    ) in audits
+
+
+@pytest.mark.asyncio
 async def test_send_handler_rechecks_the_privacy_line_before_the_request(monkeypatch):
     """A line that tightens after the pre-send check, while the body serialises,
     is caught by the recheck the send runs just before the request."""

@@ -65,9 +65,7 @@ def _removal_warnings(caplog, held: Path) -> int:
     )
 
 
-# ---------------------------------------------------------------------------
 # transcribe_audio
-# ---------------------------------------------------------------------------
 
 
 class TestTranscribeAudio:
@@ -745,9 +743,7 @@ class TestTranscribeAudio:
         assert await transcribe_audio(str(audio), cfg) == "Hola mundo"
 
 
-# ---------------------------------------------------------------------------
 # Unsupported format rejection for Transcribe
-# ---------------------------------------------------------------------------
 
 
 class TestTranscribeFormatValidation:
@@ -761,9 +757,7 @@ class TestTranscribeFormatValidation:
         assert result is None
 
 
-# ---------------------------------------------------------------------------
 # _ProfileCredentialResolver null check (Fix #4)
-# ---------------------------------------------------------------------------
 
 
 class TestProfileCredentialResolver:
@@ -829,9 +823,7 @@ class TestProfileCredentialResolver:
         session.get_credentials.assert_called_once()
 
 
-# ---------------------------------------------------------------------------
 # AWS Transcribe temp-file ownership
-# ---------------------------------------------------------------------------
 
 
 class TestTranscribeAwsTempOwnership:

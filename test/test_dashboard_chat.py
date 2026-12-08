@@ -1337,7 +1337,7 @@ class TestFallbackServedTurnAttribution:
 
     @pytest.mark.asyncio
     async def test_non_fallback_turn_still_records_the_slot_model(self, tmp_path, monkeypatch):
-        """With no fallback active the row keeps recording the slot's own model."""
+        """With no fallback active, a pin the session serves is the row's model."""
         from kiro_crew.acp.types import TurnUsage
         from kiro_crew.dashboard.chat import _run_chat
         from kiro_crew.dashboard.handlers import usage as usage_mod
@@ -1351,7 +1351,11 @@ class TestFallbackServedTurnAttribution:
             yield LLMEvent(kind=EVENT_COMPLETE, usage=TurnUsage(credits=4.0))
 
         state = self._make_state(tmp_path, monkeypatch)
-        client, _handle = _deep_chain_client(_stream)
+        # The session advertises and serves the pin, so the spawn does not
+        # withhold it.
+        client, _handle = _deep_chain_client(
+            _stream, primary="pinned-model", advertised=("pinned-model", "fallback-model")
+        )
         self._wire_sessions(state, client)
         slot = state.get_or_create_slot("s1")
         slot._titled = True

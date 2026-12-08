@@ -34,7 +34,11 @@ machine owner every Bot (``crew_api_bots``). ``/v1/crew/bots/{bot_id}/goals`` an
 ``/v1/crew/bots/{bot_id}/reports`` read one of those Bots (``crew_api_bot_goals``).
 ``/v1/crew/artifacts`` creates and lists artifacts and ``/v1/crew/artifacts/{artifact_id}``
 reads one, for the machine owner and for an app credential, which sees only what its
-own grant created (``crew_api_artifacts``).
+own grant created (``crew_api_artifacts``). ``PATCH`` and ``DELETE`` of one artifact and
+its ``/versions`` keep that rule (``crew_api_artifact_changes``), and so do its
+``/comments`` (``crew_api_artifact_comments``). ``/v1/crew/chats`` lists the user's
+dashboard chats as metadata to the machine owner and to an app credential whose grant
+holds the chat list scope (``crew_api_chats``).
 """
 
 from __future__ import annotations
@@ -44,8 +48,19 @@ from aiohttp import web
 from kiro_crew.dashboard import (
     crew_api_approvals,
     crew_api_conversations,
+    crew_api_grant_changes,
     crew_api_grant_requests,
+    crew_api_idempotency,
     handlers,
+)
+from kiro_crew.dashboard.crew_api_artifact_changes import (
+    api_artifact_delete,
+    api_artifact_update,
+    api_artifact_versions,
+)
+from kiro_crew.dashboard.crew_api_artifact_comments import (
+    api_artifact_comments_create,
+    api_artifact_comments_list,
 )
 from kiro_crew.dashboard.crew_api_artifacts import (
     api_artifact_create,
@@ -54,6 +69,8 @@ from kiro_crew.dashboard.crew_api_artifacts import (
 )
 from kiro_crew.dashboard.crew_api_bot_goals import api_bot_goals, api_bot_reports
 from kiro_crew.dashboard.crew_api_bots import api_bots
+from kiro_crew.dashboard.crew_api_chat_names import PATH as CHATS_PATH
+from kiro_crew.dashboard.crew_api_chats import api_chats
 from kiro_crew.dashboard.crew_api_conversation_lists import (
     api_conversation_items,
     api_conversation_list,
@@ -65,10 +82,7 @@ from kiro_crew.dashboard.crew_api_models import api_models
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_public_approvals import api_approval_list, api_approval_read
 from kiro_crew.dashboard.crew_api_response_cancel import api_response_cancel
-from kiro_crew.dashboard.crew_api_response_reads import (
-    api_response_input_items,
-    api_response_read,
-)
+from kiro_crew.dashboard.crew_api_response_reads import api_response_input_items, api_response_read
 from kiro_crew.dashboard.crew_api_response_records import STORE_KEY, ResponseStore
 from kiro_crew.dashboard.crew_api_responses import api_responses
 
@@ -96,6 +110,14 @@ def register(app: web.Application) -> None:
         "/v1/crew/owner/grants/{grant_id}",
         owner_route(crew_api_grant_requests.revoke_grant, "crew_api.grants.revoke"),
     )
+    app.router.add_patch(
+        "/v1/crew/owner/grants/{grant_id}",
+        owner_route(crew_api_grant_changes.update_grant, crew_api_grant_changes.UPDATE_OPERATION),
+    )
+    app.router.add_post(
+        "/v1/crew/owner/grants/{grant_id}/resume",
+        owner_route(crew_api_grant_changes.resume_grant, crew_api_grant_changes.RESUME_OPERATION),
+    )
     app.router.add_post(
         "/v1/crew/owner/grant-requests/{request_id}/decision",
         owner_route(crew_api_grant_requests.decide_grant_request, "crew_api.grant_requests.decide"),
@@ -113,6 +135,8 @@ def register(app: web.Application) -> None:
         owner_route(crew_api_approvals.decide_approval, "crew_api.approvals.decide"),
     )
     app.router.add_get("/v1/models", api_models)
+    # One store for the Idempotency-Key of every Public POST that reads it.
+    app[crew_api_idempotency.STORE_KEY] = crew_api_idempotency.IdempotencyStore()
     app.router.add_post("/v1/responses", api_responses)
     # One store for the four response routes: the records and the running turns.
     app[STORE_KEY] = ResponseStore()
@@ -145,6 +169,12 @@ def register(app: web.Application) -> None:
     app.router.add_get("/v1/crew/bots", api_bots)
     app.router.add_get("/v1/crew/bots/{bot_id}/goals", api_bot_goals)
     app.router.add_get("/v1/crew/bots/{bot_id}/reports", api_bot_reports)
+    app.router.add_get(CHATS_PATH, api_chats)
     app.router.add_get("/v1/crew/artifacts", api_artifact_list)
     app.router.add_post("/v1/crew/artifacts", api_artifact_create)
     app.router.add_get("/v1/crew/artifacts/{artifact_id}", api_artifact_read)
+    app.router.add_patch("/v1/crew/artifacts/{artifact_id}", api_artifact_update)
+    app.router.add_delete("/v1/crew/artifacts/{artifact_id}", api_artifact_delete)
+    app.router.add_get("/v1/crew/artifacts/{artifact_id}/versions", api_artifact_versions)
+    app.router.add_get("/v1/crew/artifacts/{artifact_id}/comments", api_artifact_comments_list)
+    app.router.add_post("/v1/crew/artifacts/{artifact_id}/comments", api_artifact_comments_create)

@@ -684,6 +684,48 @@ class TestServeLoopInProcess:
         assert [f["op"] for f in frames] == ["ready", "result"]
         assert frames[1]["recycle"] is True
 
+    def test_the_freed_heap_is_trimmed_after_each_answer_is_sent(
+        self, store, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("KIROCREW_RECALL_POOL_MAX_RSS_MB", raising=False)
+        out = io.BytesIO()
+        sent_before_trim: list[int] = []
+
+        def trim() -> bool:
+            sent_before_trim.append(sum(f["op"] == "result" for f in self._frames(out)))
+            return True
+
+        monkeypatch.setattr(platform_compat, "_malloc_trim", trim)
+        stdin = self._lines(
+            self._job(store, "nonsense", {}, 1), self._job(store, "nonsense", {}, 2)
+        )
+        assert rp._serve(stdin, out) == 0
+        assert sent_before_trim == [1, 2]
+
+    def test_a_child_without_a_trim_still_answers(
+        self, store, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("KIROCREW_RECALL_POOL_MAX_RSS_MB", raising=False)
+        # What ``_malloc_trim`` returns where there is no glibc (macOS, Windows, musl).
+        monkeypatch.setattr(platform_compat, "_malloc_trim", lambda: False)
+        stdin = self._lines(
+            self._job(store, "nonsense", {}, 1), self._job(store, "nonsense", {}, 2)
+        )
+        out = io.BytesIO()
+        assert rp._serve(stdin, out) == 0
+        results = [f for f in self._frames(out) if f["op"] == "result"]
+        assert [f["id"] for f in results] == [1, 2]
+
+    def test_a_recycling_child_exits_without_trimming(
+        self, store, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("KIROCREW_RECALL_POOL_MAX_RSS_MB", "1")
+        trims: list[bool] = []
+        monkeypatch.setattr(platform_compat, "_malloc_trim", lambda: trims.append(True))
+        out = io.BytesIO()
+        assert rp._serve(self._lines(self._job(store, "nonsense", {}, 1)), out) == 0
+        assert self._frames(out)[1]["recycle"] is True and trims == []
+
     def test_a_malformed_line_ends_the_loop(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("KIROCREW_RECALL_POOL_MAX_RSS_MB", raising=False)
         out = io.BytesIO()

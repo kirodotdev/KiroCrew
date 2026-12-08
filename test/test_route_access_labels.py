@@ -5,7 +5,8 @@ A label is an entry in ``kiro_crew.dashboard.route_access.ROUTES``. The baseline
 arrived. A route added without a label is in neither, and fails here.
 
 The live router is the one ``test_dashboard_route_table.py`` reads. A route an installed
-app registers at run time is not in it.
+app registers at run time is not in it, and neither is an app window route, which the
+gateway adds for each ``/app-windows/<app>/<name>.html`` file a frontend build holds.
 
 The routes named in the unit tests below are invented.
 """
@@ -78,8 +79,13 @@ async def test_every_registered_route_is_labelled_or_baselined(
     """Checked against one live router: ``_dashboard`` runs a full startup per use."""
     from test_dashboard_server_startup_coverage import _dashboard
 
+    from kiro_crew.dashboard import server
+
     # Development mode registers a route a default startup does not.
     monkeypatch.delenv("KIROCREW_DEV_MODE", raising=False)
+    # A local frontend build adds one route per app window file it holds. Those routes
+    # come from the files on disk, not from the code this table labels.
+    monkeypatch.setattr(server, "_DIST_DIR", tmp_path / "no-dist")
     async with _dashboard(tmp_path, monkeypatch) as (runner, _state, _spies):
         registered = {
             (route.method, route.resource.canonical)

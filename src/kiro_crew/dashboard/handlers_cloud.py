@@ -26,6 +26,7 @@ import functools
 import inspect
 import json
 import logging
+import shlex
 import sys
 import threading
 import time
@@ -61,9 +62,11 @@ from kiro_crew.platform.defaults import RecipientMoved
 from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
 from kiro_crew.platform.provisioner_listing import offered_provisioners
 from kiro_crew.sandbox import (
+    REMEDY_APPARMOR_USERNS,
     REMEDY_USERNS_CAP_ZERO,
     SandboxCeilingUnsealable,
     SandboxUnavailableError,
+    _bundled_cli_invocation,
 )
 from kiro_crew.sel import sel
 from kiro_crew.validation import ValidationError
@@ -431,6 +434,24 @@ async def _in_executor(func, *args):
     return await asyncio.get_event_loop().run_in_executor(None, func, *args)
 
 
+def _apparmor_fix_command() -> str:
+    """The install guide's fix for an AppArmor userns denial, for this launch.
+
+    ``service install`` attaches its profile to the kirocrew launcher, which an
+    AppImage launch never runs, and an AppImage puts no ``kirocrew`` on the
+    user's PATH. So an AppImage gets its bundled CLI by absolute path and
+    ``sandbox install-profile`` for the AppImage file, quoted for a shell, as the
+    sandbox's own refusal text names them.
+    """
+    from kiro_crew.service.apparmor import default_exec_path
+
+    appimage = default_exec_path()
+    if appimage is None:
+        return "kirocrew service install"
+    cli = _bundled_cli_invocation() or "kirocrew"
+    return f"{cli} sandbox install-profile --path {shlex.quote(appimage)}"
+
+
 def _sandbox_unavailable_response(
     op: str, exc: SandboxUnavailableError, what: str, *, request_id: str = ""
 ) -> web.Response:
@@ -450,7 +471,9 @@ def _sandbox_unavailable_response(
     sandbox. ``transient`` clears on a retry, and ``foreign_sandbox`` means an
     outer sandbox confines the gateway while the host's own sandbox is fine. A
     ``REMEDY_USERNS_CAP_ZERO`` remedy is named first, for any kind: the probe read
-    ``user.max_user_namespaces`` as 0, so no retry clears it.
+    ``user.max_user_namespaces`` as 0, so no retry clears it. A
+    ``REMEDY_APPARMOR_USERNS`` remedy carries its fix as ``fix_command``, for the
+    setup alert to offer as a command to copy.
     """
     logger.warning(
         "cloud %s: aws call refused by the sandbox (kind=%s, detail=%s); returning 503",
@@ -460,6 +483,7 @@ def _sandbox_unavailable_response(
     )
     _audit(op, "failure", request_id=request_id, error=f"sandbox_unavailable: {exc.detail}")
     not_sent = "nothing was sent to AWS and your credentials were not checked."
+    fix_command = None
     if exc.remedy == REMEDY_USERNS_CAP_ZERO:
         reason = (
             "user namespaces are disabled on this host (user.max_user_namespaces=0), so "
@@ -477,6 +501,13 @@ def _sandbox_unavailable_response(
             f"own sandbox for the aws command and {not_sent} Start the gateway "
             "outside that sandbox."
         )
+    elif exc.remedy == REMEDY_APPARMOR_USERNS:
+        fix_command = _apparmor_fix_command()
+        reason = (
+            "an AppArmor setting on this computer stops the sandbox for the aws "
+            f"command, so {not_sent} Run `{fix_command}` in a terminal (it asks "
+            "for your sudo password), then restart the gateway."
+        )
     else:
         reason = (
             f"this computer has no sandbox for the aws command, so {not_sent} "
@@ -489,6 +520,7 @@ def _sandbox_unavailable_response(
             "kind": exc.kind,
             "detail": exc.detail,
             "remedy": exc.remedy,
+            "fix_command": fix_command,
         },
         status=503,
     )

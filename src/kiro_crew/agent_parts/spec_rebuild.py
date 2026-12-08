@@ -485,9 +485,7 @@ def _reproject_holding_the_lock() -> None:
     """The body of :func:`reproject_for_ceiling_change`, run under ``_REPROJECT_LOCK``."""
     global _projected_ceiling_generation
     # The combined ceiling + profile token, read after re-statting the profiles directory.
-    governance_generation = _answer_generation_after_profile_poll
-
-    generation = governance_generation()
+    generation = _answer_generation_after_profile_poll()
     if _projected_ceiling_generation == generation and not _spec_hold_open():
         # A hold set after the baseline was seeded (the boot path's deferred
         # template pass) keeps an unchanged generation unprojected.
@@ -1384,13 +1382,12 @@ def ensure_agent_materialized(agent: str | None) -> bool:
 
 
 def _install_aim_capabilities() -> None:
-    """Write a bare ``kirocrew-lite`` agent config.
+    """Write the bare ``kirocrew-lite`` config and the tool-less ``kirocrew-guest`` config.
 
-    Symbol preserved for callers (``rebuild_agent_config``).  The previous
-    AIM-package install path is omitted on public installs (AIM is an
-    internal package manager); the generic ``kirocrew-lite`` fallback
-    config — used by the claude_code provider for cheap background work — is
-    still written.
+    Called by :func:`_install_sibling_specs`. A public install has no AIM
+    package to install (AIM is an internal package manager), so only these two
+    are written: the cheap background agent (auto-titles, compaction) and the
+    agent a non-operator sender talks to.
     """
     service_agents._install_lite_agent_fallback()
     service_agents._install_guest_agent()
@@ -1480,8 +1477,8 @@ def _write_heartbeat_spec(path: Path, main_path: Path, model: str) -> None:
 def sync_aim_packages() -> None:
     """No-op on public installs (AIM package manager absent).
 
-    Symbol preserved for callers (``rebuild_agent_config``).  AIM is an
-    internal agents/skills/plugins package manager; there is nothing
-    to sync across providers on a public install, so this returns immediately.
+    Called by :func:`_install_sibling_specs`. AIM is an internal
+    agents/skills/plugins package manager; there is nothing to sync across
+    providers on a public install, so this returns immediately.
     """
     return None

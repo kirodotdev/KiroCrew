@@ -158,4 +158,5 @@ for (const s of SCRIPTS) {
   group(`[i18n] ${s.argv[0]} (${tag}) — ${run.status === 0 ? 'ok' : `exit ${run.status}`}`, run.text)
 }
 
-process.exit(failed ? 1 : 0)
+// Not `process.exit()`: it can hang Node's exit while V8 still compiles in the background.
+process.exitCode = failed ? 1 : 0

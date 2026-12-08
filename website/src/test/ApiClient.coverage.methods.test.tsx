@@ -249,6 +249,25 @@ describe('uploadCrewAvatar', () => {
   })
 })
 
+describe('uploadCanvasImage', () => {
+  it('sends the picture as the raw body, typed, to the canvas it joins', async () => {
+    const file = new File(['png'], 'login screen.png', { type: 'image/png' })
+    await api.uploadCanvasImage('my board', file)
+    const { url, init } = call()
+    expect(url).toBe('/api/artifacts/my%20board/assets')
+    expect(init?.method).toBe('POST')
+    expect(init?.body).toBe(file)
+    expect(init?.headers).toMatchObject({ 'Content-Type': 'image/png' })
+  })
+
+  it('falls back to a generic type for a blob that carries none', async () => {
+    await api.uploadCanvasImage('b', new Blob(['x']))
+    const { url, headers } = call()
+    expect(url).toBe('/api/artifacts/b/assets')
+    expect(headers['Content-Type']).toBe('application/octet-stream')
+  })
+})
+
 describe('uploadFiles', () => {
   // The upload goes over XMLHttpRequest, the one browser API with upload
   // progress, so these tests answer a scripted XHR instead of `fetchMock`.
@@ -607,7 +626,7 @@ describe('every api method issues one well-formed /api request', () => {
   // anchor navigates to and issues no fetch, so the one-request probe below
   // cannot apply. Covered by a direct URL assertion in `query-string builders`
   // (`ApiClient.coverage.construction.test.tsx`).
-  const HAND_TESTED = new Set(['sttTranscribe', 'uploadFiles', 'uploadCrewAvatar', 'installFromRegistryStream', 'exportPlanYaml', 'skills', 'slashCommands', 'appSessionStatus', 'wakatimeExportUrl'])
+  const HAND_TESTED = new Set(['sttTranscribe', 'uploadFiles', 'uploadCrewAvatar', 'uploadCanvasImage', 'installFromRegistryStream', 'exportPlanYaml', 'skills', 'slashCommands', 'appSessionStatus', 'wakatimeExportUrl'])
 
   type AnyFn = (...args: unknown[]) => unknown
   const methods = Object.entries(api as unknown as Record<string, AnyFn>)
@@ -642,6 +661,8 @@ describe('every api method issues one well-formed /api request', () => {
     // A decide takes the typed target it is bound to, not a bare id.
     decideApproval: [{ origin: 'native', id: 'sw-1', slot: 'sw-2', mid: 'sw-3' }, 'approve'],
     memoryRecordHistory: ['member-reviewer', { kind: 'fact', id: 'user.contact' }, 25, 0],
+    // A Start takes what to copy as an object: hand picks or a selection.
+    memoryCopyJobStart: ['member-source', 'member-target', 'press-0001', '', { items: [{ kind: 'fact', id: 'user.contact' }] }],
     // `invokeFileMenuItem(item, ctx)`: the URL is `item.endpoint`.
     invokeFileMenuItem: [
       { id: 'send', app: 'doc-store', endpoint: '/api/apps/doc-store/send' },

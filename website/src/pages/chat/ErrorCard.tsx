@@ -886,6 +886,7 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
       <div className="self-center w-full max-w-full min-w-0" data-testid="error-card" data-auth-required="true">
         <KiroSignInStrip
           title={signInWorks ? content : i18nT('components.kiroSignInPrompt.keep_title')}
+          teammateTitle={signInWorks ? undefined : i18nT('components.kasLogin.crew_signed_out')}
           reauth
           requestId={requestIdOf(rawContent ?? wireContent)}
           testId="error-card-sign-in"

@@ -170,8 +170,8 @@ def acquire_removal_lease(path: str, *, check_cutover: bool = True) -> str | Non
     return token
 
 
-# Which checkout powers the live gateway (the upstream reference showed this
-# per-row as is_live; users need to see what occupies the main instance).
+# ``_live_worktree_path``'s cached answer: the checkout the live gateway runs from,
+# reused for ``_LIVE_TTL`` seconds after ``_LIVE_CHECK_AT``.
 _LIVE_WORKTREE: str | None = None
 # False only when ``_LIVE_WORKTREE`` is the pointer's target taken on trust because
 # the running checkout could not be resolved (see ``_live_worktree_path``).
@@ -271,10 +271,10 @@ async def _service_live_worktree() -> str | None:
         subprocess_executor(), _service_manager
     )
     if manager == "launchd":
-        # launchd has no WorkingDirectory to query: the live target IS whatever
-        # the agent's ProgramArguments symlink currently points at. Reading the
-        # link is authoritative, needs no service query, and reflects a make-live
-        # swap immediately.
+        # launchd has no WorkingDirectory to query: the live target IS the binary
+        # the agent's live-gateway launcher script execs. Reading the launcher is
+        # authoritative, needs no service query, and reflects a make-live rewrite
+        # of it immediately.
         return await asyncio.get_running_loop().run_in_executor(
             subprocess_executor(), service._launchd_live_worktree
         )
@@ -288,9 +288,9 @@ async def _service_live_worktree() -> str | None:
     # Prefer WorkingDirectory: make-live always writes it alongside ExecStart,
     # and the baseline unit sets it too. ``--value`` prints the bare path with
     # no ``WorkingDirectory=`` prefix and, crucially, NO truncation at spaces —
-    # so a checkout path containing a space resolves correctly. The old
-    # ExecStart parse below is only the fallback for a unit that does not answer
-    # with a checkout here.
+    # so a checkout path containing a space resolves correctly. The ExecStart
+    # parse below is only the fallback for a unit that does not answer with a
+    # checkout here.
     path = None
     rc, out, _err = await host_tools.run_tool(
         [
@@ -329,7 +329,7 @@ async def _service_live_worktree() -> str | None:
     return await off(subprocess_executor(), service._service_checkout, path)
 
 
-# --- gateway service detection + restart ---
+# --- the single-flight cutover ---
 
 # Single-flights the make-live cutover. Two concurrent cutovers would race on
 # the shared drop-in (snapshot -> atomic-write -> daemon-reload -> systemd-run
@@ -678,7 +678,7 @@ async def _make_live_inner(
             return {
                 "ok": False,
                 "code": "busy",
-                "error": ("another make-live cutover is in progress"),
+                "error": "another make-live cutover is in progress",
             }
         async with _MAKE_LIVE_LOCK:
             if _MAKE_LIVE_COMMITTED:
@@ -837,7 +837,7 @@ async def _make_live_inner(
         if not kcbin.is_file():
             return (
                 "missing_venv",
-                (f"{real.name} has no {kcbin_rel} — provision it first " "before making it live"),
+                f"{real.name} has no {kcbin_rel} — provision it first before making it live",
             )
         # A present-but-non-executable binary is worse than a missing one: the
         # drop-in gets written and the old gateway is stopped, but the
@@ -915,7 +915,7 @@ async def _make_live_inner(
     # acquire are atomic here (no ``await`` between them on the single-threaded
     # event loop), so the busy response cannot itself race the lock.
     if _MAKE_LIVE_LOCK.locked():
-        return {"ok": False, "code": "busy", "error": ("another make-live cutover is in progress")}
+        return {"ok": False, "code": "busy", "error": "another make-live cutover is in progress"}
     async with _MAKE_LIVE_LOCK:
         # Re-check the committed latch now that we hold the lock. A request
         # that passed the entry check just before the WINNING cutover latched

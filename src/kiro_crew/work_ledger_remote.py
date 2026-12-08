@@ -74,6 +74,7 @@ from kiro_crew.work_vocab import (
     WORK_MAX_PEER_SLOT_CHARS,
     WORK_REASON_STATUSES,
     coerce_retired_bindings,
+    verdict_after_report,
 )
 
 #: The root directory of the remote state records; one of the store's reserved dirs.
@@ -471,6 +472,9 @@ def apply_remote_bind(
             )
         item.worker_session_key = slot
         item.worker_instance_id = crew
+        # The crew has not reported, and a wake_at on a released item was left by an
+        # earlier local worker (apply_local_release keeps it), never this one.
+        item.wake_at = None
         event = _commit_item_locked(slot_key, item, "bind", f"{slot} on crew {crew}")
     return {"conductor": None, "item": item, "event": event}
 
@@ -672,9 +676,12 @@ def apply_remote_report(
             )
         item.status = checked_status
         item.reason = checked_reason
-        # A peer report carries no discussion, and a report replaces it, as the fold
-        # replaces it on every report entry.
+        item.verdict = verdict_after_report(checked_status, item.verdict)
+        # A peer report carries no discussion and no wake_at, and a report replaces
+        # both, as the fold does on every report entry. Any wake_at here was left by
+        # an earlier local worker (apply_local_release keeps it), never this one.
         item.discussion = None
+        item.wake_at = None
         item.summary = checked_summary
         item.artifacts = checked_artifacts
         if checked_pr is not None:

@@ -21,7 +21,7 @@ from kiro_crew import acp_tool_gate, security
 from kiro_crew import sel as sel_module
 from kiro_crew.acp import _dispatch
 from kiro_crew.acp import client as client_mod
-from kiro_crew.acp.client import AcpClient, AcpToolGateUnroutable
+from kiro_crew.acp.client import AcpClient, AcpToolGateUnroutable, MimocodeAcpClient
 from kiro_crew.acp.harness import mimocode as mimocode_mod
 from kiro_crew.acp.harness import process_adapter_for
 from kiro_crew.acp.harness.base import HarnessReadBack, ProcessAdapter
@@ -48,11 +48,9 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.agent_sdk.tool_gate import permission_setting_for
-from kiro_crew.apps.builtins.aws_control.crew.packaging.pipeline import (
-    sensitive as aws_control_sensitive,
-)
 from kiro_crew.config import sections as sections_mod
 from kiro_crew.config.sections import agent_env_refusal, coerce_agent_env
+from kiro_crew.crew_packaging.pipeline import sensitive as crew_packaging_sensitive
 from kiro_crew.hook_runtime.tool_identity import ToolCall
 from kiro_crew.hooks import TOOL_DENY, HookManager, HooksConfig
 from kiro_crew.knowledge.llm_pool import _get_acp_backend
@@ -555,7 +553,7 @@ def test_the_version_gate_holds_the_0_1_line(monkeypatch, tmp_path, stdout, refu
 
 
 def _tripwire_client() -> AcpClient:
-    client = AcpClient.__new__(AcpClient)
+    client = MimocodeAcpClient.__new__(MimocodeAcpClient)
     client._acp_backend = ACP_BACKEND_MIMOCODE
     client._unasked_shell_tripwire = True
     client._pi_gate_asked_ids = set()
@@ -1386,13 +1384,13 @@ def test_the_token_leaf_is_fenced_at_home_and_under_its_override(monkeypatch, tm
 
 
 def test_every_harness_owned_credential_leaf_is_fenced_standalone() -> None:
-    """Without ``kiro_crew.security`` the aws-control local list is the floor; a
+    """Without ``kiro_crew.security`` the crew bundle builder's local list is the floor; a
     ``host_auth`` credential absent there is bundled standalone."""
     missing = [
         leaf
         for decl in host_auth.AGENT_AUTH_DECLARATIONS
         for leaf in decl.adapter_own_leaves
-        if not aws_control_sensitive._looks_sensitive_standalone(f"/srv/crew/{leaf}")
+        if not crew_packaging_sensitive._looks_sensitive_standalone(f"/srv/crew/{leaf}")
     ]
     assert not missing, f"harness credential leaves the standalone fence lets through: {missing}"
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
@@ -92,7 +93,7 @@ class TestSlotDetailPaginationUnflushedTail:
         slot.drain()
         # Persist through the real save path, so the disk rows carry the window's
         # own message ids rather than a shape only a test helper produces.
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
         # A writer that does not mirror into the window appends to the transcript.
         state.conversation_log.append("dashboard:overcount", "assistant", "foreign row")
         # A new turn arrives in memory and has not reached disk.
@@ -139,7 +140,7 @@ class TestSlotDetailPaginationUnflushedTail:
             slot.drain()
             # The id must be on disk as well as in the window: the boundary match
             # hashes both sides.
-            _save_slot_to_history(state, slot, force=True)
+            await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
             assert slot.messages[-1]["meta"]["mid"] == [
                 "not-a-string"
             ], "fixture no longer reproduces a non-string id"
@@ -280,7 +281,7 @@ class TestSlotDetailPaginationUnflushedTail:
             slot = state.get_or_create_slot("dupmid")
             slot.drain()
             # Only the first row reaches disk, so the id is on disk exactly once.
-            _save_slot_to_history(state, slot, force=True)
+            await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
             resp = await client.post(
                 "/api/chat",
@@ -354,7 +355,7 @@ class TestSlotDetailPaginationUnflushedTail:
         slot.append("assistant", "a1")
         slot.drain()
         # Real save: these disk rows carry the window's own ids.
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
         # The injector shape: window copy (id minted) plus durable copy (no meta).
         slot.append("assistant", "injected result")
@@ -407,7 +408,7 @@ class TestSlotDetailPaginationUnflushedTail:
         slot.append("assistant", "a1")
         slot.drain()
         # Real save: these disk rows carry the window's own ids.
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
         # The injector shape: one id minted in the window, the SAME id persisted
         # on the durable copy.
@@ -559,7 +560,7 @@ class TestUnflushedTailOrderingAndSnapshot:
 
         slot.append("user", "q1")
         slot.drain()
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
         disk = state.conversation_log.read_messages_chained(key)
         disk_mids = {
             m["meta"]["mid"]

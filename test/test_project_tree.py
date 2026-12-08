@@ -23,6 +23,7 @@ from kiro_crew import pinned_fs
 from kiro_crew.dashboard.handlers import api_project_tree
 from kiro_crew.security.redaction import _PATH_SEGMENT_DISCRIMINATOR_SEP, _path_segment_label
 from kiro_crew.testing.links import make_dir_link
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # Credential-shaped path segments: GitHub tokens with valid checksums.
 _KEY_A = github_classic(seed=21)
@@ -301,6 +302,7 @@ def _git(cwd, *args) -> None:
         check=True,
         capture_output=True,
         env=_fixture_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
 

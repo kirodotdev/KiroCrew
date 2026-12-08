@@ -131,9 +131,7 @@ def _stop_record(*, created_ts: int = 1_000, now: float = 1_000.0, **row_changes
     return records[0]
 
 
-# ---------------------------------------------------------------------------
 # loops.started
-# ---------------------------------------------------------------------------
 
 
 class TestLoopsStarted:
@@ -452,9 +450,7 @@ class TestLoopsStarted:
         assert "chat-secret-slot" not in attrs.values()
 
 
-# ---------------------------------------------------------------------------
 # ticks
-# ---------------------------------------------------------------------------
 
 
 class TestTicks:
@@ -636,9 +632,7 @@ class TestTicks:
         assert _named(rec, ml.TICKS)[-1]["attrs"]["outcome"] == ml.OTHER
 
 
-# ---------------------------------------------------------------------------
 # loops.stopped
-# ---------------------------------------------------------------------------
 
 
 class TestLoopsStopped:
@@ -908,9 +902,7 @@ class TestLoopsStopped:
         assert _named(rec, ml.LOOPS_STOPPED)[-1]["attrs"]["kind"] == ml.OTHER
 
 
-# ---------------------------------------------------------------------------
 # monitor.decisions
-# ---------------------------------------------------------------------------
 
 #: One real ``(state, observation)`` pair per member of ``MonitorDecision``,
 #: so the counter is exercised by the policy rather than by a patched return.
@@ -1012,9 +1004,7 @@ class TestMonitorDecisions:
         assert kind in {"loop", "monitor"}
 
 
-# ---------------------------------------------------------------------------
 # telemetry off
-# ---------------------------------------------------------------------------
 
 
 class TestTelemetryDisabled:
@@ -1111,9 +1101,7 @@ class TestTelemetryDisabled:
         assert not reloaded._loops[loop.id].active, "the stop must have committed"
 
 
-# ---------------------------------------------------------------------------
 # helpers
-# ---------------------------------------------------------------------------
 
 
 def _coroutine_returning(value):

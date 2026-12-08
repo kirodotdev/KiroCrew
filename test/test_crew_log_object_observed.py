@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from dataclasses import dataclass
 from unittest.mock import AsyncMock
 
@@ -20,9 +21,11 @@ from crew_log_drain import assert_drained
 from off_loop_helpers import off_loop
 
 from kiro_crew import crew_log as lg
+from kiro_crew import session_ledger
 from kiro_crew.autonudge import AutoNudgeService
 from kiro_crew.crew_log import CrewLog, CrewLogError
 from kiro_crew.crew_log import emit as crew_log_emit
+from kiro_crew.crew_log import store, writer_groups
 from kiro_crew.crew_log.entry_types import (
     OBJECT_PRODUCER_PROBE,
     OBJECT_PRODUCERS,
@@ -335,6 +338,43 @@ async def test_a_resolver_failure_is_logged_and_never_reaches_the_tick(tmp_path,
     assert any("could not record its observation" in rec.getMessage() for rec in caplog.records)
 
 
+@pytest.mark.asyncio
+async def test_an_unkeyed_owner_unit_is_recorded_with_no_header_read_on_the_loop(
+    tmp_path, monkeypatch
+):
+    """The tick runs on the serving loop; the store reads an unkeyed unit needs must not."""
+    _unit()
+    _service, loop, controller = await _armed(tmp_path, [_result(fingerprint="fp-1")])
+    writer_groups.forget(SESSION)
+    assert not writer_groups.known(SESSION)
+    real = session_ledger.canonical_slot
+    readers: list[int] = []
+
+    def _recording(slot_key: str, session_id: str) -> str:
+        readers.append(threading.get_ident())
+        return real(slot_key, session_id)
+
+    real_listing = store.held_listing
+    listings: list[int] = []
+
+    def _recording_listing(*args, **kwargs):
+        listings.append(threading.get_ident())
+        return real_listing(*args, **kwargs)
+
+    monkeypatch.setattr(session_ledger, "canonical_slot", _recording)
+    monkeypatch.setattr(store, "held_listing", _recording_listing)
+    loop_thread = threading.get_ident()
+
+    verdict = await controller.tick(loop, now=160.0)
+
+    assert verdict.decision is MonitorDecision.RECORD_ONLY
+    assert loop_thread not in readers
+    entries = _observed()
+    assert listings, "the job never listed the store to file the unit under its slot"
+    assert loop_thread not in listings
+    assert [entry.data["fingerprint"] for entry in entries] == ["fp-1"]
+
+
 class _DecliningService:
     """A service that publishes an observation only when told to.
 
@@ -346,6 +386,9 @@ class _DecliningService:
     def __init__(self, loop, *, publish: bool) -> None:
         self.loop = loop
         self.publish = publish
+
+    async def align_monitor_budget_clock(self, monitor_id):
+        return None
 
     async def stop_monitor_if_budget_exhausted(self, monitor_id, *, now):
         return False

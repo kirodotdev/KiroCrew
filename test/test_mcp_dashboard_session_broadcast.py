@@ -18,7 +18,10 @@ the other seven.
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
+from session_once_helpers import without_once_fields
 
 from kiro_crew import mcp_dashboard as md
 from kiro_crew import validation
@@ -42,7 +45,8 @@ def _frame(tool: str, args: dict, route: str, resp: dict) -> tuple[str, Dashboar
 
 
 def _bc(args: dict, resp: dict) -> tuple[str, DashboardRequest]:
-    return _frame("session_broadcast", args, "POST /api/session-control/broadcast", resp)
+    out, sent = _frame("session_broadcast", args, "POST /api/session-control/broadcast", resp)
+    return out, dataclasses.replace(sent, body=without_once_fields(sent.body))
 
 
 def _st(resp: dict) -> tuple[str, DashboardRequest]:
@@ -70,18 +74,14 @@ class TestBroadcastForwarding:
         )
         assert sent.body["targets"] == ["chat-2", "chat-3"]
 
-    def test_the_request_timeout_grows_with_the_target_cap(self) -> None:
-        """The client budget must exceed the backend's worst delivery path.
+    def test_the_request_timeout_covers_the_delivery_budget_and_its_margin(self) -> None:
+        """The client waits for the budget the backend delivers in, plus the margin.
 
-        The backend delivers SEQUENTIALLY, so the 30-second default expires
-        mid-fleet and the tool then reports a failure for a broadcast the server
-        delivered — discarding the per-target report, and inviting a retry that
-        delivers the whole message twice.
-
-        Asserted from the named cap, per-target allowance, and response margin so
-        a change to any one moves the expected timeout with it. The strict
-        inequality is the contract: equality leaves no time for the per-target
-        gate and audit work, the broadcast audit write, or the HTTP response.
+        Less, and the client reports a failure for a broadcast the server went on to
+        deliver, discarding the per-target report and inviting a retry that delivers
+        the whole message twice. The strict inequality is the contract: equality
+        leaves no time for the audit writes or the HTTP response.
+        `test_session_broadcast_budget.py` pins the budget to the MCP call's limit.
         """
         _, sent = _bc(
             {"message": "stop", "mode": "steer", "all": True},
@@ -89,9 +89,9 @@ class TestBroadcastForwarding:
         )
         timeout = sent.timeout
         assert timeout is not None
-        worst_case_delivery = md.MAX_BROADCAST_TARGETS * md.BROADCAST_TARGET_ALLOWANCE_SECS
-        assert timeout == worst_case_delivery + md.BROADCAST_RESPONSE_MARGIN_SECS
-        assert timeout > worst_case_delivery
+        budget = md.BROADCAST_DELIVERY_BUDGET_SECS
+        assert timeout == budget + md.BROADCAST_RESPONSE_MARGIN_SECS
+        assert timeout > budget
         assert timeout > 30, "the default would expire mid-fleet"
 
     def test_all_true_is_forwarded_and_no_targets_key_is_invented(self) -> None:

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
+import logging
 import subprocess
 import threading
 import time
@@ -151,16 +153,126 @@ def test_failed_publication_removes_only_new_allocation(monkeypatch):
     assert crew.ROLES["discovery"].name not in KiroCrewConfig.load().agents
 
 
-def test_deleted_member_is_not_replaced_by_a_fresh_identity():
-    identities = crew.ensure_team()
-
-    def delete(data):
-        data["agents"].pop(crew.ROLES["discovery"].name)
+def _drop_members(*roles):
+    def drop(data):
+        for role in roles:
+            data["agents"].pop(crew.ROLES[role].name)
         return data
 
-    update_config_locked(mutate=delete)
+    update_config_locked(mutate=drop)
+
+
+def test_recorded_members_no_longer_in_config_are_created_afresh():
+    """``crew.json`` names both members and config has a row for neither."""
+    identities = crew.ensure_team()
+    original = KiroCrewConfig.load()
+    old_stores = {
+        role: original.agents[spec.name].memory_store for role, spec in crew.ROLES.items()
+    }
+    _drop_members(*crew.ROLES)
+
+    recreated = crew.ensure_team()
+
+    config = KiroCrewConfig.load()
+    assert json.loads(crew._team_path().read_text()) == recreated
+    for role, spec in crew.ROLES.items():
+        member = config.agents[spec.name]
+        assert recreated[role] == member.member_id
+        # The retained store still reserves the old ID, and keeps its memory: it is
+        # never bound to the new member.
+        assert recreated[role] != identities[role]
+        assert member.memory_store != old_stores[role]
+        assert config.memory_stores[old_stores[role]].owner_member_id == identities[role]
+        assert crew.resolve_role(role, recreated[role])[1] == spec.name
+    assert crew.ensure_team() == recreated
+
+
+def test_a_deleted_member_is_created_afresh_and_the_other_role_keeps_its_id(caplog):
+    identities = crew.ensure_team()
+    scout_name = crew.ROLES["discovery"].name
+    old_store = KiroCrewConfig.load().agents[scout_name].memory_store
+    _drop_members("discovery")
+
+    with caplog.at_level(logging.WARNING, logger=crew.logger.name):
+        recovered = crew.ensure_team()
+
+    config = KiroCrewConfig.load()
+    scout = config.agents[scout_name]
+    assert recovered == {
+        "discovery": scout.member_id,
+        "implementation": identities["implementation"],
+    }
+    assert scout.member_id != identities["discovery"]
+    assert scout.memory_store != old_store
+    assert config.memory_stores[old_store].owner_member_id == identities["discovery"]
+    assert json.loads(crew._team_path().read_text()) == recovered
+    lines = [r.getMessage() for r in caplog.records if r.name == crew.logger.name]
+    assert len(lines) == 1, lines
+    assert "discovery role" in lines[0] and identities["discovery"] in lines[0]
+    assert scout.member_id in lines[0]
+
+
+@pytest.mark.parametrize(
+    "foreign",
+    [
+        {"kiro_agent": crew.ROLES["discovery"].template, "source": "kirocrew"},
+        {"kiro_agent": "another-template", "source": store.APP_NAME},
+    ],
+    ids=["other_owner", "other_template"],
+)
+def test_a_foreign_bot_under_a_deleted_members_name_is_not_adopted(foreign):
+    crew.ensure_team()
+    scout_name = crew.ROLES["discovery"].name
+
+    def replace_with_foreign(data):
+        data["agents"][scout_name] = dict(foreign)
+        return data
+
+    update_config_locked(mutate=replace_with_foreign)
+    mapping_before = crew._team_path().read_bytes()
+    with pytest.raises(ValueError, match="another purpose"):
+        crew.ensure_team()
+    assert crew._team_path().read_bytes() == mapping_before
+    row = KiroCrewConfig.load().agents[scout_name]
+    assert (row.kiro_agent, row.source) == (foreign["kiro_agent"], foreign["source"])
+
+
+@pytest.mark.parametrize("field", ["source", "kiro_agent"])
+def test_a_recorded_member_whose_owner_or_template_changed_is_still_refused(field):
+    crew.ensure_team()
+    scout_name = crew.ROLES["discovery"].name
+
+    def change(data):
+        data["agents"][scout_name][field] = "changed"
+        return data
+
+    update_config_locked(mutate=change)
+    mapping_before = crew._team_path().read_bytes()
+    with pytest.raises(ValueError, match="different template or owner"):
+        crew.ensure_team()
+    assert crew._team_path().read_bytes() == mapping_before
+    assert getattr(KiroCrewConfig.load().agents[scout_name], field) == "changed"
+
+
+@pytest.mark.parametrize("marker", ["agents", crew.DEGRADED_WHOLE_CONFIG])
+def test_a_load_that_lost_rows_does_not_read_a_member_as_deleted(monkeypatch, marker):
+    """A load that dropped an entry the file still names proves nothing deleted."""
+    from kiro_crew.config.loader import config_path
+
+    identities = crew.ensure_team()
+    _drop_members("discovery")
+    load = KiroCrewConfig.load
+
+    def degraded_load(*args, **kwargs):
+        config = copy.copy(load(*args, **kwargs))
+        config._degraded_sections = frozenset({marker})
+        return config
+
+    monkeypatch.setattr(crew, "KiroCrewConfig", SimpleNamespace(load=degraded_load))
+    config_before = config_path().read_bytes()
     with pytest.raises(ValueError, match="identity"):
         crew.ensure_team()
+    assert config_path().read_bytes() == config_before
     assert json.loads(crew._team_path().read_text()) == identities
 
 
@@ -825,15 +937,15 @@ def test_owner_recovery_preserves_healthy_role(tmp_path, damage):
     mapping_before = crew._team_path().read_bytes()
     (backup / "config.json").write_bytes(config_before)
     (backup / "crew.json").write_bytes(mapping_before)
-    reason = {
-        "deleted_member": "identity",
-        "missing_store": "missing",
-        "changed_template": "different template",
-    }[damage]
-    with pytest.raises(ValueError, match=reason):
-        crew.ensure_team()
-    assert config_path().read_bytes() == config_before
-    assert crew._team_path().read_bytes() == mapping_before
+    # A deleted member needs no owner step: the next start creates the role afresh.
+    # A member that is still in config but lost its store or template is refused,
+    # and the owner repairs it.
+    if damage != "deleted_member":
+        reason = {"missing_store": "missing", "changed_template": "different template"}[damage]
+        with pytest.raises(ValueError, match=reason):
+            crew.ensure_team()
+        assert config_path().read_bytes() == config_before
+        assert crew._team_path().read_bytes() == mapping_before
 
     if damage == "changed_template":
 
@@ -842,16 +954,14 @@ def test_owner_recovery_preserves_healthy_role(tmp_path, damage):
             return data
 
         update_config_locked(mutate=restore_template)
-    else:
-        if damage == "missing_store":
+    elif damage == "missing_store":
 
-            def free_canonical_name(data):
-                data["agents"]["retained-scout"] = data["agents"].pop(scout_name)
-                data["memory_stores"][old_store]["owner_member"] = "retained-scout"
-                return data
+        def free_canonical_name(data):
+            data["agents"]["retained-scout"] = data["agents"].pop(scout_name)
+            data["memory_stores"][old_store]["owner_member"] = "retained-scout"
+            return data
 
-            update_config_locked(mutate=free_canonical_name)
-
+        update_config_locked(mutate=free_canonical_name)
         mapping = json.loads(mapping_before)
         del mapping["discovery"]
         store.write_json_atomic(crew._team_path(), mapping)

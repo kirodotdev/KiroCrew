@@ -465,7 +465,7 @@ def test_a_stale_check_reads_the_providers_own_session(monkeypatch):
 
     asked: list[str] = []
 
-    def spec(agent_id, project_dir=None, session_key="", *, kas_checkout=None):
+    def spec(agent_id, project_dir=None, session_key="", *, kas_checkout=None, kas_folder=None):
         asked.append(session_key)
         return {"hooks": {"preToolUse": [HOOK]}}
 
@@ -915,7 +915,7 @@ def _put(home, monkeypatch, template: dict) -> list[str]:
 
     async def go():
         app = web.Application()
-        app["state"] = SimpleNamespace(push_refresh=lambda *_a: None)
+        app["state"] = SimpleNamespace(push_refresh=lambda *_a: None, _agent_folder_signatures={})
         for method, path in (("POST", "/preview"), ("PUT", "")):
             app.router.add_route(method, "/k/{name}" + path, route.api_member_worker_kit)
         async with TestClient(TestServer(app)) as client:

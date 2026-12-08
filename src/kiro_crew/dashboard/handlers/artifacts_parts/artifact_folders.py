@@ -78,15 +78,14 @@ async def api_artifact_folders(request: web.Request) -> web.Response:
     try:
         # list_with_counts walks every artifact's meta.json (O(N) filesystem
         # scan). Offload it so the dashboard event loop stays responsive —
-        # same pattern as api_chat_folders. breadcrumb() rides along in the
-        # same executor call: it takes the folder-store lock once per folder,
-        # so leaving it inline would put O(folders) lock acquisitions back on
-        # the loop and cost a round trip each.
+        # same pattern as api_chat_folders. breadcrumbs() rides along in the
+        # same executor call and builds every path from one lock hold and one
+        # folder-id map; a breadcrumb() call per folder would rebuild the map
+        # once per folder.
         def _list_serialized() -> list[dict[str, Any]]:
-            return [
-                _serialize_folder(f, path=fstore.breadcrumb(f["id"]))
-                for f in fstore.list_with_counts(store)
-            ]
+            rows = fstore.list_with_counts(store)
+            paths = fstore.breadcrumbs()
+            return [_serialize_folder(f, path=paths.get(f["id"], "")) for f in rows]
 
         loop = asyncio.get_running_loop()
         out = await loop.run_in_executor(discovery_executor(), _list_serialized)

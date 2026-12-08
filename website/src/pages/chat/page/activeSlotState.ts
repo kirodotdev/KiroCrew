@@ -243,7 +243,7 @@ export function useActiveSlotState({
   }, [activeSlot])
   // A Crew Mode worker opened from its root's Workers panel leaves Split View, as
   // a sidebar pick does: the grid never shows a worker, so it would hide it.
-  const activeIsCrewWorker = useAppSelector(s => !!crewRootOf(s.dashboard.slots.find(sl => sl.key === s.chat.activeSlot)))
+  const activeIsCrewWorker = useAppSelector(s => !!crewRootOf(slotRowByKey(s.dashboard.slots, s.chat.activeSlot)))
   useEffect(() => { if (activeIsCrewWorker) setSplitMode(false) }, [activeIsCrewWorker, activeSlot])
   /** Same contract as `clearSplitOnSelect`, for the `embedMode === 'sessions'`
    *  frame where the sidebar IS the whole page. */

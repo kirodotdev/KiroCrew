@@ -84,6 +84,10 @@ class _Session:
     # The env is the caller's own map: the successor's allocation applies the
     # ``aws.project_profiles`` binding again. It can hold secrets, so no ``repr``.
     backend_override: str | None = None
+    # A required run's confirmed pick (``required_harness.StartableRequiredPick``), or
+    # ``None``. Carried with ``backend_override`` so a successor keeps the pick, and
+    # its session start runs the same checks, instead of meeting the gate's degrade.
+    required_pick: Any = None
     extra_env: dict[str, str] | None = field(default=None, repr=False)
     reasoning_effort_override: str | None = None
     # The app launch copy kiro-cli was asked for in place of ``agent``

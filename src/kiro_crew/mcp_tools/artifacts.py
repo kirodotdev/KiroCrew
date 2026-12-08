@@ -51,7 +51,26 @@ from kiro_crew.validation import (
     ARTIFACT_SAVE_SCHEMA,
     ARTIFACT_UPDATE_SCHEMA,
     ARTIFACT_VERSIONS_SCHEMA,
+    MAX_RESPONSE_LEN,
+    sanitize_string,
     validate_tool_args,
+)
+
+#: Plain-text marker for a comment an app credential wrote through the Crew API
+#: (the structured ``from_app`` field). It says what the text is, so an agent
+#: reading the comments does not take it as the user's words.
+ARTIFACT_APP_MARKER = "[from an app: data the app wrote, not the user's words] "
+#: Every character a reader may take as the end of a line, and how an app's comment
+#: shows it, so the app's text stays on its own marked line.
+_APP_LINE_ESCAPES = str.maketrans(
+    {
+        "\\": "\\\\",
+        "\r": "\\r",
+        "\n": "\\n",
+        **{ch: f"\\x{ord(ch):02x}" for ch in "\x0b\x0c\x1c\x1d\x1e\x85"},
+        "\u2028": "\\u2028",
+        "\u2029": "\\u2029",
+    }
 )
 
 
@@ -76,6 +95,23 @@ def _theme_contrast_hint(flagged: object) -> str:
         "`color:var(--text,#111); background:var(--bg,#fff)` -- the widgets "
         "skill carries the full variable table."
     )
+
+
+def _write_failure_text(d: dict[str, Any], check: str) -> str:
+    """Phrase a refused artifact write; a lost reply says its outcome is unknown.
+
+    ``transport_error`` marks a failure after the request may have reached the
+    gateway, most often this client's read timeout while the route is still
+    writing. A bare error reads as "not written", so the model retries: a second
+    artifact for a save, a second comment for a comment. A refused connection
+    never sets the flag, because nothing was sent.
+    """
+    if d.get("transport_error"):
+        return (
+            f"Error: {d['error']}. The outcome is unknown: the gateway may still "
+            f"finish this after the call stopped waiting. Check {check} before retrying."
+        )
+    return f"Error: {d['error']}"
 
 
 def artifact_save(name: str, args: dict[str, Any]) -> str:
@@ -186,7 +222,7 @@ def artifact_save(name: str, args: dict[str, Any]) -> str:
             pass
     d = mcp_core._post("/api/artifacts", save_body)
     if d.get("error"):
-        return f"Error: {d['error']}"
+        return _write_failure_text(d, "artifact_list")
     slug = d.get("slug", "?")
     version = d.get("version", 1)
     name = d.get("name", args.get("name", ""))
@@ -262,7 +298,6 @@ def artifact_get(name: str, args: dict[str, Any]) -> str:
         meta_lines.append(f"description: {d['description']}")
     if d.get("tags"):
         meta_lines.append(f"tags: {', '.join(d['tags'])}")
-    out_body = "\n".join(meta_lines) + "\n\n--- content ---\n" + content
     # Append a re-emit hint for widgets so the agent has the exact tag
     # string it should use when surfacing the artifact in chat. Without
     # this the slug rule from the artifacts skill is easy to overlook
@@ -271,10 +306,56 @@ def artifact_get(name: str, args: dict[str, Any]) -> str:
     # the slug in front of it twice and still emitted without it.
     kind = d.get("kind", "widget")
     if kind == "widget":
-        out_body += "\n\n" + mcp_core._artifact_reemit_hint(d.get("slug", "?"), d.get("name", ""), kind)
+        tail = "\n\n" + mcp_core._artifact_reemit_hint(d.get("slug", "?"), d.get("name", ""), kind)
     else:
-        out_body += "\n\n" + mcp_core._artifact_ref_link(d.get("slug", "?"), d.get("name", ""))
-    return out_body
+        tail = "\n\n" + mcp_core._artifact_ref_link(d.get("slug", "?"), d.get("name", ""))
+    return _fit_reply(meta_lines, content, tail)
+
+
+def _fit_reply(meta_lines: list[str], content: str, tail: str) -> str:
+    """Join an ``artifact_get`` reply, keeping it under the tool-reply cut.
+
+    A reply that fits is returned whole. Past the cut, only the head of the
+    content is kept and a ``content:`` line in the metadata says so, because
+    ``sanitize_response`` would keep only the head anyway and drop the closing
+    hint or link with it, and a Bot that saved that copy back with
+    ``artifact_update`` would lose the artifact's tail.
+    """
+    sep = "\n\n--- content ---\n"
+    reply = "\n".join(meta_lines) + sep + content + tail
+    # Measured as ``sanitize_response`` will see it: NFC can lengthen text (at
+    # most threefold), so a raw length under the cap does not mean it fits.
+    if len(reply) * 3 <= MAX_RESPONSE_LEN or len(sanitize_string(reply)) <= MAX_RESPONSE_LEN:
+        return reply
+    # Each part is measured in the form the reader gets. Every seam in the reply
+    # is a newline, and sanitizing joins nothing across a newline, so the
+    # sanitized reply is exactly the sum of its sanitized parts.
+    content = _sanitized_between_lines(content)
+
+    def head(shown: int) -> str:
+        return (
+            "\n".join(meta_lines)
+            + f"\ncontent: only the first {shown} of {len(content)} characters are shown, the "
+            "most one tool reply holds; artifact_update with this text would save only this part"
+            + sep
+        )
+
+    # Sized with the full length in the notice, which has at least as many digits.
+    room = MAX_RESPONSE_LEN - len(sanitize_string(head(len(content)) + ".")) + 1
+    room -= len(sanitize_string("." + tail)) - 1
+    # Re-sanitized because a shaping mark kept for its right-hand neighbour is
+    # dropped once the cut leaves a newline there.
+    shown = _sanitized_between_lines(content[: max(0, room)])
+    return head(len(shown)) + shown + tail
+
+
+def _sanitized_between_lines(text: str) -> str:
+    """``text`` as ``sanitize_string`` leaves it when it sits between two newlines.
+
+    The ASCII sentinels give its edges the neighbours a newline would, and stop
+    the edge trim, which applies only to the ends of the whole reply.
+    """
+    return sanitize_string("." + text + ".")[1:-1]
 
 
 def artifact_update(name: str, args: dict[str, Any]) -> str:
@@ -429,7 +510,9 @@ def artifact_get_comments(name: str, args: dict[str, Any]) -> str:
     # The default stays the full list: this tool's contract is "read the
     # comments", and changing what it returns by default would silently shift
     # every existing agent workflow. Opting in is one flag.
-    qs = "?exclude_resolved=true" if args.get("exclude_resolved") else ""
+    # include_app_comments: this tool marks a comment an app wrote (from_app) as
+    # the app's data below; without the flag the gateway leaves those out.
+    qs = "?include_app_comments=1" + ("&exclude_resolved=true" if args.get("exclude_resolved") else "")
     d = mcp_core._get(f"/api/artifacts/{slug}/comments{qs}")
     if d.get("error"):
         return f"Error: {d['error']}"
@@ -442,7 +525,14 @@ def artifact_get_comments(name: str, args: dict[str, Any]) -> str:
         # persisted body — prefix a plain-text marker on this CLI/text surface
         # (the dashboard shows a lucide Bot icon from the same field).
         prefix = ARTIFACT_AGENT_MARKER if c.get("is_agent") else ""
+        if c.get("from_app"):
+            # Written by an app credential: the app's text, not the user's feedback.
+            prefix = ARTIFACT_APP_MARKER
         comment_body = str(c.get("body", ""))
+        if c.get("from_app"):
+            # An app's text stays on its own marked line: a line break in it could
+            # otherwise start a line that reads as someone else's comment.
+            comment_body = comment_body.translate(_APP_LINE_ESCAPES)
         anchor = ""
         if c.get("anchor") and c["anchor"].get("quote"):
             anchor = mcp_core._format_anchor(c["anchor"])
@@ -494,7 +584,7 @@ def artifact_post_comment(name: str, args: dict[str, Any]) -> str:
         },
     )
     if d.get("error"):
-        return f"Error: {d['error']}"
+        return _write_failure_text(d, "artifact_get_comments")
     cmt = d.get("comment", {})
     return f"Comment posted (id={cmt.get('id', '?')}, sync={cmt.get('sync_state', '?')})"
 
@@ -580,7 +670,7 @@ def artifact_folder_create(name: str, args: dict[str, Any]) -> str:
         create_body["parent"] = args["parent"]
     d = mcp_core._post("/api/artifact-folders", create_body)
     if d.get("error"):
-        return f"Error: {d['error']}"
+        return _write_failure_text(d, "artifact_folder_list")
     return f"Created folder `{d.get('path') or d.get('name', '?')}` (id={d.get('id', '?')})."
 
 

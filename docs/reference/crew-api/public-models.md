@@ -19,7 +19,7 @@ Not served yet:
 
 - Response headers: `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`.
 
-Lists only what the current credential can use: for a delegated credential, the template id of the app's capability bundle, \<client_id>/\<bundle.agent.id>, plus the grant's bots; for the owner, everything. Served so far: the owner gets every Bot and agent template a turn can name; an app credential gets an empty list, because no route lets an app run a Bot or an agent yet.
+Lists only what the current credential can use: for a delegated credential, the template id of the app's capability bundle, \<client_id>/\<bundle.agent.id>, plus the grant's bots; for the owner, everything. Served so far: the owner gets every Bot and agent template a turn can name. Amendment, 2026-12-03, accepted by a maintainer on 2026-12-07: An app credential is listed the Bots its grant may run a turn with, and none without `bots:chat`.
 
 Request headers:
 

@@ -611,6 +611,40 @@ class TestThroughTheTunnelWrapper:
         assert handed[0] is lazy.loaded()
 
     @pytest.mark.parametrize(
+        ("tunnel", "personal"),
+        [
+            ({}, True),
+            ({"relay_lease_credential": "/k", "relay_lease_token_type": "API_KEY"}, False),
+        ],
+        ids=["personal", "team"],
+    )
+    async def test_the_default_notice_is_told_what_the_relay_started_as(
+        self, monkeypatch, tunnel: dict, personal: bool
+    ) -> None:
+        from kiro_crew.dashboard import server
+        from kiro_crew.remote_control import default_notice
+        from kiro_crew.remote_control import guard as guard_mod
+
+        monkeypatch.delenv("KIROCREW_WORKLOAD_IDENTITY", raising=False)
+        cfg = _cfg(relay_enabled=None, **tunnel)
+        set_context(build_default_context(cfg))
+        monkeypatch.setattr(server, "setup_tunnel", AsyncMock(return_value=MagicMock()))
+        guard = MagicMock()
+        monkeypatch.setattr(guard_mod, "install_for_relay", lambda mgr, provider: guard)
+        announce = AsyncMock()
+        monkeypatch.setattr(default_notice, "announce", announce)
+        app, state = MagicMock(), MagicMock()
+        app.middlewares = []
+        await server._start_aea_tunnel(app, state, cfg, 0)
+        (first_connect,) = guard.on_first_connect.call_args.args
+        # An edit after the start changes nothing: the running relay admits callers
+        # by the config it started with, and the notice says who that is.
+        edit = {"relay_lease_credential": "/k" if personal else "", "relay_lease_token_type": ""}
+        cfg.tunnel = dataclasses.replace(cfg.tunnel, **edit)
+        await first_connect()
+        announce.assert_awaited_once_with(state, personal=personal)
+
+    @pytest.mark.parametrize(
         "tunnel",
         [
             {"relay_enabled": False},

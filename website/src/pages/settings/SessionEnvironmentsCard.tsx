@@ -19,9 +19,12 @@ import { safeHttpUrl } from '../../lib/safeUrl'
 import { BoxdIcon, CoderIcon, FlyIcon } from '../../components/BrandIcon'
 import Clickable from '../../components/Clickable'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
 import StatusNotice from '../../components/StatusNotice'
 import { SettingsCombobox, SettingsField, SettingsInput, SettingsSelect, SettingsToggle, useSettingsDeepLinkTarget } from '../../components/settings'
 import { Btn, Input, PanelSectionHeader } from '../../components/ui'
+import { useConfirm } from '../../components/ConfirmDialog'
+import { useSidePanelLeaveGuard } from '../../components/SidePanelLayout'
 
 interface EnvironmentProfile {
   id: string
@@ -580,6 +583,7 @@ function WorkspaceList({ provider, handoff, profiles }: {
 /** Mounted only behind the Session Environments preview (SettingsPage gates it). */
 export function SessionEnvironmentsCard() {
   const { t } = useTranslation()
+  const { confirm, confirmDialog } = useConfirm()
   const qc = useQueryClient()
   const controlId = useId()
   const query = useQuery<ConfigResponse>({
@@ -727,6 +731,39 @@ export function SessionEnvironmentsCard() {
   // Typed tokens the next Save stores. They count as unsaved edits like the draft.
   const typedTokens = Object.entries(tokens).filter(([, pending]) => pending.token)
   const dirty = !!draft || typedTokens.length > 0
+  // Discard is a no-op while a save is in flight: it would reset the mutation and
+  // re-enable the fields without cancelling the PATCH, and the save's applySaved
+  // would then clear a draft typed after Discard. The ref reads the latest pending
+  // state because Discard runs after the dialog's await.
+  const savingRef = useRef(mutation.isPending)
+  savingRef.current = mutation.isPending
+  const discardDraft = () => {
+    setDraft(null)
+    setTokens({})
+    setTokenErrors({})
+    setRepoText({})
+    setSaved(false)
+    setRemoved(false)
+    setOpenRows(emptyRows())
+    mutation.reset()
+  }
+  // The draft lives only in this card until Save settings. The themed dialog
+  // cannot answer at once, so the guard refuses the leave while it asks.
+  // Discard clears the draft and finishes the leave when the layout can replay
+  // it; Cancel keeps the draft and stays.
+  useSidePanelLeaveGuard(proceed => {
+    if (!dirty) return true
+    void confirm({
+      title: t('pages.artifactDetailPage.discard_unsaved_changes'),
+      body: t('sessionEnvironments.title'),
+      confirmLabel: t('pages.artifactDetailPage.discard_changes_button'),
+    }).then((discard) => {
+      if (!discard || savingRef.current) return
+      discardDraft()
+      proceed?.()
+    })
+    return false
+  }, dirty)
   // The gateway's normalizer names the field it refused; mark the URL box too.
   const urlRefused = mutation.isError && mutation.error.message.startsWith('coder_url')
   const saveDetail = mutation.isError
@@ -857,11 +894,13 @@ export function SessionEnvironmentsCard() {
   // An older gateway has no section: never show a form that cannot save.
   if (!config) return <ErrorNotice message={t('sessionEnvironments.unavailable')} askAgent askAgentLabel={t('sessionEnvironments.askAgentFix')} />
 
-  const profileFields: { key: ProfileTextKey; label: string; description?: string }[] = [
+  // A field's help sits in its info button. The id keeps its line in view:
+  // editing it later stops the chats already on the profile.
+  const profileFields: { key: ProfileTextKey; label: string; description?: string; hint?: string }[] = [
     { key: 'id', label: t('sessionEnvironments.id'), description: t('sessionEnvironments.idHint') },
-    { key: 'name', label: t('sessionEnvironments.name'), description: t('sessionEnvironments.nameHint') },
-    { key: 'template', label: t('sessionEnvironments.template'), description: t('sessionEnvironments.templateHint') },
-    { key: 'workdir', label: t('sessionEnvironments.workdir'), description: t('sessionEnvironments.workdirHint') },
+    { key: 'name', label: t('sessionEnvironments.name'), hint: t('sessionEnvironments.nameHint') },
+    { key: 'template', label: t('sessionEnvironments.template'), hint: t('sessionEnvironments.templateHint') },
+    { key: 'workdir', label: t('sessionEnvironments.workdir'), hint: t('sessionEnvironments.workdirHint') },
   ]
   // Per-profile like the fields above, so not a searchable settings row.
   const survivesStopLabel = t('sessionEnvironments.computeSurvivesStop')
@@ -894,10 +933,10 @@ export function SessionEnvironmentsCard() {
   const spritesProfiles = config.sprites_profiles ?? []
   // A blank working folder is the machine's own login home.
   const vmWorkdirHint = t('sessionEnvironments.vmWorkdirHint')
-  const spritesFields: { key: 'id' | 'name' | 'workdir'; label: string; description?: string }[] = [
+  const spritesFields: { key: 'id' | 'name' | 'workdir'; label: string; hint?: string }[] = [
     { key: 'id', label: t('sessionEnvironments.id') },
     { key: 'name', label: t('sessionEnvironments.name') },
-    { key: 'workdir', label: t('sessionEnvironments.workdir'), description: vmWorkdirHint },
+    { key: 'workdir', label: t('sessionEnvironments.workdir'), hint: vmWorkdirHint },
   ]
   const updateSprites = (index: number, updates: Partial<SpritesProfile>) => {
     const follows = updates.id !== undefined && defaultFollows(spritesProfiles[index]?.id, updates.id)
@@ -919,11 +958,11 @@ export function SessionEnvironmentsCard() {
     change({ ...config, sprites_profiles: [...spritesProfiles, row] })
   }
   const boxdProfiles = config.boxd_profiles ?? []
-  const boxdFields: { key: 'id' | 'name' | 'snapshot' | 'workdir'; label: string; description?: string }[] = [
+  const boxdFields: { key: 'id' | 'name' | 'snapshot' | 'workdir'; label: string; hint?: string }[] = [
     { key: 'id', label: t('sessionEnvironments.id') },
     { key: 'name', label: t('sessionEnvironments.name') },
     { key: 'snapshot', label: t('sessionEnvironments.boxdSnapshot') },
-    { key: 'workdir', label: t('sessionEnvironments.workdir'), description: vmWorkdirHint },
+    { key: 'workdir', label: t('sessionEnvironments.workdir'), hint: vmWorkdirHint },
   ]
   const updateBoxd = (index: number, updates: Partial<BoxdProfile>) => {
     // A snapshot keeps its own size (the gateway refuses both), so naming one
@@ -955,7 +994,7 @@ export function SessionEnvironmentsCard() {
   // Per-record too, so not indexed as a setting of its own (like cloudFields).
   const repositoriesField = {
     label: t('sessionEnvironments.kiroCloud.repositories'),
-    description: t('sessionEnvironments.kiroCloud.repositoriesHint', { max: KIRO_CLOUD_REPOSITORIES_MAX }),
+    hint: t('sessionEnvironments.kiroCloud.repositoriesHint', { max: KIRO_CLOUD_REPOSITORIES_MAX }),
   }
   const updateCloud = (index: number, updates: Partial<KiroCloudProfile>) => {
     const follows = updates.id !== undefined && defaultFollows(cloudProfiles[index]?.id, updates.id)
@@ -985,21 +1024,16 @@ export function SessionEnvironmentsCard() {
       event.preventDefault()
       if (dirty && !mutation.isPending) mutation.mutate({ value: draft, typed: typedTokens })
     }}>
-      {/* The two words the page uses, defined once where the reader starts. */}
-      {/* p1's intro names a Coder workspace; the VM tabs name their own machine. */}
-      <p className="text-[13px] text-muted">
-        {provider === 'coder' ? t('sessionEnvironments.intro')
-          : provider === 'sprites' ? t('sessionEnvironments.introSprites')
-            : provider === 'boxd' ? t('sessionEnvironments.introBoxd')
-              : t('sessionEnvironments.introKiroCloud')}
-      </p>
+      {confirmDialog}
       {/* No hand-off: navigating would discard the unsaved environment draft. */}
       <ErrorNotice message={query.isError ? t('sessionEnvironments.loadError') : null} footer={
         <Btn type="button" onClick={() => void query.refetch()}>{t('sessionEnvironments.retry')}</Btn>
       } />
       <fieldset disabled={mutation.isPending} className="min-w-0 pt-3">
-        <legend className="mb-2 text-[13px] font-semibold text-text">{t('sessionEnvironments.provider')}</legend>
-        <p className="mb-2 text-[12px] text-muted">{t('sessionEnvironments.providerHint')}</p>
+        <legend className="mb-2 flex items-center gap-1.5 text-[13px] font-semibold text-text">
+          {t('sessionEnvironments.provider')}
+          <InfoTip text={t('sessionEnvironments.providerHint')} placement="top" />
+        </legend>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
           {PROVIDERS.map(id => (
             <label key={id} className={`flex items-center gap-3 rounded-lg border p-3 cursor-pointer text-[13px] ${provider === id ? 'border-accent bg-accent-subtle text-text' : 'border-border bg-bg text-text'}`}>
@@ -1061,7 +1095,7 @@ export function SessionEnvironmentsCard() {
               <ProfileDisclosure key={profile[PROFILE_ROW_ID]} rowId={profile[PROFILE_ROW_ID]} title={profile.name || profile.id} subtitle={profile.template}
                 open={!!openRows[profile[PROFILE_ROW_ID]]} onToggle={() => toggleRow(profile[PROFILE_ROW_ID])}>
                 {profileFields.map(field => field.key !== 'template' ? (
-                  <SettingsInput key={field.key} label={field.label} description={field.description} value={profile[field.key]} onChange={value => updateProfile(index, field.key, value)} />
+                  <SettingsInput key={field.key} label={field.label} description={field.description} hint={field.hint} value={profile[field.key]} onChange={value => updateProfile(index, field.key, value)} />
                 ) : (
                   <div key={field.key} className="min-w-0 space-y-1">
                     {templateNames.length > 0 ? (
@@ -1073,7 +1107,7 @@ export function SessionEnvironmentsCard() {
                         searchPlaceholder={t('sessionEnvironments.templateSearch')}
                         customValueOption={typed => ({ label: t('sessionEnvironments.templateUseTyped', { value: typed }) })} />
                     ) : (
-                      <SettingsInput label={field.label} description={field.description} value={profile.template} onChange={value => updateProfile(index, 'template', value)} />
+                      <SettingsInput label={field.label} hint={field.hint} value={profile.template} onChange={value => updateProfile(index, 'template', value)} />
                     )}
                     {/* Said whichever field shows, so a failed refresh behind cached
                         choices is not hidden. No hand-off: the card may hold an
@@ -1084,6 +1118,7 @@ export function SessionEnvironmentsCard() {
                     </>}
                   </div>
                 ))}
+                {/* Says in view that files are lost when this is off. */}
                 <SettingsToggle anchor={false} label={survivesStopLabel}
                   description={t('sessionEnvironments.computeSurvivesStopHint')}
                   checked={profile.compute_survives_stop !== false}
@@ -1115,7 +1150,7 @@ export function SessionEnvironmentsCard() {
                 {spritesProfiles.map((profile, index) => (
                   <ProfileDisclosure key={profile[PROFILE_ROW_ID]} rowId={profile[PROFILE_ROW_ID]} title={profile.name || profile.id}
                     open={!!openRows[profile[PROFILE_ROW_ID]]} onToggle={() => toggleRow(profile[PROFILE_ROW_ID])}>
-                    {spritesFields.map(field => <SettingsInput key={field.key} label={field.label} description={field.description} value={profile[field.key]} onChange={value => updateSprites(index, { [field.key]: value })} />)}
+                    {spritesFields.map(field => <SettingsInput key={field.key} label={field.label} hint={field.hint} value={profile[field.key]} onChange={value => updateSprites(index, { [field.key]: value })} />)}
                     <SpritesTokenField secretName={profile.token_secret}
                       profileSaved={savedSpritesProfiles.some(saved => saved.id === profile.id)}
                       value={tokens[profile[PROFILE_ROW_ID]]?.token ?? ''}
@@ -1157,7 +1192,7 @@ export function SessionEnvironmentsCard() {
                 {boxdProfiles.map((profile, index) => (
                   <ProfileDisclosure key={profile[PROFILE_ROW_ID]} rowId={profile[PROFILE_ROW_ID]} title={profile.name || profile.id} subtitle={profile.snapshot ? t('sessionEnvironments.profileSubtitleSnapshot', { name: profile.snapshot }) : undefined}
                     open={!!openRows[profile[PROFILE_ROW_ID]]} onToggle={() => toggleRow(profile[PROFILE_ROW_ID])}>
-                    {boxdFields.map(field => <SettingsInput key={field.key} label={field.label} description={field.description} value={profile[field.key]} onChange={value => updateBoxd(index, { [field.key]: value })} />)}
+                    {boxdFields.map(field => <SettingsInput key={field.key} label={field.label} hint={field.hint} value={profile[field.key]} onChange={value => updateBoxd(index, { [field.key]: value })} />)}
                     {/* A snapshot keeps its own size, so the size applies only without one. */}
                     <SettingsSelect label={t('sessionEnvironments.boxdSize')} description={t('sessionEnvironments.boxdSizeHint_summary')} hint={t('sessionEnvironments.boxdSizeHint')}
                       value={String(profile.snapshot ? 0 : profile.vcpu)} disabled={!!profile.snapshot}
@@ -1187,7 +1222,7 @@ export function SessionEnvironmentsCard() {
             {/* What opting in gives up, as a warning in plain view rather than folded away. */}
             <StatusNotice tone="warn" message={t('sessionEnvironments.kiroCloud.limits')} />
             <SettingsField configKey="session_environments.kiro_cloud_profiles" label={t('sessionEnvironments.kiroCloud.profiles')}
-              description={t('sessionEnvironments.kiroCloud.profilesHint')}>
+              hint={t('sessionEnvironments.kiroCloud.profilesHint')}>
               <div className="min-w-0 space-y-3">
                 {cloudProfiles.map((profile, index) => {
                   const rowId = profile[PROFILE_ROW_ID]
@@ -1196,7 +1231,7 @@ export function SessionEnvironmentsCard() {
                       subtitle={profile.repositories.filter(r => r).join(', ')}
                       open={!!openRows[rowId]} onToggle={() => toggleRow(rowId)}>
                       {cloudFields.map(field => <SettingsInput key={field.key} label={field.label} value={profile[field.key]} onChange={value => updateCloud(index, { [field.key]: value })} />)}
-                      <SettingsInput label={repositoriesField.label} description={repositoriesField.description}
+                      <SettingsInput label={repositoriesField.label} hint={repositoriesField.hint}
                         value={repoText[rowId] ?? profile.repositories.join(', ')}
                         onChange={value => {
                           setRepoText(texts => ({ ...texts, [rowId]: value }))
@@ -1279,11 +1314,13 @@ export function SessionEnvironmentsCard() {
               {config.default_profile !== undefined && <>
                 <SettingsToggle configKey="session_environments.default_profile"
                   label={t('sessionEnvironments.defaultEnabled')}
+                  hint={t('sessionEnvironments.defaultEnabledHint')}
+                  // Only a state the reader must act on stays in view.
                   description={defaultDropped
                     ? t('sessionEnvironments.defaultDropped')
                     : movedTo
                       ? t('sessionEnvironments.defaultMoved', { name: movedTo })
-                      : all.length ? t('sessionEnvironments.defaultEnabledHint') : t('sessionEnvironments.defaultEnabledNoProfiles')}
+                      : all.length ? undefined : t('sessionEnvironments.defaultEnabledNoProfiles')}
                   checked={defaultOn} disabled={!all.length && !defaultOn}
                   onChange={on => change({ ...config, default_profile: on ? all[0]?.id ?? '' : '' })} />
                 {defaultOn && (
@@ -1308,9 +1345,12 @@ export function SessionEnvironmentsCard() {
                 const notesId = `${controlId}-shutdown-providers`
                 const stopOn = !!config.stop_on_shutdown
                 return <div>
+                  {/* What it does sits in the info button; what happens to each
+                      other provider's machines stays in view under the switch. */}
                   <SettingsToggle configKey="session_environments.stop_on_shutdown"
                     label={t('sessionEnvironments.stopOnShutdown')}
-                    description={all.length || stopOn ? t('sessionEnvironments.stopOnShutdownHint') : t('sessionEnvironments.defaultEnabledNoProfiles')}
+                    hint={t('sessionEnvironments.stopOnShutdownHint')}
+                    description={all.length || stopOn ? undefined : t('sessionEnvironments.defaultEnabledNoProfiles')}
                     checked={stopOn} disabled={!all.length && !stopOn}
                     describedBy={notesId}
                     onChange={on => change({ ...config, stop_on_shutdown: on })} />
@@ -1329,16 +1369,7 @@ export function SessionEnvironmentsCard() {
       <div data-testid="session-environments-save-bar"
         className={`flex flex-wrap items-center gap-2 ${dirty ? 'sticky bottom-0 z-10 -mx-1 border-t border-border bg-bg px-1 py-2' : ''}`}>
         <Btn type="submit" primary={dirty} disabled={!dirty || mutation.isPending}>{t('sessionEnvironments.save')}</Btn>
-        <Btn type="button" disabled={!dirty || mutation.isPending} onClick={() => {
-          setDraft(null)
-          setTokens({})
-          setTokenErrors({})
-          setRepoText({})
-          setSaved(false)
-          setRemoved(false)
-          setOpenRows(emptyRows())
-          mutation.reset()
-        }}>{t('sessionEnvironments.discard')}</Btn>
+        <Btn type="button" disabled={!dirty || mutation.isPending} onClick={discardDraft}>{t('sessionEnvironments.discard')}</Btn>
         {(saved || (removed && draft)) && <span role="status" className="text-[13px] text-muted">
           {saved ? t('sessionEnvironments.saved') : t('sessionEnvironments.removed')}</span>}
       </div>

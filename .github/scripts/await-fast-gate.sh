@@ -112,9 +112,12 @@ nap() { ${AWAIT_FG_SLEEP:-sleep} "$1"; }
 # How long the barrier waits, once it has proven its gate run superseded, for
 # the cancel-superseded-run job to cancel this run before it fails closed; and
 # how far past a gate run's cancellation the run that evicted it may report its
-# start. The job's timeout-minutes covers TOTAL_BUDGET plus CANCEL_WAIT.
+# start, which is also how long a gate run that never started is re-listed for
+# that run (see prove_superseded). The job's timeout-minutes covers
+# TOTAL_BUDGET plus SUPERSEDE_SLACK plus CANCEL_WAIT.
 CANCEL_WAIT=150
 SUPERSEDE_SLACK=60
+SUPERSEDE_RELIST=10
 SUPERSEDED_FILE="${SUPERSEDED_FILE:-}"
 if [ -n "$SUPERSEDED_FILE" ]; then
   POLL_INTERVAL="$PROBE_POLL_INTERVAL"
@@ -170,13 +173,34 @@ prove_superseded() {
     return 0
   fi
 
-  if ! others="$(gh api --method GET \
-    "repos/$REPO/actions/workflows/fast-gate.yml/runs" \
-    -f "event=push" -f "branch=$BRANCH" -f per_page=100 2>/dev/null)"; then
-    echo "::warning::Could not list Fast Gate runs on $BRANCH, so the cancelled" \
-         "run $gid is not treated as superseded."
-    return 0
-  fi
+  # The run that evicted the gate enters the group at the moment of the cancel,
+  # and the workflow-runs listing can show it (or its run_started_at) only
+  # seconds later. A gate that never started is therefore re-listed every
+  # SUPERSEDE_RELIST seconds for up to SUPERSEDE_SLACK seconds before the proof
+  # is given up, so the probe, which reads right after the cancel, and the
+  # barrier, which may read a poll later, reach the same verdict.
+  local relist_until
+  relist_until=$(( $(now) + SUPERSEDE_SLACK ))
+  while :; do
+    if ! others="$(gh api --method GET \
+      "repos/$REPO/actions/workflows/fast-gate.yml/runs" \
+      -f "event=push" -f "branch=$BRANCH" -f per_page=100 2>/dev/null)"; then
+      echo "::warning::Could not list Fast Gate runs on $BRANCH, so the cancelled" \
+           "run $gid is not treated as superseded."
+      return 0
+    fi
+    find_evictor "$others" "$gid" "$created" "$cancelled_at"
+    if [ -n "$EVICTOR" ] || [ "$(now)" -ge "$relist_until" ]; then
+      return 0
+    fi
+    nap "$SUPERSEDE_RELIST"
+  done
+}
+
+# Names the run in a Fast Gate listing that started inside the gate run's
+# eviction window, or leaves EVICTOR empty.
+find_evictor() {
+  local others="$1" gid="$2" created="$3" cancelled_at="$4"
   EVICTOR="$(printf '%s' "$others" \
     | jq -r --arg branch "$BRANCH" --arg repo "$HEAD_REPO" --argjson gid "$gid" \
         --arg from "$created" --arg to "$cancelled_at" --argjson slack "$SUPERSEDE_SLACK" \

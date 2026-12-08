@@ -460,6 +460,34 @@ async def _run_side_turn(
         if safe:
             _broadcast(role="assistant", content=safe)
 
+    kept = False
+
+    def _keep_streamed() -> None:
+        """Store and broadcast, once, what streamed while the sidecar is on this run.
+
+        An interrupted turn and a stopped one keep it the same way, before their
+        notice row; the stop handler calls it itself when the cancel outlasts its wait.
+        """
+        nonlocal kept
+        if kept or slot._side is not side_at_start or side_at_start.last_run_id != run_id:
+            return
+        kept = True
+        partial, redactions, reveals = _redact_answer("".join(chunks))
+        if partial:
+            _commit_reveals(slot, redactions, reveals)
+            message_id = side_at_start.append_assistant(
+                partial, run_id=run_id, redactions=redactions
+            )
+            _broadcast(
+                role="assistant",
+                content=partial,
+                final=True,
+                message_id=message_id,
+                redactions=redactions,
+            )
+
+    side_at_start.keep_streamed = _keep_streamed
+
     def _on_steer_consumed(snapshot: str) -> None:
         """Settle the steers this echo proves the backend injected.
 
@@ -819,30 +847,15 @@ async def _run_side_turn(
                 slot.key,
                 run_id,
             )
-            response_text, redactions, reveals = _redact_answer("".join(chunks))
             notice = "(side conversation interrupted — please retry)"
-            # The partial answer stays in the history the model is handed; the
-            # notice is stored after it, so a panel restored from ``GET .../side``
-            # draws the turn as these frames do: what streamed, then the notice.
-            # The answer goes out only when this sidecar stored it: a conversation
-            # closed and reopened meanwhile must not receive the old run's text.
-            partial_message_id = ""
+            # What streamed stays in the history the model is handed, and the notice
+            # is stored after it, so a panel restored from ``GET .../side`` draws the
+            # turn as these frames do. A conversation closed and reopened meanwhile
+            # receives neither: both are gated on this sidecar still being on the run.
+            _keep_streamed()
             message_id = ""
-            if slot._side is not None and slot._side.open and slot._side.last_run_id == run_id:
-                if response_text:
-                    _commit_reveals(slot, redactions, reveals)
-                    partial_message_id = slot._side.append_assistant(
-                        response_text, run_id=run_id, redactions=redactions
-                    )
-                message_id = slot._side.append_assistant(notice, run_id=run_id, is_error=True)
-            if partial_message_id:
-                _broadcast(
-                    role="assistant",
-                    content=response_text,
-                    final=True,
-                    message_id=partial_message_id,
-                    redactions=redactions,
-                )
+            if slot._side is side_at_start and side_at_start.last_run_id == run_id:
+                message_id = side_at_start.append_assistant(notice, run_id=run_id, is_error=True)
             _broadcast(
                 role="assistant",
                 content=notice,
@@ -900,6 +913,10 @@ async def _run_side_turn(
         # handler is the one place that knows a cancel is deliberate rather than
         # a shutdown. Mark it so the finally holds the queue instead of draining.
         cancelled = True
+        # A stop keeps what streamed, as an interrupted turn does, ahead of the
+        # stop row the handler appends once this unwind is done.
+        if side_at_start.is_stopping:
+            _keep_streamed()
         raise
     except AcpAuthRequired as exc:
         # A signed-out CLI is actionable, so surface its own message rather than
@@ -995,6 +1012,8 @@ async def _run_side_turn(
             # one). The identity gate above already excludes a superseded
             # sidecar, whose own task handle this task never owned.
             slot._side.task = None
+        if side_at_start.keep_streamed is _keep_streamed:
+            side_at_start.keep_streamed = None
         if acquired_key:
             try:
                 state.sessions.release(acquired_key)
@@ -1709,6 +1728,10 @@ async def _cancel_and_settle_side_turn(
     # the client, re-reading as busy. ``side.task`` was already cleared at the
     # claim above.
     side.is_complete = True
+    # A cancel that outlasted the wait has not reached the turn's cancel arm, so
+    # what streamed is kept here, still ahead of the stop row.
+    if side.keep_streamed is not None:
+        side.keep_streamed()
 
     # Record the stop in the sidecar transcript so the next turn does not read
     # the stopped question as an open, unanswered ``User:`` line. Without this

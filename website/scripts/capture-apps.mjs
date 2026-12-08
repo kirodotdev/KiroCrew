@@ -73,7 +73,6 @@ const A = (name, displayName, author, description, tags, extra = {}) => ({
   installed: false, updateAvailable: false, ...extra,
 })
 const registryApps = [
-  A('code-review-sage', 'Code Review Sage', 'kirocrew', 'Self-evolving deep code reviewer for GitHub PRs with a prioritized focus report.', ['code-review', 'github'], { featured: 1, version: '3.2.0' }),
   A('oncall-radar', 'Oncall Radar', 'kirocrew', 'Oncall operations dashboard — track tickets, pipelines, risks, MCMs, shift handoffs and maintain runbooks.', ['oncall', 'tickets'], { featured: 2, version: '2.1.0' }),
   A('auto-research', 'Research Lab', 'kirocrew', 'Autonomous research campaigns powered by autonudge — pre-flight validation, live findings, stagnation detection.', ['research', 'autonudge'], { featured: 3, installed: true, enabled: true, version: '1.4.0' }),
   A('issue-radar', 'Issue Radar', 'kirocrew', 'An issue triage assistant that remembers. Browse, filter, and triage GitHub issues with AI-suggested labels.', ['github', 'issue-triage'], { _registry: REG }),
@@ -132,7 +131,6 @@ const installedApps = [
 
 // Apps that ship hero art (the rest exercise the gradient fallback).
 const HERO = {
-  'code-review-sage': ['#2e1f57', '#6d4aff', 'Code Review Sage'],
   'oncall-radar': ['#4a1420', '#f0564f', 'Oncall Radar'],
   'auto-research': ['#0c3742', '#22d3ee', 'Research Lab'],
   'issue-radar': ['#4a3410', '#f59e0b', 'Issue Radar'],

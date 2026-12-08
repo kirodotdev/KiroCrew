@@ -230,6 +230,26 @@ async def test_a_sign_out_in_another_process_during_the_wait_wins(tmp_path, monk
 
 
 @pytest.mark.asyncio
+async def test_a_sign_in_that_finished_during_the_wait_wins(tmp_path, monkeypatch):
+    service, _, login_id, _ = await _waiting(tmp_path, monkeypatch)
+    # A second sign-in (another tab, or `kirocrew kas login`) finishes meanwhile.
+    other, _ = _service(
+        tmp_path, responses=[_token("at-other"), _page([_p(_Z, "Zeta")]), _page([])]
+    )
+    second = await _begin_oidc(other, monkeypatch, "idc", start_url=_START)
+    assert (await other.poll_device(second["login_id"]))["status"] == "authorized"
+    resp = await kas_login.api_kas_login_poll(
+        _FakeRequest(service, {"login_id": login_id, "profile_arn": _A})
+    )
+    assert resp.status == 409
+    assert json.loads(resp.text)["code"] == "signed_in_during_login"
+    kept = auth_store.TokenStore(tmp_path).resolve()
+    assert kept is not None
+    assert (kept.access_token, kept.profile_arn) == ("at-other", _Z)
+    assert login_id not in service._pending
+
+
+@pytest.mark.asyncio
 async def test_selected_is_the_first_profile_without_a_stored_one(tmp_path, monkeypatch):
     _, _, _, first = await _waiting(tmp_path, monkeypatch)
     assert first["selected"] == _A

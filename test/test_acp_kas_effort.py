@@ -116,6 +116,15 @@ async def test_clearing_to_a_workspace_default_uses_the_config_option() -> None:
     provider._client.send_command.assert_not_awaited()
 
 
+def test_a_model_kas_serves_no_effort_option_for_takes_no_level() -> None:
+    provider = _kas_provider()
+    assert provider.supports_effort() is True
+    # kiro-cli 3.8.1 serves no effortLevel select for amazon-ergo.
+    provider._client._model = "amazon-ergo"
+    provider._client.supports_config_option = MagicMock(side_effect=lambda cid: cid == "model")
+    assert provider.supports_effort() is False
+
+
 @pytest.mark.asyncio
 async def test_the_handle_adopts_the_options_a_config_write_returns() -> None:
     """``effortLevel`` appears only in the ``model`` write's result.

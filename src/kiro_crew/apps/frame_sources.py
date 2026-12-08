@@ -115,6 +115,11 @@ def _scan() -> list[str]:
         if _is_sidecar_entry(name) or not entry.is_dir():
             continue
         try:
+            # A disabled app needs nothing more from the scan, so its record is read
+            # first without the consent check, which can read the manifest.
+            unchecked = _read_installed(name, check_consent=False)
+            if unchecked is None or not unchecked.enabled:
+                continue
             # The record's consent check and this check share one read of the manifest.
             read_manifest = _manifest_reader(name)
             meta = _read_installed(name, manifest=read_manifest)

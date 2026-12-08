@@ -4,6 +4,10 @@
  * its sessions is listed there (`foldersForSessionList`), so a chip naming one
  * would reveal a row that is not drawn. Such a folder stays plain text, as a
  * path no folder renders to does.
+ *
+ * Every inline code chip in the transcript reads that roster, so a row write
+ * that moves no session between folders must hand the chips no new value: each
+ * chip, in every mounted message, would render again.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, act } from '@testing-library/react'
@@ -13,17 +17,22 @@ import { Provider } from 'react-redux'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import { createTestStore } from './helpers'
 import { ThemeProvider } from '../hooks/useTheme'
+import { sseSlotPatch } from '../store/dashboardSlice'
 import type { ChatFolder } from '../types'
 
-// Stub AssistantMessage: print the roster the page hands the folder chip.
+// Stub AssistantMessage: print the roster the page hands the folder chip. The
+// probe takes no props, so like an inline code chip it renders again only when
+// the roster value changes.
+const probe = vi.hoisted(() => ({ renders: 0 }))
 vi.mock('../pages/chat', async () => {
   const React = await import('react')
   const { SidebarFolderCtx } = await import('../components/markdown/contexts')
-  function Probe() {
+  const Probe = React.memo(function Probe() {
     const ctx = React.useContext(SidebarFolderCtx)
+    probe.renders++
     return React.createElement('span', { 'data-testid': 'roster' },
       ctx.folders ? ctx.folders.map(f => f.id).join(',') : 'none')
-  }
+  })
   return {
     ChatFooter: () => null,
     McpInfoButton: () => null,
@@ -171,11 +180,19 @@ const renderChatPage = (slots: Array<typeof SLOT_A & { folder_id?: string }>) =>
     </QueryClientProvider>,
   )
   act(() => { store.dispatch({ type: 'chat/replaceMessages', payload: [MSG] }) })
+  return store
 }
+
+/** `n` sessions, half of them in Work; with `botHome`, the last one sits in the Bot's home. */
+const sessions = (n: number, botHome: boolean) => Array.from({ length: n }, (_, i) => ({
+  ...SLOT_A, key: `chat-${i + 1}`, title: `Session ${i + 1}`,
+  ...(botHome && i === n - 1 ? { folder_id: 'f-radar-inbox' } : i % 2 ? { folder_id: 'f-work' } : {}),
+}))
 
 describe('ChatPage folder chip roster', () => {
   beforeEach(() => {
     for (const k of Object.keys(apiMocks)) delete apiMocks[k]
+    probe.renders = 0
   })
 
   it('leaves out a Bot home and its folders while none of its sessions is listed', async () => {
@@ -186,5 +203,27 @@ describe('ChatPage folder chip roster', () => {
   it('keeps a Bot home and its folders while one of its sessions is listed', async () => {
     renderChatPage([SLOT_A, { ...SLOT_A, key: 'chat-2', title: 'two', folder_id: 'f-radar-inbox' }])
     await vi.waitFor(() => expect(screen.getByTestId('roster').textContent).toBe('f-work,f-radar,f-radar-inbox'))
+  })
+
+  it.each([
+    [20, false], [100, false], [300, false],
+    [20, true], [100, true], [300, true],
+  ])('hands the chips no new roster on 20 row writes that move no session between folders (%i sessions, Bot home listed: %s)', async (n, botHome) => {
+    const store = renderChatPage(sessions(n, botHome))
+    const roster = botHome ? FOLDERS.map(f => f.id).join(',') : 'f-work'
+    await vi.waitFor(() => expect(screen.getByTestId('roster').textContent).toBe(roster))
+    const before = probe.renders
+    for (let f = 0; f < 20; f++) {
+      await act(async () => { store.dispatch(sseSlotPatch({ slots: [{ key: `chat-${n - 2}`, running: f % 2 === 0, last_message: `m${f}` }] } as never)) })
+    }
+    expect(screen.getByTestId('roster').textContent).toBe(roster)
+    expect(probe.renders - before).toBe(0)
+  })
+
+  it('drops a Bot home from the roster when its last listed session leaves it', async () => {
+    const store = renderChatPage(sessions(20, true))
+    await vi.waitFor(() => expect(screen.getByTestId('roster').textContent).toBe(FOLDERS.map(f => f.id).join(',')))
+    await act(async () => { store.dispatch(sseSlotPatch({ slots: [{ key: 'chat-20', folder_id: '' }] } as never)) })
+    await vi.waitFor(() => expect(screen.getByTestId('roster').textContent).toBe('f-work'))
   })
 })

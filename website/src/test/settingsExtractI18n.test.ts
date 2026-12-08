@@ -177,4 +177,15 @@ describe('settingsExtract — quote-aware JSX prop parsing', () => {
     expect(entries[0].label).toBe('Limit')
     expect(entries[0].description).toBe('values > 100 are capped')
   })
+
+  it('reads past a JSX comment in a prop whose prose holds an apostrophe or a brace', () => {
+    const { entries, skipped } = extractFromSource(
+      `<SettingsInput label="Model" configKey="agent.model" after={<div>{/* keeps a user's focus } */}<b /></div>} value={x} onChange={f} />`,
+      FILE,
+    )
+    expect(skipped).toBe(0)
+    expect(entries).toHaveLength(1)
+    expect(entries[0].label).toBe('Model')
+    expect(entries[0].configKey).toBe('agent.model')
+  })
 })

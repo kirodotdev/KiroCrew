@@ -247,9 +247,7 @@ def test_the_type_checker_census_finds_a_dropped_name() -> None:
     assert "collect_publish_providers" not in _typing_names(pruned)
 
 
-# --------------------------------------------------------------------------- #
 # Who imports an owner
-# --------------------------------------------------------------------------- #
 
 
 def _owner_importers(sources: Iterable[tuple[Path, str]], root: Path) -> set[str]:

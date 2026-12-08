@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from pathlib import Path
 
@@ -22,8 +23,14 @@ from skills_helpers import (  # noqa: F401 -- the autouse fixtures register by i
 )
 
 from kiro_crew.config.loader import KiroCrewConfig, SkillsConfig
+from kiro_crew.shell_quoting import shell_quoted
 from kiro_crew.skill_usage import SkillUsageLedger
 from kiro_crew.skills import SkillsLoader
+
+
+def _backslash_escaped(path: str) -> str:
+    """*path* as one shell word with each character the shell reads as syntax escaped."""
+    return re.sub(r"([^\w/.,:@%+=~-])", r"\\\1", path)
 
 
 class TestNoteToolRead:
@@ -87,7 +94,7 @@ class TestNoteToolRead:
 
     def test_shell_cat_credits_a_hit(self, tmp_path):
         loader, skills_dir = self._loader(tmp_path)
-        cmd = f"cat {skills_dir / 'beta' / 'SKILL.md'}"
+        cmd = f"cat {shell_quoted(skills_dir / 'beta' / 'SKILL.md')}"
         assert self._read(loader, command=cmd) == ["beta"]
         assert loader._usage.score("beta")[0] == 1.0
 
@@ -102,11 +109,11 @@ class TestNoteToolRead:
         for cmd in (
             f"cat '{p}'",
             f'cat "{p}"',
-            "cat " + p.replace(" ", "\\ "),
+            "cat " + _backslash_escaped(p),
             f"cat < '{p}'",
             f"cat <'{p}'",
             f'cat 0<"{p}"',
-            "cat <" + p.replace(" ", "\\ "),
+            "cat <" + _backslash_escaped(p),
             f"cat <>'{p}'",
             f"# let's read\ncat '{p}'",
         ):
@@ -136,13 +143,13 @@ class TestNoteToolRead:
         # The ACP layer resolves at call time and credits only once the tool
         # reports completion, so resolving must have no side effect.
         loader, skills_dir = self._loader(tmp_path)
-        cmd = f"cat {skills_dir / 'alpha' / 'SKILL.md'}"
+        cmd = f"cat {shell_quoted(skills_dir / 'alpha' / 'SKILL.md')}"
         assert loader.resolve_tool_read_keys(command=cmd) == ["alpha"]
         assert loader._usage.snapshot() == {}
 
     def test_one_command_naming_a_file_twice_counts_once(self, tmp_path):
         loader, skills_dir = self._loader(tmp_path)
-        p = skills_dir / "alpha" / "SKILL.md"
+        p = shell_quoted(skills_dir / "alpha" / "SKILL.md")
         assert self._read(loader, command=f"cat {p} && cat {p}") == ["alpha"]
         assert loader._usage.score("alpha")[0] == 1.0
 
@@ -151,7 +158,7 @@ class TestNoteToolRead:
         # would be the same mention-as-use conflation the searches tally avoids:
         # a maintenance session could push an unread skill up the ranking.
         loader, skills_dir = self._loader(tmp_path)
-        p = skills_dir / "alpha" / "SKILL.md"
+        p = shell_quoted(skills_dir / "alpha" / "SKILL.md")
         for cmd in (
             f"rm {p}",
             f"mv {p} /tmp/x",
@@ -168,12 +175,12 @@ class TestNoteToolRead:
         # `cat` applies to its OWN segment only; without per-segment verb
         # attribution this would credit the deleted skill.
         loader, skills_dir = self._loader(tmp_path)
-        p = skills_dir / "alpha" / "SKILL.md"
+        p = shell_quoted(skills_dir / "alpha" / "SKILL.md")
         assert loader.resolve_tool_read_keys(command=f"cat /etc/hosts && rm {p}") == []
 
     def test_read_verb_variants_are_credited(self, tmp_path):
         loader, skills_dir = self._loader(tmp_path)
-        p = skills_dir / "beta" / "SKILL.md"
+        p = shell_quoted(skills_dir / "beta" / "SKILL.md")
         for cmd in (f"head -20 {p}", f"tail -5 {p}", f"/bin/cat {p}", f"LC_ALL=C cat {p}"):
             assert loader.resolve_tool_read_keys(command=cmd) == ["beta"], cmd
 

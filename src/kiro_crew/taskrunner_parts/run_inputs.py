@@ -96,6 +96,21 @@ def _resolve_workspace_dir(raw: str) -> str:
     return resolved
 
 
+async def start_folder(session_key: str, picked: str) -> str | None:
+    """The folder a new run keeps for its folder-scoped hooks, read once at its start.
+
+    The chat that started it decides (:func:`kiro_crew.hook_scope.start_folder`; a run
+    started from a task step gets that task's folder). A start with no chat behind it,
+    such as the Projects page, keeps *picked*: the folder the person chose, as the caller
+    already resolved it (:func:`_resolve_workspace_dir`), so nothing is resolved twice.
+    """
+    if session_key:
+        from kiro_crew.hook_scope import start_folder as chat_start_folder
+
+        return await asyncio.to_thread(chat_start_folder, session_key)
+    return picked or None
+
+
 def _read_spec_text(path: str, max_chars: int | None) -> str | None:
     """Read and normalize spec text through the descriptor gate.
 

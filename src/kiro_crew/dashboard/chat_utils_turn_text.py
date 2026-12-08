@@ -15,7 +15,15 @@ import re
 
 from kiro_crew.messaging.renderer import split_options_trailer
 from kiro_crew.messaging.split import FENCE_CLOSE, FENCE_OPEN, iter_fence_lines
+from kiro_crew.sentence_marks import (
+    LATIN_SENTENCE_ENDS,
+    SPACED_SENTENCE_ENDS,
+    SPACELESS_SENTENCE_ENDS,
+)
 from kiro_crew.widget_parse import parse_widgets
+
+#: Every sentence mark, for the character classes below.
+_MARKS = re.escape(LATIN_SENTENCE_ENDS) + SPACED_SENTENCE_ENDS + SPACELESS_SENTENCE_ENDS
 
 # High-confidence "I will do it right now" endings. Kept deliberately NARROW: a
 # broad natural-language detector risks false positives, duplicate writes, and
@@ -33,9 +41,9 @@ from kiro_crew.widget_parse import parse_widgets
 # `i'm going to` form is accepted.
 _PROMISE_NOW_RE = re.compile(
     r"\b(?:i(?:'|’)?ll|i\s+will|let\s+me|i(?:'|’)?m\s+going\s+to)\b"
-    r"[^.!?\n]*?"
+    rf"[^{_MARKS}\n]*?"
     r"\b(?:now|right\s+away|right\s+now|immediately)\b"
-    r"[^.!?\n]*[.!?]?\s*$",
+    rf"[^{_MARKS}\n]*[{_MARKS}]?\s*$",
     re.IGNORECASE,
 )
 # A trailing sentence that is ONLY a promise (no colon-introduced content, no
@@ -127,7 +135,7 @@ _NEGATED_PROMISE_RE = re.compile(
     r"\b(?:not\s+going\s+to|never\s+going\s+to|won(?:'|’)?t|will\s+not"
     r"|i(?:'|’)?ll\s+not|can(?:'|’)?t|cannot|not\s+able\s+to|unable\s+to"
     r"|do(?:es)?n(?:'|’)?t|do(?:es)?\s+not|no\s+longer)\b"
-    r"[^.!?\n]*?"
+    rf"[^{_MARKS}\n]*?"
     r"\b(?:now|right\s+away|right\s+now|immediately)\b",
     re.IGNORECASE,
 )
@@ -139,7 +147,7 @@ _NEGATED_PROMISE_RE = re.compile(
 # terminal promise, leaving the promise-only turn unrecovered (an
 # asymmetric-scope false negative). Splitting on sentence + newline boundaries
 # keeps the reject-bias but only where the promise can actually be.
-_SENTENCE_BOUNDARY_RE = re.compile(r"[.!?\n]+")
+_SENTENCE_BOUNDARY_RE = re.compile(rf"[{_MARKS}\n]+")
 
 # A status update can be accurate while a turn is streaming and become false as
 # soon as that turn returns control. This detector is deliberately notice-only:
@@ -152,7 +160,7 @@ _SENTENCE_BOUNDARY_RE = re.compile(r"[.!?\n]+")
 # "I am running on <host>" / "as <user>" says where the agent runs, not that work
 # continues, so ``running`` followed by on/as/under/inside/within is not a claim.
 _UNFINISHED_PROGRESS_RE = re.compile(
-    r"(?:^|[.!?\n]\s*)(?P<claim>(?:next[,:]?\s+)?"
+    rf"(?:^|[{_MARKS}\n]\s*)(?P<claim>(?:next[,:]?\s+)?"
     r"(?:"
     r"(?:i(?:'|’)?m|i\s+am)\s+(?:still\s+)?"
     r"(?:continuing\s+(?:with|to)|proceeding\s+(?:with|to)|working\s+(?:on|through)"

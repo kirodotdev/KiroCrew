@@ -155,7 +155,7 @@ async def test_installs_once_with_a_grant_bound_to_the_marked_row(home, monkeypa
 
     agent = _agent()
     assert agent["apps_trusted"] == ["chorus"]
-    assert agent["apps_trusted_repositories"] == {"chorus": reg_mod._normalize_git_target(APP_REPO)}
+    assert agent["apps_trusted_repositories"] == {"chorus": reg_mod._grant_repository(APP_REPO)}
     assert agent["apps_default_installs_applied"] == ["chorus"]
     assert world.fetched == [REGISTRY_REPO]
     assert world.install_calls == [("chorus", True)]
@@ -304,7 +304,7 @@ async def test_a_builtin_name_is_refused(home, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_an_operator_grant_to_another_repository_is_never_overwritten(home, monkeypatch):
-    other = reg_mod._normalize_git_target(OTHER_REPO)
+    other = reg_mod._grant_repository(OTHER_REPO)
     _seed_agent({"apps_trusted": ["chorus"], "apps_trusted_repositories": {"chorus": other}})
     world = _World(monkeypatch, registries=_pinned())
 
@@ -387,7 +387,7 @@ async def test_an_overlay_owned_trust_key_refuses_the_grant(home, monkeypatch):
 def _overlay_grant() -> dict:
     return {
         "apps_trusted": ["chorus"],
-        "apps_trusted_repositories": {"chorus": reg_mod._normalize_git_target(APP_REPO)},
+        "apps_trusted_repositories": {"chorus": reg_mod._grant_repository(APP_REPO)},
     }
 
 
@@ -776,9 +776,7 @@ async def test_interrupted_install_keeps_the_grant_only_when_landed(
     else:
         assert life.record["enabled"] is False
         assert agent["apps_trusted"] == ["chorus"]
-        assert agent["apps_trusted_repositories"] == {
-            "chorus": reg_mod._normalize_git_target(APP_REPO)
-        }
+        assert agent["apps_trusted_repositories"] == {"chorus": reg_mod._grant_repository(APP_REPO)}
         assert await di.reconcile_default_installs() == {"chorus": "already_installed"}
         assert _agent()["apps_default_installs_applied"] == ["chorus"]
         assert _agent()["apps_trusted_repositories"] == agent["apps_trusted_repositories"]

@@ -3,6 +3,7 @@
  * so and offers a reopen through the chat page's own resume path, then shows the
  * reopened session in the tab. A failed reopen stays put and says why.
  */
+import { useState, type ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -10,6 +11,9 @@ import { Provider } from 'react-redux'
 import { createTestStore } from '../../test/helpers'
 
 const api = vi.hoisted(() => ({ crewWorkers: vi.fn(), crewWorkerRecap: vi.fn(), resumeChatSlot: vi.fn() }))
+// Whether the stub composer's own React keydown takes Escape, as the real
+// textarea does when it cancels an optimize.
+const composer = vi.hoisted(() => ({ takesEscape: false }))
 vi.mock('../../api/client', () => ({ api }))
 vi.mock('../../components/ChatPane', async () => {
   const { useContext } = await import('react')
@@ -17,12 +21,16 @@ vi.mock('../../components/ChatPane', async () => {
   return {
     default: function ChatPaneStub({ slotKey, focused, pushToTalk, onFocus }: { slotKey: string; focused?: boolean; pushToTalk?: boolean; onFocus?: () => void }) {
       const scope = useContext(RunInTerminalScope)
-      return <button type="button" data-testid="chat-pane-stub" data-chat-pane={focused ? 'focused' : ''} data-push-to-talk={pushToTalk ? '1' : '0'} data-scope={scope ?? ''} onFocus={onFocus}>{slotKey}</button>
+      return <>
+        <button type="button" data-testid="chat-pane-stub" data-chat-pane={focused ? 'focused' : ''} data-push-to-talk={pushToTalk ? '1' : '0'} data-scope={scope ?? ''} onFocus={onFocus}>{slotKey}</button>
+        <textarea aria-label="session composer" onKeyDown={e => { if (e.key === 'Escape' && composer.takesEscape) e.preventDefault() }} />
+      </>
     },
   }
 })
 
 import BotSessionsPanelTab from './BotSessionsPanelTab'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { RunInTerminalScope } from '../../components/runInTerminalScope'
 import { pressMouse } from '../../test/mousePress'
 
@@ -64,6 +72,93 @@ describe('BotSessionsPanelTab Escape', () => {
     fireEvent.keyDown(reopen, { key: 'Escape', isComposing: true })
     fireEvent.keyDown(reopen, { key: 'Escape', keyCode: 229 })
     expect(onOpenKey).not.toHaveBeenCalled()
+  })
+})
+
+// The open session answers Escape through the Escape stack (issue #25202).
+describe('BotSessionsPanelTab Escape order', () => {
+  function Layer({ name, priority, log }: { name: string; priority: number; log: string[] }) {
+    const [open, setOpen] = useState(true)
+    useEscapeLayer(open, () => { log.push(name); setOpen(false) }, priority)
+    return null
+  }
+
+  function mountOpen(extra?: ReactNode, before?: ReactNode) {
+    const onOpenKey = vi.fn()
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const store = createTestStore({ dashboard: { slots: [{ key: 'chat-live', title: 'Live task', mate_root: ROOT, project: '/w/live', messages: 1, running: false }] } } as never)
+    render(
+      <QueryClientProvider client={qc}><Provider store={store}>
+        {before}
+        <BotSessionsPanelTab root={ROOT} mateName="Ada" liveSlots={[]} slotsLoaded openKey="chat-live"
+          onOpenKey={onOpenKey} onOpenInChat={vi.fn()} />
+        {extra}
+      </Provider></QueryClientProvider>,
+    )
+    return onOpenKey
+  }
+
+  beforeEach(() => { composer.takesEscape = false })
+
+  it('closes a menu opened over the session first, then goes Back, and never closes a surface below it', async () => {
+    const log: string[] = []
+    const onOpenKey = mountOpen(<>
+      <Layer name="docked panel" priority={ESCAPE_PRIORITY.composer - 10} log={log} />
+      <Layer name="menu" priority={ESCAPE_PRIORITY.menu} log={log} />
+    </>)
+    const box = await screen.findByLabelText('session composer')
+    fireEvent.keyDown(box, { key: 'Escape' })
+    expect(log).toEqual(['menu'])
+    expect(onOpenKey).not.toHaveBeenCalled()
+    fireEvent.keyDown(box, { key: 'Escape' })
+    expect(onOpenKey).toHaveBeenCalledWith(null)
+    // The docked panel below the session never saw a press aimed inside it.
+    expect(log).toEqual(['menu'])
+  })
+
+  it('asks the composer\'s layer first even when it registered before the session\'s', async () => {
+    // The stack re-registers every layer when a hidden local Crew comes back,
+    // children first, so the composer's optimize-cancel layer can end up older
+    // than the session's. At equal priority the newer one would answer first.
+    const log: string[] = []
+    const onOpenKey = mountOpen(undefined, <Layer name="optimize cancel" priority={ESCAPE_PRIORITY.composer} log={log} />)
+    const box = await screen.findByLabelText('session composer')
+    fireEvent.keyDown(box, { key: 'Escape' })
+    expect(log).toEqual(['optimize cancel'])
+    expect(onOpenKey).not.toHaveBeenCalled()
+    fireEvent.keyDown(box, { key: 'Escape' })
+    expect(onOpenKey).toHaveBeenCalledWith(null)
+  })
+
+  it('goes Back on an Escape from the chat box only after the composer\'s own key handlers pass on it', async () => {
+    const onOpenKey = mountOpen()
+    const box = await screen.findByLabelText('session composer')
+    // The composer's React keydown takes the press (an optimize is cancelled).
+    composer.takesEscape = true
+    fireEvent.keyDown(box, { key: 'Escape' })
+    expect(onOpenKey).not.toHaveBeenCalled()
+    // A dictation that starts after the session opened listens on document
+    // bubble and takes the press: it is discarded, and the session stays.
+    composer.takesEscape = false
+    const discard = vi.fn((e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) e.preventDefault() })
+    document.addEventListener('keydown', discard)
+    try {
+      fireEvent.keyDown(box, { key: 'Escape' })
+      expect(discard).toHaveBeenCalledTimes(1)
+      expect(onOpenKey).not.toHaveBeenCalled()
+    } finally {
+      document.removeEventListener('keydown', discard)
+    }
+    // Nobody in the composer wants it: Back, and the press is spent.
+    const later = vi.fn((e: KeyboardEvent) => e.defaultPrevented)
+    window.addEventListener('keydown', later)
+    try {
+      fireEvent.keyDown(box, { key: 'Escape' })
+      expect(onOpenKey).toHaveBeenCalledWith(null)
+      expect(later).toHaveReturnedWith(true)
+    } finally {
+      window.removeEventListener('keydown', later)
+    }
   })
 })
 

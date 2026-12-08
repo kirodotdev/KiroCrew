@@ -71,9 +71,7 @@ def _snap(fake_backend: FakeComputerUseBackend, app: AppRef, **kwargs) -> Snapsh
     return result.snapshot
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # THE security assertions
-# ──────────────────────────────────────────────────────────────────────────
 class TestSecureFieldFloor:
     def test_secure_subrole_renders_placeholder_and_never_the_value(self, fake):
         """A macOS password box: innocuous role, secure SUBROLE, readable value."""
@@ -199,9 +197,7 @@ class TestSecureFieldFloor:
             assert "policy.redact_result" in source, fn.__name__
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # The iterative walk
-# ──────────────────────────────────────────────────────────────────────────
 class TestIterativeWalk:
     def test_five_thousand_deep_tree_does_not_raise_recursion_error(self, fake):
         """The regression the explicit stack exists for.
@@ -232,9 +228,7 @@ class TestIterativeWalk:
         assert text
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Rendering: indices, truncation, clipping
-# ──────────────────────────────────────────────────────────────────────────
 class TestRendering:
     def test_indices_are_sequential_and_pre_order(self, fake):
         snap = _snap(fake, FAKE_FILES_APP, want_image=False)
@@ -361,9 +355,7 @@ class TestRendering:
         assert render.fingerprint(plain) != render.fingerprint(secure)
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # The index lifecycle
-# ──────────────────────────────────────────────────────────────────────────
 class TestScreenshotSpoolNamesAreUnique:
     """Two captures in the same millisecond must not resolve to one path.
 

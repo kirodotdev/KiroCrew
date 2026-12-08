@@ -94,6 +94,13 @@ class TestSpawnSubAgentsResultNote:
     def test_a_result_from_a_run_that_called_tools_has_none(self):
         assert "unverified" not in self._collect({"made_no_tool_calls": False})
 
+    def test_a_watchdog_warning_reaches_the_blocking_result(self):
+        record = self._collect({"stale_turn_end": "stopped producing output for 95 seconds."})
+        assert record["stale_turn_end"] == "This agent stopped producing output for 95 seconds."
+
+    def test_a_normal_blocking_result_has_no_watchdog_warning(self):
+        assert "stale_turn_end" not in self._collect({})
+
     @pytest.mark.parametrize(
         "status", [{}, {"made_no_tool_calls": None}, {"made_no_tool_calls": 1}]
     )
@@ -136,6 +143,20 @@ class TestSpawnStatusSaysWhetherToolsWereCalled:
         assert payload["result"] == "done"
         assert payload["outcome"] == outcome
         assert payload["stopped"] is stopped
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("idle_secs", [None, 95.0])
+    async def test_status_carries_the_watchdog_warning_only_when_set(self, idle_secs):
+        info = self._done()
+        info.stale_idle_secs = idle_secs
+        payload = await self._status(info)
+        if idle_secs is None:
+            assert "stale_turn_end" not in payload
+        else:
+            assert payload["stale_turn_end"] == (
+                "stopped producing output for 95 seconds, so the watchdog ended the turn. "
+                "Any file or step still in progress may be incomplete; verify the artifact."
+            )
 
     @pytest.mark.asyncio
     async def test_a_completed_run_with_no_tool_call_says_so(self):
@@ -245,6 +266,36 @@ class TestCompletionEventNote:
         (event,) = await self._deliver([self._info("a1", 0)])
         assert event.startswith("[Subagent completion event]")
         assert event.rstrip().endswith(f"Warning: Agent `a1` {NO_TOOL_CALLS_NOTE}")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool_count, turns", [(0, 0), (4, 0), (0, 2)])
+    async def test_watchdog_warning_reaches_the_parent(self, tool_count, turns):
+        info = self._info("a1", tool_count, turns=turns)
+        info.stale_idle_secs = 95.0
+        (event,) = await self._deliver([info])
+        assert "completed" in event
+        assert event.rstrip().endswith(
+            "Warning: Agent `a1` stopped producing output for 95 seconds, "
+            "so the watchdog ended the turn. Any file or step still in progress "
+            "may be incomplete; verify the artifact."
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_normal_completion_has_no_watchdog_warning(self):
+        (event,) = await self._deliver([self._info("a1", 4)])
+        assert "completed" in event
+        assert "watchdog" not in event
+
+    @pytest.mark.asyncio
+    async def test_a_wave_keeps_each_members_watchdog_warning(self):
+        wave = {"batch_id": "w", "batch_total": 2}
+        first, second = self._info("m0", 4, **wave), self._info("m1", 2, **wave)
+        first.stale_idle_secs = 95.0
+        (event,) = await self._deliver([first, second])
+        assert event.startswith("[Subagent batch completion event]")
+        assert "Warning: Agent `m0` stopped producing output for 95 seconds" in event
+        assert "Any file or step still in progress may be incomplete; verify the artifact." in event
+        assert event.count("watchdog") == 1
 
     @pytest.mark.asyncio
     async def test_a_lone_run_that_called_tools_carries_no_note(self):

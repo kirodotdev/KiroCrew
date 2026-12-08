@@ -11,7 +11,7 @@ binds it by name, so it reads and writes the backend's own state on the instance
 patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_dead_reason``, ``_init_deadline_task``, ``_init_first_id``,
-``_init_first_stub``, ``_init_pending``, ``_init_result``, ``_init_state``,
+``_init_first_stub``, ``_init_pending``, ``_init_refused``, ``_init_result``, ``_init_state``,
 ``_pending_requests``, ``_upstream_init_frame``, ``attempt_id``, ``reports_inflight``,
 ``supports_caller_identity``.
 
@@ -259,9 +259,9 @@ async def _handle_initialize(
     # forwarded request, but ``initialize`` returns early through this
     # path — without this a stub could forge _meta.kirocrew.caller at init.
     forward_msg = _strip_caller_meta(msg)
-    # MCP Apps: advertise the ui extension to the backend (no-op unless
-    # the KIROCREW_MCP_APPS flag is on). Must follow the strip so the
-    # injected frame is our copy, never the stub's.
+    # MCP Apps: advertise the ui extension to the backend while the Apps gate
+    # is on, and remove a client-declared one while it is off. Must follow the
+    # strip so the edited frame is our copy, never the stub's.
     forward_msg = _inject_inflight_capability(_inject_client_extensions(forward_msg))
     forward_msg = _scope_hooks.offer_roots(self, forward_msg)
     self._upstream_init_frame = _without_id(forward_msg)
@@ -419,7 +419,7 @@ async def prime_initialize(
         # forged flat CALLER_META_KEY.
         forward_msg = _strip_caller_meta(init_msg)
         # MCP Apps: same injection as _handle_initialize so a respawned
-        # backend sees the identical ui capability (flag-gated no-op).
+        # backend sees the identical ui capability (gate read again here).
         forward_msg = _inject_inflight_capability(_inject_client_extensions(forward_msg))
         # The same roots offer as the first handshake, so a respawned server
         # that needs roots still gets them (``backend_caller_scope``).
@@ -608,6 +608,7 @@ async def _on_upstream_initialize(self: Backend, response: dict[str, Any]) -> No
     try:
         result, self.supports_caller_identity = _parse_initialize_response(response)
     except ValueError as exc:
+        self._init_refused = True
         await self._fail_init(str(exc))
         return
     self.reports_inflight = _reports_inflight(result)

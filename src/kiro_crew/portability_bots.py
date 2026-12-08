@@ -8,8 +8,10 @@ by store into the ``portability_bot_*`` units, and this module runs them in orde
    and records which Bots this install had, so a later step can tell a Bot's own
    existing entry from one another Bot of that name or slug left here.
 2. Replace passes :data:`INSTANCE_REPLACE_COMPONENTS`, so the destination's artifact
-   library, uploads and Bot folders (``members/``) are never cleared by an instance
-   import, and an archive's ``members/`` tree is never installed.
+   library, uploads, Bot folders (``members/``) and dashboard files (folders, tags, tag
+   boards, recents) are never cleared by an instance import, and an archive's
+   ``members/`` tree is never installed; the import adds the archive's chat folders
+   itself, add-only.
 3. :func:`merge_roster_step`, in a Merge right after the named-store merge, keeps the
    archive Bots that are already here (an install merging its own export) and adds the
    ones that are free, on a destination that kept its own config.
@@ -62,16 +64,19 @@ from kiro_crew.snapshot import COMPONENTS
 logger = logging.getLogger("kiro_crew.portability")
 
 #: The snapshot components an instance Replace restores: every one except the artifact
-#: library, the uploads and the Bots' folders. A whole-tree component the archive
-#: carries is removed and refilled. An instance export carries only the artifacts the
-#: roster's dashboards pin, so passing ``artifacts`` or ``uploads`` would erase every
-#: other artifact or upload here. ``members`` would install a hand-built archive's
-#: ``members/`` tree unchecked and remove every Bot folder it does not carry: a Bot's
-#: folder files arrive only from ``bot-members/<slug>/`` (``BOT_MEMBERS_DIR``), add-only
-#: through the checked Bot stores, and the CLI snapshot restore keeps its own
-#: whole-tree Replace of ``members/``.
+#: library, the uploads, the Bots' folders and the dashboard's four files. A whole-tree
+#: component the archive carries is removed and refilled. An instance export carries only
+#: the artifacts the roster's dashboards pin, so passing ``artifacts`` or ``uploads`` would
+#: erase every other artifact or upload here. ``members`` would install a hand-built
+#: archive's ``members/`` tree unchecked and remove every Bot folder it does not carry: a
+#: Bot's folder files arrive only from ``bot-members/<slug>/`` (``BOT_MEMBERS_DIR``),
+#: add-only through the checked Bot stores, and the CLI snapshot restore keeps its own
+#: whole-tree Replace of ``members/``. ``dashboard`` (``folders.json``, ``tags.json``,
+#: ``tag_boards.json``, ``recent_projects.json``) is left out: this install's tags, tag boards
+#: and recents stay as they are, and the import adds the archive's chat folders to
+#: ``folders.json`` itself, add-only (``import_folders``).
 INSTANCE_REPLACE_COMPONENTS: tuple[str, ...] = tuple(
-    name for name in COMPONENTS if name not in ("artifacts", "uploads", "members")
+    name for name in COMPONENTS if name not in ("artifacts", "uploads", "members", "dashboard")
 )
 
 #: Most Bot rows a summary lists; ``bots_more`` counts the rest.

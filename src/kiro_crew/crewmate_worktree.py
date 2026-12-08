@@ -420,7 +420,8 @@ def ensure(
     crewmate's own workspace (a home folder under git is not a repository it was
     handed), or in one the edition works in place (its build needs the checkout
     where it is). Raises :class:`WorktreeRefused` when the gateway will not make it (a
-    checkout filter, an unlistable worktree table, something else at the place).
+    checkout filter, an unlistable worktree table, something else at the place, a
+    registration still locked ``initializing`` by an add that did not finish).
     One git already registers at the place is used as it is, whatever branch the
     worker has checked out there: that is the worker's own work. Only a worktree
     made here takes *prefix* (:func:`branch_for`).
@@ -443,6 +444,10 @@ def ensure(
                 wt._deregister_missing(repo, dest)
             registered = branch_for(slug, repo, prefix)
             _create(wt, repo, dest, registered, workspace_dir, slug)
+        elif wt._lock_reason(repo, dest) == wt._GIT_ADD_LOCK_REASON:
+            # A killed add whose tree could not be removed (Windows keeps a
+            # folder with content): git's own lock says the tree is partial.
+            raise WorktreeRefused(f"{dest} is from a worktree add that did not finish")
     return CrewmateWorktree(
         repo=repo, path=dest, branch=registered, cwd=_mapped_cwd(wt, repo, dest, path)
     )
@@ -850,13 +855,22 @@ def _flagged_files(wt, path: str) -> str:
     found = [
         entry[2:]
         for entry in proc.stdout.split("\0")
-        if (entry[:1] == "S" or entry[:1].islower())
-        and os.path.lexists(
-            os.path.join(os.fsencode(path), entry[2:].encode("utf-8", "surrogateescape"))
-        )
+        if (entry[:1] == "S" or entry[:1].islower()) and _in_folder(path, entry[2:])
     ]
     shown = ", ".join(found[:5]).encode("utf-8", "surrogateescape").decode("utf-8", "replace")
     return shown + (f" and {len(found) - 5} more" if len(found) > 5 else "")
+
+
+def _in_folder(path: str, name: str) -> bool:
+    """Whether git's ``/``-separated *name* is in the folder *path*."""
+    if os.name == "nt":
+        # The path flavour, not IS_WINDOWS. Unprefixed, Win32 refuses a path past 260
+        # characters, which git writes under core.longpaths.
+        full = os.path.abspath(path) + "\\" + name.replace("/", "\\")
+        if not full.startswith(("\\\\?\\", "\\\\.\\")):
+            full = "\\\\?\\UNC\\" + full[2:] if full.startswith("\\\\") else "\\\\?\\" + full
+        return os.path.lexists(full)
+    return os.path.lexists(os.path.join(os.fsencode(path), name.encode("utf-8", "surrogateescape")))
 
 
 def remove_crewmate_worktrees(workspace_dir: str, slug: str) -> tuple[list[str], list[str]]:

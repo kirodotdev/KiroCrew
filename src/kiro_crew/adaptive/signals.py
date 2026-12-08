@@ -25,7 +25,9 @@ Three things the classifier deliberately keeps apart:
   separate process: the dashboard gateway's lag is not evidence about it, and
   cutting on it pins the gate at its floor on an idle host whose backends
   never fail. Memory at the critical line, gate init
-  failures and slow inits are each sufficient alone.
+  failures and slow inits are each sufficient alone, the last two only when
+  they come from at least two servers. A backend that answered ``initialize``
+  with an error settles ``refused`` in the daemon and is not a gate failure.
 * **Provider throttling** (per-provider 429s) is scoped to that provider's
   dependency channel. It is reported, never counted as a host signal: one
   provider's rate limit must not halve the concurrency every other provider
@@ -33,7 +35,8 @@ Three things the classifier deliberately keeps apart:
 
 Errors that are not congestion -- permission denied, invalid params, context
 length, deny-rule refusals -- are the caller's job to exclude before they
-reach ``attributable_timeout_rate``; this module only reads the rate.
+reach ``attributable_timeout_rate`` and ``attributable_timeouts``; this module
+only reads them.
 """
 
 from __future__ import annotations
@@ -112,6 +115,8 @@ class Thresholds:
     proc_ratio: float = 0.9
     #: Attributable start-timeout / stall rate over the window (0..1).
     timeout_rate: float = 0.2
+    #: Attributable timeouts the window needs: one is a slow server or start, not the host.
+    timeout_min_events: int = 2
     #: p95 session-start latency that counts as a slow start.
     start_p95_ms: float = 30_000.0
     #: Completion rate (done / admitted over the window) below which the host
@@ -120,7 +125,8 @@ class Thresholds:
     completion_rate: float = 0.5
     completion_min_admitted: int = 5
     #: Distinct PoolKeys with slow or failing starts in the window that count
-    #: as correlated (one key failing is that server, not the host).
+    #: as correlated (one key failing is that server, not the host). Also the
+    #: distinct servers the spawn gate's failures and slow inits must span.
     slow_keys: int = 2
     #: Spawn-gate init failures in the window that corroborate other signals
     #: (read from ``Sample.gate_failures_in_window``, a per-window delta).
@@ -155,6 +161,25 @@ class SpawnGateStats:
     #: Slow successful inits over the daemon's recent window (see
     #: ``admission.SLOW_INIT_FRACTION``). 0 from a daemon that does not report it.
     slow_inits: int = 0
+    #: Distinct pools (PoolKeys) behind the failures and the slow inits in that
+    #: same window. -1 from a daemon that does not report them: the counts alone decide.
+    failing_pools: int = -1
+    slow_init_pools: int = -1
+    #: Distinct SERVERS behind them: one server started from several chats is
+    #: several pools but one server. Read in place of the pool counts when
+    #: reported; -1 from a daemon that does not report them.
+    failing_servers: int = -1
+    slow_init_servers: int = -1
+
+    @property
+    def failing_spread(self) -> int:
+        """Servers behind the failures, or pools from a daemon that reports no servers."""
+        return self.failing_servers if self.failing_servers >= 0 else self.failing_pools
+
+    @property
+    def slow_init_spread(self) -> int:
+        """Servers behind the slow inits, or pools from a daemon that reports no servers."""
+        return self.slow_init_servers if self.slow_init_servers >= 0 else self.slow_init_pools
 
     @classmethod
     def from_snapshot(cls, snap: Mapping[str, object] | None) -> "SpawnGateStats":
@@ -172,6 +197,10 @@ class SpawnGateStats:
             failures=_as_int(out.get("failure")),
             neutral=_as_int(out.get("neutral")),
             slow_inits=_as_int(snap.get("slow_inits")),
+            failing_pools=_as_int(snap.get("failing_pools"), -1),
+            slow_init_pools=_as_int(snap.get("slow_init_pools"), -1),
+            failing_servers=_as_int(snap.get("failing_servers"), -1),
+            slow_init_servers=_as_int(snap.get("slow_init_servers"), -1),
         )
 
 
@@ -191,6 +220,9 @@ class Sample:
     start_latency_p95_ms: float = 0.0
     #: Attributable start timeouts / stalls over the window, as a rate 0..1.
     attributable_timeout_rate: float = 0.0
+    #: Distinct attributable timeouts / stalls in the window, as a count: a run that
+    #: failed at its own timed-out start counts once, with that start.
+    attributable_timeouts: int = 0
     #: done / admitted over the window (1.0 when nothing was admitted).
     completion_rate: float = 1.0
     admitted_in_window: int = 0
@@ -314,6 +346,17 @@ class PressureReport:
         return SIGNAL_MEMORY in self.signals
 
 
+def _spans_pools(pools: int, th: Thresholds) -> bool:
+    """Whether the gate's failures or slow inits came from enough distinct servers.
+
+    One server failing or slow again and again, from however many chats, is
+    that server, not the host, so it must not cut the gate every other server
+    starts through. ``pools`` is the server count, or the pool count from a
+    daemon that reports no servers; ``-1`` is a daemon that reports neither.
+    """
+    return pools < 0 or pools >= th.slow_keys
+
+
 def classify(sample: Sample, th: Thresholds) -> PressureReport:
     """Pure: one sample + thresholds -> :class:`PressureReport`."""
     signals: set[str] = set()
@@ -338,7 +381,10 @@ def classify(sample: Sample, th: Thresholds) -> PressureReport:
 
     if sample.start_latency_p95_ms >= th.start_p95_ms > 0:
         signals.add(SIGNAL_START_LATENCY)
-    if sample.attributable_timeout_rate >= th.timeout_rate > 0:
+    if (
+        sample.attributable_timeouts >= th.timeout_min_events
+        and sample.attributable_timeout_rate >= th.timeout_rate > 0
+    ):
         signals.add(SIGNAL_TIMEOUTS)
     if (
         sample.admitted_in_window >= th.completion_min_admitted
@@ -347,9 +393,12 @@ def classify(sample: Sample, th: Thresholds) -> PressureReport:
         signals.add(SIGNAL_COMPLETION)
     if sample.slow_or_failing_keys >= th.slow_keys > 0:
         signals.add(SIGNAL_SLOW_KEYS)
-    if sample.gate_failures_in_window >= th.gate_failures > 0:
+    gate = sample.spawn_gate
+    if sample.gate_failures_in_window >= th.gate_failures > 0 and _spans_pools(
+        gate.failing_spread, th
+    ):
         signals.add(SIGNAL_GATE_FAILURES)
-    if sample.spawn_gate.slow_inits >= th.gate_slow_inits > 0:
+    if gate.slow_inits >= th.gate_slow_inits > 0 and _spans_pools(gate.slow_init_spread, th):
         signals.add(SIGNAL_GATE_SLOW_INITS)
 
     corroborated = bool(signals & SUFFICIENT_ALONE) or len(signals) >= 2

@@ -7,13 +7,16 @@ Goals and Schedules tabs. Both are read off the member's own goal record
 (:mod:`kiro_crew.member_goals`), one file per member, in one thread hop for the
 whole roster (:func:`goal_facts_for_rows`).
 
-A goal record changes rarely -- the owner's Goals or Schedules tab, a card the
+The two facts change rarely -- the owner's Goals or Schedules tab, a card the
 mate's turn applied, a check-in turning itself off when the last goal goes -- and
 nothing else announces those writes to the dashboard. :func:`start_roster_refresh`
 registers one :func:`kiro_crew.member_goals.add_change_listener` that pushes an
 ``agents`` refresh frame on the serving loop, which is the frame the roster query
-already re-reads on (its key sits under ``kirocrew-agents``). The listener runs on
-the writing thread, so the push is handed to the loop, as the crewmate feed does.
+already re-reads on (its key sits under ``kirocrew-agents``), when a write moves
+either fact from what the last push announced for that member; the first write
+after a start always pushes. A key-result reading, which a Bot records on every
+check, leaves both as they were and pushes nothing. The listener runs on the
+writing thread, so the push is handed to the loop, as the crewmate feed does.
 """
 
 from __future__ import annotations
@@ -48,6 +51,10 @@ def goal_facts(slug: str, member: str) -> dict[str, bool]:
     except member_goals.GoalsUnreadable:
         logger.debug("goal record for %r unreadable; roster row carries no goal facts", slug)
         return {FIELD_HAS_GOAL: False, FIELD_HEARTBEAT_ON: False}
+    return _facts_of(rec)
+
+
+def _facts_of(rec: dict[str, Any]) -> dict[str, bool]:
     schedules = rec.get("schedules") or {}
     return {
         FIELD_HAS_GOAL: member_goals.has_goal(rec),
@@ -68,6 +75,10 @@ def goal_facts_for_rows(rows: list[dict[str, Any]]) -> dict[str, dict[str, bool]
 _lock = threading.Lock()
 _registered = False
 _state_ref: Any = None
+#: Per ``(slug, member)``, the goal facts the last pushed refresh announced. A write
+#: that leaves both as they were (a key-result reading, a goal's new text) changes
+#: nothing a roster row shows, so it pushes no frame.
+_announced: dict[tuple[str, str], dict[str, bool]] = {}
 
 
 def _on_goal_written(slug: str, member: str, rec: dict[str, Any]) -> None:
@@ -77,17 +88,28 @@ def _on_goal_written(slug: str, member: str, rec: dict[str, Any]) -> None:
     loop = getattr(state, "serving_loop", None)
     if loop is None:
         return
-    try:
-        loop.call_soon_threadsafe(state.push_refresh, _REFRESH_KIND)
-    except RuntimeError:
-        logger.debug("roster refresh for %r's goal write after the loop closed", slug)
+    facts = _facts_of(rec)
+    with _lock:
+        if _announced.get((slug, member)) == facts:
+            return
+        try:
+            loop.call_soon_threadsafe(state.push_refresh, _REFRESH_KIND)
+        except RuntimeError:
+            logger.debug("roster refresh for %r's goal write after the loop closed", slug)
+            return
+        _announced[(slug, member)] = facts
 
 
 def start_roster_refresh(state: Any) -> None:
-    """Push an ``agents`` refresh after every goal write from now on. Once per process."""
+    """Push an ``agents`` refresh after each goal write that moves a roster fact.
+
+    The listener is registered once per process. Each start forgets what the last
+    one announced, so the first write per member after it always pushes.
+    """
     global _state_ref, _registered
     with _lock:
         _state_ref = weakref.ref(state)
+        _announced.clear()
         if not _registered:
             member_goals.add_change_listener(_on_goal_written)
             _registered = True

@@ -26,9 +26,7 @@ MEMBER_SESSION = "dashboard:member-conductor"
 MEMBER_PRINCIPAL = f"member:{MEMBER_STORE}"
 
 
-# --------------------------------------------------------------------------- #
 # The structural route matcher.
-# --------------------------------------------------------------------------- #
 class TestAdmittedChatRouteMethods:
     @pytest.mark.parametrize(
         "path,method",
@@ -107,9 +105,7 @@ class TestAdmittedChatRouteMethods:
         assert "GET" not in _shared._admitted_chat_route_methods("/api/chat/folders/reorder")
 
 
-# --------------------------------------------------------------------------- #
 # The shared predicate -- one flip moves BOTH gates.
-# --------------------------------------------------------------------------- #
 class TestSharedPredicate:
     def _wire(self, monkeypatch, *, is_member_store, dispatch, control):
         monkeypatch.setattr(sc, "_store_is_member_owned", lambda s: is_member_store)
@@ -152,9 +148,7 @@ class TestSharedPredicate:
         assert sc_handler.sc.member_admitted_to_scoped_surface is _fake
 
 
-# --------------------------------------------------------------------------- #
 # The gate: admit on the six, refuse elsewhere.
-# --------------------------------------------------------------------------- #
 def _internal_request(method, path, session_key=MEMBER_SESSION):
     app = web.Application()
     app["state"] = SimpleNamespace(_slots={})
@@ -263,9 +257,7 @@ class TestChatRouteGate:
         assert json.loads(refusal.text)["code"] == "member_scope_denied"
 
 
-# --------------------------------------------------------------------------- #
 # folder_principal + the folder-tree fence.
-# --------------------------------------------------------------------------- #
 class TestFolderPrincipal:
     def test_app_principal_is_the_bare_name_unchanged(self):
         from kiro_crew.dashboard.token_auth import folder_principal
@@ -326,9 +318,7 @@ class TestFolderOwnerComparisons:
         assert _folder_owner_app({"owner_app": "scaffolder"}) != MEMBER_PRINCIPAL
 
 
-# --------------------------------------------------------------------------- #
 # member_owns_slot + the slot filing/tagging fence.
-# --------------------------------------------------------------------------- #
 class TestMemberOwnsSlot:
     """The slot key space, not the session key space.
 
@@ -473,9 +463,7 @@ class TestMemberSlotWriteFence:
         )
 
 
-# --------------------------------------------------------------------------- #
 # Shared tag vocabulary stays owner-only for members.
-# --------------------------------------------------------------------------- #
 class TestTagVocabularyFence:
     def test_member_cannot_write_the_shared_vocabulary(self, monkeypatch):
         from kiro_crew.dashboard import chat_tags
@@ -501,9 +489,7 @@ class TestTagVocabularyFence:
         assert chat_tags._refuse_vocabulary_write(SimpleNamespace(), req, "chat.tag_create") is None
 
 
-# --------------------------------------------------------------------------- #
 # GET /api/chat/slots is filtered for a member to its own + created sessions.
-# --------------------------------------------------------------------------- #
 class TestSessionListMemberFilter:
     @pytest.mark.asyncio
     async def test_member_slots_omit_foreign_sessions(self, monkeypatch):

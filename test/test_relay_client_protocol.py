@@ -577,9 +577,7 @@ def test_validator_frame_errors_keep_their_existing_refusal(monkeypatch) -> None
     assert original.frame_type == "ping"
 
 
-# ---------------------------------------------------------------------------
 # The person's email and name: display only, a bad one is dropped, never refused
-# ---------------------------------------------------------------------------
 
 _BAD_DISPLAY = [
     ("userName", 7),

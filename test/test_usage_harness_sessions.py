@@ -79,7 +79,11 @@ def parse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             patch.object(
                 usage_mod,
                 "validate_file_path",
-                side_effect=lambda p: p if os.path.isdir(p) else str(transcript),
+                side_effect=lambda p: (
+                    p
+                    if os.path.isdir(p) or os.path.basename(p) == "messages.jsonl"
+                    else str(transcript)
+                ),
             ),
         ):
             return _parse_sessions()
@@ -205,7 +209,8 @@ def test_sessions_of_a_harness_that_records_provider_acp_are_counted_by_harness(
             _row(today, "acp", transcript="dashboard:chat-10-10", harness="codex"),
             _row(today, "acp", transcript="dashboard:chat-10-10", harness="codex"),
             _row(today, "acp", transcript="dashboard:chat-11-11", harness="pi"),
-            # kiro-cli and KAS are counted from their transcripts, never from rows.
+            # kiro-cli is counted from its transcripts, never from rows; a KAS row
+            # counts only with the ACP session its record is named by.
             _row(today, "acp", transcript="dashboard:chat-12-12", harness="kiro"),
             _row(today, "acp", transcript="dashboard:chat-13-13", harness="kas"),
             # A row from before the field: provider acp alone counts as before.
@@ -217,12 +222,129 @@ def test_sessions_of_a_harness_that_records_provider_acp_are_counted_by_harness(
     assert (r["total_sessions"], r["total_messages"]) == (3, 7)
 
 
+def _kas_record(root: Path, sid: str, when: datetime) -> None:
+    """A KAS record under *root* holding one prompt, one reply and two tool calls."""
+    record = root / "bucket" / sid / "messages.jsonl"
+    record.parent.mkdir(parents=True)
+    payloads = [
+        {"type": "user"},
+        {"type": "tool_call"},
+        {"type": "tool_call"},
+        {"type": "assistant", "operationType": "Say"},
+    ]
+    record.write_text(
+        "".join(json.dumps({"timestamp": when.isoformat(), "payload": p}) + "\n" for p in payloads),
+        encoding="utf-8",
+    )
+    os.utime(record, (when.timestamp(), when.timestamp()))
+
+
+def test_a_kas_session_keeps_its_activity_once_its_record_is_deleted(parse) -> None:
+    shards, run = parse
+    today, yesterday = _noon(0), _noon(1)
+    _kas_record(shards.parent, "sess_kept", today)
+    _write_shard(
+        shards,
+        _day(yesterday),
+        [_row(yesterday, "acp", slot="cron:a", harness="kas", acp_session_id="sess_gone")],
+    )
+    _write_shard(
+        shards,
+        _day(today),
+        [
+            _row(today, "acp", slot="chat-1-1", harness="kas", acp_session_id="sess_kept"),
+            _row(today, "acp", slot="chat-1-1", harness="kas", acp_session_id="sess_kept"),
+        ],
+    )
+    r = run()
+    history = {
+        h["date"]: (h["sessions"], h["messages"], h["tool_calls"]) for h in r["daily_history"]
+    }
+    # sess_gone is counted from its row alone. sess_kept is counted once, from
+    # its rows, and its record adds only its two tool calls; the kiro-cli
+    # transcript adds one session, one message and one tool call today.
+    assert history == {_day(yesterday): (1, 2, 0), _day(today): (2, 5, 3)}
+    assert r["all_time_sessions"] == 3
+
+
+def test_a_kas_session_keeps_its_tool_calls_from_its_rows(parse) -> None:
+    shards, run = parse
+    today = _noon(0)
+    # The record says two tool calls; the rows, which win, say four.
+    _kas_record(shards.parent, "sess_kept", today)
+    kas = {"harness": "kas", "slot": "chat-1-1"}
+    _write_shard(
+        shards,
+        _day(today),
+        [
+            _row(today, "acp", acp_session_id="sess_kept", tool_calls=3, **kas),
+            _row(today, "acp", acp_session_id="sess_kept", tool_calls=1, **kas),
+            # The record of sess_gone was deleted; its tool calls stay.
+            _row(today, "acp", acp_session_id="sess_gone", tool_calls=5, **kas),
+        ],
+    )
+    r = run()
+    # The kiro-cli transcript adds one session, one message and one tool call.
+    assert (r["total_sessions"], r["total_messages"], r["total_tool_calls"]) == (3, 7, 10)
+
+
+def test_a_session_spanning_the_tool_calls_field_keeps_its_older_tool_calls(parse) -> None:
+    shards, run = parse
+    today = _noon(0)
+    # The record holds both turns' two tool calls; only the newer row counts its one.
+    _kas_record(shards.parent, "sess_kept", today)
+    kas = {"harness": "kas", "slot": "chat-1-1", "acp_session_id": "sess_kept"}
+    _write_shard(
+        shards,
+        _day(today),
+        [_row(today, "acp", **kas), _row(today, "acp", tool_calls=1, **kas)],
+    )
+    r = run()
+    # The kiro-cli transcript adds one session, one message and one tool call.
+    assert (r["total_sessions"], r["total_messages"], r["total_tool_calls"]) == (2, 5, 3)
+
+
+def test_the_usage_row_records_the_tool_calls_of_its_turn() -> None:
+    class _Stats:
+        tool_calls = [("read", "a"), ("edit", "b")]
+
+    class _Provider:
+        last_prompt_stats = _Stats()
+
+    assert usage_mod.read_tool_calls(_Provider()) == 2
+    assert usage_mod.read_tool_calls(object()) is None
+    now = _noon(0)
+    record = usage_mod._build_token_record("chat-1-1", "m", object(), "acp", now, tool_calls=2)
+    assert record["tool_calls"] == 2
+    assert "tool_calls" not in usage_mod._build_token_record("chat-1-1", "m", object(), "acp", now)
+
+
+def test_a_kas_sub_agent_record_is_no_session_and_an_unnamed_record_still_counts(parse) -> None:
+    shards, run = parse
+    today = _noon(0)
+    _kas_record(shards.parent, "sess_sub", today)
+    _kas_record(shards.parent, "sess_old", today)
+    _write_shard(
+        shards,
+        _day(today),
+        [
+            # A sub-agent is no session, whether or not its record is kept.
+            _row(today, "acp", slot="subagent:abc", harness="kas", acp_session_id="sess_sub"),
+            # A KAS row without its session id cannot be matched to a record.
+            _row(today, "acp", slot="chat-2-2", harness="kas"),
+        ],
+    )
+    r = run()
+    # The kiro-cli transcript, and sess_old, whose turns no row names, from its record.
+    assert (r["total_sessions"], r["total_messages"], r["total_tool_calls"]) == (2, 3, 3)
+
+
 def test_every_known_harness_is_counted_from_rows_or_from_its_transcripts() -> None:
     # A harness added later must be placed: counted from its rows, or read from
     # a transcript the parse knows. Leaving it in neither drops its sessions.
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_KNOWN, backend_to_stored
 
-    transcript_counted = {"kiro", "kas"}
+    transcript_counted = {"kiro"}
     for backend in ACP_BACKENDS_KNOWN:
         harness = backend_to_stored(backend)
         assert (harness in store_mod._SHARD_COUNTED_HARNESSES) != (

@@ -81,6 +81,9 @@ class Arm:
     #: ``HOME`` and existing sign-ins, instead of inside the eval-user fence.
     operator_credentials = False
     cost_unit = ""
+    #: Whether a continued run reports its session's running total (not the round's
+    #: own spend) as its cost, so a multi-round run's cost is its last round's.
+    cumulative_cost = False
 
     def unavailable(self) -> str:
         """Why this arm cannot run on this host at all, or "" when it can."""
@@ -94,8 +97,38 @@ class Arm:
         """With ``--use-operator-credentials``: why the operator's own sign-in fails, or ""."""
         return ""
 
-    def argv(self, seed: str, repo: str, caps: Caps, model: str, tools: list[str]) -> list[str]:
+    def argv(
+        self,
+        seed: str,
+        repo: str,
+        caps: Caps,
+        model: str,
+        tools: list[str],
+        keep_open: bool = False,
+    ) -> list[str]:
+        """The command line of a run's first round.
+
+        *keep_open*: another round follows, so the run must leave what it needs to
+        be continued (a Crew chat stays open).
+        """
         raise NotImplementedError
+
+    def followup_argv(
+        self,
+        seed: str,
+        previous: str,
+        repo: str,
+        caps: Caps,
+        model: str,
+        tools: list[str],
+        keep_open: bool = False,
+    ) -> list[str]:
+        """The command line that sends *seed* as the next turn of the run.
+
+        *previous* is what the round before printed; *caps* are what is left of
+        the run's own. Raises ValueError when *previous* names nothing to continue.
+        """
+        raise ValueError(f"{self.name} cannot continue a run")
 
     def parse(self, returncode: int, stdout: str) -> ArmOutcome:
         raise NotImplementedError
@@ -121,15 +154,51 @@ class CrewChatArm(Arm):
         with tempfile.TemporaryDirectory() as kiro_home:
             return _probe([found], ["whoami"], {**env, "KIRO_HOME": kiro_home})
 
-    def argv(self, seed: str, repo: str, caps: Caps, model: str, tools: list[str]) -> list[str]:
+    def argv(
+        self,
+        seed: str,
+        repo: str,
+        caps: Caps,
+        model: str,
+        tools: list[str],
+        keep_open: bool = False,
+    ) -> list[str]:
         from kiro_crew.platform_compat import isolated_python_argv
 
         cmd = isolated_python_argv("-P", "-m", "kiro_crew", "chat", "--headless", "-m", seed)
         cmd += [*self.mode_flags, "--approval-mode", "trust", "--cwd", repo]
-        cmd += ["--timeout", f"{caps.timeout_s:g}", "--budget", f"{caps.credits:g}", "--json"]
+        cmd += self._caps_flags(caps, keep_open)
         if model:
             cmd += ["--model", model]
         return cmd
+
+    def followup_argv(
+        self,
+        seed: str,
+        previous: str,
+        repo: str,
+        caps: Caps,
+        model: str,
+        tools: list[str],
+        keep_open: bool = False,
+    ) -> list[str]:
+        """The next turn on the chat the round before left open (``--continue-slot``).
+
+        The chat keeps the project, model and Trust the first round gave it.
+        """
+        from kiro_crew.platform_compat import isolated_python_argv
+
+        slot = str((_last_json_object(previous) or {}).get("slot") or "")
+        if not slot:
+            raise ValueError("the round before named no chat to continue")
+        cmd = isolated_python_argv("-P", "-m", "kiro_crew", "chat", "--headless", "-m", seed)
+        cmd += [*self.mode_flags, "--continue-slot", slot]
+        return cmd + self._caps_flags(caps, keep_open)
+
+    @staticmethod
+    def _caps_flags(caps: Caps, keep_open: bool) -> list[str]:
+        cmd = ["--timeout", f"{caps.timeout_s:g}", "--budget", f"{caps.credits:g}", "--json"]
+        return cmd + (["--keep-open"] if keep_open else [])
 
     def parse(self, returncode: int, stdout: str) -> ArmOutcome:
         payload = _last_json_object(stdout)
@@ -171,6 +240,8 @@ class ClaudeCodeArm(Arm):
         "AWS_REGION",
     )
     cost_unit = "usd"
+    # `total_cost_usd` carries the session's earlier cost across `--resume`.
+    cumulative_cost = True
 
     def binary(self) -> str:
         """``claude`` by its real path: a PATH shim may not work under the run's HOME.
@@ -200,7 +271,15 @@ class ClaudeCodeArm(Arm):
             "AWS_BEARER_TOKEN_BEDROCK is set (an eval-only key, §4.3)"
         )
 
-    def argv(self, seed: str, repo: str, caps: Caps, model: str, tools: list[str]) -> list[str]:
+    def argv(
+        self,
+        seed: str,
+        repo: str,
+        caps: Caps,
+        model: str,
+        tools: list[str],
+        keep_open: bool = False,
+    ) -> list[str]:
         cmd = [self.binary() or "claude", "-p", seed, "--output-format", "stream-json", "--verbose"]
         cmd += ["--permission-mode", "dontAsk", "--permission-prompts", "none"]
         cmd += ["--allowedTools", ",".join(tools), "--strict-mcp-config"]
@@ -208,6 +287,27 @@ class ClaudeCodeArm(Arm):
         if model:
             cmd += ["--model", model]
         return cmd
+
+    def followup_argv(
+        self,
+        seed: str,
+        previous: str,
+        repo: str,
+        caps: Caps,
+        model: str,
+        tools: list[str],
+        keep_open: bool = False,
+    ) -> list[str]:
+        """The next turn of the session the round before ran (``--resume <session_id>``)."""
+        session = ""
+        for line in reversed(previous.splitlines()):
+            obj = _json_line(line)
+            if obj is not None and isinstance(obj.get("session_id"), str) and obj["session_id"]:
+                session = obj["session_id"]
+                break
+        if not session:
+            raise ValueError("the round before named no Claude Code session to resume")
+        return [*self.argv(seed, repo, caps, model, tools), "--resume", session]
 
     def parse(self, returncode: int, stdout: str) -> ArmOutcome:
         events: list[dict[str, Any]] = []

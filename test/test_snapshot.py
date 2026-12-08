@@ -17,6 +17,7 @@ from snapshot_helpers import unpinnable_argv
 
 from conftest import requires_o_nofollow, requires_symlinks
 from kiro_crew import snapshot as snapshot_mod
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.snapshot import restore_main, snapshot_main
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -80,7 +81,8 @@ def _setup_fake_kirocrew(d: Path) -> None:
     """)
     conn.close()
 
-    (d / "crons.json").write_text(
+    (d / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (d / _CRONS_FILE).write_text(
         json.dumps(
             {
                 "version": 2,
@@ -133,6 +135,7 @@ SNAPSHOT_FAMILY = (
     "snapshot_components.py",
     "snapshot_archive.py",
     "snapshot_restore.py",
+    "snapshot_restore_files.py",
     "snapshot_merge.py",
     "snapshot_scratch.py",
     "snapshot_build.py",
@@ -284,7 +287,7 @@ class TestRestoreReplace:
         ret = restore_main([str(tarball), "--mode", "replace", "--force"] + unpinnable_argv())
         assert ret == 0
         assert (fresh / "memory.db").is_file()
-        assert (fresh / "crons.json").is_file()
+        assert (fresh / _CRONS_FILE).is_file()
         assert (fresh / "config.json").is_file()
         assert (fresh / "workspace/doc.md").is_file()
         assert (fresh / "skills/my-skill/SKILL.md").is_file()
@@ -350,20 +353,21 @@ class TestRestoreReplace:
         )
         conn.commit()
         conn.close()
-        (existing / "crons.json").write_text('{"version": 2, "jobs": []}')
+        (existing / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (existing / _CRONS_FILE).write_text('{"version": 2, "jobs": []}')
         # A symlink inside the live workspace is an entry the pinned backup walk
         # skips, and the backup pass reports skips through fatal_skip_reporter,
         # which refuses the whole replace.
         os.symlink(str(existing / "workspace/doc.md"), str(existing / "workspace/alias.md"))
         before_db = (existing / "memory.db").read_bytes()
-        before_crons = (existing / "crons.json").read_bytes()
+        before_crons = (existing / _CRONS_FILE).read_bytes()
         monkeypatch.setenv("KIROCREW_HOME", str(existing))
 
         ret = restore_main([str(tarball), "--mode", "replace", "--force"])
 
         assert ret == 1
         assert (existing / "memory.db").read_bytes() == before_db
-        assert (existing / "crons.json").read_bytes() == before_crons
+        assert (existing / _CRONS_FILE).read_bytes() == before_crons
 
     @pytest.mark.parametrize("pinned", [False, True], ids=["by_name", "pinned"])
     def test_replace_endorses_the_restored_config(self, env, monkeypatch, pinned):
@@ -509,11 +513,11 @@ class TestRestoreMerge:
         _, _, tarball, tmp_path = env
         dst = tmp_path / "dst8"
         _setup_fake_kirocrew(dst)
-        before = len(json.loads((dst / "crons.json").read_text(encoding="utf-8"))["jobs"])
+        before = len(json.loads((dst / _CRONS_FILE).read_text(encoding="utf-8"))["jobs"])
         monkeypatch.setenv("KIROCREW_HOME", str(dst))
         ret = restore_main([str(tarball), "--mode", "merge", "--force"] + unpinnable_argv())
         assert ret == 0
-        after = len(json.loads((dst / "crons.json").read_text(encoding="utf-8"))["jobs"])
+        after = len(json.loads((dst / _CRONS_FILE).read_text(encoding="utf-8"))["jobs"])
         assert before == after
 
     def test_merge_new_cron(self, env, monkeypatch):
@@ -521,23 +525,25 @@ class TestRestoreMerge:
         _, _, tarball, tmp_path = env
         dst = tmp_path / "dst9"
         _setup_fake_kirocrew(dst)
-        d = json.loads((dst / "crons.json").read_text(encoding="utf-8"))
+        d = json.loads((dst / _CRONS_FILE).read_text(encoding="utf-8"))
         d["jobs"][0]["name"] = "different-job"
-        (dst / "crons.json").write_text(json.dumps(d))
+        (dst / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (dst / _CRONS_FILE).write_text(json.dumps(d))
         monkeypatch.setenv("KIROCREW_HOME", str(dst))
         restore_main([str(tarball), "--mode", "merge", "--force"] + unpinnable_argv())
-        count = len(json.loads((dst / "crons.json").read_text(encoding="utf-8"))["jobs"])
+        count = len(json.loads((dst / _CRONS_FILE).read_text(encoding="utf-8"))["jobs"])
         assert count == 2
 
     def test_merge_malformed_snapshot_crons_skips_without_changing_local_file(
         self, env, capsys, monkeypatch
     ):
         src, _, _, tmp_path = env
-        (src / "crons.json").write_text("{malformed", encoding="utf-8")
+        (src / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (src / _CRONS_FILE).write_text("{malformed", encoding="utf-8")
         tarball = _make_snapshot(src, tmp_path / "malformed-snapshot-out")
         dst = tmp_path / "dst_malformed_snapshot_crons"
         _setup_fake_kirocrew(dst)
-        before = (dst / "crons.json").read_bytes()
+        before = (dst / _CRONS_FILE).read_bytes()
 
         monkeypatch.setenv("KIROCREW_HOME", str(dst))
         ret = restore_main(
@@ -546,7 +552,7 @@ class TestRestoreMerge:
         )
 
         assert ret == 0
-        assert (dst / "crons.json").read_bytes() == before
+        assert (dst / _CRONS_FILE).read_bytes() == before
         output = capsys.readouterr().out
         assert "crons.json" in output
         assert "skipping cron merge" in output
@@ -558,7 +564,8 @@ class TestRestoreMerge:
         dst = tmp_path / "dst_malformed_local_crons"
         _setup_fake_kirocrew(dst)
         malformed = b"{malformed"
-        (dst / "crons.json").write_bytes(malformed)
+        (dst / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (dst / _CRONS_FILE).write_bytes(malformed)
 
         monkeypatch.setenv("KIROCREW_HOME", str(dst))
         ret = restore_main(
@@ -567,9 +574,9 @@ class TestRestoreMerge:
         )
 
         assert ret == 0
-        assert (dst / "crons.json").read_bytes() == malformed
+        assert (dst / _CRONS_FILE).read_bytes() == malformed
         output = capsys.readouterr().out
-        assert str(dst / "crons.json") in output
+        assert str(dst / _CRONS_FILE) in output
         assert "skipping cron merge" in output
 
     def test_merge_workspace_no_overwrite(self, env, monkeypatch):
@@ -656,7 +663,8 @@ class TestRestoreMerge:
         """One unreadable component must not abort the whole merge."""
         src = tmp_path / "src-partial"
         _setup_fake_kirocrew(src)
-        (src / "crons.json").write_text("{not json", encoding="utf-8")
+        (src / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (src / _CRONS_FILE).write_text("{not json", encoding="utf-8")
         monkeypatch.setenv("KIROCREW_HOME", str(src))
         tarball = _make_snapshot(src, tmp_path / "out-partial")
 
@@ -673,7 +681,8 @@ class TestRestoreMerge:
         _, _, tarball, tmp_path = env
         dst = tmp_path / "dst-list-crons"
         _setup_fake_kirocrew(dst)
-        (dst / "crons.json").write_text('["not", "a", "cron file"]', encoding="utf-8")
+        (dst / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (dst / _CRONS_FILE).write_text('["not", "a", "cron file"]', encoding="utf-8")
         monkeypatch.setenv("KIROCREW_HOME", str(dst))
 
         ret = restore_main([str(tarball), "--mode", "merge", "--force"] + unpinnable_argv())
@@ -699,14 +708,15 @@ class TestRestoreMerge:
         _, _, tarball, tmp_path = env
         dst = tmp_path / f"dst-shape-{abs(hash(body))}"
         _setup_fake_kirocrew(dst)
-        (dst / "crons.json").write_text(body, encoding="utf-8")
+        (dst / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (dst / _CRONS_FILE).write_text(body, encoding="utf-8")
         monkeypatch.setenv("KIROCREW_HOME", str(dst))
 
         ret = restore_main([str(tarball), "--mode", "merge", "--force"] + unpinnable_argv())
 
         assert ret == 0
         assert "skipping" in capsys.readouterr().out.lower()
-        assert (dst / "crons.json").read_text(encoding="utf-8") == body
+        assert (dst / _CRONS_FILE).read_text(encoding="utf-8") == body
 
     def test_merge_refuses_an_incoming_crons_file_with_a_non_object_job(
         self, tmp_path, capsys, monkeypatch
@@ -714,32 +724,34 @@ class TestRestoreMerge:
         """Same contract on the incoming side."""
         src = tmp_path / "src-bad-job"
         _setup_fake_kirocrew(src)
-        (src / "crons.json").write_text('{"jobs": [123]}', encoding="utf-8")
+        (src / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (src / _CRONS_FILE).write_text('{"jobs": [123]}', encoding="utf-8")
         monkeypatch.setenv("KIROCREW_HOME", str(src))
         tarball = _make_snapshot(src, tmp_path / "out-bad-job")
 
         dst = tmp_path / "dst-bad-job"
         _setup_fake_kirocrew(dst)
-        keep = (dst / "crons.json").read_text(encoding="utf-8")
+        keep = (dst / _CRONS_FILE).read_text(encoding="utf-8")
         monkeypatch.setenv("KIROCREW_HOME", str(dst))
 
         ret = restore_main([str(tarball), "--mode", "merge", "--force"] + unpinnable_argv())
 
         assert ret == 0
         assert "skipping" in capsys.readouterr().out.lower()
-        assert (dst / "crons.json").read_text(encoding="utf-8") == keep
+        assert (dst / _CRONS_FILE).read_text(encoding="utf-8") == keep
 
     def test_merge_treats_a_missing_jobs_key_as_empty(self, env, monkeypatch):
         """Preservation: absent `jobs` already meant "no jobs" and still does."""
         _, _, tarball, tmp_path = env
         dst = tmp_path / "dst-no-jobs-key"
         _setup_fake_kirocrew(dst)
-        (dst / "crons.json").write_text('{"version": 1}', encoding="utf-8")
+        (dst / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (dst / _CRONS_FILE).write_text('{"version": 1}', encoding="utf-8")
         monkeypatch.setenv("KIROCREW_HOME", str(dst))
 
         assert restore_main([str(tarball), "--mode", "merge", "--force"] + unpinnable_argv()) == 0
 
-        merged = json.loads((dst / "crons.json").read_text(encoding="utf-8"))
+        merged = json.loads((dst / _CRONS_FILE).read_text(encoding="utf-8"))
         assert len(merged["jobs"]) == 1
 
     def test_merge_still_imports_a_well_formed_crons_file(self, env, monkeypatch):
@@ -747,14 +759,15 @@ class TestRestoreMerge:
         _, _, tarball, tmp_path = env
         dst = tmp_path / "dst-good-crons"
         _setup_fake_kirocrew(dst)
-        d = json.loads((dst / "crons.json").read_text(encoding="utf-8"))
+        d = json.loads((dst / _CRONS_FILE).read_text(encoding="utf-8"))
         d["jobs"][0]["name"] = "different-job"
-        (dst / "crons.json").write_text(json.dumps(d))
+        (dst / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (dst / _CRONS_FILE).write_text(json.dumps(d))
         monkeypatch.setenv("KIROCREW_HOME", str(dst))
 
         restore_main([str(tarball), "--mode", "merge", "--force"] + unpinnable_argv())
 
-        assert len(json.loads((dst / "crons.json").read_text(encoding="utf-8"))["jobs"]) == 2
+        assert len(json.loads((dst / _CRONS_FILE).read_text(encoding="utf-8"))["jobs"]) == 2
 
     def test_merge_restores_missing_security(self, env, capsys, monkeypatch):
         """TEST 16"""
@@ -838,7 +851,7 @@ class TestComponents:
             + unpinnable_argv()
         )
         assert (fresh / "memory.db").is_file()
-        assert not (fresh / "crons.json").exists()
+        assert not (fresh / _CRONS_FILE).exists()
         assert not (fresh / "config.json").exists()
         assert not (fresh / "skills").exists()
         assert not (fresh / "notifications.jsonl").exists()
@@ -853,7 +866,7 @@ class TestComponents:
             [str(tarball), "--mode", "replace", "--components", "crons,skills", "--force"]
             + unpinnable_argv()
         )
-        assert (fresh / "crons.json").is_file()
+        assert (fresh / _CRONS_FILE).is_file()
         assert (fresh / "skills/my-skill/SKILL.md").is_file()
         assert not (fresh / "memory.db").exists()
         assert not (fresh / "config.json").exists()
@@ -863,13 +876,13 @@ class TestComponents:
         _, _, tarball, tmp_path = env
         dst = tmp_path / "dst21"
         _setup_fake_kirocrew(dst)
-        (dst / "crons.json").unlink()
+        (dst / _CRONS_FILE).unlink()
         monkeypatch.setenv("KIROCREW_HOME", str(dst))
         restore_main(
             [str(tarball), "--mode", "merge", "--components", "crons", "--force"]
             + unpinnable_argv()
         )
-        assert (dst / "crons.json").is_file()
+        assert (dst / _CRONS_FILE).is_file()
         conn = sqlite3.connect(str(dst / "memory.db"))
         assert conn.execute("SELECT count(*) FROM semantic_memory").fetchone()[0] == 2
         conn.close()
@@ -895,7 +908,7 @@ class TestComponents:
         monkeypatch.setenv("KIROCREW_HOME", str(fresh))
         restore_main([str(tarball), "--mode", "replace", "--force"] + unpinnable_argv())
         assert (fresh / "memory.db").is_file()
-        assert (fresh / "crons.json").is_file()
+        assert (fresh / _CRONS_FILE).is_file()
         assert (fresh / "config.json").is_file()
         assert (fresh / "skills/my-skill/SKILL.md").is_file()
         assert (fresh / "notifications.jsonl").is_file()

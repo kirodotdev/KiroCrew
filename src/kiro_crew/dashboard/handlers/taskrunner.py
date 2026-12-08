@@ -15,6 +15,7 @@ from aiohttp import web
 
 from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
+from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
     require_owner_for_dashboard_caller,
@@ -172,7 +173,8 @@ async def _gate_auto_approve(
 
     Per-run trust is a human-at-the-dashboard decision, so it is honored ONLY for a
     dashboard-context request — ``request["app"] == ""`` (set by
-    ``token_auth_middleware`` for the dashboard itself), which blocks an
+    ``token_auth_middleware`` for the dashboard itself) and not admitted through
+    the internal secret (``request["internal_auth"]``), which blocks an
     app/proxy-embedded caller from minting trust even while claiming
     ``source: "dashboard"``. When a caller declares a ``source`` (the start
     endpoint), it must be the literal ``"dashboard"`` (checked on the raw claimed
@@ -187,8 +189,12 @@ async def _gate_auto_approve(
     """
     request_app = request.get("app", "")
     granted = requested
+    # A caller admitted by ``X-Internal-Secret`` carries no ``app`` claim, so it
+    # would read as the dashboard; it is a machine caller and never grants trust.
     if requested and (
-        request_app != "" or (claimed_source is not None and claimed_source != "dashboard")
+        request_app != ""
+        or request.get("internal_auth") is True
+        or (claimed_source is not None and claimed_source != "dashboard")
     ):
         granted = False
     if requested:
@@ -966,13 +972,22 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
         # does not hand the name to the auto-titler, whose fallback echoes the summary.
         slot._titled = True
         slot._title_origin = "user"
-        slot.append("user", summary, "msg msg-u")
+        slot.append("user", summary, "msg msg-u", meta={TEXT_INJECTED_META_KEY: True})
         from kiro_crew.dashboard.chat import _run_chat  # noqa: F811
 
         # The summary is composed by the task runner, not typed by anyone, so the
-        # session ledger records the gateway as the actor rather than the user.
+        # session ledger records the gateway as the actor rather than the user, and
+        # it goes out as context, so a picture it names stays a path. The row keeps
+        # the mark, so a regenerate re-runs it as context too.
         task = asyncio.create_task(
-            _run_chat(state, slot, summary, _directive_user_origin=False, _turn_actor="gateway")
+            _run_chat(
+                state,
+                slot,
+                summary,
+                _directive_user_origin=False,
+                _turn_actor="gateway",
+                _text_injected=True,
+            )
         )
         slot.task = task
         state._background_tasks.add(task)
@@ -1015,7 +1030,9 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
             lines.append(f"- {lesson}")
 
     # Status-specific prompt
-    failed_steps = [s for s in run.tasks if s.status == TaskStatus.FAILED]
+    # A failed step a revised plan replaced (``superseded``) is not what the run
+    # ended on: its line above keeps its error, and the revised steps decide.
+    failed_steps = [s for s in run.tasks if s.status == TaskStatus.FAILED and not s.superseded]
     if run.status == "completed" and not failed_steps:
         lines.append(
             "\n---\nThis task completed successfully. Review the changes in "
@@ -1045,14 +1062,22 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
     # Pinned like the plan chat's name above.
     slot._titled = True
     slot._title_origin = "user"
-    slot.append("user", summary, "msg msg-u")
+    slot.append("user", summary, "msg msg-u", meta={TEXT_INJECTED_META_KEY: True})
 
     # Auto-trigger LLM response so user doesn't have to send a message
     from kiro_crew.dashboard.chat import _run_chat  # noqa: F811
 
-    # Runner-composed text, so the ledger records the gateway rather than a user.
+    # Runner-composed text, so the ledger records the gateway rather than a user,
+    # and it goes out as context, as the plan summary does.
     task = asyncio.create_task(
-        _run_chat(state, slot, summary, _directive_user_origin=False, _turn_actor="gateway")
+        _run_chat(
+            state,
+            slot,
+            summary,
+            _directive_user_origin=False,
+            _turn_actor="gateway",
+            _text_injected=True,
+        )
     )
     slot.task = task
     state._background_tasks.add(task)
@@ -1332,6 +1357,9 @@ async def api_taskrunner_from_chat(request: web.Request) -> web.Response:
         else:
             new_id, task_dir = await _claim_plan_dir(state.task_runner._work_dir)
             original_input = str(body.get("original_input", ""))
+            from kiro_crew.taskrunner_parts.run_inputs import start_folder
+
+            origin_project = await start_folder(origin, "")
             run = Project(
                 spec_path="",
                 spec_content="",
@@ -1342,12 +1370,12 @@ async def api_taskrunner_from_chat(request: web.Request) -> web.Response:
                 work_dir=str(task_dir),
                 name=state.task_runner._auto_name(original_input),
                 execution_context=execution,
+                origin_project=origin_project,
             )
             state.task_runner._runs[new_id] = run
             try:
+                state.task_runner._register_run_origin(new_id, origin)
                 await state.task_runner._bind_run_execution(run, f"taskrunner:{new_id}:runtime")
-                if origin:
-                    state.task_runner._run_session_keys[new_id] = origin
                 await state.task_runner._workflow_begin(run)
                 run = await state.task_runner.update_plan(new_id, steps)
             except BaseException:

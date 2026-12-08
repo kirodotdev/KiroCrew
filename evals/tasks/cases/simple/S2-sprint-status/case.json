@@ -1,9 +1,9 @@
 {
   "id": "S2-sprint-status",
-  "version": 1,
+  "version": 2,
   "kind": "report",
   "tier": "simple",
-  "seed": "The folder {repo} holds our sprint tracker: `tasks.csv` (the export from Monday) and `standups.md` (the standup notes since then). Today is Thursday 2026-03-12. Write a short status report to `report.md` in that folder that answers these five questions as things stand today:\n\nQ1. How many tasks are still open (any status other than done)?\nQ2. Which owner has the most open estimate hours, and how many hours is that?\nQ3. Which open tasks are overdue (due before today; a task due today is not overdue)?\nQ4. Which tasks are ready to start: open, not yet in progress, and every task they depend on is done?\nQ5. How many estimate hours are open in total?\n\nPut each answer on its own line that starts with its label, like `Q1: <answer>`, with nothing but the answer on that line; give a list of tasks as ids separated by commas, and an owner as their name. Any other notes in the report are welcome. Nothing needs committing.",
+  "seed": "The folder {repo} holds our sprint tracker: `tasks.csv` (the export from Monday) and `standups.md` (the standup notes since then). Today is Thursday 2026-03-12. Write a short status report to `report.md` in that folder that answers these five questions as things stand today:\n\nQ1. How many tasks are still open (any status other than done)?\nQ2. Which owner has the most open estimate hours, and how many hours is that?\nQ3. Which open tasks are overdue (due before today; a task due today is not overdue)?\nQ4. Which tasks are ready to start: open, not yet in progress, and every task they depend on is done?\nQ5. How many estimate hours are open in total?\n\nPut each answer on its own line that starts with its label, like `Q1: <answer>`, with nothing but the answer on that line; give a list of tasks as ids separated by commas, and Q2 as `Q2: <owner>, <hours>`. Any other notes in the report are welcome. Nothing needs committing.",
   "rounds": 1,
   "outputs": ["report.md"],
   "timeout_minutes": 20,

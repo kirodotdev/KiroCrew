@@ -182,11 +182,18 @@ def _ui_stream_timeout_secs() -> int:
     Blocking: a config-cache MISS reads and validates `config.json`, so callers
     resolve this through `asyncio.to_thread` and never on the event loop.
     """
+    # Local import: a module-level name would be served by the routes facade.
+    from kiro_crew.config import load_memo
+
     try:
-        value = getattr(
-            KiroCrewConfig.load().agent,
-            "apps_ui_stream_timeout_secs",
-            _UI_STREAM_TIMEOUT_DEFAULT,
+        # Every streamed UI file asks, so the config is not rebuilt for it while
+        # its files are unchanged (``config.load_memo``).
+        value = load_memo.memoized(
+            "agent.apps_ui_stream_timeout_secs",
+            KiroCrewConfig.load,
+            lambda config: getattr(
+                config.agent, "apps_ui_stream_timeout_secs", _UI_STREAM_TIMEOUT_DEFAULT
+            ),
         )
     except Exception as exc:  # noqa: BLE001 - an unreadable config keeps the default
         logger.warning(

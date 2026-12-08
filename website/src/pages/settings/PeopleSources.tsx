@@ -177,7 +177,6 @@ export function PeopleSources({ sources, capabilities, mode, teammate }: {
   return (
     <SettingsSection title={i18nT('sharedCrew.sources_title')}>
       <div className="flex flex-col gap-3 min-w-0" data-testid="people-sources">
-        <p className="text-[13px] text-muted m-0">{i18nT('sharedCrew.sources_note')}</p>
         <ul className="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3" aria-label={i18nT('sharedCrew.sources_title')}>
           {shown.map(source => {
             if (!sourceOn(source)) return <SetupSourceCard key={source.id} source={source} onOpenChange={setDialogOpen} />

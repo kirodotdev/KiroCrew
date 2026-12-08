@@ -144,6 +144,30 @@ async def test_end_turn_is_success():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("idle_secs", [None, 95.0])
+async def test_end_turn_keeps_watchdog_provenance(idle_secs):
+    def factory(*args, **kwargs):
+        async def events():
+            yield _text("Work in progress")
+            event = _complete(STOP_REASON_END_TURN)
+            event.stale_idle_secs = idle_secs
+            yield event
+
+        return events()
+
+    mgr = _manager(_mock_sessions(factory))
+    info = await _spawn_and_wait(mgr)
+    assert info.stale_idle_secs == idle_secs
+    # Persisted beside result_complete, so a restart's orphan notice keeps it.
+    from kiro_crew.subagent_persistence import read_state
+
+    assert (read_state(info.id) or {}).get("stale_idle_secs") == idle_secs
+    assert info.stop_reason == STOP_REASON_END_TURN
+    assert info.outcome == "completed"
+    assert info.error == ""
+
+
+@pytest.mark.asyncio
 async def test_tool_stall_is_never_recorded_as_success(monkeypatch: pytest.MonkeyPatch):
     """SPEC-ADDENDUM §8/§10: EVENT_COMPLETE + `error: tool stall` ≠ success.
 

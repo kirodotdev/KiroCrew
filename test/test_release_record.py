@@ -274,6 +274,57 @@ class TestNoWorkflowAdvertisesTheOldCommand:
         assert not self.CLASSLESS.search(shown)
 
 
+class TestShownCommandsNameAClassTheHandlerAccepts:
+    """A reader pastes the command a lane or a workflow shows. A class word the handler does not
+    know gets the paste refused, so every class written out in a shown command is a real one."""
+
+    SCANNED = TestNoWorkflowAdvertisesTheOldCommand.SCANNED
+    # `/ai-review override <lane> <sha> <class>` where the class is a literal word, not `<class>`.
+    LITERAL_CLASS = re.compile(
+        rf"/ai-review override (?:{'|'.join(module.LANES)}) (?:<[^>]+>|[^\s:<]+) ([a-z][a-z-]*)(?: #|:)"
+    )
+    # The lane's prompt and the PR template both show the command that clears a product-shape block.
+    PRODUCT_SHAPE_CLEARS = (
+        ROOT / ".github" / "review-prompts" / "first-principles.md",
+        ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md",
+    )
+    FP_COMMAND = re.compile(r"`(/ai-review override first-principles [^`]+)`")
+
+    def _flat(self, path: Path) -> str:
+        return " ".join(path.read_text(encoding="utf-8").split())
+
+    def test_every_literal_class_is_a_release_class(self) -> None:
+        shown = [
+            (f.relative_to(ROOT).as_posix(), match.group(1))
+            for pattern in self.SCANNED
+            for f in sorted(ROOT.glob(pattern))
+            for match in self.LITERAL_CLASS.finditer(self._flat(f))
+        ]
+
+        assert any(cls == "owner-decision" for _, cls in shown)
+        unknown = [f"{name}: {cls}" for name, cls in shown if cls not in module.CLASSES]
+        assert not unknown, "\n".join(unknown)
+
+    @pytest.mark.parametrize("path", PRODUCT_SHAPE_CLEARS, ids=lambda p: p.name)
+    def test_the_product_shape_clear_parses_once_filled_in(self, path: Path) -> None:
+        commands = self.FP_COMMAND.findall(self._flat(path))
+        decision = "the maintainers accept this default change for this release"
+
+        assert commands
+        for shown in commands:
+            filled = (
+                shown.replace("<head sha>", SHA)
+                .replace("<head-sha>", SHA)
+                .replace("<link to the maintainer's decision comment>", COMMENT_URL)
+                .replace("<decision>", decision)
+            )
+            assert "<" not in filled, filled
+            parsed = module.parse_command(filled, module.LEGACY_CUTOVER)
+
+            assert parsed.ok, parsed.notice
+            assert (parsed.lane, parsed.cls) == ("first-principles", "owner-decision")
+
+
 class TestIssueProblems:
     GOOD = {
         "state": "open",

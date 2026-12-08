@@ -302,7 +302,7 @@ Files live under `styles/fonts/` as `.woff2` or `.ttf`, at most
 `_THEME_MAX_FONTS` faces across both roles, each within the per-file cap.
 
 Each role fills a token — `--theme-font-sans`, `--theme-font-mono` — and
-Settings → Display → **Font Family** reads through them:
+Settings → Display → Appearance → **Font Family** reads through them:
 
 | Option | Resolves to |
 |---|---|

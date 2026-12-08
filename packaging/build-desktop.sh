@@ -858,11 +858,13 @@ build_backend_windows() {
   # the property this needs; only the re-read is dropped. The POSIX trees above
   # are checked-hash: a codesigned macOS bundle and a Linux package, neither of
   # which shows the symptom. The Feishu SDK is not in the bundle; its on-demand
-  # install compiles its own caches (sdk_extras.py).
+  # install compiles its own caches (sdk_extras.py). The MCP stub is a second
+  # root: the gateway closure never imports its modules, and on a per-machine
+  # install the user cannot write a cache, so each stub start would compile them.
   log "Precompiling Windows gateway startup modules ($(basename "$out"))…"
   env PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PYTHONPATH= \
     "$out/python.exe" -s "$ROOT/packaging/precompile_windows.py" \
-    --root "$out" --module kiro_crew.cli_server
+    --root "$out" --module kiro_crew.cli_server --module kiro_crew.mcp_gateway.stub
 
   # An update moves every installed file into %TEMP% first, and a file whose
   # moved path passes MAX_PATH abandons the update (the script states the

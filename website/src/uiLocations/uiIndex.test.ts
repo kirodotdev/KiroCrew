@@ -1509,9 +1509,9 @@ describe('the committed index', () => {
     expect(byId.get('setting:developer.session-environments')!.placements[0].requires).toEqual([])
   })
 
-  it('keeps Display > Explore behind the Explore preview, and not its own switch', () => {
+  it('keeps General > Explore behind the Explore preview, and not its own switch', () => {
     const want = [{ kind: 'preview_flag', flag: 'mc-preview-explore', location: 'setting:developer.explore' }]
-    expect(byId.get('setting:display.explore')!.placements[0].requires).toEqual(want)
+    expect(byId.get('setting:general.explore')!.placements[0].requires).toEqual(want)
     expect(byId.get('setting:developer.explore')!.placements[0].requires).toEqual([])
   })
 

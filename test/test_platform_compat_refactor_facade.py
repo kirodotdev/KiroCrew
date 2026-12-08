@@ -638,9 +638,7 @@ def test_the_lock_and_owner_only_modules_stay_out_of_the_mirror() -> None:
     assert platform_compat.Path is real
 
 
-# --------------------------------------------------------------------------- #
 # A name rebound on the facade reaches the owner that reads it at call time.
-# --------------------------------------------------------------------------- #
 
 
 class _ReachedModule:

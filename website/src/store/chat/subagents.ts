@@ -201,13 +201,17 @@ function isStaleSnapshot(a: SubagentActivity, toolCount: number | undefined) {
   return typeof toolCount === 'number' && typeof a.toolCount === 'number' && toolCount < a.toolCount
 }
 
+/** The fields the two spawn-approval tests below read, so a reader that holds
+ *  only part of a card (the side panel's Dashboard) can call them. */
+type SpawnApprovalFields = Pick<SubagentActivity, 'status' | 'approval_id' | 'approvalGone'>
+
 /**
  * The decision identified by this pending spawn is no longer actionable.
  * `approvalGone` describes the PENDING phase only: a real `subagent_spawn` or
  * tool frame moves the card to running/tool without clearing it, and a stale
  * marker must not keep a live agent classified as unresolved.
  */
-export const isSpawnApprovalGone = (a: SubagentActivity) =>
+export const isSpawnApprovalGone = (a: SpawnApprovalFields) =>
   a.status === 'pending' && !!a.approval_id && a.approvalGone === a.approval_id
 
 /** Reconciliation found no process for a gone approval and retired the card.
@@ -286,7 +290,7 @@ const countActiveSubagents = (m?: Record<string, SubagentActivity>) => {
  * launched the run, so liveness readers keep it conservative until the spawn
  * inventory reconciles it.
  */
-export const isAwaitingSpawnApproval = (a: SubagentActivity) =>
+export const isAwaitingSpawnApproval = (a: SpawnApprovalFields) =>
   a.status === 'pending' && !!a.approval_id && !isSpawnApprovalGone(a)
 
 /**

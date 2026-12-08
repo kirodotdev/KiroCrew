@@ -35,6 +35,7 @@ import pytest
 import source_corpus
 import test_campaign_facades_base_public_names as base_names
 
+from kiro_crew import cli_knowledge  # noqa: F401 -- the lazy owner, read by the family checks
 from kiro_crew import _facade_mirror, cli, cli_parser_admin, cli_parser_agent, cli_parser_gateway
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_cli_split_facade")
@@ -108,9 +109,7 @@ def patched_names(source: str) -> set[str]:
     return facade_mirror_scan.patched_names(source, {FACADE: FACADE}).get(FACADE, set())
 
 
-# --------------------------------------------------------------------------- #
 # The patch scan
-# --------------------------------------------------------------------------- #
 
 
 #: Each spelling the patch scan must read, and each it must skip, keyed by case id.
@@ -183,9 +182,7 @@ def _corpus_patched_names() -> frozenset[str]:
     return frozenset(found)
 
 
-# --------------------------------------------------------------------------- #
 # Reach: a patch through the facade lands on every module holding the name
-# --------------------------------------------------------------------------- #
 
 
 def _reach_gaps(names: set[str], index: _facade_mirror.MirrorIndex) -> list[str]:
@@ -283,9 +280,7 @@ def test_only_the_family_imports_an_owner() -> None:
     assert importers - family == set()
 
 
-# --------------------------------------------------------------------------- #
 # Static visibility
-# --------------------------------------------------------------------------- #
 
 
 def _home_imports() -> dict[str, tuple[str, str]]:
@@ -336,9 +331,7 @@ def test_the_static_visibility_scan_can_fail() -> None:
     assert "c" not in _statically_bound(tree)
 
 
-# --------------------------------------------------------------------------- #
 # Seams particular to this facade
-# --------------------------------------------------------------------------- #
 
 
 def test_the_owners_log_under_the_facade_name() -> None:
@@ -363,9 +356,7 @@ def test_a_facade_write_of_the_log_queue_slot_reaches_its_writers() -> None:
     assert _index().divergent() == ()
 
 
-# --------------------------------------------------------------------------- #
 # The registrars
-# --------------------------------------------------------------------------- #
 
 
 def _registrar_reads(sources: dict[str, str], patched: frozenset[str]) -> dict[str, list[str]]:

@@ -64,8 +64,10 @@ _POPULATED: dict = {
     "agent_kind": "member",
     "backend": "claude",
     "trigger_skills": ("skill-a", "skill-b"),
+    "context_withheld": frozenset({"lessons", "memory"}),
     "crew_mode_agent": "kirocrew-conductor",
     "app_agent_owner": "pr-bulk-ops/agent-a",
+    "session_title_notice": {"app": "ws-app", "item_id": "new-workspace", "project_dir": "/srv/p"},
     "project": "/srv/p",
     "_project_picked": True,
     "executor": "remote",
@@ -94,6 +96,9 @@ _POPULATED: dict = {
     "_session_notice_marks": ["0123456789abcdef", "fedcba9876543210"],
     "forked_from": "parent-slot",
     "forked_from_created_at": "2026-01-01T00:00:00",
+    "fork_point_mid": "mid-parent-3",
+    "fork_point_ts": "2026-10-29T12:00:00Z",
+    "fork_direction": "tail",
     "linked_session_key": "slack:C1:1.2",
     "channel_origin": True,
     "_tab_id": "tab-src",
@@ -173,6 +178,9 @@ _BASE_LINE_ORDER = (
     "queued_prompts",
     "forked_from",
     "forked_from_created_at",
+    "fork_point_mid",
+    "fork_point_ts",
+    "fork_direction",
     "linked_session_key",
     "channel_origin",
     "tab_id",
@@ -217,6 +225,9 @@ _BASE_MERGE_ORDER = (
     "channel_origin",
     "forked_from",
     "forked_from_created_at",
+    "fork_point_mid",
+    "fork_point_ts",
+    "fork_direction",
     "turn_in_flight_generation",
     "turn_in_flight_prompt",
     "executor",
@@ -322,6 +333,9 @@ def test_every_field_a_purpose_reads_round_trips_and_every_other_is_left_alone(
     state = _state(tmp_path, monkeypatch)
     source = _populated(state)
     meta = json.loads(json.dumps(codec.encode(source, merge=merge, folds=_slot_folds(source))))
+    # Read back as the conversation's only tab: with the source still live on it, the
+    # read-back slot would be a second tab, which never takes the title notice record.
+    state._slots.pop(source.key)
     # A recent restore shows the session list's title, which is the line's. Read
     # under the linked thread's own transcript, the file a linked slot saves to.
     own = transcript_stem(_POPULATED["linked_session_key"])
@@ -640,6 +654,24 @@ def test_a_non_string_title_fails_a_restore_but_reads_as_absent_on_resume(tmp_pa
         codec.apply(state, slot, {"title": 5}, chosen)
     resume, _, _ = _read_back(state, {"title": 5}, codec.RESUME)
     assert resume._titled is False
+
+
+@pytest.mark.parametrize(
+    "meta",
+    [
+        {"fork_point_mid": 7, "fork_point_ts": ["x"], "fork_direction": "sideways"},
+        {"fork_point_mid": "m" * 129, "fork_point_ts": "t" * 129, "fork_direction": 1},
+        {"fork_point_mid": "", "fork_point_ts": "", "fork_direction": ""},
+        {"fork_point_mid": {"a": 1}, "fork_point_ts": None, "fork_direction": ["head"]},
+    ],
+)
+@pytest.mark.parametrize("purpose", [codec.RESTORE, codec.RECENT, codec.RESUME])
+def test_a_malformed_fork_point_is_dropped_not_restored(tmp_path, monkeypatch, meta, purpose):
+    """The line is agent-writable and the client draws a marker from these values,
+    so a wrong type, an over-long id or an unknown direction reads back as none."""
+    state = _state(tmp_path, monkeypatch)
+    slot, _, _ = _read_back(state, dict(meta), purpose)
+    assert (slot.fork_point_mid, slot.fork_point_ts, slot.fork_direction) == (None, None, None)
 
 
 def test_a_restore_reads_the_committed_agent_not_the_lines(tmp_path, monkeypatch):

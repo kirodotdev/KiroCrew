@@ -20,6 +20,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import platform_compat
+from kiro_crew.apps import permissions_waiting_note
 from kiro_crew.apps.bridges import app_conversation_keys, deregister_app_crons_reporting_failures
 from kiro_crew.apps.dependencies import clean_dependencies
 from kiro_crew.apps.dependency_ledger import (
@@ -241,6 +242,9 @@ async def handle_uninstall_app(request: web.Request) -> web.Response:
     )
     # Bot chat stop is handled inside _run_uninstall so all callers (dashboard,
     # uninstall_app_in_process, handle_migrate_cleanup) are covered.
+    if resp.status < 400:
+        # Gone, the app asks for nothing: its permissions-waiting note goes too.
+        await permissions_waiting_note.publish(request.app.get("state"), name)
     return resp
 
 

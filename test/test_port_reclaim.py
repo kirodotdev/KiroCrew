@@ -26,9 +26,7 @@ def _fabricated_holders_are_old(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
         pr.platform_compat, "probe_port_listeners", lambda _port: ([], True)
     )
 
-# ---------------------------------------------------------------------------
 # reclaim_stale_gateway_port — outcome matrix (all collaborators injected)
-# ---------------------------------------------------------------------------
 
 
 async def _healthy(_port: int, _timeout: float) -> bool:
@@ -426,9 +424,7 @@ async def test_ps_unavailable_during_identity_check_is_unavailable() -> None:
     assert outcome == pr.UNAVAILABLE
 
 
-# ---------------------------------------------------------------------------
 # _probe_gateway_healthy — real sockets
-# ---------------------------------------------------------------------------
 
 
 def _free_port() -> int:
@@ -538,9 +534,7 @@ async def test_probe_healthy_false_for_wedged_socket() -> None:
         listener.close()
 
 
-# ---------------------------------------------------------------------------
 # _terminate_pids — escalation logic with injected clock/liveness
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -601,9 +595,7 @@ async def test_terminate_returns_false_on_permission_error(monkeypatch) -> None:
     assert ok is False
 
 
-# ---------------------------------------------------------------------------
 # _listeners_on_port - cross-platform lookup (POSIX lsof / Windows netstat)
-# ---------------------------------------------------------------------------
 
 
 def test_listeners_windows_uses_find_listening_pids(monkeypatch) -> None:

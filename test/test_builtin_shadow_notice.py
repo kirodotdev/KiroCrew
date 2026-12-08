@@ -52,6 +52,8 @@ def test_local_build_of_a_pinned_builtin_names_the_builtin_and_the_app_store(tmp
     assert row is not None and "still runs" in row["shadowedBuiltin"]
     listed = {app["name"]: app for app in manager.list_apps()}
     assert listed[NAME]["shadowedBuiltin"] == row["shadowedBuiltin"]
+    light = {app["name"]: app for app in manager.list_apps(grant_rows=False)}
+    assert light[NAME]["shadowedBuiltin"] == row["shadowedBuiltin"]
 
 
 def test_unpinned_builtin_notice_has_no_app_store_step(tmp_path, wheel):

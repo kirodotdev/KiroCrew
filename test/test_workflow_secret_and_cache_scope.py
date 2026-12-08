@@ -236,9 +236,7 @@ class TestPublishLaneCaches:
         assert not offenders, "; ".join(offenders)
 
 
-# --------------------------------------------------------------------------
 # Review-CLI trust boundary.
-# --------------------------------------------------------------------------
 # The AI review lanes install a Node CLI and then execute it AFTER assuming the
 # Bedrock role, so whatever produced that binary runs with AWS credentials. The
 # manifest therefore has to come from the BASE commit, never from the checkout:

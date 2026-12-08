@@ -61,6 +61,7 @@ from kiro_crew.dashboard.origin import is_proxied_request
 from kiro_crew.dashboard.token_auth_paths import _deny, _log_auth
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.instances.run_marker import pid_start_token
+from kiro_crew.internal_caller_pool import peer_identity_executor
 from kiro_crew.mcp_gateway.socketsec import (
     PeerCredResult,
     check_peer_is_self,
@@ -140,7 +141,7 @@ class CapabilityStore:
     """Pickups and the capabilities redeemed from them, by digest, in memory.
 
     Thread-safe: issue runs on the session spawn path (off the loop), redeem and
-    verify run on the subprocess executor.
+    verify run on the peer-identity executor.
     """
 
     def __init__(
@@ -361,7 +362,7 @@ async def _redeem(request: web.Request, peer_pid: int) -> web.StreamResponse:
     if not isinstance(pickup, str):
         return _refuse(request, REFUSE_PICKUP_UNKNOWN, "no pickup in the body")
     capability, code = await asyncio.get_running_loop().run_in_executor(
-        subprocess_executor(), partial(STORE.redeem, pickup, peer_pid)
+        peer_identity_executor(), partial(STORE.redeem, pickup, peer_pid)
     )
     if not capability:
         return _refuse(request, code, f"peer_pid={peer_pid}")
@@ -393,7 +394,7 @@ async def agent_socket_gate(request: web.Request, *, internal: bool) -> web.Stre
         return _refuse(request, REFUSE_ROUTE, "the agent socket serves internal routes only")
     loop = asyncio.get_running_loop()
     binding, code = await loop.run_in_executor(
-        subprocess_executor(),
+        peer_identity_executor(),
         partial(STORE.verify, request.headers.get(CAPABILITY_HEADER, ""), peer_pid),
     )
     if binding is None:
@@ -402,7 +403,7 @@ async def agent_socket_gate(request: web.Request, *, internal: bool) -> web.Stre
         # A Connection bridge reaches the Connection proxy and nothing else.
         return _refuse(request, REFUSE_ROUTE, "a Connection bridge serves its proxy route only")
     session_key = await loop.run_in_executor(
-        subprocess_executor(), partial(verify_session_token, binding.session_token)
+        peer_identity_executor(), partial(verify_session_token, binding.session_token)
     )
     if not session_key:
         return _refuse(request, REFUSE_SESSION_UNBOUND, "the bound session token names no session")

@@ -28,13 +28,6 @@ const SCOPE_TEXT: Record<string, () => string> = {
   tools: () => i18nT('pages.appDetailPage.bots_scope_tools'),
 }
 
-/** The declared Bot scopes outside the approved set (`approvedGrants.bots` is omitted while empty). */
-export function stagedBotScopes(app: { approvedGrants?: { bots?: string[] }; manifest?: { permissions?: { bots?: string[] } } } | null | undefined): string[] {
-  if (!app?.approvedGrants) return []
-  const approved = app.approvedGrants.bots || []
-  return (app.manifest?.permissions?.bots || []).filter(s => !approved.includes(s))
-}
-
 /** The Bot scopes an update added that wait for approval, for the reconsent notice. */
 export function StagedBotScopes({ scopes }: { scopes: string[] }) {
   if (scopes.length === 0) return null

@@ -27,6 +27,7 @@ import pytest
 
 from kiro_crew.apps.builtins.dev_fleet import fleet_state, git_facts, repository, runtime
 from kiro_crew.testing.links import make_dir_link
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 repo_templates = git_repo_templates.repo_templates  # the fixture, bound for this module
 
@@ -50,6 +51,7 @@ def _sh(cwd, *args):
         text=True,
         encoding="utf-8",
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 

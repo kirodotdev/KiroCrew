@@ -570,7 +570,7 @@ export default function DevFleetPage() {
 
   async function toggleExpand(name: string) {
     const open = !expanded[name]; setExpanded((e) => ({ ...e, [name]: open }))
-    if (open && !detail[name] && !detailLoading[name]) {
+    if (open && !detailLoading[name]) {
       setDetailLoading((d) => ({ ...d, [name]: true }))
       try { const dd = await api.get('/worktree?name=' + encodeURIComponent(name)); setDetail((d) => ({ ...d, [name]: dd })) }
       catch (e: unknown) { setDetail((d) => ({ ...d, [name]: { error: (e as Error)?.message || String(e) } })) }
@@ -1304,13 +1304,13 @@ export default function DevFleetPage() {
         {provActive && provLogOpen[w.name] && pr ? (
           <ProvLogPre lines={pr.lines || []} streaming={pr.status === 'running' || pr.status === 'starting'} />
         ) : null}
-        {open && detailLoading[w.name] ? <ContentSkeleton rows={3} /> : null}
+        {open && detailLoading[w.name] && !detail[w.name] ? <ContentSkeleton rows={3} /> : null}
         {open && detail[w.name] ? (
           <div style={{ padding: '4px 0 14px 30px', fontSize: 12, minWidth: 640 }}>
             {detail[w.name].error
               // Read failure of the row's detail fetch — nothing typed, hand-off on.
               ? <ErrorNotice message={detail[w.name].error} askAgent testId={`worktree-detail-error-${w.name}`} />
-              : <DetailPanel w={w} d={detail[w.name]} busy={busy} onRemove={() => removeWorktree(w.name, { ...w, ...detail[w.name] })} onLoadLogs={() => loadPodLogs(w.name)} logs={podLogs[w.name]} logsLoading={podLogsLoading[w.name]} />}
+              : <DetailPanel w={w} d={detail[w.name]} busy={busy} refreshing={!!detailLoading[w.name]} onRemove={() => removeWorktree(w.name, { ...w, ...detail[w.name] })} onLoadLogs={() => loadPodLogs(w.name)} logs={podLogs[w.name]} logsLoading={podLogsLoading[w.name]} />}
           </div>
         ) : null}
       </div>

@@ -156,8 +156,23 @@ class TestTheList:
         )
         await bundle.api_models_kas_bundle(_request())
         assert calls == [ACP_BACKEND_KAS]
-        _record({"id": "auto", "name": "Auto", "rate": 1})
+        _record({"id": "auto", "name": "Auto", "rate": 1}, {"id": "model-x", "rate": 2})
         await bundle.api_models_kas_bundle(_request())
+        assert calls == [ACP_BACKEND_KAS]
+
+    async def test_a_recording_of_auto_alone_is_served_and_read_again(self, ready, monkeypatch):
+        """After a restart, a reopened chat on an engine whose model list has not
+        landed answers ``auto`` alone and that is recorded; the probe still runs,
+        so the account's full list replaces it instead of ``auto`` staying for good."""
+        from kiro_crew.dashboard.handlers import models_cold_probe
+
+        calls: list[str] = []
+        monkeypatch.setattr(
+            models_cold_probe, "start_cold_model_probe", lambda _s, b: calls.append(b) or True
+        )
+        _record({"id": "auto", "name": "Auto", "rate": 1})
+        (row,) = _body(await bundle.api_models_kas_bundle(_request()))
+        assert (row["model_name"], row["rate_multiplier"]) == ("auto", 1)
         assert calls == [ACP_BACKEND_KAS]
 
     async def test_recorded_rows_carry_the_multiplier_and_only_known_windows(self, ready):

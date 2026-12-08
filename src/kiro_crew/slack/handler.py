@@ -257,6 +257,7 @@ from kiro_crew.slack.channel_crew import (  # noqa: F401 - read by the owners
     bind_bot_memory,
     bot_label,
     bots_text,
+    chat_runs_bot,
     context_template,
     crew_bots,
     memory_binding_refusal,

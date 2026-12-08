@@ -21,6 +21,7 @@ import pytest
 
 from kiro_crew.acp.client import AcpError, _raise_acp_error
 from kiro_crew.cron import CronJob, CronService, _RunClaim
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.slack.gateway_runtime.cron_dispatch import _defer_cron_before_dispatch
 from kiro_crew.testing.wait import await_until
 
@@ -59,7 +60,7 @@ async def _run(svc: CronService, job_id: str) -> None:
 
 
 def _stored_entry(tmp_path: Path, job_id: str) -> dict:
-    jobs = json.loads((tmp_path / "crons.json").read_text(encoding="utf-8"))["jobs"]
+    jobs = json.loads((tmp_path / _CRONS_FILE).read_text(encoding="utf-8"))["jobs"]
     (entry,) = [j for j in jobs if j["id"] == job_id]
     return entry
 

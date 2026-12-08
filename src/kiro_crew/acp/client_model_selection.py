@@ -360,6 +360,9 @@ async def _persist_advertised_models_if_changed(self: AcpClient) -> None:
         return
     self._advertised_models_changed = False
     await asyncio.to_thread(model_registry.persist_advertised_models)
+    # Before the start can still be refused (opencode's hosted fall-back): the
+    # picker the refusal points at then lists what this session advertised.
+    model_registry.notify_advertised_models_changed()
 
 
 def available_models(self: AcpClient) -> list[dict[str, str]]:

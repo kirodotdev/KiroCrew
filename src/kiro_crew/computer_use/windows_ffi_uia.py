@@ -625,7 +625,7 @@ def walk_bounded(
 ) -> WalkResult:
     """Breadth-first walk of *root*, stopping at the caller's budgets.
 
-    **This is the walk, not :func:`find_all_cached`, and the difference is the
+    **This is the walk, not one ``FindAllBuildCache`` call, and the difference is the
     whole performance story on Windows.** ``FindAllBuildCache(Subtree)`` is
     all-or-nothing: it materializes every descendant before it returns, so it
     ignores a node budget entirely. Measured on a real Chrome window it built

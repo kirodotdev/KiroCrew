@@ -16,10 +16,21 @@ import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import type { BrowserLiveCanvasHandle } from './BrowserLiveCardCanvas'
 import { clearTopOverlay, holdPinnedPromptAside } from './browserLiveClearance'
 import { BrowserLiveAllowView, BrowserLiveDoneRow, BrowserLiveLiveView, BrowserLiveStagedRow, hostOf } from './BrowserLiveCardViews'
-import BrowserLiveSheet from './BrowserLiveSheet'
 import { VaultUnsavedNotice } from './quickAsk/QuickAskVault'
 import { mcpIdentityFromTitle } from '../../utils/toolCallTitle'
 import { isToolCallRow, stripToolCallLead } from '../../lib/toolRowContract'
+import { lazyRetry } from '../../components/lazyRetry'
+
+// The sheet mounts only once a person expands or replays a card where no side
+// panel takes the stage, so its code (the big stage, its timeline and replay)
+// loads then, as the side panel's stage does (PreviewTabBody).
+// No hand-off: the chat's composer below the card can hold an unsent draft.
+const BrowserLiveSheet = lazyRetry(() => import('./BrowserLiveSheet'), {
+  layout: 'block',
+  title: () => i18nT('pages.chat.browserLiveStage.stage_load_failed'),
+  scope: 'browser-live-sheet',
+  askAgent: false,
+})
 
 /** How long the takeover's grow animation takes to settle before the card re-checks its place. */
 const GROW_SETTLE_MS = 400

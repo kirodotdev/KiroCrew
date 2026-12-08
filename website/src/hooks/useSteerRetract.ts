@@ -9,6 +9,7 @@ import { DRAFT_TTL_MS } from '../utils/draftConstants'
 import { safeGetItem, safeRemoveItem } from '../utils/safeStorage'
 import { createSlotDraftStore } from '../utils/slotDraftStore'
 import type { ChatMessage } from '../types'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** What the person asked to do with a steer the running turn has not read yet. */
 export type SteerRetractAction = 'unsend' | 'edit' | 'queue'
@@ -87,6 +88,7 @@ export function __resetSteerTakeBacksForTests(): void {
   attemptedRecovery.clear()
   takeBackStore.__resetForTests?.()
 }
+registerModuleStateReset(__resetSteerTakeBacksForTests)
 
 export interface SteerRetractOptions {
   /** The slot whose transcript `messages` is. */

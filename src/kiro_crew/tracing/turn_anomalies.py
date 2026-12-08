@@ -130,6 +130,7 @@ class TurnTimer:
         self.tool_calls = 0
         self.events = 0
         self.stop_reason = ""
+        self.stale_idle_secs: float | None = None
         self._finished = False
 
     def _note_gap(self, now: float) -> None:
@@ -176,6 +177,7 @@ class TurnTimer:
             self._count("mcp_server_init_failure")
         elif kind == "complete":
             self.stop_reason = str(getattr(event, "stop_reason", "") or "")
+            self.stale_idle_secs = getattr(event, "stale_idle_secs", None)
 
     def _count(self, name: str) -> None:
         self.notices[name] = self.notices.get(name, 0) + 1
@@ -191,6 +193,8 @@ class TurnTimer:
             out.append("no_output")
         if self.max_model_gap > MODEL_GAP_SLOW_SECS:
             out.append("slow_model_gap")
+        if self.stale_idle_secs is not None:
+            out.append("stale_turn_end")
         if self.notices:
             out.append("notices")
         if self.stop_reason in _BAD_STOPS or self.stop_reason.startswith("error:"):
@@ -217,6 +221,7 @@ class TurnTimer:
             "tool_calls": self.tool_calls,
             "notices": self.notices,
             "stop_reason": self.stop_reason[:128],
+            "stale_idle_secs": _round(self.stale_idle_secs),
             "error": "" if exc is None or _closed(exc) else type(exc).__name__,
         }
 

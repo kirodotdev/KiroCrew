@@ -247,6 +247,29 @@ class TestMatchesTrustedPatternQuoted:
             )
             assert _matches_trusted_pattern("dir C:\\x ; calc", patterns) is None
 
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "whoami \rWrite-Output X",
+            "whoami \rWrite-Output X\r\n",
+            "whoami; Get-Date \rWrite-Output X",
+        ],
+    )
+    def test_on_windows_a_carriage_return_outside_crlf_leaves_no_segments(self, command):
+        """PowerShell ends a statement at a carriage return; bash reads it as part of a word."""
+        patterns = base_trust_patterns("whoami") | base_trust_patterns("Get-Date")
+        with patch.object(platform_compat, "IS_WINDOWS", True):
+            assert split_command_segments(command) is None
+            assert _matches_trusted_pattern(command, patterns) is None
+
+    def test_on_windows_a_crlf_line_ending_still_splits(self):
+        command = "whoami \r\nWrite-Output X"
+        patterns = base_trust_patterns("whoami") | base_trust_patterns("Write-Output")
+        with patch.object(platform_compat, "IS_WINDOWS", True):
+            assert split_command_segments(command) == (command, ["whoami \r", "Write-Output X"])
+            assert _matches_trusted_pattern(command, patterns) == "whoami *,Write-Output *"
+            assert _matches_trusted_pattern(command, base_trust_patterns("whoami")) is None
+
 
 class TestSplitterPlaceholderForgery:
     """A NUL byte in the title forges the splitter's own placeholders.

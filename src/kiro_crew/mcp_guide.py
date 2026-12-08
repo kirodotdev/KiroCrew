@@ -680,7 +680,7 @@ def search_docs(query: str = "", page: str = "", offset: int = 0) -> dict[str, A
         df = sum(1 for *_rest, hits in matched if t in hits)
         rarity[t] = math.log(n / df) / math.log(n) if df and n > 1 else 1.0
     total_rarity = sum(rarity.values())
-    scored: list[tuple[int, str, str, list[str]]] = []
+    scored: list[tuple[int, str, str]] = []
     for name, text, lower, hits in matched:
         if not hits:
             continue
@@ -706,22 +706,28 @@ def search_docs(query: str = "", page: str = "", offset: int = 0) -> dict[str, A
             )
             n_whole = len(w.findall(lower))
             count += rarity[t] * (n_whole + 0.5 * (len(t.findall(lower)) - n_whole))
-        score = round(score * held) + min(round(count), 99)
-        lines = [
-            ln.strip()[:_DOCS_LINE_CHARS]
-            for ln in text.splitlines()
-            if ln.strip() and any(t.search(ln.lower()) for t in terms)
-        ]
-        lines.sort(key=lambda ln: -sum(1 for t in terms if t.search(ln.lower())))
-        scored.append((score, name, _doc_title(text, name), lines[:_DOCS_MAX_LINES]))
+        scored.append((round(score * held) + min(round(count), 99), name, text))
     # A tie goes to the shorter page name: it is the closer match.
     scored.sort(key=lambda r: (-r[0], len(r[1]), r[1]))
+    # The score reads neither the title nor the lines, so only the pages
+    # returned are split into lines for them.
     return {
         "results": [
-            {"page": name, "title": title, "lines": lines}
-            for _score, name, title, lines in scored[:_DOCS_MAX_RESULTS]
+            {"page": name, "title": _doc_title(text, name), "lines": _doc_lines(text, terms)}
+            for _score, name, text in scored[:_DOCS_MAX_RESULTS]
         ]
     }
+
+
+def _doc_lines(text: str, terms: list[re.Pattern[str]]) -> list[str]:
+    """*text*'s lines holding a query word, those holding the most first."""
+    lines = [
+        ln.strip()[:_DOCS_LINE_CHARS]
+        for ln in text.splitlines()
+        if ln.strip() and any(t.search(ln.lower()) for t in terms)
+    ]
+    lines.sort(key=lambda ln: -sum(1 for t in terms if t.search(ln.lower())))
+    return lines[:_DOCS_MAX_LINES]
 
 
 #: How long ``find_ui`` waits for the user's tab, end to end. The gateway
@@ -810,14 +816,19 @@ def _find_with_live(query: str, lang: str | None, surface: str | None) -> dict[s
     reported. Only when no observation could be asked (no observable id, or
     the call failed) is the language asked for on its own.
     """
-    from kiro_crew.ui_index import find_ui
+    from kiro_crew.ui_index import find_ui, relabel
 
     probe = find_ui(query, lang, surface)
     ids = _observable_ids(probe)
     obs = _observe(ids)
     tag = obs.get("ui_lang")
     shown = (tag or None) if isinstance(tag, str) else _dashboard_ui_lang()
-    d = find_ui(query, lang, surface, label_lang=shown) if shown else probe
+    d = probe
+    if shown:
+        # Searched again only when the dashboard's language reads the question
+        # or writes the labels in another locale than the first search did.
+        same = relabel(probe, lang, shown)
+        d = same if same is not None else find_ui(query, lang, surface, label_lang=shown)
     return _with_live(d, obs=obs)
 
 

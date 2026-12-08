@@ -1,7 +1,6 @@
 """The audit an inbound bridge action writes (RFC notification-bridge-actions, B4b).
 
-Still inert: nothing calls it until a transport reader lands. Every attempt, admitted
-or refused, writes two records:
+Every attempt, admitted or refused, writes two records:
 
 * a crew-log ``approval/bridged`` entry beside the decision's own approval entries,
   when the token names a live binding that knows its crew-log session. A token that

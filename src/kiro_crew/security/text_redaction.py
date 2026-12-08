@@ -24,9 +24,10 @@ New redaction entry points belong here.
 
 from __future__ import annotations
 
+import functools
 import re
 import string
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.jwt_header import is_jwt_header
 from kiro_crew.security import _submodule
@@ -321,6 +322,22 @@ def _token_start(buf: str, pos: int) -> int:
     return pos
 
 
+def _stream_window(method: Callable[..., str]) -> Callable[..., str]:
+    """Run a :class:`StreamRedactor` method as a stream's window
+    (``redaction._STREAM_WINDOW``): everything it asks of the credential plan is read
+    as written and without default-ignorable characters, with no control-code reading."""
+
+    @functools.wraps(method)
+    def run(self: StreamRedactor, *args: Any, **kwargs: Any) -> str:
+        token = redaction._STREAM_WINDOW.set(True)
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            redaction._STREAM_WINDOW.reset(token)
+
+    return run
+
+
 class StreamRedactor:
     """Rolling-buffer redactor for streamed LLM output.
 
@@ -433,6 +450,7 @@ class StreamRedactor:
         self._engine_pad = 0
         return None
 
+    @_stream_window
     def feed(self, chunk: str) -> str:
         """Accept a chunk; return the redacted prefix that is safe to emit now."""
         if credential_pass_bypassed():
@@ -812,6 +830,7 @@ class StreamRedactor:
         finally:
             self._boundary = False
 
+    @_stream_window
     def flush(self) -> str:
         """Redact and return the buffered remainder; clears the buffer."""
         if self._discarding or self._engine_tail:
@@ -825,6 +844,7 @@ class StreamRedactor:
         self._end_engine_segment()
         return out
 
+    @_stream_window
     def release_sentence_end(self) -> str:
         """Release the withheld run when it is one plain word ending a sentence.
 

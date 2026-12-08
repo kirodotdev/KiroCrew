@@ -46,7 +46,6 @@ def lts(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
 
 
-# --------------------------------------------------------------------------- #
 # Gate state
 
 
@@ -98,7 +97,6 @@ def test_a_failing_listener_does_not_stop_the_others() -> None:
     assert seen == [True]
 
 
-# --------------------------------------------------------------------------- #
 # Login watch
 
 
@@ -193,7 +191,6 @@ async def test_watch_run_checks_at_once_then_on_each_interval() -> None:
     assert login.verified_calls == [60.0, 900.0]
 
 
-# --------------------------------------------------------------------------- #
 # The service's login check (the reused whoami probe)
 
 
@@ -316,7 +313,6 @@ async def test_login_verified_fails_closed_when_the_probe_raises(
     assert await service.login_verified(max_age_secs=0) is False
 
 
-# --------------------------------------------------------------------------- #
 # Middleware over a real aiohttp server
 
 
@@ -673,7 +669,6 @@ def test_login_screen_is_never_required_without_a_gate() -> None:
     assert gate_mw.login_screen_required(web.Application()) is False
 
 
-# --------------------------------------------------------------------------- #
 # oss: nothing changes
 
 
@@ -718,7 +713,6 @@ def test_lts_chain_puts_the_gate_right_after_token_auth(lts: None) -> None:
     assert getattr(chain[2], "__name__", "") == "lts_gate_middleware"
 
 
-# --------------------------------------------------------------------------- #
 # Route enumeration: walk the real route tables and pin what stays open.
 
 #: Every registered (method, route) the closed gate serves. A route added to the

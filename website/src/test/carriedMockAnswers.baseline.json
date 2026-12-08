@@ -1,0 +1,2346 @@
+{
+  "reason": "Test files whose tests carried a mock answer into later tests when the carried-mock-answer ratchet landed. Remove an entry once its file keeps the answer per test.",
+  "files": {
+    "src/apps/aws-control/AwsControlPage.test.tsx": [
+      "awsControlApi.accounts",
+      "awsControlApi.reconnectPlan",
+      "awsControlApi.registerProfiles",
+      "awsControlApi.unregisterProfiles"
+    ],
+    "src/apps/aws-control/ConsoleView.test.tsx": [
+      "awsControlApi.costs",
+      "awsControlApi.drive",
+      "awsControlApi.driveBootstrapConfirm",
+      "awsControlApi.driveBootstrapPreview",
+      "awsControlApi.iamPolicy",
+      "awsControlApi.reconnectPlan",
+      "copyCode"
+    ],
+    "src/apps/aws-control/DrivePage.backup.test.tsx": [
+      "awsControlApi.backup",
+      "awsControlApi.backupNightly",
+      "awsControlApi.backupRestore",
+      "awsControlApi.backupRun",
+      "awsControlApi.installLabel",
+      "awsControlApi.shareForget",
+      "awsControlApi.shares"
+    ],
+    "src/apps/aws-control/DrivePage.errorSurfaces.test.tsx": [
+      "awsControlApi.backup",
+      "awsControlApi.backupNightly",
+      "awsControlApi.backupNightlySessions",
+      "awsControlApi.backupRestore",
+      "awsControlApi.driveDelete",
+      "awsControlApi.driveList",
+      "awsControlApi.driveShare",
+      "awsControlApi.shareForget",
+      "awsControlApi.shares"
+    ],
+    "src/apps/aws-control/DrivePage.fileActions.test.tsx": [
+      "awsControlApi.driveDelete",
+      "awsControlApi.driveDownload",
+      "awsControlApi.driveFolderDelete",
+      "awsControlApi.driveList",
+      "awsControlApi.driveMove",
+      "awsControlApi.driveSearch",
+      "awsControlApi.driveShare",
+      "awsControlApi.driveUpload",
+      "awsControlApi.library"
+    ],
+    "src/apps/aws-control/DrivePage.library.test.tsx": [
+      "awsControlApi.driveDelete",
+      "awsControlApi.driveList",
+      "awsControlApi.driveShare",
+      "awsControlApi.library",
+      "awsControlApi.libraryPush",
+      "awsControlApi.libraryRemove"
+    ],
+    "src/apps/aws-control/DrivePage.libraryFocus.test.tsx": [
+      "awsControlApi.libraryPush"
+    ],
+    "src/apps/aws-control/DrivePage.loadMoreFocus.test.tsx": [
+      "awsControlApi.driveList",
+      "awsControlApi.library"
+    ],
+    "src/apps/aws-control/DrivePage.previewSearch.test.tsx": [
+      "awsControlApi.driveDelete",
+      "awsControlApi.driveDownload",
+      "awsControlApi.driveList",
+      "awsControlApi.driveMove",
+      "awsControlApi.drivePreview",
+      "awsControlApi.driveSearch"
+    ],
+    "src/apps/aws-control/DrivePage.test.tsx": [
+      "awsControlApi.backup",
+      "awsControlApi.backupRun",
+      "awsControlApi.driveDelete",
+      "awsControlApi.driveDownload",
+      "awsControlApi.driveFolderCreate",
+      "awsControlApi.driveFolderDelete",
+      "awsControlApi.driveList",
+      "awsControlApi.driveShare",
+      "awsControlApi.driveUpload",
+      "awsControlApi.shares"
+    ],
+    "src/apps/aws-control/DrivePage.viewState.test.tsx": [
+      "awsControlApi.driveList"
+    ],
+    "src/apps/aws-control/shared.test.tsx": [
+      "copyToClipboard"
+    ],
+    "src/apps/mochi/mochiLanguage.coverage.test.tsx": [
+      "getMochiConfig"
+    ],
+    "src/apps/mochi/panel/MochiSnipHost.coverage.test.tsx": [
+      "captureScreen"
+    ],
+    "src/apps/mochi/test/mochiApiSeam.test.ts": [
+      "galleryGetPackDetail"
+    ],
+    "src/apps/mochi/test/mochiCopyMarkdown.test.tsx": [
+      "copyToClipboard"
+    ],
+    "src/apps/mochi/test/mochiPetEvents.test.tsx": [
+      "fetchMock"
+    ],
+    "src/cards/ImportFilesBody.test.tsx": [
+      "importFiles"
+    ],
+    "src/chat-core/composer/useComposerAttachments.test.tsx": [
+      "uploadComposerFiles"
+    ],
+    "src/chat-core/composer/useComposerVoice.test.tsx": [
+      "engines[0].start"
+    ],
+    "src/chat-core/composer/useComposerVoice.typeWhileDictating.test.tsx": [
+      "api.sttPolish"
+    ],
+    "src/components/AgentImportFlow.test.tsx": [
+      "api.onboardingImportApply",
+      "api.onboardingImportScan",
+      "api.onboardingImportState"
+    ],
+    "src/components/AwsConsentGate.test.tsx": [
+      "api.awsConsent"
+    ],
+    "src/components/ChatPane.historySearch.test.tsx": [
+      "api.chatSlotDetail"
+    ],
+    "src/components/CommandPalette.test.tsx": [
+      "H.allProvider.search",
+      "H.navReturn.claimKey",
+      "H.sessionsProvider.search"
+    ],
+    "src/components/ConcurrencyCutChip.test.tsx": [
+      "spawnAdaptive"
+    ],
+    "src/components/FilePickerMenu.cov80.test.tsx": [
+      "fileSearch"
+    ],
+    "src/components/KasLoginGate.test.tsx": [
+      "kasLoginBeginDevice",
+      "kasLoginBeginLoopback",
+      "kasLoginCancel"
+    ],
+    "src/components/KiroCliSignInInTerminal.test.tsx": [
+      "copyCode"
+    ],
+    "src/components/KiroSignInDialog.test.tsx": [
+      "copy"
+    ],
+    "src/components/LinkedSurfacesSection.cov80.test.tsx": [
+      "chatSlots",
+      "unlinkMirror"
+    ],
+    "src/components/SketchDialog.test.tsx": [
+      "fake.exportToBlob"
+    ],
+    "src/components/TailnetMobileCard.test.tsx": [
+      "mockApi.restartGateway",
+      "mockApi.tailnetMobile",
+      "mockApi.tailnetMobileClearOverrides",
+      "mockApi.tailnetMobileConfigure",
+      "mockApi.tailnetMobilePublish",
+      "mockApi.tailnetMobileQr",
+      "mockApi.tailnetMobileUnpublish"
+    ],
+    "src/components/UpdateModal.cov80.test.tsx": [
+      "relaunch"
+    ],
+    "src/components/WelcomeView.cov80.test.tsx": [
+      "branding",
+      "suggestions"
+    ],
+    "src/components/WidgetFrame.cov80.test.tsx": [
+      "createArtifact",
+      "setPinned"
+    ],
+    "src/components/allSettings/AllSettingsList.test.tsx": [
+      "api.kirocrewConfig",
+      "api.patchConfig"
+    ],
+    "src/components/appearancePacks/LottieRenderer.test.tsx": [
+      "loadAnimation"
+    ],
+    "src/components/chat-input/useResolvedElsewhere.test.tsx": [
+      "api.sharedCrewDecisions"
+    ],
+    "src/components/chat/useHeldWindowWarm.test.tsx": [
+      "warm"
+    ],
+    "src/components/commandBar/CommandBarOverlay.contributedCommands.test.tsx": [
+      "fileSessionInCommandFolder"
+    ],
+    "src/components/commandBar/CommandBarOverlay.test.tsx": [
+      "dispatch",
+      "recentsSearch",
+      "sessionSearch"
+    ],
+    "src/components/commandBar/sessionFolder.test.ts": [
+      "chatFolders",
+      "createChatFolder",
+      "setSlotFolder"
+    ],
+    "src/components/commandPalette/providers/recentsProvider.test.ts": [
+      "mocks.fetchQuery"
+    ],
+    "src/components/crew/CrewApprovalCards.test.tsx": [
+      "api.crewWorkerApprove",
+      "api.crewWorkers"
+    ],
+    "src/components/crew/CrewWorkerComposerGate.test.tsx": [
+      "api.crewWorkers",
+      "reopenCrewWorker"
+    ],
+    "src/components/crew/MateWorkerPrompts.test.tsx": [
+      "api.answerQuestion",
+      "api.crewWorkerApprove",
+      "api.crewWorkers",
+      "sendTurn"
+    ],
+    "src/components/crew/WorkerKitPane.test.tsx": [
+      "mockKit.apply",
+      "mockKit.preview"
+    ],
+    "src/components/dnd.cov80.test.tsx": [
+      "pointerWithin"
+    ],
+    "src/components/milestones/milestones.test.tsx": [
+      "api.featureVideoFeedback",
+      "api.featureVideoLibrary",
+      "api.milestoneEvent"
+    ],
+    "src/components/settingRef/CopyCommandButton.test.tsx": [
+      "mockedCopyCode"
+    ],
+    "src/components/useDeliveryWarningStrip.test.tsx": [
+      "spy"
+    ],
+    "src/hooks/sharedCrew/typingLease.test.tsx": [
+      "Date.now"
+    ],
+    "src/hooks/useSessionActions.cov80.test.tsx": [
+      "copySessionLink"
+    ],
+    "src/hooks/websocket/slotList.test.ts": [
+      "api.chatSlotDetail"
+    ],
+    "src/i18n/LanguageProvider.test.tsx": [
+      "changeLanguageControl.call"
+    ],
+    "src/lib/connectInstance.test.ts": [
+      "embedInstanceToken"
+    ],
+    "src/lib/paneCredential.test.ts": [
+      "embedInstanceToken"
+    ],
+    "src/linkPreview/LinkPreviewLayer.test.tsx": [
+      "mint"
+    ],
+    "src/messageActions/messageActions.test.tsx": [
+      "copyToClipboard",
+      "mint"
+    ],
+    "src/pages/AppPage.retryFocus.test.tsx": [
+      "getApp"
+    ],
+    "src/pages/ChatPage.composerDock.test.tsx": [
+      "postOptionNote"
+    ],
+    "src/pages/ChatPage.panelTabs.test.tsx": [
+      "api.kirocrewConfig"
+    ],
+    "src/pages/ChatPage.transcriptRendering.test.tsx": [
+      "api.kasLoginStatus"
+    ],
+    "src/pages/apps/DiscoverPage.test.tsx": [
+      "refreshRegistries"
+    ],
+    "src/pages/apps/backendRefused.test.tsx": [
+      "apiEnableApp",
+      "apiUpdateApp"
+    ],
+    "src/pages/chat-sidebar/NeedsMeHoverCard.test.tsx": [
+      "mermaid.render",
+      "sendTurn"
+    ],
+    "src/pages/chat/InitialPromptSubmenu.test.tsx": [
+      "copyMock",
+      "loadMock",
+      "startMock"
+    ],
+    "src/pages/chat/TrustResetNoticeCard.test.tsx": [
+      "api.chatMode"
+    ],
+    "src/pages/chat/command-center/ConductorModeCrewPanel.needsInput.test.tsx": [
+      "api.crewBoard",
+      "api.crewBoardAction",
+      "api.resumeChatSlot"
+    ],
+    "src/pages/chat/command-center/ConductorModeCrewPanel.run.test.tsx": [
+      "api.crewBoard",
+      "api.crewWorkers",
+      "api.resumeChatSlot"
+    ],
+    "src/pages/chat/command-center/CrewPauseControl.test.tsx": [
+      "api.crewResume"
+    ],
+    "src/pages/chat/command-center/CrewWorkerList.push.test.tsx": [
+      "api.crewWorkers"
+    ],
+    "src/pages/chat/command-center/CrewWorkerList.test.tsx": [
+      "api.crewBoard",
+      "api.crewWorkers",
+      "api.resumeChatSlot",
+      "api.sessionSummary"
+    ],
+    "src/pages/chat/page/crewModeSwitch.test.tsx": [
+      "askAppConfirm"
+    ],
+    "src/pages/chat/shared-crew/MessageByline.mode.test.tsx": [
+      "modeApi"
+    ],
+    "src/pages/chat/shared-crew/sharedCrewChat.test.tsx": [
+      "cancel",
+      "workRead"
+    ],
+    "src/pages/developer/DeepSeekKeyCard.test.tsx": [
+      "api.kirocrewConfig"
+    ],
+    "src/pages/developer/StrandsSetupCard.test.tsx": [
+      "api.kirocrewConfig",
+      "api.patchConfig",
+      "api.secretsSave"
+    ],
+    "src/pages/members/BotSessionListSwitches.test.tsx": [
+      "mockApi.kirocrewConfig"
+    ],
+    "src/pages/members/CrewBotPauseControl.test.tsx": [
+      "api.crewPause",
+      "api.memberThread"
+    ],
+    "src/pages/members/CrewBotsPauseMenu.test.tsx": [
+      "api.crewPause",
+      "api.crewResume",
+      "api.memberThread",
+      "api.members",
+      "api.viewerOwnerOk"
+    ],
+    "src/pages/members/CrewDashboardDownload.test.tsx": [
+      "build",
+      "save"
+    ],
+    "src/pages/members/CrewDynamicDashboard.behind.test.tsx": [
+      "memberDashboard",
+      "memberDashboardRefetch"
+    ],
+    "src/pages/members/CrewGoals.test.tsx": [
+      "memberGoals.get",
+      "memberGoals.removeGoal",
+      "memberGoals.removeKeyResult",
+      "memberGoals.restoreGoal",
+      "memberGoals.restoreKeyResult",
+      "memberGoals.setGoal",
+      "memberGoals.setKeyResults",
+      "memberGoals.setSchedules",
+      "memberGoals.usage"
+    ],
+    "src/pages/members/CrewProfileSettings.test.tsx": [
+      "mockApi.setChatSlotAutocompact",
+      "mockApi.updateKirocrewAgent"
+    ],
+    "src/pages/members/DeployMyCrew.test.tsx": [
+      "cloudLaunchTask",
+      "cloudLaunches",
+      "listInstances"
+    ],
+    "src/pages/members/FargateCrewView.test.tsx": [
+      "cloudLaunchTask"
+    ],
+    "src/pages/members/MembersPage.createLinks.test.tsx": [
+      "api.createKirocrewAgent",
+      "api.members"
+    ],
+    "src/pages/members/MembersPage.documentComments.test.tsx": [
+      "api.memberThread",
+      "api.members",
+      "sendChat"
+    ],
+    "src/pages/members/MembersPage.filters.test.tsx": [
+      "api.members",
+      "api.teams.list",
+      "api.updateKirocrewAgent"
+    ],
+    "src/pages/members/MembersPage.freshStart.test.tsx": [
+      "api.memberFreshStart"
+    ],
+    "src/pages/members/MembersPage.landing.test.tsx": [
+      "api.memberThread",
+      "api.members"
+    ],
+    "src/pages/members/MembersPage.loop.test.tsx": [
+      "api.autonudgeSetActive",
+      "api.memberThread"
+    ],
+    "src/pages/members/MembersPage.narrow.test.tsx": [
+      "api.memberThread",
+      "api.members",
+      "api.teams.list"
+    ],
+    "src/pages/members/MembersPage.newCrewmate.test.tsx": [
+      "api.createKirocrewAgent",
+      "api.workspaces",
+      "createWs"
+    ],
+    "src/pages/members/MembersPage.newCrewmateOutcomes.test.tsx": [
+      "api.createKirocrewAgent",
+      "api.kirocrewAgents"
+    ],
+    "src/pages/members/MembersPage.openThread.test.tsx": [
+      "api.crewBoard",
+      "api.kirocrewAgents"
+    ],
+    "src/pages/members/MembersPage.schedules.test.tsx": [
+      "api.createCron",
+      "api.memberGoals.get",
+      "api.memberGoals.setSchedules",
+      "api.memberThread",
+      "api.members",
+      "api.sendChat",
+      "api.teams.list",
+      "api.updateKirocrewAgent"
+    ],
+    "src/pages/members/MembersPage.sidePanel.test.tsx": [
+      "api.teams.list"
+    ],
+    "src/pages/members/MembersPage.teams.test.tsx": [
+      "api.chatSlotDetail",
+      "api.memberActivity",
+      "api.memberThread",
+      "api.members",
+      "api.teams.list",
+      "api.teams.remove",
+      "api.teams.update"
+    ],
+    "src/pages/members/MembersPage.test.tsx": [
+      "api.autonudgeList",
+      "api.kirocrewConfig",
+      "api.memberGreet",
+      "api.memberThread",
+      "api.members",
+      "api.teams.list",
+      "api.viewerOwnerOk"
+    ],
+    "src/pages/members/NewCrewmateDialog.test.tsx": [
+      "api.createKirocrewAgent",
+      "api.memoryOwnerlessStores"
+    ],
+    "src/pages/members/OtherCrewsBots.test.tsx": [
+      "instancesBots"
+    ],
+    "src/pages/members/ThreadPanel.test.tsx": [
+      "mockDetail",
+      "mockReply"
+    ],
+    "src/pages/members/useFirstGreeting.test.tsx": [
+      "greet"
+    ],
+    "src/pages/overview/McpToolAlwaysAllow.test.tsx": [
+      "approveSlot",
+      "grants",
+      "setGrant"
+    ],
+    "src/pages/overview/MemoryFailuresCard.test.tsx": [
+      "api.createLesson",
+      "api.recurringFailures"
+    ],
+    "src/pages/overview/RepeatedFailuresNoticeToggle.test.tsx": [
+      "api.kirocrewConfig"
+    ],
+    "src/pages/settings/ComputerUsePanel.test.tsx": [
+      "api.getComputerUseConfig",
+      "api.getComputerUseSetup",
+      "api.runComputerUseSetupAction",
+      "api.saveComputerUseConfig"
+    ],
+    "src/pages/settings/ComputerUseSetupDialog.test.tsx": [
+      "getSetup",
+      "runAction",
+      "saveConfig"
+    ],
+    "src/pages/settings/DefaultMcpGrantsSection.test.tsx": [
+      "api.defaultMcpSetAdd",
+      "api.defaultMcpSetRemove"
+    ],
+    "src/pages/settings/RemoteCrewPanelResources.test.tsx": [
+      "mocks.kirocrewConfig",
+      "mocks.patchConfig"
+    ],
+    "src/pages/settings/ReplyThreadsRow.test.tsx": [
+      "api.kirocrewConfig"
+    ],
+    "src/pages/settings/ReportProblemCard.test.tsx": [
+      "api.collectDiagnostics"
+    ],
+    "src/pages/settings/SecurityPanel.bodyFields.test.tsx": [
+      "mocked(api.allowMcpBodyField)",
+      "mocked(api.removeMcpBodyField)"
+    ],
+    "src/pages/settings/SecurityPanel.configPending.test.tsx": [
+      "mocked(api.applyConfigPending)",
+      "mocked(api.configPending)",
+      "mocked(api.discardConfigPending)"
+    ],
+    "src/pages/settings/SecurityPanel.deniedCommands.test.tsx": [
+      "api.addUserDeniedCommand",
+      "api.editUserDeniedCommand"
+    ],
+    "src/pages/settings/SecurityPanel.rail.test.tsx": [
+      "api.kirocrewConfig",
+      "api.redactionAllowedHosts",
+      "api.redactionRevokeHost"
+    ],
+    "src/pages/settings/SecurityPanel.registryTrust.test.tsx": [
+      "api.listTrustedRegistries"
+    ],
+    "src/pages/settings/SecurityPanel.safetySwitches.test.tsx": [
+      "mock(api.setSafetySwitch)"
+    ],
+    "src/pages/settings/SecurityPanel.sandboxRow.test.tsx": [
+      "mocked(api.securityPosture)"
+    ],
+    "src/pages/settings/SecurityPanel.sshAgent.test.tsx": [
+      "mocked(api.sshAgentConsent)"
+    ],
+    "src/pages/settings/SecurityPanel.test.tsx": [
+      "api.deniedCommands",
+      "api.governancePolicy",
+      "api.listTrustedApps",
+      "api.securityPosture",
+      "api.setTrustAllApps",
+      "api.untrustApp"
+    ],
+    "src/pages/settings/SessionControlSection.test.tsx": [
+      "api.kirocrewConfig",
+      "api.patchConfig"
+    ],
+    "src/pages/settings/decisionsCard.test.tsx": [
+      "del"
+    ],
+    "src/pages/settings/settingsStatusLabels.pseudolocale.test.tsx": [
+      "api.listInstances",
+      "api.notificationChannels",
+      "api.updateNotificationChannelSettings"
+    ],
+    "src/selectionActions/SelectionActionLayer.test.tsx": [
+      "mint"
+    ],
+    "src/shell/boot/firstRun.dismiss.test.tsx": [
+      "api.onboardingImportScan"
+    ],
+    "src/store/chatSlice.abortOlderOnSwitch.test.ts": [
+      "api.resumeChatSlot"
+    ],
+    "src/test/AboutPanel.inAppApply.test.tsx": [
+      "spy"
+    ],
+    "src/test/AcpAdapter.contextWindow.test.ts": [
+      "api.models"
+    ],
+    "src/test/AcpAdapter.coverage.test.ts": [
+      "m(api.capabilityAgentsList)",
+      "m(api.capabilityMcpList)",
+      "m(api.capabilitySkillsList)",
+      "m(api.kiroHooks)",
+      "m(api.kirocrewConfig)"
+    ],
+    "src/test/AcpAdapter.models.test.ts": [
+      "api.models"
+    ],
+    "src/test/ActivityViewer.test.tsx": [
+      "api.artifacts"
+    ],
+    "src/test/ActivityViewerCoverage.test.tsx": [
+      "api.spawnList",
+      "api.spawnStatus"
+    ],
+    "src/test/AgentBackendTab.test.tsx": [
+      "acpBackendRecheckMock",
+      "patchConfigMock"
+    ],
+    "src/test/AgentSlashCommand.test.tsx": [
+      "mockChatSlotAgent"
+    ],
+    "src/test/AgentTemplatesTab.test.tsx": [
+      "mockApi.defaultAgent",
+      "mockApi.kirocrewAgents"
+    ],
+    "src/test/AgentTemplatesTab.unlisted.test.tsx": [
+      "mockApi.agentTemplateCreate"
+    ],
+    "src/test/ApiClient.coverage.methods.test.tsx": [
+      "resizeImageForModel"
+    ],
+    "src/test/ApiClient.updates.confirm.test.ts": [
+      "stubAppConfirm(true)"
+    ],
+    "src/test/App.appRailContextMenu.test.tsx": [
+      "api.listRegistry"
+    ],
+    "src/test/App.appsMountRead.test.tsx": [
+      "api.listApps"
+    ],
+    "src/test/App.changelogModalApply.test.tsx": [
+      "armUpdate"
+    ],
+    "src/test/App.discoverUpdatesBadge.test.tsx": [
+      "api.listRegistry"
+    ],
+    "src/test/App.focusMode.test.tsx": [
+      "isEmbeddedPane"
+    ],
+    "src/test/App.metricsPopover.test.tsx": [
+      "api.system"
+    ],
+    "src/test/App.notificationNavLeaveGuard.test.tsx": [
+      "mockAckNotification"
+    ],
+    "src/test/App.offlinePill.test.tsx": [
+      "isAuthBannerShownMock"
+    ],
+    "src/test/App.tabTitle.test.tsx": [
+      "api.branding",
+      "api.listInstances"
+    ],
+    "src/test/App.test.tsx": [
+      "api.themeBoot"
+    ],
+    "src/test/App.topbarCapsule.test.tsx": [
+      "api.kasLoginStatus",
+      "api.kirocrewConfig"
+    ],
+    "src/test/AppDetailPage.botChatStop.test.tsx": [
+      "disableApp",
+      "uninstallApp"
+    ],
+    "src/test/AppDetailPage.retryFocus.test.tsx": [
+      "getApp"
+    ],
+    "src/test/AppDetailPage.uninstallWarnings.test.tsx": [
+      "uninstallApp"
+    ],
+    "src/test/AppDetailPageActionLock.test.tsx": [
+      "installFromRegistryStream",
+      "updateApp"
+    ],
+    "src/test/AppDetailPageAutoAction.test.tsx": [
+      "updateApp"
+    ],
+    "src/test/AppDetailPageCoverage.test.tsx": [
+      "enableApp",
+      "getApp",
+      "getAppBotGrants",
+      "installFromRegistryStream",
+      "members",
+      "uninstallApp",
+      "updateApp"
+    ],
+    "src/test/AppDetailPageDeniedDeeplink.test.tsx": [
+      "enableApp",
+      "installFromRegistryStream"
+    ],
+    "src/test/AppIconLocalFallback.test.tsx": [
+      "getApp",
+      "listRegistry"
+    ],
+    "src/test/AppRootCoverage.test.tsx": [
+      "api.applyUpdate"
+    ],
+    "src/test/AppSdkBrowserView.test.tsx": [
+      "writes.chat",
+      "writes.claim",
+      "writes.release"
+    ],
+    "src/test/AppSdkMessageRenderersCov80.test.tsx": [
+      "mockedCopy"
+    ],
+    "src/test/ApprovalModePicker.approveForMe.test.tsx": [
+      "api.chatSlotApproveForMe"
+    ],
+    "src/test/ArtifactDetailPage.anchoredComments.test.tsx": [
+      "api.postArtifactComment",
+      "api.sandboxDocUrl"
+    ],
+    "src/test/ArtifactDetailPage.copy.test.tsx": [
+      "copyToClipboard"
+    ],
+    "src/test/ArtifactDetailPage.saveConflict.test.tsx": [
+      "api.artifact",
+      "api.artifactEvents",
+      "api.artifactVersions"
+    ],
+    "src/test/ArtifactLiveReload.wiring.test.tsx": [
+      "api.artifact"
+    ],
+    "src/test/ArtifactsPage.moveUndo.test.tsx": [
+      "api.updateArtifactFolder"
+    ],
+    "src/test/AssistantMessage.quote.test.tsx": [
+      "copySessionLink"
+    ],
+    "src/test/BotChannelPanel.sessionFolder.test.tsx": [
+      "mocks.backfill"
+    ],
+    "src/test/BottomTerminalPanel.popout.test.tsx": [
+      "isPopoutOpen"
+    ],
+    "src/test/BrowserLiveCard.test.tsx": [
+      "writes.visibility"
+    ],
+    "src/test/BrowserLiveCardCanvas.test.tsx": [
+      "writes.input"
+    ],
+    "src/test/BrowserLiveLoopHandback.test.tsx": [
+      "writes.release"
+    ],
+    "src/test/BrowserLiveStage.memoryRebuilds.test.tsx": [
+      "api.browserLiveRecording"
+    ],
+    "src/test/BrowserLiveStage.test.tsx": [
+      "api.browserLiveRecording",
+      "api.browserLiveRecordings"
+    ],
+    "src/test/BuiltinAppRoute.adopted.test.tsx": [
+      "getApp",
+      "listApps"
+    ],
+    "src/test/ChannelPage.clearContext.test.tsx": [
+      "api.channelClearContext"
+    ],
+    "src/test/ChannelPageCoverage.test.tsx": [
+      "api.channelApproveAgent"
+    ],
+    "src/test/ChannelsPanel.test.tsx": [
+      "api.getTelegramConfig"
+    ],
+    "src/test/ChatEmbed.approvalRollback.test.tsx": [
+      "mockPost"
+    ],
+    "src/test/ChatEmbed.attachments.test.tsx": [
+      "mockPost"
+    ],
+    "src/test/ChatEmbed.boundedPoll.test.tsx": [
+      "mockGet"
+    ],
+    "src/test/ChatEmbed.busySend.test.tsx": [
+      "mockPost"
+    ],
+    "src/test/ChatEmbed.composerStoreFree.test.tsx": [
+      "mockGet"
+    ],
+    "src/test/ChatEmbed.firstRowApproval.test.tsx": [
+      "mockGet"
+    ],
+    "src/test/ChatEmbed.fullChatNotice.test.tsx": [
+      "mockGet"
+    ],
+    "src/test/ChatEmbed.longPaste.test.tsx": [
+      "mockPost"
+    ],
+    "src/test/ChatEmbed.onRead.test.tsx": [
+      "mockGet"
+    ],
+    "src/test/ChatEmbed.optimisticSend.test.tsx": [
+      "mockPost"
+    ],
+    "src/test/ChatEmbed.pushRead.test.tsx": [
+      "mockGet"
+    ],
+    "src/test/ChatEmbed.resizedRestore.test.tsx": [
+      "mockPost"
+    ],
+    "src/test/ChatEmbed.sendReceipt.test.tsx": [
+      "mockGet",
+      "mockPost"
+    ],
+    "src/test/ChatEmbed.stalledPoll.test.tsx": [
+      "mockGet"
+    ],
+    "src/test/ChatEmbed.status.test.tsx": [
+      "mockGet"
+    ],
+    "src/test/ChatEmbed.stop.test.tsx": [
+      "mockPost"
+    ],
+    "src/test/ChatEmbed.title.test.tsx": [
+      "mockGet"
+    ],
+    "src/test/ChatHeaderMenu.mcpSubmenu.test.tsx": [
+      "sendTurn"
+    ],
+    "src/test/ChatHeaderMenu.slack.test.tsx": [
+      "api.channelTargets",
+      "api.pauseSlack"
+    ],
+    "src/test/ChatInput.approval.test.tsx": [
+      "api.approveChatSlot",
+      "api.decideApproval",
+      "api.spawnList"
+    ],
+    "src/test/ChatInput.approvalSharedId.test.tsx": [
+      "api.approveChatSlot",
+      "api.decideApproval"
+    ],
+    "src/test/ChatInput.denyOverride.test.tsx": [
+      "api.approveChatSlot"
+    ],
+    "src/test/ChatInput.sharedCrewApproval.test.tsx": [
+      "api.decideApproval"
+    ],
+    "src/test/ChatInput.skillTrigger.test.tsx": [
+      "mockApi.grantSkillTrust"
+    ],
+    "src/test/ChatPage.busySendSurfaces.test.tsx": [
+      "api.getDecisionsConsent"
+    ],
+    "src/test/ChatPage.crewAutoOpen.test.tsx": [
+      "api.chatSlots",
+      "mocked.createChatSlot",
+      "mocked.sharedCrewCapabilities",
+      "mocked.sharedCrewMode"
+    ],
+    "src/test/ChatPage.crewMode.test.tsx": [
+      "chatSlotAgent",
+      "createChatSlot",
+      "dashboardConfig",
+      "screenshot",
+      "switchTimeout"
+    ],
+    "src/test/ChatPage.dictationNote.test.tsx": [
+      "api.sendChat"
+    ],
+    "src/test/ChatPage.drawerBackClose.test.tsx": [
+      "api.createChatSlot"
+    ],
+    "src/test/ChatPage.followUpStart.test.tsx": [
+      "apiMocks.chatSlotDetail",
+      "apiSpy('chatSlotDetail')",
+      "apiSpy('chatSlotProject')",
+      "apiSpy('chatSlots')",
+      "apiSpy('createChatSlot')",
+      "apiSpy('createWorktree')",
+      "apiSpy('discardChatSlot')",
+      "apiSpy('sendChat')",
+      "apiSpy('sessions')"
+    ],
+    "src/test/ChatPage.followUpToggle.test.tsx": [
+      "api.sendChat",
+      "api.uploadFiles"
+    ],
+    "src/test/ChatPage.mobileNewSessionHere.test.tsx": [
+      "api.chatFolders",
+      "api.chatSlotProject",
+      "api.createChatSlot"
+    ],
+    "src/test/ChatPage.persist.integration.test.tsx": [
+      "api.chatSlotDetail"
+    ],
+    "src/test/ChatPage.popoutClosedNotice.test.tsx": [
+      "api.chatSlots",
+      "api.createChatSlot"
+    ],
+    "src/test/ChatPage.reasoningEffort.test.tsx": [
+      "mockApi.chatSlotReasoningEffort",
+      "mockApi.effortLevels"
+    ],
+    "src/test/ChatPage.reopenLeavesSplit.test.tsx": [
+      "apiSpy('resumeChatSlot')"
+    ],
+    "src/test/ChatPage.responsivePanel.test.tsx": [
+      "api.dashboardConfig"
+    ],
+    "src/test/ChatPage.sendResponseLate.test.tsx": [
+      "api.chatSlotDetail"
+    ],
+    "src/test/ChatPage.sessionControls.test.tsx": [
+      "mockStatus"
+    ],
+    "src/test/ChatPage.sharedCrewTyping.test.tsx": [
+      "api.sharedCrewDecisions",
+      "api.sharedCrewMode",
+      "api.sharedCrewPeople",
+      "api[which]"
+    ],
+    "src/test/ChatPage.sid.test.tsx": [
+      "api.chatSlotDetail",
+      "api.chatSlots",
+      "api.deleteChatSlot",
+      "api.resumeChatSlot",
+      "api.sessionsNamed"
+    ],
+    "src/test/ChatPage.sidClosed.test.tsx": [
+      "api.resumeChatSlot",
+      "api.sessionMeta"
+    ],
+    "src/test/ChatPage.sidGesture.test.tsx": [
+      "api.chatSlotDetail"
+    ],
+    "src/test/ChatPage.switchLabelOptimistic.test.tsx": [
+      "api.chatSlotAgent",
+      "api.chatSlotModel",
+      "api.chatSlotProject"
+    ],
+    "src/test/ChatPage.waitsForPendingOpen.test.tsx": [
+      "api.createChatSlot"
+    ],
+    "src/test/ChatPageAutoSendSidRewrite.test.tsx": [
+      "forkChatSlot"
+    ],
+    "src/test/ChatPageCoverage.test.tsx": [
+      "detail"
+    ],
+    "src/test/ChatPageFollowup.test.tsx": [
+      "api.sendChat"
+    ],
+    "src/test/ChatPageMoreCoverage.test.tsx": [
+      "apiSpy('chatSlotDetail')",
+      "apiSpy('chatSlotProject')",
+      "apiSpy('createChatSlot')",
+      "apiSpy('dashboardConfig')",
+      "apiSpy('deleteChatSlot')",
+      "apiSpy('forkChatSlot')",
+      "apiSpy('planFromChat')",
+      "apiSpy('regenerateSlot')",
+      "apiSpy('resumeChatSlot')",
+      "apiSpy('screenshot')",
+      "apiSpy('voiceSynthesize')"
+    ],
+    "src/test/ChatPageNewSessionPrefill.test.tsx": [
+      "api.dashboardConfig",
+      "slackLink"
+    ],
+    "src/test/ChatPageW3Coverage.test.tsx": [
+      "apiSpy('artifact')",
+      "apiSpy('chatSlotDetail')",
+      "apiSpy('chatSlots')",
+      "apiSpy('screenshot')",
+      "apiSpy('sendChat')",
+      "apiSpy('sessions')"
+    ],
+    "src/test/ChatPane.activeSlotEarlier.test.tsx": [
+      "api.chatSlotDetail"
+    ],
+    "src/test/ChatPane.attachmentSend.test.tsx": [
+      "api.uploadFiles"
+    ],
+    "src/test/ChatPane.cardColumn.test.tsx": [
+      "api.chatSlotDetail"
+    ],
+    "src/test/ChatPane.dictationNote.test.tsx": [
+      "api.sendChat"
+    ],
+    "src/test/ChatPane.dirSend.test.tsx": [
+      "api.chatSlotAgent",
+      "api.sendChat",
+      "api.uploadFiles"
+    ],
+    "src/test/ChatPane.draftRecovery.test.tsx": [
+      "api.uploadFiles"
+    ],
+    "src/test/ChatPane.followUpOptions.test.tsx": [
+      "api.sendChat",
+      "api.uploadFiles"
+    ],
+    "src/test/ChatPane.freshStartFold.test.tsx": [
+      "api.chatSlotDetail"
+    ],
+    "src/test/ChatPane.headerRename.test.tsx": [
+      "api.chatSlots",
+      "api.generateTitle",
+      "api.renameSlot"
+    ],
+    "src/test/ChatPane.projectChip.test.tsx": [
+      "chatSlotDetail",
+      "createChatSlot"
+    ],
+    "src/test/ChatPane.promptStashDelivery.test.tsx": [
+      "api.uploadFiles"
+    ],
+    "src/test/ChatPane.sessionModelList.test.tsx": [
+      "caps"
+    ],
+    "src/test/ChatPane.slashIntercept.test.tsx": [
+      "api.sideOpen",
+      "api.sideTurn"
+    ],
+    "src/test/ChatPane.steerOnly.test.tsx": [
+      "api.uploadFiles"
+    ],
+    "src/test/ChatPane.switchLabelOptimistic.test.tsx": [
+      "api.chatSlotAgent",
+      "api.chatSlotModel"
+    ],
+    "src/test/ChatPane.unmountRelease.test.tsx": [
+      "detail"
+    ],
+    "src/test/ChatPane.uploadError.test.tsx": [
+      "api.dashboardConfig",
+      "api.uploadFiles"
+    ],
+    "src/test/ChatPane.voiceAutoSubmit.test.tsx": [
+      "api.crewWorkers"
+    ],
+    "src/test/ChatPanel.agentEffortPin.test.tsx": [
+      "agentResolvedModelMock",
+      "kirocrewConfigMock",
+      "patchConfigMock",
+      "updateKirocrewAgentMock"
+    ],
+    "src/test/ChatPanel.agentModelPin.test.tsx": [
+      "agentResolvedModelMock",
+      "kirocrewAgentsMock",
+      "kirocrewConfigMock",
+      "patchConfigMock",
+      "updateKirocrewAgentMock"
+    ],
+    "src/test/ChatPanel.defaultModel.test.tsx": [
+      "patchConfigMock"
+    ],
+    "src/test/ChatPanel.optimisticPickers.test.tsx": [
+      "kirocrewConfigMock"
+    ],
+    "src/test/ChatPanel.settings.test.tsx": [
+      "tipsStatusMock"
+    ],
+    "src/test/ChatPanel.titleRefresh.test.tsx": [
+      "patchConfigMock"
+    ],
+    "src/test/ChatSidebar.boardColumnTagFilter.test.tsx": [
+      "instanceChatSlotsMock"
+    ],
+    "src/test/ChatSidebar.boardFolderRename.test.tsx": [
+      "mocks.chatFolders",
+      "mocks.chatTags",
+      "mocks.tagColumns"
+    ],
+    "src/test/ChatSidebar.bulkModelRosterError.test.tsx": [
+      "mocks.models"
+    ],
+    "src/test/ChatSidebar.createMenu.test.tsx": [
+      "mocks.prepareAppSession"
+    ],
+    "src/test/ChatSidebar.folderSortMode.test.tsx": [
+      "kirocrewConfig",
+      "patchConfig"
+    ],
+    "src/test/ChatSidebar.hideEmptyFolders.test.tsx": [
+      "mocks.createChatFolder",
+      "mocks.createChatSlot"
+    ],
+    "src/test/ChatSidebar.historySearchScan.test.tsx": [
+      "sessionsSearchMock"
+    ],
+    "src/test/ChatSidebar.manualOrder.test.tsx": [
+      "api.setManualOrder"
+    ],
+    "src/test/ChatSidebar.mateFolderWrites.test.tsx": [
+      "mocks.cleanupChatFolders"
+    ],
+    "src/test/ChatSidebar.moveToFolder.test.tsx": [
+      "mocks.setSlotFolder"
+    ],
+    "src/test/ChatSidebar.moveUndo.test.tsx": [
+      "mocks.setSlotFolder"
+    ],
+    "src/test/ChatSidebar.newSubfolderReveal.test.tsx": [
+      "mocks.chatFolders"
+    ],
+    "src/test/ChatSidebar.olderSessionsTip.test.tsx": [
+      "sessionsMock"
+    ],
+    "src/test/ChatSidebar.searchLane.test.tsx": [
+      "sessionsSearchMock"
+    ],
+    "src/test/ChatSidebar.sourceLinkChip.test.tsx": [
+      "api.crewWorkers"
+    ],
+    "src/test/ChatSidebar.staleCollapse.test.tsx": [
+      "chatFoldersMock"
+    ],
+    "src/test/ChatSidebar.unfiledAboveFolders.test.tsx": [
+      "patchConfig"
+    ],
+    "src/test/ChatSidebarCoverage.test.tsx": [
+      "cfg.saveChatConfig",
+      "mocks.clearSessions",
+      "mocks.createTagColumn",
+      "mocks.tagColumns"
+    ],
+    "src/test/ChatSidebarW3Coverage.test.tsx": [
+      "mocks.createChatSlot",
+      "mocks.patchConfig"
+    ],
+    "src/test/ChatSlice.uncodedClose.test.tsx": [
+      "apiMock.chatSlotDetail",
+      "apiMock.chatSlots",
+      "apiMock.deleteChatSlot",
+      "apiMock.resumeChatSlot"
+    ],
+    "src/test/ChatSliceCoverage.promptStash.test.tsx": [
+      "apiMock.deleteSession",
+      "apiMock.sessions"
+    ],
+    "src/test/ChatSliceCoverage.test.tsx": [
+      "apiMock.chatSlotDetail",
+      "apiMock.chatSlotProject",
+      "apiMock.chatSlots",
+      "apiMock.createChatSlot",
+      "apiMock.deleteChatSlot",
+      "apiMock.sessions",
+      "apiMock.stopChatSlot",
+      "apiMock.stopChatSlotForce"
+    ],
+    "src/test/ChatSliceCoverageSecondPass.test.tsx": [
+      "apiMock.chatSlotDetail",
+      "apiMock.clearSessions",
+      "apiMock.createChatSlot",
+      "apiMock.deleteSession",
+      "apiMock.resumeChatSlot",
+      "apiMock.sessions",
+      "apiMock.setSlotColor"
+    ],
+    "src/test/ChatSlicePromptStashDelete.test.tsx": [
+      "apiMock.sessions"
+    ],
+    "src/test/CodeBlock.stickyHeader.test.tsx": [
+      "copyCode"
+    ],
+    "src/test/CommentThreads.test.tsx": [
+      "mockApi.replyToPullRequestThread"
+    ],
+    "src/test/CommentVoiceButton.test.tsx": [
+      "apiMock.sttConfig"
+    ],
+    "src/test/ComposerSendDuringUpload.test.tsx": [
+      "api.screenshot",
+      "api.uploadFiles"
+    ],
+    "src/test/ComposerUploadCancel.test.tsx": [
+      "api.screenshot",
+      "api.uploadFiles",
+      "window.matchMedia"
+    ],
+    "src/test/CrewAvatarLibraryTab.test.tsx": [
+      "mockApi.appearances.importBundle",
+      "mockApi.appearances.list",
+      "mockApi.appearances.remove"
+    ],
+    "src/test/CrewChatWindow.test.tsx": [
+      "mocks.crewPeerPost",
+      "mocks.instancesApprovalState",
+      "mocks.instancesCapabilities"
+    ],
+    "src/test/CrewCompanionGallery.coverage.test.tsx": [
+      "api.petdexFetch"
+    ],
+    "src/test/CrewCompanionPackEditor.coverage.test.tsx": [
+      "api.galleryGetPackDetail",
+      "api.galleryImportFile",
+      "api.gallerySavePack"
+    ],
+    "src/test/CrewEditorNextDialog.test.tsx": [
+      "leaveSpy",
+      "mockKit.get"
+    ],
+    "src/test/CrewRoster.test.tsx": [
+      "mockApi.kirocrewAgents"
+    ],
+    "src/test/DiscordPanel.test.tsx": [
+      "mocks.getConfig"
+    ],
+    "src/test/DiscoverPage.updatesTab.test.tsx": [
+      "mocks.apiUpdateApp"
+    ],
+    "src/test/DiscoverPageRegistryFetchNotice.test.tsx": [
+      "refreshRegistries"
+    ],
+    "src/test/DisplayPanel.externalTerminal.test.tsx": [
+      "detect"
+    ],
+    "src/test/DisplayPanel.optimisticWrites.test.tsx": [
+      "kirocrewConfigMock"
+    ],
+    "src/test/ElicitationCard.test.tsx": [
+      "post"
+    ],
+    "src/test/EmbedTabStripCoverage.test.tsx": [
+      "createSlot"
+    ],
+    "src/test/EmbeddingModelCard.apply.test.tsx": [
+      "api.vectorEmbeddingStatus",
+      "api.vectorValidateEmbedModel"
+    ],
+    "src/test/EmbeddingSetupStatus.test.tsx": [
+      "api.vectorEnableEmbeddings"
+    ],
+    "src/test/EmbeddingStatusCov80.test.tsx": [
+      "mocks.knowledgeEmbeddingGenerate"
+    ],
+    "src/test/ErrorCard.limitContinue.test.tsx": [
+      "client.armLimitContinue",
+      "client.cancelLimitContinue"
+    ],
+    "src/test/FeaturedSpotlightLocalFallback.test.tsx": [
+      "listApps",
+      "listRegistry"
+    ],
+    "src/test/FeishuPanel.test.tsx": [
+      "mocks.getConfig",
+      "mocks.installSdk"
+    ],
+    "src/test/FileArtifactComments.test.tsx": [
+      "api.artifactComments",
+      "api.postArtifactComment"
+    ],
+    "src/test/FileBrowserRail.test.tsx": [
+      "H.api.uploadToDirectory"
+    ],
+    "src/test/FilePathMenu.test.tsx": [
+      "api.revealPath",
+      "copyToClipboard"
+    ],
+    "src/test/FilePickerMenu.heldAnnounce.test.tsx": [
+      "mockApi.fileSearch"
+    ],
+    "src/test/FilePickerMenu.timeout.test.tsx": [
+      "fileSearch",
+      "pathComplete"
+    ],
+    "src/test/FileRenderers.test.tsx": [
+      "api.revealPath",
+      "revealPath"
+    ],
+    "src/test/FilesHomePanel.edited.test.tsx": [
+      "H.api.sessionFileDiff"
+    ],
+    "src/test/FilesHomePanel.externalTerminal.test.tsx": [
+      "bridge!.detect",
+      "bridge!.open"
+    ],
+    "src/test/FirstRunHarnessSetup.test.tsx": [
+      "api.kiroPrerequisite",
+      "api.patchConfig"
+    ],
+    "src/test/ForkSlashCommand.test.tsx": [
+      "mocks.forkChatSlot"
+    ],
+    "src/test/HooksPage.rescan.test.tsx": [
+      "rescan"
+    ],
+    "src/test/HooksPage.rowActions.test.tsx": [
+      "deleteHook"
+    ],
+    "src/test/HooksPage.testFailure.test.tsx": [
+      "testHook"
+    ],
+    "src/test/InstallFromSpaceDialog.test.tsx": [
+      "api.getMarketListing",
+      "api.prepareMarketInstall"
+    ],
+    "src/test/InstalledAppManifestBoundary.test.ts": [
+      "fetchMock"
+    ],
+    "src/test/InstanceTabBar.test.tsx": [
+      "api.connectInstance",
+      "api.listInstances"
+    ],
+    "src/test/InstancesPanel.coverage.test.tsx": [
+      "api.connectInstance",
+      "api.disconnectInstance",
+      "api.instanceStatus",
+      "api.patchConfig",
+      "api.removeInstance"
+    ],
+    "src/test/InstancesPanel.test.tsx": [
+      "api.addInstance",
+      "api.connectInstance",
+      "api.instanceStatus",
+      "api.listInstances",
+      "api.patchConfig"
+    ],
+    "src/test/InstancesPanel.windowsStartMethod.test.tsx": [
+      "api.addInstance"
+    ],
+    "src/test/InstancesViewport.paneLoad.test.tsx": [
+      "api.connectInstance",
+      "api.listInstances"
+    ],
+    "src/test/JobForm.chatFolder.test.tsx": [
+      "api.chatFolders",
+      "api.createCron",
+      "api.updateCron"
+    ],
+    "src/test/JobForm.intervalNote.test.tsx": [
+      "api.updateCron"
+    ],
+    "src/test/JobForm.minimalContext.test.tsx": [
+      "api.createCron",
+      "api.updateCron"
+    ],
+    "src/test/JobForm.oneShot.test.tsx": [
+      "api.createCron",
+      "api.updateCron"
+    ],
+    "src/test/JobForm.runsAs.test.tsx": [
+      "api.updateCron"
+    ],
+    "src/test/JobForm.telegramDestination.test.tsx": [
+      "api.createCron",
+      "api.updateCron"
+    ],
+    "src/test/JobForm.timeLimit.test.tsx": [
+      "api.updateCron"
+    ],
+    "src/test/KasBundleCard.test.tsx": [
+      "kirocrewConfig",
+      "patchConfig"
+    ],
+    "src/test/KiroAccount.teammate.test.tsx": [
+      "api.sharedCrewViewer",
+      "api.viewerOwnerOk"
+    ],
+    "src/test/KiroAccountModal.test.tsx": [
+      "refreshMock"
+    ],
+    "src/test/KiroCreditsCard.test.tsx": [
+      "api.sessionsUsageRefresh"
+    ],
+    "src/test/KiroCrewAgentsPage.createRosterRefresh.test.tsx": [
+      "mockApi.createKirocrewAgent",
+      "mockApi.members"
+    ],
+    "src/test/KiroCrewAgentsPage.discardGuard.test.tsx": [
+      "mockApi.uploadCrewAvatar"
+    ],
+    "src/test/KiroPrerequisiteGate.agentChoice.test.tsx": [
+      "api.acpBackendRecheck",
+      "api.patchConfig"
+    ],
+    "src/test/KiroPrerequisiteGate.agentPicker.test.tsx": [
+      "api.acpBackendRecheck",
+      "api.patchConfig"
+    ],
+    "src/test/KiroPrerequisiteGate.kiroSignIn.test.tsx": [
+      "api.kasBundleStatus",
+      "api.patchConfig"
+    ],
+    "src/test/KiroPrerequisiteGate.lts.test.tsx": [
+      "api.kasLoginStatus",
+      "api.kiroPrerequisite"
+    ],
+    "src/test/KiroPrerequisiteGate.test.tsx": [
+      "api.kiroPrerequisite",
+      "api.repairKiroPrerequisiteSpecs"
+    ],
+    "src/test/KiroSignInCard.sources.test.tsx": [
+      "api.kasBundleStatus",
+      "api.kasLoginPoll",
+      "kasLoginSources",
+      "kasLoginStatus"
+    ],
+    "src/test/KiroSignInCard.test.tsx": [
+      "api.kasLoginPoll",
+      "api.kasLoginSources",
+      "api.sessionsUsageRefresh",
+      "kasLoginBeginDevice",
+      "kasLoginLogout"
+    ],
+    "src/test/KnowledgeDetailViewCoverage.test.tsx": [
+      "writeText"
+    ],
+    "src/test/LibraryPageLaunchpad.test.tsx": [
+      "disableApp",
+      "uninstallApp"
+    ],
+    "src/test/LinkedSurfacesSection.offerRowState.test.tsx": [
+      "chatSlots",
+      "linkMirror",
+      "slackLink",
+      "unlinkMirror"
+    ],
+    "src/test/MarkdownPanel.oversizedDiff.test.tsx": [
+      "api.fileDiff"
+    ],
+    "src/test/MarkdownPanel.partialDiff.test.tsx": [
+      "api.fileDiff"
+    ],
+    "src/test/MarkdownPanel.test.tsx": [
+      "api.invokeFileMenuItem"
+    ],
+    "src/test/MarkdownPanel.watchVisibleTab.test.tsx": [
+      "copyToClipboard"
+    ],
+    "src/test/MarkdownPanelMoreCoverage.test.tsx": [
+      "globalThis.fetch"
+    ],
+    "src/test/MarkdownRenderer.brokenImage.test.tsx": [
+      "copyToClipboard"
+    ],
+    "src/test/MarkdownRenderer.contextmenu.test.tsx": [
+      "copyToClipboard"
+    ],
+    "src/test/MarkdownRenderer.folderChip.test.tsx": [
+      "copyToClipboard"
+    ],
+    "src/test/MarkdownRenderer.inlineCodeCopy.test.tsx": [
+      "copyToClipboard"
+    ],
+    "src/test/MarkdownRenderer.mermaidEnlarge.test.tsx": [
+      "mermaid.render"
+    ],
+    "src/test/MarkdownRenderer.mermaidHiddenPane.test.tsx": [
+      "mermaid.render"
+    ],
+    "src/test/MarkdownRenderer.mermaidSource.test.tsx": [
+      "mermaid.render"
+    ],
+    "src/test/MarkdownRenderer.rootRelativeImage.test.tsx": [
+      "globalThis.fetch"
+    ],
+    "src/test/MarkdownRenderer.sessionChip.test.tsx": [
+      "copyToClipboard"
+    ],
+    "src/test/MarkdownRenderer.tableCopy.test.tsx": [
+      "copyToClipboard"
+    ],
+    "src/test/MarkdownRendererCoverage.test.tsx": [
+      "fetchMock"
+    ],
+    "src/test/MarketStoreAccounts.test.tsx": [
+      "api.confirmMarketInstall",
+      "api.getMarketListing",
+      "api.listMarketListings",
+      "api.marketSignIn",
+      "api.marketSignOut",
+      "api.prepareMarketInstall"
+    ],
+    "src/test/MarketStoreSource.test.tsx": [
+      "api.confirmMarketInstall",
+      "api.getMarketListing",
+      "api.getMarketRegistries",
+      "api.listMarketListings",
+      "api.marketSignIn",
+      "api.prepareMarketInstall",
+      "api.setMarketRegistries"
+    ],
+    "src/test/McpBrowserModal.test.tsx": [
+      "mockApi.mcpDiscoverInstall"
+    ],
+    "src/test/McpCustomServerModal.test.tsx": [
+      "mockedApi.mcpCustomAdd",
+      "mockedApi.mcpCustomGet",
+      "mockedApi.mcpCustomUpdate"
+    ],
+    "src/test/McpInfoButton.test.tsx": [
+      "api.kirocrewConfig",
+      "api.mcpActive"
+    ],
+    "src/test/McpManagement.cwdQuestion.test.tsx": [
+      "api.mcpGatewayServers"
+    ],
+    "src/test/McpManagement.oneStep.test.tsx": [
+      "api.mcpGatewayLaunchPreview",
+      "api.mcpGatewayStatus"
+    ],
+    "src/test/McpOAuthBanner.relay.test.tsx": [
+      "api.mcpProbe"
+    ],
+    "src/test/McpRowSignIn.test.tsx": [
+      "mockApi.connectionsMint",
+      "mockApi.connectionsMintServer",
+      "mockApi.connectionsMintServerState",
+      "mockApi.connectionsMintState",
+      "mockApi.mcpOAuthRelay",
+      "mockApi.mcpProbe"
+    ],
+    "src/test/McpShareRefusedNotice.test.tsx": [
+      "mockApi.mcpGatewayStatus"
+    ],
+    "src/test/McpTab.kasSignInUnsupported.test.tsx": [
+      "mockApi.acpBackends"
+    ],
+    "src/test/McpTab.test.tsx": [
+      "mockApi.mcpProbe",
+      "mockApi.mcpProbeOne",
+      "mockApi.mcpResetProbeFailures",
+      "mockCopy"
+    ],
+    "src/test/MemberMemoryIdentity.test.tsx": [
+      "calls.update"
+    ],
+    "src/test/MemberMemoryPanel.test.tsx": [
+      "api.memoryEditPreview",
+      "api.memoryGraphOverview"
+    ],
+    "src/test/MemoryPageShell.test.tsx": [
+      "api.createLesson",
+      "api.vectorSemanticWrite"
+    ],
+    "src/test/MemoryPanel.turnEndMemoryRefresh.test.tsx": [
+      "api.memoryStores"
+    ],
+    "src/test/MemoryRecordsEditor.test.tsx": [
+      "api.memoryEditApply",
+      "api.memoryEditPreview",
+      "api.memoryEditPreviewPage",
+      "api.memoryQuerySelectionRefresh",
+      "api.memoryRecall",
+      "api.memoryRecordHistory",
+      "api.memoryRecordsRefresh",
+      "api.vectorSemanticWrite"
+    ],
+    "src/test/MemoryRowList.phone.test.tsx": [
+      "api.memoryRestoreRetired",
+      "api.memoryRetired",
+      "api.recurringFailures"
+    ],
+    "src/test/MemoryTab.auditRefresh.test.tsx": [
+      "api.createLesson",
+      "api.deleteLesson"
+    ],
+    "src/test/MemoryTab.refreshOnce.test.tsx": [
+      "api.memoryStores"
+    ],
+    "src/test/MemoryTabLessonsLoadError.test.tsx": [
+      "api.createLesson",
+      "api.lessons"
+    ],
+    "src/test/MessageContextMenu.link.test.tsx": [
+      "copyImageElementNatively",
+      "copyImageFromUrl"
+    ],
+    "src/test/MochiApiCoverage.test.tsx": [
+      "getSettings",
+      "panelCalls.deleteHistory"
+    ],
+    "src/test/MochiChatPanel.coverage.test.tsx": [
+      "editResend",
+      "newSession",
+      "respondApproval",
+      "retryConnect",
+      "sendMessage"
+    ],
+    "src/test/MochiChatPanelCoverage.test.tsx": [
+      "retryConnect"
+    ],
+    "src/test/NotificationFeed.phase3.test.tsx": [
+      "mockUpdateChannelSettings"
+    ],
+    "src/test/NotificationsPanel.bridgeRoute.test.tsx": [
+      "mockUpdate"
+    ],
+    "src/test/OnboardingFlow.test.tsx": [
+      "api.kasBundleStatus",
+      "kirocrewConfig",
+      "patchConfig"
+    ],
+    "src/test/OverviewMemoryTabCov80.test.tsx": [
+      "api.consolidateMemory",
+      "api.createLesson",
+      "api.deleteLesson",
+      "api.lessons",
+      "api.memoryPreferences",
+      "api.memorySettings",
+      "api.saveMemorySettings",
+      "api.sessions"
+    ],
+    "src/test/OverviewPage.test.tsx": [
+      "api.kirocrewConfig"
+    ],
+    "src/test/OverviewPromptsTabCoverage.test.tsx": [
+      "mockApi.promptDetail"
+    ],
+    "src/test/PierreImpl.workerPool.test.tsx": [
+      "state.managers[0].setRenderOptions"
+    ],
+    "src/test/PierreWorkspaceTreeImpl.contextMenu.test.tsx": [
+      "api.invokeFileMenuItem"
+    ],
+    "src/test/PrivacyPanel.recordMetrics.test.tsx": [
+      "patchConfig"
+    ],
+    "src/test/ProjectDetailPageCoverage.test.tsx": [
+      "api.decideApproval"
+    ],
+    "src/test/ProjectPicker.favorites.test.tsx": [
+      "api.browseDirs",
+      "api.favoriteProjects",
+      "api.recentProjects"
+    ],
+    "src/test/ProjectPicker.holdLandingTab.test.tsx": [
+      "api.browseDirs",
+      "canPickFolderNatively",
+      "hasNativeFolderPicker",
+      "pickFolderNatively"
+    ],
+    "src/test/ProjectPicker.listingError.test.tsx": [
+      "api.recentProjects"
+    ],
+    "src/test/ProjectPicker.nativeFolder.test.tsx": [
+      "api.browseDirs"
+    ],
+    "src/test/ProjectPicker.newFolder.test.tsx": [
+      "api.browseDirs"
+    ],
+    "src/test/ProjectPicker.test.tsx": [
+      "api.browseDirs",
+      "api.recentProjects"
+    ],
+    "src/test/ProjectPicker.windowsDrives.test.tsx": [
+      "api.browseDirs",
+      "api.browseDrives"
+    ],
+    "src/test/ProjectsPageCoverage.test.tsx": [
+      "api.cancelPlan",
+      "api.retryTaskRun"
+    ],
+    "src/test/PromptsTab.test.tsx": [
+      "mockApi.promptDetail",
+      "mockApi.prompts"
+    ],
+    "src/test/PublicPublishAckModal.test.tsx": [
+      "fetchSpy"
+    ],
+    "src/test/PublishHub.publishOutcome.test.tsx": [
+      "fetchSpy"
+    ],
+    "src/test/PublishHub.ttlLeak.test.tsx": [
+      "fetchSpy"
+    ],
+    "src/test/PublishHub.visibilityChoice.test.tsx": [
+      "fetchSpy"
+    ],
+    "src/test/QuickAsk.test.tsx": [
+      "writes.answer"
+    ],
+    "src/test/QuickAskVault.test.tsx": [
+      "writes.answer"
+    ],
+    "src/test/RegistryManager.test.tsx": [
+      "mockRefreshRegistries",
+      "mockUpdateRegistries"
+    ],
+    "src/test/RemoteArtifactDetailPage.silentLoad.test.tsx": [
+      "api.sandboxDocUrl"
+    ],
+    "src/test/RemoteCrewPanel.addLink.test.tsx": [
+      "api.addInstance"
+    ],
+    "src/test/RemoteCrewPanel.cloudStopped.test.tsx": [
+      "api.cloudStart"
+    ],
+    "src/test/RemoteCrewPanel.connectNeedsRestart.test.tsx": [
+      "api.listInstances",
+      "api.restartGateway"
+    ],
+    "src/test/RemoteCrewPanel.layout.test.tsx": [
+      "api.cloudLaunchSignin",
+      "api.relayViewerCrews"
+    ],
+    "src/test/RemoteCrewPanel.offline.test.tsx": [
+      "api.connectInstance",
+      "api.disconnectInstance"
+    ],
+    "src/test/RemoteCrewPanel.rowActions.test.tsx": [
+      "api.connectInstance"
+    ],
+    "src/test/RemoteCrewPanel.setupAndSwitch.test.tsx": [
+      "api.cloudLaunch",
+      "api.cloudLaunches",
+      "api.cloudPreflight",
+      "api.connectInstance"
+    ],
+    "src/test/RemoteCrewPanel.ssmDenied.test.tsx": [
+      "api.connectInstance"
+    ],
+    "src/test/RemoteCrewPanel.test.tsx": [
+      "api.cloudDestroy",
+      "api.cloudLaunch",
+      "api.cloudLaunchStatus",
+      "api.cloudLaunches",
+      "api.cloudPreflight",
+      "api.cloudStart",
+      "api.cloudStop",
+      "api.connectInstance",
+      "api.disconnectInstance",
+      "api.instanceStatus",
+      "api.listInstances",
+      "api.removeInstance",
+      "api.updateInstance",
+      "copyToClipboard"
+    ],
+    "src/test/RemoteCrewPanelCancelledLaunch.test.tsx": [
+      "api.cloudLaunchCancel",
+      "api.cloudLaunchStatus",
+      "api.cloudLaunches"
+    ],
+    "src/test/RemoteCrewPanelLaunchDraft.test.tsx": [
+      "api.cloudLaunch",
+      "api.cloudLaunchStatus",
+      "api.cloudPreflight",
+      "api.listInstances"
+    ],
+    "src/test/RemoteCrewPanelPluginRefusal.test.tsx": [
+      "api.cloudPreflight"
+    ],
+    "src/test/RemoteCrewPanelSigninRecovery.test.tsx": [
+      "api.cloudLaunchSigninRestart"
+    ],
+    "src/test/RemoteCrewsWindow.test.tsx": [
+      "api.cloudLaunches",
+      "api.listInstances"
+    ],
+    "src/test/RemoteFilesPanel.test.tsx": [
+      "api.chatSlotEnvironment",
+      "copyToClipboard",
+      "mockTree()"
+    ],
+    "src/test/RemoteUpdateControl.test.tsx": [
+      "api.instancesVersions",
+      "api.remoteUpdateStatus"
+    ],
+    "src/test/RunYourselfCard.test.tsx": [
+      "writeText"
+    ],
+    "src/test/SchedulePage.crewmateType.test.tsx": [
+      "api.crons"
+    ],
+    "src/test/SelectToAsk.test.tsx": [
+      "sideTurn"
+    ],
+    "src/test/SendToInstanceSubmenu.test.tsx": [
+      "mocks.listInstances"
+    ],
+    "src/test/SessionActionsMenu.sessionRef.test.tsx": [
+      "copyToClipboard"
+    ],
+    "src/test/SessionAutomationPopover.test.tsx": [
+      "api.monitorClear",
+      "api.monitorCreate",
+      "api.monitorForSlot",
+      "api.monitorRestart",
+      "api.monitorStop",
+      "api.monitorUpdate"
+    ],
+    "src/test/SessionControlHostCoverage.test.tsx": [
+      "mockNavigate"
+    ],
+    "src/test/SessionStorageScreen.test.tsx": [
+      "trashFn"
+    ],
+    "src/test/SessionTitleControl.test.tsx": [
+      "api.chatSlots",
+      "api.generateTitle",
+      "api.renameSlot"
+    ],
+    "src/test/SettingsIMessagePanelCoverage.test.tsx": [
+      "save"
+    ],
+    "src/test/SettingsPage.agentHarnessSignIn.test.tsx": [
+      "api.kasLoginSources",
+      "api.kasLoginStatus",
+      "api.kirocrewConfig",
+      "api.sessionsUsage"
+    ],
+    "src/test/SettingsSlackCodePanel.manifestUpdate.test.tsx": [
+      "api.getSlackConfig"
+    ],
+    "src/test/SettingsSlackCodePanel.test.tsx": [
+      "api.chatFolders",
+      "api.getSlackConfig"
+    ],
+    "src/test/SettingsSlackPanelCoverage.test.tsx": [
+      "api.getSlackConfig",
+      "api.getSlackManifest",
+      "api.saveSlackConfig",
+      "manifest",
+      "save"
+    ],
+    "src/test/SettingsVoicePanelCoverage.test.tsx": [
+      "load",
+      "save",
+      "systemVoices",
+      "voices"
+    ],
+    "src/test/SettingsWebexPanelCoverage.test.tsx": [
+      "api.getWebexConfig",
+      "save"
+    ],
+    "src/test/SideChat.attachImage.test.tsx": [
+      "api.sideTurn",
+      "api.uploadFiles"
+    ],
+    "src/test/SideChat.closedElsewhere.test.tsx": [
+      "api.sideTurn"
+    ],
+    "src/test/SideChat.restore.test.tsx": [
+      "api.sideState",
+      "api.sideTurn"
+    ],
+    "src/test/SideChat.resync.test.ts": [
+      "api.sideState"
+    ],
+    "src/test/SideChat.sendReceipt.test.tsx": [
+      "api.sideOpen",
+      "api.sideTurn"
+    ],
+    "src/test/SideChat.steerQueue.test.tsx": [
+      "api.sideQueueCancel",
+      "api.sideTurn"
+    ],
+    "src/test/SideSlashCommand.steer.test.tsx": [
+      "mockChatSlotAgent",
+      "mockForkChatSlot",
+      "mockSideTurn"
+    ],
+    "src/test/SideSlashCommand.test.tsx": [
+      "mockSideOpen",
+      "mockSideState",
+      "mockSideTurn"
+    ],
+    "src/test/SkillBrowserModalCoverage.test.tsx": [
+      "mockApi.installDiscoveredSkill"
+    ],
+    "src/test/SkillContextBudget.readFailed.test.tsx": [
+      "mockApi.skillsBudget"
+    ],
+    "src/test/SkillContextBudget.test.tsx": [
+      "mockApi.setSkillInjectOnTrigger"
+    ],
+    "src/test/SkillPickerMenu.test.tsx": [
+      "mockApi.skills"
+    ],
+    "src/test/SkillsTab.dismissAll.test.tsx": [
+      "mockApi.skillPendingDetail"
+    ],
+    "src/test/SkillsTab.test.tsx": [
+      "mockApi.createSkill",
+      "mockApi.deleteSkill",
+      "mockApi.skill",
+      "mockApi.skills",
+      "mockApi.skillsBudget",
+      "mockApi.updateSkill"
+    ],
+    "src/test/SkillsTabAudit.test.tsx": [
+      "mockApi.skillsAudit"
+    ],
+    "src/test/SkillsTabAuditBoundary.test.tsx": [
+      "mockApi.skill"
+    ],
+    "src/test/SkillsTabAuditMembers.test.tsx": [
+      "mockApi.deleteSkill",
+      "mockApi.skillsAudit",
+      "mockApi.updateSkill"
+    ],
+    "src/test/SkillsTabPendingDetailFreshness.test.tsx": [
+      "mockApi.skillPendingDetail"
+    ],
+    "src/test/SkillsTabPendingUpdates.test.tsx": [
+      "mockApi.approvePendingSkill",
+      "mockApi.skillPendingDetail"
+    ],
+    "src/test/SkillsTabReviewDeepLink.test.tsx": [
+      "mockApi.approvePendingSkill",
+      "mockApi.dismissPendingSkill",
+      "mockApi.skillsPending"
+    ],
+    "src/test/SkillsTabSettingRefs.test.tsx": [
+      "mockApi.skillPendingDetail"
+    ],
+    "src/test/SkillsTabUsage.test.tsx": [
+      "mockApi.skills"
+    ],
+    "src/test/SkillsTabValidationReason.test.tsx": [
+      "mockApi.approvePendingSkill",
+      "mockApi.dismissPendingSkill",
+      "mockApi.skills",
+      "mockApi.skillsPending"
+    ],
+    "src/test/SlotTagPopover.test.tsx": [
+      "api.createChatTag"
+    ],
+    "src/test/SnipOverlay.test.tsx": [
+      "canvasToFile"
+    ],
+    "src/test/SpriteRendererFrameDetection.test.tsx": [
+      "probeCtx.getImageData"
+    ],
+    "src/test/SteeringTab.test.tsx": [
+      "mockApi.steeringFile",
+      "mockApi.updateSteering"
+    ],
+    "src/test/SttSettings.customModelGuard.test.tsx": [
+      "mockApi.saveSttConfig"
+    ],
+    "src/test/SttSettings.decoder.test.tsx": [
+      "mockApi.sttConfig",
+      "mockApi.sttStatus"
+    ],
+    "src/test/SttSettings.micTest.test.tsx": [
+      "mockApi.sttConfig",
+      "mockApi.sttStatus"
+    ],
+    "src/test/SttSettings.mixedLanguages.test.tsx": [
+      "mockApi.saveSttConfig"
+    ],
+    "src/test/SttSettings.surface.test.tsx": [
+      "mockApi.saveSttConfig",
+      "mockApi.sttConfig",
+      "mockApi.sttStatus"
+    ],
+    "src/test/SttSettings.transcribe.test.tsx": [
+      "mockApi.grantAwsConsent",
+      "mockApi.restartGateway"
+    ],
+    "src/test/SubagentProgressBar.parkedApproval.test.tsx": [
+      "api.spawnList"
+    ],
+    "src/test/TagManagerList.test.tsx": [
+      "api.adoptChatTag",
+      "api.chatTags",
+      "api.createChatTag",
+      "api.deleteChatTag",
+      "api.updateChatTag"
+    ],
+    "src/test/TaskProgressBar.test.tsx": [
+      "api.setTodoTask"
+    ],
+    "src/test/TelemetryPanel.conversations.test.tsx": [
+      "api.telemetryStartup"
+    ],
+    "src/test/TelemetryPanel.timeRange.test.tsx": [
+      "api.telemetryStartup"
+    ],
+    "src/test/TelemetryPanel.turnsDrilldown.test.tsx": [
+      "api.telemetryStartup",
+      "api.usageTurns"
+    ],
+    "src/test/TerminalRegistryCoverage.test.tsx": [
+      "term.write"
+    ],
+    "src/test/ThemeEditorCoverage.test.tsx": [
+      "clipboard.copyToClipboard"
+    ],
+    "src/test/ThinkingTip.test.tsx": [
+      "api.tipsExploratory"
+    ],
+    "src/test/TipCard.test.tsx": [
+      "api.tipsFeedback"
+    ],
+    "src/test/TokenStackedAreaChart.dimensionRetry.test.tsx": [
+      "usageSeries"
+    ],
+    "src/test/TrustAppModal.test.tsx": [
+      "enableApp",
+      "installFromRegistryStream",
+      "listApps"
+    ],
+    "src/test/UseWebSocketCoverage.activity.test.tsx": [
+      "api.autonudgeList"
+    ],
+    "src/test/UseWebSocketCoverage.approvalReconcile.test.tsx": [
+      "api.approvals",
+      "api.notifications"
+    ],
+    "src/test/UseWebSocketCoverage.lifecycle.test.tsx": [
+      "api.approvals",
+      "api.autonudgeList",
+      "api.pendingQuestions"
+    ],
+    "src/test/UseWebSocketCoverage.memberThreadVoice.test.tsx": [
+      "api.voiceConfig"
+    ],
+    "src/test/UseWebSocketCoverage.questionCards.test.tsx": [
+      "api.answerQuestion",
+      "api.pendingQuestions"
+    ],
+    "src/test/UseWebSocketCoverage.test.tsx": [
+      "api.approvals",
+      "api.notifications"
+    ],
+    "src/test/UseWebSocketCoverage.voice.test.tsx": [
+      "api.voiceConfig"
+    ],
+    "src/test/UserMessage.quote.test.tsx": [
+      "copyToClipboard"
+    ],
+    "src/test/VoiceDictationPanel.test.tsx": [
+      "matchMediaSpy"
+    ],
+    "src/test/VoicePlaybackBar.test.tsx": [
+      "api.updateVoiceConfig",
+      "api.voiceConfig"
+    ],
+    "src/test/WebAppArtifactCard.test.tsx": [
+      "api.artifactTeardown"
+    ],
+    "src/test/WebhooksPage.copyAffordances.test.tsx": [
+      "createWebhookToken",
+      "webhooks"
+    ],
+    "src/test/WebhooksPage.test.tsx": [
+      "createWebhookToken",
+      "deleteWebhookContext",
+      "deleteWebhookToken",
+      "setWebhooksEnabled",
+      "testWebhook",
+      "updateWebhookToken",
+      "webhooks"
+    ],
+    "src/test/WorkflowLibraryTab.remove.test.tsx": [
+      "mockApi.removeWorkflowDefinition",
+      "mockApi.workflowDefinitions"
+    ],
+    "src/test/WorkflowLibraryTab.test.tsx": [
+      "mockApi.authorWorkflow",
+      "mockApi.removeWorkflowDefinition",
+      "mockApi.saveWorkflowDefinition",
+      "mockApi.workflowDefinitions"
+    ],
+    "src/test/WorkflowsRuns.component.test.tsx": [
+      "fetch"
+    ],
+    "src/test/WorkspaceModal.test.tsx": [
+      "mockApi.createWorkspace"
+    ],
+    "src/test/WorkspacePickerCoverage.test.tsx": [
+      "api.browseDirs",
+      "api.createWorkspace"
+    ],
+    "src/test/agentSwitchNotice.pairedSurfaces.test.tsx": [
+      "api.chatSlotModel",
+      "api.setChatSlotAutocompact"
+    ],
+    "src/test/apiRevealPath.test.ts": [
+      "copyToClipboard"
+    ],
+    "src/test/appPageSessionIdentity.test.tsx": [
+      "getApp"
+    ],
+    "src/test/appSdkScopedApi.test.tsx": [
+      "fetchMock"
+    ],
+    "src/test/canvasNavigation.test.tsx": [
+      "api.artifact",
+      "api.createChatSlot",
+      "api.updateArtifact"
+    ],
+    "src/test/canvasReadonlyChange.test.tsx": [
+      "api.updateArtifact"
+    ],
+    "src/test/chatHeaderStopDot.test.tsx": [
+      "mockGet"
+    ],
+    "src/test/chatPins.test.tsx": [
+      "copySessionLink",
+      "copyToClipboard",
+      "pinsApi.create",
+      "pinsApi.list",
+      "pinsApi.remove"
+    ],
+    "src/test/chatSlice.activeStrandedStream.test.ts": [
+      "api.chatSlotDetail"
+    ],
+    "src/test/chatSlice.warmSlotCacheBound.test.ts": [
+      "api.chatSlotDetail"
+    ],
+    "src/test/clipboard.test.ts": [
+      "writeText"
+    ],
+    "src/test/commandCenterPanel.test.tsx": [
+      "api.approvals",
+      "api.members",
+      "api.pendingQuestions",
+      "api.workflowRuns"
+    ],
+    "src/test/commandCenterSources.test.tsx": [
+      "api.pendingQuestions",
+      "api.sessionWorkProjection",
+      "api.workflowRuns"
+    ],
+    "src/test/composerPickers.anchorTracking.test.tsx": [
+      "mockApi.fileSearch",
+      "mockApi.skills",
+      "mockApi.slashCommands"
+    ],
+    "src/test/composerSendResolvesCard.test.ts": [
+      "answerQuestion"
+    ],
+    "src/test/conductorCloseConfirm.test.tsx": [
+      "preview()"
+    ],
+    "src/test/configIdentity.test.ts": [
+      "fetchAvailableModels",
+      "mockApi.agentCatalog",
+      "mockApi.dashboardConfig"
+    ],
+    "src/test/crewApprovalNotice.closedRoot.test.tsx": [
+      "reopenCrewSession"
+    ],
+    "src/test/crewIcons.test.tsx": [
+      "api.listInstances"
+    ],
+    "src/test/cronHistory.pagerFocus.test.tsx": [
+      "cronHistory",
+      "cronHistoryAll",
+      "crons"
+    ],
+    "src/test/cronHistory.partlyBlocked.test.tsx": [
+      "cronHistoryAll",
+      "crons"
+    ],
+    "src/test/dashboardSlice.staleSlotsFrame.test.ts": [
+      "api.chatSlots"
+    ],
+    "src/test/dashboardSlice.test.ts": [
+      "api.chatSlots"
+    ],
+    "src/test/defaultDestinationCrew.test.tsx": [
+      "mocks.listInstances",
+      "mocks.patchConfig"
+    ],
+    "src/test/featurePreviewsSectionNotice.test.tsx": [
+      "api.kirocrewConfig"
+    ],
+    "src/test/fileMenuContributions.test.tsx": [
+      "invokeApi"
+    ],
+    "src/test/followupCardActions.folderAccept.test.tsx": [
+      "mocks.setSlotFolder"
+    ],
+    "src/test/forkMemoryMode.test.tsx": [
+      "mocks.forkChatSlot"
+    ],
+    "src/test/forkRespectsSwitchAway.test.tsx": [
+      "mocks.resumeChatSlot"
+    ],
+    "src/test/heicImage.test.ts": [
+      "nativeDecode"
+    ],
+    "src/test/instanceStatusDotTokens.test.tsx": [
+      "api.listInstances"
+    ],
+    "src/test/lookPreview.test.tsx": [
+      "spy"
+    ],
+    "src/test/markdownOnlyBadge.test.tsx": [
+      "mockApi.agentCatalog"
+    ],
+    "src/test/memoryAccessLabel.test.tsx": [
+      "getApp"
+    ],
+    "src/test/memorySeedBatches.test.ts": [
+      "api.memberMemoryPage",
+      "api.memorySeed"
+    ],
+    "src/test/notificationKeys.test.ts": [
+      "api.notifications"
+    ],
+    "src/test/notificationsSlice.test.ts": [
+      "api.unackNotification"
+    ],
+    "src/test/permissionRefusal.test.tsx": [
+      "mockListApps"
+    ],
+    "src/test/previewFlagServerSync.test.tsx": [
+      "api.kirocrewConfig"
+    ],
+    "src/test/relayCrewPanes.test.tsx": [
+      "b.api.openPane"
+    ],
+    "src/test/resumeRespectsSwitchAway.test.ts": [
+      "mocks.resumeChatSlot"
+    ],
+    "src/test/screenshotRetry.test.ts": [
+      "screenshot"
+    ],
+    "src/test/scrollCueBrowserModals.test.tsx": [
+      "mockApi.discoverSkills",
+      "mockApi.mcpDiscover",
+      "mockApi.previewDiscoveredSkill"
+    ],
+    "src/test/sessionControlStatus.turnRefresh.test.tsx": [
+      "mockStatus"
+    ],
+    "src/test/sessionCreateContributions.test.tsx": [
+      "api.createChatSlot",
+      "api.listApps",
+      "api.prepareAppSession"
+    ],
+    "src/test/sessionDashboards.test.tsx": [
+      "api.approvals",
+      "api.dashboardCard",
+      "api.pendingQuestions",
+      "api.sessionSummary",
+      "api[source]"
+    ],
+    "src/test/sidePanelAddMenu.test.tsx": [
+      "fileReadMock"
+    ],
+    "src/test/sidePanelEnvironmentPlacement.test.tsx": [
+      "envRead()"
+    ],
+    "src/test/sidePanelExternalTerminalFallback.test.tsx": [
+      "(window as { externalTerminalAPI?: { open: ReturnType<typeof vi.fn> } }).externalTerminalAPI!.open"
+    ],
+    "src/test/sidePanelFileRailDefault.test.tsx": [
+      "api.projectTree"
+    ],
+    "src/test/translucentPanels.test.tsx": [
+      "updateThemeConfig"
+    ],
+    "src/test/useAgents.projectScope.test.ts": [
+      "mockApi.agentCatalog"
+    ],
+    "src/test/useAgents.refreshReads.test.tsx": [
+      "catalog"
+    ],
+    "src/test/useAgents.sessionKey.test.ts": [
+      "mockApi.agentCatalog"
+    ],
+    "src/test/useArtifactDetailPageComments.settleSlug.test.tsx": [
+      "api.postArtifactComment",
+      "api.reopenComment",
+      "api.replyArtifactComment"
+    ],
+    "src/test/useAvailableModels.savedList.test.tsx": [
+      "models"
+    ],
+    "src/test/useBottomTerminal.crossWindowNames.test.ts": [
+      "Storage.prototype.setItem"
+    ],
+    "src/test/useBrandingDirectLocal.test.tsx": [
+      "brandingMock"
+    ],
+    "src/test/useBrowserLive.store.test.ts": [
+      "writes.close",
+      "writes.input",
+      "writes.open",
+      "writes.release",
+      "writes.reopen",
+      "writes.visibility"
+    ],
+    "src/test/useFontOptions.test.ts": [
+      "detect.queryLocalFonts"
+    ],
+    "src/test/useInstanceSessions.test.tsx": [
+      "instanceChatSlotsMock"
+    ],
+    "src/test/useInstanceShortcuts.test.tsx": [
+      "api.connectInstance",
+      "api.listInstances"
+    ],
+    "src/test/useKnowledgeFetchCov80.test.tsx": [
+      "mocks.knowledgeSearch"
+    ],
+    "src/test/useMoveArtifactToFolder.test.tsx": [
+      "mocks.setArtifactFolder"
+    ],
+    "src/test/usePromoteSlot.test.tsx": [
+      "api.createChatSlot"
+    ],
+    "src/test/usePushSubscription.test.ts": [
+      "Notification.requestPermission",
+      "api.subscribePush",
+      "api.unsubscribePush"
+    ],
+    "src/test/useQueuedMessageActions.test.tsx": [
+      "apiMocks.cancelQueuedMessage",
+      "apiMocks.editQueuedMessage",
+      "apiMocks.holdQueuedMessageEdit",
+      "apiMocks.interruptSlot",
+      "apiMocks.reorderQueuedMessages"
+    ],
+    "src/test/useSessionActions.test.tsx": [
+      "mocks.chatSlotReload",
+      "mocks.forkChatSlot",
+      "mocks.setSlotPin"
+    ],
+    "src/test/useSessionControls.query.test.tsx": [
+      "mockListApps"
+    ],
+    "src/test/useTheme.renderCache.test.tsx": [
+      "themeDetailFn",
+      "themesFn"
+    ],
+    "src/test/useTheme.schedule.test.tsx": [
+      "themeBootFn",
+      "updateThemeConfigFn"
+    ],
+    "src/test/useTheme.signInReplay.test.tsx": [
+      "createThemeFn",
+      "deleteThemeFn"
+    ],
+    "src/test/useVoiceInput.keepFailedCapture.test.tsx": [
+      "navigator.mediaDevices.getUserMedia"
+    ],
+    "src/test/useVoiceInput.transportAnchoredCancel.test.tsx": [
+      "streamStart"
+    ],
+    "src/test/useWebSocket.autoSpeakSegmentReset.test.ts": [
+      "api.voiceSynthesize"
+    ],
+    "src/test/useWebSocket.bootNotificationsDedupe.test.ts": [
+      "api.notifications"
+    ],
+    "src/test/useWebSocket.credentialRedactionChanged.test.ts": [
+      "api.credentialRedaction"
+    ],
+    "src/test/useWebSocket.endedTurnFlush.test.ts": [
+      "api.chatSlotDetail"
+    ],
+    "src/test/useWebSocket.silenceWatchdog.test.ts": [
+      "api.autonudgeList"
+    ],
+    "src/test/useWebSocket.slotClearBuffer.test.ts": [
+      "api.chatSlotDetail"
+    ],
+    "src/test/useWebSocket.voiceRestart.test.tsx": [
+      "synthesize"
+    ],
+    "src/test/useWebSocketGoalLoopSeed.test.ts": [
+      "api.autonudgeList",
+      "api.monitorsList"
+    ],
+    "src/test/useWebSocketReconnect.observedPanes.test.ts": [
+      "api.chatSlotDetail"
+    ],
+    "src/test/useWebSocketReconnect.splitPanes.test.ts": [
+      "api.chatSlotDetail",
+      "api.chatSlots"
+    ],
+    "src/test/useWebSocketReconnect.test.ts": [
+      "api.chatSlots"
+    ]
+  }
+}

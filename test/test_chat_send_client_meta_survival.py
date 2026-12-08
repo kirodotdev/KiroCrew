@@ -186,7 +186,7 @@ async def test_feature_request_stamp_survives_ingress_persistence_echo_and_fetch
         assert len(live) == 1
         assert live[0]["meta"][_STAMP] is True
         _assert_server_meta_stripped(live[0]["meta"])
-        assert _save_slot_to_history(survival_state, slot, force=True)
+        assert await asyncio.to_thread(_save_slot_to_history, survival_state, slot, force=True)
         key = slot_history_key(slot)
         durable = _user_rows(_rows_on_disk(survival_state.conversation_log, key))
         assert len(durable) == 1

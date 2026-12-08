@@ -32,9 +32,10 @@ it, with the Bot's Profile mode at that moment.
 
 Anything missing, unreadable or different answers "no grant", which is today's
 behaviour: the call goes to the approval prompt. A held Bot limit still reaches
-the prompt (``fields.auto_job_approver``). ``crons.json`` is a protected file an
-agent cannot write, and a forged stored mode could only lift a job to what the
-Bot's live Profile already gives its worker.
+the prompt (``fields.auto_job_approver``). The sandbox seals the store's directory
+read-only (``security.md``), so a sandboxed agent cannot forge a stored mode, and one
+forged outside a sandbox could only lift a job to what the Bot's live Profile already
+gives its worker.
 
 shortcut: only ``trust`` carries. A ``trust_reads`` Profile stores its mode but
 the job keeps asking, because the cron turn has no read-only auto-approve rung.
@@ -179,11 +180,12 @@ def migrate_owner_grants(store_dir: Path, config: Any = None) -> list[str]:
     """
     from kiro_crew.atomic_write import atomic_write
     from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.cron_service.store import _CRONS_FILE, cron_store_lock
+    from kiro_crew.cron_service.store import cron_store_lock
+    from kiro_crew.cron_service.store_location import writable_store_path
 
     marker = store_dir / MIGRATION_MARKER
-    path = store_dir / _CRONS_FILE
     try:
+        path = writable_store_path(store_dir)
         if marker.exists():
             return []
         if not path.is_file():

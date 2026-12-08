@@ -4,6 +4,7 @@ import type { ChatMessage } from '../types'
 import { extractChatLinks, type ExtractedLink } from '../utils/extractChatLinks'
 import { api } from '../api/client'
 import { isSystemNoticeKind } from '../lib/systemNotice'
+import { perMessage } from '../utils/perMessage'
 import { TURN_OPENER_ROLES } from '../pages/chat/groupDisplayItems'
 
 export interface ChatSection {
@@ -41,6 +42,20 @@ function compactText(text: string): string {
   return text.replace(/\s+/g, ' ').trim()
 }
 
+/** Per message object (`perMessage`), because `sections` asks every row again on
+ *  each streamed frame: a user row's compact prompt and label (null when it has
+ *  no text), and an assistant row's text when it can be the turn's reply (null
+ *  for a notice or an empty row). */
+const promptOf = perMessage(m => {
+  const prompt = compactText(m.content || '')
+  return prompt ? { prompt, label: prompt.slice(0, 60) + (prompt.length > 60 ? '…' : '') } : null
+})
+
+const replyTextOf = perMessage(m => {
+  const body = m.content || ''
+  return isSystemNoticeKind(m.kind ?? (m.meta?.kind as string | undefined)) || !body.trim() ? null : body
+})
+
 /** Extract ~3 lines of context around a URL from the message text */
 function extractContext(text: string, url: string): string {
   const idx = text.indexOf(url)
@@ -50,6 +65,28 @@ function extractContext(text: string, url: string): string {
   return text.slice(start === -1 ? 0 : start, end === -1 ? undefined : end).trim().slice(0, 400)
 }
 
+/** A bare link's context and its label-store key (`[url, context]` as JSON). */
+interface BareLinkKey {
+  context: string
+  key: string
+}
+
+/** Per message object (`perMessage`), because `linksToResolve` asks every bare
+ *  link again on each streamed frame: the row's text, read once, and each bare
+ *  link's context and key by URL, built the first time the link is asked for. */
+const bareLinksOf = perMessage(m => ({ text: m.content || '', byUrl: new Map<string, BareLinkKey>() }))
+
+function bareLinkKey(m: ChatMessage, url: string): BareLinkKey {
+  const row = bareLinksOf(m)
+  let hit = row.byUrl.get(url)
+  if (!hit) {
+    const context = extractContext(row.text, url)
+    hit = { context, key: JSON.stringify([url, context]) }
+    row.byUrl.set(url, hit)
+  }
+  return hit
+}
+
 /** Bare-URL labels already resolved in this tab, keyed by URL and context.
  *  shortcut: tab-local, so a reload or another tab labels again; move to a
  *  bounded gateway cache if that repeat shows up in the request metrics. */
@@ -57,10 +94,6 @@ const LABEL_STORE_MAX = 500
 /** The resolve-links handler's per-request cap (chat_nav.py `links[:20]`). */
 const NAV_LINK_BATCH_MAX = 20
 const labelStore = new Map<string, string>()
-
-function labelKey(l: { url: string; context: string }): string {
-  return JSON.stringify([l.url, l.context])
-}
 
 function rememberLabel(key: string, label: string): void {
   labelStore.delete(key)
@@ -80,20 +113,21 @@ export function useChatNavigation(
 ): ChatNavigationData {
   const links = useMemo(() => extractChatLinks(messages), [messages])
 
-  // Compute which links need LLM resolution (bare URLs, not from markdown)
-  const linksToResolve = useMemo(() => {
-    return links
-      .map((link, i) => ({ url: link.url, context: extractContext(messages[link.msgIdx]?.content || '', link.url), idx: i }))
-      .filter((_, i) => !links[i].fromMarkdown)
-  }, [links, messages])
+  // Compute which links need LLM resolution (bare URLs, not from markdown).
+  // `links` comes from this same `messages` array, so `msgIdx` is in range.
+  const linksToResolve = useMemo(
+    () => links.flatMap((link, idx) =>
+      link.fromMarkdown ? [] : [{ url: link.url, ...bareLinkKey(messages[link.msgIdx], link.url), idx }]),
+    [links, messages],
+  )
 
   // Post only the links with no stored label, so a new URL does not re-label
   // the chat's earlier ones (#33708). Not memoized: the label store fills when
   // the query below resolves, and that resolution is what re-renders us.
   // The gateway answers at most NAV_LINK_BATCH_MAX links, so send that many at
   // a time; the rest go out once this batch lands and the key moves on.
-  const misses = linksToResolve.filter(l => !labelStore.has(labelKey(l))).slice(0, NAV_LINK_BATCH_MAX)
-  const batchKey = misses.map(labelKey).join('\u0001')
+  const misses = linksToResolve.filter(l => !labelStore.has(l.key)).slice(0, NAV_LINK_BATCH_MAX)
+  const batchKey = misses.map(l => l.key).join('\u0001')
 
   const { isLoading: resolving } = useQuery({
     queryKey: ['nav-link-summaries', batchKey],
@@ -104,7 +138,7 @@ export function useChatNavigation(
       if (r.summaries.length === misses.length) {
         misses.forEach((l, i) => {
           const summary = r.summaries[i]
-          if (summary && summary.length >= 3) rememberLabel(labelKey(l), summary)
+          if (summary && summary.length >= 3) rememberLabel(l.key, summary)
         })
       }
       return r.summaries
@@ -117,7 +151,7 @@ export function useChatNavigation(
   const resolvedLinks = useMemo(() => {
     const result = [...links]
     for (const l of linksToResolve) {
-      const summary = labelStore.get(labelKey(l))
+      const summary = labelStore.get(l.key)
       if (summary) result[l.idx] = { ...result[l.idx], label: summary }
     }
     return result
@@ -132,12 +166,11 @@ export function useChatNavigation(
     const seen = new Map<string, number>()
     for (let i = 0; i < messages.length; i++) {
       if (messages[i].role !== 'user') continue
-      const content = messages[i].content || ''
-      if (!content.trim()) continue
+      const shown = promptOf(messages[i])
+      if (!shown) continue
       const displayIdx = messageToDisplayIdx.get(i) ?? -1
       if (displayIdx < 0) continue
-      const prompt = compactText(content)
-      const label = prompt.slice(0, 60) + (prompt.length > 60 ? '…' : '')
+      const { prompt, label } = shown
       // The turn's reply is the last non-empty assistant message before the
       // next turn opener (user / nudge / subagent, or an injected prompt),
       // skipping compaction / reload notices that
@@ -146,9 +179,7 @@ export function useChatNavigation(
       for (let next = i + 1; next < messages.length && !opensTurn(messages[next]); next++) {
         const m = messages[next]
         if (m.role !== 'assistant') continue
-        if (isSystemNoticeKind(m.kind ?? (m.meta?.kind as string | undefined))) continue
-        const text = m.content || ''
-        if (text.trim()) response = text
+        response = replyTextOf(m) ?? response
       }
       const meta = messages[i].meta as Record<string, unknown> | undefined
       // `clientTs` is set at send time and never changes; `mid` arrives once the

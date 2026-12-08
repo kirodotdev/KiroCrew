@@ -38,7 +38,10 @@ async def _set_project(state: Any, slot: Any, args: dict[str, Any]) -> str:
     from kiro_crew.security import is_unverifiable_path_refusal, sensitive_path_refusal
 
     clear = bool(args.get("clear"))
-    project = str(args.get("project") or "").strip()
+    # Kept as given, like the project route: a folder name can end in a space.
+    project = str(args.get("project") or "")
+    if not project.strip():
+        project = ""
     old_project = getattr(slot, "project", "") or ""
     if clear or not project:
         try:

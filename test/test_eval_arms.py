@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sys
 
 import pytest
 
 from kiro_crew.eval import arms
 from kiro_crew.eval.arms import ARMS, Caps
+from kiro_crew.testing.wait import wait_until
 
 CAPS = Caps(
     timeout_s=1200, credits=30, usd=3
@@ -237,7 +239,7 @@ def test_operator_checks_run_whoami_and_say_ok(monkeypatch, tmp_path):
 
     seen = tmp_path / "kiro_home"
     good = tmp_path / "good-kiro-cli"
-    good.write_text(f'#!/bin/sh\nprintf %s "$KIRO_HOME" > {seen}\nexit 0\n')
+    good.write_text(f'#!/bin/sh\nprintf %s "$KIRO_HOME" > {shlex.quote(str(seen))}\nexit 0\n')
     good.chmod(0o755)
     bad = _script(tmp_path / "bad-kiro-cli", 1, "Not logged in")
     crew = ARMS["crew-chat"]
@@ -279,11 +281,10 @@ def test_under_operator_credentials_a_claude_shim_is_kept_as_found(monkeypatch, 
 @pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX here")
 def test_a_probe_that_hangs_is_killed_with_everything_it_started(monkeypatch, tmp_path):
     import os
-    import time
 
     pid_file = tmp_path / "child.pid"
     wrapper = tmp_path / "claude"
-    wrapper.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > {pid_file}\nwait\n")
+    wrapper.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > {shlex.quote(str(pid_file))}\nwait\n")
     wrapper.chmod(0o755)
     monkeypatch.setattr(arms, "_PROBE_TIMEOUT_S", 1.0)  # flake-ok: the cap under test
     assert arms._probe([str(wrapper)], ["-p", "say ok"], {"PATH": "/bin:/usr/bin"}) == (
@@ -304,7 +305,56 @@ def test_a_probe_that_hangs_is_killed_with_everything_it_started(monkeypatch, tm
         except OSError:
             return not os.path.isdir("/proc")  # no /proc (macOS): kill(0) is the answer
 
-    deadline = time.monotonic() + 5  # flake-ok: bounded wait for the kill to land
-    while running(child) and time.monotonic() < deadline:
-        time.sleep(0.05)  # flake-ok: polls a pid until it stops, bounded above
-    assert not running(child), "the forked child outlived the probe"
+    wait_until(lambda: not running(child), describe=lambda: "the forked child outlived the probe")
+
+
+# ---------- a case's later rounds ----------
+@pytest.mark.parametrize("name", ["crew-chat", "crew-conductor"])
+def test_a_crew_round_with_another_to_come_keeps_its_chat_open(name):
+    assert "--keep-open" in ARMS[name].argv("fix it", "/repo", CAPS, "", TOOLS, keep_open=True)
+    assert "--keep-open" not in ARMS[name].argv("fix it", "/repo", CAPS, "", TOOLS)
+
+
+@pytest.mark.parametrize("name", ["crew-chat", "crew-conductor"])
+def test_a_crew_followup_continues_the_chat_the_round_before_left_open(name):
+    arm = ARMS[name]
+    previous = "noise\n" + json.dumps({"status": "done", "slot": "chat-3-1800000003"}) + "\n"
+    left = Caps(
+        timeout_s=900, credits=12.5, usd=3
+    )  # flake-ok: a cap rendered into argv, never waited on
+    argv = arm.followup_argv("round two", previous, "/repo", left, "m1", TOOLS)
+    assert argv[argv.index("--headless") + 1 :][:2] == ["-m", "round two"]
+    assert _flag(argv, "--continue-slot") == "chat-3-1800000003"
+    assert (_flag(argv, "--timeout"), _flag(argv, "--budget")) == ("900", "12.5")
+    assert "--json" in argv and "--keep-open" not in argv
+    # The chat keeps the project, model and Trust its first round set.
+    assert not {"--cwd", "--approval-mode", "--model"} & set(argv)
+    assert ("--mode" in argv) == (name == "crew-conductor")
+    more = arm.followup_argv("r2", previous, "/repo", left, "", TOOLS, keep_open=True)
+    assert "--keep-open" in more
+    with pytest.raises(ValueError, match="no chat to continue"):
+        arm.followup_argv("round two", '{"status": "done"}', "/repo", left, "", TOOLS)
+
+
+def test_a_claude_followup_resumes_the_session_the_round_before_ran(monkeypatch, tmp_path):
+    claude = tmp_path / "claude"
+    claude.write_text("#!/bin/sh\n")
+    claude.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    previous = "\n".join(
+        [
+            json.dumps({"type": "system", "subtype": "init", "session_id": "s-1"}),
+            json.dumps({"type": "result", "subtype": "success", "session_id": "s-1"}),
+        ]
+    )
+    argv = ARMS["claude-code"].followup_argv("round two", previous, "/repo", CAPS, "", TOOLS)
+    assert _flag(argv, "-p") == "round two" and _flag(argv, "--resume") == "s-1"
+    assert _flag(argv, "--permission-mode") == "dontAsk"
+    assert ARMS["claude-code"].cumulative_cost and not ARMS["crew-chat"].cumulative_cost
+    with pytest.raises(ValueError, match="no Claude Code session"):
+        ARMS["claude-code"].followup_argv("r", '{"type": "result"}', "/repo", CAPS, "", TOOLS)
+
+
+def test_an_arm_not_built_cannot_continue():
+    with pytest.raises(ValueError, match="cannot continue"):
+        ARMS["codex"].followup_argv("r", "", "/repo", CAPS, "", TOOLS)

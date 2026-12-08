@@ -45,7 +45,7 @@ from kiro_crew.slack.code_channels.workspace.context_bar import (
 from kiro_crew.slack.code_channels.workspace.pr import PrLookup, PullRequest
 from kiro_crew.slack.code_channels.workspace.remote import RepoRef
 from kiro_crew.slack.code_channels.workspace.store import WorkspaceRecord, WorkspaceStore
-from kiro_crew.testing.wait import default_timeout
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout
 
 #: The real stop fence (the ``slack`` fixture stubs it out).
 _REAL_CHANNEL_STOPPED = surface.channel_stopped
@@ -312,7 +312,13 @@ def test_every_bar_is_within_the_documented_limits() -> None:
 
 def _git(*args: str, cwd: Path) -> str:
     return subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8"
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 

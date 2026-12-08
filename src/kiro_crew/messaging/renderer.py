@@ -1034,6 +1034,15 @@ class Renderer(ABC):
         """
         return None
 
+    def localize_notice(self, notice: str) -> str:
+        """The words this surface shows for a driver *notice* it gets as text.
+
+        The driver states every notice in English and records that sentence; a
+        surface whose users read another language overrides this to word it for
+        them, as it already does for the ``DONE`` notice.
+        """
+        return notice
+
     @abstractmethod
     async def on_text_chunk(self, text: str) -> None:
         """Render a streamed assistant text chunk."""

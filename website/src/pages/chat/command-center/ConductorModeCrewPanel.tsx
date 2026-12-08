@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowDown, Check, ChevronLeft, ChevronRight, Loader, Loader2, MessageCircleQuestionMark, MessageSquare, Pause, PencilLine, CircleStop, EyeOff, X } from 'lucide-react'
 import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
-import { CREW_PANEL_VIEW_EVENT, takeCrewPanelView, type CrewPanelView } from './crewPanelView'
+import { CREW_PANEL_VIEW_EVENT, takeCrewPanelView, useCrewPanelView } from './crewPanelView'
 import { useCrewBack, type CrewBack } from '../../../components/crew/useCrewBack'
 import { api } from '../../../api/client'
 import type { CrewWorker, ConductorModeRun } from '../../../types'
@@ -38,6 +38,7 @@ import { usePersistedBool } from '../../../hooks/usePersistedBool'
 import { RadioChipGroup, radioChip } from '../../../components/RadioChipGroup'
 import { useCrewMode } from '../../../hooks/usePreviewFlag'
 import { CrewMemberContinue, CrewPauseRow } from './CrewPauseControl'
+import { turnRunning } from '../sessionLane'
 import { conductorModeRunState, type ConductorModeRunState } from '../../../lib/conductorModeRun'
 
 export interface ConductorModeCounts { total: number; done: number; running: number; approvals: number; questions: number }
@@ -55,6 +56,12 @@ export function conductorModeCounts(workers: readonly CrewWorker[], approvals: n
 }
 
 /** Names joined for a sentence, in the active locale ("A, B and C"). */
+/** Whether the lead's own turn runs (the Pause row's "Lead working"): a turn
+ *  waiting in fair admission has not started. */
+export function leadTurnRunning(slots: readonly { key: string; running?: boolean; admission_queued?: boolean }[], root: string): boolean {
+  return turnRunning(slots.find(s => s.key === root))
+}
+
 function joinNames(names: string[]): string {
   return fmtList(names)
 }
@@ -891,7 +898,8 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
       onToggle={searching ? undefined : () => toggleRow(n, pathToViewing.has(n.w.key))} onOpen={n.w.remote_crew ? undefined : () => open(n.w)}
       pausedIn={pause?.stopped.includes(n.w.key) ? root : undefined} />
   )
-  const [view, setView] = useState<CrewPanelView>('status')
+  // Kept per root for this browser tab: opening a worker remounts the Board.
+  const [view, setView] = useCrewPanelView(root)
   // A request to show the Workers list (`requestCrewPanelList`): one left before
   // this panel mounted, taken in the effect (a state initializer runs twice under
   // StrictMode and would drop it), and one sent while the panel is on screen.
@@ -909,7 +917,7 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
     }
     window.addEventListener(CREW_PANEL_VIEW_EVENT, onRequest)
     return () => window.removeEventListener(CREW_PANEL_VIEW_EVENT, onRequest)
-  }, [root, viewing])
+  }, [root, viewing, setView])
   const [doneOpen, setDoneOpen] = useState(false)
   const [droppedOpen, setDroppedOpen] = useState(false)
   // The work ledger through the Crew page's own read (GET /api/crew-board), same key and cadence.
@@ -1157,7 +1165,7 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
         <div className="relative flex-1 min-h-0 flex flex-col">
         {showSearch && <CrewWorkerSearch query={query} onChange={setQuery} />}
         {/* A paused crew can always be resumed, its root's tab closed or not; only Pause all needs a live root. */}
-        {crewModeOn && (pause || !listed.data?.root_closed) && <CrewPauseRow root={root} paused={pause} running={localWorkers.filter(w => crewWorkerGroup(w) === 'working').length} leadRunning={!!slots.find(s => s.key === root)?.running} needsYou={localWorkers.filter(w => crewWorkerGroup(w) === 'approval').length} />}
+        {crewModeOn && (pause || !listed.data?.root_closed) && <CrewPauseRow root={root} paused={pause} running={localWorkers.filter(w => crewWorkerGroup(w) === 'working').length} leadRunning={leadTurnRunning(slots, root)} needsYou={localWorkers.filter(w => crewWorkerGroup(w) === 'approval').length} />}
         <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-1.5" data-testid="conductor-mode-list">
           {reopenFailed && <ErrorNotice variant="inline" message={i18nT('commandCenter.worker_reopen_failed')} askAgent />}
           {searching && shown.length === 0 && <p role="status" className="text-sm text-muted" data-testid="crew-search-empty">{i18nT('commandCenter.workers_search_empty', { query: query.trim() })}</p>}

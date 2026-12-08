@@ -78,10 +78,11 @@ describe('SecurityPanel - message body fields', () => {
 
   it('names the credentials refused over 20 KB and says other matches are only logged', async () => {
     await renderFields({ defaults: DEFAULTS, owner: [], refused: [] })
-    const desc = screen.getByText(/up to 256 KB/)
-    expect(desc.textContent).toMatch(/when the field is over 20 KB these credentials are refused, in plain text or in a link: a GitHub, npm or DigitalOcean token, a labelled AWS secret key, or a private key/)
-    expect(desc.textContent).toMatch(/only logged as a warning/)
-    expect(desc.textContent).not.toMatch(/checked for sensitive paths, credentials/)
+    // The explanation sits in the section's info button, not in the body.
+    const desc = screen.getByTitle(/can be up to 256 KB/).getAttribute('title') ?? ''
+    expect(desc).toMatch(/Over 20 KB, it also refuses a known credential, in plain text or in a link\. Known credentials are GitHub, npm and DigitalOcean tokens, labelled AWS secret keys and private keys\./)
+    expect(desc).toMatch(/only logged as a warning/)
+    expect(desc).not.toMatch(/checked for sensitive paths, credentials/)
   })
 
   it('offers a refused field and allows exactly that row', async () => {
@@ -93,7 +94,7 @@ describe('SecurityPanel - message body fields', () => {
     mocked(api.mcpBodyFields).mockResolvedValue(after)
     fireEvent.click(within(refused).getByTestId('body-fields-allow'))
     await waitFor(() => expect(api.allowMcpBodyField).toHaveBeenCalledWith({ server: 'mail', tool: 'send', field: 'html' }))
-    await screen.findByTestId('body-fields-refused-empty')
+    await waitFor(() => expect(screen.queryByTestId('body-fields-refused')).not.toBeInTheDocument())
   })
 
   it('an allowed field moves from Refused to Allowed as one row (shared layoutId)', async () => {
@@ -113,11 +114,10 @@ describe('SecurityPanel - message body fields', () => {
     await renderFields({ defaults: DEFAULTS, owner: [], refused: [REFUSED] })
     const refused = screen.getByTestId('body-fields-refused')
     const hint = within(refused).getByTestId('body-fields-allow-hint')
-    expect(hint.textContent).toMatch(/up to 256 KB/)
-    expect(hint.textContent).toMatch(/sensitive paths/)
+    expect(hint.textContent).toMatch(/reach 256 KB/)
+    expect(hint.textContent).toMatch(/Sensitive-path checks still run/)
     expect(hint.textContent).toMatch(/a known credential in a field over 20 KB is still refused/)
     expect(hint.textContent).toMatch(/not sent again/)
-    expect(hint.textContent).toMatch(/Stop allowing/)
     expect(hint.closest('[data-layout-id]')).toBe(within(refused).getByTestId('body-fields-allow').closest('[data-layout-id]'))
   })
 
@@ -134,10 +134,11 @@ describe('SecurityPanel - message body fields', () => {
     expect(ownerRow).toHaveClass('flex-col', 'items-stretch', 'sm:flex-row', 'sm:items-center', 'sm:justify-between')
   })
 
-  it('names the undo button "Stop allowing" and words the empty refused list without the gateway', async () => {
+  it('names the undo button "Stop allowing" and leaves an empty refused list to its 0 count', async () => {
     await renderFields({ defaults: DEFAULTS, owner: [OWNER], refused: [] })
     expect(within(screen.getByTestId('body-fields-owner')).getByTestId('body-fields-remove').textContent).toBe('Stop allowing')
-    expect(screen.getByTestId('body-fields-refused-empty').textContent).toBe('No field has been refused for size yet.')
+    expect(screen.queryByTestId('body-fields-refused')).not.toBeInTheDocument()
+    expect(screen.queryByText(/No field has been refused/)).not.toBeInTheDocument()
   })
 
   it('removes an owner-added row and keeps the defaults read-only', async () => {
@@ -148,7 +149,7 @@ describe('SecurityPanel - message body fields', () => {
     expect(within(screen.getByTestId('body-fields-defaults')).queryByRole('button')).toBeNull()
     fireEvent.click(within(screen.getByTestId('body-fields-owner')).getByTestId('body-fields-remove'))
     await waitFor(() => expect(api.removeMcpBodyField).toHaveBeenCalledWith({ server: 'docs', tool: 'create_page', field: 'markdown' }))
-    await screen.findByTestId('body-fields-owner-empty')
+    await waitFor(() => expect(screen.queryByTestId('body-fields-owner')).not.toBeInTheDocument())
   })
 
   it('reads the list again on return, under the app-wide Infinity staleTime', async () => {
@@ -156,7 +157,7 @@ describe('SecurityPanel - message body fields', () => {
     const { rerender } = renderWithProviders(<SecurityPanel />, {
       route: '/?section=bodyFields', queryDefaults: { retryDelay: 0, staleTime: Infinity },
     })
-    await screen.findByTestId('body-fields-refused-empty')
+    await screen.findByTestId('body-fields-defaults')
     mocked(api.mcpBodyFields).mockResolvedValue({ defaults: DEFAULTS, owner: [], refused: [REFUSED] })
     rerender(<div />)
     rerender(<SecurityPanel />)

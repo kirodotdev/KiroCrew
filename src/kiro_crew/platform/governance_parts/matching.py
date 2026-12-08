@@ -158,7 +158,24 @@ def _match_denied_path(item: str, pattern: str) -> bool:
     ``private`` and ``Private`` are two directories. Folding case in an allow would
     admit the one the operator did not name; folding it in a deny refuses at most
     a directory the operator did not name, which fails closed.
+
+    A Windows gateway may also run with no ``HOME``, since Windows keeps the home in
+    ``USERPROFILE``. Then a deny that starts with ``$HOME`` or ``${HOME}`` reads
+    ``USERPROFILE``, the twin :func:`kiro_crew.env.windows_twin_fills` names, so the
+    rule names the home the spec says it does. Only that leading name is respelled,
+    never ``os.environ``, the item or the rest of the pattern (a later ``$HOME`` or a
+    ``$$`` escape reads as written), and a set ``HOME``, even an empty one, still
+    wins. Left unexpanded, such a pattern stays relative and meets no item, so the
+    respelling only refuses. An allow keeps the literal, which refuses.
     """
+    from kiro_crew.env import windows_twin_fills
+
+    if "HOME" not in os.environ and windows_twin_fills(os.environ).get("HOME"):
+        for lead in ("$HOME", "${HOME}"):
+            rest = pattern[len(lead) :]
+            if pattern.startswith(lead) and rest[:1] in ("", "/", "\\"):
+                pattern = "${USERPROFILE}" + rest
+                break
     return _match_path(item, pattern, any_case=True)
 
 

@@ -45,7 +45,7 @@ export interface SharedCrewSessionPage extends SessionPage<SharedCrewSessionItem
 }
 
 /** Where a People row's evidence came from. Unknown values read as observed. */
-export type PeopleSource = 'observed' | 'session_creator' | 'directory' | 'tailscale_share'
+export type PeopleSource = 'observed' | 'session_creator' | 'session_participant' | 'directory' | 'tailscale_share'
 
 export interface PeopleRow {
   principal: PublicPrincipal

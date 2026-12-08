@@ -131,15 +131,22 @@ def test_the_pinned_engine_ships_the_texts_of_code_compiled_into_its_packages(
     # emscripten builds its runtime libraries into the WebAssembly files of
     # web-tree-sitter 0.26.8 (with tree-sitter's copy of ICU's UTF-8/16 macros) and
     # z3-solver 4.16.0 (with libc++ and libc++abi); each @vscode/ripgrep-* 1.18.0 binary is
-    # ripgrep 15.0.0 with the crates (and PCRE2) its build for that platform compiles in.
+    # ripgrep 15.0.0 with the crates (and PCRE2) its build for that platform compiles in;
+    # @cedar-policy/cedar-wasm 4.14.0's WebAssembly file compiles in crates.io crates cedar pins;
+    # @silvia-odwyer/photon-node 0.3.4's compiles in crates.io crates and the Roboto font; and
+    # the toolchain that built each of those Rust binaries links in its standard library, with
+    # the crates it uses and LLVM's compiler-rt, and in the Linux rg builds libunwind and musl.
     notices = _load(NOTICES, "kas_notices")
     kept = ROOT / "packaging" / "kas-licenses"
     onnx = kept / "onnxruntime-node-1.21.0"
     grammars = kept / "@unit-mesh" / "treesitter-artifacts-1.7.7"
     tree_sitter = kept / "web-tree-sitter-0.26.8"
     z3 = kept / "z3-solver-4.16.0"
+    cedar = kept / "@cedar-policy" / "cedar-wasm-4.14.0"
+    photon = kept / "@silvia-odwyer" / "photon-node-0.3.4"
     platforms = ("darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64")
     ripgreps = [kept / "@vscode" / f"ripgrep-{platform}-1.18.0" for platform in platforms]
+    rust = ("COPYRIGHT", "LICENSE-APACHE", "LICENSE-MIT", "crates.txt")
     assert sorted(p.relative_to(onnx).as_posix() for p in onnx.rglob("*") if p.is_file()) == [
         "DirectML-1.15.4/LICENSE-CODE.txt",
         "DirectML-1.15.4/LICENSE.txt",
@@ -191,6 +198,18 @@ def test_the_pinned_engine_ships_the_texts_of_code_compiled_into_its_packages(
         "emscripten-3.1.73/system/lib/libcxx/LICENSE.TXT",
         "emscripten-3.1.73/system/lib/libcxxabi/LICENSE.TXT",
     ]
+    assert sorted(p.relative_to(cedar).as_posix() for p in cedar.rglob("*") if p.is_file()) == [
+        "LICENSE",
+        "NOTICE",
+        "cedar-4.14.0/crates.txt",
+        *(f"rust-1.99.1/{name}" for name in rust),
+    ]
+    for relative in (
+        "Roboto-2.137/LICENSE",
+        "photon-rs-0.3.3/crates.txt",
+        *(f"rust-1.86.0-nightly-3f43b1a63/{name}" for name in rust),
+    ):
+        assert (photon / relative).is_file(), relative
     for ripgrep in ripgreps:
         assert sorted(
             p.relative_to(ripgrep).as_posix() for p in ripgrep.rglob("*") if p.is_file()
@@ -199,6 +218,7 @@ def test_the_pinned_engine_ships_the_texts_of_code_compiled_into_its_packages(
             "ripgrep-15.0.0/LICENSE-MIT",
             "ripgrep-15.0.0/UNLICENSE",
             "ripgrep-15.0.0/crates.txt",
+            *(f"rust-1.88.0/{name}" for name in rust),
         ], ripgrep
     home = tmp_path / "kas" / "1.0.0-node22.0.0"
     modules = _engine(home)
@@ -206,6 +226,8 @@ def test_the_pinned_engine_ships_the_texts_of_code_compiled_into_its_packages(
     _package(modules, "@unit-mesh/treesitter-artifacts", "1.7.7", {})
     _package(modules, "web-tree-sitter", "0.26.8", {"LICENSE": "tree-sitter license\n"})
     _package(modules, "z3-solver", "4.16.0", {"LICENSE.txt": "z3 license\n"})
+    _package(modules, "@cedar-policy/cedar-wasm", "4.14.0", {})
+    _package(modules, "@silvia-odwyer/photon-node", "0.3.4", {"LICENSE.md": "photon license\n"})
     for platform in platforms:
         _package(modules, f"@vscode/ripgrep-{platform}", "1.18.0", {"LICENSE": "MIT\n"})
     output = home / "THIRD-PARTY-NOTICES.txt"
@@ -213,7 +235,7 @@ def test_the_pinned_engine_ships_the_texts_of_code_compiled_into_its_packages(
     assert notices.main(["--output", str(output), "--extra-licenses", str(kept)]) == 0
 
     text = output.read_text(encoding="utf-8")
-    for folder in (onnx, grammars, tree_sitter, z3):
+    for folder in (onnx, grammars, tree_sitter, z3, cedar, photon):
         for path in (p for p in folder.rglob("*") if p.is_file()):
             # A subfolder's text follows its path, so the emscripten texts both
             # WebAssembly packages carry are each found, not one copy for the two.

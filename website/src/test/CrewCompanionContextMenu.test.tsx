@@ -272,9 +272,10 @@ describe('mochi context menu — role="menu" keyboard contract', () => {
       renderMochiMenu({ onClose })
       // Same 50ms guard as the crew-companion copy: the closing listeners are
       // attached one tick late so the click that OPENED the menu cannot
-      // immediately dismiss it. Step past it before dispatching.
+      // immediately dismiss it. Step past it before dispatching. Escape itself
+      // answers on the Escape stack's document listener (#25202).
       vi.advanceTimersByTime(60)
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
       expect(onClose).toHaveBeenCalledTimes(1)
     } finally {
       vi.useRealTimers()
@@ -377,8 +378,10 @@ describe('mochi context menu — focus returns to the opener on close (#6267 rev
       // Same 50ms guard as everywhere else in this file: the closing listeners
       // are attached one tick late so the click that OPENED the menu cannot
       // dismiss it. Inside `act` because advancing timers runs React effects.
+      // Escape answers on the Escape stack's document listener (#25202), so
+      // the press starts on the focused row, as a real one does.
       act(() => { vi.advanceTimersByTime(60) })
-      fireEvent.keyDown(window, { key: 'Escape' })
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
       // The host really unmounted it — this is the condition the mocked-onClose
       // tests above never reproduce.
       expect(menuRows(container)).toHaveLength(0)

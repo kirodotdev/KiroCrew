@@ -78,11 +78,9 @@ def _agent_tree() -> ast.Module:
     return ast.parse(_AGENT_FILE.read_text(encoding="utf-8"))
 
 
-# --------------------------------------------------------------------------- #
 # Seam reach. Each case: (patched name, setup(tmp_path, monkeypatch) -> consumer).
 # The setup pins every EARLIER collaborator so the consumer reaches the patched name
 # without touching the host; the name itself is patched by the test body.
-# --------------------------------------------------------------------------- #
 
 
 def _guest(tmp_path: Path, mp: pytest.MonkeyPatch) -> Callable[[], object]:
@@ -181,9 +179,7 @@ def test_a_constant_patched_on_the_facade_reaches_its_reader(
     assert agent.crew_owned_mcp_servers() == frozenset({"only-this"})
 
 
-# --------------------------------------------------------------------------- #
 # The facade contract: where each name lives and how the facade reaches it.
-# --------------------------------------------------------------------------- #
 
 
 def test_a_reexported_name_is_the_owners_object_and_absent_from_the_core() -> None:
@@ -253,13 +249,11 @@ def test_a_write_of_a_core_name_stays_on_the_core(tmp_path: Path) -> None:
     assert agent.KIRO_AGENTS_DIR == before
 
 
-# --------------------------------------------------------------------------- #
 # Round trips. mock restores a name the facade does not hold by deleting it and
 # then setting it back; monkeypatch restores by writing the saved value. Forwarded
 # to the owner, each leaves it holding what it held before, however they nest.
 # ``mock.patch(..., create=True)`` skips that set and is refused by
 # ``test_agent_refactor_create_guard.py`` instead.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture
@@ -420,10 +414,8 @@ def test_a_reader_waits_for_an_owner_another_thread_is_still_importing(
     assert outcome == {"waited": True, "value": "ready"}
 
 
-# --------------------------------------------------------------------------- #
 # Star import. ``import *`` consults ``__all__`` and never ``__getattr__``, so the
 # re-exported names reach a star importer only through the declared list.
-# --------------------------------------------------------------------------- #
 
 
 def test_every_public_reexport_is_declared_for_a_star_import() -> None:
@@ -451,10 +443,8 @@ def test_a_star_import_binds_the_moved_public_names(tmp_path: Path) -> None:
         assert vars(module)[name] is getattr(agent, name), name
 
 
-# --------------------------------------------------------------------------- #
 # One home per name. A copy of a core seam, or of another owner's name, would miss
 # every patch of ``kiro_crew.agent.<name>``.
-# --------------------------------------------------------------------------- #
 
 #: Names an owner binds by import although the core or another owner binds them
 #: too: typing constructs, ``Path``, agent-file names and collaborator helpers. None
@@ -664,9 +654,7 @@ def test_no_other_src_module_imports_an_owner() -> None:
     assert offenders == []
 
 
-# --------------------------------------------------------------------------- #
 # Load order.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_core_imports_no_owner_before_its_own_names_are_bound() -> None:
@@ -744,9 +732,7 @@ def test_every_owner_is_bound_once_the_facade_imports(script: str, expected: lis
     assert _fresh(script) == expected
 
 
-# --------------------------------------------------------------------------- #
 # Type checking, bare globals and module rebinding.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_type_checking_names_are_exactly_the_reexports() -> None:

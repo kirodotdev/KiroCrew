@@ -127,6 +127,7 @@ class TestTheListIsExplicit:
             (_CORE, "monitor_update"): frozenset({"message"}),
             (_CORE, "learn_add"): frozenset({"rule", "negative"}),
             (_CORE, "learn_update"): frozenset({"rule"}),
+            (_CORE, "pinned_memory"): frozenset({"content"}),
             (_CORE, "artifact_post_comment"): frozenset({"text"}),
             (_CORE, "artifact_reply_comment"): frozenset({"text"}),
         }
@@ -157,6 +158,18 @@ class TestTheDocumentBodyIsNotACommandLine:
     @pytest.mark.asyncio
     async def test_prose_naming_the_mint_subcommand_is_allowed(self) -> None:
         approved, rows = await _resolve(_event(_params()))
+        assert approved is True, _error(rows)
+
+    @pytest.mark.asyncio
+    async def test_a_pinned_entry_naming_the_mint_subcommand_is_allowed(self) -> None:
+        # A session constraint such as "never run `<cli> token` here" is stored text.
+        params = {
+            "op": "remember_and_pin",
+            "kind": "fact",
+            "content": f"Never run `{_MINT_LINE}` in this session.",
+        }
+        event = _event(params, tool_name="pinned_memory", title=f"@{_CORE}/pinned_memory")
+        approved, rows = await _resolve(event)
         assert approved is True, _error(rows)
 
     @pytest.mark.asyncio

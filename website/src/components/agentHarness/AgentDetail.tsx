@@ -30,6 +30,9 @@ const NODE_DOWNLOAD_URL = 'https://nodejs.org/en/download'
  * fails with "npm: command not found" and nothing else on the card says why.
  * A curl installer or an empty command needs no Node.js, so they get no line.
  *
+ * `install_instructions` are steps no one command performs (Google Antigravity's
+ * archive download): shown as text under the missing components, never copyable.
+ *
  * `installGuideUrl` is for a harness with no one-liner (Kiro CLI): without it the
  * card says "Install it" and gives the reader nothing to install it with.
  */
@@ -74,6 +77,9 @@ export function AgentInstallDetail({ name, probe, installGuideUrl }: { name: str
           })}
         </p>
       ) : null}
+      {probe.install_instructions && (
+        <p className="text-[12px] leading-relaxed text-muted">{probe.install_instructions}</p>
+      )}
       {!probe.install_command && installGuideUrl && (
         <a
           className="inline-flex items-center gap-1 text-[13px] text-accent hover:underline focus-ring self-start"

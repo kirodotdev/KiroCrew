@@ -185,9 +185,7 @@ async def _apply(client: TestClient):
     return await client.post("/api/agent-panel/dashboard/apply", json={})
 
 
-# --------------------------------------------------------------------------- #
 # 0. A save puts the page in force, as a version
-# --------------------------------------------------------------------------- #
 
 
 def _instance():
@@ -533,9 +531,7 @@ async def test_an_apply_with_nothing_staged_writes_nothing(monkeypatch, store):
     assert store.updates == []
 
 
-# --------------------------------------------------------------------------- #
 # 1. An applied page round-trips
-# --------------------------------------------------------------------------- #
 
 
 async def test_the_binding_comes_from_the_caller_and_the_body_cannot_carry_one(monkeypatch, store):
@@ -555,14 +551,8 @@ async def test_the_binding_comes_from_the_caller_and_the_body_cannot_carry_one(m
     assert store.records == {}
 
 
-# --------------------------------------------------------------------------- #
 # 2. An unchanged layout cuts no version
-# --------------------------------------------------------------------------- #
-
-
-# --------------------------------------------------------------------------- #
 # 3. An invalid package is refused with a 400-class error
-# --------------------------------------------------------------------------- #
 
 
 async def test_a_block_layout_is_saved_as_its_page(monkeypatch, store):
@@ -795,9 +785,7 @@ async def test_the_real_store_round_trips_a_valid_package(monkeypatch, tmp_path)
     assert parse_package(real.get(stored.slug).content)["bound_to"] == f"crewmate:{SLUG}"
 
 
-# --------------------------------------------------------------------------- #
 # 4. A caller the shared gate turns away saves nothing
-# --------------------------------------------------------------------------- #
 
 
 async def test_a_caller_with_no_dashboard_slot_is_refused(monkeypatch, store):
@@ -813,14 +801,8 @@ async def test_a_caller_with_no_dashboard_slot_is_refused(monkeypatch, store):
     assert store.records == {}
 
 
-# --------------------------------------------------------------------------- #
 # 5. A caller cannot save into another crewmate's panel
-# --------------------------------------------------------------------------- #
-
-
-# --------------------------------------------------------------------------- #
 # The MCP tool half
-# --------------------------------------------------------------------------- #
 
 
 def test_the_tool_is_on_the_panel_server_and_takes_no_target():
@@ -897,9 +879,7 @@ def test_the_tool_hands_back_a_refusal_whole(monkeypatch):
     assert "view.html" in out
 
 
-# --------------------------------------------------------------------------- #
 # 6. The grant equals the registration
-# --------------------------------------------------------------------------- #
 
 
 def test_the_member_grant_names_the_save_tool():
@@ -914,9 +894,7 @@ def test_the_tool_has_a_registered_argument_schema():
     assert "dashboard_save" in MCP_PANEL_SCHEMAS
 
 
-# --------------------------------------------------------------------------- #
 # 7. The verification block: an authored page is run once over a synthetic copy
-# --------------------------------------------------------------------------- #
 
 _PAGE = '<span data-dashboard-field="open_prs"></span>\n<script>window.kirocrew.fields.open_prs;</script>'
 
@@ -1611,9 +1589,7 @@ async def test_a_real_page_that_breaks_only_on_what_the_filter_rewrites_is_faile
     assert "rewrote 1 place in it, on line 3" in verification["notes"][0]
 
 
-# --------------------------------------------------------------------------- #
 # 8. What the check costs the gateway
-# --------------------------------------------------------------------------- #
 
 
 @LINUX_ONLY

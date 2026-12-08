@@ -194,23 +194,27 @@ def render(
 
     *cap* is at most :data:`INDEX_CHARS_CAP`. *omitted* is how many rules the
     budget left out; those in no named topic are counted on the "more" line.
-    ``""`` when no topic fits.
+    A topic line that does not fit is skipped and a later one may still be shown.
+    Room for the "more" line is held back only while rules remain that no shown
+    topic names, so the line, when written, always fits. ``""`` when no topic fits.
     """
     cap = min(cap, INDEX_CHARS_CAP)
-    more_room = len(_MORE_LINE.format(count=max(omitted, 0))) + 1
-    used = len(INDEX_HEADER) + more_room
+    used = len(INDEX_HEADER)
+    rest = omitted
     lines: list[str] = []
     shown: list[Topic] = []
     for topic in topics:
         line = f"- {', '.join(topic.label)}: {len(topic.keys)} rules"
-        if used + len(line) + 1 > cap:
-            break
+        left = rest - len(topic.keys)
+        reserve = len(_MORE_LINE.format(count=left)) + 1 if left > 0 else 0
+        if used + len(line) + 1 + reserve > cap:
+            continue
         used += len(line) + 1
+        rest = left
         lines.append(line)
         shown.append(topic)
     if not shown:
         return "", []
-    rest = omitted - sum(len(t.keys) for t in shown)
     if rest > 0:
         lines.append(_MORE_LINE.format(count=rest))
     return INDEX_HEADER + "\n" + "\n".join(lines), shown

@@ -20,8 +20,11 @@ const resolved = (over: Partial<SharedDecision> = {}) =>
 const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 const seen = vi.fn()
 let markSeen: (d: SharedDecision) => void = () => {}
-function Probe({ viewerId = 'p_me', cards = ['ap-1'], sessionKey = 's1' }: { viewerId?: string; cards?: string[]; sessionKey?: string }) {
-  markSeen = useResolvedElsewhere(sessionKey, true, viewerId, cards, seen)
+// The owner is one person under several ids: a local token subject and a tailnet id.
+const ME = ['p_me', 'p_me_tailnet']
+const NOBODY: string[] = []
+function Probe({ viewerIds = ME, cards = ['ap-1'], sessionKey = 's1' }: { viewerIds?: readonly string[]; cards?: string[]; sessionKey?: string }) {
+  markSeen = useResolvedElsewhere(sessionKey, true, viewerIds, cards, seen)
   // What this render has read, so a test knows the hook has seen a frame.
   const items = useSessionDecisions(sessionKey).data?.items ?? []
   return <span data-testid="read">{items.map(d => `${d.state}:${d.resolved_at}`).join(',')}</span>
@@ -73,6 +76,7 @@ describe('useResolvedElsewhere', () => {
 
   it.each([
     ['the viewer settled it', resolved({ responder: person('p_me', 'Me') })],
+    ['the viewer settled it under another of their ids', resolved({ responder: person('p_me_tailnet', 'Me') })],
     ['the gateway settled it by its approval mode', resolved({ settled_by: 'host' })],
     ['nobody is named', resolved({ responder: null })],
   ])('says nothing when %s', async (_why, item) => {
@@ -157,7 +161,7 @@ describe('useResolvedElsewhere', () => {
   })
 
   it('says nothing while the viewer is unknown', async () => {
-    mount({ viewerId: '' })
+    mount({ viewerIds: NOBODY })
     await firstRead()
     await frame(resolved())
     expect(seen).not.toHaveBeenCalled()

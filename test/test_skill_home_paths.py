@@ -10,9 +10,9 @@ fail outright.
 These tests keep the fix from silently regressing: a skill that reintroduces the
 legacy home fails here rather than at an agent's runtime.
 
-Deliberately NOT covered: production modules (e.g.
-``apps/builtins/file_explorer/server.py``) reference the legacy home on purpose,
-to migrate it and to keep detecting it. Only skill files are asserted.
+Deliberately NOT covered: production modules (e.g. ``config/paths.py``) reference
+the legacy home on purpose, to migrate it and to keep detecting it. Only skill files
+are asserted.
 """
 
 from __future__ import annotations

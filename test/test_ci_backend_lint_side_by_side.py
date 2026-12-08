@@ -32,6 +32,9 @@ STEP = "Lint and type check (flake8 and mypy, side by side)"
 RESTORE = "Restore the mypy cache (pull requests)"
 SAVE = "Save the mypy cache (main)"
 TOOLS = ("flake8", "mypy")
+#: The job's first step decides whether the diff needs the lint; every later
+#: step carries this guard (test_backend_lint_scope.py).
+_LINT_SCOPE = "steps.scope.outputs.lint == 'true'"
 #: The command line each tool is started with.
 COMMANDS = {
     "flake8": "flake8 src/kiro_crew test conftest.py xdist_budget.py",
@@ -133,7 +136,9 @@ class TestWiring:
     def test_the_step_cannot_pass_on_a_failure(self) -> None:
         step = _steps()[_index(STEP)]
         assert "continue-on-error" not in step
-        assert "if" not in step
+        # Its only condition is the job's scope decision: no status function
+        # that could run it past a failure, and no skip of its own.
+        assert step["if"] == _LINT_SCOPE
         # No `shell:` here or on the job: the script runs under GitHub's default
         # `bash -e {0}`, which is what the behaviour tests below run it with.
         assert "shell" not in step
@@ -153,8 +158,10 @@ class TestWiring:
 
     def test_the_mypy_cache_steps_keep_their_conditions_and_keys(self) -> None:
         restore, save = _steps()[_index(RESTORE)], _steps()[_index(SAVE)]
-        assert restore["if"] == "github.event_name != 'push'"
-        assert save["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+        assert restore["if"] == f"{_LINT_SCOPE} && (github.event_name != 'push')"
+        assert save["if"] == (
+            f"{_LINT_SCOPE} && (github.event_name == 'push' && github.ref == 'refs/heads/main')"
+        )
         assert restore["uses"].startswith("actions/cache/restore@")
         assert save["uses"].startswith("actions/cache/save@")
         key = (

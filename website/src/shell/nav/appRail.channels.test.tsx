@@ -39,8 +39,8 @@ describe('Channels keeps the row of the app it replaced', () => {
   })
 
   it('stands among the name-sorted app rows where the app row stood', () => {
-    const { result } = renderHook(() => useAppRailOrder([app('aws-control'), app('code-review-sage')], ON))
-    expect(ids(result.current.sortedAppGroup)).toEqual(['aws-control', 'channels', 'code-review-sage', 'projects'])
+    const { result } = renderHook(() => useAppRailOrder([app('aws-control'), app('issue-radar')], ON))
+    expect(ids(result.current.sortedAppGroup)).toEqual(['aws-control', 'channels', 'issue-radar', 'projects'])
   })
 
   it('an order the user saved with the app row still places it', () => {

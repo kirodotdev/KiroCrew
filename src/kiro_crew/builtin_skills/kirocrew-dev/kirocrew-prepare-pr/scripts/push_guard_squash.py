@@ -1,8 +1,8 @@
 """``--squash``: one commit of HEAD's tree on the base, through the message hooks.
 
-It finds the default message file and the branch being squashed, decides whether the
-repository's hooks can run, applies the commit message cleanup and the
-``prepare-commit-msg``/``commit-msg`` hooks, writes the commit with ``commit-tree`` and
+It finds the default message file and the branch being squashed, decides whether git
+or the guard itself starts the repository's hooks, applies the commit message cleanup
+and the ``prepare-commit-msg``/``commit-msg`` hooks, writes the commit with ``commit-tree`` and
 moves the branch onto it in one compare-and-swap. New work on how the squash commit is
 made goes here.
 
@@ -16,12 +16,15 @@ from __future__ import annotations
 
 import os
 import re
+import stat
+import sys
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from push_guard import (
         _HOOK_RUN_GIT,
         _MESSAGE_PREFIX,
+        HOOK_TIMEOUT_S,
         Refused,
         _ask,
         _changed,
@@ -33,9 +36,12 @@ if TYPE_CHECKING:
         _outcome,
         _refuse_unrecorded,
         _sha,
+        _top,
         _unlink,
         _write_git_file,
+        child_env,
         err,
+        run_child,
     )
     from push_guard_record import _unrecorded, record_built
 
@@ -55,32 +61,125 @@ def _branch_ref():
 
 
 def _git_version():
-    out = _ask(["git", "version"])[1]
-    match = re.search(r"(\d+)\.(\d+)", out)
+    """(major, minor) of this git, read from its own ``git version`` line.
+
+    (0, 0) when no such line names a version: that reads as older than every floor, so
+    each caller takes the path every git has, and a refusal naming the version quotes the
+    raw output instead (_hooks_runnable). The line is matched whole, so a wrapper that
+    prints its own version first is not read as git's.
+    """
+    match = re.search(r"(?m)^git version (\d+)\.(\d+)", _ask(["git", "version"])[1])
     return (int(match.group(1)), int(match.group(2))) if match else (0, 0)
 
 
 def _hooks_runnable():
-    """True when this git runs hooks by name; refuses when it cannot but hooks exist."""
+    """True when this git runs the message hooks by name; False when the guard runs them.
+
+    ``git hook run`` arrived in git 2.36. Below it, and on a git whose version cannot be
+    read (0.0), the guard starts each hook itself, as that command would (_run_hook_file).
+    Not on Windows: a hook there is a ``#!`` script that only git's own launcher can
+    start, so it refuses when one exists.
+    """
     version = _git_version()
     if version >= _HOOK_RUN_GIT:
         return True
-    # --git-path resolves through core.hooksPath (relative to this directory),
-    # so it names the hook git would run, wherever the hooks live.
-    present = [
-        name
-        for name in ("prepare-commit-msg", "commit-msg")
-        if os.path.exists(_git_paths("hooks/" + name)[0])
-    ]
-    if present:
+    if sys.platform == "win32" and any(os.path.exists(path) for path in _hook_files()):
+        which = (
+            "git {}.{}".format(*version)
+            if version != (0, 0)
+            else "this git ({!r} names no version)".format(_ask(["git", "version"])[1])
+        )
         err(
-            "REFUSED: git {}.{} cannot run the repository's commit message hooks for a "
-            "squash (git hook run needs git {}.{} or later). Upgrade git and re-run.".format(
-                *version, *_HOOK_RUN_GIT
+            "REFUSED: {} cannot run the repository's commit message hooks for a squash on "
+            "Windows (git hook run needs git {}.{} or later). Upgrade git and re-run.".format(
+                which, *_HOOK_RUN_GIT
             )
         )
         raise Refused()
     return False
+
+
+def _hook_files():
+    """The files Git for Windows would run as prepare-commit-msg and commit-msg, named
+    from this directory: each hook's path and, after it, that path plus ``.exe``.
+
+    --git-path resolves through core.hooksPath, so each names the hook git would
+    run, wherever the hooks live. A Windows git that finds no file at the path runs
+    the ``.exe`` beside it instead (find_hook's STRIP_EXTENSION), so either one is a hook.
+    """
+    paths = _git_paths("hooks/prepare-commit-msg", "hooks/commit-msg")
+    return [name for path in paths for name in (path, path + ".exe")]
+
+
+def _hook_file_env(env, git_dir, top):
+    """``env`` plus what git adds for a hook it runs: GIT_EXEC_PATH, GIT_PREFIX, its exec
+    path first on PATH, and GIT_DIR when the worktree's ``.git`` is a file (a linked
+    worktree, a submodule), where git exports the directory that file names."""
+    exec_path = _ask(["git", "--exec-path"])[1]
+    prefix = _ask(["git", "rev-parse", "--show-prefix"], raw=True)[1]
+    path = os.environ.get("PATH", os.defpath)
+    added = dict(
+        GIT_EXEC_PATH=exec_path,
+        GIT_PREFIX=os.fsdecode(prefix.rstrip(b"\n")),
+        PATH=exec_path + os.pathsep + path,
+    )
+    if not os.path.isdir(os.path.join(top, ".git")):
+        added["GIT_DIR"] = git_dir
+    return dict(env, **added)
+
+
+def _hook_path(top, hook):
+    """The hook file named as git names it from the top of the worktree, where it runs.
+
+    Taken whole from git, never rebuilt: ``core.hooksPath=sub/..`` names
+    ``sub/../commit-msg``, a path git runs as it is, and ``.`` names a bare
+    ``commit-msg``, which git looks up on PATH (_run_hook_file).
+    """
+    out = _ask(["git", "-C", top, "rev-parse", "--git-path", "hooks/" + hook], raw=True)[1]
+    return os.fsdecode(out.rstrip(b"\n"))
+
+
+def _run_hook_file(path, hook_args, env, top):
+    """Run the hook file ``path`` as ``git hook run`` does, on a git that has no such command.
+
+    From the top of the worktree, with ``$0`` as git names it there (_hook_path), stdin
+    from the null device and its output on stderr (run_child's ``hook``). A name with no
+    slash (``core.hooksPath=.``) is looked up on PATH first, as git's own launcher looks it
+    up, so a file with no ``#!`` line goes to the shell by the name found. An empty PATH
+    entry finds it in the top directory and leaves ``$0`` the bare name, as git does.
+    """
+    argv0 = executable = path
+    if not os.path.dirname(path):
+        found = _locate_in_path(path, env.get("PATH", ""), top)
+        if found:
+            # git execs the name it found, so a bare name is the hook's $0.
+            argv0 = executable = found
+    return run_child(
+        [argv0, *hook_args],
+        child_env(probe=False, extra=env),
+        HOOK_TIMEOUT_S,
+        cwd=top,
+        hook=True,
+        executable=executable,
+    )
+
+
+def _locate_in_path(name, path, top):
+    """``name`` as git's launcher finds a command with no slash (run-command.c, locate_in_PATH).
+
+    The first ``path`` entry holding a regular file of that name with its owner's execute
+    bit, spelled as git spells it: an empty entry is the working directory, ``top``, and
+    gives the bare name. None when no entry has one.
+    """
+    for entry in path.split(os.pathsep):
+        found = os.path.join(entry, name) if entry else name
+        try:
+            mode = os.stat(os.path.join(top, found)).st_mode
+        except OSError:
+            continue
+        if stat.S_ISREG(mode) and mode & stat.S_IXUSR:
+            return found
+    return None
 
 
 def _stripspace(data, comments):
@@ -120,23 +219,39 @@ def _hook_message(git_dir, message, tree):
     index = os.path.join(git_dir, "push_guard-squash-{}.index".format(os.getpid()))
     _write_git_file(path, text)
     try:
-        if _hooks_runnable():
-            env = {"GIT_INDEX_FILE": index}
-            _ask(["git", "read-tree", tree], env=env)
-            env["GIT_EDITOR"] = ":"
-            for hook, hook_args in (
-                ("prepare-commit-msg", [path, "message"]),
-                ("commit-msg", [path]),
-            ):
+        by_name = _hooks_runnable()
+        env: "dict[str, str]" = {}
+        top = "" if by_name else _top()
+        for hook, hook_args in (("prepare-commit-msg", [path, "message"]), ("commit-msg", [path])):
+            hook_file = ""
+            if not by_name:
+                # Found right before it runs, as each `git hook run` finds it: the hook
+                # before it may have installed it or moved core.hooksPath. Only an
+                # executable file is a hook, as git decides.
+                hook_file = _hook_path(top, hook)
+                if not os.access(os.path.join(top, hook_file), os.X_OK):
+                    continue
+            if not env:
+                env = {"GIT_INDEX_FILE": index}
+                _ask(["git", "read-tree", tree], env=env)
+                env["GIT_EDITOR"] = ":"
+                if not by_name:
+                    env = _hook_file_env(env, git_dir, top)
+            if by_name:
                 res = _interactive(
                     ["git", "hook", "run", "--ignore-missing", hook, "--", *hook_args], env
                 )
-                if res.timed_out or res.rc != 0:
-                    err(
-                        "REFUSED: the {} hook rejected the squash message ({}); its "
-                        "output is above. Nothing was moved.".format(hook, _outcome(res))
-                    )
-                    raise Refused()
+            else:
+                res = _run_hook_file(hook_file, hook_args, env, top)
+            if res.err:
+                # Only a hook, or git, that could not be started reports here.
+                err(res.err.decode("utf-8", "replace").rstrip())
+            if res.timed_out or res.rc != 0:
+                err(
+                    "REFUSED: the {} hook rejected the squash message ({}); its "
+                    "output is above. Nothing was moved.".format(hook, _outcome(res))
+                )
+                raise Refused()
         with open(path, "rb") as handle:
             hooked = handle.read()
     except OSError as exc:

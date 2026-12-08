@@ -22,6 +22,7 @@ from kiro_crew import cli_models
 from kiro_crew.cli_commands import _cron, _format_schedule
 from kiro_crew.config.loader import config_dir
 from kiro_crew.cron import CronSchedule, CronService
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.validation import MODEL_NAME_HINT
 
 pytestmark = pytest.mark.usefixtures("command_crons_run_here")
@@ -860,7 +861,7 @@ class TestRealStore:
         out = capsys.readouterr().out
         assert out.startswith("Added job: ")
         job_id = out.split()[2]
-        records = json.loads((config_dir() / "crons.json").read_text(encoding="utf-8"))
+        records = json.loads((config_dir() / _CRONS_FILE).read_text(encoding="utf-8"))
         jobs = records["jobs"] if isinstance(records, dict) else records
         (row,) = [j for j in jobs if j["id"] == job_id]
         assert row["script"] == f"{str(Path(script).resolve())}:run"
@@ -1057,9 +1058,10 @@ class TestModelTheBackendOffers:
         fetch = MagicMock(return_value=(_OFFERED, ""))
         monkeypatch.setattr(cli_models, "_fetch", fetch)
         script = _write_script()
-        _stored_after_add(
+        job = _stored_after_add(
             _ns(message="", every=3600, script=f"{script}:run", model="no-such-model")
         )
+        assert job.model == "no-such-model"
         fetch.assert_not_called()
 
     def test_with_no_readable_list_the_job_is_stored_as_before(self, home):

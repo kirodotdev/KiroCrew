@@ -197,3 +197,38 @@ def test_menu_items_hang_under_the_add_menu() -> None:
 )
 def test_unrelated_questions_are_no_match(query: str, lang: str) -> None:
     assert ui_index.find_ui(query, lang)["status"] == "no_match"
+
+
+@pytest.mark.parametrize(
+    ("query", "lang"),
+    [
+        ("switch this Bot to auto", "en"),
+        ("how do I switch this bot to auto", "en"),
+        ("把 Bot 切换到自动", "zh-CN"),
+    ],
+)
+def test_switching_a_bot_to_auto_opens_the_bots_own_model_field(query: str, lang: str) -> None:
+    """The Bot's own model field, not Settings > Chat > Default Model: the default
+    has no effect on a Bot that sets its own model."""
+    d = ui_index.find_ui(query, lang)
+    assert d["status"] == "ok", d
+    assert d["results"][0]["id"] == "agents.model"
+
+
+@pytest.mark.parametrize(
+    ("query", "lang"),
+    [
+        ("set the model to auto", "en"),
+        ("make the chat follow the default model", "en"),
+        ("follow the default model", "en"),
+        ("bot auto reply", "en"),
+        ("跟随默认模型", "zh-CN"),
+    ],
+)
+def test_a_question_about_something_else_does_not_open_the_bots_model_field(
+    query: str, lang: str
+) -> None:
+    """A question about the chat's model, or about a Bot but not its model, does not
+    get the Bot's model field."""
+    ids = [r["id"] for r in ui_index.find_ui(query, lang).get("results", [])]
+    assert "agents.model" not in ids

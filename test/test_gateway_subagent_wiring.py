@@ -777,3 +777,15 @@ async def test_an_orphan_dm_that_reaches_no_surface_reports_it(done: _Done) -> N
     done.state.notify.assert_called_once_with(
         "subagent", "Sub-agent orphaned by restart", "orphaned [R]"
     )
+
+
+@pytest.mark.asyncio
+async def test_an_agent_only_notice_reaches_the_agent_and_adds_no_row(done: _Done) -> None:
+    tab = MagicMock(name="tab", window_pending=False, messages=[])
+    tab._pending_subagent_failures = []
+    done.state.get_slot = MagicMock(return_value=tab)
+    notify = done.manager_kwargs["on_orphan_notify"]
+
+    assert await notify("dashboard:main", "resumed SECRET", None, visible=False) is True
+    tab.append.assert_not_called()
+    assert tab._pending_subagent_failures == ["resumed [R]"]

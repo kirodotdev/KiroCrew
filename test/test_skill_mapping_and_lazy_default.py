@@ -953,6 +953,28 @@ class TestAProjectAlwaysSkillCannotFailTheSession:
             # Visible in the prompt itself, inside the required block.
             assert f"skill_search(action='read', key='big-{n}')" in "".join(required)
 
+    def test_a_raised_project_budget_still_reads_each_body_up_to_the_per_file_cap(
+        self, tmp_path, monkeypatch, opened
+    ):
+        """``skills.project_always_budget_chars`` raises the total, not the per-file read."""
+        loader, project = _project_loader(
+            tmp_path,
+            {"large": "a" * 30_000, "small": "b" * 1_000},
+            opened=opened,
+            monkeypatch=monkeypatch,
+        )
+        required: list[str] = []
+        context = loader.get_context(
+            budget=4000,
+            project_dir=project,
+            project_body_budget=60_000,
+            required_parts_out=required,
+        )
+        delivered = "".join(required)
+        assert "b" * 1_000 in delivered
+        assert "a" * 30_000 not in delivered
+        assert "skill_search('large')" in context
+
     def test_the_warning_names_the_skill_and_the_revocable_trust_grant(
         self, tmp_path, monkeypatch, opened, caplog
     ):

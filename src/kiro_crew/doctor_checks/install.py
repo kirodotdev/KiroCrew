@@ -477,6 +477,9 @@ def _doctor_service_launch() -> None:
     # A link target is whatever its writer chose, so a path that carries a
     # control character is shown escaped; an ordinary one stays copyable.
     shown = real if real.isprintable() else render._safe_display(real)
+    if not os.path.exists(real):
+        print(f"  service runs: ⚠  {shown} (not found)")
+        return
     if checkout is None:
         print(f"  service runs: ✅ {shown}")
         return

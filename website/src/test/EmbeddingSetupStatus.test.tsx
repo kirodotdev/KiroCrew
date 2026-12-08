@@ -70,6 +70,25 @@ describe('embedding setup state', () => {
     await waitFor(() => expect(api.vectorEnableEmbeddings).toHaveBeenCalledTimes(1))
   })
 
+  // What the gateway sends after the bundled download fails: `provider` is
+  // always its legacy 'ollama' token, so `can_retry` alone says Retry helps.
+  const DOWNLOAD_FAILED = { provider: 'ollama', setup_step: 'error', download_step: 'failed', model_available: false, setup_error: 'HTTP Error 503', setup_error_code: 'model_download_failed', can_retry: true }
+
+  it('shows Retry for a failed bundled download, and Retry starts the download again', async () => {
+    vi.mocked(api.vectorEmbeddingStatus).mockResolvedValue(DOWNLOAD_FAILED as never)
+    vi.mocked(api.vectorEnableEmbeddings).mockResolvedValue({} as never)
+    renderWithProviders(<EmbeddingSetupStatus />)
+    fireEvent.click(await screen.findByRole('button', { name: /Retry/i }))
+    await waitFor(() => expect(api.vectorEnableEmbeddings).toHaveBeenCalledTimes(1))
+  })
+
+  it('shows no Retry beside a setup error the gateway says a retry cannot fix', async () => {
+    vi.mocked(api.vectorEmbeddingStatus).mockResolvedValue({ provider: 'ollama', setup_step: 'error', setup_error: 'Ollama base URL is not set', setup_error_code: 'ollama_config_invalid', can_retry: false } as never)
+    renderWithProviders(<EmbeddingSetupStatus />)
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Ollama base URL is not set'))
+    expect(screen.queryByRole('button', { name: /Retry/i })).not.toBeInTheDocument()
+  })
+
   it('shows the download with its megabytes and percent while it runs', async () => {
     vi.mocked(api.vectorEmbeddingStatus).mockResolvedValue({ provider: 'none', setup_step: 'downloading', download_step: 'downloading', bytes_downloaded: 305e6, bytes_total: 610e6 } as never)
     renderWithProviders(<EmbeddingSetupStatus />)

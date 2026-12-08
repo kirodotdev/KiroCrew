@@ -139,6 +139,7 @@ from kiro_crew.history_files import (  # noqa: F401 - facade re-exports
     _safe_key,
     _safe_mtime,
     _sessions_dir,
+    archive_segments_listed,
     archive_segments_of,
     can_hold_tab_id_index_entry,
     transcript_lock_stems,
@@ -856,7 +857,7 @@ class ConversationLog:
         return self._read_projection.read_rotated_messages(key)
 
     def chain_mid_rotation(self, key: str) -> bool:
-        """See ``HistoryReadProjection.chain_mid_rotation``."""
+        """See ``TranscriptReadProjection.chain_mid_rotation``."""
         return self._read_projection.chain_mid_rotation(key)
 
     def read_messages_chained_page(
@@ -952,8 +953,10 @@ class ConversationLog:
 
         removed = bool(deleted)
         archive_dir = _archive_dir(self._dir)
-        if archive_dir.exists():
-            for archived in archive_segments_of(archive_dir, _safe_key(key)):
+        # A linked archive is left alone, as ``delete_session`` leaves it: the
+        # unlink would land outside the session store.
+        if not platform_compat.is_link_or_junction(archive_dir):
+            for archived in archive_segments_listed(archive_dir, _safe_key(key)):
                 archived.unlink()
                 removed = True
         lock_path = self._lock_path(key)

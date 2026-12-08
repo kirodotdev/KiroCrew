@@ -23,9 +23,7 @@ from kiro_crew.wecom.client import (
     _build_subscribe_frame,
 )
 
-# ------------------------------------------------------------------
 # Helpers
-# ------------------------------------------------------------------
 
 _PROXY_VARS = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy")
 _WAIT_CEILING_S = 30
@@ -128,9 +126,7 @@ class _StalledWS(FakeWS):
         raise ConnectionResetError("Cannot write to closing transport")
 
 
-# ------------------------------------------------------------------
 # Tests: send_stream builds correct aibot_respond_msg frame
-# ------------------------------------------------------------------
 
 
 class TestSendStream:
@@ -229,9 +225,7 @@ class TestSendStream:
         assert fake_ws.sent[1]["body"]["stream"]["finish"] is True
 
 
-# ------------------------------------------------------------------
 # Tests: send_reply POSTs to response_url
-# ------------------------------------------------------------------
 
 
 class TestSendReply:
@@ -388,9 +382,7 @@ class TestSendReply:
         assert result is accepted
 
 
-# ------------------------------------------------------------------
 # Tests: inbound aibot_msg_callback dispatches to on_message
-# ------------------------------------------------------------------
 
 
 class TestInboundDispatch:
@@ -509,9 +501,7 @@ class TestInboundDispatch:
         await asyncio.sleep(0.01)
 
 
-# ------------------------------------------------------------------
 # Tests: ACK/pong handling
-# ------------------------------------------------------------------
 
 
 class TestAckPongHandling:
@@ -595,9 +585,7 @@ class TestAckPongHandling:
         assert client.stream_is_dead("stream-1") is False
 
 
-# ------------------------------------------------------------------
 # Tests: disconnected_event stops reconnection
-# ------------------------------------------------------------------
 
 
 class TestDisconnectedEvent:
@@ -627,9 +615,7 @@ class TestDisconnectedEvent:
         assert fake_ws.closed is True
 
 
-# ------------------------------------------------------------------
 # Tests: reconnect backoff timing
-# ------------------------------------------------------------------
 
 
 class TestReconnectBackoff:
@@ -665,9 +651,7 @@ class TestReconnectBackoff:
         assert sleep_calls[2] == pytest.approx(4.0)
 
 
-# ------------------------------------------------------------------
 # Tests: subscribe frame structure
-# ------------------------------------------------------------------
 
 
 class TestSubscribeFrame:
@@ -725,9 +709,7 @@ class TestThresholdClamp:
         assert c.hard_threshold_pct == 100
 
 
-# ------------------------------------------------------------------
 # Tests: malformed frames are isolated from the receive loop
-# ------------------------------------------------------------------
 
 
 class TestMalformedFrames:
@@ -826,9 +808,7 @@ class TestMalformedFrames:
         assert "type=str" in caplog.text
 
 
-# ------------------------------------------------------------------
 # Tests: log sites never emit externally-derived frame content
-# ------------------------------------------------------------------
 
 
 class TestFrameLoggingOmitsContent:
@@ -967,9 +947,7 @@ class TestStatusCallback:
         assert "dns boom" in seen[0][1]
 
 
-# ------------------------------------------------------------------
 # Tests: media upload handshake + file send
-# ------------------------------------------------------------------
 
 
 def _make_client() -> WeComClient:

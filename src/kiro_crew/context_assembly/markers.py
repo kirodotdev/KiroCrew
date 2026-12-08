@@ -96,6 +96,14 @@ UNTRUSTED_BROWSER_PAGE_FENCE_CLOSE = ">>>END_UNTRUSTED_BROWSER_PAGE"
 _BROWSER_PAGE_FENCE_OPEN_RE = _fence_marker_regex(UNTRUSTED_BROWSER_PAGE_FENCE_OPEN)
 _BROWSER_PAGE_FENCE_CLOSE_RE = _fence_marker_regex(UNTRUSTED_BROWSER_PAGE_FENCE_CLOSE)
 
+# Delimiters that wrap the message a person asked about with a chat channel's
+# message command (Discord's "Ask Kiro about this"). Another member, a bot or a
+# webhook can have written it, so it is re-sent as data inside this fence.
+UNTRUSTED_QUOTED_MESSAGE_FENCE_OPEN = "<<<UNTRUSTED_QUOTED_MESSAGE"
+UNTRUSTED_QUOTED_MESSAGE_FENCE_CLOSE = ">>>END_UNTRUSTED_QUOTED_MESSAGE"
+_QUOTED_MESSAGE_FENCE_OPEN_RE = _fence_marker_regex(UNTRUSTED_QUOTED_MESSAGE_FENCE_OPEN)
+_QUOTED_MESSAGE_FENCE_CLOSE_RE = _fence_marker_regex(UNTRUSTED_QUOTED_MESSAGE_FENCE_CLOSE)
+
 # Delimiters that wrap the origin thread's text in a Slack code channel's first
 # turn (``slack.code_channels.routing._seed_context``). Anyone in that thread
 # could have written the text. Matched head-anchored on the normalized view (the
@@ -118,6 +126,8 @@ _UNTRUSTED_FENCE_RES: tuple[re.Pattern[str], ...] = (
     _CRON_RESULT_FENCE_OPEN_RE,
     _BROWSER_PAGE_FENCE_CLOSE_RE,
     _BROWSER_PAGE_FENCE_OPEN_RE,
+    _QUOTED_MESSAGE_FENCE_CLOSE_RE,
+    _QUOTED_MESSAGE_FENCE_OPEN_RE,
 )
 
 
@@ -125,7 +135,7 @@ def _neutralize_fence_markers(text: str) -> str:
     """Replace Unicode-normalized variants of every untrusted fence in *text*.
 
     Covers the Slack code-channel seed, thread-parent, calendar-event, todo-text,
-    previous-run-result and browser-page fences, open and close. The
+    previous-run-result, browser-page and quoted-message fences, open and close. The
     shared marker matcher supplies NFKC, default-ignorable removal, and
     original-coordinate spans; the replacement remains fence-specific.
     """
@@ -476,6 +486,24 @@ _MEMORY_FRAME_RES: tuple[re.Pattern[str], ...] = (
 def neutralize_memory_frame(text: str) -> str:
     """*text* with every look-alike memory or provider-document frame neutralized."""
     return _apply_marker_spans(text, _marker_spans(text, _MEMORY_FRAME_RES, drop_controls=True))
+
+
+# The frame ``pinned_memory.render`` mints around a session's pinned memory:
+# ``[Kiro Crew pinned memory]`` ... ``[End of pinned memory]``. Not in
+# ``_STRUCTURAL_MARKER_RES``, for the member-marker reason: the post-compaction block
+# holds the genuine frame. Each entry's text is scrubbed of these before the frame is
+# minted, so an entry cannot close the block early and speak from outside it.
+_PINNED_MEMORY_FRAME_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\[\s*KIRO\s*CREW\s*PINNED\s*MEMORY\s*\]", re.IGNORECASE),
+    re.compile(r"\[\s*END\s*OF\s*PINNED\s*MEMORY\s*\]", re.IGNORECASE),
+)
+
+
+def neutralize_pinned_memory_frame(text: str) -> str:
+    """*text* with every look-alike pinned-memory frame neutralized."""
+    return _apply_marker_spans(
+        text, _marker_spans(text, _PINNED_MEMORY_FRAME_RES, drop_controls=True)
+    )
 
 
 # The frame the webhook intake (``dashboard.handlers.hooks_webhook_intake``) mints

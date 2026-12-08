@@ -99,6 +99,59 @@ class TestAcpClientStaleTurn:
         assert "Stale turn detected" in caplog.text  # real protection preserved
 
 
+@pytest.mark.asyncio
+async def test_watchdog_completion_carries_idle_time_only_for_its_turn(tmp_path, monkeypatch):
+    from kiro_crew.acp.types import EVENT_COMPLETE, JsonRpcMessage
+
+    clock = ManualClock()
+    clock.install(monkeypatch, acp_client)
+    client = AcpClient(work_dir=tmp_path)
+    client._is_process_alive = MagicMock(return_value=True)
+    client._consult_liveness_model_wait = AsyncMock(return_value=(VERDICT_DEAD, "no activity"))
+    monkeypatch.setattr(client, "_read_new_tool_results_sync", lambda: [])
+    text = JsonRpcMessage(
+        method="session/update",
+        params={
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Working"},
+            }
+        },
+    )
+    frames = [text]
+
+    async def read(*args, **kwargs):
+        if frames:
+            return frames.pop(0)
+        clock.advance(0.2)
+        return None
+
+    client._read_message = read
+
+    async def collect(req_id):
+        return [
+            event async for event in client._dispatch_events(req_id, timeout=FALLBACK_TIMEOUT_SECS)
+        ]
+
+    with patch("kiro_crew.acp.client._STALE_TURN_TIMEOUT", 0.1):
+        events = await asyncio.wait_for(collect(1), timeout=FALLBACK_TIMEOUT_SECS)
+    complete = events[-1]
+    assert complete.kind == EVENT_COMPLETE
+    assert complete.stop_reason == "end_turn"
+    assert complete.synthetic_completion is True
+    assert complete.stale_idle_secs == pytest.approx(0.2)
+    assert client._turn_done.is_set()
+
+    frames.extend([text, JsonRpcMessage(id=2, result={"stopReason": "end_turn"})])
+    events = await asyncio.wait_for(collect(2), timeout=FALLBACK_TIMEOUT_SECS)
+    complete = events[-1]
+    assert complete.kind == EVENT_COMPLETE
+    assert complete.stop_reason == "end_turn"
+    assert complete.synthetic_completion is False
+    assert complete.stale_idle_secs is None
+    assert client._turn_done.is_set()
+
+
 class TestAcpClientStaleTurnOracleGate:
     """The 90s stale-turn cutoff is oracle-gated.
 
@@ -1163,3 +1216,13 @@ class TestToolStallKeepalive:
         assert actions == []
         client._kill_process.assert_awaited_once()
         assert client._turn_done.is_set()
+
+
+@pytest.mark.parametrize("idle_secs", [95.0, None])
+def test_provider_conversion_keeps_the_watchdog_idle_time(idle_secs):
+    from kiro_crew.acp.types import EVENT_COMPLETE, AcpEvent
+    from kiro_crew.providers.acp_turns import _to_llm_event
+
+    event = AcpEvent(kind=EVENT_COMPLETE, synthetic_completion=True, stale_idle_secs=idle_secs)
+
+    assert _to_llm_event(event).stale_idle_secs == idle_secs

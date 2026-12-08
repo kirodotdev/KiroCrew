@@ -6,7 +6,8 @@ They were read from that repository's source; the module and function of each ca
 named beside it, so widening the table is a ruling, never an edit (D8, option A: the AWS
 CLI takes aws arguments only). The four bucket-hardening puts the deploy engine's
 ``_harden_bucket`` runs for that app are core's argv, not the app's, and are not on the
-table. An app declares
+table: the gateway runs them itself on a bucket the app just created
+(``AwsCliSDK.harden_bucket``, ruling D18 A). An app declares
 the entries it uses as ``"<service> <operation>"`` strings, the trust prompt lists them,
 and every call is checked against both: the table here, and the app's own live
 declaration (``apps/aws_cli_sdk.py``).

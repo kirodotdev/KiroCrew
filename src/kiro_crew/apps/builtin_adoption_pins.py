@@ -101,6 +101,17 @@ LEGACY_SLOT_KEY_PREFIXES_KEY = "legacySlotKeyPrefixes"
 _LEGACY_SLOT_KEY_PREFIX_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*-")
 _LEGACY_SLOT_KEY_PREFIX_MAX = 32
 _LEGACY_SLOT_KEY_PREFIXES_MAX = 4
+#: The optional key of a shipped row that is no limit either: the core-declared crew
+#: log entry types the built-in's own ledger writer appended to its worker slots' logs
+#: before ``ctx.chat_slots`` existed (each ``<domain>/<action>``, never an ``app:`` guest
+#: type), so the app's ``read_log(..., legacy=True)`` keeps reading the record it already
+#: holds under them (app-kit-platform.md § 41, "Crew log"). It reads only: nothing can be
+#: appended under such a type through the seam.
+LEGACY_LOG_ENTRY_TYPES_KEY = "legacyLogEntryTypes"
+_LEGACY_LOG_ENTRY_TYPE_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}/[a-z][a-z0-9_-]{0,63}")
+_LEGACY_LOG_ENTRY_TYPES_MAX = 4
+#: The optional keys of a shipped row that carry no limit and are written by hand.
+_LEGACY_ROW_KEYS = frozenset({LEGACY_SLOT_KEY_PREFIXES_KEY, LEGACY_LOG_ENTRY_TYPES_KEY})
 #: An agent-template placeholder, as ``bridges_agents`` matches one.
 PLACEHOLDER_RE = re.compile(r"\{[A-Z][A-Z0-9_]*\}")
 #: ``agent_template_values.HOST_PLACEHOLDERS``, restated because this module loads while
@@ -150,6 +161,8 @@ class AdoptionPin:
     deleted_copy: str = ""
     #: The row's :data:`LEGACY_SLOT_KEY_PREFIXES_KEY`; ``()`` when the row has none.
     legacy_slot_key_prefixes: tuple[str, ...] = ()
+    #: The row's :data:`LEGACY_LOG_ENTRY_TYPES_KEY`; ``()`` when the row has none.
+    legacy_log_entry_types: tuple[str, ...] = ()
 
     @property
     def owner_repo(self) -> tuple[str, str]:
@@ -190,17 +203,21 @@ def _row_error(row: Any, *, harness: bool = False) -> str:
         if error:
             return error
         keys.discard(DELETED_COPY_KEY)
-    legacy_prefixes = keys & {LEGACY_SLOT_KEY_PREFIXES_KEY}
-    keys -= legacy_prefixes
+    legacy_keys = keys & _LEGACY_ROW_KEYS
+    keys -= legacy_keys
     if keys != _ROW_KEYS:
         return f"keys {sorted(keys ^ _ROW_KEYS)} are unknown or missing"
     name = row["name"]
     if not isinstance(name, str) or app_name_error(name) is not None:
         return "name is not an admissible app name"
-    if legacy_prefixes:
+    if LEGACY_SLOT_KEY_PREFIXES_KEY in legacy_keys:
         error = legacy_slot_key_prefixes_error(row[LEGACY_SLOT_KEY_PREFIXES_KEY], name)
         if error:
             return f"{LEGACY_SLOT_KEY_PREFIXES_KEY}: {error}"
+    if LEGACY_LOG_ENTRY_TYPES_KEY in legacy_keys:
+        error = legacy_log_entry_types_error(row[LEGACY_LOG_ENTRY_TYPES_KEY])
+        if error:
+            return f"{LEGACY_LOG_ENTRY_TYPES_KEY}: {error}"
     frozen = row.get(DELETED_COPY_KEY)
     if isinstance(frozen, dict) and WORKER_SLOT_MODES_KEY in frozen:
         error = worker_slot_modes_error(frozen[WORKER_SLOT_MODES_KEY], name)
@@ -352,6 +369,47 @@ def legacy_slot_key_prefixes(name: str) -> tuple[str, ...]:
     return pin.legacy_slot_key_prefixes if pin is not None else ()
 
 
+def legacy_log_entry_types_error(value: Any) -> str:
+    """Why *value* is not a :data:`LEGACY_LOG_ENTRY_TYPES_KEY` list, or ``""``.
+
+    One to four distinct entry types, each ``<domain>/<action>`` in lowercase letters,
+    digits, ``_`` and ``-``: a type a core ledger writer declares. None may be an ``app:``
+    guest type, which an app already reads as its own and no row needs to name.
+    """
+    if (
+        not isinstance(value, list)
+        or not 1 <= len(value) <= _LEGACY_LOG_ENTRY_TYPES_MAX
+        or len(set(map(str, value))) != len(value)
+    ):
+        return f"is not a list of 1 to {_LEGACY_LOG_ENTRY_TYPES_MAX} distinct entry types"
+    for entry_type in value:
+        if not isinstance(entry_type, str) or not _LEGACY_LOG_ENTRY_TYPE_RE.fullmatch(entry_type):
+            return f"{entry_type!r} is not a core <domain>/<action> entry type"
+    return ""
+
+
+class PinTableUnreadable(RuntimeError):
+    """The pin table, or one app's row of it, could not be read as written."""
+
+
+def legacy_log_entry_types(name: str) -> tuple[str, ...]:
+    """The legacy crew log entry types *name*'s pin row carries; ``()`` with no row or none.
+
+    Fails closed, unlike :func:`legacy_slot_key_prefixes`: a read that silently lost the
+    types would hand the app back a record missing everything its built-in wrote, and the
+    app would fold it as the whole. So :class:`PinTableUnreadable` is raised when the table
+    could not be read (absent, unreadable, an unknown schema or a malformed list) and when
+    a row naming *name* was dropped as invalid or duplicated.
+    """
+    table = load_adoption_pins()
+    if getattr(table, "readable", False) is not True:
+        raise PinTableUnreadable("the adoption pin table could not be read")
+    if name in getattr(table, "dropped", frozenset()):
+        raise PinTableUnreadable(f"the adoption pin row for {name!r} could not be read")
+    pin = table.get(name)
+    return pin.legacy_log_entry_types if pin is not None else ()
+
+
 def placeholder_spellings_error(value: Any) -> str:
     """Why *value* is not a :data:`PLACEHOLDER_SPELLINGS_KEY` map, or ``""``.
 
@@ -422,27 +480,57 @@ def frozen_limit_input(pin: AdoptionPin | None, key: str) -> Any:
     return copy.deepcopy(_frozen_document(pin.deleted_copy).get(key))
 
 
-def parse_adoption_pins(document: Any, *, harness: bool = False) -> dict[str, AdoptionPin]:
+class PinTable(dict[str, AdoptionPin]):
+    """The validated rows by app name, and whether the table itself read as written.
+
+    A ``dict`` of :class:`AdoptionPin` to every caller that only looks a row up.
+    ``readable`` is ``False`` when the table was absent or could not be read as a pins
+    document at all, and ``dropped`` names every row that was dropped as invalid or
+    duplicated, so a reader that must not take a missing row for no row
+    (:func:`legacy_log_entry_types`) can tell the two apart.
+    """
+
+    def __init__(
+        self,
+        pins: dict[str, AdoptionPin] | None = None,
+        *,
+        readable: bool = False,
+        dropped: frozenset[str] = frozenset(),
+    ) -> None:
+        super().__init__(pins or {})
+        self.readable = readable
+        self.dropped = dropped
+
+
+def _row_name(row: Any) -> str:
+    """The ``name`` a dropped *row* spelled, or ``""``."""
+    name = row.get("name") if isinstance(row, dict) else None
+    return name if isinstance(name, str) else ""
+
+
+def parse_adoption_pins(document: Any, *, harness: bool = False) -> PinTable:
     """Validate a parsed pins document. Never raises; a bad row is dropped and logged.
 
     *harness* admits :data:`_HARNESS_ARCHIVE_KEY`; the shipped table never has it.
     """
     if not isinstance(document, dict) or document.get("schemaVersion") != SCHEMA_VERSION:
         logger.error("adoption pins: unknown schema; no app is adopted")
-        return {}
+        return PinTable()
     rows = document.get("pins")
     if not isinstance(rows, list):
         logger.error("adoption pins: 'pins' is not a list; no app is adopted")
-        return {}
+        return PinTable()
     if len(rows) > MAX_PINS:
         logger.error("adoption pins: %d rows exceed the cap of %d", len(rows), MAX_PINS)
-        return {}
+        return PinTable()
     valid: dict[str, AdoptionPin] = {}
     duplicated: set[str] = set()
+    dropped: set[str] = set()
     for index, row in enumerate(rows):
         error = _row_error(row, harness=harness)
         if error:
             logger.error("adoption pins: row %d dropped: %s", index, error)
+            dropped.add(_row_name(row))
             continue
         name = row["name"]
         if name in valid or name in duplicated:
@@ -464,27 +552,29 @@ def parse_adoption_pins(document: Any, *, harness: bool = False) -> dict[str, Ad
                 json.dumps(row[DELETED_COPY_KEY], sort_keys=True) if DELETED_COPY_KEY in row else ""
             ),
             legacy_slot_key_prefixes=tuple(row.get(LEGACY_SLOT_KEY_PREFIXES_KEY) or ()),
+            legacy_log_entry_types=tuple(row.get(LEGACY_LOG_ENTRY_TYPES_KEY) or ()),
         )
     for name in sorted(duplicated):
         logger.error("adoption pins: %r is pinned more than once; every row dropped", name)
-    return valid
+    return PinTable(valid, readable=True, dropped=frozenset(dropped | duplicated) - {""})
 
 
 @functools.lru_cache(maxsize=1)
-def load_adoption_pins() -> dict[str, AdoptionPin]:
+def load_adoption_pins() -> PinTable:
     """The validated pin table, read once per process (the wheel file is immutable).
 
-    The :data:`HARNESS_PINS_ENV` table when that is set, else the shipped one.
+    The :data:`HARNESS_PINS_ENV` table when that is set, else the shipped one. An absent
+    or unreadable table is an empty one that is not ``readable``.
     """
     override = os.environ.get(HARNESS_PINS_ENV, "")
     path = Path(override) if override else _PINS_PATH
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {}
+        return PinTable()
     except (OSError, UnicodeError, ValueError) as exc:
         logger.error("adoption pins unreadable (%s); no app is adopted", exc)
-        return {}
+        return PinTable()
     return parse_adoption_pins(document, harness=bool(override))
 
 

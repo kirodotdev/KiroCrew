@@ -128,6 +128,34 @@ class TestOnlyTheOwnerAnswersTheCard:
         fut.cancel()
 
     @pytest.mark.asyncio
+    async def test_a_launch_steer_leaves_the_card_open(self, tmp_path, monkeypatch, _patch_sel):
+        """The owner's dashboard sent it, but software wrote its words: the card
+        waits for the owner's own click, and the steer is still delivered."""
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        state = _make_state(tmp_path)
+        state.broadcast_ws = MagicMock()
+        slot = _running_slot(state)
+        fut = _open_approval(slot)
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat",
+                json={
+                    "slot": "test",
+                    "message": "do X instead",
+                    "steer": True,
+                    "launch_origin": "software",
+                },
+            )
+            assert resp.status == 200
+            assert (await resp.json()).get("steered") is True
+
+        slot._acp_client.steer.assert_awaited_once_with("do X instead")
+        assert not fut.done()
+        assert _resolved_frames(state) == []
+        fut.cancel()
+
+    @pytest.mark.asyncio
     async def test_non_owner_person_steer_leaves_the_card_open(
         self, tmp_path, monkeypatch, _patch_sel
     ):

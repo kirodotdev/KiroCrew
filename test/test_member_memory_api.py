@@ -708,6 +708,17 @@ async def test_invalid_source_or_destination_never_writes(env, source, target):
 
 
 @pytest.mark.asyncio
+async def test_a_repeated_selection_is_refused_before_any_copy(env):
+    env.tiers[""].set_semantic("project.database", "PostgreSQL", 1.0, "user_explicit")
+    item = {"kind": "fact", "id": "project.database"}
+    response = await memory_member.api_memory_seed(
+        request(env, body=seed_body(item, item), owner=True)
+    )
+    assert response.status == 400
+    assert env.tiers["member-alice"].get_all_semantic() == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "last",
     [

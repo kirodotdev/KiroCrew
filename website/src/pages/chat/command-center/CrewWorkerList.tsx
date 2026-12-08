@@ -15,7 +15,8 @@ import { normalizeRunSessionKey } from '../../../components/workflows/runModel'
 import { openPanelView } from '../../../hooks/usePanelTabs'
 import { ChevronLeft } from 'lucide-react'
 import { useCrewBack } from '../../../components/crew/useCrewBack'
-import { crewRouteNotServed, liveCrewWorkers, mergeCrewWorkers } from '../../../lib/crewWorkers'
+import { crewRouteNotServed, liveCrewWorkerRows, liveCrewWorkers, mergeCrewWorkers } from '../../../lib/crewWorkers'
+import { shallowEqual } from 'react-redux'
 import { CREW_CLOSED_PAGE, crewWorkersGapMs, readCrewWorkers, showOlderCrewWorkers } from '../../../lib/crewWorkersPoll'
 import { crewModeRoot, crewRootOf, runsCrewMode } from '../../../lib/crewMode'
 import ConductorModeCrewPanel from './ConductorModeCrewPanel'
@@ -180,8 +181,8 @@ export function useCrewWorkers(root: string, active: boolean) {
 /** A root's OPEN workers from the slot store, shaped as worker-list rows
  *  (`liveCrewWorkers`): the part of the list that needs no route. */
 export function useLiveCrewWorkers(root: string): CrewWorker[] {
-  const slots = useAppSelector(s => s.dashboard.slots)
-  return useMemo(() => liveCrewWorkers(slots, root), [slots, root])
+  const rows = useAppSelector(s => liveCrewWorkerRows(s.dashboard.slots, root), shallowEqual)
+  return useMemo(() => liveCrewWorkers(rows, root), [rows, root])
 }
 
 /** One root's workers for its session-list summary and the breadcrumb: the same
@@ -194,6 +195,8 @@ export function useCrewWorkerSummary(root: string): {
   paused: boolean
   /** The root's own pause stands: `paused`, less a root a Resume released. */
   rootPaused: boolean
+  /** When the pause record began, while `rootPaused`; '' otherwise. */
+  pausedAt: string
   /** The last list a read gave, kept through a failed poll (the cache's data),
    *  with the open live rows the store carries on its own. */
   lastWorkers: CrewWorker[] | undefined
@@ -215,7 +218,8 @@ export function useCrewWorkerSummary(root: string): {
   // A route the gateway does not serve is no data, not a failed read: the row
   // shows what the live rows say and raises no notice.
   const failed = query.isError && !routeNotServed(query.error)
-  return { workers: failed ? (live.length ? live : undefined) : lastWorkers, failed, savedTitle, lastWorkers, paused: !!query.data?.paused, rootPaused: !!query.data?.paused && !query.data.paused.root_released, closedOmitted: query.data?.closed_omitted ?? 0 }
+  const rootPaused = !!query.data?.paused && !query.data.paused.root_released
+  return { workers: failed ? (live.length ? live : undefined) : lastWorkers, failed, savedTitle, lastWorkers, paused: !!query.data?.paused, rootPaused, pausedAt: rootPaused ? query.data?.paused?.paused_at || '' : '', closedOmitted: query.data?.closed_omitted ?? 0 }
 }
 
 /** Open one of a root's sessions -- a worker, or the root itself -- in the main

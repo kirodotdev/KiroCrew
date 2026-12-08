@@ -415,6 +415,25 @@ async def test_a_cancelled_run_writes_nothing(harness: _Harness) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_cancelled_run_sends_no_failure_alert(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cancel's kill makes the turn raise, but the user stopped it: nothing alerts or counts."""
+    harness.ending = "killed"
+    svc = await harness.service()
+    job = harness.job()
+    bells = MagicMock(wraps=harness.state.notify)
+    monkeypatch.setattr(harness.state, "notify", bells)
+
+    await harness.run(svc, job, teardown="cancel")
+
+    assert harness.handled.is_set(), "the killed turn never reached its failure handler"
+    harness.gw._deliver_failure_alert.assert_not_awaited()
+    assert not [c for c in bells.call_args_list if "Job failed" in str(c)], bells.call_args_list
+    assert job.consecutive_failures == 0
+
+
+@pytest.mark.asyncio
 async def test_a_hidden_jobs_failed_run_writes_nothing(harness: _Harness) -> None:
     harness.ending = "error"
     svc = await harness.service()

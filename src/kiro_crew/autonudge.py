@@ -602,6 +602,9 @@ class AutoNudgeService:
         # the durable row until the dependent worker has been archived.
         self._maintenance_quiescing: set[str] = set()
         self._maintenance_quiesce_events: dict[str, asyncio.Event] = {}
+        # Mutations waiting on each loop's quiesce Event; the last one out drops an
+        # Event no quiesce set (autonudge_service.maintenance._leave_quiesce_wait).
+        self._maintenance_quiesce_waiters: dict[str, int] = {}
         # Set by _load() when persisted state is repaired in memory so start()
         # flushes the correction before any loop can re-arm.
         self._store_dirty = False
@@ -1457,6 +1460,7 @@ class AutoNudgeService:
     _apply_staged_monitor = _monitor_records._apply_staged_monitor
     _persist_staged_monitor_locked = _monitor_records._persist_staged_monitor_locked
     apply_monitor_probe = _monitor_records.apply_monitor_probe
+    align_monitor_budget_clock = _monitor_records.align_monitor_budget_clock
     stop_monitor_if_budget_exhausted = _monitor_records.stop_monitor_if_budget_exhausted
     _set_monitor_deadline = _monitor_records._set_monitor_deadline
     stop_monitor = _monitor_records.stop_monitor

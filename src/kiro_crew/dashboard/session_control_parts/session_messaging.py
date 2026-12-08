@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 import unicodedata
 import uuid
 from collections.abc import Awaitable, Callable
@@ -48,6 +49,7 @@ from kiro_crew.dashboard.session_control_parts.target_authorization import (
 )
 from kiro_crew.sel import sel
 from kiro_crew.validation import (
+    BROADCAST_DELIVERY_BUDGET_SECS,
     BROADCAST_TARGET_ALLOWANCE_SECS,
     MAX_BROADCAST_TARGETS,
     MAX_LONG_STRING,
@@ -1027,6 +1029,12 @@ BROADCAST_MODES = ("queue", "steer")
 #: each need different caller guidance. See :func:`broadcast_to_targets`.
 BROADCAST_TIMEOUT_CODE = "delivery_timeout"
 
+#: The refusal code of a target the broadcast never started, because
+#: ``BROADCAST_DELIVERY_BUDGET_SECS`` had less than one per-target allowance left
+#: when its turn came.
+#: Nothing was handed to that target, so the row says sending to it again is safe.
+BROADCAST_OUT_OF_TIME_CODE = "broadcast_out_of_time"
+
 
 _TIMEOUT_RETAINED = "retained"
 
@@ -1097,6 +1105,20 @@ def _too_many_targets(count: int) -> SessionControlError:
     )
 
 
+def _out_of_time_row(target: str) -> dict[str, Any]:
+    """The row of a target the broadcast never started: its caller's budget ran out."""
+    return {
+        "target": target,
+        "ok": False,
+        "not_sent": True,
+        "code": BROADCAST_OUT_OF_TIME_CODE,
+        "error": (
+            "not sent: the broadcast ran out of time before this target's turn, so "
+            "nothing was handed to it. Sending to it again is safe"
+        ),
+    }
+
+
 async def broadcast_to_targets(
     state: "DashboardState",
     *,
@@ -1158,7 +1180,17 @@ async def broadcast_to_targets(
     absence cannot reconstruct delivery history. A target whose slot disappeared
     or was replaced also gets an unknown row. None of the rows claims delivery or
     certain execution.
+
+    The whole fan-out also runs inside ``BROADCAST_DELIVERY_BUDGET_SECS``, counted
+    from when this call starts. A full audience of slow targets takes ``cap x
+    allowance`` seconds, longer than the MCP tool call that asked for it lives, and
+    a call cut off there returns no report, so its caller's retry delivers to every
+    target again. So a target is started only while a whole allowance is left in
+    the budget; the targets left when it runs out each get a
+    ``broadcast_out_of_time`` row. Nothing was handed to them, so those rows say
+    sending to them again is safe.
     """
+    started_at = time.monotonic()
     if mode not in BROADCAST_MODES:
         raise SessionControlError(
             f"mode must be one of {', '.join(BROADCAST_MODES)}",
@@ -1288,7 +1320,11 @@ async def broadcast_to_targets(
     timeout_prompt = _SEND_PROVENANCE.format(
         caller=caller_key or "unknown", via=BROADCAST_VIA
     ) + _neutralize_send_provenance(sanitize_outbound(body))
-    for name in audience:
+    for index, name in enumerate(audience):
+        elapsed = time.monotonic() - started_at
+        if BROADCAST_DELIVERY_BUDGET_SECS - elapsed < BROADCAST_TARGET_ALLOWANCE_SECS:
+            results.extend(_out_of_time_row(unsent) for unsent in audience[index:])
+            break
         try:
             timeout_slot = _resolve_slot(state, name)
         except SessionControlError:

@@ -27,8 +27,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from windows_sim import read_sharing_violation, read_text_sharing_violation
 
-from kiro_crew import kiro_cli
+from kiro_crew import atomic_write, kiro_cli
 from kiro_crew.acp import client as client_mod
 from kiro_crew.acp.session_handle import AcpRuntimeDead
 from kiro_crew.acp.transport_errors import AcpError, AcpProcessDied
@@ -686,6 +687,27 @@ def test_an_unreadable_record_is_no_verdict(refusal, pinned):
     assert refusal.recorded_start_verdict(pinned) is None
     refusal.remember_start_verdict(pinned, False)
     assert refusal.recorded_start_verdict(pinned) is False
+
+
+def test_a_record_that_cannot_be_read_is_not_written_over(refusal, tmp_path, pinned, monkeypatch):
+    other = tmp_path / "other-kiro-cli"
+    other.write_text("#!/bin/sh\n", encoding="utf-8")
+    refusal.remember_start_verdict(str(other), False)
+    before = refusal._start_record_path().read_bytes()
+    monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+    # Held open by another program for longer than the read retry waits.
+    name = refusal._start_record_path().name
+    with (
+        read_sharing_violation(match=name, times=10_000),
+        read_text_sharing_violation(match=name, times=10_000),
+    ):
+        assert refusal.recorded_start_verdict(str(other)) is None
+        refusal.remember_start_verdict(pinned, True)
+    assert refusal._start_record_path().read_bytes() == before
+    # Once the hold ends, the new verdict is kept beside the other binary's.
+    refusal.remember_start_verdict(pinned, True)
+    assert refusal.recorded_start_verdict(str(other)) is False
+    assert refusal.recorded_start_verdict(pinned) is True
 
 
 _V3_HELP = "Usage: kiro-cli acp [OPTIONS]\n  --agent-engine <ENGINE>  [possible values: v2, v3]\n"

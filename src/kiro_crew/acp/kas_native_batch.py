@@ -52,6 +52,7 @@ def native_batch(
     mounted_out: list[str] | None = None,
     own_agents: Callable[[], tuple[list[dict[str, Any]], str]] | None = None,
     spec_dir: Path | None = None,
+    mount_nothing: bool = False,
 ) -> list[dict[str, Any]]:
     """The session's batch: its own entries, then its targets, own agents denied.
 
@@ -62,9 +63,12 @@ def native_batch(
     *own_agents* projects the person's own agents
     (``project_subagent_targets(every_agent=True)``); only an accepted engine
     mount calls it. *spec_dir* is the folder *parent_spec* was read from.
+    *mount_nothing* (a run that requires a harness guarantee) skips the engine
+    mount and the as-kiro-cli read, whatever the config says: the session's own
+    entry keeps only what its spec projected.
     """
     batch = [*custom_agents, *targets]
-    if agents_dir is not None:
+    if agents_dir is not None and not mount_nothing:
         from kiro_crew.acp import kas_engine_subagents as engine
         from kiro_crew.config.loader import KiroCrewConfig
 

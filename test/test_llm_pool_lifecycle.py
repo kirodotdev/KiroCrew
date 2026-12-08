@@ -33,9 +33,7 @@ from kiro_crew.knowledge.llm_pool import (
 )
 from kiro_crew.testing.wait import async_wait_until, await_until
 
-# ---------------------------------------------------------------------------
 # Tests: idle-TTL config reader
-# ---------------------------------------------------------------------------
 
 
 class TestIdleTtlConfig:
@@ -83,9 +81,7 @@ class TestIdleTtlConfig:
             assert _get_idle_ttl() == DEFAULT_IDLE_TTL_SECS
 
 
-# ---------------------------------------------------------------------------
 # Tests: idle-TTL reaper (scale-to-zero)
-# ---------------------------------------------------------------------------
 
 
 class TestIdleReaper:
@@ -266,9 +262,7 @@ class TestIdleReaper:
         assert all(not w.is_alive() for w in workers)
 
 
-# ---------------------------------------------------------------------------
 # Tests: conversation recycling (billed auto-compaction avoidance)
-# ---------------------------------------------------------------------------
 
 
 class _PctWorker(Worker):

@@ -120,6 +120,16 @@ class TestParseOlderThan:
         with pytest.raises(rt.PodError, match="invalid --older-than"):
             pod_cli._parse_older_than(spec)
 
+    @pytest.mark.parametrize("spec", ["3d", "12h", "30m", "45s"])
+    def test_the_pattern_judges_the_whole_value(self, spec: str) -> None:
+        """The pattern ends in `$`, which alone lets a trailing newline through.
+
+        The caller strips first, so this pins the pattern, not a reachable input.
+        """
+        assert pod_cli._OLDER_THAN_RE.fullmatch(spec)
+        assert pod_cli._OLDER_THAN_RE.fullmatch(spec + "\n") is None
+        assert pod_cli._parse_older_than(spec + "\n") == pod_cli._parse_older_than(spec)
+
     def test_the_digit_cap_keeps_the_timestamp_arithmetic_finite(self) -> None:
         """An unbounded count (a 400-digit day value) survives int arithmetic
         but overflows the float timestamp subtraction in _prune with an

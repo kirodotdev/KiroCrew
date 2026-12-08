@@ -112,8 +112,10 @@ def test_with_no_provider_the_member_selector_answers(monkeypatch):
     monkeypatch.setattr(crewmate_harness, "crewmate_backend_pin", lambda config, key: pin)
     seen: list[Any] = []
 
-    def select(sk, member, default, *, backend_override=None, crew_backend=None):
-        assert backend_override is None
+    def select(
+        sk, member, default, *, backend_override=None, crew_backend=None, required_pick=None
+    ):
+        assert backend_override is None and required_pick is None
         seen.append(crew_backend)
         return default
 

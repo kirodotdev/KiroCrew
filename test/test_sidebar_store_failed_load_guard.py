@@ -205,7 +205,7 @@ async def test_tag_boards_still_unreadable_at_write_refuses_then_recovers(
 
 
 @pytest.mark.asyncio
-async def test_tag_boards_reread_keeps_malformed_columns_and_prunes_missing_tags(
+async def test_tag_boards_reread_keeps_malformed_columns_and_hides_missing_tags(
     cfg, tmp_path, monkeypatch
 ) -> None:
     (cfg / "tags.json").write_text(json.dumps(_TAGS), encoding="utf-8")
@@ -220,7 +220,9 @@ async def test_tag_boards_reread_keeps_malformed_columns_and_prunes_missing_tags
         resp = await client.post("/api/chat/tag-columns", json={"name": "C2"})
         assert resp.status == 201, await resp.text()
     rows = json.loads((cfg / "tag_boards.json").read_text(encoding="utf-8"))
-    assert [rows[0]["id"], rows[0]["tag_ids"], rows[-1]] == ["c1", ["t-a"], stray]
+    # The unlisted id is hidden from the column, not dropped from disk.
+    assert [rows[0]["id"], rows[0]["tag_ids"], rows[-1]] == ["c1", ["t-a", "gone"], stray]
+    assert state._tag_boards[0]["tag_ids"] == ["t-a"]
 
 
 @pytest.mark.asyncio

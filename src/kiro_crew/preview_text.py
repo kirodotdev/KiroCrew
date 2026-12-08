@@ -1,7 +1,7 @@
 """Markdown → plain-text stripping for one-line UI previews.
 
 The sidebar/session-list preview (`last_message` in slot ``to_dict()`` and
-``HistoryLog.last_message_preview``) is a single truncated line rendered as
+``ConversationLog.last_message_preview``) is a single truncated line rendered as
 plain text — raw markdown markers (``**bold**``, ``` ```diff `` fences, link
 syntax) read as noise there. This helper strips markdown down to readable
 plain text, Slack/Telegram-preview style, WITHOUT rendering it.
@@ -164,6 +164,34 @@ def drop_format_chars(text: str) -> str:
         return text
     drop = {ord(ch): None for ch in set(text) if unicodedata.category(ch) == "Cf"}
     return text.translate(drop) if drop else text
+
+
+def hidden_invisible_assistant_row(row: dict, *, steer_chip: bool = True) -> bool:
+    """Mirrors ``isHiddenInvisibleAssistantRow`` in ``website/src/utils/invisibleText.ts``.
+
+    An assistant row with no file changes whose content and every variant are only
+    format characters or whitespace, as a quiet monitor-loop cycle's bare U+200B reply.
+    *steer_chip* is that call's ``steerChip``: False strips steering acks first, for a
+    surface that draws no Steered chip.
+    """
+    if row.get("role") != "assistant":
+        return False
+    meta = row.get("meta")
+    changes = meta.get("file_changes") if isinstance(meta, dict) else None
+    if isinstance(changes, list) and changes:
+        return False
+
+    def empty(text: object) -> bool:
+        if not isinstance(text, str):
+            return False
+        return not drop_format_chars(text if steer_chip else strip_steering_acks(text)).strip()
+
+    variants = row.get("variants")
+    if isinstance(variants, list) and any(
+        isinstance(v, dict) and not empty(v.get("content") or "") for v in variants
+    ):
+        return False
+    return empty(row.get("content") or "")
 
 
 def clip_preview(text: str, limit: int) -> str:

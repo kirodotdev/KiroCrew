@@ -161,6 +161,16 @@ finished runs: the newest 50 from the last day. Dismissing a card is recorded
 durably, so it stays dismissed after a restart. A dismissal that answers HTTP 503
 `dismissal_unwritable` could not be saved, and the card may come back.
 
+A planned restart, or a stop whose next start runs another build (an update),
+records the sub-agent runs it cuts off; a crash records nothing. On the next start,
+each recorded run whose conversation survived continues the way `spawn_continue`
+would, with its own model and turn limit, when its parent chat's tab was restored.
+The run is told its last tool call may not have finished. Only the parent agent is
+told, with the new run id, so it tracks that run instead of starting the work
+again. A finished, stopped or parentless run, one with a live child of its own,
+one on a shared crew, and one already resumed twice in the last day get the usual
+interrupted-run notice with its `spawn_continue` hint instead.
+
 ## Limits
 
 - **Max concurrent**: free memory bounds how many start (each start must leave `agent.spawn_min_memory_gb` free); the count is a high ceiling, `agent.subagent_auto_max` = 32 by default (`agent.max_subagents = 0`); set a positive integer (3 or more) to pin a fixed cap. See [dynamic-subagent-sizing.md](dynamic-subagent-sizing.md)
@@ -300,6 +310,42 @@ than they name: `rm \| .*` refuses every shell command (the agent may then have
 no shell tool at all), `rm [|] .*` every command
 matching `rm * *`, and `rm .*|shred +x` every command matching `rm *` or `shred *x`.
 The chat's notice says what each refuses.
+
+## An agent that can't be used from this chat
+
+On KAS, an agent whose file lists other agents under
+`toolsSettings.subagent.availableAgents` can hand them work inside its own chat.
+When a chat starts and one of those agents cannot be used that way because of its
+hooks, the chat says so: "reviewer can't be used from this chat: this chat doesn't
+run all of its preToolUse hooks. Open a new chat session with reviewer instead."
+
+**Why hooks keep an agent out.** In a chat, Kiro Crew runs the hooks of the agent
+the chat runs, on every tool call made there. An agent that is handed work in that
+chat makes its calls there too, so the hooks in its own file would not run. Rather
+than run it without them, Kiro Crew leaves it out.
+
+**What to do.** Any one of these:
+
+- Open a new chat session with that agent. Its own hooks run there.
+- Have the chat's agent start it with `spawn_run`. It then runs in a session of its
+  own, with its own hooks and limits.
+- To use it inside this chat: give the chat's agent the same `preToolUse` hooks.
+  Copy each `preToolUse` entry of the other agent's file into the chat agent's
+  file unchanged (same `matcher`, `command` and `timeout_ms`), in the same order.
+  The chat then runs those hooks on the other agent's calls as well, so it can be
+  used from the chat. Both files must be in your own agents folder,
+  `~/.kiro/agents/`. An agent from a project's `.kiro/agents/` folder can't be
+  used this way: Kiro Crew checks a project file's hooks as project hooks, so
+  they don't count as the same entry as a hook in your own folder. This works
+  only when the other agent has
+  no hook on another event (`postToolUse`, `stop`, `agentSpawn`,
+  `userPromptSubmit`): those run only
+  in a chat of its own. Where a security policy lists the hooks that may run, it
+  must allow the other agent's hooks under that agent's own name too. Start a new
+  chat session after the change.
+
+Hooks from the Hooks page and from `~/.kiro/hooks` run for every agent in every
+chat, so they never keep an agent out.
 
 ## Named Agents
 

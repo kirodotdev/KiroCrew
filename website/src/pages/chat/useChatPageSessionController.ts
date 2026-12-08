@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
+import { flushSync } from 'react-dom'
 import { autoOpenRows, runsConductor } from '../../lib/crewMode'
 import { yieldToMain } from '../../lib/yieldToMain'
 import { unwrapResult } from '@reduxjs/toolkit'
@@ -33,17 +34,16 @@ import { PANE_SLOT_HINT_PARAM, relayActiveSlotToParent } from '../../lib/paneLas
 import { withoutSpentCrewLink } from '../../lib/crewDeepLink'
 import { shouldReplaceSessionUrl, popMaySwitchSession } from '../../utils/sessionUrlHistory'
 import { sessionShortNameFrom, shortNameMatches, type ShortNameMatch } from '../../utils/sessionKeys'
-import { toSlug } from '../../utils/shareUrl'
 import { focusComposer } from './composerFocus'
 import { closedOutsideHere, sharedCrewInUse, slotLineage } from './closedOutsideHere'
+import { firstChatFallback, useSharedCrewLanding } from './sharedCrewLanding'
+import { addressedFirstPick, chatPathSegment, sessionAddressSlug } from './chatPathSegment'
 import { useLaunchedDraftDiscard } from './useLaunchedDraftDiscard'
+import { resumeClosedLink, type LinkJump } from './resumeClosedLink'
+import { useUrlSidCloseHolds } from './useUrlSidCloseHolds'
 import { PENDING_OPEN_LEASE_MS, resumeStillOpening } from '../../store/chatSlice'
-import { isUntitledSession } from '../../utils/sessionDisplayTitle'
 
-/** Read a URL-derived key from the close-hold record without traversing its prototype. */
-export function closeHoldForUrl<T>(closing: Record<string, T>, key: string | null): T | undefined {
-  return key && Object.prototype.hasOwnProperty.call(closing, key) ? closing[key] : undefined
-}
+export { closeHoldForUrl } from './useUrlSidCloseHolds'
 // How long after the not-found deadline a slots frame may still be treated as
 // the gateway finishing its restore. The deadline itself is 5s; the recovery
 // path exists for gateway restarts and large session restores, which settle on
@@ -287,8 +287,13 @@ export function useChatPageSessionController({
   // reads it. The strip adds `?sid=<key>` on mount, but the router commits that
   // in a transition, so this mount can see the slot list first: reading only
   // `?sid=` there opened the default chat and then stripped the strip's `?sid=`.
+  // A sid-less `/chat/<segment>` mount: a key or short name is the `?sid=` it
+  // stands for (written into the address below); any other segment is kept for
+  // the first pick, which spends it.
+  const pathSegmentRef = useRef(noUrlSync ? null : chatPathSegment(locationPathname, searchParams))
   const initialSidRef = useRef(noUrlSync ? null : (searchParams.get('sid') || searchParams.get('slot')
-    || matchPath('/embed/chat/:slug', locationPathname)?.params.slug || null))
+    || matchPath('/embed/chat/:slug', locationPathname)?.params.slug || pathSegmentRef.current?.sid || null))
+  const addressSegmentRef = useRef(pathSegmentRef.current?.segment ?? null)
   // The active slot as of MOUNT. Redux outlives this component, so `activeSlot`
   // being set says nothing about whether the USER chose it during this visit —
   // only a change away from this snapshot does.
@@ -301,6 +306,7 @@ export function useChatPageSessionController({
   const deepLinkPendingRef = useRef(!!initialSidRef.current && initialSidRef.current !== activeSlot)
   const initialMsgRef = useRef(searchParams.get('msg'))
   const initialMidRef = useRef(searchParams.get('mid'))
+  const linkJumpRef = useRef<LinkJump | null>(initialMsgRef.current && initialSidRef.current ? { sid: initialSidRef.current, ts: initialMsgRef.current, mid: initialMidRef.current ?? undefined } : null)
   const initialNewRef = useRef(searchParams.get('new') === '1')
   const newRequestConsumedRef = useRef(false)
   const appDraftAgentRef = useRef<string | undefined>(undefined)
@@ -411,6 +417,15 @@ export function useChatPageSessionController({
    *  entry naming the closing `sid`, standing under the `landing` session the
    *  close switched to. Per-mount, cleared once the URL moves off that sid. */
   const closeLandingRef = useRef<{ sid: string; landing: string } | null>(null)
+  useEffect(() => {
+    const sid = pathSegmentRef.current?.sid
+    if (!sid) return
+    // The same `?sid=` the embed tab strip writes for `/embed/chat/<key>`, so the
+    // URL writer and the first pick read the link as every `?sid=` link.
+    const next = new URLSearchParams(searchParams)
+    next.set('sid', sid)
+    navigate({ pathname: locationPathname, search: `?${next}`, hash: locationHash }, { replace: true })
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
   const [sidError, setSidError] = useState('')
   const [newSlotFailed, setNewSlotFailed] = useState(false)
   // The slot the `conductor=1` failure notice speaks for, and the text it was
@@ -559,9 +574,13 @@ export function useChatPageSessionController({
       // Keep the failed window on its blank-session surface. Clearing only the
       // ref lets the auto-select effect silently fall back to an older session,
       // which makes a failed "New Window" look as if it copied that session.
+      // The failure commits before the ref clears: a render landing between the
+      // two (a query answering) would see neither guard and run that fallback.
+      flushSync(() => {
+        setNewSlotFailed(true)
+        setSidError(i18nT('pages.chatPage.could_not_start_a_new_session'))
+      })
       newSessionRef.current = false
-      setNewSlotFailed(true)
-      setSidError(i18nT('pages.chatPage.could_not_start_a_new_session'))
     },
   })
   useEffect(() => {
@@ -729,59 +748,7 @@ export function useChatPageSessionController({
   // for.
   //
   // Embed mode: react to ANY ?sid change (the host app drives the URL).
-  // Where the session the URL names stands in its own close: 'in-flight' while
-  // our DELETE is unanswered, 'confirmed' once the server popped it, 'none'
-  // otherwise (live, never closed here, or a close that failed and released).
-  const urlSidKey = searchParams.get('sid') || searchParams.get('slot')
-  const urlSidClose = useAppSelector(s => {
-    const closing = s.dashboard.closingSlots ?? {}
-    const hold = closeHoldForUrl(closing, urlSidKey)
-    if (!hold) return 'none'
-    return hold.inFlightUntil !== null ? 'in-flight' : 'confirmed'
-  })
-  const urlSidRemoved = useAppSelector(s => !!closeHoldForUrl(
-    s.dashboard.durablyRemoved ?? {},
-    urlSidKey,
-  ))
-  // Confirmed holds are bounded, so remember every key this mount observed in
-  // that phase. Primitive selector results stay stable across unrelated store
-  // updates while exposing both the confirmed and retained hold populations.
-  const confirmedCloseKeys = useAppSelector(s => Object.entries(s.dashboard.closingSlots ?? {})
-    .filter(([, hold]) => hold.inFlightUntil === null)
-    .map(([key]) => key)
-    .sort()
-    .join('\u0000'))
-  const allHoldKeys = useAppSelector(s => Object.keys(s.dashboard.closingSlots ?? {})
-    .sort()
-    .join('\u0000'))
-  const slotsGeneration = useAppSelector(s => s.dashboard.slotsGeneration)
-  const confirmedClosedRef = useRef<Map<string, { retiredAtGen: number | null }>>(new Map())
-  useEffect(() => {
-    const held = new Set(allHoldKeys ? allHoldKeys.split('\u0000') : [])
-    if (confirmedCloseKeys) {
-      for (const key of confirmedCloseKeys.split('\u0000')) {
-        if (!confirmedClosedRef.current.has(key)) confirmedClosedRef.current.set(key, { retiredAtGen: null })
-      }
-    }
-    for (const [key, close] of confirmedClosedRef.current) {
-      if (held.has(key)) {
-        close.retiredAtGen = null
-      } else if (close.retiredAtGen === null) {
-        close.retiredAtGen = slotsGeneration
-      }
-    }
-  }, [confirmedCloseKeys, allHoldKeys, slotsGeneration])
-  // A resume or fork under a closed key makes it live again: forget it, so a
-  // later list that omits the live session cannot get its entry rewritten.
-  useEffect(() => {
-    for (const s of slots) confirmedClosedRef.current.delete(s.key)
-  }, [slots])
-  const rewriteEligible = useCallback((key: string) => {
-    if (key === urlSidKey && urlSidRemoved) return true
-    const close = confirmedClosedRef.current.get(key)
-    return close?.retiredAtGen !== null && close?.retiredAtGen !== undefined
-      && slotsGeneration > close.retiredAtGen
-  }, [slotsGeneration, urlSidKey, urlSidRemoved])
+  const { urlSidClose, urlSidRemoved, slotsGeneration, confirmedClosedRef, rewriteEligible } = useUrlSidCloseHolds(searchParams, slots)
   // Embed only: the history entry and `?sid=` last seen agreeing with
   // `activeSlot`. A mismatch on that same entry is a switch made in this
   // frame (a fork, a new chat), not a host request; see the reader below.
@@ -946,7 +913,7 @@ export function useChatPageSessionController({
     dispatch(setSwitchSlotGone({ name: '', kind: 'closed' }))
     popInFlightRef.current = true
     repairPoppedSid()
-  }, [searchParams, filteredSlots, slots, slotsGeneration, urlSidClose, urlSidRemoved, rewriteEligible, activeSlot, activeSlotRef, dispatch, embedMode, navigationType, locationKey, locationPathname, locationHash, connected, noUrlSync, navigate, isMobile, popOverWriteTick])
+  }, [searchParams, filteredSlots, slots, slotsGeneration, urlSidClose, urlSidRemoved, rewriteEligible, confirmedClosedRef, activeSlot, activeSlotRef, dispatch, embedMode, navigationType, locationKey, locationPathname, locationHash, connected, noUrlSync, navigate, isMobile, popOverWriteTick])
 
   // Timeout: if slot never appears after 5s, show an error. Keep the denied key
   // so a later authoritative slots frame can revoke that verdict; keeping
@@ -1029,13 +996,12 @@ export function useChatPageSessionController({
     }, 5000)
     return () => clearTimeout(timer)
   }, [connected, slotsLoaded, activeSlotRef, queryClient])
-  // Offered only while the notice still shows that session's sentence, and
-  // hidden offline, as a closed-session chip is.
+  // Offered only while the notice still shows that session's sentence, and hidden offline, as a closed-session chip is.
   const resumeSidClosed = connected && sidClosed && sidClosed.error === sidError
     ? () => {
       if (!connectedRef.current) return
       setSidError('')
-      void dispatch(resumeFromHistory({ key: sidClosed.key, title: sidClosed.title }))
+      resumeClosedLink(dispatch, store.getState, sidClosed, linkJumpRef.current)
     }
     : null
 
@@ -1246,7 +1212,7 @@ export function useChatPageSessionController({
     }
     pendingSidRef.current = false
     const slot = filteredSlots.find(s => s.key === activeSlot)
-    const slug = slot?.title && !isUntitledSession(slot) ? toSlug(slot.title) : ''
+    const slug = slot ? sessionAddressSlug(slot) : ''
     const expectedPath = `${basePath}${slug ? '/' + slug : ''}`
     const next = withoutSpentCrewLink(new URLSearchParams(sp))
     next.set('sid', activeSlot)
@@ -1380,7 +1346,7 @@ export function useChatPageSessionController({
   }, [activeSlot, activeSlotRemoved, slots.length, filteredSlots, dispatch])
 
   // Auto-select slot after refresh — restore from localStorage or pick first
-  // If no slots exist at all, auto-create one so the user lands in a ready chat
+  // With nothing the page may open, auto-create one so the user lands in a ready chat
   const autoCreatedRef = useRef(false)
   const hadActiveSlotRef = useRef(false)
   // The last chat THIS window showed. A popout is bound to it.
@@ -1430,6 +1396,18 @@ export function useChatPageSessionController({
   const waitingForOpen = !activeSlot && openPending
   const [openWaitLapsed, setOpenWaitLapsed] = useState(false)
   const lockSettled = useFeaturePreviewLockSettled()
+  const { viewerIds: landingViewerIds, waiting: landingWaiting } = useSharedCrewLanding()
+  // The notice a `/chat/<segment>` first pick raised, withdrawn (never acted
+  // on) once a later frame lists a session that pick would have opened. Not
+  // while the Shared Crew reads are pending: who started a row is unknown then.
+  const addressNoticeRef = useRef<{ segment: string; msg: string } | null>(null)
+  useEffect(() => {
+    const notice = addressNoticeRef.current
+    if (!notice || landingWaiting) return
+    if (addressedFirstPick(notice.segment, filteredSlots, autoOpenRows(filteredSlots), landingViewerIds, false).kind !== 'open') return
+    addressNoticeRef.current = null
+    setSidError(current => current === notice.msg ? '' : current)
+  }, [filteredSlots, landingViewerIds, landingWaiting])
   useEffect(() => {
     if (!waitingForOpen) return
     const lease = setTimeout(() => setOpenWaitLapsed(true), PENDING_OPEN_LEASE_MS)
@@ -1495,30 +1473,51 @@ export function useChatPageSessionController({
     const eligible = autoOpenRows(filteredSlots)
     const eligibleKeys = new Set(eligible.map(s => s.key))
     if (eligible.length > 0 && isSafeReload() && !hadActiveSlotRef.current) return
-    if (bound || eligible.length > 0) {
-      // The stored key is a refresh memory, read for the first pick only. Every
-      // tab and popout rewrites it on each slots frame, so once this window has
-      // shown a chat, its own recency stack decides where it lands.
-      const recent = hadActiveSlotRef.current ? (slotHistoryRef.current ?? []).filter(k => eligibleKeys.has(k)).pop() : undefined
-      const saved = hadActiveSlotRef.current ? null : safeGetItem(slotStorageKey)
-      const hint = slotHintRef.current
-      slotHintRef.current = null
-      // The hub's hint is the page's own pick too, so it never lands on a
-      // conversation the Slack list setting leaves out (`autoOpenRows`).
-      const hintable = !!hint && listed.has(hint) && !filteredSlots.some(s => s.key === hint && s.slack_list_hidden)
-      const target = bound ? bound
-        : hintable ? hint
-        : recent ?? (saved && eligibleKeys.has(saved) ? saved : eligible[0].key)
-      dispatch(switchSlot({ key: target, automatic: true }))
+    // The stored key is a refresh memory, read for the first pick only. Every
+    // tab and popout rewrites it on each slots frame, so once this window has
+    // shown a chat, its own recency stack decides where it lands.
+    const recent = hadActiveSlotRef.current ? (slotHistoryRef.current ?? []).filter(k => eligibleKeys.has(k)).pop() : undefined
+    const saved = hadActiveSlotRef.current ? null : safeGetItem(slotStorageKey)
+    const hint = slotHintRef.current
+    // The hub's hint is the page's own pick too, so it never lands on a
+    // conversation the Slack list setting leaves out (`autoOpenRows`).
+    const hintable = eligible.length > 0 && !!hint && listed.has(hint) && !filteredSlots.some(s => s.key === hint && s.slack_list_hidden)
+    // The first pick reads a `/chat/<segment>` address once the list has
+    // landed, after the bound chat and the hub's hint, before any memory.
+    const segment = hadActiveSlotRef.current || isSafeReload() ? null : addressSegmentRef.current
+    if (segment && !slotsLoaded) return
+    let addressed: string | null = null
+    if (segment && !bound && !hintable) {
+      const pick = addressedFirstPick(segment, filteredSlots, eligible, landingViewerIds, landingWaiting)
+      if (pick.kind === 'wait') return
+      if (pick.kind === 'open') addressed = pick.key
+      else {
+        const msg = pick.kind === 'not_found'
+          ? i18nT('pages.chatPage.session_not_found', { name: segment })
+          : i18nT('pages.chatPage.address_started_by_other', { title: pick.title })
+        addressNoticeRef.current = { segment, msg }
+        setSidError(msg)
+      }
+    }
+    if (segment) addressSegmentRef.current = null
+    const restored = bound ?? (hintable ? hint : null) ?? addressed ?? recent ?? (saved && eligibleKeys.has(saved) ? saved : null)
+    // Only the fallback to the first chat reads who started a row, so only it
+    // waits (bounded) for the Shared Crew reads (`useSharedCrewLanding`).
+    if (!restored && eligible.length > 0 && landingWaiting) return
+    if (bound || eligible.length > 0) slotHintRef.current = null
+    const target = restored ?? firstChatFallback(eligible, landingViewerIds)?.key
+    if (target) {
+      // An address is a link, not the page's own move.
+      dispatch(switchSlot(target === addressed ? target : { key: target, automatic: true }))
     } else if (connected && slotsLoaded && !autoCreatedRef.current) {
-      // Connected, slots fetched, and truly empty — auto-create one
+      // Connected, slots fetched, and nothing the page may open — auto-create one
       autoCreatedRef.current = true
       // Agent-less: the server stamps the default custom agent (a template),
       // never the default crewmate alias. `automatic`: the page's own move,
       // which leaves a create or fork the user started free to open.
       dispatch(createSlot({ mode, automatic: true, crewModeDefault: true }))
     }
-  }, [activeSlot, filteredSlots, searchParams, dispatch, slotStorageKey, connected, slotsLoaded, mode, newSlotFailed, newSessionRef, tokenConsumingRef, tokenReleaseTick, popout, openPending, openWaitLapsed, durablyRemoved, lockSettled, queryClient])
+  }, [activeSlot, filteredSlots, searchParams, dispatch, slotStorageKey, connected, slotsLoaded, mode, newSlotFailed, newSessionRef, tokenConsumingRef, tokenReleaseTick, popout, openPending, openWaitLapsed, durablyRemoved, lockSettled, queryClient, landingViewerIds, landingWaiting])
 
   // Slot switch: the virtualizer (keyed on sessionId = activeSlot) owns entry
   // placement — it force-pins to the bottom (arming follow) or restores a

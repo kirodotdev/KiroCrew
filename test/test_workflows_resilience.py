@@ -41,9 +41,7 @@ def _runner(**kw) -> WorkflowRunner:
     return WorkflowRunner(**kw)
 
 
-# --------------------------------------------------------------------------- #
 # partials survive every terminal path
-# --------------------------------------------------------------------------- #
 
 # Two agents finish, then the script blocks forever — the shape of wf_000032,
 # where specialists completed and the critic was still running at the ceiling.
@@ -126,9 +124,7 @@ async def test_budget_ceiling_returns_completed_agent_results() -> None:
     assert res.agent_results == {0: "echo:first"}
 
 
-# --------------------------------------------------------------------------- #
 # per-call checkpointing (durability before the terminal state)
-# --------------------------------------------------------------------------- #
 
 
 async def test_agent_results_checkpoint_as_each_call_lands() -> None:
@@ -259,9 +255,7 @@ async def test_terminal_merge_never_erases_checkpoints() -> None:
     assert handle.agent_results[5] == "late"
 
 
-# --------------------------------------------------------------------------- #
 # failure diagnostics
-# --------------------------------------------------------------------------- #
 
 
 async def test_schema_miss_is_distinguished_from_an_exception() -> None:
@@ -308,9 +302,7 @@ async def test_agent_error_is_bounded() -> None:
     assert res.agent_errors[0].startswith("ValueError: xxx")
 
 
-# --------------------------------------------------------------------------- #
 # the ceiling is configurable but never removable
-# --------------------------------------------------------------------------- #
 
 
 async def test_per_run_timeout_applies() -> None:
@@ -363,9 +355,7 @@ async def test_service_default_timeout_is_itself_clamped() -> None:
     ).timeout_secs == MAX_RUN_TIMEOUT_SECS
 
 
-# --------------------------------------------------------------------------- #
 # concurrency is bounded run-globally
-# --------------------------------------------------------------------------- #
 
 
 async def test_concurrency_is_bounded_across_separate_combinators() -> None:

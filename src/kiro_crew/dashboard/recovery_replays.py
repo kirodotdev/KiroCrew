@@ -178,9 +178,17 @@ POLICIES: dict[ReplayFamily, ReplayPolicy] = {
         consume_phase="after_allowances",
         label="Model-fallback",
         # The swap itself stays: the next genuine turn's restore probe unwinds it.
-        # Only a drain-side cancellation refunds the one-shot.
-        drain_refunds=(("_model_access_fallback_used", False),),
-        sweep_refunds=(("_model_access_fallback_used", False),),
+        # Only a drain-side cancellation refunds the one-shot. Every cancellation
+        # drops the probe skip, which belongs to this replay alone.
+        drain_refunds=(
+            ("_model_access_fallback_used", False),
+            ("_model_access_swap_unserved", False),
+        ),
+        consume_refunds=(("_model_access_swap_unserved", False),),
+        sweep_refunds=(
+            ("_model_access_fallback_used", False),
+            ("_model_access_swap_unserved", False),
+        ),
         swept_at="head",
         sweep_log=(
             "Cleared model-access recovery record for slot %s: the replay "

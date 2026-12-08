@@ -130,7 +130,7 @@ def test_a_dropped_entry_left_in_the_file_is_logged_and_audited_once(
         {"workspace": "ws1", "host": "api.localhost", "reason": "loopback_name"},
         {"workspace": "ws1", "host": "int", "reason": "not_a_dns_name"},
     ]
-    assert [r.getMessage() for r in caplog.records] == [
+    assert [r.getMessage() for r in caplog.records if r.name == redaction_allow.__name__] == [
         "allowed-hosts list: dropped 3 entries no longer allowed"
     ]
 
@@ -335,7 +335,9 @@ def test_a_corrupt_file_means_nothing_is_allowed(
         # A second load of the same file for the same reason reports nothing new.
         redaction_allow.preload()
         assert redaction_allow.allowed_hosts_for("ws1") == frozenset()
-    messages = [record.getMessage() for record in caplog.records]
+    messages = [
+        record.getMessage() for record in caplog.records if record.name == redaction_allow.__name__
+    ]
     assert len(messages) == 1, messages
     assert str(_store) in messages[0] and reason in messages[0]
     assert len(logged) == 1, logged
@@ -347,7 +349,7 @@ def test_a_corrupt_file_means_nothing_is_allowed(
 def test_a_missing_file_is_not_reported(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level("WARNING", logger=redaction_allow.__name__):
         assert redaction_allow.list_allowed() == {}
-    assert caplog.records == []
+    assert [r for r in caplog.records if r.name == redaction_allow.__name__] == []
 
 
 def test_an_allowed_host_renders_its_long_query_link_live() -> None:

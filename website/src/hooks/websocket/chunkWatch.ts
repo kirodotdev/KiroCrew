@@ -20,7 +20,7 @@
  *  the new set took effect, so a transcript re-read started then overlaps every
  *  live chunk that follows (the chunk seq floor drops the overlap). */
 import type { QueryClient } from '@tanstack/react-query'
-import { observedPaneSlots } from '../../api/slotMessagesQuery'
+import { observedPaneSlots, SLOT_MESSAGES_QUERY_KEY } from '../../api/slotMessagesQuery'
 
 /** The gateway keeps this many slots of one frame (`MAX_CHUNK_WATCH_SLOTS`). */
 export const MAX_CHUNK_WATCH_SLOTS = 64
@@ -66,7 +66,10 @@ export function createChunkWatch(src: ChunkWatchSources, send: (payload: object)
     lastSent = signature
   }
 
+  // Only a pane's messages query can change the cache half of the set; the
+  // active slot, app embeds and visibility call `sync` themselves.
   const unsubscribe = src.queryClient.getQueryCache().subscribe((event) => {
+    if (event.query.queryKey[0] !== SLOT_MESSAGES_QUERY_KEY) return
     if (event.type === 'observerAdded' || event.type === 'observerRemoved' || event.type === 'removed') sync()
   })
 

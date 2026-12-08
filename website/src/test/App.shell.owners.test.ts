@@ -60,7 +60,7 @@ describe('app shell composition', () => {
       'useRailBadges(approvalCount)',
       'useShellKeyboard({',
       'useKiroUsageReadout()',
-      'useMetricsReadout(isMobile, updateAvailable, topbarLevels.right)',
+      'useMetricsReadout(isMobile, updatePillShown, topbarLevels.right)',
       'subscribeNativeNavigate(',
       'dispatch(fetchSlots())',
       'useWebSocket()',

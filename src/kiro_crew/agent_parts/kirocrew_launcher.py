@@ -710,8 +710,9 @@ def run_first_run_setup() -> None:
       command away from another install that still works.
     * **Default-on builtin backfill** — ``defaultEnabled`` is applied only on an
       app's FIRST registration, so a builtin promoted to default-on later never
-      reaches installs that already registered it. Runs ONCE, guarded by its own
-      marker file, because re-running it would override a user's own disable.
+      reaches installs that already registered it. Runs ONCE per app, recorded on
+      that app's own ``installed.json`` record, because re-running it would
+      override a user's own disable.
     * **Retired conductor skill cleanup** — removes only byte-exact generated
       revisions of the always-on conductor skill. It runs on every start so a
       package upgrade takes effect without requiring a terminal setup command;

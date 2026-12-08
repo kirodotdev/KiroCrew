@@ -579,6 +579,8 @@ async def test_store_opened_after_apply_snapshot_before_config_gets_new_width(
     candidate._llm = SimpleNamespace(close=lambda: None)
     candidate._serving = False
     monkeypatch.setattr(memory, "build_gated_bundled", lambda: candidate)
+    # The turn below must be the first to open member-late, during the apply.
+    monkeypatch.setattr(memory, "_open_unopened_stores", lambda _loop: None)
     global_store = VectorMemoryStore(db_path=tmp_path / "memory.db", embedding_dim=2)
     late_path = tmp_path / "memory_stores" / "member-late" / "memory.db"
 

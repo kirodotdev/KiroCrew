@@ -1,0 +1,9 @@
++4
+On Windows PowerShell reads a backslash as a path separator, so the self-protection
+subcommand floors (restart, update and the other lifecycle verbs) missed
+`D:\tools\kirocrew.exe restart` and `.\kirocrew.exe update`. The dispatcher in
+`deny_gate.py` now judges the same floors a second time on the command with each
+backslash before a path-name character in a command's first word read as `/` (the
+reading the ssh-to-self floor already applies), and only once the command as written
+refused nothing, so every refusal made before keeps its id. No pattern, row or
+threshold changes.

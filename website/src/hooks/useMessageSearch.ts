@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { hasCommandModifier } from '../utils/commandModifier'
 import { isMac } from '../utils/platform'
 import { focusComposer } from '../pages/chat/composerFocus'
+import { dialogAround, escapeFromAnotherDialog } from '../components/chat-input/escapeOwners'
+import { useEscapeLayerAfterHandlers } from './useEscapeLayerAfterHandlers'
 
 /**
  * The chat's find shortcut: ⌘F / Ctrl+F opens the chat's history search
@@ -93,17 +95,23 @@ export function useMessageSearch(activeSlot: string | null, enabled = true) {
         if (isOpen && historySearchFieldFocused()) close()
         else open()
       }
-      // A search kept open in a side panel tab the person moved off is not on
-      // screen, so an Escape aimed elsewhere leaves it be. An Escape a surface
-      // inside it already answered (a Radix menu in the preview closing) is
-      // that surface's, as the shortcut branch above yields too.
-      if (e.key === 'Escape' && isOpen && !e.defaultPrevented && !historySearchOffScreen()) {
-        close()
-      }
     }
     document.addEventListener('keydown', handler)
     return () => document.removeEventListener('keydown', handler)
   }, [isOpen, open, close, enabled])
+
+  // Escape answers through the Escape stack (#25202), after the key handlers
+  // on the press's way (the composer's pickers, the search's own field, a
+  // Radix menu in the preview), and only when none of them claimed it. A
+  // search kept open in a side panel tab the person moved off is not on
+  // screen, so the press goes on to the layers under it. A press from inside a
+  // dialog in front of the search is that dialog's.
+  useEscapeLayerAfterHandlers(isOpen && enabled, e => {
+    if (historySearchOffScreen()) return 'pass'
+    const own = dialogAround(document.querySelector('[data-history-search-field]'))
+    if (escapeFromAnotherDialog(e, own)) return 'yield'
+    return 'act'
+  }, () => close())
 
   return { isOpen, open, close, focusNonce }
 }

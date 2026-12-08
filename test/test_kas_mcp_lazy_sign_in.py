@@ -15,6 +15,7 @@ import asyncio
 
 import pytest
 
+from kiro_crew.acp.kas_mcp_lazy_sign_in import REPLACES_LINK
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
@@ -91,7 +92,12 @@ async def test_the_link_goes_to_the_one_session_holding_the_server(monkeypatch):
     assert _frames(runtime, "s1") == []
     [frame] = _frames(runtime, "s2")
     assert frame.method == METHOD_MCP_OAUTH_REQUEST
-    assert frame.params == {"sessionId": "s2", "serverName": "remote", "oauthUrl": _URL}
+    assert frame.params == {
+        "sessionId": "s2",
+        "serverName": "remote",
+        "oauthUrl": _URL,
+        REPLACES_LINK: True,
+    }
     assert runtime._mcp_reports()["s2"].payload()["awaiting_auth"] == ["remote"]
 
 
@@ -463,7 +469,10 @@ async def test_a_link_during_an_explicit_sign_in_of_that_server_goes_to_its_slot
 
     assert replies == [("result", 5, {"success": True})]
     assert _frames(runtime, "s1") == []
-    assert len(_frames(runtime, "s2")) == 1
+    (frame,) = _frames(runtime, "s2")
+    # Not marked: the handle's one-link-per-server rule keeps the explicit
+    # attempt's link it already shows.
+    assert REPLACES_LINK not in frame.params
 
 
 @pytest.mark.asyncio
@@ -504,7 +513,10 @@ async def test_a_completion_for_a_session_that_left_reaches_no_new_queue(monkeyp
 
 @pytest.mark.asyncio
 async def test_a_new_link_in_a_flow_passes_the_handles_one_link_per_server_rule(monkeypatch):
-    """The handle shows one link per server until the sign-in ends; the new one must pass."""
+    """The handle shows one link per server until it reads the sign-in's end; every
+    mid-session link must pass it, since an end it has not read yet (no turn ran
+    since) would otherwise drop a later flow's link. A repeat of one link is
+    dropped by the runtime before the handle sees it."""
     from types import SimpleNamespace
 
     from kiro_crew.acp import session_handle_mcp
@@ -516,9 +528,10 @@ async def test_a_new_link_in_a_flow_passes_the_handles_one_link_per_server_rule(
     first, second = _frames(runtime, "s1")
     handle = SimpleNamespace(_oauth_emitted_servers=set())
 
-    shown = [session_handle_mcp._accept_oauth_request(handle, f) for f in (first, first, second)]
+    handle._oauth_emitted_servers.add("remote")  # an earlier flow's link, its end unread
+    shown = [session_handle_mcp._accept_oauth_request(handle, f) for f in (first, second)]
 
-    assert [s and s["oauthUrl"] for s in shown] == [_URL, None, _URL_2]
+    assert [s and s["oauthUrl"] for s in shown] == [_URL, _URL_2]
 
 
 @pytest.mark.asyncio

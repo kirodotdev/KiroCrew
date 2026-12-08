@@ -18,6 +18,8 @@ describe('classifyClose', () => {
     // dashboard ended a socket it had held long enough, and forwards no close
     // code of its own. The gateway never ends `/api/ws` with 1000.
     expect(classifyClose(1000)).toBe('relay_drain')
+    // The gateway's own stop closes `/api/ws` with 1001: an outage at once.
+    expect(classifyClose(1001)).toBe('offline')
     expect(classifyClose(1006)).toBe('offline')
     expect(classifyClose(1011)).toBe('offline')
     expect(classifyClose(4500)).toBe('offline')

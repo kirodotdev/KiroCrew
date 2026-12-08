@@ -21,6 +21,7 @@ from kiro_crew.dashboard.chat_utils import (
     _ACTIVITY_NO_REPLY_CONTINUE_MSG,
     _COMPACTION_CONTINUE_MSG,
     _EMPTY_AUTO_CONTINUE_MSG,
+    _QUIET_END_REFUSED_CONTINUE_MSG,
     EMPTY_RUNG_CONTINUE,
     EMPTY_RUNG_GIVE_UP,
     EMPTY_RUNG_REPLAY,
@@ -793,7 +794,10 @@ def _flush_segment(
     # stop_events from prior turns stay in place.
     def _is_stop_event(m: dict) -> bool:
         cls_val = m.get("cls", "")
-        if not cls_val or not isinstance(cls_val, str):
+        # Every chunk and tool row of the segment reaches this check, and its
+        # cls cannot parse to a stop event without the literal discriminator
+        # (the prefilter ``is_stop_event_row`` uses), so skip the parse.
+        if not isinstance(cls_val, str) or "stop_event" not in cls_val:
             return False
         try:
             parsed = json.loads(cls_val)
@@ -1502,7 +1506,11 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
                         ),
                     },
                 )
-                _empty_continue_msg = _ACTIVITY_NO_REPLY_CONTINUE_MSG
+                _empty_continue_msg = (
+                    _QUIET_END_REFUSED_CONTINUE_MSG
+                    if turn._terminal_directive_refused
+                    else _ACTIVITY_NO_REPLY_CONTINUE_MSG
+                )
             else:
                 slot.append(
                     "notice",

@@ -602,9 +602,7 @@ def tree_texts() -> dict[str, str]:
     return texts
 
 
-# ---------------------------------------------------------------------------
 # the rule, on planted modules: every way in, and the shapes that are not one
-# ---------------------------------------------------------------------------
 
 _HELPERS = textwrap.dedent("""
     import functools
@@ -814,9 +812,7 @@ def test_a_fixture_from_either_of_two_modules_of_one_name_is_read(holder: str) -
     assert len(scan(texts).offenders()) == 1
 
 
-# ---------------------------------------------------------------------------
 # the tree
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture(scope="module")

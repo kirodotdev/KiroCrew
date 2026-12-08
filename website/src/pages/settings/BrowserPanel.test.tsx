@@ -291,9 +291,9 @@ describe('BrowserPanel - main card', () => {
   it('the explanation is an info tip on the title, not a line on the card', async () => {
     renderWithProviders(<BrowserPanel />)
     const card = await screen.findByTestId('browser-status-card')
-    expect(within(card).queryByText(/Kiro only works in tabs it opened itself/)).toBeNull()
+    expect(within(card).queryByText(/Kiro works only in tabs it opened/)).toBeNull()
     const tip = within(card).getByRole('button', { name: 'More information' })
-    expect(tip.getAttribute('title')).toMatch(/Kiro only works in tabs it opened itself/)
+    expect(tip.getAttribute('title')).toMatch(/Kiro works only in tabs it opened/)
     fireEvent.focus(tip)
     const bubble = await screen.findByRole('tooltip')
     expect(tip.getAttribute('aria-describedby')).toBe(bubble.id)
@@ -476,6 +476,19 @@ describe('BrowserPanel - sign-in for Kiro’s Chromium', () => {
     mocked.getBrowserStatus.mockResolvedValue(status({ credentials: cred({ state: 'needs_refresh', provider_status: null }) }))
     renderWithProviders(<BrowserPanel />)
     expect(await screen.findByText('The sign-in from Acme SSO has run out. Renew it there.')).toBeTruthy()
+  })
+
+  it('an apply that set no cookie leaves the row with no status line; a count above zero keeps one', async () => {
+    mocked.getBrowserStatus.mockResolvedValue(status({ credentials: cred({ applied: 0 }) }))
+    const none = renderWithProviders(<BrowserPanel />)
+    const bare = await screen.findByRole('switch', { name: 'Use Acme SSO sign-in' })
+    expect(bare).toHaveAttribute('aria-checked', 'true')
+    expect(bare).not.toHaveAttribute('aria-describedby')
+    none.unmount()
+    mocked.getBrowserStatus.mockResolvedValue(status({ credentials: cred({ applied: 2 }) }))
+    renderWithProviders(<BrowserPanel />)
+    const counted = await screen.findByRole('switch', { name: 'Use Acme SSO sign-in' })
+    expect(counted).toHaveAttribute('aria-describedby')
   })
 
   it('an unset switch reads the edition default the status reports', async () => {

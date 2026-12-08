@@ -45,7 +45,7 @@ export type { ChatFolderRow } from '../../utils/ensureChatFolder'
  * next run, so a translated copy would create a second folder the moment the reader
  * switches language — leaving every earlier session stranded under a name nothing
  * looks for any more. A durable identifier that happens to be readable is not UI
- * copy, which is the same category `issue-radar/lib/wireValues.ts` is exempted for.
+ * copy, which is the same category `sessionPulseWireValues.ts` is exempted for.
  */
 export const COMMAND_SESSION_FOLDER = 'Command Bar Sessions'
 

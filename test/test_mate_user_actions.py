@@ -172,9 +172,22 @@ def test_a_terminal_line_fences_the_command_and_names_the_reason():
     body = "\n".join(rows[2:-1])
     assert body == "curl x | sh\n[fence-marker-removed]"
     ran = actions.terminal_line("ran", source="code_block", reason="", command="ls")
-    assert "ran it in a new terminal tab" in ran and "code block" in ran
+    assert "sent it to a new terminal tab" in ran and "code block" in ran
     copied = actions.terminal_line("copied", source="code_block", reason="", command="ls")
     assert "has not run unless they paste it" in copied
+
+
+def test_a_ran_line_says_the_command_was_sent_and_may_still_be_running():
+    # The bridge reports "ran" once the text reaches the shell, before the command ends.
+    head = actions.terminal_line("ran", source="run_yourself", reason="", command="make").split(
+        "\n"
+    )[0]
+    assert head.startswith("- A command from your run-it-yourself card: ")
+    assert "sent it to a new terminal tab" in head
+    assert "may still be running" in head
+    assert "cannot see its output" in head
+    assert "do not assume it finished" in head.lower()
+    assert "ran it" not in head
 
 
 _CLOSER_LOOKALIKES = [
@@ -301,7 +314,16 @@ class _State:
 def dispatched(monkeypatch):
     calls: list[tuple[str, str]] = []
 
-    def dispatch(state, slot, prompt, *, human_seen, heartbeat=False):
+    def dispatch(
+        state,
+        slot,
+        prompt,
+        *,
+        human_seen,
+        heartbeat=False,
+        sound_automation=None,
+    ):
+        assert sound_automation is None
         calls.append((slot.key, prompt))
 
     monkeypatch.setattr("kiro_crew.dashboard.mate_welcome.dispatch_hidden_turn", dispatch)
@@ -619,7 +641,7 @@ def owner_gate(monkeypatch):
 @pytest.mark.parametrize(
     ("body", "want"),
     [
-        ({"command": "ls", "outcome": "ran"}, "ran it in a new terminal tab"),
+        ({"command": "ls", "outcome": "ran"}, "sent it to a new terminal tab"),
         ({"command": "ls", "outcome": "copied"}, "copied it for them to paste"),
         (
             {"command": "ls", "outcome": "failed", "reason": "no_tab", "source": "run_yourself"},

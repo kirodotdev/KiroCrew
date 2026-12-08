@@ -217,7 +217,9 @@ def _register_config_watch(
             # otherwise an eager refetch can cache the old spec indefinitely.
             recovered = default_model_failure_notified
             default_model_failure_notified = False
-            state.push_refresh("agents")
+            from kiro_crew.dashboard import agent_folders
+
+            await agent_folders.announce_written(state)
             if recovered:
                 try:
                     state.notify(
@@ -310,11 +312,27 @@ def _register_config_watch(
         if change.touched("dashboard.channels_enabled"):
             state.push_refresh("config")
 
+    def _push_dashboard_language(change: ConfigChange) -> None:
+        # Settings -> Sessions previews the title prompt the gateway words in this
+        # language, from a query that never goes stale on its own, so a language set
+        # from any dashboard, the CLI or $EDITOR reaches every open one only through a
+        # refresh frame, sent once the new value is in force.
+        if change.touched("dashboard.language"):
+            state.push_refresh("config")
+
     def _push_auto_update(change: ConfigChange) -> None:
         # Settings -> About's auto-update switch reads the saved value off the shared
         # config query, so a switch set from the CLI or $EDITOR reaches every open
         # dashboard only through a refresh frame (the toggle route pushes its own).
         if change.touched("auto_update"):
+            state.push_refresh("config")
+
+    def _push_update_reminders(change: ConfigChange) -> None:
+        # The update popup, the top-bar pill and Settings -> About's switch read the
+        # saved value off the shared config query, so a switch set from the CLI,
+        # $EDITOR, a change card or another dashboard reaches every open one only
+        # through a refresh frame.
+        if change.touched("dashboard.update_reminders"):
             state.push_refresh("config")
 
     sandbox_posture_keys = ("agent.sandbox", "agent.sandbox_allow_unsandboxed_exec")
@@ -538,7 +556,15 @@ def _register_config_watch(
             callback=_push_channels_switch,
             name="dashboard.channels_enabled",
         ),
+        live.subscribe(
+            "dashboard.language", callback=_push_dashboard_language, name="dashboard.language"
+        ),
         live.subscribe("auto_update", callback=_push_auto_update, name="auto_update"),
+        live.subscribe(
+            "dashboard.update_reminders",
+            callback=_push_update_reminders,
+            name="dashboard.update_reminders",
+        ),
         live.subscribe(
             *sandbox_posture_keys, callback=_push_sandbox_posture, name="agent.sandbox.posture"
         ),

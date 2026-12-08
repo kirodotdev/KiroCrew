@@ -63,9 +63,7 @@ from kiro_crew.testing.wait import until_parked
 _AWS_SECRET = aws_secret(seed=51)
 _GITHUB_TOKEN = github_classic(seed=52)
 
-# ---------------------------------------------------------------------------
 # Shared helpers
-# ---------------------------------------------------------------------------
 
 
 class TestHelpers:
@@ -183,9 +181,7 @@ class TestHelpers:
         assert _payload(result)["code"] == "invalid_section"
 
 
-# ---------------------------------------------------------------------------
 # _account_target — the account_unavailable branch
-# ---------------------------------------------------------------------------
 
 
 class TestAccountTarget:
@@ -212,9 +208,7 @@ class TestAccountTarget:
         probe.assert_not_called()
 
 
-# ---------------------------------------------------------------------------
 # Drive status — cache, no-bucket, usage-error branches
-# ---------------------------------------------------------------------------
 
 
 class TestDriveStatus:
@@ -323,9 +317,7 @@ class TestDriveStatus:
         assert resp.status == 502
 
 
-# ---------------------------------------------------------------------------
 # _require_drive — the drive_missing branch, shared by every drive body
-# ---------------------------------------------------------------------------
 
 
 class TestRequireDrive:
@@ -369,9 +361,7 @@ class TestRequireDrive:
         assert resp.status == 502
 
 
-# ---------------------------------------------------------------------------
 # Drive list
-# ---------------------------------------------------------------------------
 
 
 class TestDriveList:
@@ -445,10 +435,8 @@ class TestDriveList:
         assert resp.status == 502
 
 
-# ---------------------------------------------------------------------------
 # Drive download — invalid key + aws error (success/backup/publish/missing
 # covered in test_aws_control_app.py and test_aws_control_app_hardening.py)
-# ---------------------------------------------------------------------------
 
 
 class TestDriveDownload:
@@ -536,10 +524,8 @@ class TestDriveDownload:
         assert _payload(resp)["code"] == "object_missing"
 
 
-# ---------------------------------------------------------------------------
 # Drive preview — the gateway-proxied text read (missing object, decode,
 # truncation, invalid key)
-# ---------------------------------------------------------------------------
 
 
 class TestDrivePreview:
@@ -733,9 +719,7 @@ class TestDrivePreview:
         headed.assert_not_called()
 
 
-# ---------------------------------------------------------------------------
 # Drive search — the filename search body (empty query, success shape, error)
-# ---------------------------------------------------------------------------
 
 
 class TestDriveSearch:
@@ -802,9 +786,7 @@ class TestDriveSearch:
         assert resp.status == 502
 
 
-# ---------------------------------------------------------------------------
 # Drive upload — full body (streaming spool, empty, over-cap, recheck, put)
-# ---------------------------------------------------------------------------
 
 
 class _FakeContent:
@@ -1157,9 +1139,7 @@ class TestDriveUpload:
         assert resp.status == 502
 
 
-# ---------------------------------------------------------------------------
 # Drive delete
-# ---------------------------------------------------------------------------
 
 
 class TestDriveDelete:
@@ -1218,9 +1198,7 @@ class TestDriveDelete:
         assert resp.status == 502
 
 
-# ---------------------------------------------------------------------------
 # Drive move — copy-then-delete, no silent overwrite, drive section only
-# ---------------------------------------------------------------------------
 
 
 class TestDriveMove:
@@ -1466,11 +1444,9 @@ class TestDriveMove:
         assert not head.called and not copy.called and not delete.called
 
 
-# ---------------------------------------------------------------------------
 # Drive per-key write locks — the guard that makes "never overwrites" true
 # against this gateway's own concurrent writers (S3 CopyObject has no
 # destination precondition, so ordering is the only enforcement available).
-# ---------------------------------------------------------------------------
 
 
 class TestDriveKeyLocks:

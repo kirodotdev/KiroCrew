@@ -8,6 +8,7 @@ import { useRef } from 'react'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { ImageCommentLayer, MIN_BOX_PX, RELEASE_CLICK_MS } from '../components/ImageCommentLayer'
 import { LocalOverlayRoot } from '../components/overlayRoot'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { WHOLE_IMAGE } from '../utils/imageComments'
 import type { ImageBox, ImageCommentHost } from '../utils/imageComments'
 import { pressMouse } from './mousePress'
@@ -202,6 +203,26 @@ describe('ImageCommentLayer', () => {
     fireEvent.pointerUp(window, { clientX: 300, clientY: 150, pointerId: 1 })
     expect(host.onPlace).not.toHaveBeenCalled()
     expect(panelEscape).not.toHaveBeenCalled()
+  })
+
+  it('drops the box on Escape ahead of a tip opened before the drag, which stays open', () => {
+    // A tip or viewer is an overlay layer on the Escape stack (#25202).
+    function OlderTip({ onEscape }: { onEscape: () => void }) {
+      useEscapeLayer(true, () => { onEscape() }, ESCAPE_PRIORITY.overlay)
+      return null
+    }
+    const tipEscape = vi.fn()
+    render(<OlderTip onEscape={tipEscape} />)
+    const { host, img } = setup()
+    fireEvent.pointerDown(img, { clientX: 200, clientY: 100, pointerId: 1, button: 0 })
+    fireEvent.pointerMove(window, { clientX: 300, clientY: 150, pointerId: 1 })
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(document.querySelector('[data-image-box-live]')).toBeNull()
+    expect(tipEscape, 'one Escape drops the drag and leaves the tip open').not.toHaveBeenCalled()
+    fireEvent.pointerUp(window, { clientX: 300, clientY: 150, pointerId: 1 })
+    expect(host.onPlace).not.toHaveBeenCalled()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(tipEscape).toHaveBeenCalledTimes(1)
   })
 
   it('opens no lightbox from the release of a drag dropped by Escape, however late', () => {

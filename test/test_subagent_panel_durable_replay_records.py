@@ -278,6 +278,39 @@ class TestEndingClassification:
         assert classify_persisted_ending(agent_root / "path111") == ("failed", "boom", False)
         assert classify_persisted_ending(agent_root / "absent") == ("", "", False)
 
+    def test_one_poll_reads_each_tombstone_once_and_classifies_it_unchanged(
+        self, agent_root, monkeypatch
+    ):
+        """The record's own tombstone reading is the one the classifier uses."""
+        from kiro_crew import subagent_persistence
+
+        endings = {
+            "end111": {"tombstone_cause": "reaped", "outcome": "completed"},
+            "end222": {"tombstone_cause": "user_stop", "outcome": "stopped"},
+            "end333": {"tombstone_cause": "delivered"},
+            "end444": {"tombstone_cause": "gateway_restart"},
+            "end555": {"tombstone_cause": CORRUPT},
+            "end666": {"tombstone_cause": None},
+        }
+        for agent_id, ending in endings.items():
+            write_record(agent_root, agent_id, **ending)
+        reads: list[str] = []
+        real = subagent_persistence._read_tombstone_at
+        monkeypatch.setattr(
+            subagent_persistence,
+            "_read_tombstone_at",
+            lambda path: (reads.append(path.parent.name), real(path))[1],
+        )
+        records = panel(keep=10, max_age_secs=DAY)
+        assert sorted(reads) == sorted(endings)
+        assert {r["id"]: (r["outcome"], r["error"], r["stopped"]) for r in records} == {
+            "end111": ("completed", "", False),
+            "end222": ("stopped", "", True),
+            "end333": ("completed", "", False),
+            "end444": ("failed", "Orphaned: gateway_restart", False),
+            "end555": ("failed", "Orphaned (unknown cause)", False),
+        }
+
     def test_elapsed_spans_start_to_death(self, agent_root):
         moment = time.time()
         write_record(agent_root, "span111", started=moment - 300, died=moment - 60)

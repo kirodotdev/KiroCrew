@@ -1,6 +1,6 @@
 """Row counts a store reports, recounted only after a write that could change them.
 
-``memory_stats``, ``count_lessons`` (every recall's payload carries it) and
+``memory_stats``, ``count_lessons`` (the status paths poll it) and
 ``embedding_repair_state`` each ran ``COUNT(*)`` scans over the whole row table on every
 call. :func:`cached_count` keeps each answer on the store with the change token it was
 counted under and recounts only when the token moves. There is no time limit: an

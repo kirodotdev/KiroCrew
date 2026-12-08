@@ -338,14 +338,12 @@ def skill_parts(
     cannot drift in budget, scoping or the discovery-only choice: a mapped agent
     receives only its mapped set, and a pinned body is never sliced.
     """
-    from kiro_crew import context as ctx  # circular import: the facade imports this owner
-
     required_skills: list[str] = []
     skills_ctx = builder.skills.get_context(
         budget=caps.skills,
         only=globs or None,
         project_dir=project,
-        project_body_budget=ctx._PINNED_PROJECT_BODY_CAP,
+        project_body_budget=caps.project_skill_bodies,
         discovery_only=not lazy_skills and not globs,
         required_parts_out=required_skills,
     )

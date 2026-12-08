@@ -158,9 +158,7 @@ def _as(slot: str) -> dict[str, str]:
     return {"X-Session-Key": f"dashboard:{slot}"}
 
 
-# --------------------------------------------------------------------------
 # the store key
-# --------------------------------------------------------------------------
 
 
 def test_a_session_key_names_its_own_directory_and_no_member_slug_can():
@@ -173,9 +171,7 @@ def test_a_session_key_names_its_own_directory_and_no_member_slug_can():
         instance.instance_dir("session:../../members/x")
 
 
-# --------------------------------------------------------------------------
 # the read the side panel does
-# --------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -260,9 +256,7 @@ async def test_the_session_route_is_bound_through_the_deferred_binder():
     assert '"/api/chat/slots/{slot}/dashboard", _deferred("member_dashboard",' in flat
 
 
-# --------------------------------------------------------------------------
 # the agent's write gate
-# --------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -352,9 +346,7 @@ async def test_an_unseeded_tree_refuses_the_write(monkeypatch):
         assert (await resp.json())["code"] == "not_root_session"
 
 
-# --------------------------------------------------------------------------
 # whose page it is
-# --------------------------------------------------------------------------
 
 
 def _subject(rendered: str) -> str:
@@ -418,9 +410,7 @@ def test_project_report_words_its_heading_for_a_session():
     assert ".subject === 'session'" in page
 
 
-# --------------------------------------------------------------------------
 # a planted link under the session pages
-# --------------------------------------------------------------------------
 
 
 def _planted(tmp_path, *, at_root: bool = False):

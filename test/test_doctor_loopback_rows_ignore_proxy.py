@@ -1,0 +1,115 @@
+"""``kirocrew doctor``'s gateway and Discord rows reach the local gateway, not a proxy.
+
+Both rows dial ``http://127.0.0.1:<port>`` and must reach the gateway even with
+``http_proxy`` set and ``no_proxy=localhost``, which does not cover the literal
+``127.0.0.1``: a plain ``urllib.request.urlopen`` would send them to the proxy. The
+sibling ``running:`` row pins the same for its own read
+(``test_cli_doctor_gateway_row.py::test_running_version_ignores_a_configured_proxy``).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import http.server
+import threading
+import urllib.request
+from collections.abc import Iterator
+
+import pytest
+from loopback_servers import LoopbackHTTPServer
+
+from kiro_crew.doctor_checks import channels, services
+from kiro_crew.doctor_checks.services import DashboardBinding
+
+_PROXY_ENV = ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY")
+
+
+@contextlib.contextmanager
+def _server(hits: list[str], *, status: int, body: bytes) -> Iterator[int]:
+    """A loopback listener on a free port that answers every GET with *status* and *body*."""
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - http.server's name
+            hits.append(self.path)
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_a: object) -> None:
+            pass
+
+    server = LoopbackHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_address[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        assert not thread.is_alive(), "loopback server thread did not stop"
+
+
+@pytest.fixture
+def behind_a_proxy(monkeypatch: pytest.MonkeyPatch):
+    """A gateway on its own port, and a proxy that answers 502 to anything sent to it."""
+    gateway_hits: list[str] = []
+    proxy_hits: list[str] = []
+    gateway_body = b'{"uptime": "1h", "ok": true, "version": "1.2.3", "connected": true}'
+    with (
+        _server(gateway_hits, status=200, body=gateway_body) as gateway_port,
+        _server(proxy_hits, status=502, body=b"bad gateway") as proxy_port,
+    ):
+        for key in (*_PROXY_ENV, "REQUEST_METHOD"):
+            monkeypatch.delenv(key, raising=False)
+        monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{proxy_port}")
+        monkeypatch.setenv("no_proxy", "localhost")
+        # A fresh global opener, so the proxy env above is what a plain urlopen would see.
+        monkeypatch.setattr(urllib.request, "_opener", None)
+        yield gateway_port, gateway_hits, proxy_hits
+
+
+def test_the_gateway_row_reads_the_gateway_not_the_proxy(
+    behind_a_proxy, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    port, gateway_hits, proxy_hits = behind_a_proxy
+    monkeypatch.setattr(services, "_doctor_remote_access_hint", lambda _port: None)
+    monkeypatch.setattr(services, "_doctor_running_version", lambda _port, _issues: None)
+    binding = DashboardBinding(host="127.0.0.1", port=port, creds={}, has_slack=False, local=True)
+    issues: list[str] = []
+    services._doctor_gateway_reachability(binding, issues)
+    out = capsys.readouterr().out
+
+    assert "gateway:     ✅ running (uptime 1h)" in out, out
+    assert proxy_hits == []
+    assert "/api/status" in gateway_hits
+
+
+def test_the_discord_row_reads_the_gateway_not_the_proxy(behind_a_proxy) -> None:
+    port, gateway_hits, proxy_hits = behind_a_proxy
+    state = channels._discord_live_state(port)
+
+    assert proxy_hits == []
+    assert state is not None and state.get("connected") is True
+    assert gateway_hits == ["/api/discord/config"]
+
+
+def test_with_no_proxy_both_rows_read_the_gateway(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hits: list[str] = []
+    for key in (*_PROXY_ENV, "REQUEST_METHOD"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(urllib.request, "_opener", None)
+    monkeypatch.setattr(services, "_doctor_remote_access_hint", lambda _port: None)
+    monkeypatch.setattr(services, "_doctor_running_version", lambda _port, _issues: None)
+    with _server(hits, status=200, body=b'{"uptime": "2h", "connected": false}') as port:
+        binding = DashboardBinding(
+            host="127.0.0.1", port=port, creds={}, has_slack=False, local=True
+        )
+        services._doctor_gateway_reachability(binding, [])
+        state = channels._discord_live_state(port)
+
+    assert "gateway:     ✅ running (uptime 2h)" in capsys.readouterr().out
+    assert state == {"uptime": "2h", "connected": False}

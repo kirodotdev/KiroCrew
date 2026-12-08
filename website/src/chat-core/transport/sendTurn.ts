@@ -1,5 +1,5 @@
 import { api } from '../../api/client'
-import type { SendRaceFields } from '../../api/client/chat'
+import type { LaunchOrigin, SendRaceFields } from '../../api/client/chat'
 import { noteUserChat } from '../../api/membersQuery'
 import { queryClient } from '../../api/queryClient'
 import { clearCrewSteerNotice, noteCrewSteerReceipt } from '../../lib/crewSteerNotice'
@@ -112,6 +112,9 @@ export interface SendWirePayload {
   colorTheme?: string
   /** See `SendTurnOptions.race`. Dashboard wire only. */
   race?: SendRaceFields
+  /** See `SendTurnOptions.launchOrigin`. The dashboard wire and the app-sdk wire both
+   *  forward it. */
+  launchOrigin?: LaunchOrigin
 }
 
 /**
@@ -186,9 +189,11 @@ export function settleUnderSignal<T>(
 
 /** The dashboard client's wire: `POST /api/chat?ws=1` with the session key. */
 const dashboardSendWire: SendWire = (payload, signal) =>
-  payload.race
-    ? api.sendChat(payload.message, payload.slot, payload.colorTheme, signal, payload.meta, payload.steer, payload.responsive ? true : undefined, payload.race)
-    : api.sendChat(payload.message, payload.slot, payload.colorTheme, signal, payload.meta, payload.steer, ...(payload.responsive ? [true] : []))
+  payload.launchOrigin
+    ? api.sendChat(payload.message, payload.slot, payload.colorTheme, signal, payload.meta, payload.steer, payload.responsive ? true : undefined, payload.race, undefined, payload.launchOrigin)
+    : payload.race
+      ? api.sendChat(payload.message, payload.slot, payload.colorTheme, signal, payload.meta, payload.steer, payload.responsive ? true : undefined, payload.race)
+      : api.sendChat(payload.message, payload.slot, payload.colorTheme, signal, payload.meta, payload.steer, ...(payload.responsive ? [true] : []))
 
 export interface SendTurnOptions {
   /** Wire text, already serialized (dir tokens, file markers). The server
@@ -217,6 +222,11 @@ export interface SendTurnOptions {
    *  a deliberate Send now after a lost race, and the retry key. A lost race
    *  comes back `refused` with a `send_race` body naming who sent first. */
   race?: SendRaceFields
+  /** `'software'` when the text was written by software and sent without the
+   *  person typing it: the gateway sends it as context, so a picture it names
+   *  stays a path. A send the person typed leaves it unset. Every call site is
+   *  classified in `launchOriginCallsites.test.ts`. */
+  launchOrigin?: LaunchOrigin
   /** Which fetch seam carries the POST. Defaults to the dashboard client. */
   wire?: SendWire
   /** The `holdForStop` controller of a send that would start a turn on an
@@ -318,6 +328,7 @@ export async function sendTurn(opts: SendTurnOptions): Promise<SendReceipt> {
         ...(opts.responsive ? { responsive: true } : {}),
         colorTheme: opts.colorTheme,
         ...(opts.race ? { race: opts.race } : {}),
+        ...(opts.launchOrigin ? { launchOrigin: opts.launchOrigin } : {}),
       },
       controller.signal,
     )

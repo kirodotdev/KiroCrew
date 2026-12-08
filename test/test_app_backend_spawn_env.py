@@ -864,7 +864,7 @@ class TestAModuleBuiltinStartsBareAndANameBuysNoCarveout:
         register_builtin_apps()
         seen = self._spy(bmod, monkeypatch)
 
-        bmod.start_app_backend("file-explorer")
+        bmod.start_app_backend("workflows")
 
         argv = seen["argv"]
         assert "-I" not in argv and "-m" in argv, f"a module builtin changed launch shape: {argv!r}"

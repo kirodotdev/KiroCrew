@@ -28,16 +28,11 @@ CREW_RUNTIME_DIR = Path(__file__).resolve().parent / "crew" / "runtime"
 
 
 class _CrewRuntime:
-    """:class:`kiro_crew.apps.seams.CrewRuntime`, from ``crew/``."""
+    """:class:`kiro_crew.apps.seams.CrewRuntime`, from ``crew/runtime/``."""
 
     @property
     def runtime_dir(self) -> Path:
         return CREW_RUNTIME_DIR
-
-    def bundle_digest(self, bundle_dir: Path) -> str:
-        from kiro_crew.apps.builtins.aws_control.crew.packaging import build
-
-        return build.bundle_digest(bundle_dir)
 
 
 class _AwsAccountPolicy:

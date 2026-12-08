@@ -10,10 +10,11 @@ import time
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import quote
 
-from kiro_crew.constants import reflow_and_label_glued_option_marker
+from kiro_crew.constants import reflow_and_label_glued_option_marker, strip_control_comments
 from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND, chunk_generation, slot_history_key
 from kiro_crew.dashboard.slot_persistence.message_entries import text_as_written
 from kiro_crew.dashboard.state import row_mid
+from kiro_crew.messaging.steer_ack import strip_steering_acks
 from kiro_crew.notifications.bus import NotificationValidationError, payload_from_legacy
 from kiro_crew.security import redact
 from kiro_crew.security.text_redaction import ends_plain_sentence as _ends_plain_sentence
@@ -523,6 +524,11 @@ def _cut_segment(turn, *, broadcast: bool = True) -> None:
         row = _flush_segment(state, slot, kept, broadcast=broadcast)
         turn._held_runs.append((row, own, row.get("variant_idx"), turn._crew_log_step))
     turn.assistant_text = _cleared_segment_text(slot)
+    # This cut saved the segment an earlier cut was deferred over, so the
+    # deferral ends here: a compaction terminal finalizes the pending text only
+    # when it starts with the deferred segment (_on_compaction_status).
+    _deferred_cut_text = ""
+    turn._deferred_cut_text = _deferred_cut_text
 
 
 def _drop_wire_tail(turn) -> bool:
@@ -707,14 +713,18 @@ def _turn_full_reply_text(turn: "_ChatTurn") -> tuple[str, str]:
     single segment has not been flushed into the window.
     """
     trailing = turn.assistant_text
-    non_empty = _turn_reply_segments(turn)
-    if not non_empty:
+    segments = _turn_reply_segments(turn)
+    if not segments:
         return trailing, trailing
-    return "\n\n".join(non_empty), non_empty[-1]
+    return "\n\n".join(s for s in segments if s), segments[-1]
 
 
 def _turn_reply_segments(turn: "_ChatTurn") -> list[str]:
-    """THIS turn's non-empty reply rows, in window order; ``[]`` when none is named.
+    """THIS turn's reply rows that had text, in window order; ``[]`` when none is named.
+
+    Each row is read through :func:`_mirror_row_text`, so a row that held only a
+    tag is an empty segment. It stays in the list: it is still the turn's newest
+    row, and an earlier row's ``[OPTIONS:]`` ask must not become the final segment.
 
     The row ids and why they come from the snapshot: :func:`_turn_full_reply_text`.
     """
@@ -732,7 +742,18 @@ def _turn_reply_segments(turn: "_ChatTurn") -> list[str]:
         for row in slot.messages
         if row_mid(row) in wanted and row.get("role") == "assistant"
     ]
-    return [p for p in parts if p]
+    return [_mirror_row_text(p) for p in parts if p]
+
+
+def _mirror_row_text(text: str) -> str:
+    """*text* without kiro-cli's steering acks, then without the control tags ending it.
+
+    The strip is tail-anchored, so it runs on each row before the rows are joined:
+    after the join a mid-turn row's ``<!-- keep-visible -->`` sits mid-body. The ack
+    goes first because kiro-cli writes it after the text it follows, so a tag the
+    ack trails ends the row only once the ack is gone.
+    """
+    return strip_control_comments(strip_steering_acks(text))
 
 
 #: Channel for the bell entry a dying turn raises (notifications/bus.py).

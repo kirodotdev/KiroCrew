@@ -1248,7 +1248,7 @@ class MemberEventLogService:
     def remove_unit(self, slug: str, *, still_unclaimed: Callable[[], bool]) -> str:
         """Remove *slug*'s crew log and forget it here. One of the ``REMOVE_*`` statuses.
 
-        The member counterpart of ``sessions._remove_session_crew_log``: it runs the
+        The member counterpart of ``sessions._remove_session_crew_logs``: it runs the
         store's removal AND drops this service's caches, so no cached ``MemberLog``
         answers for history that is gone.
 

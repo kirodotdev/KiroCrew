@@ -740,6 +740,7 @@ from kiro_crew.dashboard.chat_persistence_parts.member_store import (  # noqa: E
     _member_private_selection,
     _member_restore_identity,
     _missing_member_database_repair,
+    _notify_member_memory_recreated,
     _pin_private_agent_assignment,
     _recreate_missing_member_database,
     member_store_ownership_holds,
@@ -834,10 +835,7 @@ from kiro_crew.dashboard.slot_persistence.message_entries import (  # noqa: E402
     _build_message_entry_uncached,
     remember_unknown_row_fields,
 )
-from kiro_crew.dashboard.slot_persistence.metadata_codec import (  # noqa: E402,F401
-    COLOR_HEX_RE,
-    _restore_fork_lineage,
-)
+from kiro_crew.dashboard.slot_persistence.metadata_codec import COLOR_HEX_RE  # noqa: E402,F401
 from kiro_crew.dashboard.slot_persistence.metadata_line import (  # noqa: E402,F401
     _META_LAST_USER_AT,
     _PENDING_MEMORY_MODE_LOCK,
@@ -855,11 +853,16 @@ from kiro_crew.dashboard.slot_persistence.metadata_values import (  # noqa: E402
     _rehydrate_title_low_signal,
     _rehydrate_title_origin,
     _rehydrate_title_refresh_mark,
+    _restore_app_agent_owner,
     _restore_dismissed_source_links,
+    _restore_executor,
+    _restore_fork_lineage,
     _restore_model_fields,
     _restored_mode,
     _validate_autocompact_pct,
     _validate_turn_timeout_secs,
+    fork_direction,
+    fork_point_text,
 )
 from kiro_crew.dashboard.slot_persistence.restore_inputs import (  # noqa: E402,F401
     _build_kiro_model_map,
@@ -876,6 +879,7 @@ from kiro_crew.dashboard.slot_persistence.restore_inputs import (  # noqa: E402,
     _restored_agent_name,
     _sanitize_open_slot_key,
     _seed_session_tree,
+    is_cron_link,
 )
 from kiro_crew.dashboard.slot_persistence.takeover_ordering import (  # noqa: E402,F401
     _slot_closed_before,

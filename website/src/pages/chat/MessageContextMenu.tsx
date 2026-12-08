@@ -7,6 +7,7 @@ import { copyImageElementNatively, copyImageFromUrl, copyToClipboard, nativeImag
 import { clipboardRelayAvailable, clipboardWriteBlockedByPolicy } from '../../lib/paneClipboardRelay'
 import { i18nT } from '../../i18n/t'
 import { safeHttpUrl } from '../../lib/safeUrl'
+import { useMenuOpensDialog } from '../../hooks/useMenuOpensDialog'
 
 export interface MessageMenuItem {
   id: string
@@ -18,6 +19,10 @@ export interface MessageMenuItem {
   /** One muted line under the label, for an item whose label alone does not
    *  say what it is for. */
   hint?: string
+  /** The pick puts the caret somewhere else (Quote focuses the composer): run
+   *  it once the menu has closed, and give focus back to nothing here
+   *  (`useMenuOpensDialog`). */
+  movesFocus?: boolean
 }
 
 interface LinkTarget { href: string; text: string }
@@ -112,6 +117,7 @@ export default function MessageContextMenu({ items, children, onOpenChange, onCo
   const [gesturePoint, setGesturePoint] = useState<{ x: number; y: number } | null>(null)
   const [copiedAt, setCopiedAt] = useState<{ x: number; y: number } | null>(null)
   const [selectionHeld, setSelectionHeld] = useState(false)
+  const layer = useMenuOpensDialog()
   useEffect(() => {
     if (!copiedAt) return
     const timer = setTimeout(() => setCopiedAt(null), 1500)
@@ -163,11 +169,11 @@ export default function MessageContextMenu({ items, children, onOpenChange, onCo
   return (
     <ContextMenu onOpenChange={onOpenChange}>
       <ContextMenuTrigger asChild disabled={yieldToSelection && selectionHeld} onContextMenu={track} onPointerDown={trackPointer}>{children}</ContextMenuTrigger>
-      <ContextMenuContent className="min-w-[220px]" data-testid="message-context-menu">
+      <ContextMenuContent className="min-w-[220px]" data-testid="message-context-menu" onCloseAutoFocus={layer.onCloseAutoFocus}>
         {all.map(item => (
           <Fragment key={item.id}>
             {item.separatorBefore && <ContextMenuSeparator />}
-            <ContextMenuItem onSelect={item.onSelect} data-testid={`message-context-${item.id}`}>
+            <ContextMenuItem onSelect={item.movesFocus ? () => layer.openLayer(item.onSelect) : item.onSelect} data-testid={`message-context-${item.id}`}>
               {/* Layout and the touch floor live on this span: the primitive owns
                   its own classes (shadcn/no-restyle). */}
               <span className="flex items-center gap-2 [@media(hover:none)]:min-h-7">

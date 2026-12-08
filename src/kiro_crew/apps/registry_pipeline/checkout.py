@@ -54,6 +54,7 @@ from kiro_crew.apps.registry_pipeline.subprocess_env import (
     _GIT_CLONE_LOCALE,
     _git_network_step_env,
     _proxy_env_has_credentials,
+    _with_windows_longpaths,
     anonymous_git_env,
     minimal_env,
 )
@@ -556,11 +557,13 @@ async def _git_fetch_ref(
             # repository chose. The network step keeps the operator's config for
             # its credential helpers. Installs do NOT take this branch: the same
             # masking disables Git LFS and would check out pointer files.
-            process_env = {
-                **clone_env,
-                "GIT_CONFIG_NOSYSTEM": "1",
-                "GIT_CONFIG_GLOBAL": os.devnull,
-            }
+            process_env = _with_windows_longpaths(
+                {
+                    **clone_env,
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CONFIG_GLOBAL": os.devnull,
+                }
+            )
         else:
             process_env = clone_env
         proc = await create_subprocess_limited(

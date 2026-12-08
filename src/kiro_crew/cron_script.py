@@ -63,6 +63,7 @@ from kiro_crew.cron_script_procs import (
     _drain_after_kill,
     _finish_spawn,
     _kill_proc_group,
+    _log_run_timings,
     _spawn_cancelled,
     _unregister_proc,
 )
@@ -305,12 +306,18 @@ def run_script_sandboxed(
         "    os.environ.update(_payload['secrets'])\n"
         "from kiro_crew.config.loader import KiroCrewConfig\n"
         "from kiro_crew.platform.bootstrap import boot_platform\n"
+        # Seconds after ``_kc_started`` at each step, sent with the status (see
+        # ``_log_run_timings``).
+        "_kc_marks = {'imports': time.monotonic() - _kc_started}\n"
         "boot_platform(KiroCrewConfig.load())\n"
+        "_kc_marks['boot'] = time.monotonic() - _kc_started\n"
         # Before the script body, so a dead filesystem can never be reported as
         # a successful no-op run.
         "from kiro_crew.cron_script import child_persistence_preflight\n"
         "child_persistence_preflight()\n"
         "from kiro_crew.cron_script import ScriptContext, Skip, Done, Report\n"
+        # Before the script's own directory joins sys.path, which could shadow it.
+        "import inspect\n"
         # Record the granted key NAMES so _clean_cron_env strips them from
         # every descendant env (ctx.call_tool's MCP server subprocess): the
         # grant authorizes THIS approved body, not the binaries it calls.
@@ -344,10 +351,16 @@ def run_script_sandboxed(
         "if fn is None:\n"
         "    _kc_emit({'status': 'error', 'error': 'Function not found'})\n"
         "    sys.exit(0)\n"
+        # Called unawaited, an async def only builds a coroutine: nothing in it
+        # would run, and the run would still read as ok.
+        "if inspect.iscoroutinefunction(fn):\n"
+        "    _kc_emit({'status': 'error', 'error': 'Function is async def; use a plain def'})\n"
+        "    sys.exit(0)\n"
         f"job = types.SimpleNamespace(id={job_id!r}, message={job_message!r})\n"
         "ctx = ScriptContext(\n"
         f"    job=job, _mcp_answer_by=_kc_started + {_local_call_window(timeout)!r}\n"
         ")\n"
+        "_kc_marks['ready'] = time.monotonic() - _kc_started\n"
         "try:\n"
         "    fn(ctx)\n"
         "    _envelope = {'status': 'ok'}\n"
@@ -366,10 +379,12 @@ def run_script_sandboxed(
         "    )}\n"
         "finally:\n"
         "    ctx.close()\n"
+        "_kc_marks['body'] = time.monotonic() - _kc_started\n"
         # Probe again before any non-error envelope: a sandbox torn down WHILE
         # the body ran passed the preamble probe, and its run persisted nothing.
         "if _envelope['status'] != 'error':\n"
         "    child_persistence_preflight()\n"
+        "_envelope['timings'] = _kc_marks\n"
         "_kc_emit(_envelope)\n"
     )
 
@@ -579,6 +594,7 @@ def run_script_sandboxed(
                 "status": "skipped",
                 "error": "Another run of this job is already starting or running",
             }
+        spawned_at = time.monotonic()
         try:
             proc = popen_limited(
                 sandboxed_argv,
@@ -626,6 +642,7 @@ def run_script_sandboxed(
                     input=(stdin_payload + "\n") if stdin_payload is not None else None,
                     timeout=timeout,
                 )
+                exited_at = time.monotonic()
             except subprocess.TimeoutExpired:
                 # Popen.communicate does not kill the child on timeout
                 # (unlike subprocess.run) — clean up before re-raising.
@@ -695,6 +712,7 @@ def run_script_sandboxed(
                     if k != "status" and isinstance(v, str):
                         parsed[k] = _scrub_grant_values(v, resolved_secret_env)
             if isinstance(parsed, dict):
+                _log_run_timings(job_id, exited_at - spawned_at, parsed.pop("timings", None))
                 parsed.update(output)
             return parsed
         except (json.JSONDecodeError, LookupError):
@@ -829,6 +847,38 @@ _BRACE_OFF_FLAG = "+B"
 # for two children's timeouts and ENOENT backoffs, which concurrent command
 # crons wait out.
 _SHELL_PROBE_LOCK = threading.Lock()
+# The failure stamps (``_POSIX_STRICT_CACHE`` values) the calling thread's last
+# shell resolution was refused on, one per refused candidate. Thread-local because
+# each command cron resolves its shell on its own pool thread;
+# ``run_command_sandboxed`` resets it before resolving and reads it after.
+_SHELL_PROBE_STATE = threading.local()
+# Per job id, the failure stamps that job was last charged a failure for. A probe
+# failure is shared by every command cron, so each job counts it once, on its
+# first refusal from it, whichever job's run happened to probe: a job firing
+# faster than the retry interval reaches the re-probe unpaused, and one that only
+# ever meets another job's fresh failure still counts each one. A refusal that
+# shares any stamp with the charged ones is the same round: with both candidate
+# shells failing, a run can re-probe one while the other's stamp is still
+# believed, and that is not a second failure for the job. Under
+# ``_SHELL_PROBE_LOCK``.
+_SHELL_REFUSAL_CHARGED: dict[str, tuple[float, ...]] = {}
+
+
+def _reset_shell_probe_state() -> None:
+    _SHELL_PROBE_STATE.refused_at = ()
+
+
+def _shell_refusal_already_charged(job_id: str | None) -> bool:
+    """Whether *job_id* was already charged for the failure the last refusal came from."""
+
+    stamps = getattr(_SHELL_PROBE_STATE, "refused_at", ())
+    if not stamps or job_id is None:
+        return False
+    with _SHELL_PROBE_LOCK:
+        if set(stamps) & set(_SHELL_REFUSAL_CHARGED.get(job_id, ())):
+            return True
+        _SHELL_REFUSAL_CHARGED[job_id] = stamps
+        return False
 
 
 def _argv_for_form(shell: str, command: str, brace_off: bool) -> list[str]:
@@ -896,6 +946,7 @@ def _shell_is_posix_strict(shell: str) -> bool:
         if cached is True:
             return True
         if cached is not None and _now() - cached < _POSIX_STRICT_RETRY_SECS:
+            _note_refusal(cached)
             return False
         for brace_off in (False, True):
             if _probe_one_form(shell, brace_off):
@@ -908,8 +959,14 @@ def _shell_is_posix_strict(shell: str) -> bool:
         # No form worked: leave no brace-off record behind for a shell this resolver
         # refuses, so a later caller cannot inherit the last form tried.
         _BRACE_OFF_SHELLS.pop(shell, None)
-        _POSIX_STRICT_CACHE[shell] = _now()
+        failed_at = _now()
+        _POSIX_STRICT_CACHE[shell] = failed_at
+        _note_refusal(failed_at)
         return False
+
+
+def _note_refusal(failed_at: float) -> None:
+    _SHELL_PROBE_STATE.refused_at = getattr(_SHELL_PROBE_STATE, "refused_at", ()) + (failed_at,)
 
 
 def _probe_one_form(shell: str, brace_off: bool) -> bool:
@@ -1078,9 +1135,17 @@ def run_command_sandboxed(
         # Inside the claim (see above) AND inside the try: the probe can raise on
         # a host with no OS sandbox backend, and that has to reach the handlers
         # below as a job the scheduler can mark failed.
+        _reset_shell_probe_state()
         shell = _resolve_command_shell()
         if shell is None:
-            return {"status": "error", "output": _no_command_shell_message(), "exit_code": -1}
+            refused = {"status": "error", "output": _no_command_shell_message(), "exit_code": -1}
+            if _shell_refusal_already_charged(job_id):
+                # This job already counted the probe failure this refusal came
+                # from: the gateway leaves it out of the auto-pause count, so a
+                # job firing more often than the retry interval reaches the
+                # re-probe instead of pausing before it.
+                refused["shell_refusal_cached"] = True
+            return refused
         argv = _command_argv(shell, command)
         cron_scratch = _allocate_cron_scratch(job_id)
         sandboxed_argv, sandbox_cleanup = wrap_argv(
@@ -1344,6 +1409,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _CANCELLED_PROC_JOBS,
         _KILL_ESCALATION_GRACE_SECS,
         _PROCS_LOCK,
+        _RUN_MARKS,
         _RUNNING_PROCS,
         _SPAWNING_JOBS,
         _resolve_safe_pgid,

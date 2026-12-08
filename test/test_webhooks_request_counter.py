@@ -65,9 +65,7 @@ def _one(rec):
     return calls[0]["attrs"]["outcome"]
 
 
-# ---------------------------------------------------------------------------
 # the enum and the fold
-# ---------------------------------------------------------------------------
 
 
 def test_refusal_members_are_not_recordable_outcomes():
@@ -114,9 +112,7 @@ def test_count_request_is_the_only_emitter_of_the_series():
     assert "WEBHOOK_REQUESTS" not in endpoint_src
 
 
-# ---------------------------------------------------------------------------
 # count_request -- one increment, and nothing else
-# ---------------------------------------------------------------------------
 
 
 def test_count_request_adds_exactly_one(rec):
@@ -154,9 +150,7 @@ def test_nothing_is_recorded_with_telemetry_off():
         webhooks.count_request(webhooks.METRIC_OUTCOME_THROTTLED)
 
 
-# ---------------------------------------------------------------------------
 # the endpoint's refusal branches
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -234,9 +228,7 @@ async def test_a_recorded_refusal_is_counted_once_not_twice(rec, wired):  # noqa
     assert [r["outcome"] for r in webhooks.run_store().list_runs()] == ["unauthorized"]
 
 
-# ---------------------------------------------------------------------------
 # completeness -- the guard against the defect recurring
-# ---------------------------------------------------------------------------
 
 
 def _endpoint_tree():

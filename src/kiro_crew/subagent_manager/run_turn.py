@@ -7,7 +7,8 @@ the retry ladder in its nested ``_stream_with_transient_retry``, answers the chi
 prompts through the run's permission ladder (``RunEventCoordinator._permission_policy``),
 and records the completion. The steps before the prompt that hand back a value and close
 over none of the turn's locals live in ``turn_session`` (the inherited approval policy, the
-session acquisition, the spawn records, the prompt hooks). The rest is one function, kept
+session acquisition, the spawn records, the prompt hooks), and so does the restore of a
+continuation's memory mode, which sets it on the run's record. The rest is one function, kept
 whole so its locals and nested closures stay as they are. The per-prompt usage row's body is
 in ``usage_row`` (the nested ``_persist_usage_row`` calls it), which adds the row's task to
 the manager's ``_report_tasks``. How a run ends the prompt it stops at its turn or
@@ -121,6 +122,7 @@ async def _run_inner_impl(
     info._exec_started_mono = time.monotonic()
     info._first_stream_started = None
     info._first_stream_mono = None
+    info._timed_out_start_sample = 0
     info._startup_cotenant_frames = 0
     # The paused part of the clock belongs to THIS attempt: a recovery respawn
     # re-runs the same info, and a queue wait the previous attempt accumulated
@@ -172,29 +174,9 @@ async def _run_inner_impl(
     # manager callers and recovery. Restore the original conversation's
     # protected mode off-loop before any provider or model context exists.
     if info.conversation_key:
-        from kiro_crew.subagent_persistence import tighten_run_memory_mode
-        from kiro_crew.workflows.registry import _await_owned
+        from kiro_crew.subagent_manager.turn_session import restore_memory_mode
 
-        if not info.conversation_key.startswith("subagent:"):
-            raise ValueError("memory_unavailable: unrecognized conversation identity")
-        original_id = info.conversation_key.removeprefix("subagent:")
-        requested_mode = info.memory_mode
-
-        def restore_mode():
-            mode = tighten_run_memory_mode(original_id, requested_mode)
-            return tighten_run_memory_mode(info.id, mode)
-
-        owned = asyncio.create_task(asyncio.to_thread(restore_mode))
-        info._state_drain_active = True
-        try:
-            info.memory_mode = await _await_owned(owned)
-            info._memory_mode_ready = True
-        except (OSError, ValueError):
-            raise ValueError(
-                "memory_unavailable: conversation memory mode is unavailable"
-            ) from None
-        finally:
-            info._state_drain_active = False
+        await restore_memory_mode(info)
 
     from kiro_crew.execution_context import bind_session_execution
 
@@ -376,6 +358,11 @@ async def _run_inner_impl(
     # is a Kiro request and must reach the factory under a non-Kiro default.
     if info.backend is not None:
         extra_kwargs["backend_override"] = info.backend
+    if info.require:
+        # A required run is re-checked at EVERY cold start, before any process (H3/H17).
+        from kiro_crew.required_harness import cold_start_pick
+
+        extra_kwargs["required_pick"] = await cold_start_pick(info, agent)
     if info.bare:
         extra_kwargs["bare"] = True
     if info.allowed_tools:
@@ -634,7 +621,7 @@ async def _run_inner_impl(
     from kiro_crew.agent_sdk.kas_child_finished import (
         is_finished_child_call as _child_call_finished,
     )
-    from kiro_crew.agent_sdk.spec_hooks import PostToolIdentity, post_tool_identity
+    from kiro_crew.agent_sdk.spec_hooks import PostToolIdentity, post_tool_identity, session_agent
     from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
     from kiro_crew.hooks import pre_tool_match_names
     from kiro_crew.subagent_manager.card_tool_titles import CardToolTitles
@@ -652,8 +639,6 @@ async def _run_inner_impl(
         # Once per run, for the operator. Not in the result, which callers may
         # parse. The log counts the keys and does not name them, so no spec text
         # reaches it; a dashboard chat on the same agent names them.
-        from kiro_crew.agent_sdk.spec_hooks import session_agent
-
         logger.warning(
             "Subagent %s: agent %s sets %d spec key(s) this backend does not apply "
             "as written in this run",
@@ -675,7 +660,9 @@ async def _run_inner_impl(
     full_message = prepend_injected(_hook_prefix, full_message)
     # The run's permission ladder. Imported here because this body runs on
     # the facade's globals (bind_component_globals), not this module's.
-    from kiro_crew import tool_permission
+    from kiro_crew import tool_permission, wrapper_chain
+
+    _switched_agent = [""]  # set by the EVENT_AGENT_SWITCHED branch below
 
     # The gate consult stays here, at the surface: it is this run's own
     # attribution of the caller (the spawning app's profile keeps
@@ -687,6 +674,8 @@ async def _run_inner_impl(
             session_key=session_key,
             agent=info.agent or "",
             app=info.app or "",
+            # A switch's agent, else the run's own: a shared runtime's ``_agent`` is the parent's.
+            served_agent=_switched_agent[0] or agent or wrapper_chain.effective_agent(client),
             # The ladder's SpecHooks floor fired the PreToolUse hooks first.
             pre_tool_hooks_fire=True,
             **hook_gate_kwargs(event),
@@ -744,13 +733,19 @@ async def _run_inner_impl(
         capture_prompt_timeout, client, float(info.timeout_secs)
     )
     # ── Per-turn usage row: attribute subagent spend. ──
-    # One row per prompt the child answers, so a Stop-hook continuation is
-    # billed like the dashboard turn it mirrors. ``_row_t0`` is when the
-    # prompt the row describes began.
+    # One row per prompt settled into the run's credits, so a Stop-hook or
+    # recovery continuation is billed like the dashboard turn it mirrors.
+    # ``_row_t0`` is when the prompt the row describes began; ``_rowed`` is the
+    # completion last written, so a withheld one that surfaces is not written twice.
     _row_t0 = [time.monotonic()]
+    _rowed: list[LLMEvent | None] = [None]
 
     def _persist_usage_row(completion: LLMEvent | None) -> None:
         from kiro_crew.subagent_manager.usage_row import persist_usage_row
+
+        if completion is not None and completion is _rowed[0]:
+            return
+        _rowed[0] = completion
 
         persist_usage_row(self, completion, session_key, client, info, agent, is_cc, _row_t0)
 
@@ -770,6 +765,7 @@ async def _run_inner_impl(
         """Fire Stop for the prompt that just ended; the next prompt when a
         hook continues the child (``stop_hooks.child_stop_continuation``)."""
         nonlocal _final_segment, result_text, _result_file_started
+        await _send_text(_text.release_at_boundary())
         store = self._manager.hook_store
         if store is None:
             return None
@@ -800,6 +796,7 @@ async def _run_inner_impl(
         if result_text:
             result_text += "\n\n"
             if _attempt_has_text:
+                await _send_text(_text.flush())
                 info.streaming_text += "\n\n"
             if _result_file_started:
                 _result_file_started = await self._manager._append_result_chunk(info, "\n\n")
@@ -1040,6 +1037,7 @@ async def _run_inner_impl(
                         yield _refused_turn
                         return
                     usage.settle(_refused_turn)
+                    _persist_usage_row(_refused_turn)
                     _report_if_landed(_refused_turn)
                     _refusal_resumes[0] += 1
                     logger.info(
@@ -1075,6 +1073,8 @@ async def _run_inner_impl(
                 # Preserve this turn's billing before recovery can cancel
                 # or begin another attempt with a fresh usage baseline.
                 usage.settle(_withheld)
+                # Written before the wait, which a stop can cut.
+                _persist_usage_row(_withheld)
                 await _fire_stop_hooks(_withheld, may_continue=False)
                 if _infra is not None:
                     _nudge = await self._manager._yield_for_infra_retry(info, _infra)
@@ -1099,6 +1099,7 @@ async def _run_inner_impl(
                     # The limit's helper settles this attempt; nothing retries it.
                     raise
                 usage.settle()
+                await _send_text(_text.release_at_boundary())
                 if not acp_error_is_transient(exc):
                     raise
                 # Post-activity: continue instead of re-running. "Activity"
@@ -1284,12 +1285,22 @@ async def _run_inner_impl(
     # result, its file or the parent's report. Redacted as a stream, so a
     # credential split across two thinking chunks never reaches the wire.
     _thinking = StreamRedactor()
+    _text = StreamRedactor()  # its text the same way: a value cut in two is read whole
 
     async def _send_thinking(text: str) -> None:
         if not text:
             return
         info.streaming_thinking = cap_streaming_text(info.streaming_thinking + text)
         await self._manager._fire_event("subagent_thinking", info, {"text": text})
+
+    async def _send_text(text: str) -> None:
+        if not text:
+            return
+        text = _redact(text)  # each piece also read alone, as every chunk was
+        info.streaming_text += text
+        if len(info.streaming_text) > 50_000:
+            info.streaming_text = "…(truncated)\n" + info.streaming_text[-40_000:]
+        await self._manager._fire_event("subagent_chunk", info, {"text": text})
 
     import weakref
 
@@ -1300,9 +1311,11 @@ async def _run_inner_impl(
 
     async def _end_limited_prompt(cause: tool_permission.BailReason) -> None:
         # The limit's prompt is cancelled and read on to the terminal that bills it.
-        from kiro_crew.subagent_manager.limit_bail import end_limited_prompt
+        from kiro_crew.subagent_manager.limit_bail import end_limited_prompt, keep_limit_partial
 
         _limit_bailed[0] = True
+        _keep = (self._manager._completion_keep, self._manager._completion_keep_chars)
+        keep_limit_partial(info, result_text, *_keep)
         try:
             await end_limited_prompt(
                 client,
@@ -1356,6 +1369,8 @@ async def _run_inner_impl(
             # Any sender's frame may sit between two thoughts: release, never flush,
             # so a credential split around it is still read whole.
             await _send_thinking(_thinking.release_at_boundary())
+        if event.kind != EVENT_TEXT_CHUNK and not event.runtime_global:
+            await _send_text(_text.release_at_boundary())
         if event.kind == EVENT_TEXT_CHUNK:
             # The CC/raw provider only learns its served model once the
             # backend answers the first turn — by the first text chunk that
@@ -1389,20 +1404,16 @@ async def _run_inner_impl(
                 # exactly when it is the only copy left.
                 _attempt_has_text = True
                 info.streaming_text = ""
-            # The live partial takes the chunk before the file is
-            # started off the loop, so a Stop landing in that wait still
-            # delivers it.
-            redacted = _redact(event.text)
-            info.streaming_text += redacted
-            if len(info.streaming_text) > 50_000:
-                info.streaming_text = "…(truncated)\n" + info.streaming_text[-40_000:]
+            # The live partial takes what the text stream sends of the chunk
+            # before the file is started off the loop, so a Stop landing in
+            # that wait still delivers that text.
+            await _send_text(_text.feed(event.text) + _text.release_sentence_end())
             if _result_file_started:
                 # A refused append starts the file over on the next
                 # chunk, so a lost chunk leaves no hole mid-file either.
                 _result_file_started = await self._manager._append_result_chunk(info, event.text)
             else:
                 _result_file_started = await self._manager._start_result_file(info, result_text)
-            await self._manager._fire_event("subagent_chunk", info, {"text": redacted})
         elif event.kind == EVENT_THINKING_CHUNK:
             # A thought's last plain word ("now.") goes with its chunk, not after the reply.
             await _send_thinking(_thinking.feed(event.text) + _thinking.release_sentence_end())
@@ -1588,12 +1599,14 @@ async def _run_inner_impl(
                         _refused_text = result_text[-_cut:]
                     result_text = result_text[:-_cut]
                     _final_segment = _final_segment[:-_cut]
+                    _text.reset()
                     info.streaming_text = cap_streaming_text(_redact(result_text))
                     _result_file_started = await self._manager._start_result_file(info, result_text)
         elif event.kind == EVENT_AGENT_SWITCHED:
-            # A mid-run mode switch runs a different agent, so ITS spec hooks gate
-            # the permission requests that follow, not the previous agent's. An
-            # unnamed switch falls back to the agent the session recorded for it.
+            # A switch runs another agent: ITS spec hooks gate the requests that follow (unnamed:
+            # the agent the session recorded), and a bound grant follows only the session's own.
+            if not event.runtime_global:
+                _switched_agent[0] = session_agent(client, event.text or "")
             _spec = await turn_spec_hooks(client, event.text or "")
             _policy = _policy_for(_spec)
             await refuse_stale_switch(client, event.text or "")
@@ -1657,6 +1670,9 @@ async def _run_inner_impl(
                     subagent_id=info.id,
                     parent_session_key=info.parent_session_key or None,
                     agent_role=info.agent or None,
+                    # The run's own key, as its Post, prompt and Stop hooks get, so a
+                    # scoped hook reads one scope for the whole run.
+                    session_key=session_key,
                     raw_tool_params=getattr(event, "raw_tool_params", None),
                 )
         elif event.kind == EVENT_TOOL_CALL_UPDATE:
@@ -1736,11 +1752,13 @@ async def _run_inner_impl(
                     logger.warning("PostToolUse hook error in subagent", exc_info=True)
         elif event.kind == EVENT_COMPLETE:
             _complete_event = event
+            info.stale_idle_secs = getattr(event, "stale_idle_secs", None)
             usage.settle(event)
             break
 
-    # The run's end lands whatever the thinking redactor still holds.
+    # The run's end lands whatever the thinking and text redactors still hold.
     await _send_thinking(_thinking.flush())
+    await _send_text(_text.flush())
 
     # A provider may finish without an explicit completion event. Its
     # current prompt stats are still the authoritative billing record.
@@ -1789,15 +1807,12 @@ async def _run_inner_impl(
     # the cron/heartbeat annotation and the dashboard notice card. One
     # shared spelling (llm_helpers.annotate_model_fallback) redacts the
     # config-sourced model ids the same way as the result body.
-    cleaned = annotate_model_fallback(
-        cleaned,
-        client,
-        stop_reason=(
-            str(getattr(_complete_event, "stop_reason", "") or "")
-            if _complete_event is not None
-            else None
-        ),
+    _end = (
+        str(getattr(_complete_event, "stop_reason", "") or "")
+        if _complete_event is not None
+        else None
     )
+    cleaned = annotate_model_fallback(cleaned, client, stop_reason=_end)
     # EVENT_COMPLETE only says the stream ENDED. Classify its stop reason
     # (one mapping for every entry: acp.types.classify_stop_reason) so a
     # stall, a runtime cancel or a transport death is never recorded as a
@@ -1824,13 +1839,14 @@ async def _run_inner_impl(
         from kiro_crew.dashboard.chat_utils_turn_text import has_leaked_tool_call
 
         info.leaked_tool_call = has_leaked_tool_call(_final_segment)
+    _reap_echo = self._shared_reap_echo(info, _stop)
     if not _stop.is_success:
         # Whatever streamed before the non-success completion is a PARTIAL:
         # preserved (result + result.txt) and flagged, never a finished
         # answer. A cancel the user asked for keeps the neutral record
         # contract (error unset, ``user_stopped`` carries the outcome).
         info.partial = bool(cleaned)
-        if not info.user_stopped:
+        if not info.user_stopped and not _reap_echo:
             info.error = self._manager._stop_error_text(info, _stop, _complete_event)
     info.result = cleaned or "_No response._"
     # Flag whether the completion-event copy will drop content, so the gateway
@@ -1855,10 +1871,13 @@ async def _run_inner_impl(
         info.partial = True
         # result.txt is what spawn_status / spawn_run read for a done run.
         # Once per run and on the loop: an await here would let a cancel cut
-        # this tail before the ending below is recorded.
-        write_result_chunk(info.id, f"\n\n{_warn}\n")
-    # The whole answer a claimed completed ending rewrites result.txt from.
-    _finished_text = result_text
+        # this tail before the ending below is recorded. The fallback line goes
+        # with it: this ending is not claimed, so result.txt is never rewritten.
+        _fb = annotate_model_fallback("", client, stop_reason=_end)
+        write_result_chunk(info.id, f"\n\n{_fb}\n\n{_warn}\n" if _fb else f"\n\n{_warn}\n")
+    # The whole answer a claimed completed ending rewrites result.txt from, under
+    # the same fallback line the completion carries: spawn_status reads that file.
+    _finished_text = annotate_model_fallback(result_text, client, stop_reason=_end)
     if _stop.is_success and _no_reply and not info.made_no_tool_calls:
         # A child that called a tool and then closed without a reply: its side
         # effects already landed, so a bare "_No response._" invites the
@@ -1930,6 +1949,8 @@ async def _run_inner_impl(
             # would finalize it again. Arm with the flip.
             if _flipped:
                 self._manager.arm_report_in_flight(info)
+        return
+    if _reap_echo:  # the reap in flight owns this ending and its report
         return
     # Any other ending, including a whole answer a stop got to first: _run's
     # ``finally`` caps the streamed file and records no whole answer.

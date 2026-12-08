@@ -4,7 +4,7 @@
  * sheet on a phone), with the same edit, forget and history actions. The graph
  * stays mounted behind it, so closing returns to the same zoom and place.
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
@@ -21,13 +21,20 @@ import { MemoryRecordDetail } from './MemoryRecordDetail'
 /** The wide screen's panel width, as the Memories tab's (MemoryDetailSlide). */
 const PANEL_PX = 360
 
-export function MemoryGraphDetail({ store, record, nodeRef, phone, onClose, onRefresh }: {
+export function MemoryGraphDetail({ store, record, nodeRef, topic, phone, onClose, onEdited, onForgotten, onEditing }: {
   store: string
   /** The memory to open, and its `memory_record_facets.record_ref` to read it by. */
   record: MemoryRecordRef; nodeRef: string
+  /** Its topic on the graph and how many memories that holds: a touch screen has no hover line to say it. */
+  topic?: string | null
   phone: boolean
   onClose: () => void
-  onRefresh: () => void
+  /** An edit applied: the graph reads that one memory's row again. */
+  onEdited?: () => void
+  /** The forget applied: the graph takes the memory off the canvas before any read. */
+  onForgotten?: () => void
+  /** Its edit box opened or closed: while open, the graph keeps this detail mounted. */
+  onEditing?: (open: boolean) => void
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
@@ -39,14 +46,20 @@ export function MemoryGraphDetail({ store, record, nodeRef, phone, onClose, onRe
     queryKey: ['memory-records', store, 'graph-detail', nodeRef],
     queryFn: () => api.memoryRecords(store, { q: '', kind: 'all', filters: { ref: [nodeRef] } }, 0, 1),
     retry: memoryQueryRetry,
+    // Every open reads again, cached or not: an answer from an earlier open is not shown.
+    refetchOnMount: 'always',
   })
-  const row = read.data?.entries.find(r => r.kind === record.kind && r.id === record.id) ?? read.data?.entries[0] ?? null
+  // The exact record, read for this open: a cached answer from an earlier open
+  // shows nothing until the read made now confirms it is still there.
+  const checked = read.isFetchedAfterMount ? read.data : undefined
+  const row = checked?.entries.find(r => r.kind === record.kind && r.id === record.id) ?? null
   const [feedback, setFeedback] = useState('')
+  // The Memories list's reads, not the graph's: a forget already took the dot
+  // off the canvas, and an edit moves nothing the graph draws.
   const refresh = () => {
     void client.invalidateQueries({ queryKey: ['memory-records', store] })
     void client.invalidateQueries({ queryKey: ['member-memory', store] })
     void client.invalidateQueries({ queryKey: ['memory-record-history', store] })
-    onRefresh()
     for (const prefix of MEMORY_QUERY_PREFIXES) void client.invalidateQueries({ queryKey: prefix })
   }
   // The one memory open here is the whole selection an edit acts on.
@@ -57,15 +70,30 @@ export function MemoryGraphDetail({ store, record, nodeRef, phone, onClose, onRe
   }
   const edit = useMemoryRecordEdit({
     store, refresh, selection,
-    onApplied: changed => { setFeedback(t('memoryEditing.applied', { count: fmtNumber(changed) })); refresh() },
+    onApplied: (changed, operation) => {
+      if (operation === 'forget' && changed > 0) onForgotten?.()
+      else if (changed > 0) onEdited?.()
+      setFeedback(t('memoryEditing.applied', { count: fmtNumber(changed) })); refresh()
+    },
   })
-  // Gone from the store (forgotten here or elsewhere): nothing is left to show.
-  const gone = !!read.data && !row && !read.error
-  useEffect(() => { if (gone) onClose() }, [gone, onClose])
+  const editing = !!edit.dialog
+  useEffect(() => { onEditing?.(editing) }, [editing, onEditing])
+  // Gone from the store (forgotten here or elsewhere): nothing is left to show,
+  // unless its edit box is open with what the person typed: that stays until they
+  // close it, and saving meets the gone memory's own error.
+  const gone = !!checked && !row && !read.error
+  // The graph drew it from a stored picture: it leaves the canvas too. Once per open:
+  // the parent hands new callbacks on each render, and a second run would drop it again.
+  const leftGone = useRef(false)
+  useEffect(() => {
+    if (!gone || editing || leftGone.current) return
+    leftGone.current = true
+    onForgotten?.(); onClose()
+  }, [gone, editing, onClose, onForgotten])
   const closeButton = <IconButton aria-label={t('components.modal.close')} className="flex h-8 w-8 shrink-0 items-center justify-center" onClick={onClose}><X className="lucide-inline" aria-hidden="true" /></IconButton>
   let content
   if (row) {
-    content = <MemoryRecordDetail store={store} row={row} phone={phone} fadeLine={read.data?.decay?.fade_line} onClose={onClose}
+    content = <MemoryRecordDetail store={store} row={row} phone={phone} topic={topic} fadeLine={read.data?.decay?.fade_line} onClose={onClose}
       onEdit={() => edit.begin({ type: 'set', row })} onForget={() => edit.begin({ type: 'forget', row })}
       onRestore={revisionId => edit.restore(row, revisionId)} onKeepCurrent={() => edit.keepCurrent(row)}
       onProposal={(proposal, operation) => edit.takeProposal(row, proposal, operation)} />

@@ -50,6 +50,7 @@ from git_repo_templates import copy_repo
 from skill_script_helpers import load_skill_script
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PREFLIGHT = str(
@@ -109,6 +110,7 @@ def _git(cwd: str, *args: str) -> str:
         encoding="utf-8",
         check=True,
         env=_fixture_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return proc.stdout.strip()
 

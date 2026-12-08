@@ -88,6 +88,17 @@ interface Reader {
  *  `useTeamAttributionState` fills, never fetched here, so a Crew known to
  *  attribute always knows its reader and the reader's own message never moves
  *  across. */
+/** Whether a user row is known to be the reader's own send, by the byline's
+ *  sender rule. An unstamped row is a personal Crew's own; a held one is not known. */
+export function useOwnMessage(meta: Record<string, unknown> | undefined): boolean {
+  const team = useTeamAttributionState()
+  const reader = useReader()
+  const author = messageAuthor(meta)
+  if (!author) return true
+  const drawn = otherSender(author, team, reader)
+  return drawn.sender === null && !drawn.held
+}
+
 function useReader(enabled = true): Reader {
   const mode = useSharedCrewMode(false).data
   const viewer = useSharedCrewViewer(enabled).data ?? mode?.viewer

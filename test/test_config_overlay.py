@@ -108,24 +108,19 @@ class TestConfigOverlayLoad:
 
         assert cfg.agent.dangerously_skip_permissions is False
 
-    def test_invalid_local_json_ignored(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "local_text",
+        [
+            pytest.param("not valid json {{{", id="invalid_local_json"),
+            pytest.param('"just a string"', id="non_dict_local_json"),
+        ],
+    )
+    def test_bad_local_json_ignored(self, tmp_path: Path, local_text: str) -> None:
         config_dir = tmp_path / ".kirocrew"
         config_dir.mkdir()
         base_config = {"agent": {"yolo": False}}
         (config_dir / "config.json").write_text(json.dumps(base_config))
-        (config_dir / "config.local.json").write_text("not valid json {{{")
-
-        with patch("kiro_crew.config.loader.config_dir", return_value=config_dir):
-            cfg = KiroCrewConfig.load()
-
-        assert cfg.agent.dangerously_skip_permissions is False
-
-    def test_non_dict_local_json_ignored(self, tmp_path: Path) -> None:
-        config_dir = tmp_path / ".kirocrew"
-        config_dir.mkdir()
-        base_config = {"agent": {"yolo": False}}
-        (config_dir / "config.json").write_text(json.dumps(base_config))
-        (config_dir / "config.local.json").write_text('"just a string"')
+        (config_dir / "config.local.json").write_text(local_text)
 
         with patch("kiro_crew.config.loader.config_dir", return_value=config_dir):
             cfg = KiroCrewConfig.load()
@@ -871,36 +866,21 @@ class TestCliConfigSetLocal:
         # The base file's own streaming value stays, though the overlay sets it too.
         assert saved["agent"]["streaming"] is True
 
-    def test_local_set_handles_corrupt_existing_file(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "existing",
+        [
+            pytest.param("not json {{{", id="corrupt_existing_file"),
+            pytest.param('"just a string"', id="non_dict_existing_file"),
+        ],
+    )
+    def test_local_set_handles_bad_existing_file(self, tmp_path: Path, existing: str) -> None:
         import argparse
 
         from kiro_crew.cli_config import _config_cmd
 
         config_dir = tmp_path / ".kirocrew"
         config_dir.mkdir()
-        (config_dir / "config.local.json").write_text("not json {{{")
-
-        args = argparse.Namespace(
-            config_action="set", key="agent.streaming", value="false", file=None, local=True
-        )
-
-        with patch(
-            "kiro_crew.cli_config.config_local_path", return_value=config_dir / "config.local.json"
-        ):
-            with patch("kiro_crew.cli_config.sel"):
-                _config_cmd(args)
-
-        data = json.loads((config_dir / "config.local.json").read_text(encoding="utf-8"))
-        assert data["agent"]["streaming"] is False
-
-    def test_local_set_handles_non_dict_existing_file(self, tmp_path: Path) -> None:
-        import argparse
-
-        from kiro_crew.cli_config import _config_cmd
-
-        config_dir = tmp_path / ".kirocrew"
-        config_dir.mkdir()
-        (config_dir / "config.local.json").write_text('"just a string"')
+        (config_dir / "config.local.json").write_text(existing)
 
         args = argparse.Namespace(
             config_action="set", key="agent.streaming", value="false", file=None, local=True

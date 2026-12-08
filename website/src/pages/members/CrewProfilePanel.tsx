@@ -10,6 +10,7 @@ import type { AutomationRecord } from '../../monitoring/automation'
 import type { CronJob } from '../../types'
 import CrewScheduleList from './CrewScheduleList'
 import CrewHeldLimits from './CrewHeldLimits'
+import CrewProfileFaceEdit from './CrewProfileFaceEdit'
 // Loaded on first open, so the export view stays out of the profile card's chunk.
 const CrewExportView = lazy(() => import('./CrewExportView'))
 import { cn } from '../../lib/utils'
@@ -18,6 +19,8 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { Row, TONE } from './profileRow'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { useGuideRevealScope } from '../../guide/GuideRevealScope'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from '../../components/chat-input/escapeOwners'
 
 /** The card's four tabs, in strip order (crewmate-panel IA sketch). */
 export const PROFILE_TABS = ['sessions', 'schedule', 'goals', 'profile'] as const
@@ -149,6 +152,12 @@ export interface CrewProfilePanelProps {
    *  offered, since the copy lands through the same import card. */
   canCopy?: boolean
   onEdit: () => void
+  /** The face opens the avatar builder, and Apply saves the avatar: the
+   *  owner's only, as Pause and Make a copy are. Absent: the face is a picture. */
+  avatarEditable?: boolean
+  /** The face's avatar builder is open (an unapplied pick) or its save is in
+   *  flight: the host's exit guards ask, or refuse, before dropping it. */
+  onAvatarDraftChange?: (dirty: boolean, busy: boolean) => void
   onOpenFiles: () => void
   /** Fresh start: stop any turn and start a clean conversation on the same
    *  thread. Absent while the thread is unbound or a reset runs. */
@@ -259,19 +268,21 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
   }, [setTabStack])
 
   // Escape belongs to this card only. A key event in the roster switcher,
-  // the chat composer, or another overlay never reaches it.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || !rootRef.current?.contains(e.target as Node)) return
-      const target = e.target as HTMLElement
-      if (!pushed && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return
-      e.stopPropagation()
-      if (pushed) p.onRequestBack(popPage)
-      else p.onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [pushed, p, popPage])
+  // the chat composer, or another overlay never reaches it. It answers through
+  // the Escape stack (#25202), ranked with the flyouts, so a press inside the
+  // card pops or closes it and never also reaches a layer under it. A dialog,
+  // a menu, IME composition and a `[data-escape-owner]` keep their own press.
+  useEscapeLayer(true, e => {
+    const target = e.target
+    if (!(target instanceof HTMLElement) || !rootRef.current?.contains(target)) return 'pass'
+    // A dialog that holds the whole card (a phone sheet) is not another dialog.
+    if (e.isComposing || escapeFromAnotherDialog(e, rootRef.current.closest('[role="dialog"]'))) return 'yield'
+    if (target.closest('[data-escape-owner], [role="menu"]')) return 'yield'
+    if (!pushed && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return 'pass'
+    if (pushed) p.onRequestBack(popPage)
+    else p.onClose()
+    return 'take'
+  }, ESCAPE_PRIORITY.flyout)
 
   const push = (page: Pushed) => {
     openerRef.current = captureOpener()
@@ -444,23 +455,26 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
         >
           {/* No hairline under the title bar, so the head starts right below it. */}
           <div className="relative flex flex-col items-center gap-1.5 pt-1 pb-3 text-center">
-            <span
-              ref={p.faceRef}
-              className="flex rounded-full"
-              style={p.faceHidden ? { visibility: 'hidden' } : undefined}
-              data-testid="crew-profile-face"
-            >
-              <CrewMonitoredAvatar
-                seed={p.member.name}
-                avatar={p.member.avatar}
-                slotKey={p.slotKey}
-                running={p.running}
-                automation={p.automation}
-                indicatorTestId="crew-profile-loop-indicator"
-                size={PROFILE_FACE_PX}
-                working="full"
-              />
-            </span>
+            <CrewProfileFaceEdit enabled={!!p.avatarEditable} name={p.member.name} size={PROFILE_FACE_PX} onDraftChange={p.onAvatarDraftChange}>
+              <span
+                ref={p.faceRef}
+                className="flex rounded-full"
+                style={p.faceHidden ? { visibility: 'hidden' } : undefined}
+                data-testid="crew-profile-face"
+              >
+                <CrewMonitoredAvatar
+                  seed={p.member.name}
+                  avatar={p.member.avatar}
+                  slotKey={p.slotKey}
+                  running={p.running}
+                  automation={p.automation}
+                  surface="elevated"
+                  indicatorTestId="crew-profile-loop-indicator"
+                  size={PROFILE_FACE_PX}
+                  working="full"
+                />
+              </span>
+            </CrewProfileFaceEdit>
             {/* Face and name only: the id, the role and the activity line were
                 dropped from the head (they live in the pill and the editor). */}
             <div className="mt-1 text-[19px] font-bold tracking-tight text-text-strong leading-tight" data-testid="crew-profile-name">{name}</div>

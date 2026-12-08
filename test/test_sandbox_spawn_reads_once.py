@@ -5,7 +5,8 @@ several pre-spawn passes and from the plan. ``wrap_argv`` opens
 :func:`kiro_crew.apps.credential_masks.read_once_per_spawn` around the spawn, so every
 ask after the first gets the same reading and the next spawn reads the host again. A
 reading that a failed read was part of is not kept, so the next ask reads again.
-The ancestor-guard walk climbs from each path only until it meets an entry it listed.
+The ancestor-guard walk climbs from each path only until it meets an entry it listed,
+and the walks to the seals of one plan build read each entry their paths share once.
 """
 
 from __future__ import annotations
@@ -15,13 +16,14 @@ import json
 import os
 import sys
 import threading
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from kiro_crew import sandbox, sandbox_plan
+from kiro_crew import sandbox, sandbox_plan, sandbox_workspace
 from kiro_crew.apps import builtin_adoption_pins, credential_masks
 
 pytestmark = pytest.mark.skipif(
@@ -299,3 +301,71 @@ def test_the_ancestor_walk_stops_at_an_entry_it_listed(monkeypatch):
     assert guards == ["/a/b/c/d/e/f", "/a/b/c/d/e", "/a/b/c/d", "/a/b/c", "/a/b", "/a"]
     # One climb of six steps and its stop at the root; each repeat stops at once.
     assert calls == 7
+
+
+def test_one_plan_build_reads_each_entry_its_walks_share_once(home, monkeypatch):
+    reads: list[str] = []
+    readlink = os.readlink
+    the_walk = sandbox_workspace._resolution_entries.__code__
+    test_thread = threading.get_ident()
+
+    def counted(path, *args, **kwargs):
+        # The stdlib's own readlink: count only this thread's walk, not any other call.
+        if threading.get_ident() == test_thread and sys._getframe(1).f_code is the_walk:
+            reads.append(os.fspath(path))
+        return readlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "readlink", counted)
+    sandbox._spawn_plan(sandbox_plan.BACKEND_NAMESPACE, "standard")
+
+    # Every walk starts at the root, so without a shared reading its first names are
+    # read again by each walk.
+    assert reads
+    assert [path for path, count in Counter(reads).items() if count > 1] == []
+
+
+def test_walks_that_share_their_reads_list_what_each_walk_lists_alone(tmp_path):
+    root = tmp_path.resolve()
+    (root / "real" / "kiro" / "agents").mkdir(parents=True)
+    (root / "links").mkdir()
+    (root / "links" / "current").symlink_to(root / "real" / "kiro")
+    (root / "xl").symlink_to(root / "links")
+    (root / ".kiro").symlink_to("xl/../links/current")
+    (root / "loop").symlink_to("/".join(["loop"] * 200))
+    paths = [
+        str(root / rel)
+        for rel in (
+            ".kiro/agents",
+            ".kiro/agents/spec.json",
+            "xl/current/agents",
+            "real/kiro/../kiro/agents",
+            "links/current",
+            "absent/name",
+            "absent",
+            ".kiro/absent/deeper",
+            "loop/agents",
+        )
+    ]
+    links: dict[str, str | bool] = {}
+
+    shared = [sandbox_workspace._resolution_entries(path, links) for path in paths * 2]
+
+    assert shared == [sandbox_workspace._resolution_entries(path) for path in paths * 2]
+
+
+def test_a_read_that_fails_other_than_not_there_is_read_again(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    (root / "real").mkdir()
+    (root / "link").symlink_to(root / "real")
+    flaky, calls = _flaky(os.readlink, root / "link")
+    monkeypatch.setattr(os, "readlink", flaky)
+    links: dict[str, str | bool] = {}
+
+    failed = sandbox_workspace._resolution_entries(str(root / "link" / "x"), links)
+    read_again = sandbox_workspace._resolution_entries(str(root / "link" / "x"), links)
+
+    # The failed read stopped its own walk only; the next walk read the link afresh.
+    assert len(calls) == 2
+    assert str(root / "real") not in failed
+    assert read_again == sandbox_workspace._resolution_entries(str(root / "link" / "x"))
+    assert str(root / "real") in read_again

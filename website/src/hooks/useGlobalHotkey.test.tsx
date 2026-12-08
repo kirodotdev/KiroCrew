@@ -19,6 +19,7 @@ const electronEnv = vi.hoisted(() => ({ isElectron: true }))
 vi.mock('../lib/electron', () => electronEnv)
 
 import { canRecordGlobalHotkey, useGlobalHotkey, useGlobalHotkeyRecorder } from './useGlobalHotkey'
+import { ESCAPE_PRIORITY, useEscapeLayer } from './useEscapeLayer'
 
 type BridgeWindow = Window & {
   electronAPI?: { getGlobalHotkey?: () => Promise<unknown>; setGlobalHotkey?: (accelerator: string) => Promise<unknown> }
@@ -127,6 +128,22 @@ describe('useGlobalHotkeyRecorder', () => {
     expect(result.current.recorder.recording).toBe(false)
     expect(set).not.toHaveBeenCalled()
     expect(result.current.info).toEqual(bound('Alt+Shift+K'))
+  })
+
+  it('the Escape that cancels recording reaches no Escape stack layer (#25202)', async () => {
+    // The recorder stays off the stack on purpose: it must see every key
+    // first, so one Escape cancels the recording and closes nothing else.
+    const { result } = mount(vi.fn(async (accelerator: string) => bound(accelerator)), bound('Alt+Shift+K'))
+    await waitFor(() => expect(result.current.info).not.toBeNull())
+    const closeLayer = vi.fn()
+    const layer = renderHook(() => useEscapeLayer(true, closeLayer, ESCAPE_PRIORITY.dialog))
+    act(() => result.current.recorder.startRecording())
+    fireEvent.keyDown(document.body, { key: 'Escape', code: 'Escape' })
+    expect(result.current.recorder.recording).toBe(false)
+    expect(closeLayer).not.toHaveBeenCalled()
+    fireEvent.keyDown(document.body, { key: 'Escape', code: 'Escape' })
+    expect(closeLayer).toHaveBeenCalledTimes(1)
+    layer.unmount()
   })
 
   it('clear turns the hotkey off', async () => {

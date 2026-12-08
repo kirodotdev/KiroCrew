@@ -23,6 +23,8 @@ import { i18nT } from '../i18n/t'
 import { Trans } from 'react-i18next'
 import { useImeGuard } from '../hooks/useImeGuard'
 import ErrorNotice from '../components/ErrorNotice'
+import { useConfirm } from '../components/ConfirmDialog'
+import { useGuardedLeave, useMayLeaveForNavigation } from '../components/NavigationLeaveGuard'
 import StatusNotice from '../components/StatusNotice'
 import { RadioChipGroup, radioChip } from '../components/RadioChipGroup'
 import { pollWhileVisible } from '../lib/pollWhileVisible'
@@ -202,11 +204,23 @@ export default function ProjectsPage() {
   // scripts that break per character collapse into a ribbon at the same width and
   // report no overflow at all.
   const railBar = isMobile && rail.collapsed
-  const selectRun = useCallback((next: ProjectRun | null) => {
+  // The open run's detail page reports whether it holds unsaved task edits;
+  // opening another run or New task replaces it, so that asks first.
+  const detailDirtyRef = useRef(false)
+  const onDetailDirtyChange = useCallback((dirty: boolean) => { detailDirtyRef.current = dirty }, [])
+  const { confirm, confirmDialog } = useConfirm()
+  const guardedLeave = useGuardedLeave()
+  // Asked again after a Chat request resolves: edits typed while it ran are at stake too.
+  const mayLeave = useMayLeaveForNavigation()
+  const selectRun = useCallback(async (next: ProjectRun | null) => {
+    if (detailDirtyRef.current && next?.task_id !== selectedRun?.task_id && !(await confirm({
+      title: i18nT('pages.artifactDetailPage.discard_unsaved_changes'),
+      confirmLabel: i18nT('pages.artifactDetailPage.discard_changes_button'),
+    }))) return
     setSelectedRun(next)
     setEditingName(false)
     if (isMobile) rail.collapse()
-  }, [isMobile, rail])
+  }, [isMobile, rail, selectedRun?.task_id, confirm])
 
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
 
@@ -665,6 +679,7 @@ export default function ProjectsPage() {
   const runBusy = !!selectedRun && busyRuns.has(selectedRun.task_id)
   return (
     <div className={`flex h-full bg-bg text-text ${railBar ? 'flex-col' : ''}`}>
+      {confirmDialog}
       {rail.collapsed ? (
         <CollapsedRail width={rail.width} onExpand={rail.expand} horizontal={railBar} />
       ) : (
@@ -791,14 +806,15 @@ export default function ProjectsPage() {
                   {i18nT('pages.projectsPage.auto_approve_tool_calls')}
                 </label>
                 <button className="btn-sweep bg-accent text-accent-fg border-none rounded-lg px-4 h-8 text-[13px] font-semibold cursor-pointer hover:bg-accent-hover transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(() => api.executePlan(selectedRun.task_id, agent, autoApprove), load)}><Play className="lucide-inline" /> {i18nT('pages.projectsPage.execute')}</button>
-                <button className="px-3 h-8 rounded-md border border-border text-muted text-[13px] cursor-pointer hover:text-accent hover:border-accent transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(async () => {
+                <button className="px-3 h-8 rounded-md border border-border text-muted text-[13px] cursor-pointer hover:text-accent hover:border-accent transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => guardedLeave(() => runAction(async () => {
                   const res = await api.planContext(selectedRun.task_id)
                   // A body without the context is a failed hand-off, not a
                   // different kind of success — there is nothing to open chat with.
                   if (!res.ok || !res.context) return { ok: false, error: res.error }
+                  if (!mayLeave()) return res
                   dispatch(setPendingInput("Let's optimize this plan:\n\n" + res.context)); navigate('/chat?autoSend=1&newSession=1')
                   return res
-                })}><MessageSquare className="lucide-inline" /> {i18nT('pages.projectsPage.chat')}</button>
+                }))}><MessageSquare className="lucide-inline" /> {i18nT('pages.projectsPage.chat')}</button>
                 <button className="px-3 h-8 rounded-md border border-border text-muted text-[13px] cursor-pointer hover:text-danger hover:border-danger transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(() => api.deleteTaskRun(selectedRun.task_id), () => { setSelectedRun(null); load() })}><X className="lucide-inline" /> {i18nT('pages.projectsPage.discard')}</button>
               </>}
               {selectedRun.status === 'planning' && <button className="px-3 h-8 rounded-md border border-border text-muted text-[13px] cursor-pointer hover:text-danger hover:border-danger transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(() => api.cancelPlan(), () => setSelectedRun(null))}><X className="lucide-inline" /> {i18nT('pages.projectsPage.cancel')}</button>}
@@ -815,14 +831,17 @@ export default function ProjectsPage() {
                   </>
                 )}
                 {(selectedRun.status === 'completed' || selectedRun.status === 'cancelled') && (
-                  <button className="px-3 h-8 rounded-md border border-accent bg-transparent text-accent text-[13px] font-semibold cursor-pointer hover:bg-accent hover:text-accent-fg transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(async () => {
+                  <button className="px-3 h-8 rounded-md border border-accent bg-transparent text-accent text-[13px] font-semibold cursor-pointer hover:bg-accent hover:text-accent-fg transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => guardedLeave(() => runAction(async () => {
                     const res = await api.taskRunToChat(selectedRun.task_id)
                     // No slot means the run was NOT moved — the user clicked and
                     // nothing happened, which is a failure, not a quiet no-op.
                     if (!res.slot) return { ok: false, error: res.error }
-                    openCreatedSlot(dispatch, res.slot); navigate('/chat')
+                    // The run is already moved to this chat, so the chat is opened either way;
+                    // only showing it waits on edits typed while the move ran.
+                    openCreatedSlot(dispatch, res.slot)
+                    if (mayLeave()) navigate('/chat')
                     return res
-                  })}><MessageSquare className="lucide-inline" /> {i18nT('pages.projectsPage.chat')}</button>
+                  }))}><MessageSquare className="lucide-inline" /> {i18nT('pages.projectsPage.chat')}</button>
                 )}
                 {selectedRun.status !== 'paused' && <button className="px-3 h-8 rounded-md border border-accent bg-transparent text-accent text-[13px] font-semibold cursor-pointer hover:bg-accent hover:text-accent-fg transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => runAction(() => api.retryTaskRun(selectedRun.task_id, 1), load)}><RotateCcw className="lucide-inline" /> {i18nT('pages.projectsPage.restart')}</button>}
                 <button className="px-3 h-8 rounded-md border border-border text-muted text-[13px] cursor-pointer hover:text-accent hover:border-accent transition-all disabled:opacity-50 disabled:cursor-default" disabled={runBusy} onClick={() => {
@@ -842,7 +861,7 @@ export default function ProjectsPage() {
               </>}
             </div>
             <div className="flex-1 min-h-0 min-w-0 flex">
-              <ProjectDetailPage run={selectedRun} onRetry={(idx) => runAction(() => api.retryTaskRun(selectedRun.task_id, idx), load)} onRefresh={load} />
+              <ProjectDetailPage run={selectedRun} onRetry={(idx) => runAction(() => api.retryTaskRun(selectedRun.task_id, idx), load)} onRefresh={load} onDirtyChange={onDetailDirtyChange} />
             </div>
           </>
         ) : (

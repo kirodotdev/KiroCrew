@@ -38,7 +38,8 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.sessions")
 
 _MAX_BONUS_GRANTS = 32
 _MAX_BONUS_NAME_CHARS = 100
-_MAX_BONUS_CREDITS = 1_000_000.0
+# One bound for every bonus-grant source: the usage API's credit cap.
+_MAX_BONUS_CREDITS = kiro_usage_api._MAX_CREDITS
 _MAX_BONUS_DAYS_LEFT = 3_650
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 _BONUS_DASH_RE = re.compile(r"^([\d.]+)/([\d.]+)\s+used\s+\((\d+)\s+days?\s+left\)$")

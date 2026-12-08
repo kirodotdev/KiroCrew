@@ -2,7 +2,8 @@
  * `?focus=lessons` lands the global Memory view on its lessons: the Lessons card
  * when vector memory is off, the Semantic browser pre-filtered to `lesson.` rows
  * when it keeps them. The landing waits for the vector card's status so it never
- * scrolls to a Lessons card that is about to disappear.
+ * scrolls to a Lessons card that is about to disappear. `?focus=settings` opens
+ * the view on its Settings tab.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
@@ -168,5 +169,13 @@ describe('?focus=lessons', () => {
     renderWithProviders(<MemoryTab refreshTrigger={0} />)
     await waitFor(() => expect(document.getElementById(LESSONS_CARD_ID)).not.toBeNull())
     expect(scrolled).toEqual([])
+  })
+})
+
+describe('?focus=settings', () => {
+  it('opens the global view on its Settings tab, where the history fields are', async () => {
+    renderWithProviders(<MemoryTab refreshTrigger={0} focus="settings" />)
+    expect(await screen.findByRole('tab', { name: 'Settings' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByLabelText('Summarize after idle (hours)')).toBeVisible()
   })
 })

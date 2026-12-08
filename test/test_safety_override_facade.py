@@ -8,13 +8,13 @@ globals, so a patch through the facade reaches that code only because the mirror
 it into every module holding the name.
 
 ``test/test_facade_mirror_guards.py`` holds every mirror facade to the shared contract.
-These tests pin what is particular to this one: every name the test trees patch through
-it reaches every module holding it; the owners are exactly the ``safety_override_*.py``
-siblings, each importing only the owners before it; each global the code rebinds at run
-time lives in the one owner that rebinds it, so a read or a patch through the facade is
-that owner's binding; the ceiling hooks are registered once, at import; names served from
-outside the family type-check through the facade; and the family logs under the facade's
-name.
+These tests pin what is particular to this one: every name the test trees patch through it
+reaches every module holding it; the owners are exactly the ``safety_override_*.py``
+siblings, each importing only the owners before it, and no module outside the family
+imports one; each global the code rebinds at run time lives in the one owner that rebinds
+it, so a read or a patch through the facade is that owner's binding; the ceiling hooks are
+registered once, at import; names served from outside the family type-check through the
+facade; and the family logs under the facade's name.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from pathlib import Path
 from types import ModuleType
 
 import facade_mirror_scan
+import owner_import_scan
 import pytest
 import source_corpus
 
@@ -182,6 +183,24 @@ def test_the_owners_load_lowest_layer_first() -> None:
         if later:
             late[owner] = later
     assert late == {}
+
+
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(_index().owners)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py" for name in (FACADE, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # The facade importing its owners proves the scan reads real imports.
+    assert "safety_override.py" in importers
+    assert importers - family == set()
 
 
 def test_the_facade_keeps_the_default_read_path_and_forwards_no_table() -> None:

@@ -12,6 +12,7 @@ import { api } from '../../api/client'
 import { i18nT } from '../../i18n/t'
 import { fmtTimeNumeric } from '../../i18n/format'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
 
 /* ── Ad-hoc auto-approve duration ── */
 
@@ -75,8 +76,10 @@ export function YoloDurationCard() {
 
   return (
     <SettingsCard>
-      <div className="text-[13px] font-semibold text-text">{i18nT('pages.settings.securityPanel.yolo_duration_title')}</div>
-      <div className="text-[12px] text-muted mt-0.5 mb-2 leading-relaxed">{i18nT('pages.settings.securityPanel.yolo_duration_desc')}</div>
+      <div className="flex items-center gap-1.5 mb-2">
+        <div className="text-[13px] font-semibold text-text">{i18nT('pages.settings.securityPanel.yolo_duration_title')}</div>
+        <InfoTip text={i18nT('pages.settings.securityPanel.yolo_duration_desc')} placement="top" />
+      </div>
       {activeNote && (
         <div className="text-[12px] text-accent mb-2 flex items-center gap-1">
           <Clock size={12} className="shrink-0" />{activeNote}
@@ -112,7 +115,11 @@ export function YoloDurationCard() {
           )
         })}
       </div>
-      <div className="text-[11px] text-muted mt-2">{i18nT('pages.settings.securityPanel.yolo_duration_next_activation_note')}</div>
+      {/* A pick never shortens or extends a grant already running, which only
+          matters while one is. */}
+      {activeNote && (
+        <div className="text-[11px] text-muted mt-2">{i18nT('pages.settings.securityPanel.yolo_duration_next_activation_note')}</div>
+      )}
       {/* Picker-only card, nothing to lose on either: the read failure means the
           highlighted option is the '6h' default rather than what is stored; the
           save failure means the click did not persist. */}

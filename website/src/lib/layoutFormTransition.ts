@@ -124,6 +124,15 @@ function restoreFocus(prev: Element | null): void {
  *  `layout-morph.css` and plays the browser's default crossfade. */
 let morphGen = 0
 let clearMarks: (() => void) | null = null
+/** Animated switches whose update has not run yet. */
+let updatesPending = 0
+
+/** A form switch has started and its update has not run: the page still shows
+ *  the old form at the new viewport, so the panes are about to change width
+ *  again, and a width read now is not one the layout settles at. */
+export function layoutFormChangePending(): boolean {
+  return updatesPending > 0
+}
 
 export function runLayoutFormChange(apply: () => void, change: LayoutFormChange): void {
   if (!LIVE_CAUSES.has(change.cause) || document.visibilityState === 'hidden') { apply(); return }
@@ -160,14 +169,25 @@ export function runLayoutFormChange(apply: () => void, change: LayoutFormChange)
   }
   clearMarks = clear
   const cleanup = () => { if (gen === morphGen) clear() }
+  // Pending from here until the update runs, or until the transition settles
+  // should the engine never run it.
+  updatesPending++
+  let counted = false
+  const done = () => {
+    if (counted) return
+    counted = true
+    updatesPending--
+  }
   let transition: ViewTransitionLike
   try {
-    transition = start.call(document, update)
+    transition = start.call(document, () => { done(); update() })
   } catch {
     // The API refused to start: switch at once, as without it.
     clear()
+    done()
     update()
     return
   }
+  transition.finished.then(done, done)
   transition.finished.then(cleanup, cleanup)
 }

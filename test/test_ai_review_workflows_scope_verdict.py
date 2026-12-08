@@ -34,6 +34,8 @@ from ai_review_workflows_helpers import (
 from git_maintenance_helpers import git_maintenance_off_entries
 from named_cases_helpers import named_cases
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 
 @functools.lru_cache(maxsize=1)
 def _scope_candidates():
@@ -924,6 +926,7 @@ class TestScopeConclusionLadderLivesInOnePlace:
                 encoding="utf-8",
                 cwd=repo,
                 env=_child_env(git_env),
+                timeout=FALLBACK_TIMEOUT_SECS,
             ).stdout.strip()
 
         git("init", "-q")

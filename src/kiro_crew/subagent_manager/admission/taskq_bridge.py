@@ -1297,6 +1297,7 @@ class _TaskqBridgeMixin(ManagerComponent):
     taskq_chip_overflow_async = _reads.taskq_chip_overflow_async
     taskq_pending_ids_for = _reads.taskq_pending_ids_for
     taskq_pending_ids_for_async = _reads.taskq_pending_ids_for_async
+    taskq_conversation_pending_id_async = _reads.taskq_conversation_pending_id_async
     _retained_claim_ids_for = _reads._retained_claim_ids_for
     _retained_starting_ids = staticmethod(_reads._retained_starting_ids)
     _live_run_ids = _reads._live_run_ids

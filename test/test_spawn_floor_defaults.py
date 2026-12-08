@@ -1254,11 +1254,20 @@ async def test_an_unanswered_top_up_read_keeps_waiting_and_never_reads_on_the_lo
         return await real_to_thread(func, *args, **kwargs)
 
     monkeypatch.setattr(subagent_mod.asyncio, "to_thread", _pool)
+    real_read = subagent_mod._host_memory_reading_off_loop
+    polls: list[float] = []
+
+    async def _poll(min_gb):
+        polls.append(min_gb)
+        return await real_read(min_gb)
+
+    monkeypatch.setattr(subagent_mod, "_host_memory_reading_off_loop", _poll)
     info = _row(id="b3", _start_price_gb=SHARED, _start_priced_shared=True)
     mgr._agents[info.id] = info
     try:
         task = asyncio.ensure_future(mgr._ensure_dedicated_start_priced(info))
-        await asyncio.sleep(0.3)  # several unanswered polls
+        # Several unanswered polls, counted: a slow runner fits fewer into any fixed window.
+        await _until(lambda: len(polls) >= 3, "the top-up stopped polling")
         assert not task.done() and info._start_priced_shared is True
         if pool == "stuck":
             # Every poll after the first waits on the read already in flight:

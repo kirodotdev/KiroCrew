@@ -44,12 +44,17 @@ back through at most `WALK_RUNS` of them.
 Rows older than `KEEP_DAYS` days are dropped when the ledger is restored, and
 the first line says how many.
 
-`notes.jsonl` (the main-red spans and the settled passes,
+`notes.jsonl` (the main-red spans, the settled passes and the `retried` notes,
 `scripts/ci_test_selection_ledger_causes.py`) is restored from the same archive
 when it holds one. An archive without it, or with one that does not read as
 notes, restores none: no note then labels a failure, and the pass goes on.
 `unread.jsonl` (the runs a pass could not read) and `retries.jsonl` (the shard
-retry rows read so far) are restored the same way.
+retry rows read so far) are restored the same way. Before the pass reads, each
+restored row of a test that passed its retry on a branch of the repository,
+not of a fork, is laid over the notes as a `retried` note (`fold_retries`),
+which labels a Windows failure of its file elsewhere `flake` for as long as a
+span is kept, where the rows are kept a week. The records a pass reads come
+after its report, so they label failures from the next pass on.
 
 What a pass spends
 ------------------
@@ -87,6 +92,7 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import ci_shard_retry_ledger as shard_retries  # noqa: E402  (path set immediately above)
+import ci_shard_retry_record as record  # noqa: E402
 import ci_test_selection_ledger as ledger  # noqa: E402
 import ci_test_selection_ledger_causes as causes  # noqa: E402
 import ci_test_selection_step as step  # noqa: E402
@@ -248,6 +254,25 @@ def restore(get: step.Get, env: Mapping[str, str], path: Path, today: datetime) 
     )
 
 
+def fold_retries(out: Path, today: datetime, repo: str) -> None:
+    """Lay the restored rows of `repo`'s tests that passed their shard retry over the notes.
+
+    Every restored row a note would still keep counts, however late the last pass read it.
+    A file that is not text folds nothing: the retry records never cost the ledger its pass.
+    """
+    oldest = (today - timedelta(days=causes.SPAN_DAYS)).strftime("%Y-%m-%d")
+    try:
+        rows, _marks, _bad = shard_retries.kept_rows(out / shard_retries.RETRIES_NAME, oldest)
+    except ValueError as error:
+        print(f"::warning::shard retries not folded: {type(error).__name__}")
+        return
+    passed = [one for one in rows if one["outcome"] == record.PASSED_ON_RETRY]
+    passed = causes.retried_notes(passed, repo)
+    if passed:
+        notes = causes.read_notes(out / NOTES_NAME)
+        causes.write_notes(out / NOTES_NAME, causes.merge_notes(notes, passed, today))
+
+
 def kept_out(why: str) -> str:
     """The one line of a pass that kept out of a low pool."""
     return (
@@ -290,6 +315,7 @@ def night(
     lines = [restore(counted, env, path, today)]
     # An empty ledger is still a file: the next pass restores what this one uploads.
     path.touch()
+    fold_retries(out, today, env["GITHUB_REPOSITORY"])
     with tempfile.TemporaryDirectory() as scratch:
         common = ["--ledger", str(path), "--root", str(root), "--notes", str(out / NOTES_NAME)]
         read = run_ledger(

@@ -125,8 +125,8 @@ The core reads the declarations once per provider and caches the checked result 
 `platform/agent_extension_names.py` holds four frozen sets as literals:
 
 - `CORE_AGENT_METHODS`: every `_kiro/` method the core sends or acts on (requests, notifications, and the requests it answers).
-- `CORE_OBSERVABLE_NOTIFICATIONS`: notifications the core reads that a hook may also observe, today `_kiro/governance/state` (the core reads `policyState` from a frame with a session id, `kas_registry_loopback.note_sandbox_frame`). A hook on one of these only observes: the frame is routed and the core reads it exactly as without the hook.
-- `CORE_UNREAD_NOTIFICATIONS`: names the core drops uncounted and reads nowhere else: `KAS_UNREAD_SESSION_START_NOTICES` minus `_kiro/governance/state`. These are not reserved.
+- `CORE_OBSERVABLE_NOTIFICATIONS`: notifications the core reads that a hook may also observe, today `_kiro/governance/state` and `_kiro/sandbox/status` (the core reads `policyState` and `status` from a frame with a session id, `kas_registry_loopback.note_sandbox_frame`). A hook on one of these only observes: the frame is routed and the core reads it exactly as without the hook.
+- `CORE_UNREAD_NOTIFICATIONS`: names the core drops uncounted and reads nowhere else: `KAS_UNREAD_SESSION_START_NOTICES` minus `_kiro/governance/state` and `_kiro/sandbox/status`. These are not reserved.
 - `CORE_ERROR_TYPES`: the error types the core acts on, for sign-in, usage limits, model availability and machine-token refusal.
 
 A test scans every `"_kiro/..."` literal and every `errorType` comparison under `src/kiro_crew` (tests excluded) and fails when one is in none of the sets or in more than one, so a new core name cannot be missed. A request may not name a method in `CORE_AGENT_METHODS` or `CORE_OBSERVABLE_NOTIFICATIONS`; `request()` checks both again before it writes, as the last guard.

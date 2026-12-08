@@ -417,12 +417,65 @@ def release_cached_memory_store(name: str) -> None:
         if memory.vector_store is not None:
             vectors[id(memory.vector_store)] = memory.vector_store
         memory.vector_store = None
+    _clear_released_caches(memory, lessons)
+    for store in vectors.values():
+        store.close()
+
+
+def _clear_released_caches(memory: MemoryStore | None, lessons: LessonStore | None) -> None:
+    """Drop the read caches of stores just popped from the module caches."""
+    if memory is not None:
         memory._invalidate_history_cache()
     if lessons is not None:
         with lessons._lock:
             lessons._cache = None
-    for store in vectors.values():
-        store.close()
+
+
+_workspace_config_sub: "live.Subscription | None" = None
+
+
+async def forget_moved_workspace_stores(change: "live.ConfigChange") -> None:
+    """Drop the ``ws:`` stores of every workspace whose folder changed or that was removed.
+
+    The next ``get_memory_for`` / ``get_lessons_for`` opens the new folder. The
+    shared global vector store stays open: a ``ws:`` store only borrows it.
+    Read from ``change.changed``, never by comparing ``old`` with ``new``: a
+    retry of a failed apply hands over one snapshot as both. A bare
+    ``workspaces`` path names no workspace, so it drops them all. Off-loop,
+    because ``_stores_lock`` is held while a store is first opened.
+
+    Fail-closed on a degraded ``workspaces`` section: the loader put defaults in
+    its place, so a reopened store would land in the base folder. The open
+    stores stay, and the watcher retries once the document validates.
+    """
+    if "workspaces" in change.new.degraded_sections:
+        raise live.ConfigDeferred(change.under("workspaces"))
+    if change.under("workspaces"):
+        await asyncio.to_thread(_forget_workspace_stores, change)
+
+
+def _forget_workspace_stores(change: "live.ConfigChange") -> None:
+    whole = "workspaces" in change.changed
+    with _stores_lock:
+        keys = [
+            key
+            for key in _memory_stores.keys() | _lesson_stores.keys()
+            if key.startswith(_WS_KEY_PREFIX)
+            and (whole or change.touched("workspaces." + key[len(_WS_KEY_PREFIX) :]))
+        ]
+        popped = [(_memory_stores.pop(key, None), _lesson_stores.pop(key, None)) for key in keys]
+    for memory, lessons in popped:
+        _clear_released_caches(memory, lessons)
+
+
+def watch_workspace_config() -> None:
+    """Follow live edits of ``workspaces`` (Settings, the CLI, a hand edit), once per process."""
+    global _workspace_config_sub
+    if _workspace_config_sub is not None:
+        return
+    _workspace_config_sub = live.subscribe(
+        "workspaces", callback=forget_moved_workspace_stores, name="context-workspace-stores"
+    )
 
 
 def _resolved_store_name(memory_store: str | None) -> str:
@@ -957,14 +1010,19 @@ _PROMPT_BUILD_EMBED_TIMEOUT_SECS = 5.0
 def _resolve_caps(window_tokens: int | None) -> _ResolvedCaps:
     """Fixed activity/discovery caps with separate window-scaled thread caps.
 
-    No character count is converted to a model token or cost estimate here.
+    No character count is converted to a model token or cost estimate here. The
+    skill index and project always-on allowances carry the operator's setting
+    (``_budgets.with_skill_allowances``), read at call time.
     """
-    return _resolve_caps_cached(_effective_window(window_tokens))
+    caps = _resolve_caps_cached(_effective_window(window_tokens))
+    return _budgets.with_skill_allowances(caps, window_tokens)
 
 
 # Global ceiling at the reference (1M) window, DERIVED from the single section-sum
 # in ``_ResolvedCaps.max_context`` so it can never drift from the per-section caps.
-_MAX_CONTEXT_CHARS = _resolve_caps(_REFERENCE_WINDOW_TOKENS).max_context
+# Read from the cached derivation: the operator's skill allowances do not change it,
+# and the config is not read while the facade imports.
+_MAX_CONTEXT_CHARS = _resolve_caps_cached(_REFERENCE_WINDOW_TOKENS).max_context
 
 
 def _build_stop_event_notes(conversation_log: "ConversationLog", session_key: str) -> str:
@@ -1517,9 +1575,13 @@ class ContextBuilder:
         requests for the same target must not double-init the store.
         """
         key, store_name = _target_key(workspace, memory_store)
-        if key not in _memory_stores:
+        # One read into a local: a live ``workspaces`` edit can pop the entry
+        # between a membership check and an index.
+        store = _memory_stores.get(key)
+        if store is None:
             with _stores_lock:
-                if key not in _memory_stores:
+                store = _memory_stores.get(key)
+                if store is None:
                     if store_name:
                         from kiro_crew.memory_stores import (
                             UnknownMemoryStore,
@@ -1554,7 +1616,7 @@ class ContextBuilder:
                         if default is not None and default.vector_store is not None:
                             store.vector_store = default.vector_store
                     _memory_stores[key] = store
-        return _memory_stores[key]
+        return store
 
     @staticmethod
     def get_lessons_for(
@@ -1569,17 +1631,20 @@ class ContextBuilder:
         Thread-safe — same double-checked locking as :meth:`get_memory_for`.
         """
         key, store_name = _target_key(workspace, memory_store)
-        if key not in _lesson_stores:
+        lessons = _lesson_stores.get(key)
+        if lessons is None:
             with _stores_lock:
-                if key not in _lesson_stores:
+                lessons = _lesson_stores.get(key)
+                if lessons is None:
                     if store_name:
                         from kiro_crew.memory_stores import ensure_memory_store_dir
 
                         base = ensure_memory_store_dir(store_name)
                     else:
                         base = workspace_dir_for(workspace or _DEFAULT_KEY)
-                    _lesson_stores[key] = LessonStore(base_dir=base)
-        return _lesson_stores[key]
+                    lessons = LessonStore(base_dir=base)
+                    _lesson_stores[key] = lessons
+        return lessons
 
     @staticmethod
     async def ensure_store(memory_store: str | None) -> "VectorMemoryStore | None":
@@ -1738,6 +1803,7 @@ class ContextBuilder:
             # change what the model is told to answer to.
             self._bot_name = "KiroCrew" if is_claude_code(provider) else "Kiro"  # brand-ok
         _memory_stores[_DEFAULT_KEY] = self.memory
+        watch_workspace_config()
 
     # ── Per-session delivery records (context_assembly/delivery_records.py) ──
     _remember_startup_lessons = _delivery_records._remember_startup_lessons

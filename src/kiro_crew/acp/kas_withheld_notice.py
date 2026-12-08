@@ -160,11 +160,26 @@ def _registry_mode_notice(registry: list[str], own: list[str]) -> str:
         )
     if own:
         lines.append(_own_registry_part(own))
-    lines.append(
-        "If your Kiro profile is not registry-governed, run "
-        "`kirocrew config set agent.mcp_registry_mode false` and start a new session."
-    )
+    lines.append(_registry_mode_off_line())
     return "\n".join(lines)
+
+
+def _registry_mode_off_line() -> str:
+    """How to turn registry mode off: the local setting, unless the security policy sets it."""
+    from kiro_crew.kas_registry_loopback import REGISTRY_GOVERNED_ANSWER
+    from kiro_crew.platform.governance import registry_mode_set_by_policy
+
+    if registry_mode_set_by_policy():
+        return (
+            "Your administrator's security policy turns registry mode on "
+            "(`mcp_registry_mode`). If your Kiro profile is not registry-governed, "
+            "ask them to change it."
+        )
+    return (
+        "If your Kiro profile is not registry-governed, run "
+        "`kirocrew config set agent.mcp_registry_mode false` and start a new session. "
+        + REGISTRY_GOVERNED_ANSWER
+    )
 
 
 def started_without_own_notice(failures: Mapping[str, str], shown: str = "") -> str:

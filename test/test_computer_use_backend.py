@@ -80,9 +80,7 @@ def restore_registry():
     reset_shared_backend()
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # The CI tripwire
-# ──────────────────────────────────────────────────────────────────────────
 def test_ci_never_selects_a_native_backend():
     """No test anywhere may reach a real accessibility API.
 
@@ -109,9 +107,7 @@ def test_package_import_is_side_effect_free():
     assert index_mod._shared_index is None
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Registry semantics
-# ──────────────────────────────────────────────────────────────────────────
 class TestRegistry:
     def test_register_overrides_and_none_restores(self, restore_registry):
         sentinel = UnsupportedBackend("sentinel", "probe")
@@ -203,9 +199,7 @@ class TestRegistry:
         assert get_shared_backend() is not stubborn
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # The ABC payoff
-# ──────────────────────────────────────────────────────────────────────────
 class TestAbcContract:
     def test_incomplete_subclass_cannot_be_instantiated(self):
         """The reason the seam is an ``abc.ABC`` and not a duck-typed protocol.
@@ -251,9 +245,7 @@ class TestAbcContract:
         assert isinstance(FakeComputerUseBackend(), ComputerUseBackend)
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # UnsupportedBackend — uniform refusal, nothing raises
-# ──────────────────────────────────────────────────────────────────────────
 class TestUnsupportedBackend:
     @pytest.mark.parametrize("method,args", _DRIVER_CALLS, ids=[c[0] for c in _DRIVER_CALLS])
     def test_every_method_refuses_identically(self, method, args):
@@ -294,9 +286,7 @@ class TestUnsupportedBackend:
         assert snap.captured_at == 0.0
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # select_default_backend — the ONLY platform branch
-# ──────────────────────────────────────────────────────────────────────────
 class TestPlatformSelection:
     @staticmethod
     def _pin(monkeypatch, *, macos=False, windows=False, linux=False):

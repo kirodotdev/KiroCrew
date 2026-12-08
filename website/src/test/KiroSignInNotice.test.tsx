@@ -26,6 +26,7 @@ vi.mock('../api/client', async importOriginal => {
       ...mod.api,
       kasLoginStatus: vi.fn(),
       kirocrewConfig: vi.fn(),
+      viewerOwnerOk: vi.fn(async () => true),
     },
   }
 })
@@ -97,6 +98,7 @@ beforeEach(() => {
   navigate.mockReset()
   kasLoginStatus.mockReset()
   kirocrewConfig.mockReset()
+  vi.mocked(api.viewerOwnerOk).mockReset()
 })
 
 // Unmount first so no query timer fires on the fake clock, then restore real
@@ -107,6 +109,21 @@ afterEach(() => {
 })
 
 describe('KiroSignInNotice', () => {
+  it("tells a Shared Crew teammate that signing the Crew in again is the owner's, with no Sign in", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValueOnce(false)
+    backend('kas')
+    kasLoginStatus.mockResolvedValue(EXPIRED)
+    renderWithProviders(<KiroSignInNotice />)
+    const el = await findNotice()
+    expect(await within(el).findByTestId('kas-login-owner-only')).toHaveTextContent(
+      "Only the Crew's owner can sign this Crew in to Kiro or out of it.",
+    )
+    // The owner read has landed: the line asks for the owner, not a sign-in.
+    expect(el).toHaveTextContent("Ask the Crew's owner to sign this Crew in again.")
+    expect(el).not.toHaveTextContent(EXPIRED_BODY)
+    expect(within(el).queryByTestId('kiro-sign-in-notice-open')).not.toBeInTheDocument()
+  })
+
   it('shows an expired sign-in with nothing to renew it at the same weight as a refusal', async () => {
     backend('kas')
     kasLoginStatus.mockResolvedValue(EXPIRED)
@@ -205,6 +222,23 @@ describe('KiroSignInNotice', () => {
 
     fireEvent.click(within(el).getByRole('button', { name: 'Dismiss' }))
     expect(failure()).not.toBeInTheDocument()
+  })
+
+  it("asks a Shared Crew teammate to ask the owner when the status read fails, keeping the notice", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValueOnce(false)
+    backend('kas')
+    kasLoginStatus.mockRejectedValue(new Error('token_store_failed: the sign-in store could not be read'))
+    renderWithProviders(<KiroSignInNotice />)
+    const el = await findFailure()
+    expect(await within(el).findByTestId('kas-login-owner-only')).toHaveTextContent(
+      "Only the Crew's owner can sign this Crew in to Kiro or out of it.",
+    )
+    // The owner read has landed: the notice stays, and its line asks for the owner.
+    expect(el).toHaveTextContent(/^We could not check sign-in status/)
+    expect(el).toHaveTextContent("Ask the Crew's owner to sign this Crew in again.")
+    expect(el).not.toHaveTextContent('Sign in again if your Kiro sign-in stopped working')
+    expect(within(el).getByRole('button', { name: /Ask the agent/i })).toBeInTheDocument()
+    expect(within(el).queryByTestId('kiro-sign-in-notice-open')).not.toBeInTheDocument()
   })
 
   it('leaves a status read that failed while the gateway was down to the offline state (#32966)', async () => {

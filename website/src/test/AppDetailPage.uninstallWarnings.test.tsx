@@ -23,6 +23,7 @@ const uninstallApp = vi.fn()
 vi.mock('../api/client', () => ({
   api: {
     getApp: (...a: unknown[]) => getApp(...a),
+    listApps: async () => [],
     listRegistry: (...a: unknown[]) => listRegistry(...a),
     system: (...a: unknown[]) => system(...a),
     uninstallApp: (...a: unknown[]) => uninstallApp(...a),

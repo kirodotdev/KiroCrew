@@ -178,6 +178,12 @@ describe('CrewScheduleList rows', () => {
     expect(screen.queryByTestId('crew-schedule-run-error')).toBeNull()
   })
 
+  it('does not report a run the user cancelled as failed', () => {
+    setup([job({ id: 'c', name: 'cancelled one', last_run_ts: NOW - 60, last_status: 'error', last_error: 'Cancelled by user after 4s' })])
+    expect(rowByName('cancelled one')).not.toHaveTextContent('failed')
+    expect(screen.queryByTestId('crew-schedule-run-error')).toBeNull()
+  })
+
   it('shows the next run only for an enabled schedule with a future time', () => {
     setup([
       job({ id: 'soon', name: 'soon', next_run_ts: NOW + 90 * 60 }),

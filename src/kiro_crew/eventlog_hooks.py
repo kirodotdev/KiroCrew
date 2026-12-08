@@ -27,6 +27,8 @@ import threading
 import time
 from typing import Callable
 
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
+
 logger = logging.getLogger(__name__)
 
 # Every offloaded member event-log append runs on this ONE worker, so appends
@@ -35,7 +37,8 @@ logger = logging.getLogger(__name__)
 # do the append, so it cannot reach for the default pool without ignoring the
 # executor sitting next to the function it is calling. Ordering by luck is what
 # the default multi-worker pool gave, and the log is the authoritative record
-# other surfaces read.
+# other surfaces read. It is enqueue-only, so a loop-side submit never waits on
+# another thread's pool-worker start.
 _io_pool: concurrent.futures.ThreadPoolExecutor | None = None
 _io_pool_lock = threading.Lock()
 
@@ -52,7 +55,7 @@ def io_executor() -> concurrent.futures.ThreadPoolExecutor:
     if _io_pool is None:
         with _io_pool_lock:
             if _io_pool is None:
-                _io_pool = concurrent.futures.ThreadPoolExecutor(
+                _io_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=1, thread_name_prefix="eventlog-io"
                 )
     return _io_pool
@@ -111,7 +114,6 @@ def submit(fn: Callable[[], None]) -> bool:
     """
     global _drain_registered, _dropped_appends, _overflowing, _reserved
     try:
-        pool = io_executor()
         with _inflight_lock:
             if not _drain_registered:
                 _drain_registered = True
@@ -146,7 +148,9 @@ def submit(fn: Callable[[], None]) -> bool:
                     dropped,
                 )
             return False
-        future = pool.submit(fn)
+        # The pool is got only with a slot reserved: a first worker the host refuses
+        # to start raises from the getter, and the release below is this call's own.
+        future = io_executor().submit(fn)
     except Exception:
         logger.debug("event-log append could not be queued", exc_info=True)
         with _inflight_lock:

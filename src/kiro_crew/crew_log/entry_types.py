@@ -18,6 +18,8 @@ rest, and its write keeps ``ignorable=True`` untouched. A type nothing writes at
 all is left undeclared, which is the posture ``message/steered`` already gets.
 ``test_crew_log_types`` pins the two sets equal in both directions -- every
 declared type has a producing site, and every type a writer appends is declared.
+A type whose last writer was removed leaves the declarations but not the readers'
+vocabulary (:data:`RETIRED_SESSION_ENTRY_TYPES`), since logs already on disk hold it.
 A field
 is ``required`` only when EVERY writer of that type produces it, which is why a few
 fields the spec table marks required are optional here -- the repair closer knows
@@ -86,24 +88,14 @@ from kiro_crew.crew_log.entry_types_ledgers import (  # noqa: F401
     OBJECT_PRODUCER_WARM_BRIEF,
     OBJECT_PRODUCERS,
     OBJECTS_FOLD_NAME,
-    RADAR_CI_BOUNDS,
-    RADAR_CI_KEYS,
-    RADAR_CLEARABLE_FIELDS,
-    RADAR_CREW_LEVEL_EVENT_KIND,
-    RADAR_DEFAULT_SKIP_SCOPE,
-    RADAR_EDITING_PHASES,
-    RADAR_ENTRY_TYPE,
-    RADAR_EVENT_KINDS,
-    RADAR_LABELS_LIMIT,
-    RADAR_NUMBER_BOUNDS,
-    RADAR_PHASES,
-    RADAR_SKIP_SCOPES,
-    RADAR_TERMINAL_PHASES,
-    RADAR_TTL_ACTIVE_PHASES,
     WORK_CHARGE_ENTRY_TYPE,
     WORK_ENTRY_TYPE,
 )
-from kiro_crew.crew_log.entry_types_lifecycle import ACTOR_VALUES  # noqa: F401
+from kiro_crew.crew_log.entry_types_lifecycle import (  # noqa: F401
+    ACTOR_VALUES,
+    SLOT_CARRY_ENTRY_TYPE,
+    SUPERSEDED_CLOSE_REASON,
+)
 from kiro_crew.crew_log.entry_types_surfaces import (  # noqa: F401
     CARD_FINISHED_STATUSES,
     CREWMATE_OPTION_LIMIT,
@@ -174,7 +166,7 @@ from kiro_crew.work_vocab import (  # noqa: F401
 #   entry_types_exchange  -- message/, request/, context/, step/, tool/, approval/,
 #                            model/, compaction/, plan/
 #   entry_types_delegated -- subagent/, background/
-#   entry_types_ledgers   -- ledger/, object/, radar/, work/
+#   entry_types_ledgers   -- ledger/, object/, work/
 #   entry_types_surfaces  -- panel/, dashboard/, card/, guide/
 #
 # A new session type goes into the owner of its prefix. A new prefix goes into the owner
@@ -187,6 +179,16 @@ _SESSION_TYPES: tuple[EntryType, ...] = tuple(
 
 #: The session types that have a writer. Keyed by ``type`` for the append path.
 SESSION_ENTRY_TYPES: dict[str, EntryType] = {item.type: item for item in _SESSION_TYPES}
+
+#: Session types no writer appends any more, which logs an earlier build wrote still
+#: hold. Each is undeclared, and its domain left ``TYPE_OWNERSHIP``, so an append of one
+#: is refused; but a folding reader must still know it, or every later fold of such a
+#: log stops at it, so the readers' vocabulary (``projection_catalogue.KNOWN_TYPES``)
+#: holds these beside the declared types and passes an entry of one by. Only a reader
+#: that asks for one by name reads it (``chat_slot_crew_log``'s legacy read).
+#: ``radar/recorded``: the crew ledger the Issue Radar built-in appended, whose wheel
+#: copy is gone.
+RETIRED_SESSION_ENTRY_TYPES: frozenset[str] = frozenset({"radar/recorded"})
 
 #: Which sort of party a dispatch went to. Closed: the writer builds the object,
 #: so no caller can produce a third kind.

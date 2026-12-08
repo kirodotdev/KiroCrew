@@ -59,7 +59,11 @@ class TestBootWarning:
         with caplog.at_level(logging.WARNING, logger="kiro_crew.live_checkout"):
             root = live_checkout.warn_if_running_from_git_checkout(clone)
         assert root == clone
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.live_checkout" and r.levelno == logging.WARNING
+        ]
         assert len(warnings) == 1
         assert str(clone) in warnings[0].getMessage()
 
@@ -71,14 +75,14 @@ class TestBootWarning:
         monkeypatch.setattr(live_checkout, "_source_checkout_root", lambda: None)
         with caplog.at_level(logging.WARNING, logger="kiro_crew.live_checkout"):
             assert live_checkout.warn_if_running_from_git_checkout() is None
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == "kiro_crew.live_checkout"]
 
     def test_a_source_tree_without_git_does_not_warn(self, tmp_path, caplog):
         plain = tmp_path / "plain"
         plain.mkdir()
         with caplog.at_level(logging.WARNING, logger="kiro_crew.live_checkout"):
             assert live_checkout.warn_if_running_from_git_checkout(plain) is None
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == "kiro_crew.live_checkout"]
 
 
 class TestSkillGuard:

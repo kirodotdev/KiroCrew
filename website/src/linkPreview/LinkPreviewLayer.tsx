@@ -340,7 +340,7 @@ export default function LinkPreviewLayer() {
     }
     hideAllRef.current = hideAll
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { hideAll('escape'); return }
+      if (e.key === 'Escape') { if (!e.defaultPrevented) hideAll('escape'); return }
       // A card's own shortcuts (pin, copy): only a plain key, only while the
       // dashboard is not taking text, and only to a card that is showing.
       if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.key.length !== 1) return
@@ -453,7 +453,7 @@ export default function LinkPreviewLayer() {
       leave()
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
+      if (e.key !== 'Escape' || e.defaultPrevented) return
       over = null
       window.clearTimeout(timer)
       setNotice(null)

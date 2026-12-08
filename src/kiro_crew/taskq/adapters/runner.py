@@ -53,7 +53,7 @@ from typing import Any, Awaitable, Callable, Iterable
 
 from kiro_crew.recovery.ladder import L3_ACP_RUNTIME, RecoveryDecision, RecoveryLadder
 
-from ..dependency import DependencyCoordinator, DependencySignal
+from ..dependency import DependencyCoordinator, DependencySignal, dependency_backoff
 from ..lanes import SYSTEM_LANE, lane_key_for  # noqa: F401
 from ..migrate import TASKRUNNER_ID_PREFIX  # noqa: F401
 from ..model import DONE  # noqa: F401
@@ -186,6 +186,9 @@ class RunnerAdmission:
         #: worker -- see :meth:`on_wake`.
         self._wake_loops: dict[str, asyncio.AbstractEventLoop] = {}
         self._input_answers: dict[str, str | None] = {}
+        #: Dependency waits each row has spent in memory (no store, or one that
+        #: could not take the wait): the attempt a headerless signal backs off by.
+        self._local_waits: dict[str, int] = {}
         self._deferred = 0
         #: ``agent.task_queue_enabled``: with the queue ON, a missing store is
         #: a REFUSAL (typed), never a fall-back to lane-only admission whose
@@ -257,6 +260,7 @@ class RunnerAdmission:
         self._wakes.pop(task_id, None)
         self._wake_loops.pop(task_id, None)
         self._input_answers.pop(task_id, None)
+        self._local_waits.pop(task_id, None)
 
     def forget(self, task_id: str) -> None:
         self._drop_wake(task_id)
@@ -1076,10 +1080,17 @@ class RunnerAdmission:
                     await handle.reacquire_slot()
                     return False
                 # Nothing persisted: honour the signal's own retry instant locally,
-                # with no store or with one that could not take the write.
-                wait = max(0.0, float(signal.retry_at or 0.0) - self.now())
+                # with no store or with one that could not take the write. A signal
+                # that names none means "back off" (``DependencySignal``): it waits
+                # the shared dependency schedule, by this row's own attempt count,
+                # rather than re-running into the same throttle at once. Every
+                # local wait counts toward that attempt, a stated instant too.
+                attempt = self._local_waits.get(handle.task_id, 0) + 1
+                self._local_waits[handle.task_id] = attempt
                 if signal.retry_at is not None:
-                    await self._sleep(wait)
+                    await self._sleep(max(0.0, float(signal.retry_at) - self.now()))
+                elif signal.retryable:
+                    await self._sleep(self._local_backoff(attempt))
                 await handle.reacquire_slot()
                 return signal.retryable
             handle._state = WAITING_DEPENDENCY
@@ -1096,6 +1107,13 @@ class RunnerAdmission:
             if not handle.cancel(reason) and store is not None and owns_dependency_wake:
                 self._cancel_woken_dependency(store, handle.task_id, wake_generation, reason)
             raise
+
+    def _local_backoff(self, attempt: int) -> float:
+        """The delay of an in-memory dependency wait whose signal names no instant:
+        the coordinator's schedule (``dependency_backoff`` over the ladder's
+        policy) at the row's *attempt*-th local wait."""
+        policy = self._ladder.policy if self._ladder is not None else None
+        return dependency_backoff(policy).backoff_secs(attempt)
 
     async def _resume_after_wait(self, handle: Admitted) -> bool:
         """Re-attach *handle* to its row after a wake; True to carry the step on.

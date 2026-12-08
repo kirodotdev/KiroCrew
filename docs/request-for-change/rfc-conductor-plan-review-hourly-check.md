@@ -132,7 +132,7 @@ Four parts, all in [#37030](https://github.com/kirodotdev/KiroCrew/pull/37030).
 
 Each forced turn is one conductor model turn with `work_ledger_read` and a few
 `fs_read` calls; no shell, so no approval prompts. The 7-day patrol backstop in
-`rfc-permanent-patrol` is unchanged.
+`rfc-permanent-patrol` (measured from the ledger's last activity) is unchanged.
 
 ## 5. What stays
 

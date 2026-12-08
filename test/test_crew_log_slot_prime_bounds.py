@@ -3,10 +3,15 @@
 Both are keyed on the cells a prime has run for. ``_state`` drops a cell once its
 prime succeeds, so only ``_primes_run`` would remember every cell the gateway has
 ever primed; it must stop at ``_STATE_LIMIT`` like ``_state`` does.
+
+The teardown floor also waits a running prime out, whatever state ``eager`` is in.
 """
 
 from __future__ import annotations
 
+import sys
+import threading
+import types
 from typing import Any
 
 import pytest
@@ -49,3 +54,49 @@ def test_a_cell_under_the_limit_keeps_counting(quiet_prime: None) -> None:
     _prime("slot-a")
 
     assert slot_prime._primes_run[("home", "slot-a", "work")] == 2
+
+
+def test_the_teardown_floor_waits_out_a_prime_while_eager_is_half_imported(
+    quiet_prime: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The floor drains the primes itself, not only through ``eager.retire_for_tests``.
+
+    A prime imports ``eager`` as its first step, on the prime thread, so while a worker's
+    first prime runs, ``sys.modules`` holds that module half built, with no
+    ``retire_for_tests`` yet. A drain reached only through it is skipped: the prime folds
+    on after the test's pins lift, and the cache floor reads ``eager._published`` before
+    the import binds it.
+    """
+    from conftest_floor_restores import _retire_crew_log_eager_fold
+
+    released = threading.Event()
+    drained: "list[bool]" = []
+    real_run, real_drain = slot_prime._run, slot_prime.drain
+
+    def held_run(*args: Any) -> None:
+        if released.wait(30.0):
+            real_run(*args)
+
+    def releasing_drain(timeout: float = 30.0) -> bool:
+        released.set()
+        idle = real_drain(timeout)
+        drained.append(idle)
+        return idle
+
+    monkeypatch.setattr(slot_prime, "_run", held_run)
+    monkeypatch.setattr(slot_prime, "drain", releasing_drain)
+    assert slot_prime.schedule("slot-half", "work"), "the prime was not scheduled"
+    whole = sys.modules[eager.__name__]
+    # What the import machinery files under the name before the module body runs.
+    sys.modules[eager.__name__] = types.ModuleType(eager.__name__)
+    try:
+        _retire_crew_log_eager_fold()
+        floor_drained = list(drained)
+    finally:
+        sys.modules[eager.__name__] = whole
+        released.set()
+
+    assert floor_drained == [True], (
+        "the floor returned with the prime still running; it would fold after this test's "
+        "pins lift"
+    )

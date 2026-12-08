@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * One shared 1 Hz wall clock for live elapsed and countdown labels.
@@ -104,3 +105,4 @@ export function __resetSecondClockForTests(): void {
   visibilityBound = false
   now = Date.now()
 }
+registerModuleStateReset(__resetSecondClockForTests)

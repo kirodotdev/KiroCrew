@@ -124,12 +124,15 @@ const KeptAppPagesLayer = memo(function KeptAppPagesLayer({ store }: { store: Ke
 
 /** A hidden page whose app's files were replaced is released rather than reloading
  *  the dashboard under the person; opening the app again reloads into the new files
- *  (`appBundleFreshness`). A page on screen keeps its host's own reload. */
+ *  (`appBundleFreshness`). A page on screen keeps its host's own reload. An automatic
+ *  update (`unattended`) releases nothing: the page is kept because it is busy, and
+ *  nobody asked for the update. It goes when its app stops being busy, as any does. */
 function useReleaseReplacedApps(store: KeptAppPagesStore) {
   useEffect(() => {
     const onAppReload = (e: Event) => {
-      const app = (e as CustomEvent<{ app?: unknown } | undefined>).detail?.app
-      if (typeof app === 'string') store.releaseHidden(app)
+      const detail = (e as CustomEvent<{ app?: unknown; unattended?: unknown } | undefined>).detail
+      const app = detail?.app
+      if (typeof app === 'string' && detail?.unattended !== true) store.releaseHidden(app)
     }
     window.addEventListener('mc:app-reload', onAppReload)
     return () => window.removeEventListener('mc:app-reload', onAppReload)

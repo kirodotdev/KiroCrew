@@ -59,9 +59,7 @@ def _write_raw(state_dir, text: str) -> None:
     (state_dir / STATE_FILE_NAME).write_text(text, encoding="utf-8")
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Fail-safe reads
-# ──────────────────────────────────────────────────────────────────────────
 class TestFailSafeToDisabled:
     def test_absent_file_is_disabled(self, state_dir):
         assert enable_state.load_state() == {}
@@ -160,7 +158,11 @@ class TestByteOrderMarkAndVisibleFailure:
         with caplog.at_level("WARNING", logger=enable_state.logger.name):
             assert enable_state.load_state() == {}
             assert enable_state.load_state() == {}
-        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        warnings = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == enable_state.logger.name and r.levelname == "WARNING"
+        ]
         assert len(warnings) == 1
         assert STATE_FILE_NAME in warnings[0] and "JSONDecodeError" in warnings[0]
         assert '"enabled"' not in warnings[0]
@@ -168,7 +170,11 @@ class TestByteOrderMarkAndVisibleFailure:
         _write_raw(state_dir, "[1]")
         with caplog.at_level("WARNING", logger=enable_state.logger.name):
             enable_state.load_state()
-        assert any("not a JSON object" in r.getMessage() for r in caplog.records)
+        assert any(
+            "not a JSON object" in r.getMessage()
+            for r in caplog.records
+            if r.name == enable_state.logger.name
+        )
 
     def test_a_usable_read_lets_the_same_breakage_warn_again(self, state_dir, caplog):
         with caplog.at_level("WARNING", logger=enable_state.logger.name):
@@ -178,7 +184,11 @@ class TestByteOrderMarkAndVisibleFailure:
             enable_state.load_state()
             _write_raw(state_dir, '{"enabled": tr')
             enable_state.load_state()
-        warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == enable_state.logger.name and r.levelname == "WARNING"
+        ]
         assert len(warnings) == 2
 
     def test_an_unreadable_file_is_named_and_stays_disabled(self, state_dir, caplog, monkeypatch):
@@ -189,7 +199,11 @@ class TestByteOrderMarkAndVisibleFailure:
         expected = f"{STATE_FILE_NAME} could not be read (PermissionError)"
         with caplog.at_level("WARNING", logger=enable_state.logger.name):
             assert enable_state.load_state() == {}
-        [warning] = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        [warning] = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == enable_state.logger.name and r.levelname == "WARNING"
+        ]
         assert warning.startswith(expected)
         state, problem = enable_state.load_state_for_report()
         assert state == {} and problem == warning
@@ -199,12 +213,14 @@ class TestByteOrderMarkAndVisibleFailure:
         with caplog.at_level("WARNING", logger=enable_state.logger.name):
             assert enable_state.load_state() == {}
         assert enable_state.load_state_for_report() == ({}, None)
-        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == enable_state.logger.name and r.levelname == "WARNING"
+        ]
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Policy config coercion
-# ──────────────────────────────────────────────────────────────────────────
 class TestPolicyConfig:
     def test_lists_are_normalized(self, state_dir):
         _write_raw(
@@ -310,9 +326,7 @@ class TestPolicyConfig:
         assert enable_state.load_policy_config().bot_name == "Atlas"
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Writes
-# ──────────────────────────────────────────────────────────────────────────
 class TestSaveState:
     def test_save_then_load_round_trip(self, state_dir):
         enable_state.save_state({STATE_KEY_ENABLED: True, STATE_KEY_ALLOWED_APPS: ["Preview"]})
@@ -368,9 +382,7 @@ class TestSaveState:
         assert enable_state.is_enabled() is False
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # THE keystone assertions
-# ──────────────────────────────────────────────────────────────────────────
 class TestKeystoneProtection:
     def test_leaf_is_registered_on_the_secret_floor(self):
         assert STATE_FILE_NAME in security._CREW_SECRET_LEAVES

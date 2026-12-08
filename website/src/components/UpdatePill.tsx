@@ -7,6 +7,7 @@ import { setActiveId } from '../store/instancesSlice'
 import { i18nT } from '../i18n/t'
 import { settingsPath } from './settingsPath'
 import type { UpdateState } from '../hooks/useUpdateSubscription'
+import { useUpdateRemindersShown } from '../hooks/useUpdateReminders'
 import { DropdownMenuItem } from './ui/dropdown-menu'
 import { useGuardedLeave } from './NavigationLeaveGuard'
 import HoverTip from './HoverTip'
@@ -28,6 +29,10 @@ import HoverTip from './HoverTip'
  * Deliberately NOT muted by a snooze or skip: those silence the proactive
  * interruption, and a user who skipped a version still deserves a quiet,
  * visible way back in.
+ *
+ * "Remind me about updates" turned off (Settings → About) is what hides it, in
+ * every form and state, unless the update is required
+ * (`hooks/useUpdateReminders`). Settings → About still shows the update.
  */
 /**
  * Is the gateway installing an update right now? An install pushes update
@@ -86,7 +91,10 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
     staleTime: Infinity,
   })
 
-  if (!updateAvailable) return null
+  // Read only while there is a pill to hide.
+  const remindersShown = useUpdateRemindersShown({ enabled: updateAvailable })
+
+  if (!updateAvailable || !remindersShown) return null
 
   // Status labels, not action labels: the pill only NAVIGATES (to Settings ›
   // About), so a label like "Restart to update" would promise an action the

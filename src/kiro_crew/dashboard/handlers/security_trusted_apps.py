@@ -29,7 +29,7 @@ from kiro_crew.apps.official_catalog import CatalogUnavailable
 from kiro_crew.apps.registry import (
     _entry_git_url,
     _git_target_is_unsupported,
-    _normalize_git_target,
+    _grant_repository,
     get_registry_app,
     resolve_installed_trust_repository,
 )
@@ -126,7 +126,7 @@ def _trusted_repositories_raw(agent_raw: dict) -> dict[str, str]:
         # as a side effect of mutating an unrelated app's settings.
         if _git_target_is_unsupported(repository):
             continue
-        normalized = _normalize_git_target(repository)
+        normalized = _grant_repository(repository)
         if normalized:
             repositories[name] = normalized
     return repositories
@@ -179,9 +179,7 @@ def build_trusted_apps_snapshot() -> dict:
                 entry = get_registry_app(name)
                 entry_url = _entry_git_url(entry) if entry else ""
                 repository = (
-                    ""
-                    if _git_target_is_unsupported(entry_url)
-                    else _normalize_git_target(entry_url)
+                    "" if _git_target_is_unsupported(entry_url) else _grant_repository(entry_url)
                 )
             except CatalogUnavailable:
                 repository = ""
@@ -473,7 +471,7 @@ async def api_trusted_app_grant(request: web.Request) -> web.Response:
             },
             status=400,
         )
-    consent_repository = _normalize_git_target(consent_raw or "")
+    consent_repository = _grant_repository(consent_raw or "")
 
     # Validation and the write must be ONE critical section, held against the
     # same per-app lock every other lifecycle transition takes. Uninstall's
@@ -514,7 +512,7 @@ async def api_trusted_app_grant(request: web.Request) -> web.Response:
             entry_url = _entry_git_url(entry)
             if _git_target_is_unsupported(entry_url):
                 return False, ""
-            return True, _normalize_git_target(entry_url)
+            return True, _grant_repository(entry_url)
 
         # Whether the app is INSTALLED right now, kept separate from "known". A
         # registry-only name is grantable on purpose (the install-consent flow grants

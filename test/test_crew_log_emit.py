@@ -291,9 +291,7 @@ async def _open_successor_on_a_loop() -> None:
     _open_successor(previous_sid=SESSION)
 
 
-# --------------------------------------------------------------------------- #
 # A superseded crew log: closing its interrupted tail
-# --------------------------------------------------------------------------- #
 
 
 def _dangling_predecessor() -> None:
@@ -592,9 +590,7 @@ def test_the_recovery_reads_this_logs_own_edge_not_the_callers(caplog):
     assert not any("recovered the superseded crew log" in r.message for r in caplog.records)
 
 
-# --------------------------------------------------------------------------- #
 # A superseded crew log: walking the whole predecessor chain
-# --------------------------------------------------------------------------- #
 
 
 def _open_on_chat_7(session_id: str, **kwargs) -> None:

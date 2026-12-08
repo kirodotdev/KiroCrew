@@ -623,8 +623,8 @@ class TestProbe:
         """``team/foo`` and ``team-foo`` both alias to ``team-foo`` and are two
         servers. Uninstalling the row ``team-foo`` removes ITS key and leaves
         ``team/foo`` byte for byte; the row the survivor then stands for is
-        uninstalled by its own, second, Uninstall. Red under the collision set
-        ``_config_keys_for`` returned: one Uninstall deleted both configurations."""
+        uninstalled by its own, second, Uninstall. Red when the key lookup answers the whole
+        collision set: one Uninstall then deletes both configurations."""
         import kiro_crew.dashboard.handlers.mcp as handler
 
         survivor = {"command": "uvx", "args": ["team-foo-server", "--port", "9"], "env": {"A": "1"}}

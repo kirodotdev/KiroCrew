@@ -2,7 +2,7 @@
 // cycle.
 //
 // Usage:
-//   vite build --mode analyze && node scripts/check-chunk-cycles.mjs
+//   npm run analyze && node scripts/check-chunk-cycles.mjs
 //   node scripts/check-chunk-cycles.mjs [path/to/bundle-report.json]
 //
 // What this catches is a blank page, not a size regression. Two chunks that
@@ -64,7 +64,7 @@ export function main(argv = process.argv.slice(2)) {
   if (checkedCount === 0) {
     failGate(
       `no chunks in ${reportPath} -- the gate measured nothing, so it cannot ` +
-        'certify an acyclic graph. Re-run `vite build --mode analyze` and check ' +
+        'certify an acyclic graph. Re-run `npm run analyze` and check ' +
         'it emitted a bundle.',
       4
     )
@@ -75,7 +75,7 @@ export function main(argv = process.argv.slice(2)) {
       `no chunk in ${reportPath} carries an 'imports' list, so no edge was ` +
         'measured and "no cycles" would be vacuous. The field is written by the ' +
         'kirocrew-bundle-report plugin in website/scripts/lib/bundleReport.mjs; ' +
-        're-run `vite build --mode analyze` with a build that includes it.',
+        're-run `npm run analyze` with a build that includes it.',
       5
     )
   }

@@ -82,8 +82,7 @@ export function AppSessionMuteSection() {
       : ''
 
   return (
-    <SettingsSection title={i18nT('pages.settings.appSessionMutes.title')}>
-      <div className="text-[12px] text-muted -mt-1 mb-2">{i18nT('pages.settings.appSessionMutes.description')}</div>
+    <SettingsSection title={i18nT('pages.settings.appSessionMutes.title')} hint={i18nT('pages.settings.appSessionMutes.description')}>
       {/* askAgent on: the Sources pane holds no draft, and a refused switch rolls back. */}
       <ErrorNotice
         variant="inline"

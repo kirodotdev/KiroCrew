@@ -554,6 +554,8 @@ def is_document_writing_tool(tool_name: str | None, mcp_server_name: str | None)
 #: * ``learn_add`` ``rule`` / ``negative`` are stored lesson text that later
 #:   turns read as prompt context; ``learn_update`` ``rule`` is that same text,
 #:   naming the lesson whose tier changes.
+#: * ``pinned_memory`` ``content`` is a memory ``remember_and_pin`` saves, which
+#:   later turns read as prompt context, as a lesson's rule is.
 #: * ``artifact_post_comment`` / ``artifact_reply_comment`` ``text`` is a
 #:   stored comment. Artifact ``content`` is NOT listed: a webapp artifact's
 #:   content is deployable code.
@@ -584,6 +586,7 @@ MCP_DOCUMENT_BODY_FIELDS: Mapping[tuple[str, str], frozenset[str]] = MappingProx
         ("kirocrew-core", "monitor_update"): frozenset({"message"}),
         ("kirocrew-core", "learn_add"): frozenset({"rule", "negative"}),
         ("kirocrew-core", "learn_update"): frozenset({"rule"}),
+        ("kirocrew-core", "pinned_memory"): frozenset({"content"}),
         ("kirocrew-core", "artifact_post_comment"): frozenset({"text"}),
         ("kirocrew-core", "artifact_reply_comment"): frozenset({"text"}),
     }

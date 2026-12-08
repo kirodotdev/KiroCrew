@@ -614,7 +614,11 @@ class TestInheritedInstallPinnedBundle:
         assert os.environ["SSL_CERT_FILE"] == str(dead_pin)
         assert os.environ.get("REQUESTS_CA_BUNDLE") is None
         assert [os.environ.get(m) for m in _MARKERS] == [None, None]
-        warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew._ssl_compat" and r.levelname == "WARNING"
+        ]
         assert len(warnings) == 1, caplog.text
         assert str(dead_pin) in warnings[0].getMessage()
         assert "start it from a clean environment" in warnings[0].getMessage()
@@ -728,7 +732,7 @@ class TestInheritedInstallPinnedBundle:
         assert os.environ["SSL_CERT_FILE"] == str(pinned)
         assert os.environ.get("REQUESTS_CA_BUNDLE") is None
         assert [os.environ.get(m) for m in _MARKERS] == [None, None]
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == "kiro_crew._ssl_compat"] == []
 
     def test_operator_bundle_not_install_shaped_is_untouched(self, monkeypatch, tmp_path, caplog):
         """An operator's own bundle keeps its highest-precedence behaviour, byte for byte.
@@ -759,7 +763,7 @@ class TestInheritedInstallPinnedBundle:
 
         assert os.environ["SSL_CERT_FILE"] == str(corp_bundle)
         assert os.environ.get("REQUESTS_CA_BUNDLE") is None
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == "kiro_crew._ssl_compat"] == []
 
     def test_operator_bundle_that_is_missing_is_respected_with_one_warning(
         self, monkeypatch, tmp_path, caplog
@@ -776,7 +780,11 @@ class TestInheritedInstallPinnedBundle:
 
         assert os.environ["SSL_CERT_FILE"] == str(missing)
         assert os.environ.get("REQUESTS_CA_BUNDLE") is None
-        warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew._ssl_compat" and r.levelname == "WARNING"
+        ]
         assert len(warnings) == 1, caplog.text
         assert str(missing) in warnings[0].getMessage()
         assert _inherited_lines(caplog) == []
@@ -898,7 +906,7 @@ class TestInheritedInstallPinnedBundle:
         assert os.environ["SSL_CERT_FILE"] == str(bundle)
         assert os.environ["REQUESTS_CA_BUNDLE"] == str(bundle)
         assert [os.environ[m] for m in _MARKERS] == [str(bundle)] * 2
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == "kiro_crew._ssl_compat"] == []
 
     def test_win32_leaves_an_inherited_or_operator_value_alone(self, monkeypatch, tmp_path):
         """On win32 the derivation exports nothing, so nothing there can be the runtime's.

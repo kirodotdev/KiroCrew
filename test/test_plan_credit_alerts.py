@@ -150,7 +150,9 @@ def _alerts(tmp_path):
         return patch.object(
             plan_credit_alerts.KiroCrewConfig,
             "load",
-            return_value=SimpleNamespace(telemetry=SimpleNamespace(plan_alert_pcts=pcts)),
+            return_value=SimpleNamespace(
+                telemetry=SimpleNamespace(plan_alert_pcts=pcts, day_spike_factor=0.0)
+            ),
         )
 
     with patch.object(plan_credit_alerts, "config_dir", lambda: tmp_path):

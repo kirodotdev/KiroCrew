@@ -17,7 +17,8 @@
  */
 export const MARKER_SELECTORS = [
   'svg.animate-spin',                            // running — the spinner
-  'svg.lucide-shield-check',                     // pending approval
+  'svg.lucide-shield-alert',                     // pending approval
+  'svg.lucide-shield-check',                     // pending approval on a baseline tree that predates the alert shield
   'svg.lucide-message-circle-question-mark',     // needs input
   'svg.lucide-goal',                             // goal loop
   'svg.lucide-bot',                              // sub-agents (running or awaiting approval)

@@ -32,7 +32,6 @@ import pytest
 
 from kiro_crew import platform_compat
 from kiro_crew.apps import scaffold
-from kiro_crew.apps.builtins.file_explorer import server as file_explorer_server
 from kiro_crew.apps.builtins.workflows import server as workflows_server
 
 APPS_ROOT = Path(scaffold.__file__).resolve().parent
@@ -40,7 +39,6 @@ APPS_ROOT = Path(scaffold.__file__).resolve().parent
 #: (label, module, handler symbol as written at the bind site).
 FIXED_PORT_BACKENDS = [
     ("workflows", workflows_server, "_Handler"),
-    ("file_explorer", file_explorer_server, "FileExplorerHandler"),
 ]
 
 _IDS = [label for label, _module, _handler in FIXED_PORT_BACKENDS]

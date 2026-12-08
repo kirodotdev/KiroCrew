@@ -677,9 +677,15 @@ describe('WorkflowLibraryTab', () => {
     await waitFor(() =>
       expect(mockApi.workflowDefinitions).toHaveBeenCalledTimes(2),
     )
-    expect(save).toBeDisabled()
+    await waitFor(() => expect(save).toBeDisabled())
+    // The reload drops the typed source, so it asks first.
     fireEvent.click(screen.getByRole('button', { name: /Debug Project/ }))
-    expect(save).not.toBeDisabled()
+    fireEvent.click(
+      within(await screen.findByRole('dialog')).getByRole('button', {
+        name: i18nT('pages.artifactDetailPage.discard_changes_button'),
+      }),
+    )
+    await waitFor(() => expect(save).not.toBeDisabled())
     expect(
       screen.getByLabelText(i18nT('pages.overview.workflowLibrary.source')),
     ).toHaveValue(latest.source)

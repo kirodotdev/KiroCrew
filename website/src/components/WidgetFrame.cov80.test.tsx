@@ -476,7 +476,7 @@ describe('WidgetFrame artifact star', () => {
       origin_session_key: 'zzq-slot',
     }))
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['session-artifacts', 'zzq-slot'] })
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['session-artifact-records', 'zzq-slot'] })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['artifacts'] })
   })
 
   it('falls back to the generic name when the widget carries the default title', async () => {

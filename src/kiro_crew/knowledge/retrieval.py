@@ -49,6 +49,10 @@ def _has_json1(db: sqlite3.Connection) -> bool:
 # (pre-3.32) so one statement per chunk never trips the bound-variable limit.
 _MENTIONS_IN_CHUNK = 900
 
+# IN-list chunk size for reading a search's fused candidates, under the same
+# bound: a scoped Library search asks for up to 20,000 rows.
+_CANDIDATE_IN_CHUNK = 900
+
 # Entity-name candidates drawn from one spaceless CJK run. Each candidate costs a
 # `find_entity` query, so the run is capped: an entity name longer than this is
 # still reachable by the whole-word candidate the whitespace split already emits.
@@ -274,13 +278,20 @@ class HybridRetriever:
         fused = self._rrf_fuse(kw, gr, vec, weights=(1.0, 1.0, VECTOR_RRF_WEIGHT))
 
         # Resolve every fused candidate up front: both the recency tie-break below
-        # and the result rows read the same item, so one lookup per id serves both.
+        # and the result rows read the same item, so one read serves both. It takes
+        # only the columns they use, one statement per chunk of ids, rather than a
+        # `get_item` per candidate, which also base64-encodes the stored vector.
         all_ids = [item_id for item_id, _ in fused]
         items_cache: dict[str, dict] = {}
-        for item_id in all_ids:
-            item = self.store.get_item(item_id)
-            if item:
-                items_cache[item_id] = item
+        for start in range(0, len(all_ids), _CANDIDATE_IN_CHUNK):
+            chunk = all_ids[start : start + _CANDIDATE_IN_CHUNK]
+            placeholders = ",".join("?" * len(chunk))
+            for row in self.store.db.execute(
+                "SELECT id, title, summary, content, source_id, updated_at "
+                f"FROM items WHERE id IN ({placeholders})",  # noqa: S608
+                chunk,
+            ).fetchall():
+                items_cache[row["id"]] = dict(row)
 
         # Tie-break by recency (newer docs win)
         def _sort_key(item_score: tuple[str, float]) -> tuple[float, str]:

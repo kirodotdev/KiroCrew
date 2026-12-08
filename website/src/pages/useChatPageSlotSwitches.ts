@@ -4,6 +4,7 @@ import { store, type AppDispatch, type AppStore } from '../store'
 import type { ErrorReport } from '../utils/errorReport'
 import { captureForkOrigin, forkMayOpen, forkOpenSettled, forkOpenStarted, forkSlot, switchSlot, createSlot, type FollowupItem, setPendingInput, dismissFollowupItem, deleteSlot, openActivityToTab, requestSlotFolderOpen, setAgentSwitchNotice } from '../store/chatSlice'
 import { api } from '../api/client'
+import type { LaunchOrigin } from '../api/client/chat'
 import { ApiError } from '../api/apiError'
 import { safeSetSessionItem } from '../utils/safeStorage'
 import { extractPromptFromToken, extractSlackContextFromToken } from '../utils/tokenPrompt'
@@ -273,7 +274,7 @@ interface OpenFollowupSessionOptions {
   mode?: string
   dispatch: AppDispatch
   /** The composer's send path (useComposerSend). */
-  send: (optionText?: string, targetSlot?: string, steerNow?: boolean, isolated?: boolean, sendNow?: boolean, onUndelivered?: (kind: 'refused' | 'indeterminate', reason?: string) => void) => Promise<boolean>
+  send: (optionText?: string, targetSlot?: string, steerNow?: boolean, isolated?: boolean, sendNow?: boolean, onUndelivered?: (kind: 'refused' | 'indeterminate', reason?: string) => void, reportConfirmed?: (confirmed: boolean) => void, ownFiles?: readonly string[], launchOrigin?: LaunchOrigin) => Promise<boolean>
   setActionError: Dispatch<SetStateAction<{ title?: string; message: string; preserveOnSwitch?: boolean } | null>>
 }
 
@@ -394,10 +395,11 @@ export function useOpenFollowupSession({
     // `isolated` sends the prompt verbatim and leaves every composer alone (the
     // origin's draft, files and quote are not this turn's), the same mode an app
     // launch uses. The card owns the failure report, so the send posts no page
-    // notice of its own.
+    // notice of its own. The person did not type the prompt, so it goes out as
+    // context.
     let undelivered: 'refused' | 'indeterminate' | undefined
     let refusalReason: string | undefined
-    const delivered = await send(item.prompt, slotKey, undefined, true, false, (kind, reason) => { undelivered = kind; refusalReason = reason })
+    const delivered = await send(item.prompt, slotKey, undefined, true, false, (kind, reason) => { undelivered = kind; refusalReason = reason }, undefined, undefined, 'software')
     // The server's own reason (a Shared Crew limit, a policy refusal) goes
     // before the card's recovery text, so the person learns why it was refused
     // and not only that it was (`withReason`, shared with the discussion card).

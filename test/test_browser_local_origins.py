@@ -165,29 +165,110 @@ def test_tool_navigates_a_listed_dev_server(monkeypatch: pytest.MonkeyPatch) -> 
     assert out.startswith("Browser navigate:")
 
 
+def _must_not_post(*_a: Any, **_k: Any):
+    raise AssertionError("must not POST a refused navigate target")
+
+
+def _refused(monkeypatch: pytest.MonkeyPatch, url: str, allowed: frozenset[str]) -> str:
+    monkeypatch.setattr(mod, "_post_command", _must_not_post)
+    monkeypatch.setattr(mod, "_allowed_local_origins", lambda: allowed)
+    return mod.browser("browser", {"op": "navigate", "args": {"url": url}})
+
+
 @pytest.mark.parametrize(
     "url",
-    ["http://localhost:5174/", f"http://localhost:{GATEWAY_PORT}/", "http://169.254.169.254/"],
+    [
+        "http://localhost:5174/",
+        "http://169.254.169.254/",
+        "http://0x7f000001:5173/",
+        f"http://app.localhost:{GATEWAY_PORT}/",  # not a listable spelling: generic text
+    ],
 )
-def test_tool_still_refuses_unlisted_and_gateway(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
-    def _must_not_post(*_a: Any, **_k: Any):
-        raise AssertionError("must not POST a refused navigate target")
+def test_tool_still_refuses_unlisted(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    out = _refused(monkeypatch, url, frozenset({"localhost:5173", f"localhost:{GATEWAY_PORT}"}))
 
-    monkeypatch.setattr(mod, "_post_command", _must_not_post)
-    monkeypatch.setattr(
-        mod,
-        "_allowed_local_origins",
-        lambda: frozenset({"localhost:5173", f"localhost:{GATEWAY_PORT}"}),
-    )
-
-    out = mod.browser("browser", {"op": "navigate", "args": {"url": url}})
-
+    assert out == mod._URL_GATE_TEXT
     assert out.startswith("Error: the browser tool only opens public http(s) URLs")
     assert "dashboard.browser_local_origins" in out
     # The refusal names the Settings control AND the exact command, so the agent
     # can hand the user either route to add an origin without guessing.
     assert "Settings -> Browser -> Local preview origins" in out
     assert "`kirocrew config set dashboard.browser_local_origins '[\"localhost:5173\"]'`" in out
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"http://localhost:{GATEWAY_PORT}/",
+        f"http://localhost:{GATEWAY_PORT}/api/spawn",
+        f"HTTP://LOCALHOST:{GATEWAY_PORT}/",
+        f"https://localhost:{GATEWAY_PORT}/",
+        f"http://127.0.0.1:{GATEWAY_PORT}/",
+        f"http://[::1]:{GATEWAY_PORT}/",
+    ],
+)
+@pytest.mark.parametrize(
+    "allowed",
+    [
+        frozenset({"localhost:5173", f"localhost:{GATEWAY_PORT}"}),  # listed
+        frozenset({"localhost:5173"}),  # not listed
+        frozenset(),
+    ],
+    ids=["listed", "not-listed", "empty"],
+)
+def test_gateway_port_refusal_does_not_ask_to_list_it(
+    monkeypatch: pytest.MonkeyPatch, url: str, allowed: frozenset[str]
+) -> None:
+    out = _refused(monkeypatch, url, allowed)
+
+    assert out == mod._GATEWAY_PORT_GATE_TEXT.format(port=GATEWAY_PORT)
+    assert f"port {GATEWAY_PORT} is this dashboard's own address" in out
+    assert "even when it is listed" in out
+    assert "browser_local_origins" not in out
+    assert "ask them to add" not in out
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://localhost:5173/", "http://127.0.0.1:8080/", "http://[::1]:4200/", "http://localhost/"],
+)
+def test_unknown_gateway_port_refusal_says_no_local_origin_opens(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    def _boom() -> int:
+        raise RuntimeError("no gateway")
+
+    monkeypatch.setattr(mod.mcp_core, "_api_port", _boom)
+    out = _refused(monkeypatch, url, ALLOWED)
+
+    assert out == mod._PORT_UNKNOWN_GATE_TEXT
+    assert "cannot open any local origin right now" in out
+    assert "browser_local_origins" not in out
+    assert "ask them to add" not in out
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"http://user@localhost:{GATEWAY_PORT}/",  # userinfo names no origin
+        f"http://localhost:{GATEWAY_PORT}\\@169.254.169.254/",
+        f"ftp://localhost:{GATEWAY_PORT}/",
+        f"http://localhost.:{GATEWAY_PORT}/",
+        "http://localhost:99999/",
+    ],
+)
+def test_local_refusal_reason_ignores_urls_no_entry_can_name(url: str) -> None:
+    from kiro_crew.browser_harness import url_gate
+
+    assert url_gate.local_refusal_reason(url, GATEWAY_PORT) is None
+    assert url_gate.local_refusal_reason(url, None) is None
+
+
+def test_unknown_gateway_port_keeps_generic_text_for_non_loopback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mod.mcp_core, "_api_port", lambda: (_ for _ in ()).throw(OSError()))
+    assert _refused(monkeypatch, "http://10.0.0.5:5173/", ALLOWED) == mod._URL_GATE_TEXT
 
 
 def test_allowed_local_origins_reads_config_and_fails_closed(

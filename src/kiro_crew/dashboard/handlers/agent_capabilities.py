@@ -12,6 +12,7 @@ from aiohttp import web
 
 from kiro_crew.agent_capabilities import CapabilityError, CapabilityService
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.dashboard import agent_folders
 from kiro_crew.dashboard.agent_name_segment import agent_route_name, invalid_agent_name_response
 from kiro_crew.dashboard.chat_utils import drained_to_thread
 from kiro_crew.dashboard.handlers._bounded_read import TIMED_OUT, bounded_read
@@ -184,7 +185,7 @@ async def api_member_capabilities(request: web.Request) -> web.Response:
                 result = await drained_to_thread(service.preview, name, body)
             else:
                 result = await save_and_refresh_overlays(partial(_put_routed, service, name, body))
-                request.app["state"].push_refresh("agents")
+                await agent_folders.announce_written(request.app["state"])
                 if result.get("mode") == "mate":
                     # A crewmate that owns its file: its running workers mount
                     # what it approves, so they are reloaded onto the new file
@@ -321,7 +322,7 @@ async def inherited_template_action(
                 result = {"ok": True, "template": prepared.agents[member].kiro_agent}
             else:
                 result = await drained_to_thread(service.publish, member, target, publish_name)
-        request.app["state"].push_refresh("agents")
+        await agent_folders.announce_written(request.app["state"])
         return web.json_response(result)
     except CapabilityError as exc:
         return web.json_response({"error": exc.code, "code": exc.code}, status=exc.status)

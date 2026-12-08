@@ -648,7 +648,7 @@ def test_a_workflow_opens_a_session_and_seeds_it_as_the_launcher(setup, monkeypa
     state, launcher, port = setup
     ran: dict[str, str] = {}
 
-    async def _fake_run_chat(_state, slot, prompt):
+    async def _fake_run_chat(_state, slot, prompt, **_kwargs):
         ran[slot.key] = prompt
 
     monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)
@@ -692,7 +692,7 @@ def test_send_to_session_reaches_only_sessions_the_launcher_opened(setup, monkey
     state, launcher, port = setup
     ran: dict[str, str] = {}
 
-    async def _fake_run_chat(_state, slot, prompt):
+    async def _fake_run_chat(_state, slot, prompt, **_kwargs):
         ran[slot.key] = prompt
 
     monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)

@@ -834,7 +834,11 @@ def test_missing_fallback_directory_does_not_warn(monkeypatch, tmp_path, caplog)
     engine._refresh_aws_bin_dir_trust()
 
     assert engine._TRUSTED_AWS_BIN_DIRS == ()
-    assert not [record for record in caplog.records if record.levelname == "WARNING"]
+    assert not [
+        record
+        for record in caplog.records
+        if record.name == engine.logger.name and record.levelname == "WARNING"
+    ]
 
 
 def test_existing_refused_fallback_directory_warns_once(monkeypatch, tmp_path, caplog):

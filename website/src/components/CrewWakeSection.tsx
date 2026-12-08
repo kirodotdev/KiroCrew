@@ -24,6 +24,7 @@ import type { CronJob } from '../types'
 import { useCronActions } from '../hooks/useCronActions'
 import { wakesCrew, crewWakeQueryKey } from './crew/wakesCrew'
 import JobForm from './JobForm'
+import TruncatedText from './TruncatedText'
 import { SaveCreateLabel } from '../utils/cronUtils'
 
 import { i18nT } from '../i18n/t'
@@ -87,12 +88,10 @@ function WakeRow({ job, onChanged, dense = false, hideKindBadge = false }: { job
           </div>
         </div>
         <div className={dense ? 'flex w-full items-center gap-2' : 'flex w-full items-center gap-2 sm:contents'}>
-          <span
-            className={`min-w-0 flex-1 truncate font-mono text-[11px] text-muted${dense ? '' : ' sm:w-24 sm:flex-none'}`}
-            title={job.schedule}
-          >
-            {job.schedule}
-          </span>
+          <TruncatedText
+            full={job.schedule}
+            className={`min-w-0 flex-1 font-mono text-[11px] text-muted${dense ? '' : ' sm:w-24 sm:flex-none'}`}
+          />
           <Badge
             variant={isRunning ? 'aim' : neverRuns ? 'warn' : job.enabled ? 'ok' : 'muted'}
             // The never-runs label wraps, as it does on the Schedule page: some

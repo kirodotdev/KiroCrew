@@ -66,7 +66,14 @@ export function useSortableTable<T>(
     })
   }
 
+  // Set the sort outright, for a control that names the key and the direction
+  // itself (a phone list's sort picker) rather than cycling a header.
+  const set = (next: SortState) => {
+    setSort(next)
+    try { safeSetItem(`sort:${tableId}`, JSON.stringify(next)) } catch { /* ignore */ }
+  }
+
   const sorted = useMemo(() => applySort(data, sort, comparators), [data, sort, comparators])
 
-  return { sorted, sort, toggle }
+  return { sorted, sort, toggle, set }
 }

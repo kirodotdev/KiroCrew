@@ -274,28 +274,21 @@ class TestListStoresBlocking:
 
 class TestApiMemoryRetired:
     @pytest.mark.asyncio
-    async def test_malformed_limit_is_a_400_before_the_store_is_touched(self, env) -> None:
+    @pytest.mark.parametrize(
+        "field, value",
+        [
+            pytest.param("limit", "not-a-number", id="limit_before_the_store_is_touched"),
+            pytest.param("offset", "nope", id="offset_is_also_a_400"),
+        ],
+    )
+    async def test_malformed_paging_is_a_400(self, env, field, value) -> None:
         env.declare(_FINANCE)
         resp = await memory_admin.api_memory_retired(
             _request(
                 "GET",
                 "/api/memory/retired",
                 env.state(),
-                query={"store": _FINANCE, "limit": "not-a-number"},
-            )
-        )
-        assert resp.status == 400
-        assert _body(resp)["code"] == "invalid_pagination"
-
-    @pytest.mark.asyncio
-    async def test_malformed_offset_is_also_a_400(self, env) -> None:
-        env.declare(_FINANCE)
-        resp = await memory_admin.api_memory_retired(
-            _request(
-                "GET",
-                "/api/memory/retired",
-                env.state(),
-                query={"store": _FINANCE, "offset": "nope"},
+                query={"store": _FINANCE, field: value},
             )
         )
         assert resp.status == 400

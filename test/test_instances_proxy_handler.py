@@ -85,6 +85,42 @@ class TestProxyHandlerPolicy:
         assert writes == ["write"]  # no write_eof on the dead transport
 
     @pytest.mark.asyncio
+    async def test_a_read_the_crew_does_not_answer_while_this_hub_restarts_it(
+        self, tmp_path, monkeypatch
+    ):
+        """A GET gets ``proxy_peer_restarting`` in the hub's own restart window.
+
+        A write keeps the 502: no answer does not prove the crew never acted on it.
+        """
+        from kiro_crew.dashboard.handlers_instances import api_instances_proxy
+        from kiro_crew.instances.ssh_tunnel_manager import ProxyRequestError
+
+        class _Mgr:
+            @contextlib.asynccontextmanager
+            async def proxy_request(self, iid, method, path, **kwargs):
+                raise ProxyRequestError(
+                    "proxy_peer_unreachable", "peer did not answer (ClientOSError)", http_status=502
+                )
+                yield  # pragma: no cover
+
+            def restart_in_progress(self, iid):
+                return iid == "cd-1"
+
+        answers = []
+        for method in ("GET", "POST"):
+            req = self._req(
+                tmp_path, monkeypatch, path="api/chat/folders", method=method, manager=_Mgr()
+            )
+            req.body_exists = False
+            resp = await api_instances_proxy(req)
+            answers.append((method, resp.status, _body(resp)["code"]))
+
+        assert answers == [
+            ("GET", 503, "proxy_peer_restarting"),
+            ("POST", 502, "proxy_peer_unreachable"),
+        ]
+
+    @pytest.mark.asyncio
     async def test_non_owner_identity_is_refused(self, tmp_path, monkeypatch):
         """A Slack-minted dashboard identity passes _guard but must NOT reach
         the peer: the proxy executes with the owner's manager-held credential."""

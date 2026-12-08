@@ -5,6 +5,7 @@ import { api, type RecurringFailure } from '../../api/client'
 import { apiErrorCode, isPermissionRefusal } from '../../api/apiError'
 import { STALE_OWNER_SESSION_CODE } from '../../api/staleOwnerSignal'
 import { Card, CardTitle, Btn, Badge, EmptyState, Input } from '../../components/ui'
+import InfoTip from '../../components/InfoTip'
 import ErrorNotice from '../../components/ErrorNotice'
 import { useScrollEdges } from '../../hooks/useScrollEdges'
 import { MemoryRowList, fieldValue, useMemoryRowLayout } from './memoryPage/MemoryRowList'
@@ -172,9 +173,8 @@ export default function MemoryFailuresCard({ refreshTrigger, onLessonSaved, onDi
 
   return (
     <Card id={FAILURES_CARD_ID}>
-      <CardTitle>{i18nT('pages.overview.memoryFailuresCard.title')}</CardTitle>
-      <p className="text-[12px] leading-relaxed text-muted mb-2">{i18nT('pages.overview.memoryFailuresCard.hint')}</p>
-      {/* Under the title and hint, so a grouped Settings frame still lifts both out of the box. */}
+      <CardTitle>{i18nT('pages.overview.memoryFailuresCard.title')} <InfoTip text={i18nT('pages.overview.memoryFailuresCard.hint')} /></CardTitle>
+      {/* Under the title, so a grouped Settings frame still lifts it out of the box. */}
       <div ref={measure}>
       <RepeatedFailuresNoticeToggle />
       {/* No hand-off: a draft lesson in this card may be unsaved. */}

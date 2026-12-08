@@ -217,7 +217,7 @@ class TestOneDerivationForGrantAndRevoke:
 
         from kiro_crew.dashboard import chat_handlers, server
 
-        # The expiry handler is nested inside `setup_routes`, so its own source is
+        # The expiry handler is nested inside `start_dashboard`, so its own source is
         # not reachable by name; the enclosing function is sliced to it instead.
         setup_src = inspect.getsource(server.start_dashboard)
         start = setup_src.index("def _on_override_expired(")

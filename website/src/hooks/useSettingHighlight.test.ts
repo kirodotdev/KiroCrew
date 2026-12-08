@@ -3,7 +3,7 @@ import { renderHook, act } from '@testing-library/react'
 import { MemoryRouter, Router, UNSAFE_createMemoryHistory as createMemoryHistory, useLocation, useNavigate } from 'react-router-dom'
 import type { ReactNode } from 'react'
 import { createElement } from 'react'
-import { AGENT_SANDBOX_HIGHLIGHT_ANCHOR, DEFAULT_CREWMATE_HIGHLIGHT_ANCHOR, KIRO_SIGN_IN_HIGHLIGHT_ANCHOR, useSettingHighlight } from './useSettingHighlight'
+import { AGENT_SANDBOX_HIGHLIGHT_ANCHOR, DEFAULT_CREWMATE_HIGHLIGHT_ANCHOR, KIRO_SIGN_IN_HIGHLIGHT_ANCHOR, centerWhileSettling, useSettingHighlight } from './useSettingHighlight'
 // At module scope: the first load of every catalog takes seconds, and more under
 // host load, which is too long to spend inside one test's timeout.
 import { i18next } from '../i18n/all'
@@ -363,10 +363,10 @@ describe('useSettingHighlight against the real registry and catalogs', () => {
     const { i18nT } = await import('../i18n/t')
     const { SETTINGS_REGISTRY } = await import('../components/commandPalette/settingsRegistry.gen')
 
-    // `display.language` carries no configKey, so the label-derived id is its
+    // `general.language` carries no configKey, so the label-derived id is its
     // only route — and it is one of the anchors the curated tips pool ships.
-    const entry = SETTINGS_REGISTRY.find(e => e.id === 'display.language')
-    expect(entry, 'display.language must exist in the registry').toBeTruthy()
+    const entry = SETTINGS_REGISTRY.find(e => e.id === 'general.language')
+    expect(entry, 'general.language must exist in the registry').toBeTruthy()
     expect(entry!.labelKey, 'the generator must record its catalog key').toBeTruthy()
 
     await i18next.changeLanguage('ja')
@@ -387,7 +387,7 @@ describe('useSettingHighlight against the real registry and catalogs', () => {
 
     vi.useFakeTimers()
     renderHook(() => useSettingHighlight(), {
-      wrapper: wrapper(['/settings?tab=display&highlight=display.language']),
+      wrapper: wrapper(['/settings/general?highlight=general.language']),
     })
     act(() => {
       vi.advanceTimersByTime(150)
@@ -400,5 +400,73 @@ describe('useSettingHighlight against the real registry and catalogs', () => {
 
     vi.useRealTimers()
     document.body.removeChild(el)
+  })
+})
+
+describe('centerWhileSettling', () => {
+  it('keeps a highlighted row centered when the page grows above it, and leaves nothing behind', () => {
+    const el = document.createElement('div')
+    el.setAttribute('data-setting-key', 'agent.strands_model')
+    let top = 2654
+    Object.defineProperty(el, 'offsetTop', { configurable: true, get: () => top })
+    document.body.appendChild(el)
+    vi.useFakeTimers()
+    const { unmount } = renderHook(() => useSettingHighlight(), {
+      wrapper: wrapper(['/settings/agent?highlight=key%3Aagent.strands_model']),
+    })
+    act(() => { vi.advanceTimersByTime(150) })
+    const scroll = vi.mocked(Element.prototype.scrollIntoView)
+    expect(scroll.mock.calls).toEqual([[{ block: 'center', behavior: 'smooth' }]])
+    top += 741
+    act(() => { vi.advanceTimersByTime(50) })
+    expect(scroll).toHaveBeenCalledTimes(2)
+    expect(scroll).toHaveBeenLastCalledWith({ block: 'center', behavior: 'auto' })
+    unmount()
+    expect(vi.getTimerCount()).toBe(0)
+    vi.useRealTimers()
+    el.remove()
+  })
+
+  // A row whose layout position the test moves, and a clock the test steps one
+  // frame at a time, so nothing here waits on real frames.
+  function settleKit() {
+    const el = document.createElement('div')
+    document.body.appendChild(el)
+    let top = 100
+    Object.defineProperty(el, 'offsetTop', { configurable: true, get: () => top })
+    const scroll = vi.fn()
+    el.scrollIntoView = scroll
+    const frames: Array<() => void> = []
+    let now = 0
+    const cancel = centerWhileSettling(el, { raf: cb => frames.push(cb), caf: () => {}, now: () => now })
+    const frame = () => { now += 16; frames.shift()?.() }
+    return { el, scroll, frame, cancel, push: (px: number) => { top += px } }
+  }
+
+  it('centers smoothly, then re-centers only when content above pushes the row down', () => {
+    const kit = settleKit()
+    expect(kit.scroll.mock.calls).toEqual([[{ block: 'center', behavior: 'smooth' }]])
+    kit.frame()
+    kit.frame()
+    expect(kit.scroll).toHaveBeenCalledTimes(1)
+    kit.push(741)
+    kit.frame()
+    expect(kit.scroll).toHaveBeenCalledTimes(2)
+    expect(kit.scroll).toHaveBeenLastCalledWith({ block: 'center', behavior: 'auto' })
+    kit.frame()
+    expect(kit.scroll).toHaveBeenCalledTimes(2)
+    kit.cancel()
+    kit.el.remove()
+  })
+
+  it('gives way to the reader scrolling on their own', () => {
+    const kit = settleKit()
+    kit.frame()
+    window.dispatchEvent(new WheelEvent('wheel', { deltaY: 40 }))
+    kit.push(741)
+    kit.frame()
+    kit.frame()
+    expect(kit.scroll).toHaveBeenCalledTimes(1)
+    kit.el.remove()
   })
 })

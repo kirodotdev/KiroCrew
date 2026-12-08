@@ -627,6 +627,38 @@ class TestLineageMemoryDatabase:
         )
         assert scan.items["memories"] == []
 
+    @pytest.mark.parametrize(
+        "value",
+        ["Always pin. " * 50, {"rule": "Always pin.", "negative": "Not in a lockfile. " * 30}],
+        ids=["rule", "negative"],
+    )
+    def test_a_lesson_semantic_row_over_the_new_lesson_cap_is_imported(
+        self, tmp_path: Path, value: Any
+    ) -> None:
+        from kiro_crew import onboarding_import
+        from kiro_crew.constants import MAX_SHORT_STRING
+
+        # The import keeps its own limits, not the cap on a lesson the model writes.
+        assert len(json.dumps(value)) > MAX_SHORT_STRING
+        scan = _scan(tmp_path, "predecessor")
+        _lineage_db(
+            scan.root / "memory.db",
+            semantic=[("lesson.long", json.dumps(value), 1.0, 0, "default", None)],
+        )
+
+        lineage_source._scan_lineage_memory_db(scan)
+
+        (planned,) = scan.items["memories"]
+        assert planned.payload["key"] == "lesson.long"
+        from kiro_crew.vector_memory import VectorMemoryStore
+
+        store = VectorMemoryStore(db_path=tmp_path / "m.db", embedding_dim=4)
+        store.init()
+        try:
+            assert onboarding_import._write_memory(planned, tmp_path, store).status == "imported"
+        finally:
+            store.close()
+
     def test_a_mistyped_episodic_text_is_an_invalid_record(self, tmp_path: Path) -> None:
         scan = _scan(tmp_path, "predecessor")
         _lineage_db(scan.root / "memory.db", episodic=[("e1", b"raw bytes", 0.5, 0, "", None)])
@@ -913,6 +945,31 @@ class TestSkillPackaging:
 
         assert onboarding_scan._skill_package(scan, scan.root, manifest) is None
         assert "automatic_activation_excluded" in _reasons(scan)
+
+    def test_a_bom_prefixed_always_on_skill_is_excluded(self, tmp_path: Path) -> None:
+        scan = _scan(tmp_path, "codex")
+        manifest = self._skill(scan.root, "demo", "\ufeff---\nalways: true\n---\nBody\n")
+
+        assert onboarding_scan._skill_package(scan, scan.root, manifest) is None
+        assert "automatic_activation_excluded" in _reasons(scan)
+
+    def test_a_bom_prefixed_triggers_skill_is_excluded(self, tmp_path: Path) -> None:
+        scan = _scan(tmp_path, "codex")
+        manifest = self._skill(scan.root, "demo", "\ufeff---\ntriggers: build\n---\nBody\n")
+
+        assert onboarding_scan._skill_package(scan, scan.root, manifest) is None
+        assert "automatic_activation_excluded" in _reasons(scan)
+
+    def test_a_bom_prefixed_skill_without_activation_imports_verbatim(self, tmp_path: Path) -> None:
+        raw = "\ufeff---\nname: demo\ndescription: safe\n---\nBody\n".encode("utf-8")
+        scan = _scan(tmp_path, "codex")
+        manifest = self._skill(scan.root, "demo")
+        manifest.write_bytes(raw)
+
+        files = onboarding_scan._skill_package(scan, scan.root, manifest)
+        assert files is not None
+        assert files["SKILL.md"].encode("utf-8") == raw
+        assert "automatic_activation_excluded" not in _reasons(scan)
 
     def test_a_triggers_key_also_excludes_the_skill(self, tmp_path: Path) -> None:
         scan = _scan(tmp_path, "codex")

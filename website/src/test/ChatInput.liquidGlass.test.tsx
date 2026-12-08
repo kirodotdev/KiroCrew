@@ -172,7 +172,7 @@ describe('composer liquid glass', () => {
   })
 
   it('offers an opt-in Translucent panels switch whose off state mirrors the OS fallback rule for rule', () => {
-    // Glass is opt-in. The switch (Settings -> Display -> View) keeps
+    // Glass is opt-in. The switch (Settings -> Display -> Appearance) keeps
     // data-reduce-transparency="on" on <html> until the user turns glass on;
     // index.css applies exactly the rules it applies under the OS's
     // prefers-reduced-transparency query. A media query and an attribute cannot
@@ -200,14 +200,12 @@ describe('composer liquid glass', () => {
     // the Display panel shows the switch.
     expect(INDEX_HTML).toMatch(/var lg = false; try \{ lg = localStorage\.getItem\('mc-liquid-glass'\) === 'on'; \} catch \(e\) \{\}\n\s+if \(!lg\) document\.documentElement\.dataset\.reduceTransparency = 'on';/)
     expect(INDEX_HTML).not.toContain('mc-reduce-transparency')
-    // On the View card beside the interface style (the touch layout row may sit between), not at the foot of the
-    // Theme card (stacked fields under captions, where a switch row read as a
-    // different kind of control). The user-facing name is never the primitive's.
-    expect(DISPLAY_PANEL_SRC).toMatch(/onChange=\{v => setUIMode\(v as 'chat' \| 'cli'\)\} \/>\n(?:\s+<TouchLayoutSetting \/>\n)?(?:\s+\{\/\*[\s\S]*?\*\/\}\n)?(?:\s+<div>\n)?\s+<SettingsToggle\n\s+label=\{i18nT\('pages\.settings\.displayPanel\.translucent_panels'\)/)
-    expect(DISPLAY_PANEL_SRC).toMatch(/<SettingsToggle\n\s+label=\{i18nT\('pages\.settings\.displayPanel\.translucent_panels'\)\}\n\s+hint=\{i18nT\('pages\.settings\.displayPanel\.translucent_panels_desc'\)\}\n\s+checked=\{liquidGlass\}\n\s+onChange=\{setLiquidGlass\}/)
+    // On the Appearance card, right under the light/dark mode picker and beside
+    // the live look preview (the first-run "Pick your look" layout), not at the
+    // foot of the theme chips. The user-facing name is never the primitive's.
+    expect(DISPLAY_PANEL_SRC).toMatch(/<LookPreview className="[^"]*" \/>\n\s+<div[^>]*>\n\s+<SettingsButtonGroup label=\{i18nT\('pages\.settings\.displayPanel\.mode'\)\}[\s\S]*?onChange=\{v => setTheme\(v as ModePreference\)\} \/>\n\s+<SettingsToggle\n\s+label=\{i18nT\('pages\.settings\.displayPanel\.translucent_panels'\)/)
+    expect(DISPLAY_PANEL_SRC).toMatch(/<SettingsToggle\n\s+label=\{i18nT\('pages\.settings\.displayPanel\.translucent_panels'\)\}\n\s+description=\{i18nT\('components\.onboardingFlow\.translucent_panels_short_desc'\)\}\n\s+checked=\{liquidGlass\}\n\s+onChange=\{setLiquidGlass\}/)
     expect(DISPLAY_PANEL_SRC).not.toMatch(/liquid_glass/)
-    // The live preview follows the row: the real primitive over a skeleton transcript.
-    expect(DISPLAY_PANEL_SRC).toMatch(/onChange=\{setLiquidGlass\}\n\s+\/>\n\s+<TranslucentPanelsPreview placeholder=\{i18nT\('components\.chatInput\.message_placeholder', \{ bot: botName \}\)\} \/>/)
   })
 
   // Every glass surface, the session composer included, wears the neutral

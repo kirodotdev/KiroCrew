@@ -206,15 +206,26 @@ export function displayName(p: PublicPrincipal | null | undefined): string {
   return name
 }
 
-/** The label for a session's creator: "You" for the verified viewer, a
+/** Every principal id that names the verified *viewer*: its own id and, when
+ *  the mode read names the same viewer, the mode's `viewer_ids` (the owner
+ *  writes under each local token subject and tailnet id). Empty while the
+ *  viewer is unknown. */
+export function viewerIdsFor(viewer: PublicPrincipal | null | undefined, mode: CrewModeResponse | null | undefined): string[] {
+  if (!viewer || isUnknownPrincipal(viewer)) return []
+  const more = mode?.viewer?.id === viewer.id ? mode.viewer_ids ?? [] : []
+  return [...new Set([viewer.id, ...more])]
+}
+
+/** The label for a session's creator: "You" for any id that names the
+ *  verified viewer (*viewerIds*), a
  *  person's name, the trigger behind unattended work, or Unattributed. A legacy
  *  session (made before sharing existed) arrives with the Crew owner as its
  *  creator, so it reads as the owner; only a creator nobody can name reads as
  *  Unattributed. */
-export function creatorDisplay(attribution: SessionAttribution, viewerId?: string | null): string {
+export function creatorDisplay(attribution: SessionAttribution, viewerIds: readonly string[] = []): string {
   const creator = attribution.creator
   if (!isUnknownPrincipal(creator) && creator.kind === 'human') {
-    if (viewerId && creator.id === viewerId) return i18nT('sharedCrew.you')
+    if (viewerIds.includes(creator.id)) return i18nT('sharedCrew.you')
     return displayName(creator) || i18nT('sharedCrew.unattributed')
   }
   const trigger = attribution.trigger
@@ -229,9 +240,31 @@ export function creatorDisplay(attribution: SessionAttribution, viewerId?: strin
   return principalName(creator) || i18nT('sharedCrew.unattributed')
 }
 
+/** The verified viewer's own sessions. */
+export const CREATOR_MINE = 'mine'
+/** Sessions with no human creator and no named trigger. */
+export const CREATOR_UNATTRIBUTED = 'unattributed'
+
+/** The "Started by" key a row falls under, or `null` when it falls under none.
+ *  The same reading as the row's byline (`creatorDisplay`): the viewer's own
+ *  session is `mine`, a person's is their principal id, and a creator nobody can
+ *  name with no trigger is `unattributed`. A session a schedule or a webhook
+ *  started names its trigger, so it is no person's and not Unattributed either.
+ *  A row with no attribution (a peer instance's row, an older gateway) has no
+ *  datum, so a narrowing filter never shows it.
+ *  *viewerIds* is every id that names the viewer (the mode route's
+ *  `viewer_ids`: the owner writes under several local ids). */
+export function slotCreatorKey(attribution: SessionAttribution | null | undefined, viewerIds: ReadonlySet<string>): string | null {
+  if (!attribution) return null
+  const creator = attribution.creator
+  if (!isUnknownPrincipal(creator) && creator.kind === 'human') return viewerIds.has(creator.id) ? CREATOR_MINE : creator.id
+  if (attribution.trigger) return null
+  return isUnknownPrincipal(creator) ? CREATOR_UNATTRIBUTED : null
+}
+
 /** Hover text for a creator byline. */
-export function creatorTitle(attribution: SessionAttribution, viewerId?: string | null): string {
-  const label = creatorDisplay(attribution, viewerId)
+export function creatorTitle(attribution: SessionAttribution, viewerIds: readonly string[] = []): string {
+  const label = creatorDisplay(attribution, viewerIds)
   const trigger = attribution.trigger
   if (trigger && attribution.creator.kind !== 'human') {
     const by = trigger.configured_by && !isUnknownPrincipal(trigger.configured_by) ? principalName(trigger.configured_by) : ''

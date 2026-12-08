@@ -7,6 +7,7 @@ Which resolved paths may be read is :mod:`kiro_crew.acp.kas_prompt_paths`.
 
 from __future__ import annotations
 
+import logging
 import os
 import string
 from pathlib import Path
@@ -14,6 +15,8 @@ from typing import Any
 
 from kiro_crew.agent_files import LITE_AGENT_FILENAME
 from kiro_crew.env import windows_twin_fills
+
+logger = logging.getLogger(__name__)
 
 _PROMPT_FILE_SCHEME = "file://"
 
@@ -70,6 +73,80 @@ def prompt_file_path(ref: str, agents_dir: Path) -> Path:
     """
     candidate = expand_prompt_ref(ref)
     return (candidate if candidate.is_absolute() else agents_dir / candidate).resolve()
+
+
+def with_managed_stub(
+    custom_agents: list[dict[str, Any]],
+    agent: str,
+    spec: dict[str, Any],
+    prompt_unread: list[Path],
+) -> list[dict[str, Any]]:
+    """*custom_agents* with the session's own entry sent the managed stub, when *spec*
+    points at the managed contract file.
+
+    The session-start ``[AGENT SYSTEM PROMPT]`` block carries the resolved contract
+    for every spec whose prompt is the managed ``file://`` pointer, so that file's raw
+    text on the wire would be a second copy with its placeholders unresolved. The stub
+    is what the default agent and every healed fork send. Only the first entry, the
+    session's own agent: a sub-agent target or the engine's helper gets no block.
+    *prompt_unread* (the paths behind :func:`prompt_unread_notice`) is cleared when the
+    stub is sent, since the session does not run on the pointer's file.
+    """
+    prompt = spec_prompt(spec)
+    if not isinstance(prompt, str) or not prompt.startswith(_PROMPT_FILE_SCHEME):
+        return custom_agents
+    # call-time: ``kiro_crew.agent`` loads the config stack, needed only for a ``file://`` prompt.
+    from kiro_crew.agent import _NATIVE_PROMPT_STUB, is_managed_prompt
+
+    if not custom_agents or custom_agents[0].get("id") != agent or not is_managed_prompt(prompt):
+        return custom_agents
+    prompt_unread.clear()
+    return [{**custom_agents[0], "prompt": _NATIVE_PROMPT_STUB}, *custom_agents[1:]]
+
+
+def with_rendered_prompt(
+    custom_agents: list[dict[str, Any]], agent: str, session_key: str, provider_label: str
+) -> list[dict[str, Any]]:
+    """*custom_agents* with the session's own entry sent its prompt with Crew's placeholders filled.
+
+    The session-start ``[AGENT SYSTEM PROMPT]`` block renders a person's own prompt
+    (``{bot_name}``, ``{{MAX_SUBAGENTS}}`` and the rest filled in) and is left out
+    only when the prompt the engine holds is that text. So a prompt that carries
+    placeholders reached the model twice, raw on the wire and filled in the block.
+    The entry now carries the block's render on live readings, which the session
+    start's own render equals unless a reading moved in between (then the block is
+    sent, as before).
+
+    Unchanged: another first entry, a default agent or the managed stub (the block
+    is the contract), a render equal to the text or one whose block already leaves
+    the text out (a shipped conductor's widget pointer), an empty render, and a
+    session whose record names a Bot (its essentials compare the raw text).
+    """
+    # call-time: each loads the config stack or the context builder above this module.
+    from kiro_crew.agent import is_managed_prompt
+    from kiro_crew.agent_files import is_kirocrew_default_agent
+    from kiro_crew.context_assembly import agent_spec
+    from kiro_crew.execution_context import read_session_execution
+
+    if not custom_agents or custom_agents[0].get("id") != agent:
+        return custom_agents
+    raw = custom_agents[0].get("prompt")
+    if not isinstance(raw, str) or not raw.strip():
+        return custom_agents
+    if is_kirocrew_default_agent(agent) or is_managed_prompt(raw):
+        return custom_agents
+    try:
+        rendered = agent_spec.render_live_contract(agent, raw, session_key, provider_label)
+        rest = rendered[len(raw) :] if rendered.startswith(raw) else None
+        if not rendered or (rest is not None and (not rest or rest.startswith("\n"))):
+            return custom_agents
+        execution = read_session_execution(session_key)
+    except Exception:  # noqa: BLE001 - the raw text is the prompt it always sent
+        logger.warning("agent %s prompt not rendered for %s", agent, session_key, exc_info=True)
+        return custom_agents
+    if execution is not None and execution.member_id is not None:
+        return custom_agents
+    return [{**custom_agents[0], "prompt": rendered}, *custom_agents[1:]]
 
 
 def prompt_unread_notice(agent: str, paths: list[Path]) -> str:

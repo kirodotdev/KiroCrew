@@ -4,7 +4,7 @@
  *
  * The reveal entry names the GATEWAY host's own file manager, so its label
  * follows the platform this harness stubs — `stub-dashboard-api.mjs` reports
- * macOS, hence "Open in Finder" below. `capture-reveal-in-finder.mjs` is the
+ * macOS, hence "Open in Finder" below. `capture-reveal-label-sweep.mjs` is the
  * harness that varies the platform axis; this one guards the menu's inventory.
  *
  * The menu IS the change, so the evidence has to be the menu OPEN at a crop

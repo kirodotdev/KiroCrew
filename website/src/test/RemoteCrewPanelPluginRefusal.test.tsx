@@ -24,6 +24,7 @@ import {
   pluginRefusalReport,
 } from '../pages/settings/remoteCrewPluginRefusal'
 import { __resetErrorJournalForTests } from '../utils/errorReport'
+import { copyToClipboard } from '../utils/clipboard'
 import type { CloudPreflight } from '../api/client'
 
 vi.mock('../utils/clipboard', () => ({ copyToClipboard: vi.fn(async () => true) }))
@@ -234,9 +235,9 @@ describe('RemoteCrewPanel refused plugin row', () => {
 
 describe('RemoteCrewPanel sandbox refusal copy', () => {
   /** Open the setup tab with the AWS check refused by the sandbox, as the gateway's 503 says. */
-  async function openRefused(kind: string, remedy: string) {
+  async function openRefused(kind: string, remedy: string, fixCommand: string | null = null) {
     vi.mocked(api.cloudPreflight).mockRejectedValue(new ApiError(503, 'x', JSON.stringify({
-      code: 'sandbox_unavailable', kind, detail: 'probe', remedy,
+      code: 'sandbox_unavailable', kind, detail: 'probe', remedy, fix_command: fixCommand,
     })))
     const u = userEvent.setup()
     renderWithProviders(<RemoteCrewPanel />)
@@ -261,6 +262,18 @@ describe('RemoteCrewPanel sandbox refusal copy', () => {
 
     expect(await screen.findByText(/temporary limit/)).toBeInTheDocument()
     expect(screen.queryByText(/user namespaces are disabled on this host/)).not.toBeInTheDocument()
+  })
+
+  it('offers the fix the gateway names for an AppArmor denial as a command to copy', async () => {
+    const command = "/opt/kc/bin/kirocrew sandbox install-profile --path '/opt/Kiro Crew.AppImage'"
+    await openRefused('no_backend', 'apparmor_userns', command)
+
+    const alert = (await screen.findByText(/an AppArmor setting on this computer stops the sandbox/)).closest('[role="alert"]') as HTMLElement
+    expect(alert).toHaveTextContent(/asks for your sudo password/)
+    expect(alert).not.toHaveTextContent(/kirocrew doctor/)
+    expect(within(alert).getByText(command, { selector: 'code' })).toBeInTheDocument()
+    await userEvent.setup().click(within(alert).getByRole('button', { name: 'Copy command' }))
+    expect(copyToClipboard).toHaveBeenCalledWith(command)
   })
 })
 

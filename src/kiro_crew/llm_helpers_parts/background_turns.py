@@ -74,7 +74,7 @@ class _MemberPassRuntime:
     client: Any = None
 
 
-#: The pass running on this task, inside :func:`member_consolidation_pass`.
+#: The pass running on this task, set by :func:`begin_member_consolidation_pass`.
 _member_pass: ContextVar[_MemberPassRuntime | None] = ContextVar(
     "kirocrew_member_consolidation_pass", default=None
 )

@@ -1027,8 +1027,8 @@ def save(
 #: Key the slot payload's ``state`` rides under, holding the fold state as a JSON STRING.
 #:
 #: THE ORDER OF A STATE'S KEYS IS PART OF THE STATE. The kernel store serializes with
-#: ``sort_keys=True``, but ``ledger``'s artifact map and ``radar``'s ``last_update`` age
-#: out by INSERTION order (``next(iter(...))``); a state reloaded alphabetical would evict
+#: ``sort_keys=True``, but ``ledger``'s artifact map ages out by INSERTION order
+#: (``next(iter(...))``); a state reloaded alphabetical would evict
 #: the wrong key, e.g. the NEWEST artifact pointer, and disagree with a cold fold for the
 #: life of the unit. A string keeps the fold's order without changing the kernel's sort
 #: for its other clients.

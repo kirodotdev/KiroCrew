@@ -796,11 +796,11 @@ SITES = {
     # runner-written one sends it as injected context (``_turn_build_prompt``).
     # A replay of the person's own message stays theirs.
     "dashboard/chat_turn/stop_recovery.py": [
+        "_tool_stall_recovery_message -> build_tool_stall_recovery_prompt",
+        "_tool_stall_recovery_message -> marker TOOL_STALL_RECOVERY_PREFIX",
         "_turn_stop_recovery -> build_recovery_requeue",
         "_turn_stop_recovery -> build_stale_recovery_prompt",
-        "_turn_stop_recovery -> build_tool_stall_recovery_prompt",
         "_turn_stop_recovery -> marker STALE_RECOVERY_PREFIX",
-        "_turn_stop_recovery -> marker TOOL_STALL_RECOVERY_PREFIX",
     ],
     "dashboard/chat_turn/turn_spec_hooks.py": [
         "_turn_stop_hook -> build_refusal_recovery_prompt",
@@ -826,6 +826,7 @@ SITES = {
         "<module> -> marker BUSY_RECOVERY_PREFIX",
         "<module> -> marker COMPACTION_RECOVERY_PREFIX",
         "<module> -> marker CONN_RECOVERY_PREFIX",
+        "<module> -> marker EMPTY_RESPONSE_RECOVERY_PREFIX",
         "<module> -> marker EMPTY_RESPONSE_RECOVERY_PREFIX",
         "<module> -> marker EMPTY_RESPONSE_RECOVERY_PREFIX",
         "<module> -> marker POSTTOKEN_RECOVERY_PREFIX",

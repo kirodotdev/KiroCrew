@@ -27,9 +27,7 @@ from kiro_crew.knowledge import llm_pool
 from kiro_crew.knowledge.llm_pool import CCWorker
 from kiro_crew.testing.wait import await_until
 
-# ---------------------------------------------------------------------------
 # Tests: CCWorker (mocked subprocess)
-# ---------------------------------------------------------------------------
 
 
 class TestCCWorker:

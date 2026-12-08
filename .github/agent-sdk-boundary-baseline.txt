@@ -27,8 +27,6 @@
 1 src/kiro_crew/apps/builtins/auto_improvement/backend/pr_watchers.py
 1 src/kiro_crew/apps/builtins/auto_improvement/backend/runner.py
 1 src/kiro_crew/apps/builtins/auto_improvement/spine/agent_runner.py
-1 src/kiro_crew/apps/builtins/code_review_sage/sage_lib/followup.py
-2 src/kiro_crew/apps/builtins/code_review_sage/sage_lib/review_pool.py
 1 src/kiro_crew/channel.py
 3 src/kiro_crew/cli_chat.py
 3 src/kiro_crew/cli_doctor.py

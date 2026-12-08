@@ -75,22 +75,23 @@ def test_nothing_installs_when_usearch_is_already_there(monkeypatch) -> None:
     assert store_index._backend_installs == 1
 
 
-def test_a_failure_rings_once_with_the_reason_and_the_way_back(monkeypatch) -> None:
+def test_a_failure_is_one_log_line_and_no_notification(monkeypatch, caplog) -> None:
+    # The index is on by default, so this runs on hosts where it cannot work; the
+    # person can do nothing about it there, so nothing rings.
     _present(monkeypatch, False)
     install = AsyncMock(return_value="usearch has no package for this computer")
     monkeypatch.setattr(mii, "_pip_install", install)
     state = _State()
 
-    asyncio.run(mii.ensure(state, _cfg("on")))
-    asyncio.run(mii.ensure(state, _cfg("on")))  # a later reload does not retry
+    with caplog.at_level("WARNING", logger=mii.logger.name):
+        asyncio.run(mii.ensure(state, _cfg("on")))
+        asyncio.run(mii.ensure(state, _cfg("on")))  # a later reload does not retry
 
     assert install.await_count == 1
     assert store_index._backend_installs == 0
-    [(kind, title, body, kw)] = state.notes
-    assert title == mii.NOTE_TITLE
-    assert body.startswith("Usearch has no package for this computer.")
-    assert "Settings → Advanced" in body
-    assert kw == {"url": "/settings/advanced", "channel": "system.memory"}
+    assert state.notes == []
+    [record] = [r for r in caplog.records if r.name == mii.logger.name]
+    assert "usearch has no package for this computer" in record.getMessage()
 
 
 def test_turning_it_off_and_on_again_tries_once_more(monkeypatch) -> None:
@@ -104,11 +105,11 @@ def test_turning_it_off_and_on_again_tries_once_more(monkeypatch) -> None:
     asyncio.run(mii.ensure(state, _cfg("on")))
 
     assert install.await_count == 2
-    assert len(state.notes) == 2
+    assert state.notes == []
 
 
 def test_an_index_that_stays_off_changes_no_state() -> None:
-    # Every gateway boot with the default `off` runs this; a second boot must not
+    # Every gateway boot with the index turned off runs this; a second boot must not
     # move a module global (test/integration/test_boot_smoke.py).
     asyncio.run(mii.ensure(_State(), _cfg("off")))
     asyncio.run(mii.ensure(_State(), _cfg("off")))
@@ -116,25 +117,51 @@ def test_an_index_that_stays_off_changes_no_state() -> None:
     assert (mii._switched_off, mii._tried_since) == (0, None)
 
 
-def test_an_install_that_does_not_load_is_a_failure(monkeypatch) -> None:
+def test_an_install_that_does_not_load_is_a_failure(monkeypatch, caplog) -> None:
     _present(monkeypatch, False)
     monkeypatch.setattr(mii, "_pip_install", AsyncMock(return_value=""))
     state = _State()
 
-    asyncio.run(mii.ensure(state, _cfg("on")))
+    with caplog.at_level("WARNING", logger=mii.logger.name):
+        asyncio.run(mii.ensure(state, _cfg("on")))
 
     assert store_index._backend_installs == 0
-    assert state.notes[0][2].startswith("Usearch installed but does not load.")
+    assert state.notes == []
+    assert "usearch installed but does not load" in caplog.text
 
 
-def test_a_raising_install_rings_instead_of_raising(monkeypatch) -> None:
+def test_a_raising_install_is_logged_instead_of_raising(monkeypatch, caplog) -> None:
     _present(monkeypatch, False)
     monkeypatch.setattr(mii, "_pip_install", AsyncMock(side_effect=OSError("disk full")))
     state = _State()
 
-    asyncio.run(mii.ensure(state, _cfg("on")))
+    with caplog.at_level("WARNING", logger=mii.logger.name):
+        asyncio.run(mii.ensure(state, _cfg("on")))
 
-    assert "OSError: disk full" in state.notes[0][2]
+    assert state.notes == []
+    assert "OSError: disk full" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "stderr, reason",
+    [
+        (
+            "ERROR: Could not find a version that satisfies the requirement usearch<3,>=2.26.6"
+            " (from versions: none)\nERROR: No matching distribution found for usearch<3,>=2.26.6\n",
+            "pip found no usearch it could install (no network, or no wheel for this computer)",
+        ),
+        (
+            "ERROR: Could not install packages due to an OSError: [Errno 13] Permission denied\n"
+            "\n[notice] A new release of pip is available: 25.0.1 -> 26.3\n"
+            "[notice] To update, run: pip install --upgrade pip\n",
+            "ERROR: Could not install packages due to an OSError: [Errno 13] Permission denied",
+        ),
+        ("", "pip could not install usearch"),
+    ],
+)
+def test_the_logged_reason_is_the_real_one(stderr: str, reason: str) -> None:
+    # pip's own "a newer pip exists" notice was the reason a read-only interpreter got.
+    assert mii._failure_reason(stderr) == reason
 
 
 def test_the_desktop_bundle_is_never_written(monkeypatch) -> None:
@@ -173,7 +200,10 @@ def test_pip_installs_the_extras_pin_from_wheels_in_the_sandbox(monkeypatch) -> 
 
     reason = asyncio.run(mii._pip_install())
 
-    assert reason == "usearch has no package for this computer"
+    assert (
+        reason
+        == "pip found no usearch it could install (no network, or no wheel for this computer)"
+    )
     assert seen["mode"] == "standard"
     assert seen["env"] == {"PATH": "/usr/bin"}
     assert "usearch>=2.26.6,<3" in seen["argv"]
@@ -193,3 +223,23 @@ def test_no_sandbox_is_a_reason_not_an_unsandboxed_install(monkeypatch) -> None:
 
     assert "no sandbox" in asyncio.run(mii._pip_install())
     spawn.assert_not_awaited()
+
+
+def test_the_harness_switch_skips_the_install(monkeypatch) -> None:
+    monkeypatch.setenv(mii.SKIP_INSTALL_ENV, "1")
+    _present(monkeypatch, False)
+    install = AsyncMock(return_value="")
+    monkeypatch.setattr(mii, "_pip_install", install)
+
+    asyncio.run(mii.ensure(_State(), _cfg("on")))
+
+    install.assert_not_awaited()
+
+
+def test_a_harness_gateway_never_installs_into_the_test_interpreter(monkeypatch, tmp_path) -> None:
+    from kiro_crew.testing.harness import harness_environment
+
+    monkeypatch.delenv(mii.SKIP_INSTALL_ENV, raising=False)
+    assert harness_environment(tmp_path, tmp_path)[mii.SKIP_INSTALL_ENV] == "1"
+    monkeypatch.setenv(mii.SKIP_INSTALL_ENV, "0")
+    assert harness_environment(tmp_path, tmp_path)[mii.SKIP_INSTALL_ENV] == "0"

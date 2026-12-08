@@ -37,6 +37,7 @@ if TYPE_CHECKING:
         _persist_title,
         _ticket_key_if_enabled,
         _with_ticket_prefix,
+        drop_title_notice,
         effective_session_key,
         is_slack_slot,
         logger,
@@ -117,6 +118,7 @@ async def apply_regenerated_title(
     slot._title_low_signal = False
     slot._title_epoch += 1
     epoch = slot._title_epoch
+    await drop_title_notice(state, slot)
     saved = await _persist_title(state, slot, still_current=still_current)
     # RE-CHECK after the persist await, mirroring the refresh path: a rename
     # landing during the write has already pushed ITS name, so pushing our

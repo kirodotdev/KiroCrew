@@ -18,12 +18,15 @@ command.
 python3 scripts/capture_acp_compaction.py --harness pi
 ```
 
-goose's capture (`test/fixtures/acp_frames/goose/compact-live.jsonl`) was driven with
-three settings worth copying. Its default extensions were turned off except
+goose's capture (`test/fixtures/acp_frames/goose/compact-live.jsonl`) was driven against
+a scripted OpenAI-compatible endpoint on the loopback interface, in a scratch `HOME`.
+The endpoint reports `prompt_tokens` as a quarter of the bytes of the messages it was
+sent, so `used` follows the conversation goose really sent. Three settings are worth
+copying when the model is a real local one. Turn goose's default extensions off except
 `developer`, in a scratch `XDG_CONFIG_HOME`, so the tool list fits a small local
-model's window. The local model's window was larger than the whole session, because a
+model's window. Give the model a window larger than the whole session, because a
 server that cuts the prompt at its window reports the same `used` on every turn. And
-`GOOSE_DISABLE_SESSION_NAMING=1` spared one model call per session.
+set `GOOSE_DISABLE_SESSION_NAMING=1`, which spares one model call per session.
 
 `scripts/capture_acp_compaction.py` spawns the harness the way Crew spawns it, drives
 four ordinary turns, sends `/compact`, drives one more ordinary turn, writes the frames
@@ -38,7 +41,8 @@ give you is a harness that can reach a model.
 
 **A locally served model is the cheapest way to satisfy that, and it needs no
 credential at all.** Both existing corpora were captured that way: the goose fixtures
-were driven against a model served locally with no provider key involved, and the pi
+were driven against a scripted OpenAI-compatible endpoint on the loopback interface with
+a placeholder key, and the pi
 fixtures against a scripted OpenAI-compatible endpoint on the loopback interface named in pi's own `models.json`. A local model also
 keeps a provider catalog out of the frames, which is one of the marker classes a
 fixture is refused for.

@@ -375,10 +375,13 @@ def _drop_legacy_tmp(lstat: Callable[[], os.stat_result], unlink: Callable[[], N
     random staging name above never opens it again. Only a regular file is
     that leftover; a link planted at the name is not this store's and is left
     alone. Neither call follows a link, so a swap between them is harmless.
+    The leftover is normally absent, so a missing name is not logged.
     """
     try:
         if stat.S_ISREG(lstat().st_mode):
             unlink()
+    except FileNotFoundError:
+        return
     except OSError:
         logger.debug("artifacts: could not remove a legacy staging file", exc_info=True)
 

@@ -25,6 +25,7 @@ from kiro_crew.crew_log.projection_work import (
     _work_text,
 )
 from kiro_crew.crew_log.schema import Entry
+from kiro_crew.work_vocab import verdict_after_report
 
 # workstreams -- every board this slot reaches, each task costed by its own worker
 # --------------------------------------------------------------------------- #
@@ -537,6 +538,10 @@ def _workstreams_work(state: dict[str, Any], entry: Entry) -> None:
             item["reason"] = _work_field("reason", data.get("reason"))
             item["answered"] = False
             item["asked"] = False
+            if data.get("board_copy") is True:
+                # The ``work`` fold's rule, on the board's own copy only: a worker-log
+                # copy folds after the board's units, so after a newer verdict too.
+                item["verdict"] = verdict_after_report(item.get("status"), item.get("verdict"))
         return
     if action in ("decide", "steer"):
         # In log order, so the newest report's answer is one folded after it.

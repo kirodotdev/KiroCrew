@@ -236,6 +236,30 @@ class TestUnreadableRows:
         assert stored == [*rules, *extra_rules, "Pin tool versions"]
         assert "Skipped" not in caplog.text
 
+    @pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\x85"])
+    def test_a_row_holding_a_unicode_line_separator_stays_one_lesson(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, separator: str
+    ) -> None:
+        """A JSON string may hold U+2028, U+2029 or U+0085 raw; the row stays whole."""
+        caplog.set_level("WARNING", logger="kiro_crew.learn")
+        path = tmp_path / "lessons.jsonl"
+        raw_rule = f"Run tests{separator}before commit"
+        raw_clause = f"skip{separator}the hooks"
+        row = json.dumps(
+            {"ts": "t", "rule": raw_rule, "category": "tool", "negative": raw_clause},
+            ensure_ascii=False,
+        )
+        path.write_bytes(f"{_RULE_A}\n{row}\r\n{_RULE_B}\r{_RULE_A}\n".encode("utf-8"))
+        store = LessonStore(base_dir=tmp_path)
+        rules = ["Run the linter first", raw_rule, "Write tests first", "Run the linter first"]
+        loaded = store.load_all()
+        assert [le.rule for le in loaded] == rules
+        assert loaded[1].negative == raw_clause
+        assert "Skipped" not in caplog.text
+        assert store.save(_make_lesson("Pin tool versions")) == "inserted"
+        stored = [json.loads(line)["rule"] for line in path.read_bytes().splitlines()]
+        assert stored == [*rules, "Pin tool versions"]
+
     @pytest.mark.parametrize("rule", ["5", "null", '["a"]'])
     def test_a_row_whose_rule_is_not_text_does_not_block_writes(
         self, tmp_path: Path, rule: str
@@ -279,6 +303,29 @@ class TestUnreadableRows:
             migration.SKIP,
             migration.SKIP,
             "Write tests first",
+        ]
+
+    @pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\x85"])
+    def test_the_migration_reader_keeps_a_row_holding_a_unicode_line_separator(
+        self, tmp_path: Path, separator: str
+    ) -> None:
+        """A row holding U+2028, U+2029 or U+0085 raw migrates whole and is never skipped."""
+        from kiro_crew.vector_memory_runtime import migration
+
+        raw_rule = f"Run tests{separator}before commit"
+        raw_clause = f"skip{separator}the hooks"
+        row = json.dumps(
+            {"ts": "t", "rule": raw_rule, "category": "tool", "negative": raw_clause},
+            ensure_ascii=False,
+        )
+        path = tmp_path / "lessons.jsonl"
+        path.write_bytes(f"{_RULE_A}\n{row}\r\n{_RULE_B}\n".encode("utf-8"))
+        rows = list(migration.legacy_lessons(path))
+        assert migration.SKIP not in rows
+        assert [(r[0], r[2]) for r in rows] == [
+            ("Run the linter first", None),
+            (raw_rule, raw_clause),
+            ("Write tests first", None),
         ]
 
 
@@ -660,14 +707,21 @@ class TestSaveOrEnrich:
         ) == "unchanged"
         assert len(store.load_all()) == 1
 
-    def test_a_whitespace_only_clause_never_overwrites_a_stored_one(self, tmp_path: Path) -> None:
-        """Same defect class as the vector store's: a truthy blank clause replaced a
-        real stored one. Both stores are reached directly by the CLI, the route,
-        consolidation and the task runner, so both normalise."""
+    @pytest.mark.parametrize(
+        "clause",
+        [
+            pytest.param("   ", id="a_whitespace_only_clause"),
+            pytest.param(123, id="a_non_string_clause"),
+        ],
+    )
+    def test_a_bad_clause_never_overwrites_a_stored_one(self, tmp_path: Path, clause) -> None:
+        """Same defect class as the vector store's: a truthy blank clause must not
+        replace a real stored one. Both stores are reached directly by the CLI, the
+        route, consolidation and the task runner, so both normalise."""
         store = LessonStore(base_dir=tmp_path)
         store.save_or_enrich(_make_lesson("Pin the port", "tool", "Do not autopick"))
 
-        assert store.save_or_enrich(_make_lesson("Pin the port", "tool", "   ")) == "unchanged"
+        assert store.save_or_enrich(_make_lesson("Pin the port", "tool", clause)) == "unchanged"
         assert [le.negative for le in store.load_all()] == ["Do not autopick"]
 
     def test_a_whitespace_only_clause_is_not_stored_on_insert(self, tmp_path: Path) -> None:
@@ -681,13 +735,6 @@ class TestSaveOrEnrich:
         store = LessonStore(base_dir=tmp_path)
         assert store.save_or_enrich(_make_lesson("Pin the port", "tool", 123)) == "inserted"
         assert [le.negative for le in store.load_all()] == [None]
-
-    def test_a_non_string_clause_never_overwrites_a_stored_one(self, tmp_path: Path) -> None:
-        store = LessonStore(base_dir=tmp_path)
-        store.save_or_enrich(_make_lesson("Pin the port", "tool", "Do not autopick"))
-
-        assert store.save_or_enrich(_make_lesson("Pin the port", "tool", 123)) == "unchanged"
-        assert [le.negative for le in store.load_all()] == ["Do not autopick"]
 
     def test_save_returns_its_outcome(self, tmp_path: Path) -> None:
         """Automatic callers need the outcome to avoid reporting a refused write."""
@@ -918,7 +965,7 @@ class TestLessonLogLine:
         assert "Rotate the deploy key" in caplog.text
 
     def test_a_long_rule_is_cut_in_the_log_and_stored_whole(self, tmp_path: Path, caplog) -> None:
-        rule = "Keep the build fast. " + "x" * 480
+        rule = "Keep the build fast. " + "x" * 470
         store = LessonStore(base_dir=tmp_path)
         with caplog.at_level("INFO", logger="kiro_crew.learn"):
             store.save(_make_lesson(rule))

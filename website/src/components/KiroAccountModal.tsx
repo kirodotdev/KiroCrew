@@ -938,6 +938,8 @@ function SignInSettingsLink({ onClose, usage }: { onClose: () => void; usage: Ki
   // cannot sign out, but signing in there DOES switch the account agents run as
   // -- so the label promises only the switch.
   const { cfgQuery, onKas, mainOnKas, offered, signInQuery, crewSignInStored } = useKasHarness()
+  // A Shared Crew teammate: signing the Crew in or out is the Crew's owner's.
+  const { notOwner } = useViewerIsNotOwner()
   if (cfgQuery.data === undefined) {
     // `config-unreadable` already carries this failure in the usage box above.
     if (!failedWithNoData(cfgQuery) || usage === 'config-unreadable') return null
@@ -961,7 +963,7 @@ function SignInSettingsLink({ onClose, usage }: { onClose: () => void; usage: Ki
       className="inline-flex cursor-pointer items-center gap-1 text-[12px] text-accent hover:underline focus-ring-accent"
       data-testid="kiro-account-sign-in-settings"
     >
-      {i18nT(!onKas || isPermissionRefusal(signInQuery.error)
+      {i18nT(!onKas || notOwner || isPermissionRefusal(signInQuery.error)
         // Not the owner: the page holds no sign-in action for them, so the link only names it.
         ? 'components.kiroAccountModal.kiro_account_in_settings'
         : !mainOnKas

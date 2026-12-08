@@ -31,7 +31,9 @@ module holds its own binding of it. See the facade at the end of this module.
 
 from __future__ import annotations
 
+import codecs
 import contextlib
+import errno
 import importlib
 import json
 import os
@@ -49,7 +51,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import pinned_fs, platform_compat
-from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
+from kiro_crew.atomic_write import atomic_write, retry_read_sharing_window
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.dashboard.urls import dashboard_socket_name
 from kiro_crew.platform_compat import IS_LINUX, IS_MACOS, IS_WINDOWS, file_lock, open_lock_file
@@ -311,6 +313,15 @@ def read_env_file(cfg: PodConfig, name: str) -> dict[str, str]:
     return _decode_env_file(path, raw)
 
 
+def _read_env_file_no_follow(path: Path) -> bytes:
+    """The env file's bytes, opened with the link at its name refused (``OSError``)."""
+    # links_only: a Windows reparse tag that holds the file's own data (a cloud-files
+    # placeholder) still opens, as in runtime_ports._read_peer_env.
+    fd = platform_compat.open_file_no_reparse(path, links_only=True)
+    with os.fdopen(fd, "rb") as fh:
+        return fh.read()
+
+
 def _read_env_bytes_for_write(path: Path) -> bytes | None:
     """The env file's bytes, ``None`` when it does not exist, else :class:`PodError`.
 
@@ -318,18 +329,38 @@ def _read_env_bytes_for_write(path: Path) -> bytes | None:
     ``{}`` that :func:`read_env_file` answers for an unreadable file would publish
     only the update and drop ``CHECKOUT``, ``PORT``, ``SEED`` and ``APPROVAL``,
     and a dropped ``APPROVAL`` lands the next boot on auto-approve. So the read
-    rides out a Windows sharing hold (:func:`read_bytes_with_retry`), and any
+    rides out a Windows sharing hold (:func:`retry_read_sharing_window`), and any
     other failure than a missing file is refused before anything is written.
+
+    The pods directory is agent-writable and this runs outside the sandbox, so a
+    ``<name>.env`` swapped for a link to a credential file would be parsed here and
+    published by :func:`write_env_file` as a regular file there. The open refuses
+    the link in the same call; the settled name then gets the seed reader's gate
+    (:func:`sanitized_seed_config`), so one resolving into a protected place is refused.
     """
     try:
-        return read_bytes_with_retry(path)
+        raw: bytes | None = retry_read_sharing_window(lambda: _read_env_file_no_follow(path), path)
     except FileNotFoundError:
-        return None
+        raw = None
     except OSError as exc:
+        # ELOOP is the no-follow refusal on Linux, macOS and Windows; EMLINK on FreeBSD.
+        if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP)):
+            raise PodError(
+                f"pod env file {path} is a link, which is never followed; it was left "
+                "unchanged. Replace it with a regular file and run the command again"
+            ) from exc
         raise PodError(
             f"pod env file {path} cannot be read ({exc.strerror or exc}); "
             "it was left unchanged, run the command again"
         ) from exc
+    from kiro_crew.security import is_sensitive_path
+
+    if is_sensitive_path(os.path.realpath(path)):
+        raise PodError(
+            f"pod env file {path} resolves into a protected location, or its location "
+            "could not be checked; it was left unchanged"
+        )
+    return raw
 
 
 def _decode_env_file(path: Path, raw: bytes) -> dict[str, str]:
@@ -391,7 +422,9 @@ def write_env_file(cfg: PodConfig, name: str, updates: dict[str, str]) -> None:
     mutating pod path already holds at its call site. That is defense in depth
     for direct callers rather than a fix for a live race, and it mirrors what
     ``start_pod`` / ``stop_pod`` already do; reentrancy is what makes
-    re-acquiring it inside an outer transaction safe.
+    re-acquiring it inside an outer transaction safe. The file is read once, never
+    through a link (:func:`_read_env_bytes_for_write`), and the byte-order mark kept
+    comes from those bytes.
     """
     for key, val in updates.items():
         if not env_overrides.is_single_line_env_value(val):
@@ -407,11 +440,11 @@ def write_env_file(cfg: PodConfig, name: str, updates: dict[str, str]) -> None:
         cfg.pods_dir.mkdir(parents=True, exist_ok=True)
         # Keep a UTF-8 byte-order mark the file was saved with: it is what makes
         # read_env_file decode the file as UTF-8, and dropping it would leave a
-        # non-ASCII value to the locale decode on the next read.
-        from kiro_crew.config.loader import env_bom_prefix
-
-        body = env_bom_prefix(cfg.env_file(name)) + "".join(f"{k}='{v}'\n" for k, v in data.items())
-        atomic_write(cfg.env_file(name), body, newline="")
+        # non-ASCII value to the locale decode on the next read. Read off the base's
+        # bytes: reopening the name could reach a file that read never saw.
+        bom = "\ufeff" if raw is not None and raw.startswith(codecs.BOM_UTF8) else ""
+        body = bom + "".join(f"{k}='{v}'\n" for k, v in data.items())
+        atomic_write(path, body, newline="")
 
 
 def pin_checkout(cfg: PodConfig, name: str, checkout: Path) -> None:
@@ -1392,6 +1425,7 @@ def build_pod_env(
     checkout: Path,
     *,
     skip_model_download: bool = False,
+    host_home: str = "",
 ) -> dict[str, str]:
     """Construct the isolated gateway environment for a pod.
 
@@ -1544,6 +1578,12 @@ def build_pod_env(
 
     drop_inherited_scratch_env(env)
     _share_host_kas_engines(env)
+    # The host's dashboard socket, only while the pod_host_sign_in preview is on
+    # in *host_home* (the data home of the host that ran `pod up`): the pod's
+    # bundled KAS engine borrows the host's Crew sign-in through it.
+    from kiro_crew import pod_host_sign_in
+
+    pod_host_sign_in.apply_to_pod_env(env, cfg.live_port, host_home)
     if skip_model_download:
         # Set AFTER the scrub loop so no present-or-future scrub pattern can strip
         # the guarantee back out.

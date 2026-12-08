@@ -80,6 +80,36 @@ def mate_identity(file_id: str) -> str:
     return f"{MATE_IDENTITY_PREFIX}{file_id}"
 
 
+def session_governance_identity(session_key: str, agent: str) -> str:
+    """The identity that governs an app callback from *session_key*, running *agent*.
+
+    A crewmate's worker session runs ``kirocrew-mate-worker`` but is governed as
+    that crewmate too, as a stub it launches is (``crewmate:<id>``, which
+    :func:`governance_agents` expands to both names). Any other session is its
+    *agent*. A worker whose crewmate owns no file stays the worker. ``""``, which
+    the caller refuses, when the session cannot be read. Blocking.
+
+    The execution record is the session's own transcript metadata, which its
+    agent can edit, so this narrows a view's calls and is not a boundary: losing
+    the crewmate name leaves the worker's governance, which already bounds every
+    tool call the agent makes itself.
+    """
+    if agent != MATE_WORKER_AGENT or not session_key:
+        return agent
+    from kiro_crew import mate_worker
+    from kiro_crew.execution_context import read_session_execution
+
+    try:
+        execution = read_session_execution(session_key)
+        if not mate_worker.is_own_worker_execution(execution):
+            return agent
+        name = mate_worker.mate_file_for_member(str(execution.member_id))  # type: ignore[union-attr]
+    except Exception:  # noqa: BLE001 - an identity that cannot be read governs nothing
+        logger.warning("session %s: crewmate identity not readable", session_key, exc_info=True)
+        return ""
+    return mate_identity(name) if _is_file_id(name) else agent
+
+
 def mate_overlay_dir(overlay_dir: Path | str) -> Path:
     """Where the crewmate overlays of *overlay_dir* live."""
     return Path(overlay_dir) / MATE_OVERLAY_SUBDIR

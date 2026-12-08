@@ -118,7 +118,7 @@ function ThreadComment(
           <span className="ml-auto flex-shrink-0">{timeAgo(c.createdAt ? new Date(c.createdAt).getTime() / 1000 : 0)}</span>
         )}
         {/* Hand a comment to the agent. Optional so this renders outside chat
-            (the Code Review Sage detail pane), where there is no composer to
+            (an app's detail pane), where there is no composer to
             hand anything to -- absent callback, absent button. */}
         {onAddToChat && (
           <button
@@ -282,9 +282,8 @@ export default function CommentThreads(
   // locally-patched guess about what the write did.
   //
   // The key is the SHARED one every reader of this payload uses (`PullRequestPanel`
-  // and Code Review Sage's detail pane both observe it). Invalidating anything else
-  // silently leaves both stale: the reply lands on GitHub and the thread list keeps
-  // showing the state from before it.
+  // observes it). Invalidating anything else silently leaves its readers stale: the
+  // reply lands on GitHub and the thread list keeps showing the state from before it.
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ['pull-request-source', src.url] })
   }

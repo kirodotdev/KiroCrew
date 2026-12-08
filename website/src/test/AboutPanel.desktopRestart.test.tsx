@@ -2,7 +2,8 @@
 // (window.gatewayRestartAPI), never through the gateway's own POST /api/restart:
 // that endpoint replaces the process in place, out from under the app's
 // supervisor. The row shows only where the app says its restart works, and it
-// is the card's one restart control.
+// is the card's one restart control. It reads GET /api/restart first, which
+// restarts nothing, so running work gets the same question as everywhere else.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -12,6 +13,7 @@ import { sseStatus } from '../store/dashboardSlice'
 import { MemoryRouter } from 'react-router-dom'
 import { AboutPanel } from '../pages/settings/AboutPanel'
 import { i18nT } from '../i18n/t'
+import { confirmText, stubAppConfirm } from './appConfirmStub'
 
 const BLANK_STATUS = {
   uptime: '1m', sessions: 0, messages: 0, cron_jobs: 0, subagents: 0, lessons: 0,
@@ -29,15 +31,17 @@ const BASE_INFO = {
 
 type Win = { updateAPI?: unknown; gatewayRestartAPI?: unknown }
 
-function stubFetch() {
+/** `census` is what `GET /api/restart` answers; every other request gets `{}`. */
+function stubFetch(census: Record<string, unknown> = { ok: true, busy: 0 }) {
   const posts: string[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
     if (init?.method === 'POST') posts.push(String(input))
+    const body = String(input) === '/api/restart' && !init?.method ? census : {}
     return {
       ok: true,
       status: 200,
-      json: async () => ({}),
-      text: async () => '{}',
+      json: async () => body,
+      text: async () => JSON.stringify(body),
       headers: new Headers({ 'content-type': 'application/json' }),
     }
   }))
@@ -118,6 +122,38 @@ describe('desktop About: Restart gateway', () => {
       expect(btn.textContent).toContain(i18nT('pages.settings.aboutPanel.restarting'))
     })
     expect(posts.some(url => url.includes('/api/restart'))).toBe(false)
+  })
+
+  it('asks first while work is running, and the app restarts only on Restart anyway', async () => {
+    for (const answer of [false, true]) {
+      const posts = stubFetch({
+        ok: false, code: 'work_in_flight', busy: 1, background: 1, force_available: true,
+        holders: [{ kind: 'script', name: 'nightly-sync', since_secs: 21, count: 1 }], holders_more: 0,
+      })
+      const ask = stubAppConfirm(answer)
+      const bridge = bridgeAnswering(true)
+      mountDesktop({ bridge })
+      await screen.findByTestId('desktop-gateway-restart-row')
+      fireEvent.click(screen.getByTestId('gateway-restart-desktop'))
+      fireEvent.click(screen.getByTestId('gateway-restart-desktop'))
+
+      await waitFor(() => expect(ask).toHaveBeenCalledTimes(1))
+      const text = confirmText(ask.mock.calls[0][0])
+      expect(text).toContain(i18nT('components.updateFoundModal.work_running_title'))
+      expect(text).toContain('nightly-sync')
+      expect(ask.mock.calls[0][0].confirmLabel).toBe(i18nT('components.updateFoundModal.restart_anyway'))
+      if (answer) {
+        await waitFor(() => expect(bridge.restart).toHaveBeenCalledTimes(1))
+      } else {
+        // A "no" is a quiet cancel: nothing restarts, no error, the control is back.
+        await waitFor(() => expect((screen.getByTestId('gateway-restart-desktop') as HTMLButtonElement).disabled).toBe(false))
+        expect(bridge.restart).not.toHaveBeenCalled()
+        expect(screen.queryByTestId('desktop-gateway-restart-error')).toBeNull()
+      }
+      expect(posts.some(url => url.includes('/api/restart'))).toBe(false)
+      cleanup()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('arms with no extra line: About passes no armed note', async () => {

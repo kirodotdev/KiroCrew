@@ -59,9 +59,7 @@ def _isolated_home(tmp_path, _floor_monkeypatch):
     crew_log.forget_slot_folds()
 
 
-# --------------------------------------------------------------------------- #
 # helpers
-# --------------------------------------------------------------------------- #
 
 
 def _unit(unit_id: str, *, slot: str = SLOT) -> None:
@@ -178,9 +176,7 @@ class _Parses:
         self._patch.undo()
 
 
-# --------------------------------------------------------------------------- #
 # reporting a point
-# --------------------------------------------------------------------------- #
 
 
 def test_a_walk_reports_where_the_last_entry_it_yielded_begins():
@@ -311,9 +307,7 @@ def test_a_located_walk_reports_offsets_the_file_agrees_with():
         assert there.seq == entry.seq
 
 
-# --------------------------------------------------------------------------- #
 # resuming at one
-# --------------------------------------------------------------------------- #
 
 
 def test_a_resumed_walk_yields_exactly_what_a_full_walk_yields():
@@ -373,9 +367,7 @@ def test_a_resumed_walk_still_refuses_a_non_advancing_seq_above_the_offset():
     assert refusal.value.code == crew_log_store.CODE_BAD_DATA
 
 
-# --------------------------------------------------------------------------- #
 # every refusal: the point is declined and the full walk answers
-# --------------------------------------------------------------------------- #
 
 
 def test_a_point_whose_cut_count_moved_is_refused():
@@ -556,9 +548,7 @@ def test_a_nonsense_offset_is_refused(offset):
     assert _resumed_walk(UNIT, replace(point, offset=offset), 1) == _full_walk(UNIT)
 
 
-# --------------------------------------------------------------------------- #
 # the fold's own pairing check, and the trade
-# --------------------------------------------------------------------------- #
 
 
 def test_a_memo_point_ahead_of_what_the_cell_folded_is_not_used():

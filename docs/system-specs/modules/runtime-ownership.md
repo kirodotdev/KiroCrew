@@ -193,9 +193,13 @@ A **chat-shared** runtime is the other way round: each of its chat sessions hold
 its own lease, so `outstanding_leases` reads the number of chats resident on it,
 and a sub-agent mid-turn on that process adds a tenancy on top. Both are holders
 the gate refuses a kill for, which is why the reset path's "is this process still
-in use" question (`session_lifecycle_parts.teardown._pid_is_still_held`, asked only
-for a shared chat session) reads both tables, and why the RSS watchdog scales its
-ceiling by the leases on a pid (`session_cleanup_spare.rss_limit_for`).
+in use" question (`session_lifecycle_parts.teardown._pid_is_still_held`) reads both
+tables for a shared chat session, and why the RSS watchdog scales its ceiling by the
+leases on a pid (`session_cleanup_spare.rss_limit_for`). A reset of any other chat
+asks the same question of the tenancy table alone: a session-sharing sub-agent
+bound to or mid-turn on that chat's process keeps it, and its children, alive past the reset's
+survivor force-kill, and the debt the reset records hands the process back when
+that sub-agent's last tenancy is released.
 
 ### Shared chats never wait for each other
 
@@ -519,7 +523,12 @@ it.
 A shared death still has to bound recovery, so it is counted per session
 (`note_shared_death` / `clear_shared_deaths`) as the substitute ceiling for the
 per-session streak it is exempt from. A substitute ceiling must share the key and
-the clearing point of the counter it replaces, or it never trips. Its contract:
+the clearing point of the counter it replaces, or it never trips. A cron agent
+run splits that clearing point: the job's streak clears at the gate verdict of a
+clean run the engine did not stop early, before the result is delivered, and the
+job's own counter (`consecutive_failures`) clears only after the delivery returns
+([learn-cron-dashboard](learn-cron-dashboard.md#auto-pause-applies-to-agent-message-crons-too)).
+Its contract:
 
 - **Charge sites.** The typed recovery handlers (dashboard chat, task executor,
   cron, the Slack sub-agent path) and, for channel dispatchers that catch a failed

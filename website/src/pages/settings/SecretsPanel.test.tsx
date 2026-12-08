@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor, act } from '@testing-library/react'
+import { render, screen, waitFor, act, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation, type Location } from 'react-router-dom'
@@ -17,6 +17,18 @@ import enManual from '../../i18n/locales/en.manual.json'
 vi.mock('../../hooks/useContainerWidth', () => ({
   useContainerWidth: () => [{ current: null }, 1200],
 }))
+// Spy on the leave guard the panel registers with its SidePanelLayout host.
+const guardSpy = vi.hoisted(() => vi.fn())
+vi.mock('../../components/SidePanelLayout', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../components/SidePanelLayout')>()
+  return {
+    ...actual,
+    useSidePanelLeaveGuard: (guard: (proceed?: () => void) => boolean, atStake?: boolean, shell?: boolean) => {
+      guardSpy(guard, atStake)
+      return actual.useSidePanelLeaveGuard(guard, atStake, shell)
+    },
+  }
+})
 vi.mock('../../hooks/useIsMobile', () => ({ useIsMobile: () => false, useIsNarrowViewport: () => false }))
 
 /**
@@ -762,6 +774,17 @@ describe('SecretsPanel managed pane', () => {
     )
   })
 
+  it('links the WakaTime key to the WakaTime report, the way in before a sign-in is stored', async () => {
+    const user = userEvent.setup()
+    listManaged = [{ name: 'WAKATIME_API_KEY', kind: 'wakatime_api_key' }]
+    mount()
+    await user.click(await screen.findByRole('option', { name: /WAKATIME_API_KEY/ }))
+    expect(await screen.findByRole('link', { name: M.wakatime_report_link })).toHaveAttribute(
+      'href',
+      '/settings/usage?view=wakatime',
+    )
+  })
+
   it('removes a configured managed credential only after confirmation, and returns focus on cancel', async () => {
     const user = userEvent.setup()
     listNames = ['JIRA_API_TOKEN']
@@ -807,7 +830,7 @@ describe('SecretsPanel managed pane', () => {
     expect(await screen.findByText(/Managed in the WakaTime panel/)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: M.wakatime_oauth_tokens_manage })).toHaveAttribute(
       'href',
-      '/settings/overview?view=wakatime',
+      '/settings/usage?view=wakatime',
     )
     expect(screen.queryByRole('button', { name: /Delete|Edit|Replace|Save/ })).not.toBeInTheDocument()
     expect(screen.queryByText(/secret:\/\//)).not.toBeInTheDocument()
@@ -932,5 +955,81 @@ describe('SecretsPanel — a teammate', () => {
     expect(await screen.findByTestId('secrets-owner-only')).toHaveTextContent("Only the Crew's owner can see or change secrets.")
     expect(screen.queryByText('GITHUB_TOKEN')).toBeNull()
     expect(screen.queryByText(/Add secret/)).toBeNull()
+  })
+})
+
+describe('SecretsPanel leave guard', () => {
+  const lastGuard = () => guardSpy.mock.calls.at(-1) as [(proceed?: () => void) => boolean, boolean | undefined]
+
+  beforeEach(() => guardSpy.mockClear())
+
+  it('stakes nothing while the panel is untouched', async () => {
+    const user = userEvent.setup()
+    mount()
+    await openAdd(user)
+    expect(lastGuard()[1]).toBe(false)
+    expect(lastGuard()[0]()).toBe(true)
+  })
+
+  it('stakes the typed draft, and releases it after a successful save', async () => {
+    const user = userEvent.setup()
+    // The refetch after the save lists the new name, so the panel opens it.
+    stubFetch((input, init) => {
+      const { url, method } = recordCall(input, init)
+      if (method === 'GET' && url === '/api/secrets') return okJson(listBody())
+      if (method === 'POST') listNames.push('MY_KEY')
+      return okJson({ ok: true })
+    })
+    mount()
+    await openAdd(user)
+    await user.type(screen.getByLabelText('Secret name'), 'MY_KEY')
+    expect(lastGuard()[1]).toBe(true)
+    await user.type(screen.getByLabelText('Secret value'), 'example-value')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(calls.some(c => c.method === 'POST')).toBe(true))
+    await waitFor(() => expect(lastGuard()[1]).toBe(false))
+  })
+
+  it('names the panel in the dialog, and Discard clears the draft and finishes the leave once', async () => {
+    const user = userEvent.setup()
+    mount()
+    await openAdd(user)
+    await user.type(screen.getByLabelText('Secret name'), 'MY_KEY')
+    await user.type(screen.getByLabelText('Secret value'), 'example-value')
+    // A leave starts with a click outside the form, so the field blurs before the guard runs.
+    await user.click(document.body)
+    const proceed = vi.fn()
+    let allowed = true
+    act(() => { allowed = lastGuard()[0](proceed) })
+    expect(allowed).toBe(false)
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Discard unsaved changes?')).toBeInTheDocument()
+    expect(within(dialog).getByText('Secrets')).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Discard changes' }))
+    await waitFor(() => expect(proceed).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(lastGuard()[1]).toBe(false))
+    expect(screen.getByLabelText('Secret name')).toHaveValue('')
+    expect(screen.getByLabelText('Secret value')).toHaveValue('')
+  })
+
+  it('keeps the draft and does not finish the leave on Cancel', async () => {
+    const user = userEvent.setup()
+    mount()
+    await openAdd(user)
+    await user.type(screen.getByLabelText('Secret name'), 'MY_KEY')
+    await user.type(screen.getByLabelText('Secret value'), 'example-value')
+    // A leave starts with a click outside the form, so the field blurs before the guard runs.
+    await user.click(document.body)
+    const proceed = vi.fn()
+    let allowed = true
+    act(() => { allowed = lastGuard()[0](proceed) })
+    expect(allowed).toBe(false)
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByText('Discard unsaved changes?')).toBeNull())
+    expect(proceed).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('Secret name')).toHaveValue('MY_KEY')
+    expect(screen.getByLabelText('Secret value')).toHaveValue('example-value')
+    expect(lastGuard()[1]).toBe(true)
   })
 })

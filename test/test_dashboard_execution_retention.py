@@ -148,7 +148,7 @@ async def test_close_releases_only_own_live_execution(tmp_path, monkeypatch, mod
     assert read_session_execution("dashboard:retained-child") == execution
     replacement = state.get_or_create_slot(slot.key)
     assert replacement.memory_mode == "persistent"
-    bind_session_execution(key, _execution("persistent"))
+    await asyncio.to_thread(bind_session_execution, key, _execution("persistent"))
     assert read_session_execution(key).memory_mode == "persistent"
 
 
@@ -170,7 +170,7 @@ async def test_a_non_destructive_close_keeps_a_persistent_sessions_vouch(
     # A member is required, not decoration: only a member-bearing execution can be
     # vouched at all, because a member-less one could never pass the admission.
     execution = _execution("persistent", "id-retained")
-    bind_session_execution(key, execution, vouch=True)
+    await asyncio.to_thread(bind_session_execution, key, execution, vouch=True)
     # Precondition, so a failure below means the close withdrew the vouch rather than
     # that nothing was ever published.
     assert read_vouched_session_execution(key) == execution

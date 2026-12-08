@@ -213,6 +213,7 @@ def allocation_identity(owner: Any, key: str, session: Any) -> dict[str, Any]:
     session ran under (its provider's ``owning_app``).
     """
     backend = getattr(session, "backend_override", None)
+    required = getattr(session, "required_pick", None)
     env = getattr(session, "extra_env", None)
     effort = getattr(session, "reasoning_effort_override", None)
     launch = getattr(session, "app_launch_agent", "")
@@ -231,6 +232,9 @@ def allocation_identity(owner: Any, key: str, session: Any) -> dict[str, Any]:
         # Each only when the session was started with one, so a session that
         # named none rebuilds with exactly the kwargs it always had.
         **({"backend_override": backend} if isinstance(backend, str) else {}),
+        # A required run's pick goes with its backend: the gate returns it as is and
+        # the successor's session start checks it again (``required_harness``).
+        **({"required_pick": required} if required is not None else {}),
         **({"extra_env": env} if env else {}),
         **({"reasoning_effort_override": effort} if effort else {}),
         # An app's launch copy (``apps.agent_launch``): the successor is asked for

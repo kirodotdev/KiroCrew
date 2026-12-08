@@ -70,6 +70,7 @@ from kiro_crew.mcp_gateway.daemon.wire import (
     _StubProbe,
     _write_json_line,
 )
+from kiro_crew.mcp_gateway.hashing import queue_session_digest
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 from kiro_crew.mcp_gateway.prewarm import HotKeyStore
 from kiro_crew.start_priority import priority_from_wire
@@ -583,6 +584,11 @@ async def _handle_connection(
         return
     caller = conn.caller
 
+    def _queue_session() -> str:
+        # Read at each gate snapshot, not now: a claim can name this
+        # connection while its spawn queues.
+        return queue_session_digest(conn.caller.session_key if conn.caller else "")
+
     # Identity resolution already added conn to the claim index. Until bridge
     # takes ownership, a failed reply or cancelled task must undo that entry
     # and any probe this block created.
@@ -869,6 +875,7 @@ async def _handle_connection(
                                 wait_deadline=deadline,
                                 on_queued=_on_queued if queue_aware else None,
                                 priority=start_priority,
+                                queue_session=_queue_session,
                             ),
                             stub_uuid=stub_uuid,
                         )
@@ -959,6 +966,7 @@ async def _handle_connection(
                                 else time.monotonic() + _LEGACY_SPAWN_WAIT_SECS
                             ),
                             priority=start_priority,
+                            queue_session=_queue_session,
                         ),
                         stub_uuid=stub_uuid,
                     )

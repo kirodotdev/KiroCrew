@@ -30,9 +30,7 @@ from kiro_crew.config.live import ConfigChange, ConfigWatch
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.sections import _clamp_pct, _normalize_threshold_pair
 
-# ------------------------------------------------------------------
 # Config documents and the shape a subscriber receives
-# ------------------------------------------------------------------
 
 
 def write_config(path: Path, doc: dict) -> None:
@@ -149,9 +147,7 @@ def apply(dispatcher: Any, config_change: ConfigChange) -> None:
     applier(config_change)
 
 
-# ------------------------------------------------------------------
 # Driving one reload off a real temp config file
-# ------------------------------------------------------------------
 
 
 def point_loader_at(tmp_path: Path, monkeypatch: Any, doc: dict) -> Path:
@@ -175,9 +171,7 @@ async def drive_one_reload(dispatcher: Any, cfg_path: Path, doc: dict) -> Config
     return await watch.refresh_now()
 
 
-# ------------------------------------------------------------------
 # Fakes
-# ------------------------------------------------------------------
 
 
 class FakeSessions:
@@ -276,9 +270,7 @@ class FakeWeixinClient:
     pass
 
 
-# ------------------------------------------------------------------
 # The per-channel case table
-# ------------------------------------------------------------------
 
 
 @dataclasses.dataclass(frozen=True)
@@ -786,9 +778,7 @@ def cases_with_inbound() -> tuple[ChannelCase, ...]:
     return tuple(c for c in channel_cases() if c.inbound is not None)
 
 
-# ------------------------------------------------------------------
 # The two-half group gate
-# ------------------------------------------------------------------
 
 
 @dataclasses.dataclass(frozen=True)
@@ -898,9 +888,7 @@ def gated_cases() -> tuple[GatedCase, ...]:
     )
 
 
-# ------------------------------------------------------------------
 # Roster normalizers
-# ------------------------------------------------------------------
 
 
 @functools.lru_cache(maxsize=1)

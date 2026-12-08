@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from kiro_crew.platform.interfaces import (
         BrowserCredentialTarget,
         CredentialFreshness,
+        DecisionModelEntry,
         ImportSource,
         InboundToken,
         McpScope,
@@ -858,6 +859,13 @@ class DefaultSpeechProviderRegistry:
 
     def default_tts(self) -> Optional[str]:
         return None
+
+
+class DefaultDecisionModelRegistry:
+    """No edition decision models: the Decision model list holds the built-in ones."""
+
+    def entries(self) -> "Tuple[DecisionModelEntry, ...]":
+        return ()
 
 
 class DefaultCloudInstancePolicyProvider:

@@ -167,7 +167,11 @@ def test_a_key_that_is_not_a_subagent_conversations_gets_no_answer(
     assert session_work_dir.conversation_run_dir(str(derived), key) == ""
 
 
-def test_a_relative_or_empty_path_gets_no_answer(workspace: Path) -> None:
+def test_a_relative_or_empty_path_gets_no_answer(
+    monkeypatch: pytest.MonkeyPatch, workspace: Path
+) -> None:
     (workspace / "subagent_abc123").mkdir()
+    # From the workspace, the relative name would resolve to the run directory.
+    monkeypatch.chdir(workspace)
     assert session_work_dir.conversation_run_dir("", KEY) == ""
     assert session_work_dir.conversation_run_dir("subagent_abc123", KEY) == ""

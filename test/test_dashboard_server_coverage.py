@@ -67,7 +67,7 @@ def virtual_wait_clock(monkeypatch):
         clock.sleep(seconds)
         await real_asyncio_sleep(0)
 
-    async def run_to_completion(awaitable, bound, predicate=None):
+    async def run_to_completion(awaitable, bound, settle, predicate=None):
         return await awaitable
 
     monkeypatch.setattr(wait, "_monotonic", clock.monotonic)
@@ -889,7 +889,7 @@ class TestStartApiServerResidualPaths:
         # Admit a real captured caller so the identity and privacy gates reach
         # the crashing spawn; the body must claim that same authenticated caller.
         session_key = "dashboard:audit-crash"
-        bind_session_execution(session_key, execution_for_store(""))
+        await asyncio.to_thread(bind_session_execution, session_key, execution_for_store(""))
         # The caller also has to PROVE the key it declares, the way its production
         # counterpart does, or the identity gate answers ahead of the spawn and the
         # crash under test never happens.

@@ -256,7 +256,7 @@ def test_worker_rows_hold_only_the_callers_own_bound_items(monkeypatch, tmp_path
     first = _bound_item(CONDUCTOR, "chat-w1")
     second = _bound_item(CONDUCTOR, "chat-w2")
     _bound_item(OTHER_CONDUCTOR, "chat-stranger")
-    monkeypatch.setattr(sms, "_largest_test_tree_mb", lambda _pid: 0.0)
+    monkeypatch.setattr(sms, "_largest_test_tree_mb", lambda _pid, _read_children: 0.0)
     payload = _sessions(
         {"key": "dashboard_chat-w1", "pid": 11, "sharers": 1, "rss_mb": 900.0, "procs": 7},
         {"key": "chat-w2", "pid": 12, "sharers": 1, "rss_mb": 300.0, "procs": 2},
@@ -307,12 +307,66 @@ def test_a_shared_runtime_withholds_counts_and_the_tree_walk(monkeypatch):
 
     _bound_item(CONDUCTOR, "chat-w1")
     walked: list[object] = []
-    monkeypatch.setattr(sms, "_largest_test_tree_mb", lambda pid: walked.append(pid) or 0.0)
+    monkeypatch.setattr(
+        sms, "_largest_test_tree_mb", lambda pid, _read_children: walked.append(pid) or 0.0
+    )
     payload = _sessions({"key": "chat-w1", "pid": 11, "sharers": 3, "rss_mb": 100.0, "procs": 9})
     (row,) = sms.caller_worker_rows(
         payload, CONDUCTOR, running=lambda _k: False, project_of=lambda _k: ""
     )
     assert row["procs"] is None and row["test_mb"] is None and walked == []
+
+
+def _rows_from_one_map(monkeypatch, workers: int, *, runner: int | None = None, sharers: int = 1):
+    """Rows for *workers* bound workers, worker ``i`` running as pid ``100 + i``,
+    and every ``/proc`` child map the call built."""
+    from kiro_crew import platform_compat
+    from kiro_crew.dashboard.handlers import session_memory_scope as sms
+
+    walks: list[bool] = []
+
+    def child_map(*, session_members=False, **_kw):
+        walks.append(session_members)
+        return {100 + i: [200 + i] for i in range(workers)}
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(platform_compat, "proc_child_map", child_map)
+    monkeypatch.setattr(sms, "_proc_cmdline", lambda pid: b"pytest\0" if pid == runner else b"sh\0")
+    import kiro_crew.session_pid as sp
+    import kiro_crew.session_pid_rss as spr
+
+    for module in (sp, spr):
+        monkeypatch.setattr(module, "_read_rss_pages", lambda _pid: 256)
+    index = {_bound_item(CONDUCTOR, f"chat-w{i}"): i for i in range(workers)}
+    sessions = [
+        {"key": f"chat-w{i}", "pid": 100 + i, "sharers": sharers, "rss_mb": 900.0, "procs": 15}
+        for i in range(workers)
+    ]
+    rows = sms.caller_worker_rows(
+        _sessions(*sessions), CONDUCTOR, running=lambda _k: False, project_of=lambda _k: ""
+    )
+    return {index[row["item_id"]]: row for row in rows}, walks
+
+
+@pytest.mark.parametrize("workers", [1, 5, 20])
+def test_one_call_reads_the_process_table_once_for_every_worker(monkeypatch, workers):
+    rows, walks = _rows_from_one_map(monkeypatch, workers)
+    assert len(rows) == workers
+    assert walks == [True], f"{len(walks)} /proc child maps for {workers} bound workers"
+
+
+def test_each_worker_still_gets_its_own_test_tree_from_the_one_map(monkeypatch):
+    from kiro_crew.session_pid import _PAGE_SIZE
+
+    rows, walks = _rows_from_one_map(monkeypatch, 3, runner=201)
+    assert rows[1]["test_mb"] == round(256 * _PAGE_SIZE / 2**20, 1)
+    assert rows[0]["test_mb"] == 0.0 and rows[2]["test_mb"] == 0.0
+    assert len(walks) == 1
+
+
+def test_shared_runtimes_alone_read_no_map(monkeypatch):
+    rows, walks = _rows_from_one_map(monkeypatch, 2, sharers=3)
+    assert [row["test_mb"] for row in rows.values()] == [None, None] and walks == []
 
 
 @pytest.mark.parametrize(

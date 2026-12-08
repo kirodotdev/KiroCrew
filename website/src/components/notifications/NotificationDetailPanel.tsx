@@ -14,7 +14,7 @@ import ErrorNotice from '../ErrorNotice'
 import StatusNotice from '../StatusNotice'
 import { CronAckBar } from '../../pages/chat'
 import { api } from '../../api/client'
-import type { Notification } from '../../types'
+import type { ChatSlot, Notification } from '../../types'
 import { KIND_META, DEFAULT_META, fmtFull, noteActionLabel, noteLinkLabel, noteText, safeInternalUrl, decisionFailedCopy, decidedClearFailedCopy } from './notifMeta'
 import { CrewmateNoteFace, CrewmateNoteName, CrewmateRosterError, noteMember } from './CrewmateNoteFace'
 import { safeHttpUrl } from '../../lib/safeUrl'
@@ -50,6 +50,19 @@ function memberThreadPage(
   const name = openSlot ? openSlot.agent : member?.name
   if (name) return `/members?member=${encodeURIComponent(name)}`
   return openSlot ? '/members' : null
+}
+
+/** The session list, equal while every row keeps the fields this panel reads:
+ *  the key and title (the note's own session and the related-chat match), the
+ *  mode and surface (`hiddenChatAppPage`) and the agent (`memberThreadPage`).
+ *  A write to any other field, such as a running flip or a new last message,
+ *  then leaves the panel alone instead of matching the note against every title
+ *  again. A field the panel starts reading off a row must be added here. */
+function sameNoteRows(a: readonly ChatSlot[], b: readonly ChatSlot[]): boolean {
+  return a === b || (a.length === b.length && a.every((r, i) => {
+    const o = b[i]
+    return r === o || (r.key === o.key && r.title === o.title && r.mode === o.mode && r.surface === o.surface && r.agent === o.agent)
+  }))
 }
 
 /** The page of the app that keeps this open chat out of the session lists
@@ -151,7 +164,7 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
   }
   const km = KIND_META[n.kind] || DEFAULT_META
   const member = noteMember(n)
-  const slots = useAppSelector(s => s.dashboard.slots)
+  const slots = useAppSelector(s => s.dashboard.slots, sameNoteRows)
   // "Fix with Crew" stages a NEW chat whose composer is pre-filled with this
   // notification, through the same channel "Ask the agent" uses. Hidden while the
   // gateway is down: the composer it lands in could not send.

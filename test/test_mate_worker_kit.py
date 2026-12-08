@@ -889,7 +889,14 @@ async def test_the_worker_kit_routes_serve_the_owner(home, monkeypatch):
     monkeypatch.setattr(route, "require_owner_dashboard_request", _owner)
     refreshed: list[str] = []
     app = web.Application()
-    app["state"] = type("S", (), {"push_refresh": lambda self, what: refreshed.append(what)})()
+    app["state"] = type(
+        "S",
+        (),
+        {
+            "push_refresh": lambda self, what: refreshed.append(what),
+            "_agent_folder_signatures": {},
+        },
+    )()
     for method, path in (("GET", ""), ("POST", "/preview"), ("PUT", "")):
         app.router.add_route(method, "/k/{name}" + path, route.api_member_worker_kit)
     async with TestClient(TestServer(app)) as client:
@@ -932,7 +939,9 @@ async def test_adding_reads_a_null_exclusion_list_copied_from_the_template(home,
     assert "excludedTools" not in _file(mates) or _file(mates)["excludedTools"] in (None, [])
 
     app = web.Application()
-    app["state"] = type("S", (), {"push_refresh": lambda self, what: None})()
+    app["state"] = type(
+        "S", (), {"push_refresh": lambda self, what: None, "_agent_folder_signatures": {}}
+    )()
     for method, path in (("POST", "/preview"), ("PUT", "")):
         app.router.add_route(method, "/k/{name}" + path, route.api_member_worker_kit)
 

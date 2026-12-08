@@ -42,8 +42,8 @@ _DEFAULTS = Path(kas_harness.__file__).parents[2] / "config" / "defaults.json"
 _HELPER = "kirocrew-helper"
 _DASHBOARD = "dashboard:t1"
 _GATE_ONLY = (
-    "(Kiro Crew applies its shell or file-write limits, its blocked web addresses "
-    "and its preToolUse hooks only"
+    "(Kiro Crew applies its shell or file-write limits and its blocked web addresses "
+    "only to the agent a chat runs"
 )
 
 #: A plain URL and ``.*``: no host glob names it, so the engine gets no deny for it

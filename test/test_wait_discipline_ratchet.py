@@ -92,6 +92,8 @@ import pytest
 from source_corpus import untraced
 from test_ratchet_scope import _drop_ambient_git_location, _fixture_git_env
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 # ratchet_scope is a standalone script; load it the same way
 # test_flake_pattern_ratchet.py does.
 _RATCHET_SCOPE_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "ratchet_scope.py"
@@ -1055,6 +1057,7 @@ def _git_in(repo: Path, *args: str) -> str:
         encoding="utf-8",
         check=True,
         env=_fixture_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return proc.stdout.strip()
 

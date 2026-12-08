@@ -360,7 +360,7 @@ def _run_time_wording() -> dict[str, list[str]]:
         SESSION_NOT_FOUND_RETRY_TEXT,
     )
     from kiro_crew.dashboard.session_control_parts import delivery_containment as dc
-    from kiro_crew.llm_helpers import CREDENTIAL_RELOAD_RETRY_NOTICE
+    from kiro_crew.llm_helpers import CREDENTIAL_RELOAD_RETRY_NOTICE, credential_give_up_text
 
     # The acp_recovery module reads the give-up text through chat_runner at run
     # time, so the source scan above cannot resolve it.
@@ -368,6 +368,12 @@ def _run_time_wording() -> dict[str, list[str]]:
         "session_reconnect_give_up": [SESSION_NOT_FOUND_GIVE_UP_TEXT],
         "session_reconnecting": [SESSION_NOT_FOUND_RETRY_TEXT],
         "credentials_reloading": [CREDENTIAL_RELOAD_RETRY_NOTICE],
+        # The give-up row quotes the provider at run time; the card reads LEGACY
+        # after it strips the row's ``Error:`` lead.
+        "credentials_reload_failed": [
+            credential_give_up_text("API Error: Could not load AWS credentials")
+            + " Then send your message again."
+        ],
         # The sender's discard notice joins its target and reason at run time; only
         # a cause with a framed reason carries the token.
         "send_discarded": [

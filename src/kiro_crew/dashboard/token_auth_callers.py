@@ -24,7 +24,8 @@ from aiohttp import web
 from kiro_crew.dashboard.crew_api_app_turn import gone_grant_claim
 from kiro_crew.dashboard.origin import is_proxied_request, request_is_unix_socket
 from kiro_crew.dashboard.token_auth_paths import _deny, _log_auth
-from kiro_crew.executors import subprocess_executor
+from kiro_crew.executors import subprocess_executor  # noqa: F401  # served by the token_auth facade
+from kiro_crew.internal_caller_pool import peer_identity_executor
 from kiro_crew.mcp_gateway.socketsec import PeerCredResult, check_peer_is_self, get_peer_pid
 from kiro_crew.member_memory_auth import session_key_is_attested
 from kiro_crew.messaging.link import is_channel_session_key
@@ -209,8 +210,8 @@ async def _verify_unix_peer(
       sharing, so it takes the token arm above.
 
     Returns a deny response, or ``None`` to proceed. The /proc ancestry walk
-    is blocking I/O and runs on the subprocess executor (mirroring gatewayd's
-    register-path offload).
+    and the token check are blocking work and run on the peer-check pool,
+    :func:`kiro_crew.internal_caller_pool.peer_identity_executor`.
     """
     declared = request.headers.get("X-Session-Key", "")
     if not declared:
@@ -253,7 +254,7 @@ async def _verify_unix_peer(
         # That covers the tenant list too: without the MAC an agent could add
         # its declared key to a pid's membership and be admitted by it.
         tenancy = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(),
+            peer_identity_executor(),
             partial(resolve_peer_tenancy, peer_pid, signed_only=True),
         )
     except Exception:
@@ -304,7 +305,7 @@ async def _verify_unix_peer(
         Returns a deny response, or ``None`` having marked the request verified.
         """
         attested = await asyncio.get_running_loop().run_in_executor(
-            subprocess_executor(),
+            peer_identity_executor(),
             partial(verify_session_token, request.headers.get("X-Session-Token", "")),
         )
         if attested != declared:

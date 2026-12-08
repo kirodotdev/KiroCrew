@@ -1,0 +1,31 @@
+Skip the LM head in a pooled-embeddings qwen3 graph.
+
+Applied to llama.cpp as vendored in the llama-cpp-python 0.3.34 sdist
+(vendor/llama.cpp, commit e3546c79). A qwen3 graph built for a context with
+embeddings on and a pooling type other than NONE reads one vector per sequence
+and never the logits, yet 0.3.34 still multiplies every output token by the
+151,669-wide output matrix (`result_output`, about a quarter of each decode).
+This returns before that node, so `t_logits` stays null and llama_decode skips
+the logits copy. `t_embd` (the pooled input) is built before the return, so the
+embeddings are unchanged.
+
+A qwen3-only backport of ggml-org/llama.cpp#30445, which does the same for
+every architecture through a new `build_logits()` step. 0.3.34 expands the LM
+head inside each of its 115 model graphs, so the general change does not apply
+here; drop this patch on the first bump to a llama.cpp that has #30445.
+
+--- a/src/models/qwen3.cpp
++++ b/src/models/qwen3.cpp
+@@ -149,6 +149,12 @@
+     cb(cur, "result_norm", -1);
+     res->t_embd = cur;
+ 
++    // kiro_crew: a pooled embeddings context reads one vector per sequence,
++    // never the logits (backport of ggml-org/llama.cpp#30445 for qwen3)
++    if (cparams.embeddings && pooling_type != LLAMA_POOLING_TYPE_NONE) {
++        return;
++    }
++
+     // lm_head
+     cur = build_lora_mm(model.output, cur, model.output_s);
+ 

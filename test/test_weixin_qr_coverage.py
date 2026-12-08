@@ -23,6 +23,7 @@ from kiro_crew.hidden_leaf_staging import EnvStagingRefused
 LONG = "x" * 300
 PNG = "data:image/png;base64,QQ=="
 LOGIN = "https://login.example.invalid/q"
+PROXY = "http://proxy.invalid:8080"
 BAD_FOLDER = {"code": "invalid_session_folder"}
 CREDS = {"bot_token": "tok", "ilink_bot_id": "acct"}
 
@@ -82,6 +83,7 @@ def _start(monkeypatch, client: SimpleNamespace, render: Any = None):
         return PNG
 
     monkeypatch.setattr(qr, "WeixinClient", MagicMock(return_value=client))
+    monkeypatch.setattr(qr, "_resolve_weixin_proxy", lambda: PROXY)
     monkeypatch.setattr(qr, "_render_qr_data_uri", render or paint)
     return (*_run(qr.weixin_qr_start, SimpleNamespace()), rendered)
 
@@ -98,7 +100,8 @@ def test_start_renders_the_login_url_or_falls_back_to_the_token(
     sessions["stale"] = {"client": None, "created_at": 0}
     status, body, rendered = _start(monkeypatch, client)
     assert (status, rendered, body["qrcode_img_content"]) == (200, [scanned], PNG)
-    qr.WeixinClient.assert_called_once_with(token="", base_url=qr.ILINK_BASE_URL)
+    # the sign-in client is handed the forward proxy the handler resolved
+    qr.WeixinClient.assert_called_once_with(token="", base_url=qr.ILINK_BASE_URL, proxy=PROXY)
     # the expired entry was pruned, and the new session keeps the live client
     kept = {"client": client, "qrcode": "hex", "created_at": 1234.5}
     assert sessions == {body["session_id"]: kept}

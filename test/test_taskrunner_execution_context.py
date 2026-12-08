@@ -136,7 +136,7 @@ async def test_a_plan_decomposes_and_runs_as_the_starting_chat_s_agent(
     session_key = ""
     if carrier is not None:
         session_key = "source-chat"
-        bind_session_execution(session_key, carrier)
+        await asyncio.to_thread(bind_session_execution, session_key, carrier)
 
     run = await runner.plan("a plan", agent=explicit, session_key=session_key)
     with patch("kiro_crew.taskrunner.asyncio.create_task", _discard_scheduled_coroutine):
@@ -152,7 +152,7 @@ async def test_a_plan_decomposes_and_runs_as_the_starting_chat_s_agent(
 async def test_a_background_start_runs_as_the_starting_chat_s_agent(tmp_path, monkeypatch):
     runner = make_runner(tmp_path)
     seen = record_session_agents(monkeypatch)
-    bind_session_execution("source-chat", template_execution())
+    await asyncio.to_thread(bind_session_execution, "source-chat", template_execution())
 
     async def fake_run(_spec_path, *, task_id, **_kwargs):
         await run_remaining_work(runner, runner._runs[task_id])
@@ -173,8 +173,8 @@ async def test_overlapping_runs_from_different_chats_each_keep_their_own_agent(
     """A start from one chat never moves a run another chat started onto its agent."""
     runner = make_runner(tmp_path)
     seen = record_session_agents(monkeypatch)
-    bind_session_execution("default-chat", template_execution("kirocrew"))
-    bind_session_execution("custom-chat", template_execution())
+    await asyncio.to_thread(bind_session_execution, "default-chat", template_execution("kirocrew"))
+    await asyncio.to_thread(bind_session_execution, "custom-chat", template_execution())
     spec = write_spec(tmp_path)
     started = defaultdict(asyncio.Event)
     proceed = defaultdict(asyncio.Event)
@@ -284,7 +284,7 @@ async def test_plan_captures_member_before_admission_and_survives_parent_change(
 ):
     runner = make_runner(tmp_path)
     alpha = member_execution()
-    bind_session_execution("source-chat", alpha)
+    await asyncio.to_thread(bind_session_execution, "source-chat", alpha)
     runner._decompose = AsyncMock(return_value=[Task(1, "test", "test")])
     captured = asyncio.Event()
     live_config_with_cap = runner._live_config_with_cap

@@ -330,6 +330,11 @@ def is_session_sharing_eligible(self: SessionManager, parent_session_key: str) -
     return self._allocation_boundary().is_session_sharing_eligible(parent_session_key)
 
 
+def session_sharing_refusal(self: SessionManager, parent_session_key: str) -> str:
+    """Why the exact parent cannot share a runtime, in a few words, or ``""``."""
+    return self._allocation_boundary().session_sharing_refusal(parent_session_key)
+
+
 def aws_profile_split_possible(self: SessionManager, parent_session_key: str) -> bool:
     """Whether a subagent of the parent could bind another AWS profile; reads no path."""
     return self._allocation_boundary().aws_profile_split_possible(parent_session_key)

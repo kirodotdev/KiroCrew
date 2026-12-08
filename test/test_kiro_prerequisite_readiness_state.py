@@ -1212,6 +1212,35 @@ class TestKasRecordsFirstRunSetup:
         # poll cannot force one, so a stale latch would hold it on setup forever.
         assert (await service.snapshot())["initial_setup_complete"] is True
 
+    @pytest.mark.parametrize(
+        "installed, restart_required",
+        [("unknown", False), ("missing", False), ("installed", True)],
+        ids=["probe-unknown", "probe-missing", "restart-required"],
+    )
+    async def test_kas_refused_unless_the_probe_proves_it_can_start(
+        self, tmp_path: Path, monkeypatch, installed: str, restart_required: bool
+    ) -> None:
+        # The shared rule with ``unknown_blocks``: only a proven install with no
+        # restart pending records setup (``backend_install.startable_now``).
+        from kiro_crew.agent_sdk import backend_install
+
+        service = self._service(tmp_path, monkeypatch, acp_supported=True)
+        service._has_probed = True
+
+        async def _same_identity() -> bool:
+            return False
+
+        monkeypatch.setattr(service, "identity_changed_since_probe", _same_identity)
+        monkeypatch.setattr(
+            backend_install,
+            "probe_backend",
+            lambda backend: backend_install.BackendInstallState(
+                backend, backend, installed, restart_required=restart_required
+            ),
+        )
+        assert await service.record_independent_backend_setup("kas") is False
+        assert service.initial_setup_complete is False
+
     async def test_kas_refused_when_kiro_cli_too_old_for_acp(
         self, tmp_path: Path, monkeypatch
     ) -> None:

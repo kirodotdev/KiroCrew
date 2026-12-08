@@ -40,6 +40,7 @@ from kiro_crew.taskrunner_parts.run_inputs import (
     _read_spec_prefix,
     _read_spec_text,
     _resolve_workspace_dir,
+    start_folder,
 )
 from kiro_crew.taskrunner_parts.run_reporting import decompose_recording_refusal
 from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX
@@ -174,6 +175,7 @@ async def run(
         derived_from_workflow_id=existing.derived_from_workflow_id if existing else "",
         derived_from_revision=existing.derived_from_revision if existing else 0,
         execution_context=existing.execution_context if existing else self._capture_execution(),
+        origin_project=existing.origin_project if existing else None,
     )
     # The global timeout counts from here; the watchdog and the executor
     # both read this one age of it, so they cannot disagree after a step.
@@ -391,7 +393,8 @@ async def start_background(
     self._require_workflow_ready()
     # Validate the per-run workspace override before entering the admission
     # lock so a bad/sensitive path fails without blocking other starts.
-    _resolve_workspace_dir(workspace_dir)
+    picked = _resolve_workspace_dir(workspace_dir)
+    origin_project = await start_folder(session_key, picked)
     try:
         from kiro_crew.hooks import validate_file_path
 
@@ -464,12 +467,12 @@ async def start_background(
                 include_memory=include_memory is True,
                 memory_default=memory_default is True,
                 execution_context=execution,
+                origin_project=origin_project,
             )
+            self._register_run_origin(task_id, session_key)
             await self._bind_run_execution(
                 self._runs[task_id], f"{_SESSION_PREFIX}:{task_id}:runtime"
             )
-            if session_key:
-                self._run_session_keys[task_id] = session_key
             await self._workflow_begin(self._runs[task_id])
             persist_task = asyncio.create_task(self._apersist_runs())
             try:
@@ -500,6 +503,9 @@ async def start_background(
                         placeholder.status = "failed"
                         placeholder.error = str(exc)
                         await self._apersist_runs()
+                        # run() raised before its lifecycle ``try``, so no finally ended
+                        # the workflow run registered above; end it as the run ended.
+                        await self._workflow_finalize(placeholder)
                 finally:
                     self._tasks.pop(task_id, None)
 

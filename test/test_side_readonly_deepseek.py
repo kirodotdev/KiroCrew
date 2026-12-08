@@ -523,7 +523,10 @@ const ctx = {
   root: { events: { _hooks: { "approval/request": [] } } },
   approval: { config: { policy: "ask" } },
   tools: {
-    defaultMode: "native",
+    // dsh 0.2.2 removed the mode: the root executor is the presentation.
+    ...(spec.executor
+      ? { selectExecutor: () => new ({ [spec.executor]: class {} })[spec.executor]() }
+      : { defaultMode: "native" }),
     layers: { scoped },
     get: (name) => (spec.global.includes(name) ? {} : undefined),
   },
@@ -560,6 +563,7 @@ def _composition_marker(
     global_tools: tuple[str, ...] = ("read", "grep", "glob"),
     owner_state: int = 2,
     loader: bool = True,
+    executor: str = "",
 ) -> dict[str, Any]:
     """The marker the REAL gate plugin writes for one composition of a fake dsh."""
     plugin = Path(deepseek_gate_extension_path())
@@ -573,6 +577,7 @@ def _composition_marker(
         "scoped": list(scoped),
         "global": list(global_tools),
         "loader": loader,
+        "executor": executor,
     }
     script = tmp_path / "composition.mjs"
     script.write_text(_COMPOSITION_PROBE)
@@ -660,6 +665,16 @@ def test_the_read_proof_refuses_a_composition_it_cannot_vouch_for(tmp_path, over
     client = _proved_client(tmp_path, _composition_marker(tmp_path, **overrides))
 
     assert needle in client._deepseek_read_only_issue
+
+
+@_needs_node
+@pytest.mark.parametrize(
+    "executor,mode",
+    [("NativeToolExecutor", "native"), ("PtcExecutor", "executor:PtcExecutor")],
+)
+def test_without_a_tools_mode_the_marker_names_the_root_executor(tmp_path, executor, mode):
+    """dsh 0.2.2's tools service has no mode, so only a native root executor reads native."""
+    assert _composition_marker(tmp_path, executor=executor)["tools"] == {"mode": mode}
 
 
 @pytest.mark.parametrize("marker", [{}, {"composition": None}, {"composition": {"entries": []}}])

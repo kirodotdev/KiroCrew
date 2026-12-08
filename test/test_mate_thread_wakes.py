@@ -8,12 +8,14 @@ held while the crewmate's thread is busy and delivered once after.
 from __future__ import annotations
 
 import asyncio
+import threading
 
 import pytest
 
 from kiro_crew import crewmate_prompts
 from kiro_crew import members as members_mod
 from kiro_crew.dashboard import mate_thread_wakes as wakes
+from kiro_crew.dashboard import mate_user_actions, mate_welcome
 
 
 @pytest.fixture(autouse=True)
@@ -74,12 +76,23 @@ class _State:
 def dispatched(monkeypatch):
     calls: list[tuple[str, str]] = []
 
-    def dispatch(state, slot, prompt, *, human_seen, heartbeat=False, actor="gateway"):
+    def dispatch(
+        state,
+        slot,
+        prompt,
+        *,
+        human_seen,
+        heartbeat=False,
+        actor="gateway",
+        sound_automation=None,
+    ):
         calls.append((slot.key, prompt))
 
     monkeypatch.setattr("kiro_crew.dashboard.mate_welcome.dispatch_hidden_turn", dispatch)
     # The Dashboard line has its own tests below; the wake path is pinned without it.
     monkeypatch.setattr(wakes, "page_line", lambda slug: "", raising=False)
+    # No configured language unless a test names one (``_language``).
+    monkeypatch.setattr(mate_welcome, "hidden_turn_language", lambda: "")
     return calls
 
 
@@ -908,11 +921,11 @@ def test_no_page_line_without_page_tools_or_fields(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_the_wake_a_worker_report_starts_carries_the_page_line(monkeypatch):
-    calls: list[str] = []
+    calls: list[tuple[str, bool]] = []
     seen: list[str] = []
 
-    def dispatch(state, slot, prompt, *, human_seen, heartbeat=False):
-        calls.append(prompt)
+    def dispatch(state, slot, prompt, *, human_seen, sound_automation=None, **_kwargs):
+        calls.append((prompt, sound_automation))
 
     def line(slug: str) -> str:
         seen.append(slug)
@@ -926,7 +939,9 @@ async def test_the_wake_a_worker_report_starts_carries_the_page_line(monkeypatch
     wakes.note_turn_end(state, worker, "Fixed; 3/3 suites pass.")
     await _settle(state)
     assert seen == ["atlas"]
-    assert len(calls) == 1 and calls[0].endswith("\n\nPAGE LINE")
+    assert len(calls) == 1
+    assert calls[0][0].endswith("\n\nPAGE LINE")
+    assert calls[0][1] is True
 
 
 @pytest.mark.asyncio
@@ -952,3 +967,191 @@ async def test_a_thread_closed_during_the_page_read_gets_no_wake(dispatched, mon
     await _settle(state)
     assert dispatched == []
     assert list(wakes._pending(state)[mate.key]) == [worker.key]
+
+
+def _language(monkeypatch, tag: str) -> list[int]:
+    """Configure *tag* as the hidden-turn language; the thread idents that read it."""
+    readers: list[int] = []
+
+    def read() -> str:
+        readers.append(threading.get_ident())
+        return tag
+
+    monkeypatch.setattr(mate_welcome, "hidden_turn_language", read)
+    return readers
+
+
+def _unwrapped_report(state: _State, mate: _Slot) -> str:
+    """The report prompt the flush builds for what *mate* holds now, before any language swap."""
+    held = list(wakes._pending(state)[mate.key].values())
+    return wakes.report_prompt(held, mate.agent, manual=False, worker_spec=None, sign_ins={})
+
+
+def _named(prompt: str, tag: str) -> str:
+    """*prompt* with its language sentence naming *tag*, as a goal check-in's does."""
+    line = crewmate_prompts.fill("hidden_turn.language_thread_or_tag", language=tag)
+    assert mate_welcome.LANGUAGE_DEFAULT in prompt
+    return prompt.replace(mate_welcome.LANGUAGE_DEFAULT, line, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tag", ["", "ja", "pt-BR"])
+async def test_a_worker_report_names_the_configured_language(dispatched, monkeypatch, tag):
+    readers = _language(monkeypatch, tag)
+    mate, worker = _crewmate(), _worker()
+    state = _State(mate, worker)
+
+    wakes.note_turn_end(state, worker, "Fixed; 3/3 suites pass.")
+    expected = _unwrapped_report(state, mate)
+    await _settle(state)
+
+    ((_, prompt),) = dispatched
+    assert prompt == (_named(expected, tag) if tag else expected)
+    assert readers and threading.get_ident() not in readers
+
+
+@pytest.mark.asyncio
+async def test_several_reports_flushed_together_name_the_language_once(dispatched, monkeypatch):
+    _language(monkeypatch, "ja")
+    mate, first, second = _crewmate(), _worker(), _worker()
+    second.key = "chat-worker-2"
+    turn = asyncio.get_running_loop().create_future()
+    mate.task = turn
+    state = _State(mate, first, second)
+
+    wakes.note_turn_end(state, first, "first finding")
+    wakes.note_turn_end(state, second, "second finding")
+    expected = _unwrapped_report(state, mate)
+    turn.set_result(None)
+    await _settle(state)
+
+    ((_, prompt),) = dispatched
+    assert prompt == _named(expected, "ja")
+    assert "first finding" in prompt and "second finding" in prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tag", ["", "ja"])
+async def test_a_user_action_and_a_report_in_one_flush_both_name_the_language(
+    dispatched, monkeypatch, tag
+):
+    readers = _language(monkeypatch, tag)
+    mate, worker = _crewmate(), _worker()
+    turn = asyncio.get_running_loop().create_future()
+    mate.task = turn
+    state = _State(mate, worker)
+
+    assert wakes.queue_user_action(state, mate.key, "- applied")
+    wakes.note_turn_end(state, worker, "finding")
+    action = mate_user_actions.prompt(["- applied"])
+    report = _unwrapped_report(state, mate)
+    turn.set_result(None)
+    await _settle(state)
+
+    assert [p for _, p in dispatched] == (
+        [_named(action, tag), _named(report, tag)] if tag else [action, report]
+    )
+    assert readers and threading.get_ident() not in readers
+
+
+def _hold_upgrade(state: _State, mate: _Slot) -> str:
+    from kiro_crew import mate_upgrade_notice as notice
+
+    wakes._notices(state).add(mate.key)
+    wakes._notice_prompts(state)[mate.key] = notice.notice_prompt()
+    return notice.notice_prompt()
+
+
+def _hold_kept(prompt_of):
+    def hold(state: _State, mate: _Slot) -> str:
+        wakes._kept_notices(state)[mate.key] = prompt_of()
+        return prompt_of()
+
+    return hold
+
+
+def _hold_rebind(state: _State, mate: _Slot) -> str:
+    wakes.offer_rebind_notice(state, mate, "new-agent", "old-agent")
+    return wakes._rebind_notices(state)[mate.key]
+
+
+def _notice_kinds() -> dict[str, object]:
+    """Each notice the flush delivers, by the catalog text it opens on."""
+    from kiro_crew import mate_upgrade_notice as notice
+
+    return {
+        "upgrade_notice": _hold_upgrade,
+        "upgrade_notice_kept": _hold_kept(lambda: notice.kept_notice_prompt("its file was edited")),
+        "upgrade_notice_held": _hold_kept(lambda: notice.policy_notice_prompt("x", fresh=True)),
+        "upgrade_notice_policy": _hold_kept(lambda: notice.policy_notice_prompt("x")),
+        "rebind_notice": _hold_rebind,
+    }
+
+
+def test_each_notice_kind_driven_here_carries_the_language_sentence():
+    """Each kind below names a catalog text that does carry the sentence the flush swaps."""
+    for key in _notice_kinds():
+        assert mate_welcome.LANGUAGE_DEFAULT in crewmate_prompts.text(key), key
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tag", ["", "ja"])
+@pytest.mark.parametrize("kind", sorted(_notice_kinds()))
+async def test_each_notice_the_flush_delivers_names_the_language(
+    dispatched, monkeypatch, kind, tag
+):
+    readers = _language(monkeypatch, tag)
+    mate = _crewmate()
+    state = _State(mate)
+
+    expected = _notice_kinds()[kind](state, mate)
+    wakes.schedule_flush(state, mate.key)
+    await _settle(state)
+
+    assert [p for _, p in dispatched] == [_named(expected, tag) if tag else expected]
+    assert readers and threading.get_ident() not in readers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["closing", "replaced"])
+@pytest.mark.parametrize("held", ["report", "rebind_notice"])
+async def test_a_thread_closed_during_the_language_read_gets_no_wake(
+    dispatched, monkeypatch, how, held
+):
+    mate, worker = _crewmate(), _worker()
+    state = _State(mate, worker)
+
+    def close_during_read() -> str:
+        if how == "closing":
+            mate.is_closing = True
+        else:
+            state._slots[mate.key] = _crewmate()
+        return "ja"
+
+    monkeypatch.setattr(mate_welcome, "hidden_turn_language", close_during_read)
+    if held == "report":
+        wakes.note_turn_end(state, worker, "finding")
+    else:
+        _hold_rebind(state, mate)
+    await _settle(state)
+    assert dispatched == []
+    if held == "report":
+        assert list(wakes._pending(state)[mate.key]) == [worker.key]
+    else:
+        assert mate.key in wakes._rebind_notices(state)
+
+
+@pytest.mark.asyncio
+async def test_a_busy_thread_reads_the_language_only_once_it_is_idle(dispatched, monkeypatch):
+    readers = _language(monkeypatch, "ja")
+    mate, worker = _crewmate(), _worker()
+    turn = asyncio.get_running_loop().create_future()
+    mate.task = turn
+    state = _State(mate, worker)
+
+    wakes.note_turn_end(state, worker, "finding")
+    await asyncio.sleep(0)  # flake-ok: a single loop step, not a timing barrier
+    assert readers == []
+    turn.set_result(None)
+    await _settle(state)
+    assert len(readers) == 1 and len(dispatched) == 1

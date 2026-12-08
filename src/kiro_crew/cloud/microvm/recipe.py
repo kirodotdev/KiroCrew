@@ -2,7 +2,7 @@
 
 The whole point of this module is that it is a JOIN rather than a second path. The
 Fargate lane already answers "what is in a crew's image": an operator-built,
-signed, deny-by-default bundle produced by ``packaging.build``, laid on a headless
+signed, deny-by-default bundle produced by ``kirocrew crew-bundle``, laid on a headless
 crew runtime base by ``Dockerfile.crew``. This lane asks the same question and
 takes the same answer. What differs is only the build TARGET -- Fargate runs
 ``docker build`` over the bundle directory and pushes the result to a registry,
@@ -22,7 +22,7 @@ So nothing here re-derives a bundle, a digest, a Dockerfile or a layout:
     later and in someone else's log.
 
 :func:`bundle_digest_of`
-    calls ``packaging.build``'s function rather than reimplementing it. It is what
+    calls the bundle builder's function rather than reimplementing it. It is what
     the image cache keys on, so a second implementation would mean two functions
     deciding whether an image may be reused -- and the looser one would be the one
     that served the wrong content.
@@ -346,32 +346,25 @@ class AssembledRecipe:
 
 
 def bundle_digest_of(bundle_dir: Path) -> str:
-    """The bundle's digest, from ``packaging.build``'s own function.
+    """The bundle's digest, from the bundle builder's own function.
 
-    Asked of the app that provides the ``crew_runtime`` seam, which ships the bundle
-    builder beside the runtime, and only when called: ``cloud`` must not pull that
-    app's packaging graph in just by being imported, and this is the only function
-    here that needs it. Refused when no app provides the seam.
+    The builder is core's (:mod:`kiro_crew.crew_packaging.build`), so the digest needs
+    no app. It is imported only when called: ``cloud`` must not pull the builder's
+    graph in just by being imported, and this is the only function here that needs it.
 
     Delegated rather than computed, because this digest is half of the image
     cache's key. Two implementations of "what is this bundle" would be two
     functions deciding whether an image may be reused, and the looser one is the
     one that serves the wrong content.
     """
-    from kiro_crew.apps import seams
-
-    runtime = seams.crew_runtime()
-    if runtime is None:
-        raise RecipeRefused(
-            "no crew runtime is installed, so no bundle digest can be computed: the "
-            "bundle builder ships with the app that provides the crew_runtime seam"
-        )
     if not bundle_dir.is_dir():
         raise RecipeRefused(f"no crew bundle at {bundle_dir}")
+    from kiro_crew.crew_packaging import build
+
     try:
-        return runtime.bundle_digest(bundle_dir)
+        return build.bundle_digest(bundle_dir)
     except Exception as exc:  # noqa: BLE001 - the owner's refusal, in our type
-        # Re-raised as THIS module's type, not swallowed. ``packaging.build``
+        # Re-raised as THIS module's type, not swallowed. The bundle builder
         # refuses a bundle it cannot sign -- a link it would have to follow, a
         # file above its ceiling -- and those refusals are this lane's refusals
         # too. Letting its exception type escape would make every caller here
@@ -425,8 +418,8 @@ def check_layout(bundle_dir: Path) -> None:
     if missing:
         raise RecipeRefused(
             f"the crew bundle at {bundle_dir} is missing {missing!r}, which Dockerfile.crew "
-            "copies by name. Re-run packaging.build rather than assembling a recipe whose "
-            "build fails on Lambda's capacity minutes from now"
+            "copies by name. Re-run `kirocrew crew-bundle build` rather than assembling a "
+            "recipe whose build fails on Lambda's capacity minutes from now"
         )
     if (bundle_dir / DOCKERFILE_NAME).exists():
         raise RecipeRefused(
@@ -624,7 +617,7 @@ def _bundle_files(bundle_dir: Path) -> list[Path]:
     """Every regular file in the bundle, REFUSING any redirecting entry.
 
     A symlink or junction is refused, not skipped, and that is the same rule
-    ``packaging.build``'s digest applies -- for the same reason, which matters
+    the bundle builder's digest applies -- for the same reason, which matters
     more here than there. A skipped entry still SHIPS: ``zipfile.write`` follows
     a link and stores the bytes it points at, so a bundle carrying
     ``agent.json -> ~/.aws/credentials`` would travel those bytes into a zip
@@ -641,7 +634,7 @@ def _bundle_files(bundle_dir: Path) -> list[Path]:
             raise RecipeRefused(
                 f"the crew bundle entry {path.relative_to(bundle_dir).as_posix()} is a link; "
                 "refusing to assemble a recipe that would travel bytes from outside the "
-                f"bundle. packaging.build refuses to sign it for the same reason -- re-run the "
+                f"bundle. The bundle builder refuses to sign it for the same reason -- re-run the "
                 "build."
             )
         if path.is_dir():

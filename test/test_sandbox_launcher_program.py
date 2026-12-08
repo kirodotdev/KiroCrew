@@ -393,9 +393,7 @@ class _Home:
         return payload(**fields)
 
 
-# --------------------------------------------------------------------------- #
 # The rendered program is this module and its parts, plus the plan.
-# --------------------------------------------------------------------------- #
 
 #: A facade line that stands where a part's text goes, naming the part's file.
 _PART_SPLICE = re.compile(
@@ -735,9 +733,7 @@ def test_the_parent_maps_the_child_to_its_own_ids_and_exits_with_its_code(
     assert released == b"x"  # the child was told the maps are written
 
 
-# --------------------------------------------------------------------------- #
 # A whole child run.
-# --------------------------------------------------------------------------- #
 
 
 def _ran(tmp_path: Path, **overrides: Any) -> tuple[program.Launch, _Home, CoveringLibc]:
@@ -796,6 +792,77 @@ def test_a_child_run_masks_seals_carves_and_execs(tmp_path: Path) -> None:
     assert (38, 1, 0, 0, 0) in libc.prctls  # NO_NEW_PRIVS
     assert libc.prctls[-1][0] == 22  # the seccomp filter, last
     assert run.execs == [["/bin/agent", "/bin/agent", "--flag"]]
+
+
+def test_a_child_run_places_every_mount_under_a_folder_whose_name_is_not_utf8(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Linux name is bytes, and the plan carries one that is not UTF-8 as ``os.fsdecode``
+    spells it, with a lone surrogate per stray byte. Every stage must turn it back into
+    the same bytes: a strict ``str.encode()`` refuses the surrogate and ends the launch."""
+    read_back_read_only_remounts(monkeypatch)
+    folder = tmp_path / os.fsdecode(b"project-\xff")
+    folder.mkdir()
+    home = _Home(folder)
+    drive = folder / "drive"
+    docs = drive / "docs"
+    docs.mkdir(parents=True)
+    # A sealed mask inside a container mask is bound back over the container's stand-in.
+    inner = home.root / ".config" / "inner"
+    inner.mkdir(parents=True)
+    (inner / "token").write_text("token")
+    masked = (home.aws, inner.parent, inner, home.cache, home.apps, home.nested)
+    plan = home.plan(
+        sensitive_dirs=[str(d) for d in masked],
+        parent_pins=[str(home.crew)],
+        seal_windowless_masks=[str(home.cache), str(home.nested), str(inner)],
+        seal_windowed_masks=[str(home.apps), str(inner)],
+        fail_closed_file_masks=[_alias_entry(home.secret)],
+        operator_readonly_dirs=[str(drive)],
+        operator_writable_dirs=[str(docs)],
+    )
+    plan["readonly_windows"] = [str(home.window)]
+    libc = CoveringLibc()
+    run = launch(folder, plan, libc=libc, environ={"HOME": str(home.root)})
+    try:
+        program.run_child(run, ["/bin/agent", "--flag"])
+    except UnicodeError as exc:
+        pytest.fail(f"the launch died on a path name that is not UTF-8: {exc}")
+    assert _listing(home.aws) == ["config"]
+    assert _listing(inner) == []
+    assert _listing(home.window) == ["edits", "state.db"]
+    assert home.secret.read_text() == ""
+    assert _listing(home.ssh) == ["known_hosts"]
+    sealed = {call.target_path for call in libc.calls if call.flags & _MS_RDONLY}
+    assert {str(home.run), str(home.ceiling), str(drive), str(home.window)} <= sealed
+    assert any(call.target_path == str(docs) and not call.flags & _MS_RDONLY for call in libc.calls)
+    assert run.execs == [["/bin/agent", "/bin/agent", "--flag"]]
+
+
+def test_a_plan_path_keeps_its_utf8_bytes_whatever_the_launcher_locale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The launcher runs under ``-I``, which ignores ``PYTHONUTF8``, so its own
+    ``os.fsencode`` / ``os.fsdecode`` follow its locale while the gateway read each name
+    as UTF-8. The path helpers must never consult them: here both raise, as a codec
+    that cannot spell the name would."""
+
+    def _launcher_locale_codec(path: object) -> object:
+        raise UnicodeError(f"spelled in the launcher's own locale: {path!r}")
+
+    monkeypatch.setattr(
+        program,
+        "os",
+        _OsProxy(program.os, fsencode=_launcher_locale_codec, fsdecode=_launcher_locale_codec),
+    )
+    accented, stray = chr(0xE9), "project-" + chr(0xDCFF)
+    assert program._path_bytes(accented) == accented.encode()
+    assert program._path_bytes(stray) == b"project-\xff"
+    assert program._path_text(program._path_bytes(accented)) == accented
+    assert program._path_text(b"project-\xff") == stray
+    # A spelling already in the other form passes through.
+    assert program._path_bytes(b"/proc/self/fd/3") == b"/proc/self/fd/3"
+    assert program._path_text(stray) == stray
 
 
 def test_a_spawn_with_no_launch_directory_stands_in_its_directory_through_the_masks(
@@ -1027,9 +1094,7 @@ def test_the_mount_count_covers_every_site(tmp_path: Path) -> None:
     assert libc.calls[0].fstype == b"tmpfs"
 
 
-# --------------------------------------------------------------------------- #
 # Namespaces and the stand-in root.
-# --------------------------------------------------------------------------- #
 
 
 def test_entering_namespaces_signals_the_parent_and_pins_propagation(tmp_path: Path) -> None:
@@ -1257,9 +1322,7 @@ def test_a_stand_in_with_no_usable_root_ends_the_launch(
     assert run.execs == []
 
 
-# --------------------------------------------------------------------------- #
 # The crew-home alias checks.
-# --------------------------------------------------------------------------- #
 
 
 def _alias_bed(tmp_path: Path) -> tuple[Path, Path, list[Any]]:
@@ -1305,9 +1368,7 @@ def test_a_swapped_canonical_and_an_unreadable_alias_are_refused(tmp_path: Path)
     assert gone_after is not None and "cannot be read back after masking" in gone_after
 
 
-# --------------------------------------------------------------------------- #
 # Exposed files, credential aliases, ~/.ssh.
-# --------------------------------------------------------------------------- #
 
 
 def test_an_unreadable_exposed_file_degrades_to_absent_with_a_warning(
@@ -1416,9 +1477,7 @@ def test_no_ssh_mask_outside_the_strict_tier(tmp_path: Path) -> None:
     assert libc.calls == [] and _listing(ssh) == ["id_rsa"]
 
 
-# --------------------------------------------------------------------------- #
 # The unreadable stand-in.
-# --------------------------------------------------------------------------- #
 
 
 def test_an_unreadable_leaf_falls_back_to_an_empty_mask_when_tmpfs_is_refused(
@@ -1453,9 +1512,7 @@ def test_an_unreadable_leaf_without_a_non_dumpable_launcher_gets_the_plain_mask(
     assert all(call.fstype is None for call in libc.calls)
 
 
-# --------------------------------------------------------------------------- #
 # Confinement.
-# --------------------------------------------------------------------------- #
 
 
 def test_without_prctl_the_spawn_is_refused(tmp_path: Path) -> None:
@@ -1541,9 +1598,7 @@ def test_the_seccomp_filter_denies_namespace_escape_and_the_kill_broadcast(
     assert _bpf_verdict(insns, other, 0, 0x40000003) == _KILL
 
 
-# --------------------------------------------------------------------------- #
 # The pre-exec hardlink scan.
-# --------------------------------------------------------------------------- #
 
 
 def test_a_hardlink_to_a_protected_credential_refuses_the_exec(tmp_path: Path) -> None:
@@ -1592,9 +1647,7 @@ def test_a_scan_past_its_budget_degrades_open_with_a_warning(
     assert "pre-exec hardlink scan truncated at 2 files" in capfd.readouterr().err
 
 
-# --------------------------------------------------------------------------- #
 # Locked mount flags.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_seal_reasserts_every_locked_mount_flag(monkeypatch: pytest.MonkeyPatch) -> None:

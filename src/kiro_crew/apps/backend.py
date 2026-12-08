@@ -746,11 +746,6 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
     # KIROCREW_HOME override, the backend must read the SAME apps dir the
     # gateway minted the app secret into — minimal_env() strips the var.
     _platform_extra: dict[str, str] = {}
-    if os.environ.get("KIROCREW_PROJECT_DIR"):
-        # Platform var (same class as KIROCREW_HOME): the resolved project
-        # checkout. minimal_env() strips it; backends need it to locate the
-        # gateway's source checkout (e.g. to discover its worktrees).
-        _platform_extra["KIROCREW_PROJECT_DIR"] = os.environ["KIROCREW_PROJECT_DIR"]
     if os.environ.get("KIROCREW_EDITION_DIR"):
         # Platform var, same class as the above: whether this gateway is an
         # EDITION composition root. A backend that stages frontend build output
@@ -775,6 +770,13 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         # keeps the child on the SAME profile the gateway resolved. A profile
         # name, not a secret.
         _platform_extra["KIROCREW_PROFILE"] = os.environ["KIROCREW_PROFILE"]
+    # The settings the backend SDK's controls read, which minimal_env() strips: without
+    # them a spawned backend would accept an executable, or read a relocated credential
+    # home, that the gateway refuses. KIROCREW_PROJECT_DIR, the gateway's source checkout
+    # a backend also locates worktrees by, is among them.
+    from kiro_crew.apps.backend_settings_env import backend_settings_env
+
+    _platform_extra.update(backend_settings_env())
     for _policy_env in ("KIROCREW_SECURITY_POLICY", "KIROCREW_ADMISSION_POLICY"):
         # Forward the governance trust-root path overrides alongside the profile.
         # These are the operator's local policy sources

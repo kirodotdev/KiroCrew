@@ -350,7 +350,11 @@ def format_completion_summary(run: Project) -> str:
         lines.append(f"~{run.tokens_used // 1000}K tokens")
     if run.replan_count:
         lines.append(f"{run.replan_count} replan(s)")
-    lines.append(f"Folder: `{run.work_dir}`")
+    # A git run works in its own worktree, which the run removes as it ends
+    # (git_coord.finalize, after this notice); its work stays on the branch in the
+    # repository the worktree came from, so that is the folder to name.
+    own_worktree = bool(run.worktree_path and run.branch_name and run.repo_root)
+    lines.append(f"Folder: `{run.repo_root if own_worktree else run.work_dir}`")
     if run.branch_name:
         lines.append(f"Branch: `{run.branch_name}`")
     task_list = "\n".join(

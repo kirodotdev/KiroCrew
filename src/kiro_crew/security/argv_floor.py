@@ -30,7 +30,8 @@ Four families make up the floor:
 Each family lives in an owner module beside this one, and this module is the
 import path of every name they define: ``argv_floor_git`` holds release
 detection, ``argv_floor_self`` the subcommand floors and the credential-mint
-predicates, ``argv_floor_ssh`` the ssh self-target floor, ``argv_floor_ssh_gate`` the
+predicates, ``argv_floor_self_service`` the service-manager self floor,
+``argv_floor_ssh`` the ssh self-target floor, ``argv_floor_ssh_gate`` the
 gate that decides whether a line can run an ssh verb, ``argv_floor_ssh_bodies`` that
 floor's reading of substitution bodies, and
 ``argv_floor_hosts`` the names and addresses that floor counts as this host.
@@ -75,6 +76,7 @@ logger = logging.getLogger(__name__)
 # module. New work goes to the owner of its family:
 #   ``argv_floor_self`` -- the product's own subcommand floors and the credential-mint
 #   predicates
+#   ``argv_floor_self_service`` -- systemctl or launchctl taking the gateway's own service down
 #   ``argv_floor_hosts`` -- the names and addresses the ssh floor counts as this host
 #   ``argv_floor_ssh_gate`` -- the gate that decides whether a line can run an ssh verb
 #   ``argv_floor_ssh_operand`` -- the operand-position self-target reader and its brace
@@ -87,11 +89,15 @@ logger = logging.getLogger(__name__)
 #   ``argv_floor_ssh_bodies`` -- the ssh floor's reading of substitution bodies
 #   ``argv_floor_tar`` -- the tar grammar the git/tar floor reads a tar argv with
 #   ``argv_floor_git_grammar`` -- the git grammar the git/tar floor reads a git argv with
+#   ``argv_floor_git_tar_carried`` -- the git/tar floor's reads of a command git or tar carries
+#   ``argv_floor_git_tar_local_forms`` -- the fixed local file-operation forms a whole line
+#   is recognised by, for the git/tar floor's refusal of a line its two readings split on
 #   ``argv_floor_git_tar`` -- the git/tar self-target floor
 #   ``argv_floor_git`` -- release detection and the protected-branch push target
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
     "kiro_crew.security.argv_floor_self",
+    "kiro_crew.security.argv_floor_self_service",
     "kiro_crew.security.argv_floor_hosts",
     "kiro_crew.security.argv_floor_ssh_gate",
     "kiro_crew.security.argv_floor_ssh_operand",
@@ -101,8 +107,10 @@ _OWNERS = (
     "kiro_crew.security.argv_floor_ssh",
     "kiro_crew.security.argv_floor_ssh_bodies",
     "kiro_crew.security.argv_floor_tar",
+    "kiro_crew.security.argv_floor_git_tar_local_forms",
     "kiro_crew.security.argv_floor_git_tar_parallel",
     "kiro_crew.security.argv_floor_git_grammar",
+    "kiro_crew.security.argv_floor_git_tar_carried",
     "kiro_crew.security.argv_floor_git_tar",
     "kiro_crew.security.argv_floor_git",
 )  # the loop below imports them in this order
@@ -174,23 +182,15 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_transport_url_key,
     )
     from kiro_crew.security.argv_floor_git_tar import (  # noqa: F401
-        _CARRIED_READ_CHAR_BUDGET,
         _ESCAPED_TICK_END_RE,
         _EXACT_VARS,
         _FRAME_ESCAPE_RE,
         _FRAME_EXPANSION_RE,
         _FRAME_VERB_WORD_RE,
-        _GIT_COMMAND_ENV_NAMES,
-        _GIT_SSH_ENV_NAMES,
-        _GIT_SSHCOMMAND_CONFIG_PREFIX,
         _GIT_TAR_REPLAY_WORK_CAP,
         _GLUE_SPLIT,
-        _REENTRY_CHAIN,
-        _VALUE_WORD_SUFFIX_CAP,
-        _child_config_parameters,
         _command_value_dials_self,
         _config_parameters_dial_self,
-        _env_for_reentry,
         _frame_cannot_run_git_tar,
         _frame_commands,
         _git_alias_dials_self,
@@ -204,16 +204,37 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _is_git_tar_to_self,
         _is_parallel,
         _observe_words,
-        _reenter_floors,
         _script_commands,
         _shell_read_views,
         _sshcommand_config_dials_self,
         _tar_command_targets_self,
         _tar_words_target_self,
         _url_rewrite_base_dials_self,
-        _value_names_literal_self,
         _value_runs_git_or_tar,
+    )
+    from kiro_crew.security.argv_floor_git_tar_carried import (  # noqa: F401
+        _CARRIED_READ_CHAR_BUDGET,
+        _GIT_COMMAND_ENV_NAMES,
+        _GIT_SSH_ENV_NAMES,
+        _GIT_SSHCOMMAND_CONFIG_PREFIX,
+        _REENTRY_CHAIN,
+        _VALUE_WORD_SUFFIX_CAP,
+        _child_config_parameters,
+        _env_for_reentry,
+        _reenter_floors,
+        _value_names_literal_self,
         _value_word_names_literal_self,
+    )
+    from kiro_crew.security.argv_floor_git_tar_local_forms import (  # noqa: F401
+        _LOCAL_FORM_ASSIGNMENT_RE,
+        _LOCAL_FORM_CHARS_RE,
+        _LOCAL_FORM_EMPTY_COMMAND_RE,
+        _LOCAL_FORM_MAX_LINE,
+        _LOCAL_FORM_OWNED_NAMES,
+        _LOCAL_FORM_OWNED_PREFIXES,
+        _LOCAL_FORM_PATH_CHARS,
+        _LOCAL_FORM_REFERENCE_RE,
+        _is_known_local_line,
     )
     from kiro_crew.security.argv_floor_git_tar_parallel import (  # noqa: F401
         _GIT_TAR_WORD_CAP,
@@ -354,10 +375,35 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _self_module_flag_scan,
         _self_module_name_index,
         _self_program_index,
+        _self_subcommand_frames,
         _self_token_frames,
         _SelfModuleScan,
         _shell_payload_sources,
         _static_substitution_output,
+    )
+    from kiro_crew.security.argv_floor_self_service import (  # noqa: F401
+        _AMBIGUOUS_SHORTS,
+        _GATEWAY_LAUNCHD_TARGETS,
+        _GATEWAY_UNIT_FILES,
+        _GATEWAY_UNIT_NAMES,
+        _LAUNCHCTL_DOWN_VERBS,
+        _LOWERED_FLAG_SHORTS,
+        _LOWERED_VALUE_SHORTS,
+        _SERVICE_MANAGER_PROGRAMS,
+        _SHORT_VALUE_READINGS,
+        _SYSTEMCTL_DOWN_VERBS,
+        _SYSTEMCTL_FLAG_SHORTS,
+        _SYSTEMCTL_LONG_OPTIONS,
+        _SYSTEMCTL_NOW_VERBS,
+        _SYSTEMCTL_VALUE_LONG_OPTIONS,
+        _SYSTEMCTL_VALUE_SHORTS,
+        _is_launchctl_option_group,
+        _is_self_service_manager_stop,
+        _launchctl_takes_gateway_down,
+        _names_gateway_unit,
+        _systemctl_long_option,
+        _systemctl_reading,
+        _systemctl_takes_gateway_down,
     )
     from kiro_crew.security.argv_floor_ssh import (  # noqa: F401
         _BINARY_COPY_VERBS,
@@ -500,6 +546,7 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     from kiro_crew.atomic_write import on_event_loop as _event_loop_running  # noqa: F401
     from kiro_crew.security import argv_rules as _argv_rules  # noqa: F401
     from kiro_crew.security import shell_normalizer as _shell_normalizer  # noqa: F401
+    from kiro_crew.security.call_views import substitution_budget  # noqa: F401
     from kiro_crew.security.denied_rules import (  # noqa: F401
         _GIT_PUBLISH_UNGATED,
     )

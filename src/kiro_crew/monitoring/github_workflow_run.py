@@ -38,7 +38,6 @@ from kiro_crew.github_runner import (
     GITHUB_OWNER_SEGMENT_RE,
     GITHUB_REPO_SEGMENT_RE,
     SetupError,
-    resolve_gh,
     run_gh,
 )
 from kiro_crew.monitoring.github_provider_errors import (
@@ -54,6 +53,7 @@ from kiro_crew.monitoring.models import (
     MonitorProbeResult,
     ProviderErrorKind,
 )
+from kiro_crew.monitoring.provider_cli import resolve_monitor_gh
 
 _GITHUB_HOST = "github.com"
 _RAW_URL_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
@@ -146,7 +146,7 @@ class GitHubWorkflowRunProvider:
     def __init__(
         self,
         *,
-        resolver: GitHubResolver = resolve_gh,
+        resolver: GitHubResolver = resolve_monitor_gh,
         runner: GitHubRunner = run_gh,
     ) -> None:
         self._resolver = resolver

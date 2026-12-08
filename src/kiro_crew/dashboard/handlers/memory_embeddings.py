@@ -94,6 +94,10 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.memory")
 # loader publishes into an embedder we close, and close() is terminal.
 _MODEL_LOAD_TIMEOUT_SECS = 600.0
 
+# Per-store bound on the apply opening a store nothing in this process has
+# opened yet. A store that misses it is left out of this run.
+_STORE_OPEN_TIMEOUT_SECS = 120.0
+
 
 # Log-line budget for pip/ensurepip stderr in the warnings below.
 _PIP_STDERR_LOG_CHARS = 500
@@ -247,25 +251,54 @@ def _store_progress_adapter(
     return report
 
 
+def _open_unopened_stores(loop: "asyncio.AbstractEventLoop") -> None:
+    """Open every active named store this process has no handle for yet.
+
+    The apply reconciles and re-embeds open handles only, and nothing else
+    rebuilds a store this process never opened, so this step brings such a
+    store into the run. A store that cannot be opened is logged and left
+    deferred.
+    """
+    from kiro_crew.context import ContextBuilder, cached_vector_store_entries
+    from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, active_store_names
+
+    opened = {name for name, _store in cached_vector_store_entries()}
+    for name in active_store_names():
+        if name == DEFAULT_MEMORY_STORE or name in opened:
+            continue
+        fut = asyncio.run_coroutine_threadsafe(ContextBuilder.ensure_store(name), loop)
+        try:
+            fut.result(timeout=_STORE_OPEN_TIMEOUT_SECS)
+        except Exception:
+            fut.cancel()
+            logger.warning(
+                "Embedding model apply: memory store %r could not be opened; it stays deferred",
+                name,
+                exc_info=True,
+            )
+
+
 def _apply_embedding_model(store: object, raw: str, loop: "asyncio.AbstractEventLoop") -> None:
     """Blocking apply of a model change. Runs on a worker thread, never the loop.
 
     The candidate is loaded EXACTLY ONCE and is GATED for its whole lifetime as a
     candidate. That combination is what makes a live swap safe:
 
-    1. Install the gated candidate, closing the outgoing model in the same step.
+    1. Open every active store this process has no handle for yet, while the
+       outgoing model still serves, so the run reconciles and re-embeds it too.
+    2. Install the gated candidate, closing the outgoing model in the same step.
        Peak residency stays one model, and because the slot is never empty a
        concurrent status poll cannot rebuild the outgoing one behind us.
-    2. Wait for the load, bounded. A timeout is safe here only BECAUSE of the
+    3. Wait for the load, bounded. A timeout is safe here only BECAUSE of the
        gate: the abandoned loader publishes into an embedder we then close, and
        ``close()`` is terminal, so it can never start serving.
-    3. Persist the verified path, digest and measured width before clearing any
+    4. Persist the verified path, digest and measured width before clearing any
        vectors. A failed write leaves the stores intact.
-    4. Retarget and reconcile every store. On failure, conditionally restore the
+    5. Retarget and reconcile every store. On failure, conditionally restore the
        prior model settings before resetting the candidate; refuse rollback if
        an owner changed those settings meanwhile.
-    5. ACTIVATE only after every store accepts the configured space.
-    6. Backfill with progress, which is what the dashboard indicator renders.
+    6. ACTIVATE only after every store accepts the configured space.
+    7. Backfill with progress, which is what the dashboard indicator renders.
     """
     prog = reembed_progress()
     candidate_installed = False
@@ -289,6 +322,12 @@ def _apply_embedding_model(store: object, raw: str, loop: "asyncio.AbstractEvent
             target.set_embedding_dim(previous_dims[target])  # type: ignore[attr-defined]
 
     try:
+        # Before the candidate is installed, while the outgoing model still
+        # serves: the stores opened here record their prior width for a rollback.
+        _open_unopened_stores(loop)
+        stores = tuple(dict.fromkeys((*stores, *validated_cached_vector_stores())))
+        for target in stores:
+            previous_dims.setdefault(target, target._embedding_dim)  # type: ignore[attr-defined]
         if raw:
             # Re-validate HERE rather than trusting the request-boundary check:
             # the worker is a thread hop away, so re-deriving the path without

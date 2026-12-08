@@ -271,8 +271,9 @@ CONTRACT_UNREADABLE = 20
 #: every invocation. The contract file may name its own base, and that file sits in
 #: the worktree under review -- so a ``"base": "HEAD"`` in it would make the judged
 #: diff empty and every scope check trivially honoured. The caller naming the base is
-#: the more specific statement, and here the caller is this gate.
-CONTRACT_BASE = "origin/main"
+#: the more specific statement, and here the caller is this gate. Spelled in full for
+#: the same reason: a short ``origin/main`` reads a local branch of that name first.
+CONTRACT_BASE = "refs/remotes/origin/main"
 
 #: Why a ``test`` row was not run. Running one executes code out of the fixed
 #: worktree, which this gate does while a conductor-declared blast radius covers

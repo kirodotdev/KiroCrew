@@ -90,9 +90,21 @@ async def _capabilities(request: web.Request) -> web.Response:
         return denied
     credential = request.get(CREDENTIAL_KEY)
     # An app's agents come from its grant alone: the owner's catalog is not read.
-    models = (
-        models_for_grant(credential) if credential is not None else await usable_models_off_loop()
-    )
+    if credential is None:
+        models = await usable_models_off_loop()
+    else:
+        try:
+            # Off the loop: it reads the Bot roster and the grant record.
+            models = await asyncio.to_thread(models_for_grant, credential)
+        except web.HTTPException:
+            raise  # answered as the owner's failing read is, by ``owner_route``
+        except Exception:  # noqa: BLE001 - neither the roster's nor the record's text is kept
+            return contract_error(
+                503,
+                "instance_unavailable",
+                "the Bot roster is unavailable",
+                request_id_for(request),
+            )
     return web.json_response(
         {
             "api_version": {"current": CREW_API_VERSION},

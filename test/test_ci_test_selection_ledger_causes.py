@@ -5,6 +5,10 @@ and the in-memory GitHub of `ci_test_selection_ledger_fake.py`. Pinned:
 
 * FLAKE -- a failure is a flake only when another branch failed the file and
   passed it on a rerun, inside the window; its own branch's rerun clears nothing.
+  Night 1's row of run 45750084903 is one.
+* RETRIED -- a Windows failure is a flake when the shard retry passed its file
+  on another branch of the repository at another head inside the window; its
+  own branch, its own head, a fork's retry and a Linux failure clear nothing.
 * ONE OFF -- a counted Windows miss never rerun and seen once in 14 days
   carries a note, and every count is what it is without the note.
 * REAL MISS -- a file that fails on one branch alone, head after head, stays
@@ -140,6 +144,108 @@ def test_a_linux_failure_another_branch_passed_on_a_rerun_is_a_flake_in_the_fit(
 
     assert "| #8 | aaaaaaaaaaaa | 2 | test/test_a.py | G | flake |  |" in summary(tmp_path)
     assert "Misses caused by the diff: 0." in summary(tmp_path)
+
+
+KEPT_GRANTS = "test/test_kept_grants.py"
+
+
+def test_night_ones_kept_grants_row_of_42997_is_a_flake(gh: FakeGh, tmp_path: Path) -> None:
+    # The rows of the first night as the ledger holds them: another branch failed the
+    # file seven hours before run 45750084903 and passed it on a rerun.
+    win_run(gh, 45693786330, None, [KEPT_GRANTS], date="2026-11-25T20:19:05Z", branch="pr-a")
+    _rerun_green(gh, 45693786330)
+    branch = "test/connected-computers-store-off-loop-42807"
+    win_run(gh, 45750084903, None, [KEPT_GRANTS], date="2026-11-26T03:37:16Z", branch=branch)
+
+    assert run_main(tmp_path) == 0
+
+    held = ledger.current(rows(tmp_path), None)
+    marked = {r["run"]: r for r in ledger.classify_windows(held, 3.0) if r["file"] == KEPT_GRANTS}
+    row = marked[45750084903]
+    assert (row["miss"], row["rerun_green"], row["flake"], row["diff_caused"]) == (
+        True,
+        False,
+        True,
+        False,
+    )
+    assert "Windows misses caused by the diff: 0; on fork runs, not counted: 0." in summary(
+        tmp_path
+    )
+
+
+# -- RETRIED: a test the Windows shard retry passed ---------------------------------------
+
+
+def _retried(
+    file: str = MISS, branch: str = "pr-7", head: str = "b" * 40, day: int = 13
+) -> dict[str, Any]:
+    return {"kind": "retried", "file": file, "branch": branch, "head": head, "date": _day(day)}
+
+
+@pytest.mark.parametrize(
+    "note, flake",
+    [
+        # The retry passed the file on another branch at another head, five days before.
+        (_retried(), True),
+        # On the failure's own branch: a diff that makes a test flaky is that diff's doing.
+        (_retried(branch="pr-8"), False),
+        # At the failure's own head on another branch: the same code.
+        (_retried(head="a" * 40), False),
+        # Outside the window.
+        (_retried(day=3), False),
+        # Another file.
+        (_retried(file="test/test_other.py"), False),
+    ],
+)
+def test_a_windows_miss_is_a_flake_when_the_shard_retry_passed_its_file_elsewhere(
+    gh: FakeGh, tmp_path: Path, note: dict[str, Any], flake: bool
+) -> None:
+    win_run(gh, 2, 8, [MISS], date=_day(18))
+    assert run_main(tmp_path) == 0
+    causes.write_notes(tmp_path / "notes.jsonl", [note])
+
+    assert _pass(tmp_path, "--limit", "0") == 0
+
+    row = _windows(tmp_path)[2]
+    assert row["miss"] and not row["rerun_green"] and not row["shared"]
+    assert (row["flake"], row["diff_caused"]) == (flake, not flake)
+    text, cell = summary(tmp_path), "flake" if flake else ""
+    assert f"| #8 | aaaaaaaaaaaa | 2 | {MISS} | unclear | shadow |  | {cell} |" in text
+    assert f"Windows misses caused by the diff: {0 if flake else 1};" in text
+
+
+def test_a_retried_note_clears_no_linux_failure(gh: FakeGh, tmp_path: Path) -> None:
+    failed_run(gh, 4, 6, ["test/test_a.py"], date=_day(18))
+    assert run_main(tmp_path) == 0
+    causes.write_notes(tmp_path / "notes.jsonl", [_retried(file="test/test_a.py")])
+
+    assert _pass(tmp_path, "--limit", "0") == 0
+
+    assert "Misses caused by the diff: 1." in summary(tmp_path)
+
+
+def test_a_retry_row_gives_a_note_only_of_the_repositorys_branch_and_a_test_path() -> None:
+    row = {"nodeid": f"{MISS}::test_one", "branch": "octo/crew:pr-7", "head_sha": "b" * 40}
+    row["created"] = _day(13)
+    # A fork's workflow writes its own record: no fork row is evidence.
+    fork = {**row, "branch": "fork/crew:pr-7"}
+
+    rows = [row, fork, {**row, "branch": None}, {**row, "nodeid": "a|b.py::t"}]
+    notes = causes.retried_notes(rows, "octo/crew")
+
+    assert notes == [_retried()]
+
+
+def test_a_retried_note_is_kept_once_for_as_long_as_a_span_and_the_newest_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old = {**_retried(), "date": causes.stamp(NOW - timedelta(days=91))}
+    kept = {**_retried(), "date": causes.stamp(NOW - timedelta(days=89))}
+
+    assert causes.merge_notes([old, kept, _retried()], [_retried()], NOW) == [kept, _retried()]
+
+    monkeypatch.setattr(causes, "MAX_RETRIED", 1)
+    assert causes.merge_notes([_retried(day=14), _retried()], [], NOW) == [_retried(day=14)]
 
 
 # -- ONE OFF ------------------------------------------------------------------
@@ -636,6 +742,8 @@ BAD_NOTES = {
     "not json": b"<<<<<<<\n",
     "not text": b"\xff\xfe\x00\n",
     "a list": b"[1, 2]\n",
+    "a retried note with no head": json.dumps({**_retried(), "head": None}).encode() + b"\n",
+    "a retried file that is no test path": json.dumps(_retried(file="a|b.py")).encode() + b"\n",
     "another kind": json.dumps({**SPAN, "kind": "run"}).encode() + b"\n",
     "no date": json.dumps({k: v for k, v in SPAN.items() if k != "date"}).encode() + b"\n",
     "a date that is no day": json.dumps({**SPAN, "date": "2026-13-45T00:00:00Z"}).encode() + b"\n",

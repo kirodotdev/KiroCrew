@@ -15,9 +15,9 @@ Three findings, one class each:
   ``stopReason: end_turn`` with no status frame, and the next ordinary turn read
   14577 with the model answering from a summary.
 * goose serves a manual ``/compact`` inside the turn too.  Driven live on goose
-  1.50.1, ``used`` climbed 1529 -> 2453 over three turns, ``/compact`` answered
+  1.61.1, ``used`` climbed 1172 -> 1400 over four turns, ``/compact`` answered
   ``Compaction complete`` and ``end_turn`` with no status frame, and the next
-  ordinary turn read 1749.
+  ordinary turn read 1274.
 * pi looks the same in SOURCE -- pi-acp 0.0.33 dispatches ``/compact`` before any
   model turn and returns the turn itself -- but it could not be driven here, so it
   does not join on the weaker evidence class.  It stays unclassified, which still

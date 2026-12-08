@@ -64,7 +64,7 @@ from kiro_crew.messaging.inbound_spool import InboundRoute, spool_refused_turn
 from kiro_crew.messaging.link import DM_SCOPE_UNIFIED, channel_namespace_of
 from kiro_crew.messaging.renderer import SilentRenderer
 from kiro_crew.messaging.script_hooks import ScriptHookTurn
-from kiro_crew.messaging.session_resume import persisted_session_agent
+from kiro_crew.messaging.session_resume import persisted_session_agent, resumed_bot_allocation
 from kiro_crew.messaging.session_trust import is_session_trusted
 from kiro_crew.messaging.turn_ceiling import TurnCeilingExceeded
 from kiro_crew.parent_turns import note_turn_landed
@@ -124,10 +124,18 @@ async def _run_turn(
     assert self.client is not None, "TelegramDispatcher.client must be set"
     channel_id = f"telegram:{user_id}"
     agent = agent or self._resolve_agent(route)
+    bot_start: dict[str, str] = {}
     if resumed_key is not None:
         persisted = await asyncio.to_thread(persisted_session_agent, self.conv_log, resumed_key)
         if persisted:
             agent = persisted
+            # A chat that runs a Crew Bot starts on the Bot's template under the Bot's
+            # key, as the dashboard starts it; ``agent`` stays its name.
+            bot_start = await asyncio.to_thread(
+                resumed_bot_allocation, self.conv_log, resumed_key, persisted
+            )
+    session_agent = bot_start.get("agent", agent)
+    crew = {"crew_agent": bot_start["crew_agent"]} if bot_start else {}
 
     # Only the owner is asked to approve a tool. Anyone else would be answering
     # their own request, so they get no prompt and the tool is denied.
@@ -235,8 +243,9 @@ async def _run_turn(
             self.sessions,
             session_key,
             start_priority=person_priority(msg.person_origin),
-            agent=agent,
+            agent=session_agent,
             channel_id=channel_id,
+            **crew,
             # "" is the Auto row's stored value; collapse it to None so Auto
             # means "as if never picked". get_or_create gates its own model
             # resolution on `model is None`, so passing "" would skip that
@@ -317,8 +326,9 @@ async def _run_turn(
                 self.sessions,
                 session_key,
                 start_priority=person_priority(msg.person_origin),
-                agent=agent,
+                agent=session_agent,
                 channel_id=channel_id,
+                **crew,
                 model=(None if resumed_key is not None else _pick_before or None),
             )
             turn_chat = (chat_id, got[0])
@@ -341,7 +351,7 @@ async def _run_turn(
         _reprojection = await reproject_unattended_claim(
             self.sessions,
             session_key,
-            running_agent(provider, agent),
+            running_agent(provider, session_agent),
             (provider, is_new, resumed),
             _reclaim,
             _claim_token,
@@ -534,7 +544,7 @@ async def _run_turn(
             ),
             undelivered_watch_key=session_key,
             script_hooks=hook_turn,
-            hook_agent=agent or "",
+            hook_agent=session_agent or "",
             is_new_session=is_new,
         )
         accumulated = await driver.run(full_message)

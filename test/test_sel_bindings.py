@@ -74,6 +74,8 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_initialized": ("data", False, "", ""),
     "_instance": ("data", False, "", ""),
     "_iter_lines_backward": ("function", False, "7a5aa6573f86", "sel_reader"),
+    # The one window walk behind `recent` and `security events --by-type`.
+    "_iter_window_rows": ("function", False, "0e7bda49b4a3", "sel_reader"),
     "_live_identity": ("function", False, "73f46ab0b3bf", "sel_append"),
     "_live_size": ("function", False, "fa6cfecd5574", "sel_append"),
     "_load_or_create_hmac_key": ("function", False, "d535b099352d", "sel_trust_root"),

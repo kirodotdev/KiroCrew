@@ -17,10 +17,10 @@ they read unqualified are that module's, imported here for typing only; this mod
 no other.
 
 The manager fields this module uses. Writes: ``_completion_keep``,
-``_completion_keep_chars``, ``_process_handles``, ``_published_depths``, ``_running_count``,
-``_run_task_owners``, ``_tasks``, ``_teardown_gates``. Reads: ``_admission``, ``_await_report``,
-``_claim_finalize``, ``_default_timeout``, ``_default_turn_limit``, ``_drain_queue``,
-``_effective_turn_limit``, ``_fire_event``, ``_on_event``, ``_record_cost``,
+``_completion_keep_chars``, ``_process_handles``, ``_published_depths``, ``_report_tasks``,
+``_running_count``, ``_run_task_owners``, ``_tasks``, ``_teardown_gates``. Reads: ``_admission``,
+``_await_report``, ``_claim_finalize``, ``_default_timeout``, ``_default_turn_limit``,
+``_drain_queue``, ``_effective_turn_limit``, ``_fire_event``, ``_on_event``, ``_record_cost``,
 ``_release_slot``, ``_retain_process_handles``, ``_run_inner``,
 ``_schedule_cancel_recovery``, ``_sessions``, ``_sessions_under``, ``_shutting_down``,
 ``_sigkill_sessions``, ``_spawn_terminal_report``, ``_taskq_dependency_coordinator``,
@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from ..subagent import (
         _ON_DONE_TIMEOUT,
         _RESET_TIMEOUT,
+        _TEARDOWN_KILL_TIMEOUT,
         _TURN_LIMIT,
         MAX_ERROR_DETAIL_LEN,
         SESSION_NOT_FOUND_GIVE_UP_TEXT,
@@ -171,6 +172,7 @@ async def _teardown_run_session_impl(
             # a popped session with no pid the snapshot never saw is a kill
             # failure, one it saw names no process (see ``_force_reap``).
             reset_kwargs, popped = teardown_capture(self._manager._sessions, session_key)
+            reset_failed = False
             try:
                 await asyncio.wait_for(
                     self._manager._sessions.reset(session_key, **reset_kwargs),
@@ -178,38 +180,64 @@ async def _teardown_run_session_impl(
                 )
             except asyncio.TimeoutError:
                 logger.warning("Subagent %s: reset timed out, force-killing", info.id)
-                fallback_ran = True
-                targets, missing = kill_set(handles, popped, seen=seen)
-                kill_failed = join_failures(
-                    await self._manager._sigkill_sessions(session_key, targets, popped=popped),
-                    missing,
-                )
+                reset_failed = True
             except Exception:
                 logger.exception("Subagent %s: reset failed, force-killing", info.id)
-                fallback_ran = True
+                reset_failed = True
+
+            async def _decide_kill() -> tuple[str | None, bool]:
+                """The kill half: its reported failure or None, and whether the fallback ran."""
                 targets, missing = kill_set(handles, popped, seen=seen)
-                kill_failed = join_failures(
-                    await self._manager._sigkill_sessions(session_key, targets, popped=popped),
-                    missing,
-                )
-            else:
+                if reset_failed:
+                    return (
+                        join_failures(
+                            await self._manager._sigkill_sessions(
+                                session_key, targets, popped=popped
+                            ),
+                            missing,
+                        ),
+                        True,
+                    )
                 # A completed reset (True, or False for a key the reaper had
                 # already popped) is not proof the process is gone; each
                 # handle is asked, and a process still standing gets the
                 # fallback (see ``_force_reap``).
-                targets, missing = kill_set(handles, popped, seen=seen)
                 survivors = [handle for handle in targets if await process_survived_async(handle)]
+                failed: str | None = None
                 if survivors:
                     logger.warning(
                         "Subagent %s: process survived the reset, force-killing", info.id
                     )
-                    fallback_ran = True
-                    kill_failed = await self._manager._sigkill_sessions(
+                    failed = await self._manager._sigkill_sessions(
                         session_key, survivors, popped=popped
                     )
-                if missing:
-                    fallback_ran = True
-                    kill_failed = join_failures(kill_failed, missing)
+                return join_failures(failed, missing), bool(survivors or missing)
+
+            # The WAIT is bounded on its own, so the report's grace covers the
+            # whole teardown; the kill is not. It runs on as a task the manager
+            # holds (``cancel_all()`` drains it), so a handle it has not reached
+            # yet is still signalled. A kill that has not decided by then is a
+            # kill that was not confirmed: recorded below like any failed kill,
+            # which keeps the survivor in orphan reconciliation and hands it to
+            # the next start.
+            kill = asyncio.ensure_future(_decide_kill())
+            self._manager._report_tasks.add(kill)
+            kill.add_done_callback(self._manager._report_tasks.discard)
+            try:
+                kill_failed, fallback_ran = await asyncio.wait_for(
+                    asyncio.shield(kill), timeout=_TEARDOWN_KILL_TIMEOUT
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "Subagent %s: the kill had not decided %.0fs after the reset",
+                    info.id,
+                    _TEARDOWN_KILL_TIMEOUT,
+                )
+                fallback_ran = True
+                kill_failed = (
+                    f"the kill had not decided {_TEARDOWN_KILL_TIMEOUT:.0f}s after the reset; "
+                    "not confirmed"
+                )
             if kill_failed is not None:
                 # Record the LEAKED PROCESS, apart from the run's outcome, BEFORE
                 # the report publishes: the report waits on ``teardown_done``
@@ -298,8 +326,9 @@ def _record_reap_ending_impl(
         if not info.error:
             info.error = f"{info._stop_origin or 'the reaper'} — {unfinished}"
             info._deadline_ending = True
-    if not info.result and info.streaming_text:
-        info.result = info.streaming_text
+    from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+    keep_streamed_partial(info, self._manager)
     info.done = True
     # Terminal done flip on the reap-ending path: arm with it. The reap's
     # report is spawned separately and reaches the consumer only after its
@@ -448,6 +477,9 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
         if not info.reaped and not info.done:
             info.error = f"Timed out after {info.timeout_secs // 60} minutes [{_timeout_context(info, turn_limit=self._manager._effective_turn_limit(info))}]"
             info._deadline_ending = True
+            from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+            keep_streamed_partial(info, self._manager)
             info.done = True
             # Armed HERE, synchronously with the flip -- not left to the
             # report task spawned later. Between this flip and that task's
@@ -528,8 +560,9 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                     info.error = "cancelled"
                 # Preserve whatever streamed before the cancel as a partial
                 # result (delivered with the failure).
-                if not info.result and info.streaming_text:
-                    info.result = info.streaming_text
+                from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+                keep_streamed_partial(info, self._manager)
                 Stats().inc_subagent_failed()
                 if not self._leave_for_next_start_impl(info):
                     self._manager._write_tombstone(info, "cancelled")
@@ -578,8 +611,9 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                 )
                 self._manager._schedule_cancel_recovery(info, reason="context_overflow")
             else:
-                if not info.result and info.streaming_text:
-                    info.result = info.streaming_text
+                from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+                keep_streamed_partial(info, self._manager)
                 detail = _redact(str(exc))[:MAX_ERROR_DETAIL_LEN]
                 if info._context_overflow_retry_used:
                     info.error = f"Dedicated-session recovery also overflowed: {detail}"
@@ -634,8 +668,9 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                 )
                 self._manager._schedule_cancel_recovery(info, reason="session_not_found")
             else:
-                if not info.result and info.streaming_text:
-                    info.result = info.streaming_text
+                from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+                keep_streamed_partial(info, self._manager)
                 detail = _redact(str(exc))[:MAX_ERROR_DETAIL_LEN]
                 if info._session_not_found_retry_used:
                     info.error = f"{SESSION_NOT_FOUND_GIVE_UP_TEXT} {detail}"

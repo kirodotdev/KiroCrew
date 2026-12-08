@@ -66,6 +66,7 @@ from .library import (
     declared_lineage,
 )
 from .registry import (
+    ACTIVE_STATUSES,
     STATUS_CANCELLED,
     STATUS_FAILED,
     STATUS_FINISHED,
@@ -478,6 +479,23 @@ class WorkflowService:
         self._host_streams[run_id] = stream
         return stream
 
+    def _terminal_stream(self, run_id: str) -> Optional[EventStream]:
+        """Take the stream that journals a host run's outcome.
+
+        A run restored ``paused`` can end without a ``rebind``, so this process has
+        no stream cached for it yet. A run that has already ended gets none, so a
+        late second outcome adds no event.
+        """
+        stream = self._host_streams.pop(run_id, None)
+        if stream is not None:
+            return stream
+        handle = self.registry.get(run_id)
+        if handle is None or handle.status not in ACTIVE_STATUSES:
+            return None
+        stream = self._host_stream(run_id)
+        self._host_streams.pop(run_id, None)
+        return stream
+
     async def phase(self, run_id: str, title: str) -> None:
         stream = self._host_stream(run_id)
         if stream is not None:
@@ -575,7 +593,7 @@ class WorkflowService:
         return await self.bind_task(run_id, task, task_id=task_id)
 
     async def finish(self, run_id: str, result: Any) -> None:
-        stream = self._host_streams.pop(run_id, None)
+        stream = self._terminal_stream(run_id)
         if stream is not None:
             await self.registry.record_event_async(
                 run_id,
@@ -584,7 +602,7 @@ class WorkflowService:
         await self.registry.mark_terminal_async(run_id, STATUS_FINISHED, result=result)
 
     async def fail(self, run_id: str, error: str, *, where: str = "host") -> None:
-        stream = self._host_streams.pop(run_id, None)
+        stream = self._terminal_stream(run_id)
         if stream is not None:
             await self.registry.record_event_async(
                 run_id,
@@ -593,7 +611,7 @@ class WorkflowService:
         await self.registry.mark_terminal_async(run_id, STATUS_FAILED, error=error)
 
     async def cancel_host_run(self, run_id: str, reason: str = "cancelled") -> None:
-        stream = self._host_streams.pop(run_id, None)
+        stream = self._terminal_stream(run_id)
         if stream is not None:
             await self.registry.record_event_async(
                 run_id,

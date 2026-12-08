@@ -7,7 +7,7 @@ import { createContext, useContext } from 'react'
 import type { MemoryRecordRef } from '../../../types/memoryEditing'
 
 /** A graph box selection of any size: the list asks the server for the records in it. */
-export type GraphBoxPick = { bbox: string; layout: string; kinds?: string[]; count: number; q?: string }
+export type GraphBoxPick = { bbox: string; layout: string; kinds?: string[]; count: number; q?: string; mode?: 'words' | 'meaning' }
 export type MemoryJump = { refs: string[]; box?: GraphBoxPick; open?: MemoryRecordRef; seq: number }
 export type JumpToMemories = (refs: string[], open?: MemoryRecordRef, box?: GraphBoxPick) => void
 

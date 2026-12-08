@@ -24,7 +24,7 @@
         "list": {}
       }
     },
-    "agent_version": "1.50.1",
+    "agent_version": "1.61.1",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -63,11 +63,6 @@
             "description": "Ask only for sensitive tool calls",
             "name": "smart_approve",
             "value": "smart_approve"
-          },
-          {
-            "description": "Chat only, no tool calls",
-            "name": "chat",
-            "value": "chat"
           }
         ],
         "type": "select"
@@ -124,8 +119,7 @@
       "ids": [
         "auto",
         "approve",
-        "smart_approve",
-        "chat"
+        "smart_approve"
       ]
     },
     "session_id": "goose-session-1"
@@ -170,11 +164,6 @@
             "description": "Ask only for sensitive tool calls",
             "name": "smart_approve",
             "value": "smart_approve"
-          },
-          {
-            "description": "Chat only, no tool calls",
-            "name": "chat",
-            "value": "chat"
           }
         ],
         "type": "select"
@@ -266,11 +255,6 @@
             "description": "Ask only for sensitive tool calls",
             "name": "smart_approve",
             "value": "smart_approve"
-          },
-          {
-            "description": "Chat only, no tool calls",
-            "name": "chat",
-            "value": "chat"
           }
         ],
         "type": "select"
@@ -346,11 +330,6 @@
             "description": "Ask only for sensitive tool calls",
             "name": "smart_approve",
             "value": "smart_approve"
-          },
-          {
-            "description": "Chat only, no tool calls",
-            "name": "chat",
-            "value": "chat"
           }
         ],
         "type": "select"

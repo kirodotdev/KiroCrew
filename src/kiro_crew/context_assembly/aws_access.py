@@ -93,9 +93,14 @@ def _folders_bound() -> bool:
     """Whether ``aws.project_profiles`` binds any folder. A failed read is no."""
     try:
         from kiro_crew.aws_project_profiles import configured_project_profiles
+        from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig
 
-        return bool(configured_project_profiles(KiroCrewConfig.load()))
+        return load_memo.memoized(
+            "context.aws_folders_bound",
+            KiroCrewConfig.load,
+            lambda config: bool(configured_project_profiles(config)),
+        )
     except Exception:  # noqa: BLE001 - a note is never worth a failed turn
         logger.debug("aws.project_profiles unreadable for the AWS note", exc_info=True)
         return False

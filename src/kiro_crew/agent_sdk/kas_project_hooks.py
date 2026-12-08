@@ -1,8 +1,10 @@
-"""A KAS project-only agent's own ``hooks``: whether they run, and the notice state.
+"""A KAS agent the user level does not declare: the spec its ``hooks`` come from,
+whether a project-only agent's hooks run, and the notice state.
 
 Split out of :mod:`kiro_crew.agent_sdk.spec_hooks`, which re-exports the names its
-callers import from there. On a ``cron:`` key, whether they run follows the kind of
-turn the session's batch was projected for: a person's, or a scheduled run's.
+callers import from there. On a ``cron:`` key, whether a project-only agent's hooks
+run follows the kind of turn the session's batch was projected for: a person's, or
+a scheduled run's. A crewmate file's hooks run on every kind.
 """
 
 from __future__ import annotations
@@ -12,39 +14,74 @@ import logging
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from pathlib import Path
 from typing import Any, NamedTuple
 
 logger = logging.getLogger("kiro_crew.agent_sdk.spec_hooks")
 
 
-def _live_bot_owns(agent_id: str) -> bool:
-    """Whether a live Bot's own crewmate file answers *agent_id* before the checkout.
+def kas_handed_mate_file(agent_id: str, work_dir: str | Path | None) -> bool:
+    """Whether KAS is handed *agent_id*'s crewmate-folder file, for a name the user
+    level does not declare.
 
-    The rule the KAS projection applies
-    (``acp.harness.kas_spec_projection._bot_owns_mate_file``): a file a deleted Bot
-    left behind yields to a checkout spec of the same name, so its presence alone
-    must not withhold that folder agent's hooks.
+    A live Bot's own file (``mate_capabilities.binding_is_mate``) answers before the
+    checkout; a file no live Bot owns, such as a deleted Bot's, answers only when
+    *work_dir*'s ``.kiro/agents`` declares no agent of that name. The KAS projection
+    (``acp.harness.kas.resolve_projected_spec``) and Crew's hook reader
+    (:func:`_kas_folder_spec`) both resolve by this rule. Blocking.
     """
     from kiro_crew.acp.kas_agents import agent_spec_absent
+    from kiro_crew.acp.session_mcp import _project_spec_path_for
     from kiro_crew.config.paths import mate_agents_dir
     from kiro_crew.mate_capabilities import binding_is_mate
 
-    return not agent_spec_absent(mate_agents_dir(), agent_id) and binding_is_mate(agent_id)
+    if agent_spec_absent(mate_agents_dir(), agent_id):
+        return False
+    return binding_is_mate(agent_id) or _project_spec_path_for(agent_id, work_dir) is None
+
+
+def _kas_folder_spec(
+    agent_id: str, kas_folder: str | None, kas_checkout: str | None
+) -> tuple[dict[str, Any], str]:
+    """The spec Crew reads *agent_id*'s hooks from when the user level does not declare
+    it, and its origin (``spec_hooks._agent_spec_with_origin``).
+
+    On KAS (*kas_folder*, the session's folder; ``None`` off KAS) the crewmate file
+    the projection is handed (:func:`kas_handed_mate_file`), whose ``hooks`` are the
+    ones that projection kept; else a project-only agent's consented ``hooks`` from
+    *kas_checkout* (:func:`_consented_kas_project_hooks`); else ``{}``. A file that
+    cannot be read raises, so PreToolUse fails closed.
+    """
+    from kiro_crew.acp.kas_agents import load_agent_spec
+
+    # circular import: spec_hooks re-exports this module.
+    from kiro_crew.agent_sdk import spec_hooks
+    from kiro_crew.config.paths import mate_agents_dir
+
+    if kas_folder is not None and kas_handed_mate_file(agent_id, kas_folder):
+        mate_dir = mate_agents_dir()
+        return load_agent_spec(mate_dir, agent_id), spec_hooks._user_dir_origin(mate_dir)
+    if kas_checkout:
+        consented = _consented_kas_project_hooks(agent_id, kas_checkout)
+        if consented is not None:
+            return consented, "project"
+    return {}, "user"
 
 
 def _consented_kas_project_hooks(agent_id: str, checkout: str) -> dict[str, Any] | None:
     """A KAS project-only agent's ``hooks``, when *checkout*'s choice lets them run.
 
     Mirrors the order KAS resolves the agent in (``acp.harness.kas.resolve_projected_spec``):
-    called only when the user level does not declare *agent_id*, and a crewmate's own
-    config of that name wins over the checkout's. Only ``hooks`` is handed back, so no
-    other key of the checkout's spec (``mcpServers`` among them) reaches a reader here.
-    ``None`` when the checkout does not declare the agent or its hooks are off; a
-    declared spec that cannot be read raises, so PreToolUse fails closed.
+    called only when the user level does not declare *agent_id*, and the crewmate file
+    KAS is handed for that name (:func:`kas_handed_mate_file`) wins over the checkout's.
+    Only ``hooks`` is handed back, so no other key of the checkout's spec
+    (``mcpServers`` among them) reaches a reader here. ``None`` when the checkout does
+    not declare the agent or its hooks are off; a declared spec that cannot be read
+    raises, so PreToolUse fails closed.
     """
     from kiro_crew.project_hooks_consent import consented_project_hooks
 
-    if _live_bot_owns(agent_id):
+    if kas_handed_mate_file(agent_id, checkout):
         return None
     # The hooks come from the same read the consent was checked against, never a
     # second one a rewrite could slip other hooks into.
@@ -54,20 +91,30 @@ def _consented_kas_project_hooks(agent_id: str, checkout: str) -> dict[str, Any]
 class KasProjectHooks(NamedTuple):
     """What the session-start notice says about a KAS folder agent's hooks."""
 
-    #: ``""`` (no notice), ``"off"``, ``"on"`` or ``"kiro_cli"``.
+    #: ``""`` (no notice), ``"off"``, ``"on"``, ``"kiro_cli"`` or ``"blocked"`` (turned
+    #: on, but a file could not be read, so the folder's tool calls are refused).
     state: str
-    #: The checkout's agent file the hooks come from.
+    #: Where the hooks come from: the checkout's agent file, ``.kiro/hooks``, or
+    #: both joined by `` and ``.
     path: str = ""
     #: ``(event, command)`` for each hook, as Crew would fire it.
     hooks: tuple[tuple[str, str], ...] = ()
+    #: What could not be read, relative to the folder: on a ``"blocked"`` row, and
+    #: on an ``"off"`` row whose Turn on would block (for the card after the click).
+    blocked_path: str = ""
+    #: The operating system's short reason *blocked_path* does not read, or ``""``.
+    blocked_reason: str = ""
 
 
-def kas_project_hooks_state(agent_id: str, checkout: str | None) -> KasProjectHooks:
+def kas_project_hooks_state(
+    agent_id: str, checkout: str | None, *, hook_files: bool = True
+) -> KasProjectHooks:
     """Whether a KAS session's folder agent carries hooks, whether they run, and which.
 
     ``state`` is ``""`` when *agent_id* is not a project-only agent of *checkout*
     with non-empty ``hooks`` (the user level or a crewmate config declares it, or
-    the folder's spec sets none or cannot be read); else ``"on"`` (the owner turned
+    the folder's spec sets none or cannot be read) and *checkout* has no
+    ``.kiro/hooks/*.json`` hook that would run; else ``"on"`` (the owner turned
     them on in Crew), ``"kiro_cli"`` (they run because kiro-cli trusts the folder),
     or ``"off"``. For the session-start notice, which names the file and lists the
     commands so the owner can read them before turning them on.
@@ -80,21 +127,53 @@ def kas_project_hooks_state(agent_id: str, checkout: str | None) -> KasProjectHo
     from kiro_crew.config.paths import spec_dir_for
     from kiro_crew.project_hooks_consent import SOURCE_KIRO_CLI, hooks_enabled
 
-    if not checkout or not agent_spec_absent(spec_dir_for(agent_id), agent_id):
+    if not checkout:
         return KasProjectHooks("")
-    if _live_bot_owns(agent_id):
-        return KasProjectHooks("")
-    declared, spec = project_agent_spec(agent_id, checkout)
-    if not declared or not isinstance(spec, dict) or not spec.get("hooks"):
-        return KasProjectHooks("")
-    path = _project_spec_path_for(agent_id, checkout)
-    listed = tuple((h.event, h.command) for h in spec_hooks._convert(agent_id, spec)[0])
-    enabled, source = hooks_enabled(checkout)
+    agent_path = ""
+    agent_hooks: tuple[tuple[str, str], ...] = ()
+    if agent_spec_absent(spec_dir_for(agent_id), agent_id) and not kas_handed_mate_file(
+        agent_id, checkout
+    ):
+        declared, spec = project_agent_spec(agent_id, checkout)
+        if declared and isinstance(spec, dict) and spec.get("hooks"):
+            path = _project_spec_path_for(agent_id, checkout)
+            agent_path = str(path) if path else ""
+            agent_hooks = tuple(
+                (h.event, h.command) for h in spec_hooks._convert(agent_id, spec)[0]
+            )
+    from kiro_crew.agent_sdk.project_hook_files import converted_project_hook_files
+    from kiro_crew.project_hooks_consent import folder_gate_state, read_failure_reason
+
+    # ONE read of the folder for the whole answer (state, blocked file, commands),
+    # the decision the gate makes. *hook_files* false: the session's harness does
+    # not fold the .kiro/hooks files in, so none are listed and none block.
+    gate = folder_gate_state(checkout) if hook_files else None
+    files = (
+        tuple((h.event, h.command) for h in converted_project_hook_files(checkout, gate.documents))
+        if gate
+        else ()
+    )
+    blocked = gate.blocked_path if gate else None
+    # A folder whose hooks dir cannot be read lists no files, yet may be blocked.
+    if not agent_hooks and not files and not agent_path:
+        if not blocked:
+            return KasProjectHooks("")
+        return KasProjectHooks(
+            "blocked", ".kiro/hooks", (), blocked, read_failure_reason(checkout, blocked)
+        )
+    both = " and ".join(p for p in (agent_path, ".kiro/hooks" if files else "") if p)
+    hooks = (*agent_hooks, *files)
+    if blocked:
+        return KasProjectHooks(
+            "blocked", both, hooks, blocked, read_failure_reason(checkout, blocked)
+        )
+    enabled, source = (gate.enabled, gate.source) if gate else hooks_enabled(checkout)
     if not enabled:
-        state = "off"
-    else:
-        state = "kiro_cli" if source == SOURCE_KIRO_CLI else "on"
-    return KasProjectHooks(state, str(path) if path else "", listed)
+        would = gate.would_block_path if gate else None
+        reason = read_failure_reason(checkout, would) if would else ""
+        return KasProjectHooks("off", both, hooks, would or "", reason)
+    state = "kiro_cli" if source == SOURCE_KIRO_CLI else "on"
+    return KasProjectHooks(state, both, hooks)
 
 
 #: The session-key prefix of a cron turn's session. A scheduled cron turn never runs
@@ -117,6 +196,20 @@ def person_turn_claim(person: bool) -> Iterator[None]:
         PERSON_TURN.reset(token)
 
 
+def kas_session_folder(provider: object) -> str | None:
+    """A KAS session's own folder, the one its agent was resolved against at spawn
+    (``acp.harness.kas.resolve_projected_spec``): ``""`` when it has none, ``None``
+    off KAS."""
+    # circular import: spec_hooks re-exports this module.
+    from kiro_crew.agent_sdk import spec_hooks
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+
+    if spec_hooks.capabilities_of(provider).backend == ACP_BACKEND_KAS:  # harness-ok: KAS hooks
+        cwd = getattr(provider, "cwd", "")
+        return cwd if isinstance(cwd, str) else ""
+    return None
+
+
 def kas_hook_checkout(provider: object) -> str | None:
     """A KAS session's own folder, the one a project-only agent's hooks may come from.
 
@@ -126,21 +219,19 @@ def kas_hook_checkout(provider: object) -> str | None:
     (``kas_folder_hooks_projected``, recorded by ``KasHarness.record_session_projection``),
     so firing and the stale check follow what the batch was built with, a scheduled
     fire's claim-time check included; only a scheduled run's own firing and in-turn
-    check use the user-level hooks alone, even on a person-kind batch
+    check read no folder agent's hooks, even on a person-kind batch
     (``cron_service.turn_hooks`` passes ``project_hooks=False``).
     """
     # circular import: spec_hooks re-exports this module.
     from kiro_crew.agent_sdk import spec_hooks
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
-    if spec_hooks.capabilities_of(provider).backend == ACP_BACKEND_KAS:  # harness-ok: KAS hooks
-        if spec_hooks.provider_session_key(provider).startswith(
-            CRON_SESSION_KEY_PREFIX
-        ) and not getattr(provider, "kas_folder_hooks_projected", False):
-            return None
-        cwd = getattr(provider, "cwd", "")
-        return cwd if isinstance(cwd, str) and cwd else None
-    return None
+    folder = kas_session_folder(provider)
+    if not folder or (
+        spec_hooks.provider_session_key(provider).startswith(CRON_SESSION_KEY_PREFIX)
+        and not getattr(provider, "kas_folder_hooks_projected", False)
+    ):
+        return None
+    return folder
 
 
 def with_folder_pre_tool_mark(
@@ -196,7 +287,8 @@ async def person_turn_reprojects(
 ) -> bool:
     """Whether a person's turn re-projects *provider*'s scheduled-kind ``cron:`` batch.
 
-    Only when the folder agent has consented hooks now, or a native sub-agent
+    Only when the folder agent or the folder's ``.kiro/hooks`` files have
+    consented hooks now, or a native sub-agent
     target the batch registered is a folder agent with consented PreToolUse hooks
     now, which a person-kind batch leaves out (a user-level agent of the same name
     never resets; a consented spec that cannot be read re-projects, so the turn
@@ -241,6 +333,14 @@ async def person_turn_reprojects(
         if not agent_id or not isinstance(cwd, str) or not cwd:
             return False
         if _consented(agent_id, cwd).get("hooks"):
+            return True
+        from kiro_crew.agent_sdk.project_hook_files import project_hook_files_for_gating
+
+        # The folder's own .kiro/hooks files run only on a person-kind batch too,
+        # and so do the target folder's (a shared runtime's folder can differ).
+        if project_hook_files_for_gating(cwd):
+            return True
+        if target_dir != cwd and project_hook_files_for_gating(target_dir):
             return True
         # The rule a person-kind batch leaves a target out by
         # (``kas_subagent_targets._project_target``).

@@ -122,8 +122,14 @@ async def _scheduled_cadences(request: web.Request, slug: str) -> set[str]:
     return {c for c in (goal_reminder.cadence_of(j) for j in jobs) if c}
 
 
+def _read_public_view(slug: str, member: str) -> dict[str, Any]:
+    """*member*'s goal record as :func:`member_goals.public_view` answers it. File IO."""
+    return member_goals.public_view(member_goals.read_goals(slug, member))
+
+
 async def _view(request: web.Request, slug: str, rec: dict[str, Any]) -> dict[str, Any]:
-    view = member_goals.public_view(rec)
+    # Off the loop: the view scrubs every reading the record holds.
+    view = await asyncio.to_thread(member_goals.public_view, rec)
     # Each switch shows what will actually run: a schedule removed from the
     # Schedule page reads as off, not as a promise nothing keeps.
     live = await _scheduled_cadences(request, slug)
@@ -282,6 +288,7 @@ async def _owner_write(
     fn: Any,
     *,
     extra: Any = None,
+    turned_on: list[str] | None = None,
 ) -> web.Response:
     who = await _owner_member(request, operation, member, write=True)
     if isinstance(who, web.Response):
@@ -297,7 +304,12 @@ async def _owner_write(
         except OSError:
             logger.warning("goal write failed for %r", slug, exc_info=True)
             return _deny(500, "goals_write_failed", "could not save the goal")
-        if not member_goals.has_goal(rec):
+        if turned_on:
+            # An Undo of the last goal's removal turned these check-ins back on.
+            failed = await _sync_or_turn_off(request, slug, member, cfg, rec, turned_on)
+            if failed is not None:
+                return failed
+        elif not member_goals.has_goal(rec):
             # Removing the last goal turns every check-in off; keep the schedules
             # in step with the record as stored, under the same lock as a save.
             await _sync_reminder(request, slug, member, cfg)
@@ -412,10 +424,16 @@ async def api_member_goals_goal_restore(request: web.Request) -> web.Response:
         return body
     goal_id = request.match_info["goal_id"]
 
-    def fn(slug: str, member: str) -> dict[str, Any]:
-        return member_goals.restore_goal(slug, member, goal_id)["record"]
+    turned_on: list[str] = []
 
-    return await _owner_write(request, "members.goals.write", body.get("member"), fn)
+    def fn(slug: str, member: str) -> dict[str, Any]:
+        result = member_goals.restore_goal(slug, member, goal_id)
+        turned_on.extend(result["check_ins"])
+        return result["record"]
+
+    return await _owner_write(
+        request, "members.goals.write", body.get("member"), fn, turned_on=turned_on
+    )
 
 
 async def api_member_goals_key_results(request: web.Request) -> web.Response:
@@ -555,6 +573,40 @@ async def _sync_reminder(request: web.Request, slug: str, member: str, cfg: Kiro
     await goal_reminder.sync_schedule(crons, slug, _label(cfg, member), rec["schedules"])
 
 
+async def _sync_or_turn_off(
+    request: web.Request,
+    slug: str,
+    member: str,
+    cfg: KiroCrewConfig,
+    rec: dict[str, Any],
+    turned_on: list[str],
+) -> web.Response | None:
+    """Sync the schedules, or answer 503 once the switches *turned_on* are off again.
+
+    Called with :func:`_schedule_lock` held, right after the write that turned
+    them on stored *rec*, so no switch shows a check-in nothing will send.
+    """
+    try:
+        await _sync_reminder(request, slug, member, cfg)
+    except Exception:
+        logger.warning("goal check-in schedule failed for %r", slug, exc_info=True)
+        if turned_on:
+            try:
+                await asyncio.to_thread(
+                    member_goals.set_schedules,
+                    slug,
+                    member,
+                    dict.fromkeys(turned_on, False),
+                    expected=rec["schedules"],
+                )
+            except member_goals.GoalError as exc:
+                if exc.code != "changed_meanwhile":
+                    raise
+                # A later schedule write owns these switches now.
+        return _deny(503, "schedule_failed", "the check-in could not be scheduled")
+    return None
+
+
 async def api_member_goals_schedules(request: web.Request) -> web.Response:
     """PUT /api/members/{slug}/goals/schedules — the check-in switches and their timing.
 
@@ -600,25 +652,10 @@ async def api_member_goals_schedules(request: web.Request) -> web.Response:
             return _goal_refusal(exc)
         except member_goals.GoalsUnreadable:
             return _unreadable()
-        try:
-            await _sync_reminder(request, slug, member, cfg)
-        except Exception:
-            logger.warning("goal check-in schedule failed for %r", slug, exc_info=True)
-            turned_on = {c: False for c in member_goals.CADENCES if changes.get(c) is True}
-            if turned_on:
-                try:
-                    await asyncio.to_thread(
-                        member_goals.set_schedules,
-                        slug,
-                        member,
-                        turned_on,
-                        expected=rec["schedules"],
-                    )
-                except member_goals.GoalError as exc:
-                    if exc.code != "changed_meanwhile":
-                        raise
-                    # A later schedule write owns these switches now.
-            return _deny(503, "schedule_failed", "the check-in could not be scheduled")
+        turned_on = [c for c in member_goals.CADENCES if changes.get(c) is True]
+        failed = await _sync_or_turn_off(request, slug, member, cfg, rec, turned_on)
+        if failed is not None:
+            return failed
     return web.json_response(
         {"ok": True, "slug": slug, "member": member, **(await _view(request, slug, rec))}
     )
@@ -681,11 +718,11 @@ async def api_member_self_goals_read(request: web.Request) -> web.Response:
         return who
     sk, slug, member = who
     try:
-        rec = await asyncio.to_thread(member_goals.read_goals, slug, member)
+        view = await asyncio.to_thread(_read_public_view, slug, member)
     except member_goals.GoalsUnreadable:
         return _unreadable()
     _audit(sk, OP_GOAL_READ, "ok", "")
-    return web.json_response({"ok": True, **member_goals.public_view(rec)})
+    return web.json_response({"ok": True, **view})
 
 
 async def api_member_self_key_result(request: web.Request) -> web.Response:
@@ -798,6 +835,7 @@ async def api_member_self_notes(request: web.Request) -> web.Response:
     how it keeps them; the same caller check as the goal tools applies.
     """
     from kiro_crew import member_notes
+    from kiro_crew.dashboard import agent_folders
     from kiro_crew.dashboard.handlers.guide import _audit
 
     who = await _agent_member(request, OP_GOAL_WRITE)
@@ -818,7 +856,7 @@ async def api_member_self_notes(request: web.Request) -> web.Response:
     # a picker hides it as covered by its template, so every picker re-reads it.
     # Best-effort: the write LANDED, and a reconnect re-reads the catalog.
     try:
-        request.app["state"].push_refresh("agents")
+        await agent_folders.announce_briefing(request.app["state"], slug)
     except Exception:
         logger.debug("could not announce the notes write to the agent pickers", exc_info=True)
     return web.json_response({"ok": True, "chars": written})

@@ -3,11 +3,11 @@ import { screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 
 /**
- * Settings → Display: concurrent optimistic saves on the shared
- * ['kirocrewConfig'] key (#6890).
+ * Concurrent optimistic saves on the shared ['kirocrewConfig'] key (#6890).
  *
- * The recency-tint stepper and the Default-shell field PATCH sibling paths of
- * one cached object. With a whole-object onMutate snapshot, a tint save that
+ * The recency-tint stepper (Settings → Chat → Sessions, SessionColorsSettings)
+ * and the Default-shell field (Settings → Display → Terminal) PATCH sibling
+ * paths of one cached object. With a whole-object onMutate snapshot, a tint save that
  * starts BEFORE a shell save and then fails restores a pre-shell snapshot,
  * transiently reverting the in-flight shell save — the live race named in the
  * issue. Both writes now go through the per-path overlay, so a failure only
@@ -98,11 +98,12 @@ vi.mock('../hooks/useSessionPalette', () => ({
 }))
 
 import { DisplayPanel } from '../pages/settings/DisplayPanel'
+import { SessionColorsSettings } from '../pages/settings/SessionColorsSettings'
 
 const TINT_PATH = 'dashboard.recent_tint_count'
 
-/** The tint stepper's own field row — the panel has other steppers (zoom),
- *  so its buttons and value must be queried within this row. */
+/** The tint stepper's own field row — other rows have steppers too, so its
+ *  buttons and value must be queried within this row. */
 const tintField = () => {
   const el = document.querySelector('[data-setting-label="Highlight recent sessions"]')
   expect(el).not.toBeNull()
@@ -110,11 +111,12 @@ const tintField = () => {
 }
 const SHELL_PATH = 'dashboard.terminal.shell'
 
-// Tint lives on the View item, the shell field on Terminal; the optimistic
-// overlay is panel-level, so a save started on one item stays in flight while
-// the rail switches to the other.
-const renderAt = (sub: string) =>
-  renderWithProviders(<DisplayPanel />, { route: `/settings?tab=display&sub=${sub}` })
+// Tint lives in Chat → Sessions, the shell field in Display → Terminal. Both
+// are mounted side by side over one query cache, so a failed tint save's
+// rollback and refetch land while the shell save is still in flight.
+const renderBoth = () =>
+  renderWithProviders(<><SessionColorsSettings /><DisplayPanel /></>, { route: '/settings?tab=display&sub=terminal' })
+const renderTint = () => renderWithProviders(<SessionColorsSettings />, { route: '/settings/chat/sessions' })
 
 function seed(shell: string, tint: number) {
   kirocrewConfigMock.mockImplementation(() =>
@@ -131,7 +133,7 @@ function deferPatchesByPath() {
   return held
 }
 
-describe('DisplayPanel — concurrent tint/shell optimistic saves', () => {
+describe('Session colors tint / Display shell — concurrent optimistic saves', () => {
   beforeEach(() => {
     patchConfigMock.mockReset()
     patchConfigMock.mockImplementation(() => Promise.resolve({}))
@@ -140,7 +142,7 @@ describe('DisplayPanel — concurrent tint/shell optimistic saves', () => {
 
   it("a failed tint save does not revert an in-flight shell save's display", async () => {
     const held = deferPatchesByPath()
-    renderAt('sidebar')
+    renderBoth()
     await waitFor(() => expect(tintField().getByText('3')).toBeInTheDocument())
 
     // Tint save starts FIRST — the direction where a whole-object snapshot
@@ -148,9 +150,6 @@ describe('DisplayPanel — concurrent tint/shell optimistic saves', () => {
     fireEvent.click(tintField().getByLabelText('Increase'))
     await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith(TINT_PATH, 4))
 
-    // Switch to the Terminal item; the held tint PATCH stays in flight because
-    // the mutation and its overlay live on the panel, not the unmounted row.
-    fireEvent.click(screen.getByRole('option', { name: 'Terminal' }))
     const input = (await screen.findByLabelText('Default shell')) as HTMLInputElement
     await waitFor(() => expect(input.value).toBe('/bin/bash'))
 
@@ -178,14 +177,13 @@ describe('DisplayPanel — concurrent tint/shell optimistic saves', () => {
     // …and the value survives the refetch too.
     await waitFor(() => expect(input.value).toBe('/usr/bin/fish'))
 
-    // Back on Sidebar Colors, the failed tint has rolled its own display back to 3.
-    fireEvent.click(screen.getByRole('option', { name: 'Sidebar Colors' }))
+    // The failed tint has rolled its own display back to 3.
     await waitFor(() => expect(tintField().getByText('3')).toBeInTheDocument())
   })
 
   it('the stepper shows the pending count immediately and stacks rapid clicks on it', async () => {
     const held = deferPatchesByPath()
-    renderAt('sidebar')
+    renderTint()
     await waitFor(() => expect(tintField().getByText('3')).toBeInTheDocument())
 
     fireEvent.click(tintField().getByLabelText('Increase'))

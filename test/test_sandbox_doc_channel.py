@@ -292,7 +292,6 @@ def test_the_serving_route_is_on_the_auth_bypass_list() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
 # Behavioural coverage of the two handlers.
 #
 # The guards above read the module's SOURCE text. That catches a deleted flag,
@@ -300,7 +299,6 @@ def test_the_serving_route_is_on_the_auth_bypass_list() -> None:
 # actually travel on a response, that the pop really spends the entry, or that a
 # refused mint leaves the stash as it was. Those are the properties the channel
 # is defended by, so they are exercised here rather than inferred from a grep.
-# ---------------------------------------------------------------------------
 
 
 def _mint_req(payload: object, remote: str = "127.0.0.1") -> MagicMock:

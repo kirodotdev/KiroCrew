@@ -259,16 +259,22 @@ async def test_create_pin_missing_slot_key(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_create_pin_missing_mid(tmp_path):
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param(
+            {"slot_key": "slot-abc", "message_ts": "2026-01-01T00:00:00Z", "role": "user"},
+            id="missing_mid",
+        ),
+        # a non-string slot_key/mid must yield a structured 400, not a 500
+        pytest.param(
+            {"slot_key": 1, "mid": "m-valid", "message_ts": "x"}, id="non_string_fields_return_400"
+        ),
+    ],
+)
+async def test_create_pin_bad_fields(tmp_path, payload):
     async with _client(tmp_path) as client:
-        resp = await client.post(
-            "/api/chat/pins",
-            json={
-                "slot_key": "slot-abc",
-                "message_ts": "2026-01-01T00:00:00Z",
-                "role": "user",
-            },
-        )
+        resp = await client.post("/api/chat/pins", json=payload)
         assert resp.status == 400
         data = await resp.json()
         assert data["code"] == "missing_required_fields"
@@ -588,19 +594,6 @@ async def test_create_pin_redacts_credential_straddling_truncation_boundary(tmp_
         assert len(created["preview"]) <= 200
         assert secret not in state._chat_pins[0]["preview"]
         assert secret[:12] not in state._chat_pins[0]["preview"]
-
-
-@pytest.mark.asyncio
-async def test_create_pin_non_string_fields_return_400(tmp_path):
-    """Non-string slot_key/mid must yield a structured 400, not a 500."""
-    async with _client(tmp_path) as client:
-        resp = await client.post(
-            "/api/chat/pins",
-            json={"slot_key": 1, "mid": "m-valid", "message_ts": "x"},
-        )
-        assert resp.status == 400
-        data = await resp.json()
-        assert data["code"] == "missing_required_fields"
 
 
 @pytest.mark.asyncio

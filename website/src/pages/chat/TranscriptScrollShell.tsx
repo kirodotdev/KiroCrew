@@ -20,6 +20,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import { Loader } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
+import { layoutFormChangePending } from '../../lib/layoutFormTransition'
 import { afterSlide, forgetAfterSlide, holdReadingPosition, markSlideSettling, onReleaseReadingPosition, slideHeld, watchPanelSlide } from '../../utils/panelSlide'
 import { attachUserScrollIntent } from '../../utils/searchScroll'
 import { TranscriptLiveRegion } from './TranscriptLiveRegion'
@@ -253,8 +254,11 @@ export function useTranscriptWidth() {
     // swap commit can measure and its reseed holds the reader. WebKit can lay
     // out a new width before any observer callback reports and publishes it,
     // and a held panel slide publishes at its end with no callback after it.
+    // Nor while a form switch waits for its update: the old form at the new
+    // viewport is a width the pane leaves when the update lands, so the
+    // whole switch stays one transition for the virtualizer's hold.
     const settle = () => {
-      if (publishedBucket(scroller) === bucketWidth(scroller.clientWidth)) measure()
+      if (!layoutFormChangePending() && publishedBucket(scroller) === bucketWidth(scroller.clientWidth)) measure()
       else timer = setTimeout(settle, WIDTH_SETTLE_MS)
     }
     const observer = new ResizeObserver(() => {

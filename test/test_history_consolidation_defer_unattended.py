@@ -71,7 +71,11 @@ def _append_person(log: ConversationLog, key: str = KEY) -> None:
 
 @pytest.fixture
 def setting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Write ``memory.defer_unattended_consolidation`` (None: no key) to a home of its own."""
+    """Write ``memory.defer_unattended_consolidation`` (None: no key) to a home of its own.
+
+    ``memory.lesson_origin_gate`` is written ``off``, since nothing waits under its
+    default ``enforce``; a test that names it overrides that.
+    """
     home = tmp_path / "crew"
     home.mkdir()
     monkeypatch.setenv("KIROCREW_HOME", str(home))
@@ -79,7 +83,8 @@ def setting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     def write(value: bool | None, **other: str) -> None:
         memory = {} if value is None else {"defer_unattended_consolidation": value}
         (home / "config.json").write_text(
-            json.dumps({"memory": {**memory, **other}}), encoding="utf-8"
+            json.dumps({"memory": {"lesson_origin_gate": "off", **memory, **other}}),
+            encoding="utf-8",
         )
 
     return write

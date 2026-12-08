@@ -191,7 +191,7 @@ class TestNormalization:
         caplog.set_level(logging.WARNING, logger="kiro_crew.config.loader")
         cfg = BrowserConfig.from_raw({"choice": None, "live": {"quality": None, "max_fps": None}})
         assert cfg == BrowserConfig()
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == "kiro_crew.config.loader"]
 
 
 class TestRoundTrip:

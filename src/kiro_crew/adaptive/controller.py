@@ -211,6 +211,10 @@ class _StartRecord:
     ok: bool
     attributable: bool
     key: str
+    #: The id ``record_start`` returned for this start.
+    sample_id: int = 0
+    #: The run that owned this start failed with it (``_pair_with_own_start``).
+    paired: bool = False
 
 
 @dataclass
@@ -281,6 +285,8 @@ class AdaptiveController:
         self._policy = AdaptivePolicy(self._params_for(cfg))
         self._apply_enabled_from(cfg)
         self._evidence = _Evidence()
+        #: The last id ``record_start`` handed out.
+        self._start_samples = 0
         self._seen_done: dict[str, bool] = {}
         self._seen_activity: dict[str, float] = {}
         #: The runner lane's cumulative ``settled_ok`` as of the previous tick.
@@ -391,13 +397,24 @@ class AdaptiveController:
 
     def record_start(
         self, duration_ms: float, *, ok: bool, attributable_timeout: bool = False, key: str = ""
-    ) -> None:
+    ) -> int:
         """A session/backend start finished: how long it took and whether it
         timed out for a congestion reason. ``key`` groups starts by PoolKey so
-        the classifier can tell one slow server from a slow host."""
+        the classifier can tell one slow server from a slow host. Returns the
+        sample's id: a run that owned a timed-out start keeps it, so its failure
+        while starting counts once with that start (``_pair_with_own_start``)."""
+        self._start_samples += 1
         self._evidence.starts.append(
-            _StartRecord(self._clock(), float(duration_ms), ok, attributable_timeout, key)
+            _StartRecord(
+                self._clock(),
+                float(duration_ms),
+                ok,
+                attributable_timeout,
+                key,
+                self._start_samples,
+            )
         )
+        return self._start_samples
 
     def record_provider_throttle(self, scope: str) -> None:
         """A typed 429 / throttle from provider ``scope``. Never a host signal."""
@@ -613,6 +630,12 @@ class AdaptiveController:
         finished = len(starts) + len(completed)
         attributable = attributable_starts + attributable_runs
         timeout_rate = attributable / finished if finished else 0.0
+        # A run whose session start failed with its own timed-out start
+        # (``_pair_with_own_start``): the pair counts once while that start is in
+        # the window, and the failure counts on its own after the start has left
+        # it. The rate reads both records.
+        paired = sum(1 for s in starts if s.paired)
+        distinct_timeouts = attributable - paired
         # Non-congestion outcomes (cancels, denials, turn limits) are not the
         # host failing to finish work, so they stay out of the denominator.
         admitted = done_ok + attributable_runs
@@ -686,6 +709,7 @@ class AdaptiveController:
             start_latency_p50_ms=p50,
             start_latency_p95_ms=p95,
             attributable_timeout_rate=timeout_rate,
+            attributable_timeouts=distinct_timeouts,
             completion_rate=completion_rate,
             admitted_in_window=admitted,
             completions=ev.completions_total + self._lane_completions_total,
@@ -915,11 +939,33 @@ class AdaptiveController:
                 self._evidence.completed_at.append((now, kind))
                 if kind == OUTCOME_SUCCESS:
                     self._evidence.completions_total += 1
+                elif kind == OUTCOME_ATTRIBUTABLE:
+                    self._pair_with_own_start(info, now)
             self._seen_done[key] = done
         for stale in [k for k in self._seen_done if k not in live_ids]:
             del self._seen_done[stale]
             self._seen_activity.pop(stale, None)
         return progressing
+
+    def _pair_with_own_start(self, info: Any, now: float) -> None:
+        """Count a run whose session start failed once with its own timed-out start.
+
+        A run keeps the id of the timed-out ``session/new`` its session start failed
+        with (``_timed_out_start_sample``, set by ``acquire_session`` and reset for
+        every execution); a run that got its session keeps none. Only that record
+        pairs, and only while it is in the window; a run without one is a timeout of
+        its own.
+        """
+        own = getattr(info, "_timed_out_start_sample", 0)
+        if not isinstance(own, int) or own <= 0:
+            return
+        since = now - WINDOW_SECS
+        for start in reversed(self._evidence.starts):
+            if start.t < since:
+                return
+            if start.sample_id == own:
+                start.paired = start.attributable
+                return
 
     def _stalled_running(self) -> int:
         agents = getattr(self._manager, "_agents", None)

@@ -31,6 +31,8 @@ vi.mock('../api/client', () => ({
   },
 }))
 // jsdom runs no animation frames reliably, so the erosion resolves at once.
+// The feed import()s it on the first dismissal, so the first wait after a
+// dismiss click allows 5000 ms for that lazy boundary.
 vi.mock('../lib/disintegrate', async importOriginal => ({
   ...await importOriginal<typeof import('../lib/disintegrate')>(),
   disintegrate: (el: HTMLElement | null) => { if (el) el.style.opacity = '0'; return Promise.resolve() },
@@ -139,7 +141,7 @@ describe('NotificationFeed retired approvals', () => {
     const row = page.getByTestId('notif-approval-retired').closest('[data-notif-row]') as HTMLElement
     await waitFor(() => { expect(document.activeElement).toBe(row.querySelector('[data-notif-dismiss]')) })
     fireEvent.click(within(row).getByRole('button', { name: DISMISS() }))
-    await waitFor(() => { expect(store.getState().notifications.items).toEqual([]) })
+    await waitFor(() => { expect(store.getState().notifications.items).toEqual([]) }, { timeout: 5000 })
     // The row is this tab's own copy: it leaves locally, with no request.
     expect(mockDeleteNotification).not.toHaveBeenCalled()
   })
@@ -326,7 +328,7 @@ describe('NotificationFeed retired approvals', () => {
       expect(state.approvalDecisions).toEqual({})
       expect(mockDeleteNotification).not.toHaveBeenCalled()
       fireEvent.click(page.getByRole('button', { name: DISMISS() }))
-      await waitFor(() => { expect(store.getState().notifications.items).toEqual([]) })
+      await waitFor(() => { expect(store.getState().notifications.items).toEqual([]) }, { timeout: 5000 })
       expect(store.getState().notifications.retiredApprovals).toEqual({})
     })
   }
@@ -385,7 +387,7 @@ describe('NotificationFeed retired approvals', () => {
     expect(screen.getByRole('button', { name: DISMISS() }).className).toContain('opacity-80')
     expect(store.getState().notifications.retiredApprovals ?? {}).toEqual({})
     fireEvent.click(screen.getByRole('button', { name: DISMISS() }))
-    await waitFor(() => { expect(store.getState().notifications.items).toEqual([]) })
+    await waitFor(() => { expect(store.getState().notifications.items).toEqual([]) }, { timeout: 5000 })
   })
 
   it('the open approval row leaves its failed-DELETE notice to the detail panel; a closed row and a cron note show it', async () => {
@@ -484,7 +486,7 @@ describe('NotificationFeed retired approvals', () => {
     const store = createTestStore({ notifications: { items: [{ ...approval, acked: true }], retiredApprovals: { '1': true } } as RootState['notifications'] })
     renderWithProviders(<NotificationFeed selectedTs={null} onSelect={() => {}} variant="panel" />, { store })
     fireEvent.click(screen.getByRole('button', { name: DISMISS() }))
-    await waitFor(() => { expect(store.getState().notifications.items).toEqual([]) })
+    await waitFor(() => { expect(store.getState().notifications.items).toEqual([]) }, { timeout: 5000 })
     expect(mockDeleteNotification).not.toHaveBeenCalled()
   })
 
@@ -493,7 +495,7 @@ describe('NotificationFeed retired approvals', () => {
     const store = createTestStore({ notifications: { items: [note] } as RootState['notifications'] })
     renderWithProviders(<NotificationFeed selectedTs={null} onSelect={() => {}} variant="panel" />, { store })
     fireEvent.click(screen.getByRole('button', { name: DISMISS() }))
-    await waitFor(() => { expect(mockDeleteNotification).toHaveBeenCalledWith('9') })
+    await waitFor(() => { expect(mockDeleteNotification).toHaveBeenCalledWith('9') }, { timeout: 5000 })
   })
   it('a stored note whose DELETE fails comes back under the feed clear notice, and its close X tries again', async () => {
     const note: Notification = { kind: 'cron', ts: '7', title: 'Job done', body: 'ok', acked: true }
@@ -503,7 +505,7 @@ describe('NotificationFeed retired approvals', () => {
     fireEvent.click(screen.getByRole('button', { name: DISMISS() }))
     // The close X is a one-note clear, so its failure is the feed's one
     // clear notice, not a second line on the row.
-    expect(await screen.findByRole('alert')).toHaveTextContent(i18nT('components.notifications.notificationFeed.clear_failed'))
+    expect(await screen.findByRole('alert', {}, { timeout: 5000 })).toHaveTextContent(i18nT('components.notifications.notificationFeed.clear_failed'))
     expect(screen.queryByTestId('notif-dismiss-failed')).toBeNull()
     // No decision was made on this row, so nothing may claim one was recorded.
     expect(screen.queryByTestId('notif-decision-recorded')).toBeNull()
@@ -511,7 +513,7 @@ describe('NotificationFeed retired approvals', () => {
     // The erosion is undone, so the row reads as it did.
     expect((screen.getByText(note.title).closest('[data-notif-row]') as HTMLElement).style.opacity).toBe('')
     fireEvent.click(screen.getByRole('button', { name: DISMISS() }))
-    await waitFor(() => { expect(store.getState().notifications.items).toEqual([]) })
+    await waitFor(() => { expect(store.getState().notifications.items).toEqual([]) }, { timeout: 5000 })
     expect(mockDeleteNotification).toHaveBeenCalledTimes(2)
   })
 
@@ -526,7 +528,7 @@ describe('NotificationFeed retired approvals', () => {
     const store = createTestStore({ notifications: { items: [note] } as RootState['notifications'] })
     renderWithProviders(<NotificationFeed selectedTs={null} onSelect={() => {}} variant="panel" />, { store })
     fireEvent.click(screen.getByRole('button', { name: DISMISS() }))
-    await waitFor(() => { expect(mockDeleteNotification).toHaveBeenCalledWith('8') })
+    await waitFor(() => { expect(mockDeleteNotification).toHaveBeenCalledWith('8') }, { timeout: 5000 })
   })
 
   // The feed's own press failed retryably, and a retry from the detail panel

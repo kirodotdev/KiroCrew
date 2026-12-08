@@ -5,6 +5,7 @@ import { Card, CardTitle } from '../../components/ui'
 import SimpleSelect from '../../components/SimpleSelect'
 import ErrorNotice from '../../components/ErrorNotice'
 import { useConfirm } from '../../components/ConfirmDialog'
+import InfoTip from '../../components/InfoTip'
 
 import { i18nT } from '../../i18n/t'
 import { fmtBytes, fmtDateTime, fmtList, fmtNumber } from '../../i18n/format'
@@ -639,62 +640,73 @@ export default function PortabilityTab() {
             ? i18nT('pages.overview.portabilityTab.download_memory_only_description')
             : i18nT('pages.overview.portabilityTab.download_all_settings_memory_skills_crons_and_le')}
         </p>
-        <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px]">
-          <input
-            type="checkbox"
-            aria-label={i18nT('pages.overview.portabilityTab.export_memory_only')}
-            className="h-4 w-4 shrink-0 accent-accent"
-            checked={memoryOnly}
-            disabled={exportStatus.type === 'loading'}
-            aria-describedby="portability-memory-only-hint"
-            onChange={event => {
-              setMemoryOnly(event.target.checked)
-              if (event.target.checked) setIncludeChats(false)
-            }}
-          />
-          {i18nT('pages.overview.portabilityTab.export_memory_only')}
-        </label>
-        <p id="portability-memory-only-hint" className="text-text text-[12px] mb-3">
-          {i18nT('pages.overview.portabilityTab.export_memory_only_hint')}
-        </p>
+        <div className="flex items-center gap-1.5">
+          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[13px]">
+            <input
+              type="checkbox"
+              aria-label={i18nT('pages.overview.portabilityTab.export_memory_only')}
+              className="h-4 w-4 shrink-0 accent-accent"
+              checked={memoryOnly}
+              disabled={exportStatus.type === 'loading'}
+              onChange={event => {
+                setMemoryOnly(event.target.checked)
+                if (event.target.checked) setIncludeChats(false)
+              }}
+            />
+            {i18nT('pages.overview.portabilityTab.export_memory_only')}
+          </label>
+          <InfoTip text={i18nT('pages.overview.portabilityTab.export_memory_only_hint')} />
+        </div>
         {/* A memory export never carries chats: the box stays visible but off,
             and says why, so it does not vanish or come back ticked on its own. */}
-        <label className={`flex min-h-11 items-center gap-2 text-[13px] ${memoryOnly ? 'cursor-not-allowed text-muted' : 'cursor-pointer'}`}>
-          <input
-            type="checkbox"
-            aria-label={i18nT('pages.overview.portabilityTab.include_chat_history')}
-            className="h-4 w-4 shrink-0 accent-accent"
-            checked={includeChats && !memoryOnly}
-            disabled={memoryOnly || exportStatus.type === 'loading'}
-            aria-describedby="portability-include-chats-hint"
-            onChange={event => setIncludeChats(event.target.checked)}
-          />
-          {i18nT('pages.overview.portabilityTab.include_chat_history')}
-        </label>
-        <p id="portability-include-chats-hint" className="text-text text-[12px] mb-3">
-          {memoryOnly
+        <div className="flex items-center gap-1.5">
+          <label className={`flex min-h-11 items-center gap-2 text-[13px] ${memoryOnly ? 'cursor-not-allowed text-muted' : 'cursor-pointer'}`}>
+            <input
+              type="checkbox"
+              aria-label={i18nT('pages.overview.portabilityTab.include_chat_history')}
+              className="h-4 w-4 shrink-0 accent-accent"
+              checked={includeChats && !memoryOnly}
+              disabled={memoryOnly || exportStatus.type === 'loading'}
+              aria-describedby={memoryOnly ? undefined : 'portability-include-chats-hint'}
+              onChange={event => setIncludeChats(event.target.checked)}
+            />
+            {i18nT('pages.overview.portabilityTab.include_chat_history')}
+          </label>
+          <InfoTip text={memoryOnly
             ? i18nT('pages.overview.portabilityTab.include_chat_history_memory_hint')
-            : i18nT('pages.overview.portabilityTab.include_chat_history_hint')}
-        </p>
+            : i18nT('pages.overview.portabilityTab.include_chat_history_tip')} />
+        </div>
+        {/* What leaves the machine with the chats stays on screen. */}
+        {!memoryOnly && (
+          <p id="portability-include-chats-hint" className="text-text text-[12px] mb-3">
+            {i18nT('pages.overview.portabilityTab.include_chat_history_hint')}
+          </p>
+        )}
         {/* Off by default, and never part of a memory export. */}
-        <label className={`flex min-h-11 items-center gap-2 text-[13px] ${memoryOnly ? 'cursor-not-allowed text-muted' : 'cursor-pointer'}`}>
-          <input
-            type="checkbox"
-            data-testid="portability-include-agent-templates"
-            aria-label={i18nT('pages.overview.portabilityTab.include_agent_templates')}
-            className="h-4 w-4 shrink-0 accent-accent"
-            checked={includeTemplates && !memoryOnly}
-            disabled={memoryOnly || exportStatus.type === 'loading'}
-            aria-describedby="portability-include-templates-hint"
-            onChange={event => setIncludeTemplates(event.target.checked)}
-          />
-          {i18nT('pages.overview.portabilityTab.include_agent_templates')}
-        </label>
-        <p id="portability-include-templates-hint" className="text-text text-[12px] mb-3">
-          {memoryOnly
+        <div className="flex items-center gap-1.5">
+          <label className={`flex min-h-11 items-center gap-2 text-[13px] ${memoryOnly ? 'cursor-not-allowed text-muted' : 'cursor-pointer'}`}>
+            <input
+              type="checkbox"
+              data-testid="portability-include-agent-templates"
+              aria-label={i18nT('pages.overview.portabilityTab.include_agent_templates')}
+              className="h-4 w-4 shrink-0 accent-accent"
+              checked={includeTemplates && !memoryOnly}
+              disabled={memoryOnly || exportStatus.type === 'loading'}
+              aria-describedby={memoryOnly ? undefined : 'portability-include-templates-hint'}
+              onChange={event => setIncludeTemplates(event.target.checked)}
+            />
+            {i18nT('pages.overview.portabilityTab.include_agent_templates')}
+          </label>
+          <InfoTip text={memoryOnly
             ? i18nT('pages.overview.portabilityTab.include_agent_templates_memory_hint')
-            : i18nT('pages.overview.portabilityTab.include_agent_templates_hint')}
-        </p>
+            : i18nT('pages.overview.portabilityTab.include_agent_templates_tip')} />
+        </div>
+        {/* Which secrets are blanked and which are copied stays on screen. */}
+        {!memoryOnly && (
+          <p id="portability-include-templates-hint" className="text-text text-[12px] mb-3">
+            {i18nT('pages.overview.portabilityTab.include_agent_templates_hint')}
+          </p>
+        )}
         <div className="flex items-center gap-3">
           <button
             {...uiLocation('backup.export')}
@@ -740,25 +752,24 @@ export default function PortabilityTab() {
         </p>
         {/* Above the Import button, so the option is read before the commit.
             Under Replace the box is off and looks it, like the export's chat box. */}
-        <label className={`flex min-h-11 items-center gap-2 text-[13px] ${
-          previewMemoryOnly || mode === 'replace' ? 'cursor-not-allowed' : 'cursor-pointer'
-        } ${mode === 'replace' && !previewMemoryOnly ? 'text-muted' : ''}`}>
-          <input
-            type="checkbox"
-            aria-label={i18nT('pages.overview.portabilityTab.import_memory_only')}
-            className="h-4 w-4 shrink-0 accent-accent"
-            checked={memoryImport && effectiveMode === 'merge'}
-            disabled={previewMemoryOnly || mode === 'replace' || importStatus.type === 'loading'}
-            aria-describedby="portability-import-memory-only-hint"
-            onChange={event => setImportMemoryOnly(event.target.checked)}
-          />
-          {i18nT('pages.overview.portabilityTab.import_memory_only')}
-        </label>
-        <p id="portability-import-memory-only-hint" className="text-text text-[12px] mb-3">
-          {previewMemoryOnly
+        <div className="flex items-center gap-1.5 mb-3">
+          <label className={`flex min-h-11 items-center gap-2 text-[13px] ${
+            previewMemoryOnly || mode === 'replace' ? 'cursor-not-allowed' : 'cursor-pointer'
+          } ${mode === 'replace' && !previewMemoryOnly ? 'text-muted' : ''}`}>
+            <input
+              type="checkbox"
+              aria-label={i18nT('pages.overview.portabilityTab.import_memory_only')}
+              className="h-4 w-4 shrink-0 accent-accent"
+              checked={memoryImport && effectiveMode === 'merge'}
+              disabled={previewMemoryOnly || mode === 'replace' || importStatus.type === 'loading'}
+              onChange={event => setImportMemoryOnly(event.target.checked)}
+            />
+            {i18nT('pages.overview.portabilityTab.import_memory_only')}
+          </label>
+          <InfoTip text={previewMemoryOnly
             ? i18nT('pages.overview.portabilityTab.archive_memory_only')
-            : i18nT('pages.overview.portabilityTab.import_memory_only_hint')}
-        </p>
+            : i18nT('pages.overview.portabilityTab.import_memory_only_hint')} />
+        </div>
         <div className="flex items-center gap-3 flex-wrap">
           <label {...uiLocation('backup.import-file')} htmlFor="portability-import-file" className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-[13px] font-semibold font-body bg-bg-elevated border border-border transition-colors ${checking ? 'cursor-not-allowed opacity-60' : 'cursor-pointer hover:border-accent'}`}>
             <Upload size={14} />

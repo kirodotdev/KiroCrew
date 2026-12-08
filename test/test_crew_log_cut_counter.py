@@ -48,9 +48,7 @@ def _isolated_home(tmp_path, _floor_monkeypatch: pytest.MonkeyPatch):
     crew_log.forget_slot_folds()
 
 
-# --------------------------------------------------------------------------- #
 # helpers
-# --------------------------------------------------------------------------- #
 
 
 def _a_completed_cut(directory) -> None:
@@ -182,9 +180,7 @@ def _warm(units: "tuple[str, ...]") -> str:
     )
 
 
-# --------------------------------------------------------------------------- #
 # the hazard: a committed seq really is reused, with other bytes
-# --------------------------------------------------------------------------- #
 
 
 def test_the_orphan_group_repair_reuses_a_committed_seq_with_other_bytes():
@@ -259,9 +255,7 @@ def test_a_rolled_back_append_reuses_a_committed_seq_with_other_bytes(monkeypatc
     assert json.loads(after[2])["data"]["call_id"] == "THE-RETRY"
 
 
-# --------------------------------------------------------------------------- #
 # the counter
-# --------------------------------------------------------------------------- #
 
 
 def test_a_new_log_starts_its_cut_counter_at_zero():
@@ -352,9 +346,7 @@ def test_the_counter_is_not_a_segment_and_is_not_walked_as_one():
     assert (_dir(UNIT) / crew_log_store._CUTS_FILE).is_file()
 
 
-# --------------------------------------------------------------------------- #
 # what the reader does with it
-# --------------------------------------------------------------------------- #
 
 
 def _digest_calls(monkeypatch) -> "list[int]":
@@ -464,9 +456,7 @@ def test_a_deleted_counter_folds_cold_rather_than_continuing():
     ]
 
 
-# --------------------------------------------------------------------------- #
 # warm equals cold across the real recovery paths
-# --------------------------------------------------------------------------- #
 
 
 def test_a_warm_read_across_a_real_orphan_group_repair_equals_a_cold_fold():
@@ -536,9 +526,7 @@ def _rewrite_in_place(unit_id: str, find: str, replace: str) -> None:
     path.write_bytes(blob.replace(find.encode(), replace.encode()))
 
 
-# --------------------------------------------------------------------------- #
 # the narrowing this trades for the speed, stated rather than left implied
-# --------------------------------------------------------------------------- #
 
 
 def test_an_uncounted_in_place_rewrite_is_served_warm_on_a_counter_bearing_unit():
@@ -599,9 +587,7 @@ def test_an_uncounted_in_place_rewrite_is_still_caught_on_a_unit_with_no_counter
     ]
 
 
-# --------------------------------------------------------------------------- #
 # the on-disk savepoint settles its prefix the same way
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture
@@ -758,9 +744,7 @@ def test_a_log_with_no_counter_still_gets_a_digest_witness(_cheap_writes):
     assert _after_a_restart(units) == _cold(units), "and it resumes from that witness"
 
 
-# --------------------------------------------------------------------------- #
 # the counter brackets a cut, so no reading spans one
-# --------------------------------------------------------------------------- #
 
 
 def test_a_reader_that_samples_mid_cut_is_told_nothing_rather_than_a_matchable_count():
@@ -940,9 +924,7 @@ def test_a_savepoint_cannot_be_written_or_admitted_from_a_mid_cut_reading(_cheap
     )
 
 
-# --------------------------------------------------------------------------- #
 # no value is issued twice, so a held count can only mean the state it came from
-# --------------------------------------------------------------------------- #
 
 
 def test_a_cut_after_an_interrupted_one_never_re_issues_the_count_it_left(_cheap_writes):
@@ -1012,9 +994,7 @@ def test_a_cut_after_a_lost_counter_starts_past_every_count_it_could_have_issued
     assert savepoint_module._cuts_admit(handle, 2) is False, "and so was 2"
 
 
-# --------------------------------------------------------------------------- #
 # the counter is durable before the bytes move, or the cut does not happen
-# --------------------------------------------------------------------------- #
 
 
 def test_publishing_the_counter_forces_out_the_directory_that_names_it(monkeypatch):
@@ -1079,9 +1059,7 @@ def test_a_cut_outlives_a_directory_that_cannot_be_synced(monkeypatch):
     ]
 
 
-# --------------------------------------------------------------------------- #
 # a cut that cannot be accounted for is an unknown outcome, not a refusal
-# --------------------------------------------------------------------------- #
 
 
 def test_a_rollback_that_cannot_account_for_its_cut_is_retryable_not_a_refusal(monkeypatch):

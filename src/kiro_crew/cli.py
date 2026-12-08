@@ -69,6 +69,7 @@ from kiro_crew.config.loader import (  # noqa: F401
     build_provider_factory,
 )
 from kiro_crew.config.paths import _default_home, _legacy_home  # noqa: F401
+from kiro_crew.config.superseded_defaults import hold_auto_adoption
 from kiro_crew.constants import (  # noqa: F401
     BANNER,
     MIN_NODE_VERSION,
@@ -81,12 +82,7 @@ from kiro_crew.crash_guard import install as _install_crash_guard
 from kiro_crew.dashboard.loop_watchdog import disarm_inherited_alarm
 from kiro_crew.env import git_build_info
 from kiro_crew.gateway_lock import LIVE_HOLDER_EXIT_CODE, GatewayLock, GatewayLockError
-from kiro_crew.history import ConversationLog, HistoryConsolidator  # noqa: F401
-from kiro_crew.knowledge import store as knowledge_store  # noqa: F401
-from kiro_crew.knowledge.dedup import dedup_sweep  # noqa: F401
-from kiro_crew.knowledge.store import KnowledgeStore  # noqa: F401
 from kiro_crew.log_redaction import install_log_redaction  # noqa: F401
-from kiro_crew.memory import MemoryStore  # noqa: F401
 from kiro_crew.platform import (  # noqa: F401
     PlatformCompositionError,
     boot_platform,
@@ -96,10 +92,7 @@ from kiro_crew.platform_compat_offloop_spawn import gateway_loop_factory
 from kiro_crew.preflight import run_preflight_checks
 from kiro_crew.project_dir import PROJECT_MARKERS, detect_project_dir
 from kiro_crew.seed import seed_cmd
-from kiro_crew.sel import sel  # noqa: F401
 from kiro_crew.service.live_target import maybe_reexec
-from kiro_crew.session import SessionManager  # noqa: F401
-from kiro_crew.skills import SkillsLoader  # noqa: F401
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 # The owners bind this same logger by name; ``__name__`` is ``__main__`` under
@@ -322,6 +315,8 @@ def _exit_on_pending_save(entry: Callable[[], None]) -> Callable[[], None]:
         except PendingEditBlocksSave as exc:
             print(f"❌ {exc}", file=sys.stderr)
             raise SystemExit(1) from None
+        finally:
+            hold_auto_adoption(False)  # ``config defaults`` holds it for its own run
 
     return run
 
@@ -602,6 +597,7 @@ def main() -> None:
     cli_parser_gateway.register_sandbox_parser(sub)
     cli_parser_gateway.register_kas_parser(sub)
     cli_parser_admin.register_cloud_parser(sub)
+    cli_parser_admin.register_crew_bundle_parser(sub)
     cli_parser_gateway.register_logs_parser(sub)
     cli_parser_gateway.register_token_parser(sub)
     cli_parser_gateway.register_open_parser(sub)
@@ -797,6 +793,12 @@ def main() -> None:
         from kiro_crew.config.validation import prime_extension_config_keys
 
         prime_extension_config_keys()
+    if args.command == "config" and args.config_action == "defaults" and not args.adopt:
+        # Where the auto-adopting superseded defaults are answered by name: no load
+        # before ``--keep`` or the listing may adopt one, or restamp the file
+        # (released by ``run``). ``--adopt`` writes, and its write restamps the file,
+        # so its boot load adopts every row first, as any other command's does.
+        hold_auto_adoption()
     _setup_cli_logging(args.command, args.verbose)
     platform_compat.log_malloc_arena_cap(arena_cap)
 
@@ -878,14 +880,18 @@ def main() -> None:
     # A member store written before member identities existed cannot be resolved
     # until its identity is published, and no command can do it later: the
     # resolvers refuse the store outright. So every CLI command runs it here, in
-    # the sync prologue, BEFORE it resolves a member. Three commands are exempt:
+    # the sync prologue, BEFORE it resolves a member. Four commands are exempt:
     # `gateway`, whose boot path admits no new work (the dashboard socket must
     # accept requests first) and which runs the same repair in its post-readiness
     # memory worker instead; `doctor`, the read-only triage command, which
-    # reports the same stores; and the mcp-* stdio servers, children of a gateway
-    # that already ran it. A no-op scan of the loaded config when there is
-    # nothing to repair; never raises.
-    if args.command not in ("gateway", "doctor") and not args.command.startswith("mcp-"):
+    # reports the same stores; `security report`, which writes only its own
+    # evidence file and so must not rewrite the config first; and the mcp-*
+    # stdio servers, children of a gateway that already ran it. A no-op scan of
+    # the loaded config when there is nothing to repair; never raises.
+    is_security_report = args.command == "security" and args.sec_action == "report"
+    if args.command not in ("gateway", "doctor") and not (
+        args.command.startswith("mcp-") or is_security_report
+    ):
         from kiro_crew.memory_stores import repair_legacy_member_stores
 
         repair_legacy_member_stores()
@@ -1232,7 +1238,9 @@ def main() -> None:
 
         _policy(args)
     elif args.command == "knowledge":
-        sys.exit(_knowledge(args))
+        from kiro_crew.cli_knowledge import _knowledge as knowledge_command
+
+        sys.exit(knowledge_command(args))
     elif args.command == "secrets":
         # Dispatch through the module-level `importlib` rather than a
         # function-local `from kiro_crew.cli_commands import …`: the latter trips
@@ -1327,7 +1335,14 @@ def main() -> None:
 
         sys.exit(kas_cmd(args))
     elif args.command == "cloud":
-        sys.exit(handle_cloud(args))
+        try:
+            sys.exit(handle_cloud(args))
+        finally:  # a verb can also end in sys.exit(1)
+            print_cloud_held_back_line()
+    elif args.command == "crew-bundle":
+        from kiro_crew.crew_packaging.build import main as crew_bundle_main
+
+        sys.exit(crew_bundle_main(args.crew_bundle_args, prog="kirocrew crew-bundle"))
     elif args.command == "logs":
         from kiro_crew.cli_server import _logs_cmd
 
@@ -1364,7 +1379,9 @@ def main() -> None:
 
         _usage_report(args)
     elif args.command == "consolidate":
-        _consolidate_cmd(args)
+        from kiro_crew.cli_knowledge import _consolidate_cmd as consolidate_command
+
+        consolidate_command(args)
     elif args.command == "config":
         _config_cmd(args)
     elif args.command == "perf":
@@ -1436,10 +1453,10 @@ from kiro_crew.cli_gateway_boot import (  # noqa: E402
     _resolve_gateway_args,
 )
 from kiro_crew.cli_jail import _JAILED_COMMANDS, _jail_reexec_gate  # noqa: E402
-from kiro_crew.cli_knowledge import _consolidate_cmd, _knowledge  # noqa: E402
 from kiro_crew.cli_logging import (  # noqa: E402
     _setup_cli_logging,
     _start_gateway_log_after_lock,
+    print_cloud_held_back_line,
     print_doctor_held_back_line,
 )
 from kiro_crew.cli_perf import perf_cmd, register_perf_parser  # noqa: E402
@@ -1466,11 +1483,25 @@ _OWNERS = (
     "kiro_crew.cli_gateway_boot",
     "kiro_crew.cli_knowledge",
 )
+#: Lazy owner -> every name it binds. Only ``knowledge`` and ``consolidate`` run its code,
+#: and its imports (history, session, memory, the knowledge store) cost about 240 ms, so
+#: it loads on the first read or write of one of these names instead of on every start.
+_LAZY_OWNERS = {
+    "kiro_crew.cli_knowledge": (
+        "ConversationLog HistoryConsolidator KiroCrewConfig KnowledgeStore MemoryStore"
+        " SessionManager SkillsLoader _PEER_LEASE_POLL_SECS _consolidate_cmd _knowledge"
+        " _knowledge_stats _lease_holder_is_live asyncio build_provider_factory config_dir"
+        " dedup_sweep display_width json knowledge_store logger logging sel sys time"
+    ).split(),
+}
 for _owner in _OWNERS:
-    importlib.import_module(_owner)
+    if _owner not in _LAZY_OWNERS:
+        importlib.import_module(_owner)
 #: Name the facade serves but does not bind -> the owner that answers a read of it.
 _EXPORTS: dict[str, str] = {}
-_EXPORTS.update(_facade_mirror.install(sys.modules[__name__], _OWNERS, excluded=()).served)
+_EXPORTS.update(
+    _facade_mirror.install(sys.modules[__name__], _OWNERS, excluded=(), lazy=_LAZY_OWNERS).served
+)
 sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: every public name of the unsplit module's namespace.
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
@@ -1482,7 +1513,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _child_argv,
         _refuse_unjailed,
     )
-    from kiro_crew.cli_knowledge import _PEER_LEASE_POLL_SECS, _knowledge_stats  # noqa: F401
+    from kiro_crew.cli_knowledge import (  # noqa: F401
+        _PEER_LEASE_POLL_SECS,
+        _consolidate_cmd,
+        _knowledge,
+        _knowledge_stats,
+    )
     from kiro_crew.cli_logging import (  # noqa: F401
         _CONSOLE_DRAIN_TIMEOUT,
         _CONSOLE_OFF_LOOP_COMMANDS,
@@ -1500,11 +1536,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CliLogQueueHandler,
         _ConsoleQueueHandler,
         _ConsoleQueueListener,
-        _DoctorConsoleFilter,
+        _CountingConsoleFilter,
         _fd_is_regular_file,
         _fd_targets_file,
         _FdTrackingRotatingFileHandler,
         _forget_at_shutdown,
+        _held_back_by,
         _kept_on_console,
         _move_console_echo_off_loop,
         _own_stream,
@@ -1518,5 +1555,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         drain_log_queue_before_hard_exit,
     )
     from kiro_crew.config.paths import peek_data_home  # noqa: F401
+    from kiro_crew.history import ConversationLog, HistoryConsolidator  # noqa: F401
     from kiro_crew.history_consolidation import _lease_holder_is_live  # noqa: F401
+    from kiro_crew.knowledge import store as knowledge_store  # noqa: F401
+    from kiro_crew.knowledge.dedup import dedup_sweep  # noqa: F401
+    from kiro_crew.knowledge.store import KnowledgeStore  # noqa: F401
+    from kiro_crew.memory import MemoryStore  # noqa: F401
     from kiro_crew.messaging.tables import display_width  # noqa: F401
+    from kiro_crew.sel import sel  # noqa: F401
+    from kiro_crew.session import SessionManager  # noqa: F401
+    from kiro_crew.skills import SkillsLoader  # noqa: F401

@@ -326,8 +326,8 @@ describe('ChatEmbed', () => {
     })
 
     it('caps the auto-grow at composerMaxHeight when a fixed-height host passes one', async () => {
-      // A host that boxes the embed at a fixed height (IncidentChat's 420px
-      // panel) cannot afford the shared 240px cap: a maxed-out draft would take
+      // A host that boxes the embed at a fixed height (an incident chat in a
+      // 420px panel) cannot afford the shared 240px cap: a maxed-out draft would take
       // more than half the box. The prop is forwarded to the draft hook as its
       // cap; the resting size is the element's own CSS floor and is not touched.
       await act(async () => {

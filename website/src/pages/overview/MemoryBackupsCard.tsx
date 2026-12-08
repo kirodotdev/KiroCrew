@@ -4,6 +4,7 @@ import { Trans } from 'react-i18next'
 import { HardDriveDownload, RotateCcw, Save, ShieldAlert } from 'lucide-react'
 import { api } from '../../api/client'
 import { Card, CardTitle, Btn, EmptyState } from '../../components/ui'
+import InfoTip from '../../components/InfoTip'
 import { SettingsLink } from '../../components/SettingsLink'
 import { fmtBytes, fmtNumber, fmtDateTime, fmtDateTimeNumeric } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
@@ -125,8 +126,7 @@ export default function MemoryBackupsCard({ store, privateMemory = false }: { st
 
   return (
     <Card>
-      <CardTitle>{i18nT('pages.overview.memoryBackupsCard.backups')}</CardTitle>
-      {privateMemory && <p className="mb-3 text-[13px] text-muted">{i18nT('memoryV2.backup_contents')}</p>}
+      <CardTitle>{i18nT('pages.overview.memoryBackupsCard.backups')} {privateMemory && <InfoTip text={i18nT('memoryV2.backup_contents')} />}</CardTitle>
       {rows.length > 0 && <p className="mb-3 text-[13px] text-muted">{i18nT('memoryV2.restore_preserves_current')}</p>}
       <div className="flex gap-2 items-center flex-wrap mb-2">
         <Btn onClick={() => backUpNow.mutate()} disabled={backUpNow.isPending}>

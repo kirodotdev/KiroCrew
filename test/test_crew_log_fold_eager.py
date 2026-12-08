@@ -91,9 +91,7 @@ def _saved(handle: CrewLog, names: tuple[str, ...]) -> None:
         assert path.exists(), f"the fixture must earn a savepoint for {name}"
 
 
-# --------------------------------------------------------------------------- #
 # 1. The version is the fold's own
-# --------------------------------------------------------------------------- #
 
 
 def test_every_fold_declares_its_own_state_version():
@@ -176,9 +174,7 @@ def test_bumping_one_folds_version_retires_only_that_folds_savepoint(monkeypatch
     assert "status" not in resumed.checkpoints, "status moved version, so its savepoint retired"
 
 
-# --------------------------------------------------------------------------- #
 # 2. An eager fold must be selective
-# --------------------------------------------------------------------------- #
 
 
 def test_an_eager_fold_must_declare_what_affects_it():
@@ -231,9 +227,7 @@ def test_every_fold_with_a_warm_path_is_eager_and_the_rest_say_why_not():
     assert not lazy & set(crew_log.EAGER_FOLD_NAMES)
 
 
-# --------------------------------------------------------------------------- #
 # 3. The fold advances off the append path
-# --------------------------------------------------------------------------- #
 
 
 def test_an_emitted_entry_advances_an_eager_fold_with_no_reader():
@@ -1181,9 +1175,7 @@ def test_a_stop_wakes_the_parked_worker_instead_of_waiting_out_its_poll(monkeypa
     )
 
 
-# --------------------------------------------------------------------------- #
 # 4. Eager is the DEFAULT, and lazy is an exception that has to say why
-# --------------------------------------------------------------------------- #
 
 
 def test_every_fold_is_eager_or_carries_a_reason_to_be_lazy():
@@ -1250,9 +1242,7 @@ def test_status_and_class_declare_the_whole_vocabulary_rather_than_none():
         )
 
 
-# --------------------------------------------------------------------------- #
 # 5. The push: an advanced fold reaches a listener with a value and a revision
-# --------------------------------------------------------------------------- #
 
 
 def _subscribe_slot_events(sink: list) -> None:

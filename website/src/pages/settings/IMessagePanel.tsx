@@ -208,9 +208,6 @@ export function IMessagePanel() {
             <h3 className="text-[15px] font-semibold text-text-strong">{CHANNEL_NAME}</h3>
             <StatusBadge config={data} />
           </div>
-          <p className="text-[12px] text-muted mt-1">
-            {i18nT('pages.settings.iMessagePanel.tagline')}
-          </p>
           {/* No hand-off: the unsaved `draft` (allowed_handles, db_path, service,
               session folder) lives in this panel's local state — navigating to
               the chat would discard it. */}

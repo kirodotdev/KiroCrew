@@ -60,11 +60,9 @@ class _LoopbackServer(ThreadingHTTPServer):
         self.server_port = int(port)
 
 
-# ---------------------------------------------------------------------------
 # 1. SigV4 against AWS's canonical test vector (get-vanilla from the AWS SDK
 #    test suite), but with service `bedrock` to pin exactly what this proxy
 #    signs. The vector's known key/date/region make the signature reproducible.
-# ---------------------------------------------------------------------------
 
 
 def test_sigv4_signing_key_matches_the_published_vector() -> None:
@@ -102,10 +100,8 @@ def test_sign_produces_a_bedrock_sigv4_authorization() -> None:
     assert "x-amz-security-token" in auth
 
 
-# ---------------------------------------------------------------------------
 # 2 + 3. End-to-end: a mock upstream records what the proxy sends and streams
 #        an SSE body back. BEDROCK_PROXY_UPSTREAM points the proxy at it.
-# ---------------------------------------------------------------------------
 
 
 class _Upstream:

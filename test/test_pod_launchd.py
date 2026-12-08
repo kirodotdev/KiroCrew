@@ -67,9 +67,7 @@ def test_up_user_bus_preflight_is_linux_only(
     pod_cli._require_up_user_bus("smoke")
 
 
-# --------------------------------------------------------------------------
 # plist rendering
-# --------------------------------------------------------------------------
 def test_plist_declares_no_resource_ceiling(cfg):
     """macOS cannot enforce the cgroup ceiling, so the plist must not imply it.
 
@@ -140,9 +138,7 @@ def test_env_selection_is_shared_with_the_systemd_backend(cfg):
     assert body.get("EnvironmentVariables") == environment_vars(cfg)
 
 
-# --------------------------------------------------------------------------
 # launchctl print parsing
-# --------------------------------------------------------------------------
 _RUNNING = "state = running\n\tpid = 4242\n\tlast exit code = 0\n"
 _DEAD = "state = waiting\n\tlast exit code = 1\n"
 _ABSENT = _cp(returncode=113, stderr='Could not find service "x" in domain')
@@ -212,9 +208,7 @@ def test_active_names_filters_to_our_prefix_and_liveness(cfg, monkeypatch):
     assert launchd.active_names(cfg) == {"alpha"}
 
 
-# --------------------------------------------------------------------------
 # journal stand-in + the teardown gap
-# --------------------------------------------------------------------------
 def test_recent_journal_tails_the_pod_log_files(cfg):
     out, err = launchd.log_paths(cfg, "smoke")
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -302,9 +296,7 @@ def test_orphan_homes_skips_a_pod_with_an_installed_plist(cfg, monkeypatch):
     assert rt.orphan_homes(cfg) == ["orphan"]
 
 
-# --------------------------------------------------------------------------
 # dispatch: the runtime must route to launchd on darwin and nowhere else
-# --------------------------------------------------------------------------
 def test_runtime_dispatches_to_launchd_on_macos(cfg, monkeypatch):
     monkeypatch.setattr(rt, "IS_MACOS", True)
     monkeypatch.setattr(rt.launchd, "is_active", lambda c, n: "sentinel")

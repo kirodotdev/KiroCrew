@@ -36,6 +36,13 @@ export interface AgentRow {
    * a backwards duration is worse than none.
    */
   elapsed_ms?: number
+  /**
+   * The same agent id started again while this row had no `agent_finished`: a
+   * pause or a gateway restart cut this attempt, and a host run's resume runs the
+   * step again under the same id. The row reads stopped, and phase verdicts skip
+   * it so the retry decides them.
+   */
+  stopped?: boolean
 }
 
 export interface PhaseGroup {
@@ -63,9 +70,14 @@ export type AgentState = 'running' | 'stopped' | 'ok' | 'failed'
  * cancel or a ceiling cuts off, so the run's status is the only fact the view
  * has about that agent, and it says the agent was stopped. The same reading
  * covers a stream truncated before the agent's finish; a stopped mark says
- * less than a spinner would claim.
+ * less than a spinner would claim. A row whose attempt a later start of the same
+ * agent id cut (`stopped`) reads stopped whatever the run status.
  */
-export function agentState(row: Pick<AgentRow, 'ok'>, runStatus: string | null | undefined): AgentState {
+export function agentState(
+  row: Pick<AgentRow, 'ok' | 'stopped'>,
+  runStatus: string | null | undefined,
+): AgentState {
+  if (row.stopped) return 'stopped'
   if (row.ok === undefined) return isTerminalRunStatus(runStatus) ? 'stopped' : 'running'
   return row.ok ? 'ok' : 'failed'
 }
@@ -94,6 +106,8 @@ export function groupByPhase(events: WfEvent[]): PhaseGroup[] {
       // `any` did. Narrowing at runtime would change what a malformed event
       // renders, which a lint pass has no business deciding.
       const row: AgentRow = { agent_id: e.data.agent_id as string, label: e.data.label as string | undefined }
+      const cut = byId.get(row.agent_id)
+      if (cut && cut.ok === undefined) cut.stopped = true
       byId.set(e.data.agent_id as string, row)
       const started = Date.parse(e.ts)
       if (Number.isFinite(started)) startedAt.set(e.data.agent_id as string, started)

@@ -138,6 +138,52 @@ class TestAChosenModelIsLeftAlone:
         assert client._resolved_model_id == "opencode/big-pickle"
 
 
+@pytest.mark.asyncio
+async def test_a_refused_start_still_fills_the_picker_it_points_at(tmp_path, monkeypatch):
+    """The refusal sends the user to the model picker. opencode has no shared runtime,
+    so no cold probe fills that picker, and a refused start sends no ``spawned`` frame:
+    the capture of ``session/new`` is what tells the dashboards to read the list again.
+    """
+    told: list[int] = []
+    monkeypatch.setattr(mr, "_ADVERTISED_META", {})
+    monkeypatch.setattr(mr, "_PENDING_ADVERTISED_SHRINK", {})
+    monkeypatch.setattr(mr, "persist_advertised_models", lambda: None)
+    monkeypatch.setattr(mr, "_advertised_models_changed", None)
+    mr.on_advertised_models_changed(lambda: told.append(1))
+    client = _client(tmp_path, advertised=(), current="")
+    client._capture_available_models(
+        {
+            "sessionId": "ses-1",
+            "configOptions": [
+                {
+                    "id": "model",
+                    "type": "select",
+                    "currentValue": "opencode/big-pickle",
+                    "options": [{"value": m, "name": m} for m in _SIGNED_OUT_MODELS],
+                }
+            ],
+        }
+    )
+    await client._persist_advertised_models_if_changed()
+    # Told once, with the hosted models (the free ones among them) on the list.
+    assert told == [1]
+    assert mr.advertised_models("opencode") == list(_SIGNED_OUT_MODELS)
+    await client._persist_advertised_models_if_changed()
+    assert told == [1]
+    with pytest.raises(AcpNoModelProvider):
+        await client._apply_startup_model()
+
+
+def test_a_failing_models_listener_does_not_raise(monkeypatch):
+    def _boom() -> None:
+        raise RuntimeError("consumer")
+
+    monkeypatch.setattr(mr, "_advertised_models_changed", _boom)
+    mr.notify_advertised_models_changed()
+    mr.on_advertised_models_changed(None)
+    assert mr._advertised_models_changed is None
+
+
 def test_the_refusal_is_not_retried() -> None:
     spawns: list[int] = []
     client = AcpClient(acp_backend=ACP_BACKEND_OPENCODE)

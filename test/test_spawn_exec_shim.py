@@ -100,9 +100,7 @@ def _clear_shim_cache():
     sandbox._SHIM_ARGV_CACHE.clear()
 
 
-# --------------------------------------------------------------------------
 # The shim's own argv contract
-# --------------------------------------------------------------------------
 
 
 class TestShimSpecParsing:
@@ -465,9 +463,7 @@ class TestShimRetryEndToEnd:
         assert rc == 0
 
 
-# --------------------------------------------------------------------------
 # Parent side: the argv prefix and the profiles
-# --------------------------------------------------------------------------
 
 
 @posix_only
@@ -547,9 +543,7 @@ class TestSpawnShimArgv:
         assert preexec is sandbox.extractor_resource_limit_preexec()
 
 
-# --------------------------------------------------------------------------
 # Parent side: the wrapper
-# --------------------------------------------------------------------------
 
 
 @posix_only
@@ -1026,9 +1020,7 @@ class TestCreateSubprocessLimited:
         assert kwargs["start_new_session"] is True
 
 
-# --------------------------------------------------------------------------
 # Descriptor-pinned working directory (macOS workspace binding)
-# --------------------------------------------------------------------------
 
 
 @posix_only
@@ -1143,9 +1135,7 @@ class TestDescriptorPinnedWorkingDirectory:
         assert stdout.decode().strip() == "closed"
 
 
-# --------------------------------------------------------------------------
 # The synchronous siblings
-# --------------------------------------------------------------------------
 
 
 @posix_only
@@ -1412,9 +1402,7 @@ class TestSyncRealChild:
         assert run_limited([sys.executable, "-c", "raise SystemExit(42)"]).returncode == 42
 
 
-# --------------------------------------------------------------------------
 # End to end against a real child
-# --------------------------------------------------------------------------
 
 
 @posix_only

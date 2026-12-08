@@ -174,7 +174,7 @@ test('member memory copy, correction and forgetting persist without changing V1 
   await page.screenshot({ path: testInfo.outputPath('member-memory-copy-dialog.png'), fullPage: false, animations: 'disabled' })
   await copy.getByRole('button', { name: 'Copy selected (1)' }).click()
   await expect(copy.getByRole('status')).toContainText('Copied 1.')
-  const copyNotice = 'Copy selected memories here without changing existing or source memories. Each copy records its origin.'
+  const copyNotice = 'Copies are added here. The source and existing memories do not change.'
   await expect(copy.getByText(copyNotice, { exact: true })).toBeVisible()
   await copy.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(page.getByText(copyNotice, { exact: true })).toHaveCount(0)

@@ -2,7 +2,8 @@
  * Fixtures the MembersPage test files share: roster rows, the page render with
  * its router and leave-guard probes, the "+" menu drivers, the bounded-create
  * clock and the api mock reset. Every test file that imports these declares the
- * same vi.mock factories itself, and the helpers reach the mocked modules through
+ * same vi.mock factories itself, or imports them first from
+ * MembersPageSidePanelSetup.tsx, and the helpers reach the mocked modules through
  * it.
  */
 import { expect, vi } from 'vitest'

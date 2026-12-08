@@ -16,43 +16,6 @@
       "prose": 12,
       "template": 8
     },
-    "apps/file-explorer/FileExplorerPage.tsx": {
-      "total": 1,
-      "template": 1
-    },
-    "apps/issue-radar/components/PrList.tsx": {
-      "total": 4,
-      "object-prop": 4
-    },
-    "apps/issue-radar/components/ReviewButton.tsx": {
-      "total": 1,
-      "expression": 1
-    },
-    "apps/issue-radar/components/SettingsSection.tsx": {
-      "total": 2,
-      "object-prop": 2
-    },
-    "apps/issue-radar/ConnectRepoModal.tsx": {
-      "total": 2,
-      "template": 2
-    },
-    "apps/issue-radar/lib/format.ts": {
-      "total": 1,
-      "template": 1
-    },
-    "apps/issue-radar/lib/links.ts": {
-      "total": 10,
-      "prose": 6,
-      "template": 4
-    },
-    "apps/issue-radar/views/TaggingView.tsx": {
-      "total": 2,
-      "template": 2
-    },
-    "apps/issue-radar/WelcomeCarousel.tsx": {
-      "total": 2,
-      "template": 2
-    },
     "components/AppIcon.tsx": {
       "total": 1,
       "template": 1

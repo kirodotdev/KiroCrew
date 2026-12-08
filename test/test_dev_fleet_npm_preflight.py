@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 import pytest
+from path_identity import same_path
 
 from kiro_crew.apps.builtins.dev_fleet import npm_preflight as np
 
@@ -920,7 +921,7 @@ class TestAbandonedScratchIsSwept:
             return real_mkdtemp(*a, **kw)
 
         def watched(path, **kw):
-            if str(path) == str(gone):
+            if same_path(path, gone):
                 order.append("sweep")
             return real_rmtree(path, **kw)
 

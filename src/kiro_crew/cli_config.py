@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kiro_crew import beacon
+from kiro_crew.cli_config_settings_checks import settings_value_error
 from kiro_crew.config import KiroCrewConfig, loader, loosening_provenance
 from kiro_crew.config.loader import (
     ConfigReadError,
@@ -36,7 +37,7 @@ from kiro_crew.config.resolution import (
 from kiro_crew.config.sections import _migrate_workspaces, _sanitize_bot_name
 from kiro_crew.config.sections_tailnet import TAILNET_OPENING_PATHS
 from kiro_crew.config.superseded_defaults import (
-    ack_explicit_write,
+    ack_explicit_write_tree,
     acked_superseded,
     adopt_coerced_keys,
     adopted_superseded,
@@ -157,18 +158,6 @@ def _refuse_missing_workspace_dirs(data: dict, current: dict) -> dict:
     return data
 
 
-def _ack_explicit_config_write(key: str, value: object) -> None:
-    """Ack only submitted keys, including children of a whole-section write.
-
-    Called under the destination config lock, before publication. Let an ack
-    refusal abort the write rather than save a choice the next load would adopt.
-    """
-    ack_explicit_write(key, value)
-    if isinstance(value, dict):
-        for child, child_value in value.items():
-            _ack_explicit_config_write(f"{key}.{child}", child_value)
-
-
 def _ack_edited_values(prefix: str, old: object, new: object) -> None:
     """Ack each value of *new* that differs from *old*, as ``config set`` acks what it writes.
 
@@ -180,9 +169,9 @@ def _ack_edited_values(prefix: str, old: object, new: object) -> None:
             if child in old:
                 _ack_edited_values(key, old[child], child_value)
             else:
-                _ack_explicit_config_write(key, child_value)
+                ack_explicit_write_tree(key, child_value)
     elif not strict_json_equal(old, new):
-        _ack_explicit_config_write(prefix, new)
+        ack_explicit_write_tree(prefix, new)
 
 
 def _warn_if_bot_name_altered(key: str, parsed: object) -> None:
@@ -311,6 +300,27 @@ def _config_cmd(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
+def _show_policy_registry_mode(d: dict, key: str | None) -> None:
+    """Make *d* show ``agent.mcp_registry_mode`` on where the security policy turns it on.
+
+    Only what ``config get`` prints changes: the stored value is left as it is, so
+    taking the field out of the policy gives the machine its own value back. When the
+    printed value includes the key, stderr says where it comes from.
+    """
+    from kiro_crew.platform.governance import registry_mode_set_by_policy
+
+    agent = d.get("agent")
+    if not isinstance(agent, dict) or not registry_mode_set_by_policy():
+        return
+    agent["mcp_registry_mode"] = True
+    if not key or key in ("agent", "agent.mcp_registry_mode"):
+        print(
+            "ℹ️  agent.mcp_registry_mode is true: your administrator's security policy "
+            "sets it (mcp_registry_mode), and this machine's own value cannot turn it off.",
+            file=sys.stderr,
+        )
+
+
 def _run_config_cmd(args: argparse.Namespace) -> None:
     action = getattr(args, "config_action", None)
     if action == "get":
@@ -318,6 +328,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
         cfg = KiroCrewConfig.load()
         d = cfg.to_dict()
         key = getattr(args, "key", None)
+        _show_policy_registry_mode(d, key)
         sel().log_api_access(
             caller="cli",
             operation="config_get",
@@ -415,7 +426,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                             _refuse_missing_workspace_dirs(one, base)
                             local_warnings.append(str(e))
                 for key, value in data.items():
-                    _ack_explicit_config_write(key, value)
+                    ack_explicit_write_tree(key, value)
                 return data
 
             # ``--local`` writes the overlay (config.local.json), whose values win
@@ -584,7 +595,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             # looks like a pinned setting and silently does nothing
             # (kirodotdev/KiroCrew#9909: `config set --local memory.enabled false`).
             _refuse_unknown_key(key, parsed, overlay=use_local)
-            model_error = _extraction_model_error(key, parsed)
+            model_error = _extraction_model_error(key, parsed) or settings_value_error(key, parsed)
             if model_error:
                 print(f"❌ {key}: {model_error}", file=sys.stderr)
                 sys.exit(1)
@@ -607,7 +618,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     # are the ones this write really removed.
                     dropped[:] = _overlay_keys_dropped(_dict_get(_existing, key), parsed, key)
                     _dict_set_create(_existing, key, parsed)
-                    _ack_explicit_config_write(key, parsed)
+                    ack_explicit_write_tree(key, parsed)
                     return _existing
 
                 try:
@@ -649,7 +660,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     # *existing* is config.json as stored, which holds no overlay
                     # values to keep out, so every other key is left as it is.
                     _dict_set_create(existing, key, parsed)
-                    _ack_explicit_config_write(key, parsed)
+                    ack_explicit_write_tree(key, parsed)
                     return existing
 
                 try:
@@ -877,6 +888,18 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
     if wanted:
         known = {e.dotted_key for e in drifted} | {c.dotted_key for c, _ in coerced}
         unknown = [k for k in wanted if k not in known]
+        # ``--adopt`` is not held, so its own boot load may already have adopted a
+        # named auto-adopt row: that key is done, not unknown.
+        # Done means the ledger names it AND config.json does not store it: a key
+        # that still holds a value is drift (adopted below) or not drift (refused).
+        adopted_now = adopted_superseded() if getattr(args, "adopt", False) else {}
+        done = [k for k in unknown if k in adopted_now and stored_value_or_none(raw, k) is None]
+        for key in done:
+            print(f"✅ {adoption_summary(key, adopted_now[key])}")
+        unknown = [k for k in unknown if k not in done]
+        wanted = [k for k in wanted if k not in done]
+        if not wanted and not unknown:
+            return
         if unknown:
             print(
                 "❌ Not holding a superseded default or a coerced value: " + ", ".join(unknown),

@@ -24,7 +24,7 @@
         "list": {}
       }
     },
-    "agent_version": "1.50.1",
+    "agent_version": "1.61.1",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -32,13 +32,13 @@
   {
     "config_options": [
       {
-        "currentValue": "ollama",
+        "currentValue": "openai",
         "id": "provider",
         "name": "Provider",
         "options": [
           {
-            "name": "Ollama",
-            "value": "ollama"
+            "name": "OpenAI",
+            "value": "openai"
           }
         ],
         "type": "select"
@@ -59,13 +59,13 @@
       },
       {
         "category": "model",
-        "currentValue": "qwen2.5-coder:1.5b",
+        "currentValue": "stub-model",
         "id": "model",
         "name": "Model",
         "options": [
           {
-            "name": "qwen2.5-coder:1.5b",
-            "value": "qwen2.5-coder:1.5b"
+            "name": "stub-model",
+            "value": "stub-model"
           }
         ],
         "type": "select"
@@ -93,8 +93,7 @@
       "ids": [
         "auto",
         "approve",
-        "smart_approve",
-        "chat"
+        "smart_approve"
       ]
     },
     "session_id": "goose-session-1"
@@ -132,7 +131,18 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1529,
+      1172,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1172,
       128000
     ],
     "usage_cost": null
@@ -141,8 +151,8 @@
     "frame": "response",
     "id": 3,
     "prompt_tokens": [
-      1527,
-      2,
+      1171,
+      1,
       0,
       0
     ],
@@ -170,7 +180,18 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1991,
+      1248,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1248,
       128000
     ],
     "usage_cost": null
@@ -179,8 +200,8 @@
     "frame": "response",
     "id": 4,
     "prompt_tokens": [
-      1989,
-      2,
+      1247,
+      1,
       0,
       0
     ],
@@ -208,7 +229,18 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      2453,
+      1324,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1324,
       128000
     ],
     "usage_cost": null
@@ -217,8 +249,57 @@
     "frame": "response",
     "id": 5,
     "prompt_tokens": [
-      2451,
-      2,
+      1323,
+      1,
+      0,
+      0
+    ],
+    "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg-4",
+        "text": "ok"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "ok",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1400,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1400,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "frame": "response",
+    "id": 6,
+    "prompt_tokens": [
+      1399,
+      1,
       0,
       0
     ],
@@ -228,7 +309,12 @@
     "action": "update",
     "events": [],
     "frame": "session/update",
-    "session_update": "user_message_chunk"
+    "session_update": "usage_update",
+    "usage": [
+      2352,
+      128000
+    ],
+    "usage_cost": null
   },
   {
     "action": "update",
@@ -252,16 +338,27 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      224,
+      69,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      69,
       128000
     ],
     "usage_cost": null
   },
   {
     "frame": "response",
-    "id": 6,
+    "id": 7,
     "prompt_tokens": [
-      224,
+      69,
       0,
       0,
       0
@@ -290,17 +387,28 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1749,
+      1274,
+      128000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      1274,
       128000
     ],
     "usage_cost": null
   },
   {
     "frame": "response",
-    "id": 7,
+    "id": 8,
     "prompt_tokens": [
-      1747,
-      2,
+      1273,
+      1,
       0,
       0
     ],

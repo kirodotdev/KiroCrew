@@ -67,7 +67,7 @@ function store(msg: ChatMessage, withPayload: boolean) {
 describe('ToolCallLine MCP app absence', () => {
   it('names the app it cannot show', () => {
     const msg = row({ mcp_app: true, mcp_app_lead: true })
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, {
+    renderWithProviders(<ToolCallLine message={msg} />, {
       store: store(msg, false),
     })
     expect(screen.getByText(NOTICE)).toBeTruthy()
@@ -77,7 +77,7 @@ describe('ToolCallLine MCP app absence', () => {
     // The counterfactual that makes the notice meaningful: an ordinary tool
     // call has no flag, so every other row in a transcript stays untouched.
     const msg = row()
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, {
+    renderWithProviders(<ToolCallLine message={msg} />, {
       store: store(msg, false),
     })
     expect(screen.queryByText(NOTICE)).toBeNull()
@@ -86,7 +86,7 @@ describe('ToolCallLine MCP app absence', () => {
   it('shows the app rather than the notice while the payload is live', () => {
     const msg = row({ mcp_app: true, mcp_app_lead: true })
     const { container } = renderWithProviders(
-      <ToolCallLine message={msg} running={false} />,
+      <ToolCallLine message={msg} />,
       { store: store(msg, true) },
     )
     expect(container.querySelector('iframe')).toBeTruthy()
@@ -99,7 +99,7 @@ describe('ToolCallLine MCP app absence', () => {
     // and the reopen control would point at nothing.
     const msg = row({ mcp_app: true, mcp_app_lead: true })
     renderWithProviders(
-      <ToolCallLine message={msg} running={false} appInPanel onOpenApp={() => {}} />,
+      <ToolCallLine message={msg} appInPanel onOpenApp={() => {}} />,
       { store: store(msg, false) },
     )
     expect(screen.getByText(NOTICE)).toBeTruthy()
@@ -133,9 +133,9 @@ describe('ToolCallLine MCP app absence', () => {
         mcpApps: {},
       } as unknown as ChatState,
     })
-    const a = renderWithProviders(<ToolCallLine message={first} running={false} />, { store })
+    const a = renderWithProviders(<ToolCallLine message={first} />, { store })
     expect(a.container.textContent).toMatch(NOTICE)
-    const b = renderWithProviders(<ToolCallLine message={second} running={false} />, { store })
+    const b = renderWithProviders(<ToolCallLine message={second} />, { store })
     // The second row of the pair stays bare; the flag alone does not draw it.
     expect(b.container.textContent).not.toMatch(NOTICE)
   })
@@ -168,10 +168,10 @@ describe('ToolCallLine MCP app absence', () => {
         mcpApps: {},
       } as unknown as ChatState,
     })
-    const a = renderWithProviders(<ToolCallLine message={fresh} running={false} />, { store })
+    const a = renderWithProviders(<ToolCallLine message={fresh} />, { store })
     expect(a.container.textContent).toMatch(NOTICE)
     // The preserved row never had an app, so it must stay bare either way.
-    const b = renderWithProviders(<ToolCallLine message={stale} running={false} />, { store })
+    const b = renderWithProviders(<ToolCallLine message={stale} />, { store })
     expect(b.container.textContent).not.toMatch(NOTICE)
   })
 
@@ -204,9 +204,9 @@ describe('ToolCallLine MCP app absence', () => {
         mcpApps: {},
       } as unknown as ChatState,
     })
-    const a = renderWithProviders(<ToolCallLine message={older} running={false} />, { store })
+    const a = renderWithProviders(<ToolCallLine message={older} />, { store })
     expect(a.container.textContent).toMatch(NOTICE)
-    const b = renderWithProviders(<ToolCallLine message={newer} running={false} />, { store })
+    const b = renderWithProviders(<ToolCallLine message={newer} />, { store })
     expect(b.container.textContent).toMatch(NOTICE)
   })
 
@@ -229,7 +229,7 @@ describe('ToolCallLine MCP app absence', () => {
         mcpApps: {},
       } as unknown as ChatState,
     })
-    const { container } = renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    const { container } = renderWithProviders(<ToolCallLine message={msg} />, { store })
     expect(container.textContent).toMatch(/excalidraw/)
     expect(container.textContent).toMatch(/not viewable here/)
   })
@@ -258,7 +258,7 @@ describe('ToolCallLine MCP app absence', () => {
       } as unknown as ChatState,
     })
 
-    const { container } = renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    const { container } = renderWithProviders(<ToolCallLine message={msg} />, { store })
 
     expect(container.textContent).toMatch(NOTICE)
     expect(container.textContent).toMatch(/excalidraw/)
@@ -284,7 +284,7 @@ describe('ToolCallLine MCP app absence', () => {
         mcpApps: {},
       } as unknown as ChatState,
     })
-    const { container } = renderWithProviders(<ToolCallLine message={msg} running={false} />, { store })
+    const { container } = renderWithProviders(<ToolCallLine message={msg} />, { store })
     // Asserted on the generic string's OWN opening, not just the shared tail:
     // interpolating an empty server yields "The  app from this step...", which
     // still carries the tail, so a tail-only assertion cannot tell the two
@@ -296,7 +296,7 @@ describe('ToolCallLine MCP app absence', () => {
 
   it('is plain content, because there is nothing to click', () => {
     const msg = row({ mcp_app: true, mcp_app_lead: true })
-    renderWithProviders(<ToolCallLine message={msg} running={false} />, {
+    renderWithProviders(<ToolCallLine message={msg} />, {
       store: store(msg, false),
     })
     expect(screen.queryByRole('button', { name: NOTICE })).toBeNull()

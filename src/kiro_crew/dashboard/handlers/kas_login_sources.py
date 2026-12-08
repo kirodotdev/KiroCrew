@@ -214,8 +214,8 @@ async def api_kas_login_sources(request: web.Request) -> web.Response:
     """GET /api/kas-login/sources -- which stored sign-in sessions run as."""
     from kiro_crew import edition, lts_sign_in
 
-    # Same audited gate as the sign-in routes it describes: the owner and
-    # Shared Crew teammates with owner rights pass; app and internal callers get
+    # Same audited gate as the sign-in status read: the owner and Shared
+    # Crew teammates with owner rights pass; app and internal callers get
     # a SEL-recorded 403 before any store read or ``whoami``.
     from kiro_crew.dashboard.handlers.kas_login import _require_owner
 

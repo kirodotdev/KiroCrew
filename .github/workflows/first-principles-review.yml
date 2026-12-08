@@ -191,7 +191,10 @@ jobs:
           MERGE_BASE: ${{ steps.merge_base.outputs.tree }}
         run: |
           set -euo pipefail
-          touched="$(git diff --name-only "$MERGE_BASE"..HEAD)"
+          # `-z`, then one name per line: line output C-quotes a name holding a
+          # quote, a backslash, a control character or a non-ASCII byte
+          # ("src/caf\303\251.py"), and the quoted spelling matches no prefix.
+          touched="$(git diff --name-only -z "$MERGE_BASE"..HEAD | tr '\0' '\n')"
           # Product and CI surface this lane can interrogate. Test paths are
           # subtracted because a test ships no capability, so a tests-only diff has
           # no feature to inventory; docs, screenshots and generated files fall out

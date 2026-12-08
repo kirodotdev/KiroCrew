@@ -44,11 +44,13 @@ reaches this module (:mod:`kiro_crew._facade_mirror`).  It reads a command line 
 the ssh floor's own front end -- its source pre-walk (``_ssh_floor_source_text``), its
 nested-payload frames and its environment tracker (``_FrameEnvironment``) -- and uses
 the ssh floor's operand resolver, the host verdicts in ``argv_floor_hosts``, the tar
-grammar in ``argv_floor_tar``, the git grammar in ``argv_floor_git_grammar``, and the
-shell reader.  A new shell normalization goes in the ssh floor, which both floors read;
-a new tar option or bundle rule goes in ``argv_floor_tar``; a new git verb, global
-option, config-entry source, URL scheme or remote shape goes in
-``argv_floor_git_grammar``; a new carrier of a command git or tar runs goes here.
+grammar in ``argv_floor_tar``, the git grammar in ``argv_floor_git_grammar``, the reads
+of a carried command in ``argv_floor_git_tar_carried``, and the shell reader.  A new
+shell normalization goes in the ssh floor, which both floors read; a new tar option or
+bundle rule goes in ``argv_floor_tar``; a new git verb, global option, config-entry
+source, URL scheme or remote shape goes in ``argv_floor_git_grammar``; a change to how
+a carried command is read or re-entered goes in ``argv_floor_git_tar_carried``; a new
+carrier of a command git or tar runs goes here.
 """
 
 from __future__ import annotations
@@ -77,6 +79,17 @@ from .argv_floor_git_grammar import (
     _git_verb_at,
     _is_transport_url_key,
 )
+from .argv_floor_git_tar_carried import (
+    _GIT_COMMAND_ENV_NAMES,
+    _GIT_SSH_ENV_NAMES,
+    _GIT_SSHCOMMAND_CONFIG_PREFIX,
+    _REENTRY_CHAIN,
+    _child_config_parameters,
+    _env_for_reentry,
+    _reenter_floors,
+    _value_names_literal_self,
+)
+from .argv_floor_git_tar_local_forms import _is_known_local_line
 from .argv_floor_git_tar_parallel import (  # noqa: F401
     _GIT_TAR_WORD_CAP,
     _PARALLEL_REPLACE_LONG,
@@ -92,11 +105,8 @@ from .argv_floor_git_tar_parallel import (  # noqa: F401
 from .argv_floor_self import _SELF_FLOOR_MACHINERY_RE, _SELF_FLOOR_QUOTE_JUNK_RE
 from .argv_floor_ssh import (
     _ECHO_WORDS_MET,
-    _FUNCTION_BIND_CAP,
-    _LITERAL_HOSTS,
     _WHOLE_ECHO,
     _bind_positional_parameters,
-    _command_value_names_self_endpoint,
     _dequoted,
     _env_assignment,
     _exact_read_may_add_refusal,
@@ -124,7 +134,6 @@ from .argv_floor_tar import (
     _tar_option_takes_next_word,
 )
 from .shell_normalizer import (
-    _decode_shell_quoted_literals,
     _ends_argv,
     _glob_could_expand_to,
     _nested_shell_payloads,
@@ -160,24 +169,6 @@ if TYPE_CHECKING:
 # local path, never ssh), http(s)/git/ftp URLs, remotes that are not this
 # host, archive member globs -- stays allowed.  The git/tar verb is located behind
 # ``VAR=x`` and wrappers (``sudo -u root``, ``timeout 5``) by ``argv_rules``'s reader.
-
-
-# The config key (lower-cased) that hands git an arbitrary ssh-replacement
-# command, and the environment variables that choose a transport command
-# (``SVN_SSH`` is the one ``git svn`` runs for ``svn+ssh://``).
-_GIT_SSHCOMMAND_CONFIG_PREFIX = "core.sshcommand="
-_GIT_SSH_ENV_NAMES: frozenset[str] = frozenset(
-    {"git_proxy_command", "git_ssh", "git_ssh_command", "svn_ssh"}
-)
-# The variables git runs through a shell in place of ``core.editor``, ``sequence.editor``,
-# ``core.pager`` and ``diff.external``, with its fallbacks ``VISUAL``, ``EDITOR`` and
-# ``PAGER``; apart from ``_GIT_SSH_ENV_NAMES``, whose names are also a substring signal.
-_GIT_COMMAND_ENV_NAMES: frozenset[str] = frozenset(
-    {
-        *("editor", "git_editor", "git_external_diff", "git_pager"),
-        *("git_sequence_editor", "pager", "visual"),
-    }
-)
 
 
 def _frame_commands(source: str) -> "tuple[list[str], bool]":
@@ -232,108 +223,12 @@ def _shell_read_views(source: str) -> "list[str] | None":
     ]
 
 
-# A value word longer than this is not split into every glued-option suffix:
-# the literal reader answers "may be self" and the ssh floor's own reading of
-# the value decides.  No real ssh option bundle comes near it.
-_VALUE_WORD_SUFFIX_CAP = 256
-
 # Typed replay shares a work budget across all frames, spellings and environments.
 # Ordinary git/tar lines have few case variants; 262,144 units leave room for them
 # while refusing combinatorial batches. Units count source characters and command
 # words multiplied by environment names and values, before copying or replaying.
 _GIT_TAR_REPLAY_WORK_CAP = 262_144
 
-# The most characters of carried commands one read reads, summed over every
-# command value it reads literally (``_value_names_literal_self``) and every
-# command it re-enters the dispatcher on (``_reenter_floors``), nested reads
-# included: eight times ``MAX_SCANNABLE_COMMAND_CHARS``.  A rebuilt alias command
-# carries the whole environment it runs in, so a command line of many git
-# commands that share a large exported environment and each invoke a different
-# alias would otherwise re-read that environment once per command.  A read past
-# it is refused (fail closed).  A value or command read again on the same chain
-# is answered from ``_READ_MEMO`` and counts once.
-_CARRIED_READ_CHAR_BUDGET = 8 * 20 * 1024
-
-
-def _value_names_literal_self(value: str) -> "bool | None":
-    """True if a command *value* names a LITERAL self host anywhere in it.
-
-    A WIDE literal read with no DNS: the value is read through the ssh floor's
-    source pre-walk (``_ssh_floor_source_text``: static substitutions, same-line
-    assignments), its ANSI-C quoting is resolved and its quotes removed, then
-    every word -- and, for an option word, every glued suffix (``-Jlocalhost``,
-    ``-4vJlocalhost``) -- is checked by the ssh floor's literal endpoint reader
-    (``_operand_targets_self(..., dns=False)`` plus its ``:`` / ``=`` / ``,``
-    fragments).  A word, or an option word's ``=`` value, is also read as a git
-    remote (``_git_remote_targets_self``, literal too), so a carried
-    ``git+ssh://``, bracketed or ``%``-encoded self remote is seen.  It only
-    narrows: ``_command_value_dials_self`` still needs a floor to refuse the
-    value.  A value of more than ``_GIT_TAR_WORD_CAP`` words is not read: the
-    answer is None, and ``_command_value_dials_self`` refuses it.  Within a read
-    the answer is kept per value (``_READ_MEMO``), so a value inherited by many
-    commands is read once, and a value read past ``_CARRIED_READ_CHAR_BUDGET``
-    is not read either (None).
-    """
-    memo = _READ_MEMO.get()
-    key = ("literal", value)
-    if memo is not None:
-        if key in memo:
-            kept: "bool | None" = memo[key]
-            return kept
-        spent = memo.get(("carried-chars",), 0) + len(value)
-        memo[("carried-chars",)] = spent
-        if spent > _CARRIED_READ_CHAR_BUDGET:
-            return None
-    text = _unmask_separators(_ssh_floor_source_text(value))
-    text = _decode_shell_quoted_literals(text)
-    text = text.replace('"', "").replace("'", "").replace("\\", "")
-    # An ``ext::`` payload carried inside the value embeds a space as ``% ``;
-    # reading it as a plain space keeps the host before it a word of its own.
-    text = text.replace("% ", " ")
-    words = text.split()
-    verdict: "bool | None" = None
-    if len(words) <= _GIT_TAR_WORD_CAP:
-        verdict = any(_value_word_names_literal_self(word) for word in words)
-    if memo is not None:
-        memo[key] = verdict
-    return verdict
-
-
-def _value_word_names_literal_self(word: str) -> bool:
-    """True if one de-quoted *word* of a command value names a literal self host.
-
-    ``_value_names_literal_self``'s reading of each word: a plain word as an
-    endpoint or a git remote; an option word by its ``=`` value as a git remote
-    and by every glued suffix as an endpoint, and one longer than
-    ``_VALUE_WORD_SUFFIX_CAP`` as "may be self".  Reading every suffix of an
-    option word costs the square of its length, so within a read that answer is
-    kept per word (``_READ_MEMO``): an option word many values carry is read once.
-    """
-    if not word.startswith("-"):
-        return _command_value_names_self_endpoint(word) or _git_remote_targets_self(word)
-    bare = word.lstrip("-")
-    if len(bare) > _VALUE_WORD_SUFFIX_CAP:
-        return True
-    memo = _READ_MEMO.get()
-    key = ("option-word", bare)
-    if memo is not None and key in memo:
-        kept: bool = memo[key]
-        return kept
-    _, sep, attached = bare.partition("=")
-    verdict = bool(sep and _git_remote_targets_self(attached)) or any(
-        _command_value_names_self_endpoint(bare[start:]) for start in range(len(bare))
-    )
-    if memo is not None:
-        memo[key] = verdict
-    return verdict
-
-
-#: Where the floor read in progress sits inside commands carried by other commands:
-#: ``(depth, alias names expanded, command texts re-entered)`` along the current
-#: chain only.  ``_reenter_floors`` threads it, since the dispatcher takes a string.
-_REENTRY_CHAIN: "ContextVar[tuple[int, frozenset[str], frozenset[str]]]" = ContextVar(
-    "git_tar_floor_reentry_chain", default=(0, frozenset(), frozenset())
-)
 
 #: Whether THIS read splits a command operator glued into a word (``glue_split``).
 #: ``_is_git_tar_to_self`` runs the floor twice over one command: once with this
@@ -345,117 +240,6 @@ _GLUE_SPLIT: "ContextVar[bool]" = ContextVar("git_tar_floor_glue_split", default
 #: True to match same-line variable names in their submitted case, False to match
 #: them lowercased as main does; judged both ways, so the exact read only ADDS.
 _EXACT_VARS: "ContextVar[bool]" = ContextVar("git_tar_floor_exact_vars", default=True)
-
-
-def _reenter_floors(command: str, *, alias: "str | None" = None, literal: bool = False) -> bool:
-    """True if the argv-floor dispatcher refuses *command*, which this git/tar command runs.
-
-    *command* is a whole command line a git or tar invocation hands to a shell or
-    runs as its transport (a command value), or the git invocation an invoked
-    ordinary alias becomes.  It is read by the SAME dispatcher ``is_denied`` runs
-    on an agent's whole command (``deny_gate._reentered_floor_hit``: every
-    self-protection argv floor, row-backed ones only while the operator's row set
-    enables them, the hit reported under the inner row's own id), so a floor added
-    there reads carried commands too.  Re-entry is bounded by the ssh
-    floor's named-body expansion limit, ``_FUNCTION_BIND_CAP``: a chain deeper
-    than that, an alias name already expanded on this chain (*alias*) or a
-    command text already re-entered on it is a loop git itself would reject, and
-    is refused (fail closed), as is a dispatcher that raises on the command.
-    Within a read (``_READ_MEMO``) a command no floor refused is not re-entered
-    again on the same chain, and a read that has read more than
-    ``_CARRIED_READ_CHAR_BUDGET`` characters of carried commands is refused
-    (fail closed).  Only a refusal-free answer is kept: a refusal reports the
-    inner row's hit (``_reentered_floor_hit``), so it is always read afresh.
-    A *literal* read, and every read nested in it, reads hosts with no DNS
-    (``argv_floor_ssh._LITERAL_HOSTS``).
-    """
-    state = _REENTRY_CHAIN.get()
-    depth, aliases, commands = state
-    literal = literal or _LITERAL_HOSTS.get()
-    if depth >= _FUNCTION_BIND_CAP or command in commands:
-        return True
-    if alias is not None:
-        if alias in aliases:
-            return True
-        aliases = aliases | {alias}
-    memo = _READ_MEMO.get()
-    key = ("reentry", command, alias, state, literal)
-    if memo is not None:
-        if key in memo:
-            return False
-        spent = memo.get(("carried-chars",), 0) + len(command)
-        memo[("carried-chars",)] = spent
-        if spent > _CARRIED_READ_CHAR_BUDGET:
-            return True
-    from .deny_gate import _reentered_floor_hit
-
-    chain = _REENTRY_CHAIN.set((depth + 1, aliases, commands | {command}))
-    hosts = _LITERAL_HOSTS.set(literal)
-    try:
-        refused = _reentered_floor_hit(command) is not None
-    except Exception:  # incl. RecursionError: an unreadable carried command
-        return True
-    finally:
-        _REENTRY_CHAIN.reset(chain)
-        _LITERAL_HOSTS.reset(hosts)
-    if not refused and memo is not None:
-        memo[key] = False
-    return refused
-
-
-def _env_for_reentry(env: "dict[str, list[str]]", *referencing: str) -> "dict[str, list[str]]":
-    """*env* cut to the names a re-entered command can actually read.
-
-    A rebuilt alias command or a carried command line re-enters the whole
-    dispatcher as text, so the environment leading it is re-parsed on every
-    re-entry.  Only a variable that STEERS a transport -- the ``GIT_SSH*``
-    commands, the editor and pager commands git runs, the numbered and
-    ``GIT_CONFIG_PARAMETERS`` git config, tar's ``TAR_OPTIONS``/``TAPE`` -- or a
-    variable the command NAMES (``$VAR`` or a ``--config-env`` target, found by
-    its lower-cased name in *referencing*) can change a self-dial verdict.  An
-    unreferenced ordinary export (a ``PATH``-like value) cannot, so dropping it
-    keeps every real self-dial while bounding the work: a large unrelated
-    ``export`` is not re-parsed once per alias (the ~27 s nine-alias worst case).
-    """
-    haystack = " ".join(referencing).lower()
-    return {
-        name: values
-        for name, values in env.items()
-        if name in _GIT_SSH_ENV_NAMES
-        or name in _GIT_COMMAND_ENV_NAMES
-        or name in ("git_config_parameters", "git_config_count", "tar_options", "tape")
-        or name.startswith(("git_config_key_", "git_config_value_"))
-        or name in haystack
-    }
-
-
-def _child_config_parameters(
-    overrides: "Iterable[tuple[str, str]]", env: "dict[str, list[str]]"
-) -> "tuple[str, ...]":
-    """The sq-quoted ``GIT_CONFIG_PARAMETERS`` entries git hands a child, one per value.
-
-    The values under each ``--config-env`` name are de-quoted once per call
-    (*values*), and within a read (``_READ_MEMO``) the entries are kept per
-    override list and those values, so the many git commands one exported
-    numbered config reaches build its keys-by-values product once, not once each.
-    """
-    overrides = tuple(overrides)
-    values: "dict[tuple[object, ...], Any]" = {}
-    entries = [_config_entries(option, config, env, values) for option, config in overrides]
-    memo = _READ_MEMO.get()
-    key = ("child-parameters", overrides, tuple((k, tuple(v)) for k, v in values.items()))
-    if memo is not None and key in memo:
-        kept: "tuple[str, ...]" = memo[key]
-        return kept
-    carried = tuple(
-        shlex.quote(entry[0] + "=" + value)
-        for entry in entries
-        if entry is not None
-        for value in entry[1]
-    )
-    if memo is not None:
-        memo[key] = carried
-    return carried
 
 
 def _command_value_dials_self(
@@ -1449,7 +1233,10 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
         unpaired += [(i, k[0]) for i, k in enumerate(frame_keys) if i and k not in spellings]
         unpaired += [(1, k[0]) for k in spellings if k not in lowered_keys]
         if any(not i or not _frame_cannot_run_git_tar(s) for i, s in unpaired) and _signal():
-            return True
+            # A typed line made wholly of the fixed local file-operation forms runs
+            # neither git nor tar, so its two readings disagreeing refuses nothing.
+            if not _is_known_local_line(raw):
+                return True
         spellings[frame_keys[0]] = [cased_walk[0][0] if top_paired else None]
         if sum(len(spellings.get(k, [None])) for k in frame_keys) > replay_left:
             return True

@@ -139,6 +139,29 @@ class TestVolatileLessonWriteBoundary:
     @pytest.mark.parametrize(
         "rule",
         [
+            pytest.param("互換性は異なる。Use gpt-5.6-sol for reviews", id="after-a-cjk-sentence"),
+            pytest.param("अनुकूलता अलग है। Use gpt-5.6-sol for reviews", id="after-a-danda"),
+            pytest.param("Use gpt-5.6-sol。", id="model-ended-by-a-cjk-full-stop"),
+            pytest.param("Use gpt-5.6-sol।", id="model-ended-by-a-danda"),
+        ],
+    )
+    def test_a_pin_beside_a_non_latin_sentence_end_is_refused_in_knowledge(
+        self, tmp_path, rule: str
+    ) -> None:
+        # "Compatibility varies. Use gpt-5.6-sol for reviews" is refused, and a
+        # sentence that ends at a CJK mark or a danda ends the same way.
+        store = _store(tmp_path)
+        try:
+            result = store.write_lesson(rule, "knowledge")
+
+            assert result.outcome is LessonWriteOutcome.REFUSED
+            assert result.reason == "volatile_session_fact"
+        finally:
+            store.close()
+
+    @pytest.mark.parametrize(
+        "rule",
+        [
             "the Session model is persisted per tab",
             "the selected model is the source of truth for login state",
             "Use of gpt-5.6-sol requires the vision flag",

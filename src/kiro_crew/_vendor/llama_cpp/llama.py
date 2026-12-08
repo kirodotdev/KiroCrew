@@ -1154,8 +1154,9 @@ class Llama:
         # kiro_crew DIVERGENCE FROM UPSTREAM llama-cpp-python: bounded decode for
         # last-token pooling. In embedding mode llama.cpp makes every token of a
         # batch an output and reserves n_vocab + n_embd floats per output (the
-        # logits are reserved and computed even though nothing reads them), in a
-        # buffer that grows to the largest batch ever decoded and never shrinks:
+        # logits are reserved even though nothing reads them; every bundled build
+        # except linux_x86_64's also computes them, see "LM head skipped" in
+        # _vendor/README.md), in a buffer that grows to the largest batch ever decoded and never shrinks:
         # 1.19 GB after one 2,048-token input for Qwen3-Embedding-0.6B. When the
         # host sets `kiro_crew_max_decode_tokens`, a packed batch longer than that
         # is decoded as consecutive slices of at most that many tokens, and each

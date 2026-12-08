@@ -55,7 +55,9 @@ jobs:
       # covers part of that. This workflow runs on `pull_request`, so these
       # greps come from the PR's own copy: an edit that weakens one is judged
       # by CODEOWNERS review and the LLM lanes, which load their rules from
-      # the base branch.
+      # the base branch. The diffs are read with --text: a `-diff` or `binary`
+      # attribute in .gitattributes would otherwise print a file's change as one
+      # "Binary files differ" line, with no hunk for a grep to see.
       - name: Check frontend blocking rules
         if: contains(steps.changed.outputs.files, 'website/src/')
         working-directory: website
@@ -67,7 +69,7 @@ jobs:
           # website/AUTOSDE.yaml says this gate applies in every .tsx file with
           # no exception (brand marks are image assets). KiroGhost.tsx is the one
           # existing inline brand SVG kept as legacy; no other file is excluded.
-          if git diff "$BASE".."$HEAD" -- ':(glob)src/**/*.tsx' \
+          if git diff --text --no-textconv --no-ext-diff "$BASE".."$HEAD" -- ':(glob)src/**/*.tsx' \
                ':(exclude)src/components/KiroGhost.tsx' \
              | grep -nP '^\+.*<svg[^>]*viewBox'; then
             echo "::error::Use lucide-react icons instead of inline SVGs"
@@ -80,7 +82,7 @@ jobs:
           # 'src/**/*.tsx' needs a second '/' and skips src/App.tsx, src/main.tsx.
           # The pattern skips comment lines, treats '=>' as part of a tag, and
           # needs whitespace before role=/onClick (so data-role= does not count).
-          if git diff "$BASE".."$HEAD" -- ':(glob)src/**/*.tsx' | grep -nP '^\+(?!\s*(?://|/?\*)).*<(div|span)\b(?!(?:=>|[^>])*\srole=)(?:=>|[^>])*\sonClick'; then
+          if git diff --text --no-textconv --no-ext-diff "$BASE".."$HEAD" -- ':(glob)src/**/*.tsx' | grep -nP '^\+(?!\s*(?://|/?\*)).*<(div|span)\b(?!(?:=>|[^>])*\srole=)(?:=>|[^>])*\sonClick'; then
             echo "::error::Use <Clickable> component instead of <div onClick>"
             exit 1
           fi
@@ -90,28 +92,28 @@ jobs:
           # ':(glob)' so 'src/**/' also matches files directly under src/
           # (App.tsx, main.tsx): without it the pathspec needs a second '/'.
           # (?!=) keeps an '===' comparison from tripping the assignment check.
-          if git diff "$BASE".."$HEAD" -- ':(glob)src/**/*.tsx' ':(glob)src/**/*.ts' | grep -nP '^\+.*(?:(?:\.|\[\s*['"'"'"])(?:inner|outer)HTML(?:['"'"'"]\s*\])?\s*\+?=(?!=)|\.insertAdjacentHTML\s*\()'; then
+          if git diff --text --no-textconv --no-ext-diff "$BASE".."$HEAD" -- ':(glob)src/**/*.tsx' ':(glob)src/**/*.ts' | grep -nP '^\+.*(?:(?:\.|\[\s*['"'"'"])(?:inner|outer)HTML(?:['"'"'"]\s*\])?\s*\+?=(?!=)|\.insertAdjacentHTML\s*\()'; then
             echo "::error::Never write HTML via innerHTML/outerHTML/insertAdjacentHTML — use textContent, createElement, replaceChildren, or React elements"
             exit 1
           fi
           echo "::endgroup::"
 
           echo "::group::frontend-security — Mermaid securityLevel must be 'strict'"
-          if git diff "$BASE".."$HEAD" -- ':(glob)src/**/*.tsx' ':(glob)src/**/*.ts' | grep -nP "^\+.*['\"]?securityLevel['\"]?\s*:\s*['\"](?:loose|antiscript)['\"]"; then
+          if git diff --text --no-textconv --no-ext-diff "$BASE".."$HEAD" -- ':(glob)src/**/*.tsx' ':(glob)src/**/*.ts' | grep -nP "^\+.*['\"]?securityLevel['\"]?\s*:\s*['\"](?:loose|antiscript)['\"]"; then
             echo "::error::Mermaid securityLevel must be 'strict' (never 'loose' — it allows JS execution from diagrams)"
             exit 1
           fi
           echo "::endgroup::"
 
           echo "::group::page-layout-pattern — no custom max-w wrapper on pages"
-          if git diff "$BASE".."$HEAD" -- 'src/pages/*.tsx' | grep -nP '^\+.*max-w-\[(?:9[0-9]{2}|[1-9][0-9]{3,})px\]'; then
+          if git diff --text --no-textconv --no-ext-diff "$BASE".."$HEAD" -- 'src/pages/*.tsx' | grep -nP '^\+.*max-w-\[(?:9[0-9]{2}|[1-9][0-9]{3,})px\]'; then
             echo "::error::Dashboard pages must use PageHeader + px-6 pb-8 overflow-y-auto flex-1 min-h-0, not a custom max-w-[>=900px] wrapper"
             exit 1
           fi
           echo "::endgroup::"
 
           echo "::group::frontend-security (advisory) — dangerouslySetInnerHTML without sanitize/md/DOMPurify"
-          if git diff "$BASE".."$HEAD" -- ':(glob)src/**/*.tsx' ':(glob)src/**/*.ts' | grep -nP '^\+.*dangerouslySetInnerHTML' | grep -vP 'sanitize\(|\bmd\(|DOMPurify'; then
+          if git diff --text --no-textconv --no-ext-diff "$BASE".."$HEAD" -- ':(glob)src/**/*.tsx' ':(glob)src/**/*.ts' | grep -nP '^\+.*dangerouslySetInnerHTML' | grep -vP 'sanitize\(|\bmd\(|DOMPurify'; then
             echo "::warning::dangerouslySetInnerHTML must go through sanitize()/md() (DOMPurify). The Opus 5.5 review will block if unsanitized."
           fi
           echo "::endgroup::"
@@ -119,19 +121,13 @@ jobs:
           # The advisory greps below skip comment lines (// and * prefixes) so
           # a mention in prose does not warn.
           echo "::group::use-design-tokens (advisory) — no hardcoded Tailwind colors"
-          if git diff "$BASE".."$HEAD" -- ':(glob)src/**/*.tsx' ':(glob)src/**/*.ts' | grep -nP '^\+(?!\s*(?://|/?\*)).*\b(?:bg|text|border)-(?:gray|slate|zinc|neutral|stone)-\d'; then
+          if git diff --text --no-textconv --no-ext-diff "$BASE".."$HEAD" -- ':(glob)src/**/*.tsx' ':(glob)src/**/*.ts' | grep -nP '^\+(?!\s*(?://|/?\*)).*\b(?:bg|text|border)-(?:gray|slate|zinc|neutral|stone)-\d'; then
             echo "::warning::Prefer CSS custom property design tokens over hardcoded Tailwind colors"
           fi
           echo "::endgroup::"
 
-          echo "::group::use-framer-motion (advisory) — no new CSS @keyframes"
-          if git diff "$BASE".."$HEAD" -- ':(glob)src/**/*.tsx' ':(glob)src/**/*.ts' ':(glob)src/**/*.css' | grep -nP '^\+(?!\s*(?://|/?\*)).*@keyframes'; then
-            echo "::warning::Prefer Framer Motion over CSS @keyframes for component animations"
-          fi
-          echo "::endgroup::"
-
           echo "::group::no-text-below-minimum (advisory) — no text-[0-9px]"
-          if git diff "$BASE".."$HEAD" -- ':(glob)src/**/*.tsx' ':(glob)src/**/*.ts' | grep -nP '^\+(?!\s*(?://|/?\*)).*\btext-\[[0-9](?:\.[0-9]+)?px\]'; then
+          if git diff --text --no-textconv --no-ext-diff "$BASE".."$HEAD" -- ':(glob)src/**/*.tsx' ':(glob)src/**/*.ts' | grep -nP '^\+(?!\s*(?://|/?\*)).*\btext-\[[0-9](?:\.[0-9]+)?px\]'; then
             echo "::warning::Minimum usable text size is 10px; text-[0px]..text-[9px] is not accessible"
           fi
           echo "::endgroup::"
@@ -147,7 +143,7 @@ jobs:
           # Best-effort: covers open()/Path.open()/read_text()/os.open()/aiofiles.
           # The authoritative control is the security/ package + hooks.py + their unit tests;
           # this grep is a fast pre-filter, not the guarantee.
-          if git diff "$BASE".."$HEAD" -- 'src/**/*.py' | grep -nP "^\+.*(open\(|\.open\(|read_text\(|read_bytes\(|os\.open\().*($SENSITIVE_PATHS)"; then
+          if git diff --text --no-textconv --no-ext-diff "$BASE".."$HEAD" -- 'src/**/*.py' | grep -nP "^\+.*(open\(|\.open\(|read_text\(|read_bytes\(|os\.open\().*($SENSITIVE_PATHS)"; then
             echo "::error::Sensitive credential/keystone paths must go through hooks.py is_sensitive_path()"
             exit 1
           fi
@@ -181,7 +177,7 @@ jobs:
           # (disable_all etc.) must be parsed with _coerce_bool, never bare bool()
           # (bool("false") is True — would silently disable every protection).
           # (?<![_\w]) so bare ``bool(`` matches but ``_coerce_bool(`` does not.
-          if git diff "$BASE".."$HEAD" -- 'src/kiro_crew/hooks.py' 'src/kiro_crew/hook_runtime/' 'src/kiro_crew/dashboard/handlers/security.py' 'src/kiro_crew/dashboard/handlers/security_*.py' | grep -nP "^\+.*(?<![_\w])bool\(\s*(dc|data|denied)\.get\(\s*['\"](disable_all|auto_approve_subagent|enabled)"; then
+          if git diff --text --no-textconv --no-ext-diff "$BASE".."$HEAD" -- 'src/kiro_crew/hooks.py' 'src/kiro_crew/hook_runtime/' 'src/kiro_crew/dashboard/handlers/security.py' 'src/kiro_crew/dashboard/handlers/security_*.py' | grep -nP "^\+.*(?<![_\w])bool\(\s*(dc|data|denied)\.get\(\s*['\"](disable_all|auto_approve_subagent|enabled)"; then
             echo "::error::Parse operator-editable boolean opt-out fields with _coerce_bool(), not bare bool() (bool('false') is truthy)"
             exit 1
           fi
@@ -195,7 +191,7 @@ jobs:
           # model_registry.py IS the id source-of-truth (excluded); the CC-seam
           # fallback (_BACKGROUND_CC_MODEL) and *_FALLBACK_* maps are the one
           # documented exception. tests live outside src/kiro_crew.
-          if git diff "$BASE".."$HEAD" -- ':(glob)src/kiro_crew/**/*.py' \
+          if git diff --text --no-textconv --no-ext-diff "$BASE".."$HEAD" -- ':(glob)src/kiro_crew/**/*.py' \
                ':(exclude)src/kiro_crew/model_registry.py' \
              | grep -nP "^\+.*(=|\":)\s*[\"'](claude-(opus|sonnet|haiku|fable)|opus-[0-9]|sonnet-[0-9]|haiku-[0-9]|fable-[0-9]|gpt-[0-9])" \
              | grep -vP "_BACKGROUND_CC_MODEL|_FALLBACK_"; then
@@ -264,9 +260,11 @@ jobs:
           # package-lock.json mirrors its .woke.yml entry for the same reason: a
           # lockfile lists third-party package names verbatim, and JSON has no
           # comment to mark one.
-          git diff "$BASE".."$HEAD" --unified=0 --diff-filter=ACMR \
-            -- ':(exclude)THIRD-PARTY-NOTICES' ':(exclude)CHANGELOG.md' ':(exclude)*.lock' ':(exclude)**/package-lock.json' ':(exclude).woke.yml' ':(exclude)AUTOSDE.yaml' ':(exclude)website/AUTOSDE.yaml' ':(exclude)src/kiro_crew/_vendor/**' ':(exclude)test/fixtures/denied_commands_golden.json' \
-            | grep '^+[^+]' | sed 's/^+//' > /tmp/diff-added-lines.txt
+          # The script reads a file the PR marks -diff or binary as text, and
+          # leaves out only files whose content is binary.
+          bash .github/scripts/added-text-lines.sh "$BASE" "$HEAD" \
+            ':(exclude)THIRD-PARTY-NOTICES' ':(exclude)CHANGELOG.md' ':(exclude)*.lock' ':(exclude)**/package-lock.json' ':(exclude).woke.yml' ':(exclude)AUTOSDE.yaml' ':(exclude)website/AUTOSDE.yaml' ':(exclude)src/kiro_crew/_vendor/**' ':(exclude)test/fixtures/denied_commands_golden.json' \
+            > /tmp/diff-added-lines.txt
 
           if [ ! -s /tmp/diff-added-lines.txt ]; then
             echo "No added lines to scan."

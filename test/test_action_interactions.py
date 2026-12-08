@@ -228,25 +228,20 @@ async def test_extended_element_happy_path(orch_fixture: MagicMock) -> None:
 
 
 @pytest.mark.asyncio
-async def test_malformed_json_in_action_id_no_crash(orch_fixture: MagicMock, audit) -> None:
-    """Invalid JSON in action_id logs warning and returns gracefully."""
+@pytest.mark.parametrize(
+    "action_id",
+    [
+        pytest.param("action::not{valid-json", id="malformed_json"),
+        pytest.param('action::["a","b"]', id="non_dict_json"),
+    ],
+)
+async def test_bad_json_in_action_id_no_crash(
+    orch_fixture: MagicMock, audit, action_id: str
+) -> None:
+    """Invalid or non-dict JSON in action_id logs a warning and returns."""
     from kiro_crew.slack import interactions
 
-    payload, action, channel, msg_ts = _base_payload(value="", action_id="action::not{valid-json")
-    action["selected_date"] = "2026-04-10"
-
-    with patch.object(interactions, "handle_message", new_callable=AsyncMock) as mock_hm:
-        await interactions._handle_options(payload, action, channel, msg_ts)
-        assert _audit_rows(audit, "slack.action") == [], "nothing was routed"
-        mock_hm.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_non_dict_json_in_action_id_no_crash(orch_fixture: MagicMock, audit) -> None:
-    """Non-dict JSON (e.g. a list) in action_id logs warning and returns."""
-    from kiro_crew.slack import interactions
-
-    payload, action, channel, msg_ts = _base_payload(value="", action_id='action::["a","b"]')
+    payload, action, channel, msg_ts = _base_payload(value="", action_id=action_id)
     action["selected_date"] = "2026-04-10"
 
     with patch.object(interactions, "handle_message", new_callable=AsyncMock) as mock_hm:

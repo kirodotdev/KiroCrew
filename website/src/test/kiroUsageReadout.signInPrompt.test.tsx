@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import React from 'react'
-import { renderHook, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, renderHook, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider, notifyManager } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { Provider } from 'react-redux'
 import { createTestStore } from './helpers'
@@ -19,6 +19,7 @@ vi.mock('../api/client', () => ({
     sessionsUsage: vi.fn(),
     kirocrewConfig: vi.fn(),
     kasLoginStatus: vi.fn(),
+    viewerOwnerOk: vi.fn(async () => true),
   },
 }))
 
@@ -54,6 +55,27 @@ describe('the capsule says "Sign in to Kiro" off the Kiro harnesses', () => {
     const { result } = await mount('claude', false)
     await waitFor(() => expect(result.current.kiroSignInPrompt).toBe(true))
     expect(result.current.usageSegmentHidden).toBe(true)
+  })
+
+  it("stays away for a Shared Crew teammate, since signing the Crew in is the owner's", async () => {
+    const { api } = await import('../api/client')
+    vi.mocked(api).viewerOwnerOk.mockResolvedValueOnce(false)
+    // Synchronous notification, so the render each landed read causes has run
+    // before the negative check below.
+    notifyManager.setScheduler(cb => cb())
+    try {
+      const { result } = await mount('claude', false)
+      await waitFor(() => expect(result.current.usageSegmentHidden).toBe(true))
+      await waitFor(() => expect(vi.mocked(api).viewerOwnerOk).toHaveBeenCalled())
+      // The owner read and any sign-in status read it raced have both landed.
+      await act(async () => {
+        const reads = [...vi.mocked(api).viewerOwnerOk.mock.results, ...vi.mocked(api).kasLoginStatus.mock.results]
+        await Promise.allSettled(reads.map(r => r.value))
+      })
+      expect(result.current.kiroSignInPrompt).toBe(false)
+    } finally {
+      notifyManager.setScheduler(cb => setTimeout(cb, 0))
+    }
   })
 
   it('stays away once a Kiro sign-in is stored, and shows no balance', async () => {

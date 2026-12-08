@@ -48,6 +48,7 @@ from kiro_crew.acp.mcp_session_report import (
     servers_exposing_no_tools,
 )
 from kiro_crew.acp.runtime import AcpRuntime, AcpRuntimeError
+from kiro_crew.acp.runtime_session_create import _add_start_phase
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.session_handle_model_selection import apply_configured_model
 from kiro_crew.acp.session_handle_runtime_contract import AcpResumeNotRestored, answer_lost
@@ -620,6 +621,7 @@ async def _load_session_with_retry(
     crew_agent: str | None = None,
     start_priority: StartPriority = StartPriority.BACKGROUND,
     focus_resume: bool = False,
+    phases: dict[str, float] | None = None,
 ) -> AcpSessionHandle | None:
     """Resume via session/load, retrying past a stale native session lock.
 
@@ -642,6 +644,10 @@ async def _load_session_with_retry(
                                    ``AcpResumeNotRestored`` also records
                                    ``resume_sid`` in ``_resume_refused_sid``.
     * runtime dies mid-retry   → return ``None`` (caller's respawn handles it).
+
+    ``phases`` (the start's phase map) gets every attempt's steps from
+    ``AcpRuntime.load_session``, summed, and the backoff waits between attempts as
+    ``session_load.retry``.
     """
 
     async def load() -> AcpSessionHandle:
@@ -659,6 +665,7 @@ async def _load_session_with_retry(
             start_priority=start_priority,
             focus_resume=focus_resume,
             harness_options=_harness_session_options(self),
+            phases=phases,
         )
 
     swept = False
@@ -710,7 +717,11 @@ async def _load_session_with_retry(
                     _RESUME_MAX_ATTEMPTS,
                     backoff,
                 )
-                await asyncio.sleep(backoff)
+                retry_t0 = time.monotonic()
+                try:
+                    await asyncio.sleep(backoff)
+                finally:
+                    _add_start_phase(phases, "session_load.retry", retry_t0)
     # Exhausted every attempt on a persistent lock. Loud, grep-able marker;
     # the caller migrates to a fresh session with Kiro Crew history replay.
     logger.warning(
@@ -734,7 +745,9 @@ async def _start_kiro_runtime_impl(
     same interface as AcpClient, so all downstream method calls work unchanged.
 
     ``phases`` is populated in-place with per-step wall-clock (ms) — spawn_init,
-    session_new, set_model — for the startup histogram in the wrapper.
+    session_load, session_new, set_model, and the steps the runtime adds inside the
+    two session phases (``session_new.rpc`` and the like) — for the startup histogram
+    in the wrapper.
     """
     # Extract params from the AcpClient that was created in __init__
     # (it was never spawned — just used for config storage)
@@ -1173,6 +1186,7 @@ async def _start_kiro_runtime_impl(
                         crew_agent=self._crew_agent,
                         start_priority=start_priority,
                         focus_resume=self.focus_resume,
+                        phases=phases,
                     )
                 finally:
                     if cloud_hold is not None:
@@ -1330,6 +1344,7 @@ async def _start_kiro_runtime_impl(
                         if self._client.backend == ACP_BACKEND_KAS
                         else None
                     ),
+                    phases=phases,
                 )
             except AcpRuntimeError as exc:
                 sandbox_failure = await sandbox_init_failure_for_runtime(runtime)

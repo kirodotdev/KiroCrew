@@ -22,6 +22,7 @@ from unittest.mock import patch
 import pytest
 
 from kiro_crew import dep_sync
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _SETUP_CFG = textwrap.dedent("""
     [options]
@@ -208,6 +209,7 @@ def _git(repo: Path, *args: str) -> str:
         # Keeps the autouse `_git_identity` isolation the rest of the module
         # runs under; only HOME is pinned so no user gitconfig leaks in.
         env={**os.environ, "HOME": str(repo)},
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 

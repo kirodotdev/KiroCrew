@@ -134,7 +134,10 @@ the learned cost. So the sampler special-cases them:
 
 - **Shared** sub-agents attribute the runtime's measured RSS/CPU **divided by
   the number of concurrently-live shared sessions** on that PID — an empirical
-  per-session *average share*, not a guessed constant.
+  per-session *average share*, not a guessed constant. Each sweep walks a shared
+  runtime's process tree once and gives that one reading to every sub-agent
+  sharing it, and to a dedicated run hosting them, so the walk does not repeat
+  per sharer.
 - **Dedicated** (per-process) spawns keep the per-PID subtree sampling above.
   A spawn takes that path when it sets `model`, `reasoning_effort`,
   `allowed_tools`, `bare`, `backend`, or `keep: true`; when `agent.role_models["subagent"]`

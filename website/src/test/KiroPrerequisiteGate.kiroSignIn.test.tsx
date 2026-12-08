@@ -31,6 +31,7 @@ vi.mock('../api/client', async () => ({
     kasLoginStatus: vi.fn(),
     kasBundleStatus: vi.fn(),
     reportOnboardingStep: vi.fn(),
+    viewerOwnerOk: vi.fn(async () => true),
   },
 }))
 
@@ -111,6 +112,7 @@ describe('KiroPrerequisiteGate first-run Kiro sign-in hold', () => {
   })
   afterEach(() => {
     notifyManager.setScheduler((cb) => setTimeout(cb, 0))
+    vi.mocked(api.viewerOwnerOk).mockReset()
   })
 
   it('holds a first run behind the sign-in, with a Skip', async () => {
@@ -176,6 +178,23 @@ describe('KiroPrerequisiteGate first-run Kiro sign-in hold', () => {
     // At most the early read that decides the paint while the status was pending; never the hold's own.
     expect(vi.mocked(api.kasBundleStatus).mock.calls.length).toBeLessThanOrEqual(1)
     expect(api.kasLoginStatus).not.toHaveBeenCalled()
+  })
+
+  it("never holds a Shared Crew teammate, since signing the Crew in is the owner's", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValueOnce(false)
+    nextStatus(firstRun)
+    signInNeeded(true)
+    renderGate()
+    await settledStatus()
+    await waitFor(() => expect(api.viewerOwnerOk).toHaveBeenCalled(), CHAIN)
+    await act(async () => {
+      await vi.mocked(api.viewerOwnerOk).mock.results[0].value
+    })
+    await settledBundle(2)
+    await waitFor(() => expect(screen.getByText('Dashboard loaded')).toBeVisible(), CHAIN)
+    expect(screen.getByText('Dashboard loaded')).toHaveAttribute('data-held', 'false')
+    expect(screen.queryByRole('button', CHOOSER)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', SKIP)).not.toBeInTheDocument()
   })
 
   it('keeps holding after the first-run marker is written mid-load', async () => {
@@ -338,6 +357,28 @@ describe('KiroPrerequisiteGate first-run Kiro sign-in hold', () => {
     await settledBundle(2)
     await waitFor(() => expect(screen.getByText('Dashboard loaded')).toBeVisible(), CHAIN)
     expect(screen.queryByTestId('harness-setup-later')).not.toBeInTheDocument()
+  })
+
+  it('with the built-in engine on, a teammate known only after the answer is let go from the harness step', async () => {
+    let owner!: (ok: boolean) => void
+    vi.mocked(api.viewerOwnerOk).mockReturnValueOnce(new Promise<boolean>(resolve => { owner = resolve }))
+    nextStatus(firstRun)
+    vi.mocked(api.kasBundleStatus).mockResolvedValue(
+      { enabled: true, engine_choice: 'engine', chat_needs_sign_in: true } as never,
+    )
+    renderGate()
+    await settledStatus()
+    await settledBundle(2)
+    // The hold has latched the harness step before the owner read answers.
+    expect(await screen.findByRole('heading', { name: 'How do you want to start?' }, CHAIN)).toBeInTheDocument()
+    await act(async () => {
+      owner(false)
+    })
+    await waitFor(() => expect(screen.getByText('Dashboard loaded')).toBeVisible(), CHAIN)
+    expect(screen.getByText('Dashboard loaded')).toHaveAttribute('data-held', 'false')
+    expect(screen.queryByTestId('harness-setup-later')).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'How do you want to start?' })).not.toBeInTheDocument()
+    expect(api.reportOnboardingStep).not.toHaveBeenCalled()
   })
 
   it('with the built-in engine off, keeps the plain sign-in hold', async () => {

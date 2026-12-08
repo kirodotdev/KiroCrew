@@ -486,7 +486,7 @@ shows literally — the same trade-off inline file mentions make.
 | `website/src/chat-core/composer/pickerSource.ts` | Where the menus read from; a read the host's source does not carry is a menu not mounted |
 | `website/src/components/dashboardPickerSource.ts` | The dashboard's source: its api client, under the query keys the dashboard already uses |
 | `website/src/app-sdk/embedPickerSource.ts` | `ChatEmbed`'s source: the app's scoped client, with a read only for an endpoint the app declared |
-| `website/src/components/chat-input/FilePreviewStrip.tsx` | Pending file/folder preview strip: basename-first folder labels, per-tile remove |
+| `website/src/components/chat-input/FilePreviewStrip.tsx` | The composer's attachment tray: staged files, folder references and uploads in flight in one row of 64px tiles, basename-first labels, per-tile remove |
 | `website/src/utils/fileTokens.ts` | Attachment-marker owner: file AND dir token parse/serialize/resolve |
 | `website/src/utils/chatFileTokenDrafts.ts` | Per-slot persistence of file-chip aliases beside the staged-file drafts |
 | `website/src/chat-core/composer/outgoingTurn.ts` | Send and steer serialization: `[attached_dir N]` + `meta.dirs` on a send, `@rel/` kept on the text-only steer |

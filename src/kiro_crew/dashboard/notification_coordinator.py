@@ -193,6 +193,8 @@ class NotificationCoordinator:
         self._full_rewrite_lock: asyncio.Lock | None = None
         self._full_rewrite_loop: asyncio.AbstractEventLoop | None = None
         self._keyed_write_in_flight = False
+        # The snapshot rewrite still waiting for the lock, which a later caller joins.
+        self._queued_rewrite: asyncio.Task[bool] | None = None
 
     def _rewrite_lock(self) -> asyncio.Lock:
         """Return this state's lock, bound lazily to the running loop."""
@@ -394,9 +396,11 @@ class NotificationCoordinator:
     ) -> None:
         _remove_keyed_notes(state, note.get("source"), note.get("key"))
 
+        # Matched by identity: the snapshot keeps these rows alive, so their ids are unique.
+        snapshot_ids = {id(snapshot_row) for snapshot_row in held_snapshot}
         insert_at = 0
         for index, held in enumerate(state._notification_log):
-            if any(held is snapshot_row for snapshot_row in held_snapshot):
+            if id(held) in snapshot_ids:
                 insert_at = index + 1
         state._notification_log.insert(insert_at, note)
 
@@ -427,8 +431,31 @@ class NotificationCoordinator:
             pass
 
     async def rewrite(self, state: Any) -> bool:
-        """Durably rewrite a snapshot after all earlier FIFO append jobs."""
+        """Durably rewrite a snapshot after all earlier FIFO append jobs.
+
+        A caller that arrives while another rewrite still waits for the lock joins
+        that one: its snapshot is taken once the lock is held, after this caller's
+        change, so one write carries both. A burst of single-note changes (a day's
+        clear, the acks of a chat's unread notes) then costs a few rewrites, not one
+        per note.
+        """
+        loop = asyncio.get_running_loop()
+        queued = self._queued_rewrite
+        if queued is None or queued.done() or queued.get_loop() is not loop:
+            queued = asyncio.create_task(self._rewrite_once_locked(state))
+            self._queued_rewrite = queued
+            # As for dismissal: the set keeps the shared write alive when the caller
+            # that started it is cancelled, so the callers that joined it still land.
+            state._background_tasks.add(queued)
+            queued.add_done_callback(state._background_tasks.discard)
+        return await asyncio.shield(queued)
+
+    async def _rewrite_once_locked(self, state: Any) -> bool:
         async with self._rewrite_lock():
+            # A change made from here on may miss this snapshot, so its caller
+            # starts the next rewrite rather than joining this one.
+            if self._queued_rewrite is asyncio.current_task():
+                self._queued_rewrite = None
             snapshot = [dict(note) for note in state._notification_log]
             return await asyncio.get_running_loop().run_in_executor(
                 self._executor_provider(), self._rewrite_all, snapshot

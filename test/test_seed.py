@@ -229,13 +229,11 @@ def test_seed_cli_flag_registered(
     assert "FIXTURE" in help_text
 
 
-# ------------------------------------------------------------------
 # SEL audit regression tests — pin the emission contract so a future
 # refactor can't silently remove the ``sel().log_api_access(...)``
 # call or swap the ``outcome`` enum values. Pattern matches
 # ``test/test_enterprise.py::test_allowlist_add_emits_audit`` and
 # ``test/test_token_auth.py::test_refresh_emits_denied_audit``.
-# ------------------------------------------------------------------
 
 
 @patch("kiro_crew.seed.sel")
@@ -418,9 +416,7 @@ def test_seed_cmd_safe_audit_logs_warning_on_swallowed_failure(
     assert rec.exc_info[0] is OSError
 
 
-# ------------------------------------------------------------------
 # Phase 1.B: safety guardrails + --seed-replace. PRD acceptance tests 4, 5, 6.
-# ------------------------------------------------------------------
 
 
 def test_seed_main_home_rail_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -710,9 +706,7 @@ def test_seed_cmd_missing_seed_replace_attr_defaults_false(
     assert "replace=False" in kw["resources"]
 
 
-# ------------------------------------------------------------------
 # review-bot rev 11 findings — regression tests.
-# ------------------------------------------------------------------
 
 
 def test_seed_resolve_failure_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

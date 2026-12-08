@@ -1008,7 +1008,7 @@ def _live_steer_frames() -> list[dict[str, Any]]:
 
 @pytest.mark.asyncio
 async def test_the_live_claude_steer_capture_replays_through_the_client():
-    """claude-agent-acp 0.107.0's own frames for a steer sent while Bash ran.
+    """claude-agent-acp 0.113.0's own frames for a steer sent while Bash ran.
 
     The steer is held while the call is open and sent once its completed update
     is read; the adapter's ``injected`` answer and the ``end_turn`` terminal then
@@ -1017,7 +1017,7 @@ async def test_the_live_claude_steer_capture_replays_through_the_client():
     frames = _live_steer_frames()
     init = frames[0]["result"]
     assert steering_advertised(init) is True
-    assert init["agentInfo"]["version"] == "0.107.0"
+    assert init["agentInfo"]["version"] == "0.113.0"
     # The turn's frames: after session/new, up to the id-3 prompt terminal.
     turn_frames = [f for f in frames if f.get("id") not in (1, 2)]
     answer = next(f for f in turn_frames if f.get("id") == 4)
@@ -1033,7 +1033,7 @@ async def test_the_live_claude_steer_capture_replays_through_the_client():
     after = turn_frames[turn_frames.index(answer) + 1 : turn_frames.index(terminal)]
 
     async with _Tasks() as spawned:
-        client = _client("0.107.0")
+        client = _client("0.113.0")
         client._session_id = "claude-session-1"
         wire = _Wire(client)
         turn = await _start_turn(client, spawned)

@@ -323,6 +323,14 @@ kirocrew app enable {name}
 Edit agents, skills, and backend code. Changes to agents and skills
 take effect on next agent invocation. Backend changes require restart.
 
+## Cron jobs
+
+Declare scheduled jobs under `crons` in `app.json`, with `"permissions": {{"cron": true}}`.
+Each entry names `every` (seconds) or `cron_expr`, and one of: `agent` and `message`
+for an agent turn, `command` for a shell command, or `script` as `"path.py:func"`, a
+Python file in this app and the function to call (for example `"scripts/tick.py:run"`).
+`script` takes a Python file only; a shell command goes in `command`.
+
 ## Structure
 
 ```

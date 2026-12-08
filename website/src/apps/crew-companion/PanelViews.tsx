@@ -11,17 +11,18 @@
  * page. Everything here happens in the panel the user already has open.
  */
 import { ArrowLeft, X } from 'lucide-react'
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import type { AppRegionStyle } from './appRegion'
 import { useSkin, PANEL_FONT } from './panelSkin'
 import { i18nT } from '../../i18n/t'
 import { fmtUnit } from '../../i18n/format'
 import { labelFor, BREAK_PRESETS, clampBreakMins } from './reminders'
-import { BREAK_MIN_MINS, BREAK_MAX_MINS } from './constants'
+import { BREAK_MIN_MINS, BREAK_MAX_MINS, BREAK_DEFAULT_MINS } from './constants'
 import type { Reminder } from './types'
 import { ReminderInput } from './ReminderInput'
 import { petBridge } from './petBridge'
 import { useImeGuard } from '../../hooks/useImeGuard'
+import ErrorNotice from '../../components/ErrorNotice'
 import { RadioChipGroup, radioChip } from '../../components/RadioChipGroup'
 
 const api = petBridge
@@ -268,14 +269,51 @@ const Toggle: React.FC<{
   )
 }
 
+/**
+ * The notice for a refused save: it names the setting and says it went back, so
+ * the control that just moved reads as the stored value rather than a glitch.
+ * One whole sentence per setting, not a name inserted into a template, so each
+ * language can phrase it as a sentence of its own.
+ */
+function saveFailedText(key: keyof typeof SETTINGS_DEFAULTS): string {
+  switch (key) {
+    case 'breakNudgesEnabled': return i18nT('apps.crewCompanion.view.saveFailedBreaks')
+    case 'breakReminderMins': return i18nT('apps.crewCompanion.view.saveFailedInterval')
+    case 'sessionNotificationsEnabled': return i18nT('apps.crewCompanion.view.saveFailedSession')
+  }
+}
+
+/** What SettingsView shows until the desktop app's first read answers. */
+const SETTINGS_DEFAULTS = {
+  breakNudgesEnabled: true,
+  sessionNotificationsEnabled: true,
+  breakReminderMins: BREAK_DEFAULT_MINS,
+}
+
 export const SettingsView: React.FC = () => {
   const ime = useImeGuard()
   // The interval picker below styles itself from the skin. Omitting this threw
   // `ReferenceError: skin is not defined` on render, which unmounted the whole card.
   const skin = useSkin()
-  const [breakOn, setBreakOn] = useState(true)
-  const [sessionOn, setSessionOn] = useState(true)
-  const [breakMins, setBreakMins] = useState(45)
+  const [breakOn, setBreakOn] = useState(SETTINGS_DEFAULTS.breakNudgesEnabled)
+  const [sessionOn, setSessionOn] = useState(SETTINGS_DEFAULTS.sessionNotificationsEnabled)
+  const [breakMins, setBreakMins] = useState(SETTINGS_DEFAULTS.breakReminderMins)
+  /**
+   * The settings as the desktop app last reported them (the defaults until the
+   * first read answers). A refused save goes back to these, not to the value from
+   * before the click: after two quick picks that both fail, the second one's
+   * "before" is the first unsaved pick.
+   */
+  const stored = useRef<Record<string, unknown>>(SETTINGS_DEFAULTS)
+  /**
+   * The newest save per key. Only the newest one may put its key back: an older
+   * failure answering after a newer pick would otherwise undo that pick.
+   */
+  const latestSave = useRef<Record<string, number>>({})
+  /** Set when the newest save of a setting was not taken; cleared by the next save. */
+  const [saveFailed, setSaveFailed] = useState<keyof typeof SETTINGS_DEFAULTS | null>(null)
+  /** Set when the newest read of the settings did not answer; cleared by the next one that does. */
+  const [loadFailed, setLoadFailed] = useState(false)
   // Draft for the custom field, kept separate from breakMins so a half-typed
   // number never becomes the live interval.
   /**
@@ -297,25 +335,64 @@ export const SettingsView: React.FC = () => {
    *
    * `apply` is shared by both paths so they cannot drift in which keys they honour.
    */
-  useEffect(() => {
-    const apply = (c: Record<string, unknown> | null) => {
-      if (!c) return
-      if (typeof c?.breakNudgesEnabled === 'boolean') setBreakOn(c.breakNudgesEnabled)
-      if (typeof c?.sessionNotificationsEnabled === 'boolean') setSessionOn(c.sessionNotificationsEnabled)
-      if (typeof c?.breakReminderMins === 'number') {
-        setBreakMins(c.breakReminderMins)
-        // Drop a half-typed draft: it describes a value the user is no longer
-        // setting, and leaving it would show a number the config does not hold.
-        setCustomDraft(null)
-      }
+  const apply = useCallback((c: Record<string, unknown> | null, keepDraft = false) => {
+    if (!c) return
+    stored.current = { ...stored.current, ...c }
+    if (typeof c?.breakNudgesEnabled === 'boolean') setBreakOn(c.breakNudgesEnabled)
+    if (typeof c?.sessionNotificationsEnabled === 'boolean') setSessionOn(c.sessionNotificationsEnabled)
+    if (typeof c?.breakReminderMins === 'number') {
+      setBreakMins(c.breakReminderMins)
+      // Drop a half-typed draft: it describes a value the user is no longer
+      // setting, and leaving it would show a number the config does not hold.
+      // A rollback keeps it: the user may be typing the next value right now.
+      if (!keepDraft) setCustomDraft(null)
     }
-    api?.getCrewCompanionConfig?.().then(apply).catch(() => {})
-    // The change notification carries no payload — re-read on each one.
-    const off = api?.onConfigUpdated?.(() => {
-      void api?.getCrewCompanionConfig?.().then(apply).catch(() => {})
-    })
-    return () => off?.()
   }, [])
+
+  /**
+   * One read of the stored settings. The bridge answers `null` for a refusal or an
+   * unreachable gateway; either that or a rejection leaves the controls on what they
+   * showed before, so say the view did not load rather than let them pass for the
+   * stored values. The next read that answers clears it.
+   */
+  const read = useCallback(() => {
+    void api?.getCrewCompanionConfig?.()
+      .then((c) => {
+        setLoadFailed(!c)
+        apply(c)
+      })
+      .catch(() => setLoadFailed(true))
+  }, [apply])
+
+  useEffect(() => {
+    read()
+    // The change notification carries no payload — re-read on each one.
+    const off = api?.onConfigUpdated?.(() => read())
+    return () => off?.()
+  }, [read])
+
+  /**
+   * Persist one change. The control moved on the click; when the desktop app did
+   * not take the write (`updateConfig` resolves false for a refusal or an
+   * unreachable gateway), put the key back to its stored value and say so, as
+   * the app page does for the same settings.
+   */
+  const save = <K extends keyof typeof SETTINGS_DEFAULTS>(
+    key: K, value: (typeof SETTINGS_DEFAULTS)[K],
+  ) => {
+    const id = (latestSave.current[key] ?? 0) + 1
+    latestSave.current[key] = id
+    setSaveFailed(null)
+    void api?.updateConfig?.({ [key]: value }).then((saved) => {
+      if (saved) {
+        stored.current = { ...stored.current, [key]: value }
+        return
+      }
+      if (latestSave.current[key] !== id) return
+      setSaveFailed(key)
+      apply({ [key]: stored.current[key] }, true)
+    })
+  }
 
   return (
     <div style={{ display: 'grid', gap: 7 }}>
@@ -327,7 +404,7 @@ export const SettingsView: React.FC = () => {
       <div style={{ background: skin.row, borderRadius: skin.rowRadius, overflow: 'hidden' }}>
         <Toggle
           on={breakOn}
-          onChange={(v) => { setBreakOn(v); api?.updateConfig?.({ breakNudgesEnabled: v }) }}
+          onChange={(v) => { setBreakOn(v); save('breakNudgesEnabled', v) }}
           label={i18nT('apps.crewCompanion.view.breaksLabel')}
           hint={i18nT('apps.crewCompanion.view.breaksHint')}
         />
@@ -346,7 +423,7 @@ export const SettingsView: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setBreakMins(m); setCustomDraft(null)
-                    api?.updateConfig?.({ breakReminderMins: m })
+                    save('breakReminderMins', m)
                   }}
                   {...radioChip(active)}
                   style={{
@@ -381,7 +458,7 @@ export const SettingsView: React.FC = () => {
                   setCustomDraft(null)
                   if (next === null) return
                   setBreakMins(next)
-                  api?.updateConfig?.({ breakReminderMins: next })
+                  save('breakReminderMins', next)
                 },
               })}
               onChange={(e) => setCustomDraft(e.target.value)}
@@ -407,11 +484,24 @@ export const SettingsView: React.FC = () => {
       <div style={{ background: skin.row, borderRadius: skin.rowRadius, overflow: 'hidden' }}>
         <Toggle
           on={sessionOn}
-          onChange={(v) => { setSessionOn(v); api?.updateConfig?.({ sessionNotificationsEnabled: v }) }}
+          onChange={(v) => { setSessionOn(v); save('sessionNotificationsEnabled', v) }}
           label={i18nT('apps.crewCompanion.view.sessionLabel')}
           hint={i18nT('apps.crewCompanion.view.sessionHint')}
         />
       </div>
+
+      {(saveFailed || loadFailed) && (
+        <div style={{ padding: '2px 10px 0', color: skin.accentText }}>
+          {/* No hand-off: a custom interval may be half-typed in the field above.
+              When both are set the refused save is shown: it names the control that
+              just moved back, and the load notice returns once the next save clears it. */}
+          <ErrorNotice
+            message={saveFailed ? saveFailedText(saveFailed) : i18nT('apps.crewCompanion.view.loadFailed')}
+            variant="inline"
+            className="cc-panel-save-notice"
+          />
+        </div>
+      )}
 
       {/*
         A note about the whole section, not about the toggle above it. The caveat

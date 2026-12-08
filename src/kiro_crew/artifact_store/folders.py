@@ -29,7 +29,7 @@ from kiro_crew.artifact_store.model import (
     ArtifactStillPublishedError,
     ArtifactValidationError,
 )
-from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.atomic_write import read_bytes_with_retry, replace_with_retry
 from kiro_crew.config.loader import config_dir
 
 if TYPE_CHECKING:
@@ -96,6 +96,9 @@ class ArtifactFolderStore:
         #: cannot alias ids. In memory only: in-flight tasks die with the process.
         #: Entries go on a confirmed delete. Mirrors ``_CHAT_FOLDER_ICON_EPOCHS``.
         self._icon_epochs: dict[str, int] = {}
+        #: The folder file exists but could not be read at start, so ``_folders`` is
+        #: not what the file holds. Cleared by the first write that reads it.
+        self._unreadable = False
         self._load()
 
     def _bump_icon_epoch_locked(self, folder_id: str) -> None:
@@ -122,6 +125,7 @@ class ArtifactFolderStore:
         user-visible mutation that later generations must lose to.
         """
         with self._lock:
+            self._read_again_locked()
             folder = self._by_id().get(folder_id)
             if folder is None:
                 return None  # deleted mid-generation; drop the icon
@@ -135,23 +139,54 @@ class ArtifactFolderStore:
 
     # ── persistence ───────────────────────────────────────────────────────
 
+    def _read_disk(self) -> _List[dict[str, Any]]:
+        """The folder records on disk; ``[]`` when the file is absent or not a list.
+
+        Raises ``OSError`` when the file exists but cannot be read, and ``ValueError``
+        when its content is not UTF-8 JSON.
+        """
+        try:
+            raw = json.loads(read_bytes_with_retry(self._path).decode("utf-8"))
+        except FileNotFoundError:
+            return []
+        if not isinstance(raw, list):
+            return []
+        # Drop entries lacking an id (legacy/corrupt) so downstream
+        # walks never KeyError on a missing "id", and entries whose
+        # id is a list or object, which no dict can key on.
+        return [
+            f
+            for f in raw
+            if isinstance(f, dict) and f.get("id") and not isinstance(f.get("id"), (list, dict))
+        ]
+
     def _load(self) -> None:
         try:
-            if self._path.exists():
-                raw = json.loads(self._path.read_text(encoding="utf-8"))
-                if isinstance(raw, list):
-                    # Drop entries lacking an id (legacy/corrupt) so downstream
-                    # walks never KeyError on a missing "id", and entries whose
-                    # id is a list or object, which no dict can key on.
-                    self._folders = [
-                        f
-                        for f in raw
-                        if isinstance(f, dict)
-                        and f.get("id")
-                        and not isinstance(f.get("id"), (list, dict))
-                    ]
+            self._folders = self._read_disk()
+        except OSError:
+            # A file that is there but cannot be read is not an empty tree: the
+            # next write reads it again before it changes anything.
+            self._unreadable = True
+            logger.warning("Failed to load artifact folders", exc_info=True)
         except Exception:  # noqa: BLE001 — a corrupt file must not crash boot
             logger.warning("Failed to load artifact folders", exc_info=True)
+
+    def _read_again_locked(self) -> None:
+        """After a read fault at start, take the file's folders in before a write.
+
+        Called with ``self._lock`` held, first in every method that can write, so the
+        write works on the tree the file holds. Raises ``OSError`` while the file
+        still cannot be read, which leaves memory and file as they were. Content that
+        reads but is damaged counts as no folders, as at start.
+        """
+        if not self._unreadable:
+            return
+        try:
+            folders = self._read_disk()
+        except ValueError:
+            folders = []
+        self._folders = folders
+        self._unreadable = False
 
     def _save(self) -> None:
         """Atomic JSON write (tmp + rename), mirroring state persistence."""
@@ -192,9 +227,13 @@ class ArtifactFolderStore:
     def _by_id(self) -> dict[str, dict[str, Any]]:
         return {f["id"]: f for f in self._folders if isinstance(f, dict) and f.get("id")}
 
-    def _depth(self, folder_id: str) -> int:
-        """Number of ancestors above ``folder_id`` (root folder = 0). Cycle-safe."""
-        by_id = self._by_id()
+    def _depth(self, folder_id: str, by_id: dict[str, dict[str, Any]] | None = None) -> int:
+        """Number of ancestors above ``folder_id`` (root folder = 0). Cycle-safe.
+
+        ``by_id`` lets a caller that measures many folders build the map once.
+        """
+        if by_id is None:
+            by_id = self._by_id()
         depth = 0
         seen: set[str] = set()
         fid = str(by_id.get(folder_id, {}).get("parent_id") or "")
@@ -204,9 +243,12 @@ class ArtifactFolderStore:
             fid = str(by_id[fid].get("parent_id") or "")
         return depth
 
-    def _subtree_ids(self, folder_id: str) -> set[str]:
+    def _subtree_ids(
+        self, folder_id: str, by_id: dict[str, dict[str, Any]] | None = None
+    ) -> set[str]:
         """All folder ids in the subtree rooted at ``folder_id`` (inclusive)."""
-        by_id = self._by_id()
+        if by_id is None:
+            by_id = self._by_id()
         if folder_id not in by_id:
             return set()
         out: set[str] = set()
@@ -241,9 +283,10 @@ class ArtifactFolderStore:
     def _ordered(self) -> _List[dict[str, Any]]:
         # Shallowest first: every folder at one depth comes before any deeper one,
         # and folders at the same depth sort by (order, name) whatever their parent.
+        by_id = self._by_id()
         return sorted(
             self._folders,
-            key=lambda f: (self._depth(f["id"]), _stored_order(f), str(f.get("name", ""))),
+            key=lambda f: (self._depth(f["id"], by_id), _stored_order(f), str(f.get("name", ""))),
         )
 
     def _next_order(self) -> int:
@@ -283,6 +326,7 @@ class ArtifactFolderStore:
         name = self.clean_name(name)
         color = self.clean_color(color)
         with self._lock:
+            self._read_again_locked()
             parent_id = str(parent_id or "")
             by_id = self._by_id()
             if parent_id and parent_id not in by_id:
@@ -328,6 +372,7 @@ class ArtifactFolderStore:
         """
         name = self.clean_name(name)
         with self._lock:
+            self._read_again_locked()
             folder = self._by_id().get(folder_id)
             if folder is None:
                 raise ArtifactNotFoundError(f"folder not found: {folder_id}")
@@ -341,6 +386,7 @@ class ArtifactFolderStore:
     def reparent(self, folder_id: str, new_parent: str = "") -> dict[str, Any]:
         """Move a folder under ``new_parent`` (``""`` = root). Cycle-guarded."""
         with self._lock:
+            self._read_again_locked()
             by_id = self._by_id()
             folder = by_id.get(folder_id)
             if folder is None:
@@ -349,7 +395,7 @@ class ArtifactFolderStore:
             if new_parent:
                 if new_parent not in by_id:
                     raise ArtifactValidationError(f"parent folder not found: {new_parent}")
-                subtree = self._subtree_ids(folder_id)
+                subtree = self._subtree_ids(folder_id, by_id)
                 # Cycle guard: a folder may not become its own descendant.
                 if new_parent in subtree:
                     raise ArtifactValidationError(
@@ -359,9 +405,9 @@ class ArtifactFolderStore:
                 # fit under MAX_FOLDER_DEPTH at the destination — otherwise two
                 # shallow subtrees could be merged past the limit that create()
                 # and resolve_path() enforce.
-                base_depth = self._depth(folder_id)
-                subtree_height = max(self._depth(sid) for sid in subtree) - base_depth
-                if self._depth(new_parent) + 1 + subtree_height >= MAX_FOLDER_DEPTH:
+                base_depth = self._depth(folder_id, by_id)
+                subtree_height = max(self._depth(sid, by_id) for sid in subtree) - base_depth
+                if self._depth(new_parent, by_id) + 1 + subtree_height >= MAX_FOLDER_DEPTH:
                     raise ArtifactValidationError(
                         f"folder nesting exceeds max depth {MAX_FOLDER_DEPTH}"
                     )
@@ -372,6 +418,7 @@ class ArtifactFolderStore:
 
     def set_icon(self, folder_id: str, icon: str) -> dict[str, Any]:
         with self._lock:
+            self._read_again_locked()
             folder = self._by_id().get(folder_id)
             if folder is None:
                 raise ArtifactNotFoundError(f"folder not found: {folder_id}")
@@ -395,6 +442,7 @@ class ArtifactFolderStore:
         """Set (or clear, with ``""``) the folder's display color."""
         color = self.clean_color(color)
         with self._lock:
+            self._read_again_locked()
             folder = self._by_id().get(folder_id)
             if folder is None:
                 raise ArtifactNotFoundError(f"folder not found: {folder_id}")
@@ -413,6 +461,7 @@ class ArtifactFolderStore:
         restores the tree, so an error never leaves a half-applied ordering.
         """
         with self._lock:
+            self._read_again_locked()
             snapshot = self._snapshot()
             by_id = self._by_id()
             updates: _List[tuple[str, int]] = []
@@ -450,6 +499,8 @@ class ArtifactFolderStore:
         if not ref or ref.lower() == "root":
             return ""
         with self._lock:
+            if create_missing:
+                self._read_again_locked()
             by_id = self._by_id()
             if ref in by_id:
                 return ref
@@ -510,16 +561,25 @@ class ArtifactFolderStore:
         if not folder_id:
             return ""
         with self._lock:
+            return self._path_of(self._by_id(), folder_id, sep)
+
+    def breadcrumbs(self, sep: str = FOLDER_PATH_SEP) -> dict[str, str]:
+        """:meth:`breadcrumb` of every folder, from one lock hold and one id map."""
+        with self._lock:
             by_id = self._by_id()
-            names: _List[str] = []
-            seen: set[str] = set()
-            fid = folder_id
-            while fid and fid in by_id and fid not in seen:
-                seen.add(fid)
-                names.append(str(by_id[fid].get("name", "")))
-                fid = str(by_id[fid].get("parent_id") or "")
-            names.reverse()
-            return sep.join(n for n in names if n)
+            return {fid: self._path_of(by_id, fid, sep) for fid in by_id}
+
+    @staticmethod
+    def _path_of(by_id: dict[str, dict[str, Any]], folder_id: str, sep: str) -> str:
+        names: _List[str] = []
+        seen: set[str] = set()
+        fid = folder_id
+        while fid and fid in by_id and fid not in seen:
+            seen.add(fid)
+            names.append(str(by_id[fid].get("name", "")))
+            fid = str(by_id[fid].get("parent_id") or "")
+        names.reverse()
+        return sep.join(n for n in names if n)
 
     def item_counts(self, artifact_store: "ArtifactStore") -> dict[str, int]:
         """Direct-artifact count per folder id (unfiled excluded)."""
@@ -584,6 +644,7 @@ class ArtifactFolderStore:
         # affected id set. Phase 2 (outside the lock): touch the artifact
         # store, which has its own independent lock.
         with self._lock:
+            self._read_again_locked()
             by_id = self._by_id()
             folder = by_id.get(folder_id)
             if folder is None:

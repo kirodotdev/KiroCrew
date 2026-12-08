@@ -1117,8 +1117,11 @@ class TestSpecLookup:
         self._write(tmp_path, "SomePackage-kirocrew.json", description="on disk")
         monkeypatch.setattr(
             kas_agents,
-            "spec_by_declared_name",
-            lambda *_a, **_k: _spec(description="what the reader vetted"),
+            "declared_spec_entry",
+            lambda *_a, **_k: (
+                tmp_path / "SomePackage-kirocrew.json",
+                _spec(description="what the reader vetted"),
+            ),
         )
 
         spec = load_agent_spec(tmp_path, "kirocrew")

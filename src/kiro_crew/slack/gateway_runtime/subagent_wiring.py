@@ -606,6 +606,7 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
         msg: str,
         meta: dict | None = None,
         delivery: SubagentDelivery | None = None,
+        visible: bool = True,
     ) -> bool | str:
         """Inject an orphan notification into the parent dashboard slot.
 
@@ -621,6 +622,7 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
         *delivery* is the tombstone the notice owes. It is recorded on the
         slot's ledger under the queued text, for the drain of that text to
         write, and ``ORPHAN_NOTICE_OWED`` tells the manager it was taken.
+        ``visible=False`` queues the notice for the parent agent only: no row.
         """
         # Deliver to whichever tab shows the parent conversation, including a
         # channel-born one; only a parent with no tab wants the owner DM.
@@ -658,7 +660,7 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
             == agent_id
             for row in slot.messages
         )
-        if not shown:
+        if not shown and visible:
             slot.append(
                 "assistant",
                 safe_msg,

@@ -13,7 +13,10 @@ Its resolution order and the keys the JSON always carries: `references/rationale
 
 **Every profile input is read from the base ref, not the checkout** — otherwise a
 branch could drop the lane that reviews it. A ref resolving to nothing is a hard
-error (exit 2). So an **uncommitted `.prepare-pr.toml` edit is ignored**.
+error (exit 2). So an **uncommitted `.prepare-pr.toml` edit is ignored**. The Kiro
+Crew profile itself is the copy beside the running script, and exit 2 also means
+that copy does not resolve to the base ref's profile: rebase if the branch is behind
+the base, then run the base commit's copy the message names.
 
 - **In Kiro Crew:** the bundled profile supplies Playwright setup, the complete
   gate floor, the CI-mirroring `gpt` and `opus` local reviewers,

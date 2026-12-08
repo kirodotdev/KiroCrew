@@ -168,6 +168,10 @@ class Project:
     # agent.subagent_memory. Both persisted with the run.
     include_memory: bool = True
     memory_default: bool = False
+    # The folder of the chat that started this run, captured once at the start and
+    # persisted: the run's folder-scoped hooks follow it, whatever later happens to
+    # that chat. None when the start had no folder (a cron job, a projectless chat).
+    origin_project: str | None = None
     work_dir: str = ""
     last_task_time: float = 0.0
     branch_name: str = ""

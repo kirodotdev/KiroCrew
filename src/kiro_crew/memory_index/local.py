@@ -75,6 +75,15 @@ _SCHEMA = (
 )
 
 
+def _usearch_missing() -> str:
+    """``""`` when usearch can be imported here, else the reason (no import is run)."""
+    import importlib.util
+
+    if importlib.util.find_spec("usearch") is not None:
+        return ""
+    return "usearch is not installed (the memory-index extra)"
+
+
 def _usearch() -> Any:
     try:
         from usearch.index import Index  # deferred: a native module, imported on first use
@@ -123,6 +132,9 @@ class _Generation:
             self.vectors = index_cls(
                 ndim=space.dim, metric="cos", dtype=VECTOR_DTYPE, connectivity=CONNECTIVITY
             )
+        #: The last vector search and the docs it named (see :func:`_nearest`).
+        #: Every write goes through _put or _drop, which clear it.
+        self.nearest: tuple[tuple[bytes, int, bool], _Nearest] | None = None
 
     def meta(self, key: str, default: str = "") -> str:
         row = self.db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
@@ -159,7 +171,42 @@ def _check_doc(doc: IndexDoc, space: EmbeddingSpace) -> None:
             raise MemoryIndexError(f"{doc.ident!r} has a non-finite vector")
 
 
+#: Keys and distances of one vector search, and each named doc's identity and filters.
+_Nearest = tuple[list[int], list[float], dict[int, tuple[Ident, dict]]]
+#: The largest search :func:`_nearest` keeps: the first depth recall asks for
+#: (``store_index.VECTOR_K`` 256, x4 for a filtered search).
+_NEAREST_KEEP_MAX = 1024
+
+
+def _nearest(gen: _Generation, vector: bytes, count: int, exact: bool) -> _Nearest:
+    """The *count* nearest vectors to *vector*, with their docs, read once.
+
+    One recall searches facts and then episodes with the same vector and count,
+    each filtering the same hits by ``rel``, so the second search reuses the
+    first's answer. Kept until the next write to *gen*.
+    """
+    key = (vector, count, exact)
+    if gen.nearest is not None and gen.nearest[0] == key:
+        return gen.nearest[1]
+    found = gen.vectors.search(np.frombuffer(vector, dtype=np.float32), count, exact=exact)
+    keys = [int(n) for n in found.keys]
+    distances = [float(d) for d in found.distances]
+    docs: dict[int, tuple[Ident, dict]] = {}
+    for start in range(0, len(keys), 500):
+        chunk = keys[start : start + 500]
+        marks = ", ".join("?" for _ in chunk)
+        for row in gen.db.execute(
+            f"SELECT n, rel, ident, filters FROM docs WHERE n IN ({marks})", chunk
+        ):
+            docs[int(row["n"])] = ((row["rel"], row["ident"]), json.loads(row["filters"]))
+    result = (keys, distances, docs)
+    # A deepened search can name every row; keeping that would hold it until the next write.
+    gen.nearest = (key, result) if count <= _NEAREST_KEEP_MAX else None
+    return result
+
+
 def _drop(gen: _Generation, ident: Ident) -> None:
+    gen.nearest = None
     row = gen.db.execute(
         "SELECT n, terms, has_vector FROM docs WHERE rel = ? AND ident = ?", ident
     ).fetchone()
@@ -175,7 +222,7 @@ def _drop(gen: _Generation, ident: Ident) -> None:
 
 
 def _put(gen: _Generation, doc: IndexDoc) -> None:
-    _drop(gen, doc.ident)
+    _drop(gen, doc.ident)  # also clears gen.nearest
     cursor = gen.db.execute(
         "INSERT INTO docs (rel, ident, kind, terms, filters, has_vector) VALUES (?, ?, ?, ?, ?, ?)",
         (
@@ -272,6 +319,11 @@ class _LocalBuild(BuildHandle):
 class LocalIndex:
     name: ClassVar[str] = "local"
     capabilities: ClassVar[frozenset[str]] = frozenset({CAP_VECTOR, CAP_TERMS, CAP_FILTERS})
+
+    @staticmethod
+    def missing_dependency() -> str:
+        """Why this backend cannot open here, or ``""``; see ``registry.missing_dependency``."""
+        return _usearch_missing()
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -497,19 +549,17 @@ class LocalIndex:
         total = len(gen.vectors)
         if total == 0:
             return []
-        vector = np.frombuffer(query.vector, dtype=np.float32)
         exact = total < self._exact_rows
+        filters = query.filters
         want = query.k
         while True:
-            count = min(total, want * 4 if query.filters else want)
-            found = gen.vectors.search(vector, count, exact=exact)
-            keys = [int(key) for key in found.keys]
-            distances = [float(d) for d in found.distances]
-            rows = self._filtered(gen, keys, query.filters)
+            count = min(total, want * 4 if filters else want)
+            keys, distances, docs = _nearest(gen, query.vector, count, exact)
             hits = [
-                (1.0 - distance, (rows[key]["rel"], rows[key]["ident"]))
+                (1.0 - distance, docs[key][0])
                 for key, distance in zip(keys, distances)
-                if key in rows
+                if key in docs
+                and not (filters and any(docs[key][1].get(f) != v for f, v in filters.items()))
             ]
             if len(hits) >= query.k or count >= total:
                 break

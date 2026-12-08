@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 
 from kiro_crew import cron as cron_mod
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 
 def test_referenced_skill_names_reads_dollar_tokens(tmp_path, monkeypatch):
     monkeypatch.setattr(cron_mod, "config_dir", lambda: tmp_path)
-    (tmp_path / "crons.json").write_text(
+    (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / _CRONS_FILE).write_text(
         json.dumps(
             {
                 "version": 1,
@@ -40,7 +42,8 @@ def test_referenced_skill_names_survives_every_corruption_class(tmp_path, monkey
     empty set the guard, not a token-matching regression.
     """
     monkeypatch.setattr(cron_mod, "config_dir", lambda: tmp_path)
-    store = tmp_path / "crons.json"
+    store = tmp_path / _CRONS_FILE
+    store.parent.mkdir(parents=True, exist_ok=True)
 
     store.write_text(
         json.dumps({"jobs": [{"id": "1", "name": "j", "message": "run $deploy-helper"}]}),
@@ -67,5 +70,6 @@ def test_a_record_with_a_non_text_message_does_not_drop_other_jobs_skills(tmp_pa
         {"id": "bad", "name": "b", "message": 5},
         {"id": "1", "name": "j", "message": "run $deploy-helper"},
     ]
-    (tmp_path / "crons.json").write_text(json.dumps({"jobs": jobs}), encoding="utf-8")
+    (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / _CRONS_FILE).write_text(json.dumps({"jobs": jobs}), encoding="utf-8")
     assert "deploy-helper" in cron_mod.referenced_skill_names()

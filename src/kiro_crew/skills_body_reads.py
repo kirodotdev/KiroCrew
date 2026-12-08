@@ -25,6 +25,7 @@ from typing import NamedTuple
 from kiro_crew import hooks as hooks_module
 from kiro_crew import skill_trust
 from kiro_crew.bounded_read import bounded_read
+from kiro_crew.feature_days import record_feature
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink, validate_file_path
 from kiro_crew.metrics.feature_usage import SKILL_LAZY_LOAD_COUNT, skill_label
 from kiro_crew.metrics.provider import get_recorder
@@ -723,7 +724,10 @@ def _emit_lazy_load_metric(t0: float, *, hit: bool, skill: str | None = None) ->
             unit="ms",
             attrs=attrs,
         )
-        get_recorder().counter(SKILL_LAZY_LOAD_COUNT, attrs={**attrs, "skill": skill_label(skill)})
+        label = skill_label(skill)
+        get_recorder().counter(SKILL_LAZY_LOAD_COUNT, attrs={**attrs, "skill": label})
+        if hit and label == "custom":
+            record_feature("skill_custom")
     except Exception:  # never let telemetry break skill loading
         pass
 

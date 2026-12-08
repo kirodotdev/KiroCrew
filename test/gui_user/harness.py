@@ -169,9 +169,7 @@ def system_prompt(scenario: Scenario) -> str:
     return SYSTEM_PROMPT.replace("\nHOW TO WORK:", f"\n{persona}\n\nHOW TO WORK:", 1)
 
 
-# --------------------------------------------------------------------------
 # Tool schemas
-# --------------------------------------------------------------------------
 
 _COORD_SCHEMA = {
     "type": "array",
@@ -281,9 +279,7 @@ def decode_tool_use(block: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     return name, params
 
 
-# --------------------------------------------------------------------------
 # Conversation bookkeeping
-# --------------------------------------------------------------------------
 
 
 def image_block(png: bytes) -> dict[str, Any]:
@@ -336,9 +332,7 @@ def parse_verdict(text: str) -> Optional[str]:
     return m.group(1).upper() if m else None
 
 
-# --------------------------------------------------------------------------
 # Bedrock client
-# --------------------------------------------------------------------------
 
 
 @dataclass
@@ -406,9 +400,7 @@ class BedrockClient:
             attempt += 1
 
 
-# --------------------------------------------------------------------------
 # Scenario run
-# --------------------------------------------------------------------------
 
 
 @dataclass
@@ -829,9 +821,7 @@ def friction_channel_ran(scenarios: list[Scenario], *, dry_run: bool) -> bool:
     return not dry_run and any(sc.reports_friction for sc in scenarios)
 
 
-# --------------------------------------------------------------------------
 # CLI
-# --------------------------------------------------------------------------
 
 
 def _parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:

@@ -15,7 +15,7 @@ from kiro_crew.dashboard import chat, chat_voice, handlers, openai_compat
 from kiro_crew.dashboard.handlers import chat_elicitation
 from kiro_crew.dashboard.handlers import debug as debug_handlers
 from kiro_crew.dashboard.handlers import session_environments as session_environment_handlers
-from kiro_crew.dashboard.handlers import slot_question, yolo_ack
+from kiro_crew.dashboard.handlers import slot_question, title_prompt, yolo_ack
 
 
 def register(app: web.Application) -> None:
@@ -91,6 +91,8 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/chat/yolo-ack", yolo_ack.api_yolo_ack_get)
     app.router.add_put("/api/chat/yolo-ack", yolo_ack.api_yolo_ack_put)
     app.router.add_post("/api/chat/nav/resolve-links", chat.api_chat_nav_resolve_links)
+    # The built-in title prompt the Title instructions setting edits; machine owner only.
+    app.router.add_get("/api/chat/title-prompt", title_prompt.api_chat_title_prompt)
     app.router.add_post("/api/chat/slots/{slot}/generate-title", chat.api_chat_slot_generate_title)
     app.router.add_patch("/api/chat/slots/{slot}/title", chat.api_chat_slot_rename)
     app.router.add_post("/api/chat/slots/{slot}/regenerate", chat.api_chat_slot_regenerate)

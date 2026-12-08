@@ -1605,6 +1605,33 @@ class TestLessonExtraction:
         notify.assert_awaited()
 
     @pytest.mark.asyncio
+    async def test_a_refused_lesson_is_logged_with_its_reason(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from kiro_crew.constants import MAX_SHORT_STRING
+        from kiro_crew.vector_memory_runtime.write_outcomes import (
+            LessonWriteOutcome,
+            LessonWriteResult,
+        )
+
+        consolidator = MagicMock()
+        runner = _runner(tmp_path, lesson_store=MagicMock(), consolidator=consolidator)
+        run = _seed_run(runner, tmp_path)
+        refused = LessonWriteResult(LessonWriteOutcome.REFUSED, "rule_too_long")
+        monkeypatch.setattr(tr, "run_in_embed_pool", AsyncMock(return_value=refused))
+        with (
+            patch.object(
+                TaskRunner, "_call_llm_for_lesson", AsyncMock(return_value={"rule": "R"})
+            ) as call,
+            caplog.at_level(logging.INFO),
+        ):
+            await runner._extract_lesson(Task(index=4, title="t", description="d"), run=run)
+        assert run.lessons_learned == []
+        assert "Lesson from task 4 refused: rule_too_long" in caplog.text
+        # The prompt states the cap the stores enforce.
+        assert f"at most {MAX_SHORT_STRING} characters" in call.await_args.args[0]
+
+    @pytest.mark.asyncio
     async def test_vector_store_path_uses_embed_pool(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

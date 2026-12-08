@@ -1028,6 +1028,12 @@ async def deliver_note(
             broadcast=True,
             meta=row_meta,
         )
+        if option_action == OPTION_ACTION_NOTE:
+            # The pick answers the reply's ask and writes no crew-log entry: tell a
+            # Bot page's waiting feed directly, as retiring a question does.
+            from kiro_crew.dashboard import crewmate_feed
+
+            crewmate_feed.question_retired(slot.key)
         # Visible row first, the same order the held flush keeps: a raise from
         # the append above fails the request with nothing seated, so the
         # context half is never queued without the row that gives it meaning.

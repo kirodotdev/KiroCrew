@@ -48,7 +48,8 @@ export function ReplyThreadsRow() {
         checked={threads}
         onChange={(v) => threadsMut.mutate(v)}
         disabled={!cfgQ.isSuccess || threadsMut.isPending}
-        configKey={CREWMATE_THREADS_CONFIG_KEY}
+        // A literal: the settings registry reads only literal props.
+        configKey="dashboard.crewmate_threads"
       />
       {/* A config read that failed leaves the switch disabled; say so, with the
           query's own retry, rather than showing a control that cannot move.

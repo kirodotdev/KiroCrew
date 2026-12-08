@@ -65,6 +65,7 @@ def _stored_cwd_is_hidden_scratch(
                 crew_backend=(
                     crewmate_backend_pin(cfg, session_key) if backend_override is None else None
                 ),
+                required_pick=None,
             )
             if harness_sandbox_mode(backend, mode, cfg.agent.harness_sandbox) == "off":
                 return False

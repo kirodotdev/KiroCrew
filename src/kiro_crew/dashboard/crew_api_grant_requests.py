@@ -22,6 +22,7 @@ from aiohttp import web
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 from kiro_crew.dashboard import local_authorization as la
+from kiro_crew.dashboard.crew_api_chat_names import SCOPE, TITLES_FIELD
 from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,13 @@ def _grant_request(view: dict[str, Any]) -> dict[str, Any]:
         # Present only on an approved request: the memory setting given with bots:chat,
         # null when that scope was not given.
         **({"granted_memory": view["granted_memory"]} if "granted_memory" in view else {}),
+        # Present only on an approved request: whether chat rows carry titles, null when
+        # the chat list scope was not given.
+        **(
+            {f"granted_{TITLES_FIELD}": view["granted_chat_titles"]}
+            if "granted_chat_titles" in view
+            else {}
+        ),
     }
 
 
@@ -107,6 +115,20 @@ async def _host_owner_refusal(request: web.Request, operation: str) -> web.Respo
     return _error(403, "owner_only", "host owner authorization required")
 
 
+async def _with_samples(app: web.Application, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*rows* with ``sample_titles`` on each pending request that asks for the chat list
+    scope: what the owner gives the app, shown before they give it."""
+    wanted = [r for r in rows if r["status"] == "pending" and SCOPE in r["requested_scopes"]]
+    if wanted:
+        # Imported here: the chat list imports this module's owner check.
+        from kiro_crew.dashboard.crew_api_chats import sample_titles
+
+        samples = await sample_titles(app)
+        for row in wanted:
+            row["sample_titles"] = list(samples)
+    return rows
+
+
 async def list_grant_requests(request: web.Request) -> web.Response:
     """The requests waiting for the host owner's consent, oldest first."""
     if (denied := await _host_owner_refusal(request, "crew_api.grant_requests.list")) is not None:
@@ -116,6 +138,7 @@ async def list_grant_requests(request: web.Request) -> web.Response:
     except (OSError, ValueError, KeyError, TypeError):
         return _error(*_UNAVAILABLE)
     data = sorted((_grant_request(v) for v in waiting), key=lambda r: r["created_at"])
+    data = await _with_samples(request.app, data)
     return web.json_response(
         {
             "object": "list",
@@ -138,7 +161,8 @@ async def get_grant_request(request: web.Request) -> web.Response:
         return _error(404, "not_found", "no such grant request, or it has expired")
     except (OSError, ValueError, KeyError, TypeError):
         return _error(*_UNAVAILABLE)
-    return web.json_response(_grant_request(view))
+    (row,) = await _with_samples(request.app, [_grant_request(view)])
+    return web.json_response(row)
 
 
 def _grant(view: dict[str, Any]) -> dict[str, Any]:
@@ -156,20 +180,25 @@ def _grant(view: dict[str, Any]) -> dict[str, Any]:
         "bots": view["bots"],
         # The memory setting of its conversations with a Bot; null without bots:chat.
         "memory": view["memory"],
+        # Whether its chat rows carry titles; null without the chat list scope.
+        TITLES_FIELD: view["chat_titles"],
         "status": view["status"],
+        # Who paused it and when, null unless it is paused.
+        "pause": view["pause"],
         "created_at": view["created_at"],
         "expires_at": view["expires_at"],
     }
 
 
 async def list_grants(request: web.Request) -> web.Response:
-    """The grants that work now, oldest first. A revoked grant is not listed."""
+    """The grants that work now, oldest first. A revoked grant is not listed; without
+    ``status`` the active and the paused ones are."""
     if (denied := await _host_owner_refusal(request, "crew_api.grants.list")) is not None:
         return denied
     query = request.query
-    wanted = query.get("status", "active")
+    wanted = query.get("status")
     raw_limit = query.get("limit", str(_LIMIT_DEFAULT))
-    if wanted not in _GRANT_STATUSES:
+    if wanted is not None and wanted not in _GRANT_STATUSES:
         return _error(400, "invalid_request", "status must be active, throttled, paused or revoked")
     if len(raw_limit) > len(str(_LIMIT_MAX)) or not (
         raw_limit.isascii() and raw_limit.isdigit() and 1 <= int(raw_limit) <= _LIMIT_MAX
@@ -179,8 +208,8 @@ async def list_grants(request: web.Request) -> web.Response:
         views = await asyncio.to_thread(lambda: la.gateway_local_authorization().grants())
     except (OSError, ValueError, KeyError, TypeError):
         return _error(*_UNAVAILABLE)
-    # A local grant is active or gone: the other three statuses match nothing.
-    rows = [_grant(v) for v in views] if wanted == "active" else []
+    # A local grant is active, paused or gone: throttled and revoked match nothing.
+    rows = [_grant(v) for v in views if wanted is None or v["status"] == wanted]
     if "after" in query:
         ids = [r["id"] for r in rows]
         if query["after"] not in ids:
@@ -248,6 +277,11 @@ async def decide_grant_request(request: web.Request) -> web.Response:
     memory = body.get("memory") if approve else None
     if approve and "memory" in body and memory not in la.MEMORY_SETTINGS:
         return _error(400, "invalid_request", "memory must be read, read_write or none")
+    # Whether a chat list grant's rows carry titles. Left out, they do.
+    chat_titles = body.get(TITLES_FIELD) if approve else None
+    # Sent, it must be a boolean: a null that read as "left out" would turn titles on.
+    if approve and TITLES_FIELD in body and not isinstance(chat_titles, bool):
+        return _error(400, "invalid_request", f"{TITLES_FIELD} must be true or false")
     request_id = request.match_info["request_id"]
     try:
         pending = await asyncio.to_thread(
@@ -295,6 +329,7 @@ async def decide_grant_request(request: web.Request) -> web.Response:
                 bots=bots,
                 identities=identities,
                 memory=memory,
+                chat_titles=chat_titles,
                 caller=subject,
             )
         )

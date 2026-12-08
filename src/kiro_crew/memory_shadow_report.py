@@ -1,7 +1,7 @@
 """``kirocrew memory shadow report``: what each memory stage's new policy would change.
 
 Read-only. It reads only what the stages already record and writes nothing:
-the write stages (origin gate, tier policy, fact origin gate, private dedup,
+the write stages (tier policy, fact origin gate, private dedup,
 Dreaming) from the store's ``memory_meta`` counter rows (``<prefix>counts:<day>``)
 and window keys (``rules_changed_at``, ``rules_version``), through a
 ``mode=ro`` connection, and the session-start and outcome lines of the
@@ -92,7 +92,6 @@ class Stage:
 
 
 STAGES: Final[tuple[Stage, ...]] = (
-    Stage("lesson_origin_gate", "memory_origin_log:", _modes.lesson_origin_gate_mode_from),
     Stage(
         "lesson_tier_policy",
         "memory_tier_log:",
@@ -126,8 +125,15 @@ STAGES: Final[tuple[Stage, ...]] = (
     ),
 )
 STAGE_NAMES: Final[tuple[str, ...]] = tuple(s.name for s in STAGES)
-#: Stages with no outcome trace yet: Dreaming proposes but records nothing to join.
-_UNTRACED: Final = frozenset({"dream"})
+#: Stages with no outcome trace to join.
+_UNTRACED: Final[frozenset[str]] = frozenset()
+_DREAM: Final = "dream"
+#: Kinds that change no row, so only labels can judge them.
+_DREAM_LABEL_ONLY: Final = frozenset({"numbered_family"})
+#: Items each side of a Dreaming kind needs before it can pass: with no miss in
+#: ``n`` items the 95% upper bound on the miss rate is about ``3/n`` (rule of
+#: three), so ``n`` must reach ``3 / MISS_BAR`` before a zero says "under the bar".
+DREAM_ITEMS_BAR: Final = 3 * _MISS_BAR_ITEMS
 #: Stages that record on the injection receipts instead of the store's ``memory_meta``.
 _RECEIPT_STAGES: Final = frozenset({"inject_lessons_per_turn", "lesson_topic_index"})
 _PER_TURN: Final = "inject_lessons_per_turn"
@@ -309,6 +315,72 @@ def read_trace(db_path: Path | None) -> list[tuple[str, str, dict]]:
     return out
 
 
+_DREAM_LIST_SQL: Final = (
+    "SELECT json_extract(p.value, '$.kind'), json_extract(p.value, '$.seen'), "
+    "json_extract(p.value, '$.keys'), json_extract(p.value, '$.changes') "
+    "FROM memory_meta m, json_each(CASE WHEN json_valid(m.value) THEN m.value ELSE '[]' END) p "
+    "WHERE m.key = 'memory_dream:proposals' AND p.type = 'object'"
+)
+_LIVE_KEYS_SQL: Final = (
+    "SELECT key FROM semantic_memory WHERE is_deleted = 0 "
+    "AND (key LIKE 'lesson.%' OR key LIKE 'project.%')"
+)
+
+
+@dataclass
+class DreamSource:
+    """What the Dreaming cards read besides the counters and the ``ids:`` trace.
+
+    *listed* holds each open proposal's kind, ``seen``, keys and changes (never its
+    merged text); *live* the keys of every live lesson and ``project.*`` row.
+    """
+
+    listed: list[dict]
+    live: list[str]
+
+
+def read_dream(db_path: Path | None) -> DreamSource:
+    """The open Dreaming list's ids and the live row keys, through a ``mode=ro`` connection.
+
+    Only ``kind``, ``seen``, ``keys`` and ``changes`` are pulled out of each list entry
+    inside SQLite, so a proposed merged sentence never leaves the database. A
+    missing file or table reads as empty.
+    """
+    empty = DreamSource([], [])
+    if db_path is None or not db_path.exists():
+        return empty
+    try:
+        conn = sqlite3.connect(read_only_uri(db_path.resolve()), uri=True)
+    except (sqlite3.Error, StdlibSQLiteError):
+        return empty
+    try:
+        listed = []
+        for kind, seen, keys, changes in conn.execute(_DREAM_LIST_SQL).fetchall():
+            listed.append(
+                {
+                    "kind": kind,
+                    "seen": seen,
+                    "keys": _json_keys(keys),
+                    "changes": _json_keys(changes),
+                }
+            )
+        live = [str(k) for (k,) in conn.execute(_LIVE_KEYS_SQL).fetchall()]
+    except (sqlite3.Error, StdlibSQLiteError):
+        logger.debug("no Dreaming list in %s", db_path, exc_info=True)
+        return empty
+    finally:
+        conn.close()
+    return DreamSource(listed, live)
+
+
+def _json_keys(raw: object) -> list[str]:
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else None
+    except ValueError:
+        return []
+    return [k for k in parsed if isinstance(k, str)] if isinstance(parsed, list) else []
+
+
 # ── Outcome scoring ─────────────────────────────────────────────────────────
 
 
@@ -482,7 +554,7 @@ def _day_tally(stage: Stage, counts: dict) -> dict[str, int]:
 
 def _base_and_changed(stage: Stage, total: dict[str, int]) -> tuple[int, int | None]:
     """Checks or rows seen, and changes where the counters measure them."""
-    if stage.name in ("lesson_origin_gate", "lesson_tier_policy"):
+    if stage.name == "lesson_tier_policy":
         return total.get("lessons", 0), total.get("demoted", 0)
     if stage.name == "fact_origin_gate":
         return total.get("facts", 0), total.get("gated", 0)
@@ -525,8 +597,8 @@ def _quote_summary(stage: Stage, total: dict[str, int], policy: int | None) -> d
 
 def _meta_stage(stage: Stage, meta: dict[str, str], lines: list[dict], store: str, since) -> dict:
     # The window opens on the first day with shadow counters, or later at the
-    # stage's rules-change instant. ``shadow_started_at`` is not read: the origin,
-    # tier and dedup stages stamp it only on the first pass that keeps an id, after
+    # stage's rules-change instant. ``shadow_started_at`` is not read: the tier
+    # and dedup stages stamp it only on the first pass that keeps an id, after
     # their counters have already started.
     # Only the tier policy stamps ``rules_changed_at``, with its first counter
     # write under a new rules version, so the window skips older days.
@@ -744,6 +816,204 @@ def _add_verdict(card: dict, outcomes_in_window: int) -> tuple[str, str]:
     return VERDICT_PASS, ""
 
 
+_DREAM_SOURCE: Final = "memory_dream:"
+_DREAM_BIAS: Final = (
+    "one row per proposal kind; miss = rows a listed proposal would change that a "
+    "later recall or re-teach named, ctrl = every live kept row of the same key family "
+    "(lesson. or project.), placed at the kind's median listing time; a kind passes "
+    f"only with >= {DREAM_ITEMS_BAR} items each side (rule of three at the miss bar); "
+    "labels = the owner's agree/disagree sample (kirocrew memory dream label)"
+)
+
+
+def _default_labels_path(receipt_dir: Path, store: str) -> Path:
+    from kiro_crew.memory_dream_eval import labels_path
+
+    return labels_path(receipt_dir.parent, store)
+
+
+def _dream_kinds(total: dict[str, int], trace: list, source: DreamSource) -> list[str]:
+    """This build's kinds, then any other kind the counters, trace or list name."""
+    from kiro_crew.memory_dream import KINDS
+
+    names = list(KINDS)
+    found = {k[len("proposed_") :] for k in total if k.startswith("proposed_")}
+    found |= {
+        f["path"]
+        for row_key, role, f in trace
+        if row_key.startswith(_DREAM_SOURCE) and role == "ids" and isinstance(f.get("path"), str)
+    }
+    found |= {e["kind"] for e in source.listed if isinstance(e.get("kind"), str)}
+    return names + sorted(k for k in found - set(names) if k)
+
+
+def card_names() -> list[str]:
+    """The card names a report with no other Dreaming kind on record prints, in order."""
+    empty = DreamSource([], [])
+    return [
+        name
+        for s in STAGES
+        for name in (
+            [f"{_DREAM}:{k}" for k in _dream_kinds({}, [], empty)] if s.name == _DREAM else [s.name]
+        )
+    ]
+
+
+def _dream_units(kind: str, trace: list, source: DreamSource, start) -> dict:
+    """``(tag, key) -> first listing time`` of every row a *kind* proposal would change.
+
+    From the ``ids:`` trace, which outlives the list, and from the open list, which
+    also holds proposals listed before the trace existed.
+    """
+    units: dict = {}
+    for row_key, role, f in trace:
+        if not row_key.startswith(_DREAM_SOURCE) or role != "ids" or f.get("path") != kind:
+            continue
+        key = f.get("key")
+        at = _instant(f.get("at")) or _end_of_day(_day(row_key.rsplit(":", 1)[-1]))
+        # Filtered before the first-seen pick, so a row listed again inside the
+        # window keeps that listing when an older one fell before it.
+        if isinstance(key, str) and at is not None and (start is None or at >= start):
+            _first_seen(units, ("", key), at)
+    for entry in source.listed:
+        at = _instant(entry.get("seen"))
+        if entry.get("kind") != kind or at is None or (start is not None and at < start):
+            continue
+        for key in entry["changes"]:
+            _first_seen(units, ("", key), at)
+    return units
+
+
+def _dream_control(units: dict, live: list[str], touched: set[str]) -> dict:
+    """Every live row of the units' key families that no proposal names, at their
+    median time, so both sides are scored over the same span."""
+    if not units:
+        return {}
+    times = sorted(units.values())
+    at = times[len(times) // 2]
+    families = {key.split(".", 1)[0] for _tag, key in units}
+    return {("", k): at for k in live if k.split(".", 1)[0] in families and k not in touched}
+
+
+def _dream_outcomes_incomplete(
+    lines: list[dict], stage_log: dict, store: str, start: datetime | None
+) -> bool:
+    """Count every store's outcome lines by UTC day against the uncapped log.
+
+    A capped outcome of this store inside the window may also hide a miss.
+    Whole days are compared because the log has no per-instant counters.
+    """
+    from kiro_crew.memory_shadow_trace import OUTCOME_IDS_CAP
+
+    written: dict[tuple[str, str], int] = {}
+    for line in lines:
+        phase = line.get("phase")
+        if phase not in _OUTCOMES or not isinstance(line.get(phase), dict):
+            continue
+        day = line["ts"].astimezone(timezone.utc).date().isoformat()
+        written[(day, phase)] = written.get((day, phase), 0) + 1
+        ids = line[phase].get("ids")
+        if (
+            _store_matches(line, store)
+            and (start is None or line["ts"] >= start)
+            and isinstance(ids, list)
+            and len(ids) >= OUTCOME_IDS_CAP
+        ):
+            return True
+    first = start.astimezone(timezone.utc).date().isoformat() if start else ""
+    for day, kinds in _dict(stage_log.get("counts")).items():
+        if _day(day) is None or day < first:
+            continue
+        for phase in _OUTCOMES:
+            counted = sum(
+                _count(_dict(tally).get("lines"))
+                for tally in _dict(_dict(kinds).get(phase)).values()
+            )
+            if counted > written.get((day, phase), 0):
+                return True
+    return False
+
+
+def _dream_cards(
+    base: dict,
+    trace: list,
+    source: DreamSource,
+    labels_file: Path,
+    lines: list[dict],
+    store: str,
+    stage_log: dict,
+) -> list[dict]:
+    """One card per Dreaming kind, with a window no earlier than its first listing."""
+    from kiro_crew.memory_dream_eval import precision, read_labels
+
+    total = base["detail"]
+    start = _instant(base["window_start"])
+    by_kind = precision(read_labels(labels_file).values())
+    touched = {
+        str(f["key"])
+        for row_key, role, f in trace
+        if row_key.startswith(_DREAM_SOURCE) and isinstance(f.get("key"), str)
+    }
+    for entry in source.listed:
+        touched.update(entry["keys"])
+    cards: list[dict] = []
+    for kind in _dream_kinds(total, trace, source):
+        units = _dream_units(kind, trace, source, start)
+        kind_start = start
+        if units:
+            first_listing = min(units.values())
+            kind_start = max(start, first_listing) if start is not None else first_listing
+        by_day = {
+            day: tally
+            for day, tally in base["by_day"].items()
+            if kind_start is None or day >= kind_start.astimezone(timezone.utc).date().isoformat()
+        }
+        changed = total.get(f"proposed_{kind}", 0)
+        labels = by_kind.get(kind)
+        detail = {
+            name: n
+            for name, n in total.items()
+            if name.endswith(f"_{kind}") or (kind == "retire_unused" and name.startswith("held_"))
+        }
+        card = {
+            **base,
+            "stage": f"{_DREAM}:{kind}",
+            "window_start": kind_start.isoformat() if kind_start else None,
+            "by_day": by_day,
+            "days": len(by_day),
+            "sessions": _session_starts(lines, store, kind_start),
+            "changed": changed,
+            "rate": round(changed / base["base"], 4) if base["base"] else None,
+            "detail": detail,
+            "data": bool(changed or units or labels or detail),
+            "bias": _DREAM_BIAS if not cards else "",
+            "labels": labels,
+            "label_only": kind in _DREAM_LABEL_ONLY,
+            "outcomes_incomplete": _dream_outcomes_incomplete(lines, stage_log, store, kind_start),
+            "units": (units, _dream_control(units, source.live, touched)),
+        }
+        cards.append(card)
+    return cards
+
+
+def _dream_verdict(card: dict, outcomes_in_window: int) -> tuple[str, str]:
+    """:func:`_verdict` for one Dreaming kind, which also needs :data:`DREAM_ITEMS_BAR`
+    items each side before a pass; a kind that changes no row is judged by labels."""
+    if card["mode"] == "off":
+        return VERDICT_OFF, ""
+    if card["label_only"]:
+        return VERDICT_WAIT, "changes no row: labels only"
+    verdict, reason = _verdict(card, outcomes_in_window)
+    if verdict != VERDICT_PASS:
+        return verdict, reason
+    miss, ctrl = card["miss"]["items"], card["control"]["items"]
+    if min(miss, ctrl) < DREAM_ITEMS_BAR:
+        return VERDICT_WAIT, f"items {miss}/{ctrl}, need {DREAM_ITEMS_BAR} each side"
+    if card.get("outcomes_incomplete"):
+        return VERDICT_WAIT, "outcome receipts incomplete"
+    return VERDICT_PASS, ""
+
+
 def build_report(
     *,
     store: str,
@@ -752,8 +1022,13 @@ def build_report(
     memory_config: object,
     since: datetime | None = None,
     stage: str | None = None,
+    labels_path: Path | None = None,
 ) -> dict[str, Any]:
-    """The report as plain data: one scorecard per stage, ids-free."""
+    """The report as plain data: one scorecard per stage, ids-free.
+
+    Dreaming gets one card per proposal kind (:func:`_dream_cards`); *labels_path*
+    is the owner's label file for *store*, by default the one beside *receipt_dir*.
+    """
     lines = read_receipts(receipt_dir, since)
     stage_log = read_stage_log(receipt_dir)
     meta = read_meta(db_path)
@@ -764,53 +1039,22 @@ def build_report(
         if stage is not None and s.name != stage:
             continue
         if s.name in _RECEIPT_STAGES:
-            card = _receipt_stage(s, stage_log, lines, store, since)
-        else:
-            card = _meta_stage(s, meta, lines, store, since)
-        card["quotes"] = _quote_summary(s, card["detail"], card["policy"])
-        if s.name in _QUOTE_STAGES and card["quotes"] is None and card["data"]:
-            card["bias"] = (
-                "upper bound: these counters predate the quote measurement "
-                f"(rules version < {_QUOTE_RULES_VERSION}), so every standing rule counts as demoted"
+            stage_cards = [_receipt_stage(s, stage_log, lines, store, since)]
+        elif s.name == _DREAM:
+            labels_file = labels_path or _default_labels_path(receipt_dir, store)
+            stage_cards = _dream_cards(
+                _meta_stage(s, meta, lines, store, since),
+                trace,
+                read_dream(db_path),
+                labels_file,
+                lines,
+                store,
+                stage_log,
             )
-        mode = s.mode_from(getattr(memory_config, s.name, None))
-        card["mode"] = mode
-        if mode == "off":
-            card["status"] = STATUS_OFF
-        elif card["days"] >= DAYS_BAR and card["sessions"] >= SESSIONS_BAR:
-            card["status"] = STATUS_ENOUGH
         else:
-            card["status"] = STATUS_WAITING
-        start = _instant(card["window_start"])
-        if s.name in _RECEIPT_STAGES:
-            dropped, control = card.pop("units")
-        else:
-            dropped, control = _write_units(s, trace, start)
-        # A unit the stage also drops (a dedup vector fold of a row first kept) is
-        # not a kept row, so it leaves the control.
-        control = {u: t for u, t in control.items() if u not in dropped}
-        if s.name == _TOPIC_INDEX:
-            card["miss"] = _score(dropped, _tagged_outcomes(lines, store))
-            card["control"] = _score(control, _tagged_outcomes(lines, store))
-            card["would_index"]["recalled"] = _score(
-                dropped, _tagged_outcomes(lines, store, "recall")
-            )["missed"]
-            card["would_index"]["retaught"] = _score(
-                dropped, _tagged_outcomes(lines, store, "learn_add")
-            )["missed"]
-        else:
-            card["miss"] = _score(dropped, outcomes)
-            card["control"] = _score(control, outcomes)
-        in_window = sum(
-            1
-            for line in lines
-            if line.get("phase") in _OUTCOMES
-            and _store_matches(line, store)
-            and (start is None or line["ts"] >= start)
-        )
-        verdict = _add_verdict if s.name in _RECEIPT_STAGES else _verdict
-        card["verdict"], card["verdict_reason"] = verdict(card, in_window)
-        cards.append(card)
+            stage_cards = [_meta_stage(s, meta, lines, store, since)]
+        for card in stage_cards:
+            cards.append(_finish_card(s, card, memory_config, trace, lines, store, outcomes))
     return {
         "store": store,
         "since": since.isoformat() if since else None,
@@ -823,10 +1067,71 @@ def build_report(
     }
 
 
+def _finish_card(
+    s: Stage,
+    card: dict,
+    memory_config: object,
+    trace: list,
+    lines: list[dict],
+    store: str,
+    outcomes: dict,
+) -> dict:
+    """*card* with its flag, status, scorecard and verdict."""
+    card["quotes"] = _quote_summary(s, card["detail"], card["policy"])
+    if s.name in _QUOTE_STAGES and card["quotes"] is None and card["data"]:
+        card["bias"] = (
+            "upper bound: these counters predate the quote measurement "
+            f"(rules version < {_QUOTE_RULES_VERSION}), so every standing rule counts as demoted"
+        )
+    mode = s.mode_from(getattr(memory_config, s.name, None))
+    card["mode"] = mode
+    if mode == "off":
+        card["status"] = STATUS_OFF
+    elif card["days"] >= DAYS_BAR and card["sessions"] >= SESSIONS_BAR:
+        card["status"] = STATUS_ENOUGH
+    else:
+        card["status"] = STATUS_WAITING
+    start = _instant(card["window_start"])
+    if "units" in card:
+        dropped, control = card.pop("units")
+    else:
+        dropped, control = _write_units(s, trace, start)
+    # A unit the stage also drops (a dedup vector fold of a row first kept) is
+    # not a kept row, so it leaves the control.
+    control = {u: t for u, t in control.items() if u not in dropped}
+    if s.name == _TOPIC_INDEX:
+        card["miss"] = _score(dropped, _tagged_outcomes(lines, store))
+        card["control"] = _score(control, _tagged_outcomes(lines, store))
+        card["would_index"]["recalled"] = _score(dropped, _tagged_outcomes(lines, store, "recall"))[
+            "missed"
+        ]
+        card["would_index"]["retaught"] = _score(
+            dropped, _tagged_outcomes(lines, store, "learn_add")
+        )["missed"]
+    else:
+        card["miss"] = _score(dropped, outcomes)
+        card["control"] = _score(control, outcomes)
+    in_window = sum(
+        1
+        for line in lines
+        if line.get("phase") in _OUTCOMES
+        and _store_matches(line, store)
+        and (start is None or line["ts"] >= start)
+    )
+    if s.name in _RECEIPT_STAGES:
+        verdict = _add_verdict
+    elif s.name == _DREAM:
+        verdict = _dream_verdict
+    else:
+        verdict = _verdict
+    card["verdict"], card["verdict_reason"] = verdict(card, in_window)
+    return card
+
+
 # ── Text rendering ──────────────────────────────────────────────────────────
 
 _COLUMNS: Final = (
-    ("stage", 20),
+    ("stage", 24),
     ("mode", 8),
     ("policy", 6),
     ("start", 10),
@@ -876,6 +1181,22 @@ def _would_index_line(card: dict) -> str:
     )
 
 
+def _labels_line(card: dict) -> str:
+    q = card["labels"]
+    share = f"{q['precision']:.0%}" if q["precision"] is not None else "-"
+    return (
+        f"labels {card['stage']}: agree={q['agree']} disagree={q['disagree']} " f"precision={share}"
+    )
+
+
+def _held_line(card: dict) -> str:
+    prefix = "held_"
+    held = " ".join(
+        f"{k[len(prefix):]}={n}" for k, n in sorted(card["detail"].items()) if k.startswith(prefix)
+    )
+    return f"held {card['stage']}: {held or '-'}"
+
+
 def _row(cells: Iterable[str]) -> str:
     return "  ".join(str(c).ljust(w) for c, (_, w) in zip(cells, _COLUMNS)).rstrip()
 
@@ -922,6 +1243,14 @@ def render_text(report: dict[str, Any]) -> list[str]:
     if indexing:
         out.append("")
         out.extend(_would_index_line(c) for c in indexing)
+    labelled = [c for c in report["stages"] if c.get("labels")]
+    if labelled:
+        out.append("")
+        out.extend(_labels_line(c) for c in labelled)
+    held = [c for c in report["stages"] if c["stage"] == "dream:retire_unused" and c["data"]]
+    if held:
+        out.append("")
+        out.extend(_held_line(c) for c in held)
     out.append("")
     out.append(
         "seen = items the stage looked at; "
@@ -931,11 +1260,11 @@ def render_text(report: dict[str, Any]) -> list[str]:
         f"Pass: >={DAYS_BAR} days, >={SESSIONS_BAR} session starts, "
         f"miss <={MISS_BAR:.0%} and <= ctrl."
     )
-    if len(report["stages"]) == 1:
+    if report["stages"] and len({c["stage"].split(":")[0] for c in report["stages"]}) == 1:
         card = report["stages"][0]
         if card["by_day"]:
             out.append("")
-            out.append(f"{card['stage']} by day:")
+            out.append(f"{card['stage'].split(':')[0]} by day:")
             for day, tally in card["by_day"].items():
                 fields = ", ".join(f"{k}={v}" for k, v in sorted(tally.items()))
                 out.append(f"  {day}  {fields}")

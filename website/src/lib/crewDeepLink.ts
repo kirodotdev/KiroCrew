@@ -179,7 +179,7 @@ export function useCrewDeepLink(): (path: string) => boolean {
 }
 
 /** The query params of a crew link route. */
-const CREW_LINK_PARAMS = ['crew', 'crewSid', 'crewError']
+export const CREW_LINK_PARAMS = ['crew', 'crewSid', 'crewError']
 
 /**
  * Drop from `next` each crew link param the live address no longer carries.

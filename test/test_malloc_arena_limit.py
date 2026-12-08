@@ -124,7 +124,7 @@ def test_log_says_capped_only_when_applied(
 ) -> None:
     with caplog.at_level(logging.DEBUG, logger="kiro_crew.platform_compat"):
         platform_compat.log_malloc_arena_cap(result)
-    [record] = caplog.records
+    [record] = [r for r in caplog.records if r.name == "kiro_crew.platform_compat"]
     assert record.levelno == level
     assert text in record.getMessage()
     assert ("capped at" in record.getMessage()) == bool(result.applied)
@@ -133,7 +133,7 @@ def test_log_says_capped_only_when_applied(
 def test_nothing_requested_logs_nothing(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.DEBUG, logger="kiro_crew.platform_compat"):
         platform_compat.log_malloc_arena_cap(platform_compat.MallocArenaCap())
-    assert caplog.records == []
+    assert [r for r in caplog.records if r.name == "kiro_crew.platform_compat"] == []
 
 
 def _run_child(code: str, tmp_path: Path) -> subprocess.CompletedProcess[str]:

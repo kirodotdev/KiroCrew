@@ -235,6 +235,17 @@ async def test_a_verified_token_naming_a_marked_session_is_refused(
 
 
 @pytest.mark.asyncio
+async def test_memory_recall_open_is_refused_to_a_shared_users_session(audit: MagicMock) -> None:
+    # ``open`` shows conversation turns, so its door is the recall route's own.
+    mark_shared_session(SHARED_KEY)
+    path = "/api/memory/recall?mode=open&id=key:project.choice"
+    status, body = await _call(_app(), "GET", path, **{"X-Session-Key": SHARED_KEY})
+    assert (status, body["code"]) == (403, SHARED_TURN_REFUSED_CODE)
+    status, _ = await _call(_app(), "GET", path, **{"X-Session-Key": OWNER_KEY})
+    assert status == 200
+
+
+@pytest.mark.asyncio
 async def test_a_request_that_arrived_marked_stays_refused_when_the_mark_clears(
     audit: MagicMock,
 ) -> None:
@@ -548,6 +559,8 @@ _OWNER_TYPED = {"_directive_user_origin": True, "_directive_owner_origin": True}
         # A channel's text, a card's, a regenerate of a stored row, a recovery turn.
         {**_OWNER_TYPED, "_directive_channel_origin": True},
         {**_OWNER_TYPED, "_card_origin": True},
+        # A launch the owner sent unseen: software wrote its words.
+        {**_OWNER_TYPED, "_text_injected": True},
         {**_OWNER_TYPED, "_message_is_typed": False},
         {**_OWNER_TYPED, "_synthetic_recovery_turn": True},
         # Another dashboard user's words.

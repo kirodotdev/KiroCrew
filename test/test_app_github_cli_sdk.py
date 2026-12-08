@@ -583,6 +583,7 @@ _ENDPOINTS = {
     "POST repos/{owner}/{repo}/labels": "repos/o/r/labels",
     "PATCH repos/{owner}/{repo}/pulls/{number}": "repos/o/r/pulls/7",
     "POST repos/{owner}/{repo}/pulls/{number}/reviews": "repos/o/r/pulls/7/reviews",
+    "DELETE repos/{owner}/{repo}/pulls/{number}/reviews/{id}": "repos/o/r/pulls/7/reviews/55",
     "POST repos/{owner}/{repo}/pulls/{number}/comments/{id}/replies": (
         "repos/o/r/pulls/7/comments/123/replies"
     ),

@@ -106,9 +106,8 @@ _TOKEN_HEX_6 = r"[0-9a-f]{12}"
 _WF_RUN_ID = r"wf_[0-9]{6,}"
 #: Workflow-author startup attempt suffix ``a{n}``; ``n`` is in range 1-3.
 _WF_AUTHOR_ATTEMPT = r"a[0-9]"
-#: One segment of an issue-radar repository path: the character set the GitHub and
-#: GitLab segment validators admit (``github_client_ci._SEARCH_REPO_SEGMENT_RE``,
-#: ``gitlab_transport.SEGMENT_RE``). An Azure segment may hold a space, which
+#: One segment of an issue-radar repository path: the character set Issue Radar's
+#: GitHub and GitLab segment validators admit. An Azure segment may hold a space, which
 #: ``_safe_dir_name`` rewrites; such a key stays long-lived, which keeps its folder.
 _REPO_SEGMENT = r"[A-Za-z0-9._-]+"
 #: ``<owner>/<repo>`` as it appears in an issue-radar key -- a GitLab owner may be a
@@ -172,8 +171,10 @@ _DERIVED_SESSION_SHAPES: tuple[tuple[str, tuple[str | tuple[str, str], ...]], ..
     # minted in decisions/impl_llm.py.
     ("judge", (_hex(32),)),
     # issue-radar-<surface>:<owner>/<repo>[#<number>]:<uuid4 hex> -- one tool-less
-    # call each, released and destroyed on return (_run_oneshot_model); minted in
-    # apps/builtins/issue_radar/backend/http_routes/{ai,recommendations,tagging}.py.
+    # call each, released and destroyed on return; minted only by a wheel that
+    # still ships the Issue Radar copy. The adopted app's one-shots run through
+    # ``ctx.turns.run_oneshot`` instead, so these rows keep a folder such a call
+    # left behind reading as one call's.
     ("issue-radar-ai", (_REPO_ITEM, _hex(32))),
     ("issue-radar-pr-ai", (_REPO_ITEM, _hex(32))),
     ("issue-radar-reco", (_REPO_SLUG, _hex(32))),

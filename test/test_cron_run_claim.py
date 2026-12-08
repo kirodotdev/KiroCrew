@@ -142,6 +142,7 @@ class TestReleaseClearsEveryField:
             "taken",
             "cancelled",
             "reaped",
+            "settling",
             "outcome_reset",
         }
 

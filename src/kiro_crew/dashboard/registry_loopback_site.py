@@ -23,8 +23,9 @@ child the engine spawned (a shell tool has its own pid), a request relayed by a
 local proxy or tunnel (its peer is the proxy), a shared engine process, a
 session already torn down.
 
-The port is bound only where ``agent.mcp_registry_mode`` is declared (:func:`start`),
-and sessions are marked only while it is held. A child started here is the gateway's
+The port is bound only where ``agent.mcp_registry_mode`` or the security policy's
+``mcp_registry_mode`` declares registry mode (:func:`start`), and sessions are marked
+only while it is held. A child started here is the gateway's
 own, outside the sandbox the engine would have started it in; gatewayd is told which
 session it serves by a claim for the child's pid (:meth:`_Bridge.claim`).
 """
@@ -349,8 +350,9 @@ def build_app() -> web.Application:
 async def start() -> bool:
     """Bind the site on ``127.0.0.1:LOOPBACK_PORT``. False, logged, when the port is held.
 
-    The gateway calls this at start only where ``agent.mcp_registry_mode`` is
-    declared. Sessions are marked only while the port is held
+    The gateway calls this at start only where ``agent.mcp_registry_mode`` or the
+    security policy's ``mcp_registry_mode`` declares registry mode. Sessions are
+    marked only while the port is held
     (``kas_registry_loopback.marks_pointers``).
     """
     global _RUNNER, _SWEEPER

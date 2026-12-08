@@ -312,7 +312,7 @@ def _replay(path: str, backend: str, tmp_path, args):
 
 
 def _goose_event(args, tmp_path):
-    """goose 1.50.1 in approve mode: identity on ``_meta.goose.toolCall``, and both
+    """goose 1.61.1 in approve mode: identity on ``_meta.goose.toolCall``, and both
     frames' ``rawInput`` is the ``arguments`` its MCP server received."""
     return _replay("goose/crew-oauth-bridge-args-live.jsonl", ACP_BACKEND_GOOSE, tmp_path, args)
 
@@ -429,7 +429,7 @@ def test_a_ceiling_denying_the_server_refuses_the_dsh_ask_before_any_mint(tmp_pa
 
 
 def test_opencode_stays_out_because_its_ask_carries_no_arguments(tmp_path):
-    """opencode 1.19.1 in ask mode: both the ``tool_call`` and the request carry
+    """opencode 1.19.6 in ask mode: both the ``tool_call`` and the request carry
     ``rawInput`` ``{}``, and the arguments the server got arrive only after the answer."""
     frames = _frames("opencode/crew-oauth-bridge-args-live.jsonl")
     ask = next(f for f in frames if f.get("method") == "session/request_permission")

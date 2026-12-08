@@ -9,6 +9,7 @@ are not collected twice.
 from __future__ import annotations
 
 import os
+import shlex
 import sys
 from pathlib import Path
 
@@ -736,7 +737,7 @@ def test_a_kept_branch_is_never_checked_out_again_in_a_filter_repo(repo, audits,
     _git("worktree", "remove", made.path, cwd=repo)
     marker = tmp_path / "smudge-ran"
     (repo / ".gitattributes").write_text("*.md filter=evil\n", newline="\n")
-    _git("config", "filter.evil.smudge", f"touch {marker}; cat", cwd=repo)
+    _git("config", "filter.evil.smudge", f"touch {shlex.quote(str(marker))}; cat", cwd=repo)
     result = git_ops.create_or_adopt_worktree(root, branch)
     assert not marker.exists() and not os.path.exists(made.path)
     assert isinstance(result, str) and "filter" in result

@@ -156,7 +156,7 @@ describe('Code channels card', () => {
     expect(section).not.toHaveTextContent(/adds 6 permissions/)
     expect(section).not.toHaveTextContent('later release')
     expect(section).toHaveTextContent('Off: nothing changes, and you can remove the permissions in Slack later.')
-    expect(section).toHaveTextContent('You can turn code channels off and remove their permissions later.')
+    expect(screen.getByTitle(/You can turn code channels off and remove their permissions later\./)).toBeInTheDocument()
     expect(section).not.toHaveTextContent("changes your Slack app's manifest")
   })
 

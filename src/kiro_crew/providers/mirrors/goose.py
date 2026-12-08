@@ -107,7 +107,7 @@ class GooseMirror(AgentConfigMirror):
                 "narrowed the way the sibling single-binary harness narrows it. The "
                 "channel is measured as a ROUND TRIP rather than as an accepted "
                 "element, which is the distinction this folder exists to draw: driven "
-                "against goose 1.50.1, the element Crew already emits is accepted, the "
+                "against goose 1.61.1, the element Crew already emits is accepted, the "
                 "named stdio child is asked initialize, notifications/initialized, "
                 "tools/list AND tools/call by goose itself, and the tool's own result "
                 "comes back on tool_call_update. Its initialize advertises "

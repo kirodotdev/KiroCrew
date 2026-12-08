@@ -557,6 +557,7 @@ class AdmissionService:
         estimate: ResourceEstimate | None = None,
         allow_queue: bool = True,
         park: bool = False,
+        wait_while: Callable[[], bool] | None = None,
     ) -> Admission:
         """Admit, queue or refuse one root execution charged to *budget_key*.
 
@@ -564,6 +565,7 @@ class AdmissionService:
         than on capacity (a message sent to a busy session): it is bounded by
         the same queue depths and request size and counts as queued, but it is
         not dispatched until that session's drain calls :meth:`start_parked`.
+        *wait_while* keeps a person's message from an open chat past its expiry (``Ticket.waits``).
         """
         if not self.enabled:
             if self._limits.hard_limits:
@@ -624,6 +626,7 @@ class AdmissionService:
                 slots=request.estimate.slots,
                 weight=request.estimate.weight,
                 expires_at=expires_at,
+                wait_while=wait_while,
             )
             if park:
                 result = self._scheduler.park(ticket)
@@ -916,7 +919,7 @@ class AdmissionService:
         if live.work.state is not S.QUEUED:
             live.admitted.set()
             return
-        if self._clock() >= live.ticket.expires_at:
+        if self._clock() >= live.ticket.expires_at and not live.ticket.waits():
             await self._end(live, S.EXPIRED, reason=ReasonCode.QUEUE_EXPIRED)
             return
         try:
@@ -1758,12 +1761,9 @@ def installed_service() -> AdmissionService | None:
 
 
 def _load_limits() -> EffectiveLimits:
-    from kiro_crew.agent_sdk import session_start_concurrency
     from kiro_crew.config.sections_shared_crew import effective_limits, load_shared_crew_config
 
-    return effective_limits(
-        load_shared_crew_config(), auto_crew_concurrency=session_start_concurrency()
-    )
+    return effective_limits(load_shared_crew_config())
 
 
 def _open_default_store() -> WorkStore | None:

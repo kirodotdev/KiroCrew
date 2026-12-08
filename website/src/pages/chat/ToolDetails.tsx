@@ -36,7 +36,7 @@ const CMD_CODE_OPTIONS = { disableLineNumbers: true, overflow: 'wrap' } as const
 const isJsonish = (text: string): boolean => /^\s*[{[]/.test(text)
 
 import { i18nT } from '../../i18n/t'
-export function ToolDetails({ purpose, pillLabel, toolName, input, output, inputCut, outputCut, auto, pending, ts, hasEntry, fmtTime, barColor, layoutId, compact, flush }: {
+export function ToolDetails({ purpose, pillLabel, toolName, input, output, inputCut, outputCut, auto, pending, ts, hasEntry, fmtTime, barColor, layoutId, compact, flush, payloadTabStop }: {
   purpose: string
   /** What the pill itself displays. The meta row hides the `→ purpose` line
    *  when it would just duplicate the pill text — happens when
@@ -77,6 +77,10 @@ export function ToolDetails({ purpose, pillLabel, toolName, input, output, input
    *  does NOT set it — that surface lives inside the composer's own box, where
    *  the indent separates the rail from the box edge. */
   flush?: boolean
+  /** Make the payload box a tab stop, so the keyboard scrolls it. For a mirror
+   *  that itself scrolls in a short pane (a security-rule override card): the
+   *  arrow keys on that outer box never reach the payload's own scroller. */
+  payloadTabStop?: boolean
 }) {
   const hasInput = !!input
   const hasOutput = !!output
@@ -209,7 +213,7 @@ export function ToolDetails({ purpose, pillLabel, toolName, input, output, input
                 transition={{ duration: 0.18, ease: [0.4, 0, 0.2, 1] }}
                 className="overflow-hidden"
               >
-                <PayloadView text={input} cut={inputCut} raw={rawMode} maxH={compact ? 'max-h-[160px]' : 'max-h-[400px]'} />
+                <PayloadView text={input} cut={inputCut} raw={rawMode} maxH={compact ? 'max-h-[160px]' : 'max-h-[400px]'} tabStop={payloadTabStop} />
               </motion.div>
             )}
             {active === 'output' && hasOutput && (
@@ -221,7 +225,7 @@ export function ToolDetails({ purpose, pillLabel, toolName, input, output, input
                 transition={{ duration: 0.18, ease: [0.4, 0, 0.2, 1] }}
                 className="overflow-hidden"
               >
-                <PayloadView text={output} cut={outputCut} raw={rawMode} maxH={compact ? 'max-h-[160px]' : 'max-h-[500px]'} />
+                <PayloadView text={output} cut={outputCut} raw={rawMode} maxH={compact ? 'max-h-[160px]' : 'max-h-[500px]'} tabStop={payloadTabStop} />
               </motion.div>
             )}
           </AnimatePresence>
@@ -418,8 +422,11 @@ function JsonTable({ data }: { data: Record<string, unknown> }): ReactNode {
  *  nothing here nests a border inside a border. `px-2` matches the meta-row
  *  chips' own padding, giving the chip row and the table one shared inner inset
  *  rather than a 2px step between them. */
-function PayloadView({ text, cut, raw, maxH }: { text: string; cut?: ToolPayloadCut | null; raw: boolean; maxH: string }): ReactNode {
-  const base = `px-2 py-2 bg-bg-elevated rounded-md text-[12px] font-mono ${maxH} overflow-y-auto leading-5 border border-border`
+function PayloadView({ text, cut, raw, maxH, tabStop }: { text: string; cut?: ToolPayloadCut | null; raw: boolean; maxH: string; tabStop?: boolean }): ReactNode {
+  // The focus ring of a tab stop is drawn inside the box: the animated wrapper
+  // around it clips one drawn outside.
+  const base = `px-2 py-2 bg-bg-elevated rounded-md text-[12px] font-mono ${maxH} overflow-y-auto leading-5 border border-border${tabStop ? ' focus-visible:outline-offset-[-2px]' : ''}`
+  const stop = tabStop ? { tabIndex: 0, role: 'group' } : {}
   // A clamped payload is head + tail with the middle gone. It is never a whole
   // JSON object (no table, which would swallow the seam), and neither half is
   // a whole diff or document either: the diff renderer would draw the head as
@@ -433,7 +440,7 @@ function PayloadView({ text, cut, raw, maxH }: { text: string; cut?: ToolPayload
     // plain text while the head was formatted — two renderings of one payload.
     const jsonish = isJsonish(text)
     return (
-      <pre className={`${base} whitespace-pre-wrap break-all`}>
+      <pre {...stop} className={`${base} whitespace-pre-wrap break-all`}>
         <ClampedHalf text={text.slice(0, cut.at)} jsonish={jsonish} raw={raw} />
         <TruncationMarker count={cut.count} />
         {'\n'}
@@ -444,10 +451,10 @@ function PayloadView({ text, cut, raw, maxH }: { text: string; cut?: ToolPayload
   if (!raw) {
     const parsed = tryParseJsonObject(text)
     if (parsed) {
-      return <div className={`${base} overflow-x-auto`}><JsonTable data={parsed} /></div>
+      return <div {...stop} className={`${base} overflow-x-auto`}><JsonTable data={parsed} /></div>
     }
   }
-  return <pre className={`${base} whitespace-pre-wrap break-all`}><ToolInputText text={text} raw={raw} /></pre>
+  return <pre {...stop} className={`${base} whitespace-pre-wrap break-all`}><ToolInputText text={text} raw={raw} /></pre>
 }
 
 /** One side of a clamped payload, rendered as a FRAGMENT of a larger whole.

@@ -26,9 +26,15 @@ from kiro_crew import members as members_mod
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.context import _neutralize_structural_markers
 from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
+from kiro_crew.dashboard import sandboxed_internal_caller as _sandboxed
 from kiro_crew.dashboard.chat_handlers import _retract_failed_newborn, write_sse_or_abort
+from kiro_crew.dashboard.chat_regenerate import PERSON_REQUEST_META_KEY
 from kiro_crew.dashboard.chat_runner import TURN_FAILED_META, _run_chat
-from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND, _sync_dashboard_slots
+from kiro_crew.dashboard.chat_utils import (
+    TEXT_INJECTED_META_KEY,
+    TRANSIENT_RETRY_KIND,
+    _sync_dashboard_slots,
+)
 from kiro_crew.dashboard.kiro_readiness import (
     KAS_TURN_REFUSED_CODE,
     reject_if_kiro_unverified,
@@ -57,6 +63,7 @@ from kiro_crew.dashboard.slot_ownership import (
 )
 from kiro_crew.dashboard.state import DashboardState, _normalize_slot_key, load_window_off_loop
 from kiro_crew.dashboard.turn_dispatch import chat_turn_timeout_secs
+from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 from kiro_crew.tracing import inbound as trace_inbound
@@ -122,7 +129,10 @@ def _flatten_messages(messages: list[dict[str, Any]]) -> str:
     """Flatten OpenAI messages array into a single prompt string.
 
     Preserves the last user message as primary. System and prior messages
-    are prepended as context block.
+    are prepended as context block. With that block the prompt is a
+    :class:`~kiro_crew.prompt_segments.SegmentedPrompt` whose one user segment
+    is the last user message: the rest is context the request carried, so a
+    picture an earlier message names reaches the model as its path.
 
     Every caller-supplied ``content`` is scrubbed of the bracket boundary markers
     (via :func:`_neutralize_structural_markers`) and of this module's own dashed
@@ -164,9 +174,16 @@ def _flatten_messages(messages: list[dict[str, Any]]) -> str:
 
     if context_parts and len(messages) > 1:
         ctx = "\n".join(context_parts)
-        return (
-            f"--- CONTEXT ENTRY BEGIN ---\n{ctx}\n--- CONTEXT ENTRY END ---\n\n"
-            f"--- USER MESSAGE BEGIN ---\n{last_user}\n--- USER MESSAGE END ---"
+        return SegmentedPrompt(
+            [
+                (
+                    SOURCE_INJECTED,
+                    f"--- CONTEXT ENTRY BEGIN ---\n{ctx}\n--- CONTEXT ENTRY END ---\n\n"
+                    "--- USER MESSAGE BEGIN ---\n",
+                ),
+                (SOURCE_USER, last_user),
+                (SOURCE_INJECTED, "\n--- USER MESSAGE END ---"),
+            ]
         )
     return last_user
 
@@ -218,6 +235,21 @@ def _slot_busy_response(request: web.Request, slot_id: str) -> web.Response:
             "code": "slot_busy",
         },
         status=409,
+    )
+
+
+def _session_required_response() -> web.Response:
+    """The 403 for a sandboxed internal caller naming no attested session."""
+    return web.json_response(
+        {
+            "error": {
+                "message": "this call must name the session it acts for",
+                "type": "forbidden",
+                "code": "session_required",
+            },
+            "code": "session_required",
+        },
+        status=403,
     )
 
 
@@ -367,6 +399,12 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
             {"error": {"message": "id must be a string", "type": "invalid_request_error"}},
             status=400,
         )
+    # The secret alone does not make a sandboxed process the person: it runs as an
+    # agent, and naming no attested session it is refused, as on `POST /api/chat`.
+    # Before any slot is created, so a refusal leaves nothing behind.
+    sandboxed = await _sandboxed.is_sandboxed_internal_caller(request)
+    if sandboxed and await _sandboxed.chat_send_refusal(request) is not None:
+        return _session_required_response()
     normalized_slot_id = _normalize_slot_key(slot_id) if slot_id else ""
     if request.get("app", "") and normalized_slot_id.casefold().startswith(
         members_mod.DM_SLOT_KEY_PREFIX
@@ -709,7 +747,10 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
         # and a Crew-owned relay are served by Crew's own sign-in, not kiro-cli's.
         harness_turn, turn_session = turn_gate_target(state, slot.key)
         blocked = await reject_if_kiro_unverified(
-            request, harness_turn=harness_turn, session_key=turn_session
+            request,
+            harness_turn=harness_turn,
+            session_key=turn_session,
+            rewrites_history=False,
         )
         if blocked is not None:
             if freshly_created:
@@ -801,7 +842,16 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
         slot.agent = agent
     # A hold a restart restored into this idle slot is owed to this turn.
     flush_restored_hold(slot, logger=logger)
-    slot.append("user", prompt, "msg msg-u")
+    # A row that holds the request's history is marked, so a regenerate of its
+    # answer sends that text as context, not as the person's own words. When a
+    # person sent the request, that regenerate keeps the authority over session
+    # directives its first run has.
+    row_meta: dict[str, bool] | None = None
+    if isinstance(prompt, SegmentedPrompt):
+        row_meta = {TEXT_INJECTED_META_KEY: True}
+        if is_dashboard_caller:
+            row_meta[PERSON_REQUEST_META_KEY] = True
+    slot.append("user", prompt, "msg msg-u", meta=row_meta)
 
     # SEL audit for tool invocation visibility
     sel().log_api_access(
@@ -833,7 +883,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                     state,
                     slot,
                     prompt,
-                    _directive_user_origin=is_dashboard_caller,
+                    _directive_user_origin=is_dashboard_caller and not sandboxed,
                     # The prompt is the flattened conversation, not one typed
                     # message: it never starts a KAS MCP sign-in.
                     _message_is_typed=False,
@@ -844,7 +894,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                     # watching this turn" then gets the wrong answer. ``""`` is the
                     # parameter's own default and reads as "not named", so a
                     # dashboard caller is unchanged.
-                    _turn_actor="app" if request_app else "",
+                    _turn_actor="app" if request_app else ("crew" if sandboxed else ""),
                 ),
                 timeout=chat_turn_timeout_secs(),
             )

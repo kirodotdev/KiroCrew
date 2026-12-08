@@ -2,8 +2,10 @@
 
 import asyncio
 import json
+import re
 import threading
 from contextvars import ContextVar
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -89,6 +91,20 @@ async def test_a_recall_tells_the_owner_graph_which_memories_it_read_and_no_text
     secret = "PostgreSQL database decision PRIVATE_TEXT_SENTINEL"
     assert tier.write_episodic(secret, importance=1.0, defer_embedding=True)
     episode = tier.get_episodic_list()[0]["id"]
+    # A frame needs the layout: the graph names memories by its keyed digests.
+    from kiro_crew import memory_graph_service
+    from kiro_crew.dashboard.handlers import memory_graph_layout_api
+
+    graph = memory_graph_service.graph_for(Path(tier._db_path))
+    for _ in range(3):
+        overview = await memory_graph_layout_api.api_memory_graph_overview(
+            request(env, query={"store": name or "default"}, owner=True)
+        )
+        if json.loads(overview.text)["status"] == memory_graph_service.STATUS_READY:
+            break
+        await asyncio.to_thread(graph.wait_for_build, 50)
+    else:
+        raise AssertionError("the layout never became ready")
     sockets = _Sockets()
     sockets.attach(env.state)
 
@@ -101,7 +117,8 @@ async def test_a_recall_tells_the_owner_graph_which_memories_it_read_and_no_text
     assert [kind for kind, _ in sockets.frames] == [activity.FRAME]
     frame = sockets.frames[0][1]
     assert frame["kind"] == "recall" and frame["store"] == name
-    assert episode in frame["ids"]
+    assert memory_graph_layout_api._graph_id(episode, graph.sidecar.id_salt()) in frame["ids"]
+    assert episode not in json.dumps(frame)
     # Only ids and numeric layout identities are added, never memory text.
     assert set(frame) <= {"store", "kind", "ids", "ts", "layout", "clusters"}
     assert {"store", "kind", "ids", "ts"} <= set(frame)
@@ -226,6 +243,7 @@ async def test_a_recall_with_no_owner_dashboard_open_sends_nothing(env):
 @pytest.mark.parametrize("kind", activity.KINDS)
 async def test_announcement_locates_both_read_kinds_without_node_tiles(monkeypatch, tmp_path, kind):
     from kiro_crew import memory_graph_service, memory_stores
+    from kiro_crew.dashboard.handlers import memory_graph_layout_api
 
     loop_thread = threading.get_ident()
     context = ContextVar("activity_request", default=False)
@@ -254,12 +272,15 @@ async def test_announcement_locates_both_read_kinds_without_node_tiles(monkeypat
     frame = sockets.frames[0][1]
     assert queried == [[f"user.n{i}" for i in range(activity.IDS_CAP)]]
     assert frame["layout"] == "L1"
-    assert frame["clusters"] == {"user.n0": 7, "user.n63": 9}
+    gid = memory_graph_layout_api._graph_id
+    assert frame["ids"] == [gid(f"user.n{i}", b"k" * 16) for i in range(activity.IDS_CAP)]
+    assert frame["clusters"] == {gid("user.n0", b"k" * 16): 7, gid("user.n63", b"k" * 16): 9}
+    assert "user.n" not in json.dumps(frame)
     assert set(frame) == {"store", "kind", "ids", "ts", "layout", "clusters"}
     assert frame["kind"] == kind and frame["store"] == "member-alice"
 
 
-def test_activity_clusters_use_redacted_ids_and_detect_a_layout_change(monkeypatch, tmp_path):
+def test_activity_clusters_use_opaque_ids_and_detect_a_layout_change(monkeypatch, tmp_path):
     from kiro_crew import memory_graph_service, memory_stores
     from kiro_crew.dashboard.handlers import memory_graph_layout_api
 
@@ -276,22 +297,21 @@ def test_activity_clusters_use_redacted_ids_and_detect_a_layout_change(monkeypat
     )
     monkeypatch.setattr(memory_graph_layout_api, "_redacted", lambda value: "redacted-id")
     frame = activity._located_frame("", activity.RECALL, ["private-id"])
-    # The id the node route drew for this memory, salted suffix included.
+    # The id the node route drew for this memory: a keyed digest, no text.
     drawn = memory_graph_layout_api._graph_id("private-id", b"k" * 16)
-    assert drawn.startswith("redacted-id#")
+    assert re.fullmatch(r"m[0-9a-f]{16}", drawn)
     assert frame["ids"] == [drawn]
     assert frame["clusters"] == {drawn: 7}
     assert frame["layout"] == memory_graph_layout_api.LAYOUT_CHANGED
     assert "private-id" not in json.dumps(frame)
 
 
-def test_activity_still_names_nodes_if_layout_lookup_fails(monkeypatch):
+def test_activity_sends_nothing_if_layout_lookup_fails(monkeypatch):
     from kiro_crew import memory_stores
 
     def unavailable(store):
         raise OSError("layout unavailable")
 
     monkeypatch.setattr(memory_stores, "resolve_store_path", unavailable)
-    frame = activity._located_frame("", activity.RECALL, ["user.a"])
-    assert frame["ids"] == ["user.a"]
-    assert "clusters" not in frame and "layout" not in frame
+    # The graph names memories only by the layout's digests: a raw key lights nothing.
+    assert activity._located_frame("", activity.RECALL, ["user.a"]) is None

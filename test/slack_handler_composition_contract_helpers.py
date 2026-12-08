@@ -183,7 +183,7 @@ class _Provider:
     async def reject_tool(self, request_id):
         self._log.add("provider.reject_tool", request_id=request_id)
 
-    async def steer(self, notice):
+    async def steer(self, notice, *, origin: str = "user"):
         self._log.add("provider.steer", notice=notice)
         return True
 
@@ -377,6 +377,9 @@ class _Config:
 
     def channel_config(self, channel: str) -> Any:
         return SimpleNamespace(activation="mention", agent="")
+
+    def slack_show_thinking(self, channel: str) -> bool:
+        return self.slack.show_thinking
 
 
 class _StepClock:

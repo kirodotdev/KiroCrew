@@ -68,16 +68,18 @@
  * Exit codes: 0 clean · 1 regression · 2 cannot run (build missing, no browser,
  * pseudolocale not active).
  */
-import { readFileSync, writeFileSync, existsSync, rmSync, mkdirSync, mkdtempSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { spawnSync, execFileSync } from 'node:child_process'
 import { join } from 'node:path'
-import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { serveDist } from './lib/serve-dist.mjs'
 import { stubDashboardApi, logPageProblems, json } from './lib/stub-dashboard-api.mjs'
-import { SURFACES, LOCALES, VIEWPORTS, FIXTURE_DETAIL_APP, FIXTURE_DETAIL_DESCRIPTION, partitionBaseSurfaces } from './lib/i18n-surfaces.mjs'
+import { SURFACES, LOCALES, VIEWPORTS, FIXTURE_DETAIL_APP, FIXTURE_DETAIL_DESCRIPTION, partitionBaseSurfaces, expandBaseUrls } from './lib/i18n-surfaces.mjs'
 import { browserBundle } from './lib/render-scan.mjs'
 import { treeUiAutoArgs, linkNodeModulesView } from './lib/base-node-modules.mjs'
+import { exportBaseTree } from './lib/export-base-tree.mjs'
+import { makeRunDir } from './lib/run-dirs.mjs'
+import { registerTempDir, exitIfChildSignalled } from './lib/temp-dirs.mjs'
 import {
   SETTLE_POLL_MS,
   SETTLE_TIMEOUT_MS,
@@ -380,6 +382,32 @@ const FIXTURE_OVERRIDES = async (language, path, route) => {
     return done({ builtins: [], user_added: [], policy_pinned: [] })
   }
   if (path === '/api/security/posture') return done({ posture: {} })
+  // Kiro account is the first Settings tab, so every Settings address paints it
+  // for a frame before its own tab (or a moved page's forward) takes over, and
+  // its panel reads `sources.kiro_cli.email` with no guard. The `[]` fallback
+  // throws there whenever the read lands before the panel unmounts. This is the
+  // `KasLoginSources` shape (src/api/client/onboarding.ts) for nothing stored.
+  // Chat > Sessions holds the title instructions field, which reads this
+  // `TitlePrompt` shape (src/api/client/chat.ts); the `[]` fallback has no
+  // `default_instructions` and the field throws on it.
+  if (path === '/api/chat/title-prompt') {
+    return done({
+      default_instructions: '0003',
+      max_chars: 500,
+      prompts: [{ before: '0004', after: '0005' }],
+    })
+  }
+  if (path === '/api/kas-login/sources') {
+    return done({
+      active: 'none',
+      kiro_crew: { stored: false },
+      kiro_cli: { stored: false },
+      name_pending: false,
+      name_unreadable: false,
+      same_account: null,
+      can_use_kiro_cli: false,
+    })
+  }
   // The speech-to-text panel's model rows and its download line come from here.
   // The fallback `{}` renders neither, so the surface would be scanned without the
   // model names, the byte units and the availability sentence that are most of its
@@ -415,38 +443,17 @@ const FIXTURE_OVERRIDES = async (language, path, route) => {
   // BUILTIN APP COLLECTION SHAPES. `handleBootRoute`'s fallback answers an
   // unknown path with `[]` (or `{}` for a config-ish name), and for most app
   // endpoints that is fine — the panel renders its empty state, which is exactly
-  // the copy we want scanned. These two crash on it instead, and a crash is not a
-  // finding: React's error boundary swaps the panel for its own English message,
+  // the copy we want scanned. A panel that crashes on it instead is the trouble: a
+  // crash is not a finding: React's error boundary swaps the panel for its own English message,
   // the scan counts that message, and the surface's number stops describing the
   // product. `check-i18n-render.mjs` turns any page error into exit 2 for that
   // reason, so a new app surface that dies here needs its shape declared, not the
   // surface dropped.
   //
-  // file-explorer: `FileExplorerPage` guards with `if (treeData?.entries)` and
-  // then calls `.forEach`. Against the `[]` fallback that guard PASSES —
-  // `[].entries` is `Array.prototype.entries`, a truthy function — and the
-  // `.forEach` on it throws. The guard is only sound against an object.
-  if (path.startsWith('/apps/file-explorer/api/')) {
-    if (path.startsWith('/apps/file-explorer/api/health')) {
-      return done({ allowedRoots: ['/0003'] })
-    }
-    if (path.startsWith('/apps/file-explorer/api/search')) return done({ results: [] })
-    if (path.startsWith('/apps/file-explorer/api/git-status')) return done(null)
-    return done({ entries: [] })
-  }
-  // code-review-sage: `settings.models.map` / `nsData.namespaces.map` read arrays
-  // straight off the response with no optional chaining.
-  if (path.startsWith('/api/apps/code-review-sage/settings')) {
-    return done({ settings: {}, models: [], efforts: [], namespaces: [] })
-  }
-  if (path.startsWith('/api/apps/code-review-sage/namespaces')) {
-    return done({ namespaces: [], active: [] })
-  }
-  if (path.startsWith('/api/apps/code-review-sage/runs')) return done({ runs: [] })
-  // Two more panels read nested collections off a config payload with no optional
+  // Two panels read nested collections off a config payload with no optional
   // chaining, so the `{}` an objectish path falls back to is not enough:
   // `KiroCrewCfgTab` does `Object.entries(cfg.agents)` and `VoicePanel`'s provider
-  // row does `Object.keys` on its own config. Same class as the two apps above.
+  // row does `Object.keys` on its own config. Same class as the app above.
   if (path === '/api/config/kirocrew') {
     return done({
       agents: {}, workspaces: {}, memory_stores: {}, session: {}, memory: {},
@@ -500,8 +507,8 @@ const FIXTURE_OVERRIDES = async (language, path, route) => {
     return done({ apps: [], serverPlatform: { os: 'linux', arch: 'x64' } })
   }
   if (path === '/api/apps/registries') return done({ registries: [] })
-  // Exact ids, not a `/api/apps/` prefix: a prefix arm here would shadow the
-  // per-app sub-paths declared above (`/api/apps/code-review-sage/settings`).
+  // Exact ids, not a `/api/apps/` prefix: a prefix arm here would also answer an
+  // app's own sub-paths (`/api/apps/<name>/settings`) with its installed record.
   for (const app of FIXTURE_APPS) {
     if (path === `/api/apps/${app.name}`) return done(app)
   }
@@ -541,7 +548,8 @@ function runViteDevBuild(cwd, outDir, label, scratchDir) {
   )
   if (res.status !== 0) {
     out(`${res.stdout || ''}\n${res.stderr || ''}`.trim().split('\n').slice(-25).join('\n'))
-    die(`[${label}] vite build failed (exit ${res.status})`)
+    exitIfChildSignalled(res)
+    die(`[${label}] vite build failed (exit ${res.status ?? res.signal})`)
   }
   out(`[i18n-render] [${label}] built in ${((Date.now() - started) / 1000).toFixed(0)}s`)
 }
@@ -557,8 +565,8 @@ function runViteDevBuild(cwd, outDir, label, scratchDir) {
  * the same Windows ENOENT trap `check-source-strings.mjs` hit with `npx`.
  */
 function buildDevBundle(outDir) {
-  const scratch = mkdtempSync(join(tmpdir(), 'i18n-render-head-'))
-  TEMP_DIRS.push(scratch)
+  const scratch = makeRunDir('i18n-render-head')
+  registerTempDir(scratch)
   runViteDevBuild(fileURLToPath(new URL('..', import.meta.url)), outDir, 'HEAD', scratch)
 }
 
@@ -599,7 +607,14 @@ function resolveBaseScope() {
     }
   }
 
-  const git = args => execFileSync('git', args, { cwd: REPO, encoding: 'utf-8' }).trim()
+  const git = args => {
+    try {
+      return execFileSync('git', args, { cwd: REPO, encoding: 'utf-8' }).trim()
+    } catch (err) {
+      exitIfChildSignalled(err)
+      throw err
+    }
+  }
   try {
     git(['rev-parse', '--verify', `${baseRef}^{commit}`])
   } catch {
@@ -706,12 +721,9 @@ function resolveBaseScope() {
  * scripts/lib/base-node-modules.mjs).
  */
 function buildBaseBundle(sha) {
-  const dir = join(tmpdir(), `i18n-render-base-${sha.slice(0, 12)}`)
-  rmSync(dir, { recursive: true, force: true })
-  mkdirSync(dir, { recursive: true })
   out(`[i18n-render] [vs-base] exporting base tree ${sha.slice(0, 8)}`)
 
-  const tarball = join(dir, 'base.tar')
+  let dir
   try {
     // The WHOLE commit, not just `website`. The frontend's build graph is not
     // confined to `website/`: `src/pages/connections/registry.ts` imports
@@ -726,14 +738,13 @@ function buildBaseBundle(sha) {
     // added a cross-tree import in a PR that had no reason to know this script
     // exists. Archiving the commit costs a few seconds of tar next to two ~45s
     // vite builds and cannot rot.
-    const out = execFileSync('git', ['archive', '--format=tar', '-o', tarball, sha],
-      { cwd: REPO, stdio: 'pipe' })
-    void out
-    execFileSync('tar', ['-xf', tarball, '-C', dir], { stdio: 'pipe' })
-    rmSync(tarball, { force: true })
+    dir = exportBaseTree(REPO, sha)
   } catch (err) {
+    exitIfChildSignalled(err)
     die(`could not export base tree ${sha}: ${err.message}`)
   }
+  // Registered before anything below can die, so a failed base build is cleaned up too.
+  registerTempDir(dir)
 
   const baseWeb = join(dir, 'website')
   if (!existsSync(join(baseWeb, 'package.json'))) {
@@ -745,7 +756,6 @@ function buildBaseBundle(sha) {
   linkNodeModulesView(NODE_MODULES, join(baseWeb, 'node_modules'))
 
   runViteDevBuild(baseWeb, 'dist-dev', `base ${sha.slice(0, 8)}`, dir)
-  TEMP_DIRS.push(dir)
   return { dist: join(baseWeb, 'dist-dev'), baseWeb }
 }
 
@@ -772,7 +782,8 @@ function writeTreeUiAuto(web, scratchDir, label) {
   )
   if (res.status !== 0) {
     out(`${res.stdout || ''}\n${res.stderr || ''}`.trim().split('\n').slice(-25).join('\n'))
-    die(`[${label}] could not write the tree's own auto stamp manifest (exit ${res.status})`)
+    exitIfChildSignalled(res)
+    die(`[${label}] could not write the tree's own auto stamp manifest (exit ${res.status ?? res.signal})`)
   }
 }
 
@@ -806,14 +817,6 @@ function baseSurfaceIds(baseWeb) {
   }
   return ids
 }
-
-/** Exported base trees to delete on exit. Plain directories — no repo state involved. */
-const TEMP_DIRS = []
-process.on('exit', () => {
-  for (const dir of TEMP_DIRS) {
-    try { rmSync(dir, { recursive: true, force: true }) } catch { /* best effort */ }
-  }
-})
 
 async function main() {
   if (BUILD) buildDevBundle(opt('--dist', 'dist-dev'))
@@ -864,10 +867,29 @@ async function main() {
       // they come from this checkout, not from the base tree. Only the BUNDLE is
       // base's. If the base tree's own scanner were used instead, any change to the
       // detector would read as a product regression (or mask one).
+      // A surface with `baseUrls` is measured at the base pages it replaced, each
+      // under the surface's own id, so the tally and the added list compare the
+      // merged page against those pages (lib/i18n-surfaces.mjs header).
+      let basePages
+      try {
+        basePages = expandBaseUrls(basePlan.measurable)
+      } catch (err) {
+        die(`lib/i18n-surfaces.mjs: ${err.message}`)
+      }
       const baseSweep = await sweep(browser, baseDist, {
-        scanScript, dnt, surfaces: basePlan.measurable, locales, label: `base ${scope.sha.slice(0, 8)}`,
+        scanScript, dnt, surfaces: basePages, locales, label: `base ${scope.sha.slice(0, 8)}`,
       })
       baseAll = baseSweep.all
+      const merged = basePlan.measurable.filter(s => s.baseUrls)
+      const lost = merged.filter(s => baseSweep.unresolved.has(s.id)).map(s => s.id)
+      if (lost.length) {
+        die(`[vs-base] a baseUrls page of ${lost.join(', ')} redirected on the base, so it is not `
+          + 'a page the base had. List only real base pages, in the path form the base renders.')
+      }
+      if (merged.length) {
+        out(`[i18n-render] [vs-base] ${merged.length} surface(s) are measured on the base at the pages they replaced: `
+          + merged.map(s => `${s.id} <- ${s.baseUrls.join(' + ')}`).join('; '))
+      }
       // A surface is NEW — base 0 — only when the base bundle had no route for its
       // URL. Being absent from the base REGISTRY is not the same thing, and
       // conflating the two is a bug worth naming: adding 34 URL-reachable surfaces
@@ -907,7 +929,7 @@ async function main() {
   }
 
   const partial = !!(ONLY_SURFACE || ONLY_LOCALE)
-  process.exit(reconcile(head.all, baseAll, { partial, totalIsFallback, newSurfaces }))
+  process.exitCode = reconcile(head.all, baseAll, { partial, totalIsFallback, newSurfaces })
 }
 
 /**

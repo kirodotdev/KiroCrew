@@ -12,9 +12,15 @@ Recall never waits for it: until the install lands, recall reads every memory, a
 it does with the index off. Once it lands, :func:`store_index.note_backend_installed`
 lets each store's index open again instead of keeping its failed open.
 
-When the install cannot run, the bell says why and where to go: Settings ->
-Advanced, where turning Memory Index Mode off and on again tries once more. One
-attempt per switch-on: a failure is not retried on every config reload.
+The index is on by default, so this runs on every install, including the ones where
+it cannot work: no network, a proxy set only in the environment, a read-only or
+managed interpreter, the desktop app's bundle, a platform with no usearch wheel.
+None of those is something the person can fix from the dashboard, so a failure says
+nothing to them: it is one WARNING in the gateway log with the reason, and recall
+keeps reading every memory, which is what it did before the index existed.
+``kirocrew doctor`` names the missing extra. One attempt per switch-on and per
+gateway start: a failure is not retried on every config reload, and turning Memory
+Index Mode off and on again tries once more.
 """
 
 from __future__ import annotations
@@ -42,16 +48,15 @@ from kiro_crew.sandbox import (
 
 logger = logging.getLogger(__name__)
 
+#: Set to "1" by the test harness, so no test gateway installs usearch into the
+#: interpreter running the tests (``testing.harness.harness_environment``).
+SKIP_INSTALL_ENV = "KIROCREW_SKIP_MEMORY_INDEX_INSTALL"
+
 EXTRA = "memory-index"
 #: The module the ``local`` backend imports (``memory_index.local._usearch``).
 MODULE = "usearch"
 BACKEND = "local"
 INSTALL_TIMEOUT_SECS = 300.0
-
-NOTE_KIND = "agent"
-NOTE_CHANNEL = "system.memory"
-NOTE_URL = "/settings/advanced"
-NOTE_TITLE = "The memory index couldn't install"
 
 #: How many times a config read found the index off; :data:`_tried_since` is its
 #: value at the last attempt, so one attempt is made per switch-on.
@@ -113,12 +118,7 @@ async def _pip_install() -> str:
             await kill_and_reap(proc)
             raise
         if proc.returncode != 0:
-            reason = _redact_pip_stderr(stderr)
-            logger.warning("memory index: usearch install failed: %s", reason)
-            if "No matching distribution" in reason:
-                return "usearch has no package for this computer"
-            tail = reason.strip().splitlines()[-1:] or ["pip could not install usearch"]
-            return tail[0][:200]
+            return _failure_reason(_redact_pip_stderr(stderr))
         return ""
     finally:
         if cleanup:
@@ -128,10 +128,29 @@ async def _pip_install() -> str:
                 pass
 
 
+def _failure_reason(stderr: str) -> str:
+    """One line saying why pip did not install usearch, from its redacted *stderr*.
+
+    A quiet pip says "No matching distribution" both when no wheel fits this computer
+    and when it could not reach the package index at all, so that reason names both.
+    pip's own ``[notice]`` lines (a newer pip exists) are never the reason.
+    """
+    if "No matching distribution" in stderr:
+        return "pip found no usearch it could install (no network, or no wheel for this computer)"
+    lines = [
+        line.strip()
+        for line in stderr.splitlines()
+        if line.strip() and not line.lstrip().startswith("[notice]")
+    ]
+    return (lines[-1] if lines else "pip could not install usearch")[:200]
+
+
 async def ensure(state: Any, config: Any) -> None:
     """Install usearch once when *config* turns the index on and it is missing.
 
-    Never raises: a failure rings the bell and recall keeps reading every memory.
+    Never raises and never notifies: a failure is one WARNING in the gateway log,
+    and recall keeps reading every memory. *state* is the caller's dashboard state,
+    kept so the call shape matches the other background installs.
     """
     global _switched_off, _tried_since
     if not wanted(config):
@@ -147,6 +166,9 @@ async def ensure(state: Any, config: Any) -> None:
             # earlier switch-on in this process): let those opens retry.
             store_index.note_backend_installed()
             return
+        if os.environ.get(SKIP_INSTALL_ENV) == "1":
+            logger.info("memory index: usearch install skipped (%s=1)", SKIP_INSTALL_ENV)
+            return
         logger.info("memory index: installing usearch for the local backend")
         try:
             reason = await _pip_install()
@@ -154,7 +176,7 @@ async def ensure(state: Any, config: Any) -> None:
             _tried_since = None
             raise
         except Exception as exc:  # noqa: BLE001 - the install must not take a config apply down
-            logger.warning("memory index: usearch install failed", exc_info=True)
+            logger.debug("memory index: usearch install raised", exc_info=True)
             reason = f"{type(exc).__name__}: {exc}"
         if not reason and not await asyncio.to_thread(_installed):
             reason = "usearch installed but does not load"
@@ -162,19 +184,10 @@ async def ensure(state: Any, config: Any) -> None:
             store_index.note_backend_installed()
             logger.info("memory index: installed usearch; the index builds on the next recall")
             return
-        _ring(state, reason)
-
-
-def _ring(state: Any, reason: str) -> None:
-    reason = reason.strip().rstrip(".")
-    body = (
-        f"{reason[:1].upper()}{reason[1:]}. Recall reads every memory until it installs. "
-        "To try again, turn Memory Index Mode off and on in Settings → Advanced."
-    )
-    try:
-        state.notify(NOTE_KIND, NOTE_TITLE, body, url=NOTE_URL, channel=NOTE_CHANNEL)
-    except Exception:  # noqa: BLE001 - the log line below still says it
-        logger.warning("memory index: could not ring the install failure", exc_info=True)
+        logger.warning(
+            "memory index: usearch did not install (%s); recall reads every memory",
+            reason.strip().rstrip("."),
+        )
 
 
 def schedule(state: Any, config: Any) -> "asyncio.Task[None]":

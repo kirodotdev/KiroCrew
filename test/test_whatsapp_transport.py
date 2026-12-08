@@ -799,6 +799,27 @@ class TestLinkedIdentityAliases:
         assert len(h.dispatched) == 3
         assert h.client.lid_lookups == [FRIEND_LID]
 
+    async def test_a_failed_lookup_is_asked_again_on_the_next_message(self):
+        """The client answers ``""`` for a mapping it does not hold yet and for a
+        lookup that raised. Either can be different one message later, so the
+        miss is not kept: an allow-listed person refused once is served as soon
+        as the mapping is there, not after a gateway restart."""
+        h = Harness(dm_policy="allowlist", allowed_wa_ids=["447700900111"])
+        await h.transport.receive(
+            event(chat=FRIEND_LID, sender=FRIEND_LID, text="hi", message_id="M0")
+        )
+        assert h.dispatched == []  # fails closed while there is no mapping
+
+        h.client.lid_map[FRIEND_LID] = FRIEND
+        for i in (1, 2):
+            await h.transport.receive(
+                event(chat=FRIEND_LID, sender=FRIEND_LID, text="hi", message_id=f"M{i}")
+            )
+
+        assert [msg.user_id for msg in h.dispatched] == ["447700900111"] * 2
+        # asked for the miss and again for the next message; then remembered
+        assert h.client.lid_lookups == [FRIEND_LID, FRIEND_LID]
+
 
 @pytest.mark.asyncio
 class TestOwnOutgoingMessages:

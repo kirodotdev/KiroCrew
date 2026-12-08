@@ -682,7 +682,7 @@ class TestRestoreTrustBoundary:
         stand even when a sibling's merge writer put the entry on disk."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "dropdur")
+        slot = await asyncio.to_thread(_seeded_slot, state, "dropdur")
         key = slot_history_key(slot)
         note = {
             "id": "dropdurable1",
@@ -718,7 +718,7 @@ class TestRestoreTrustBoundary:
         landed."""
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         state = _make_state(tmp_path)
-        slot = _seeded_slot(state, "earlydel")
+        slot = await asyncio.to_thread(_seeded_slot, state, "earlydel")
         key = slot_history_key(slot)
         assert slot._disk_meta_observed is True, "the full save proves the identity"
         note = _hold_note(slot, "racing an earlier permanent delete")

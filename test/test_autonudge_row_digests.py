@@ -106,6 +106,9 @@ async def test_only_the_owners_resume_revives_a_row_loaded_stopped(tmp_path):
         resumed = second.get_by_id("cccc3333")
         assert resumed is not None and resumed.active
     finally:
+        # The resume arms a fresh deadline and persists it in a detached write;
+        # shutdown() drains that write, so the next load reads a settled store.
+        await second.shutdown()
         second.stop()
 
     third = AutoNudgeService(base_dir=tmp_path)

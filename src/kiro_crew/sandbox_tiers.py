@@ -1045,6 +1045,46 @@ def _relocated_crew_targets(leaves: tuple[str, ...]) -> list[str]:
     return out
 
 
+#: The HOST's credential leaves a pod's sandbox masks. In-sandbox Crew readers need
+#: these only in their OWN data home (``_CREW_SANDBOX_VISIBLE_LEAVES``), and a pod's is
+#: its ``KIROCREW_HOME``, so the host's copies have no in-pod reader. The host lends a
+#: pod its sign-in over its dashboard socket to the pod's unsandboxed gateway
+#: (``pod_host_sign_in``), never through these files.
+_POD_HOST_CREW_SECRET_LEAVES: tuple[str, ...] = ("run", "trust", "sel_hmac.key", ".local_secret")
+
+
+def _pod_host_crew_secret_targets(
+    aliases: tuple[tuple[str, str, int, int], ...] = (),
+) -> list[str]:
+    """In a pod, the host data home's :data:`_POD_HOST_CREW_SECRET_LEAVES`.
+
+    Gated on ``KIROCREW_POD == "1"`` like :func:`_pod_os_home_targets`, so a non-pod
+    session's mask is unchanged. The host home is taken as ``$HOME`` under each
+    :data:`_CREW_HOME_PREFIXES` spelling, skipping one that is the pod's own data home:
+    string-equal to it, or an alias of it in *aliases* (:func:`_crew_home_alias_roots`,
+    resolved once by the pre-spawn pass), so the pod's own copies are never masked.
+    shortcut: a host whose own ``KIROCREW_HOME`` is relocated is not covered; upgrade by
+    passing the host home into the pod environment if such hosts run pods.
+    ``normpath``, never ``realpath``, and never raises.
+    """
+    if os.environ.get("KIROCREW_POD") != "1":
+        return []
+    try:
+        home = str(Path.home())
+        own = os.path.normpath(str(config_dir()))
+    except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
+        logger.debug("could not resolve the pod's host data home for masking", exc_info=True)
+        return []
+    own_aliases = {os.path.normpath(alias) for alias, *_rest in aliases}
+    out: list[str] = []
+    for prefix in _CREW_HOME_PREFIXES:
+        root = os.path.normpath(os.path.join(home, prefix))
+        if root == own or root in own_aliases:
+            continue
+        out.extend(os.path.join(root, leaf) for leaf in _POD_HOST_CREW_SECRET_LEAVES)
+    return out
+
+
 #: Tier leaves NOT re-anchored under a pod child's remapped home, because they ARE
 #: the pod's own MCP OAuth grant store: the child WRITES its grants under this tree
 #: and ``mcp_grant`` stats them there, so bind-masking it empty would discard every

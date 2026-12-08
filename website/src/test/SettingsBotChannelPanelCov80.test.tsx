@@ -35,7 +35,6 @@ function makeSpec(overrides: Partial<BotChannelSpec> = {}): BotChannelSpec {
     queryKey: `cov80-bot-${seq++}`,
     namespace: 'discord',
     logo: <span data-testid="brand-logo" />,
-    description: 'zz-description',
     host: 'zz.invalid',
     setupGuide: 'https://example.invalid/guide',
     guideBody: 'zz-guide-body',

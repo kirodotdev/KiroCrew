@@ -419,6 +419,7 @@
         "memberThreadsConsented": false,
         "name": "fixture-former",
         "origin": "registry",
+        "permissionsWaiting": false,
         "resources": "gateway",
         "schemaVersion": 2,
         "sessionApprovalConsentPending": false,

@@ -18,7 +18,7 @@
  */
 import type { ReactNode } from 'react'
 import type { LucideIcon } from 'lucide-react'
-import { MessageCircleQuestionMark, ShieldCheck } from 'lucide-react'
+import { MessageCircleQuestionMark, ShieldAlert } from 'lucide-react'
 
 /** A state that needs a specific human action, distinct from mere work or unread. */
 export type AttentionKind = 'approval' | 'question'
@@ -33,13 +33,15 @@ export interface AttentionIconSpec {
 /**
  * The glyph and tone for each attention state.
  *
- * `approval` is warn-coloured and a shield: an owed allow/deny gate. `question`
- * is info-coloured and a question bubble: the agent asked and the turn is parked
- * on the answer. These are the same choices the session list has drawn since the
- * `needs_input` row branch landed; this table is now their single source.
+ * `approval` is warn-coloured and a shield with an exclamation mark: an owed
+ * allow/deny gate. It is an alert shield, not a check shield, because a check
+ * mark reads as "done / approved", the opposite of "waiting on you", and a reader
+ * who cannot see the warn tone gets only the shape. `question` is info-coloured
+ * and a question bubble: the agent asked and the turn is parked on the answer.
+ * This table is the single source of both choices.
  */
 export const ATTENTION_ICON: Record<AttentionKind, AttentionIconSpec> = {
-  approval: { Icon: ShieldCheck, tone: 'var(--warn)' },
+  approval: { Icon: ShieldAlert, tone: 'var(--warn)' },
   question: { Icon: MessageCircleQuestionMark, tone: 'var(--info)' },
 }
 

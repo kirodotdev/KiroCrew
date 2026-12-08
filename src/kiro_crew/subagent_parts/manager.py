@@ -412,6 +412,10 @@ class SubagentManager:
         # a restart forgets it and that member holds nothing.
         self._queued_spawn_attempts: dict[str, tuple[str, Any, int]] = {}
         self._pressure_recheck_handle: asyncio.TimerHandle | None = None
+        # One-shot timers, one per held wave result, that run the hold-deadline
+        # sweep at ``DIGEST_HOLD_SECS`` (``arm_digest_hold_deadline``). Each
+        # leaves the set when it fires; ``cancel_all`` cancels the rest.
+        self._digest_hold_timers: set[asyncio.TimerHandle] = set()
         # agent_id -> the ``approval_mode`` a durable row was accepted with, for
         # as long as it waits: the store never carries it, so a window refill
         # restores it from here (``_refill_apply``).
@@ -506,6 +510,11 @@ class SubagentManager:
         # lose its hold to that. Armed at the done-flip, disarmed when the report
         # lands or ends without reaching the consumer. Pruned by finalize_batch.
         self._reports_in_flight: dict[str, set[str]] = {}
+        # agent_id -> a wave member DELETE /api/spawn popped while the gateway still
+        # held its result for the digest, so the hold-deadline sweep still ages the
+        # hold. Pruned by that sweep once the chunk fires or a parent-end teardown
+        # gates it (its snapshot reads this map too), and by finalize_batch.
+        self._dismissed_held_infos: dict[str, SubagentInfo] = {}
         self._reaper_task: asyncio.Task | None = None  # type: ignore[type-arg]
         # Every ``_force_reap`` running OUTSIDE the reaper task (a dashboard Stop or
         # a parent-end cancel). ``cancel_all`` cancels these too, so a reap stuck in
@@ -980,6 +989,8 @@ class SubagentManager:
     _sweep_stuck_waves_async = _terminal_surface._sweep_stuck_waves_async
     _sweep_digest_holds = _terminal_surface._sweep_digest_holds
     _sweep_digest_holds_async = _terminal_surface._sweep_digest_holds_async
+    arm_digest_hold_deadline = _terminal_surface.arm_digest_hold_deadline
+    _cancel_digest_hold_timers = _terminal_surface._cancel_digest_hold_timers
     force_digest_flush = _terminal_surface.force_digest_flush
     _announce_digest_flush = _terminal_surface._announce_digest_flush
     settle_queued_delivery = _terminal_surface.settle_queued_delivery

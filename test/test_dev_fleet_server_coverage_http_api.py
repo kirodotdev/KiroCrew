@@ -132,7 +132,7 @@ async def test_fleet_handler_fresh_bypasses_cache(monkeypatch):
     # no reattachable run, so the pointer must read None rather than the id the
     # snapshot froze.
     assert json.loads(resp.text)["worktrees"] == [{"name": "a", "provision_run_id": None}]
-    refresh.assert_awaited_once()
+    refresh.assert_awaited_once_with(after_action=True)
 
 
 @pytest.mark.asyncio

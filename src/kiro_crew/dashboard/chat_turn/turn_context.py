@@ -16,6 +16,7 @@ from kiro_crew.agent_spec_format import NATIVE_SKILL_ALIAS_PREFIX
 from kiro_crew.context_assembly.markers import neutralize_background_context_frame
 from kiro_crew.dashboard.chat_utils import slot_history_key, transcripts_share_file
 from kiro_crew.execution_context import canonical_memory_mode, stricter_memory_mode
+from kiro_crew.session_context_scope import withholds_memory as _slot_withholds_memory
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -45,11 +46,14 @@ def _startup_query_prewarm_applies(
     The build ranks the memory it starts with against the first message, and that
     embedding is the slow step of the build, so it can start early and run beside
     the rest of the turn's start. Not where the build reads no learned memory: no
-    builder, an empty message, a temporary chat or execution, or a private member,
-    whose session start runs no embedding search. ``embed_startup_query`` checks the
-    rest: the config gates, the store and its embedder.
+    builder, an empty message, a temporary chat or execution, a session whose creator
+    left memory out (``session_context_scope``), or a private member, whose session
+    start runs no embedding search. ``embed_startup_query`` checks the rest: the
+    config gates, the store and its embedder.
     """
     if builder is None or not text.strip() or slot.blocks_reads:
+        return False
+    if _slot_withholds_memory(slot):
         return False
     if execution_context is None:
         return True

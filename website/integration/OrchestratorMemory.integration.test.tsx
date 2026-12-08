@@ -57,7 +57,7 @@ describe('Kiro Memory setting', () => {
     expect(within(row).getByText('Use existing Kiro memories in personal chats. Changes apply when an agent session starts; start a new chat to use the updated setting.')).toBeVisible()
 
     await user.click(info)
-    expect(await screen.findByRole('tooltip')).toHaveTextContent("Uses Kiro Memory alongside Kiro Crew’s existing memory to access memories saved by other Kiro clients. These memories are read-only here. Kiro Crew’s learning behavior and each Bot’s separate memory are unchanged.")
+    expect(await screen.findByRole('tooltip')).toHaveTextContent("Uses Kiro Memory alongside Kiro Crew’s existing memory to access memories saved by other Kiro clients. These memories are read-only here. Kiro Crew’s learning behavior and each Bot’s separate memory are unchanged. While this is off, Kiro Agent chats here use no Kiro memories, whatever memory setting other Kiro clients have.")
     expect(toggle()).toHaveAttribute('aria-checked', 'false')
     expect(writes).toEqual([])
     await user.keyboard('{Escape}')

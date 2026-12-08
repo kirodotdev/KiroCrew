@@ -333,11 +333,13 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _TIMEOUT_RETAINED,
         _TIMEOUT_UNKNOWN,
         BROADCAST_MODES,
+        BROADCAST_OUT_OF_TIME_CODE,
         BROADCAST_TIMEOUT_CODE,
         BROADCAST_VIA,
         MAX_SEND_MESSAGE_CHARS,
         _DeliveryProgress,
         _neutralize_send_provenance,
+        _out_of_time_row,
         _retain_orphaned_steer_delivery,
         _start_auto_tag,
         _timeout_delivery_observation,
@@ -605,6 +607,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.session_summary import derive_state  # noqa: F401
     from kiro_crew.terminal_safe import _is_invisible  # noqa: F401
     from kiro_crew.validation import _MODEL_NAME_RE  # noqa: F401
+    from kiro_crew.validation import BROADCAST_DELIVERY_BUDGET_SECS  # noqa: F401
     from kiro_crew.validation import BROADCAST_TARGET_ALLOWANCE_SECS  # noqa: F401
     from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN  # noqa: F401
     from kiro_crew.validation import MAX_BROADCAST_TARGETS  # noqa: F401

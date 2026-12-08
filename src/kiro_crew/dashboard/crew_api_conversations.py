@@ -16,18 +16,21 @@ What these routes serve:
 * The machine owner alone, as ``POST /v1/responses`` does. A Shared Crew teammate, an
   app credential and an internal caller get ``403 owner_only`` before a record is read.
 * ``POST /v1/conversations``: a conversation with no turn in it. ``items`` must be
-  empty; the ``Idempotency-Key`` header is not read.
+  empty. ``Idempotency-Key`` is read (``crew_api_idempotency``).
 * ``GET /v1/conversations/{conversation_id}``: the conversation, with ``crew.status``
   ``running`` while a turn runs in it. An id that names no conversation, an id of
   another shape and a conversation whose retention is over are one ``404 not_found``.
 * ``POST /v1/conversations/{conversation_id}``: replaces the conversation's
   ``metadata`` whole. The body holds ``metadata`` and nothing else. The
-  conversation's retention is not renewed, and the ``Idempotency-Key`` header is
-  not read.
+  conversation's retention is not renewed. ``Idempotency-Key`` is read: a retry
+  answers the first update again, whatever changed since.
 * ``DELETE /v1/conversations/{conversation_id}``: removes the conversation and the
   records of the turns it lists. ``409 response_in_progress`` while a turn runs in
   it; the delete holds the conversation as a turn does, so a turn asked for during
   it is ``409`` too.
+* Each conversation made, here or by a turn that starts one, and each one deleted is
+  announced on the instance stream (``crew_api_instance_events``), once its record is
+  written or removed. A conversation removed because its time is up is not.
 
 Who a record belongs to is its ``created_by_grant``, written here from the caller the
 route verified: ``None`` for the machine owner, the grant's id for an app credential
@@ -64,11 +67,18 @@ from aiohttp import web
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
+from kiro_crew.dashboard import crew_api_idempotency as idempotency
 from kiro_crew.dashboard.crew_api_approval_records import set_aside
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_event_records import EventLog
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
+from kiro_crew.dashboard.crew_api_instance_events import (
+    CONVERSATION_CREATED,
+    CONVERSATION_DELETED,
+    InstanceLog,
+    gateway_instance_log,
+)
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_records import (
     NAMESPACE,
@@ -77,6 +87,7 @@ from kiro_crew.dashboard.crew_api_response_records import (
     STORE_KEY,
     SWEEP_EVERY_SECS,
     ResponseStore,
+    belongs_to,
     is_conversation_id,
     is_response_id,
 )
@@ -191,6 +202,8 @@ class ConversationStore:
     #: The conversations a turn is running in. Memory only: a restart empties it.
     _busy: set[str] = field(default_factory=set)
     _swept_at: float | None = None
+    #: The instance streams a test's directory keeps; ``None``: the gateway's own.
+    _instance: InstanceLog | None = None
 
     def __post_init__(self) -> None:
         # A test's directory keeps its streams inside it; the gateway's own are the
@@ -198,6 +211,17 @@ class ConversationStore:
         if self.directory is not None and self.events.directory is None:
             self.events.directory = self.directory / "events"
             self.events.clock = self.clock
+        if self.directory is not None and self._instance is None:
+            # Where the gateway's own are: inside the conversation streams' directory.
+            self._instance = InstanceLog(
+                directory=self.directory / "events" / "instance", clock=self.clock
+            )
+
+    @property
+    def instance(self) -> InstanceLog:
+        """The instance streams that hear of each conversation made and deleted
+        (``GET /v1/crew/events`` with no ``conversation``)."""
+        return self._instance if self._instance is not None else gateway_instance_log()
 
     def _dir(self) -> Path:
         if self.directory is None:
@@ -275,7 +299,11 @@ class ConversationStore:
             "created_by_grant": caller.grant,
             "namespace": NAMESPACE,
         }
-        self._write(record)
+        instance = self.instance
+        with RETENTION_LOCK, instance.change():
+            # Written first: a record that is not written is announced to nobody.
+            self._write(record)
+            instance.announce(CONVERSATION_CREATED, str(record["id"]))
         self.sweep()
         return record
 
@@ -376,11 +404,11 @@ class ConversationStore:
         The conversation's record is what says a turn is one of its turns. A turn's
         own record that names a conversation which is gone, or which does not list
         it, reads as absent: the gateway stopped before it listed the turn, or could
-        neither list it nor remove it. A record that names no conversation, kept by
-        a build that knew none, is served as it is.
+        neither list it nor remove it. Every return requires the turn's own grant
+        to match *caller*, including a record with no conversation.
         """
         kept = responses.load(response_id)
-        if kept is None:
+        if kept is None or not belongs_to(kept, caller.grant):
             return None
         named = kept["response"].get("conversation")
         if named is None:
@@ -440,12 +468,28 @@ class ConversationStore:
         yet. A turn's record that cannot be removed is logged and goes with the
         sweep when its time is up.
         """
+        instance = self.instance
         with RETENTION_LOCK:
             record = self.load(conversation_id, caller)
             if record is None:
                 return False
-            path = self._path(conversation_id)
-            path.unlink()
+            with instance.change():
+                path = self._path(conversation_id)
+                path.unlink()
+                try:
+                    # Synced before it is announced: a power loss does not bring back
+                    # a conversation whose deletion a reader was told of.
+                    fsync_dir(path.parent)
+                except OSError as exc:
+                    # Deleted; only its survival of a power loss is unconfirmed.
+                    logger.warning(
+                        "Crew API conversation %s was deleted, and it is not confirmed that "
+                        "the deletion survives a power loss: %s",
+                        conversation_id,
+                        type(exc).__name__,
+                    )
+                # After the record is gone: a delete that failed is announced to nobody.
+                instance.announce(CONVERSATION_DELETED, conversation_id)
             self._drop_events(conversation_id)
             for response_id in record["turns"]:
                 try:
@@ -458,16 +502,6 @@ class ConversationStore:
                         conversation_id,
                         type(exc).__name__,
                     )
-            try:
-                fsync_dir(path.parent)
-            except OSError as exc:
-                # Deleted; only its survival of a power loss is unconfirmed.
-                logger.warning(
-                    "Crew API conversation %s was deleted, and it is not confirmed that "
-                    "the deletion survives a power loss: %s",
-                    conversation_id,
-                    type(exc).__name__,
-                )
             return True
 
     def _drop_events(self, conversation_id: str) -> None:
@@ -582,7 +616,7 @@ async def audit(request: web.Request, operation: str, resources: str) -> None:
         logger.warning("No audit row written for %s", operation)
 
 
-async def _create(request: web.Request) -> web.Response:
+async def _create(request: web.Request) -> web.StreamResponse:
     denied = await _host_owner_refusal(request, CREATE_OPERATION)
     if denied is not None:
         return denied
@@ -599,6 +633,10 @@ async def _create(request: web.Request) -> web.Response:
     refusal = metadata_refusal(metadata)
     if refusal is not None:
         return _bad(request, refusal)
+    return await idempotency.run_once(request, body, lambda: _created(request, metadata))
+
+
+async def _created(request: web.Request, metadata: dict[str, Any]) -> web.Response:
     store: ConversationStore = request.app[CONVERSATIONS_KEY]
     try:
         record = await asyncio.to_thread(store.create, metadata, OWNER)
@@ -627,7 +665,7 @@ async def _read(request: web.Request) -> web.Response:
     return web.json_response(served(record, store.is_busy(conversation_id)))
 
 
-async def _update(request: web.Request) -> web.Response:
+async def _update(request: web.Request) -> web.StreamResponse:
     denied = await _host_owner_refusal(request, UPDATE_OPERATION)
     if denied is not None:
         return denied
@@ -640,12 +678,14 @@ async def _update(request: web.Request) -> web.Response:
     refusal = metadata_refusal(body["metadata"])
     if refusal is not None:
         return _bad(request, refusal)
+    return await idempotency.run_once(request, body, lambda: _updated(request, body["metadata"]))
+
+
+async def _updated(request: web.Request, metadata: dict[str, Any]) -> web.Response:
     store: ConversationStore = request.app[CONVERSATIONS_KEY]
     conversation_id = request.match_info["conversation_id"]
     try:
-        record = await asyncio.to_thread(
-            store.set_metadata, conversation_id, OWNER, body["metadata"]
-        )
+        record = await asyncio.to_thread(store.set_metadata, conversation_id, OWNER, metadata)
     except (OSError, ValueError) as exc:
         logger.warning("Crew API conversation was not updated: %s", type(exc).__name__)
         return unavailable(request)
@@ -656,6 +696,16 @@ async def _update(request: web.Request) -> web.Response:
     if record is None:
         return missing(request)
     return web.json_response(served(record, store.is_busy(conversation_id)))
+
+
+async def busy_is_callers(store: ConversationStore, conversation_id: str, caller: Caller) -> bool:
+    """Whether a conversation that is taken is *caller*'s, so it may be told it is busy.
+
+    Another caller's conversation reads as absent, with or without a turn running
+    in it: a route answers ``409`` only after this says yes. Raises ``OSError`` for
+    a record that cannot be read.
+    """
+    return await asyncio.to_thread(store.load, conversation_id, caller) is not None
 
 
 async def _delete(request: web.Request) -> web.Response:
@@ -671,6 +721,14 @@ async def _delete(request: web.Request) -> web.Response:
     # Taken as a turn takes it: a turn that runs is not deleted under, and no turn
     # starts in a conversation that is being deleted.
     if not store.claim(conversation_id):
+        try:
+            mine = await busy_is_callers(store, conversation_id, OWNER)
+        except OSError as exc:
+            logger.warning("Crew API conversation was not read: %s", type(exc).__name__)
+            return unavailable(request)
+        if not mine:
+            await audit(request, DELETE_OPERATION, f"conversation={conversation_id} found=no")
+            return missing(request)
         return contract_error(
             409,
             "response_in_progress",
@@ -678,11 +736,10 @@ async def _delete(request: web.Request) -> web.Response:
             request_id_for(request),
         )
     try:
-        try:
-            deleted = await asyncio.to_thread(store.delete, conversation_id, OWNER, responses)
-        except OSError as exc:
-            logger.warning("Crew API conversation was not deleted: %s", type(exc).__name__)
-            return unavailable(request)
+        deleted = await asyncio.to_thread(store.delete, conversation_id, OWNER, responses)
+    except OSError as exc:
+        logger.warning("Crew API conversation was not deleted: %s", type(exc).__name__)
+        return unavailable(request)
     finally:
         store.release(conversation_id)
     await audit(

@@ -91,9 +91,7 @@ def skills(tmp_path, monkeypatch) -> Path:
     return root
 
 
-# --------------------------------------------------------------------------- #
 # The catalog
-# --------------------------------------------------------------------------- #
 
 
 def test_the_core_copy_of_a_builtin_owned_app_stays_visible(skills, released):
@@ -163,9 +161,7 @@ def test_a_catalog_without_a_packaged_copy_reads_no_adoption_state(tmp_path, mon
     assert asked == []
 
 
-# --------------------------------------------------------------------------- #
 # The released set, from real adoption state
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture
@@ -208,9 +204,7 @@ def test_an_adopted_app_hides_its_core_copy_end_to_end(wheel, tmp_path, monkeypa
     assert _keys(_loader(root)) == []
 
 
-# --------------------------------------------------------------------------- #
 # The builtin sync
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture
@@ -278,9 +272,7 @@ def test_the_currency_report_skips_a_released_apps_copy(packaged, tmp_path, monk
     assert states() == []
 
 
-# --------------------------------------------------------------------------- #
 # A copy that has left the package
-# --------------------------------------------------------------------------- #
 
 LEFT = f"{NAME}-writing"
 

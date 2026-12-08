@@ -599,6 +599,8 @@ class _MemorySectionNotObject(Exception):
 
 async def api_memory_settings(request: web.Request) -> web.Response:
     """GET/PUT /api/memory/settings — memory consolidation config."""
+    from kiro_crew.config.memory_sections import pinned_memory_mode_from
+
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     if request.method == "PUT":
         # The body may carry `migrated`, which is the same install-wide flag
@@ -648,6 +650,18 @@ async def api_memory_settings(request: web.Request) -> web.Response:
                 return web.json_response(
                     {"error": "history_max_days must be an integer"}, status=400
                 )
+        if "pinned_memory" in body:
+            from kiro_crew.config.memory_sections import PINNED_MEMORY_MODES
+
+            if body["pinned_memory"] not in PINNED_MEMORY_MODES:
+                return web.json_response(
+                    {
+                        "error": "pinned_memory must be 'off' or 'enforce'",
+                        "code": "pinned_memory_invalid",
+                    },
+                    status=400,
+                )
+            updates["pinned_memory"] = body["pinned_memory"]
         if "migrated" in body:
             # A spelled "false"/"0"/"no"/"off" means False; any other value
             # keeps the truthiness it has always been saved with.
@@ -704,6 +718,7 @@ async def api_memory_settings(request: web.Request) -> web.Response:
             "history_idle_hours": cfg.memory.history_idle_hours,
             "history_max_days": cfg.memory.history_max_days,
             "migrated": cfg.memory.migrated,
+            "pinned_memory": pinned_memory_mode_from(getattr(cfg.memory, "pinned_memory", None)),
         }
     )
 
@@ -783,6 +798,32 @@ async def api_memory_semantic_write(request: web.Request) -> web.Response:
     # there as a 500; it is refused here like a missing one.
     if not isinstance(key, str) or not key or value is None:
         return web.json_response({"error": "key and value required"}, status=400)
+    # A ``lesson.*`` write is a new lesson, so it meets learn_add's field cap. It is
+    # checked here and not in ``validate_semantic``, which the re-tier and edit
+    # paths also run on stored lessons that may be longer.
+    if key.startswith("lesson."):
+        from kiro_crew.lesson_validation import oversized_lesson_value_reason
+
+        # Before any store check; nothing has bounded this body's size yet.
+        too_long = oversized_lesson_value_reason(value)
+        if too_long is not None:
+            from kiro_crew.constants import MAX_SHORT_STRING
+
+            _sel().log_api_access(
+                caller=request.headers.get("X-Session-Key", ""),
+                operation="semantic.write",
+                outcome="rejected",
+                source="dashboard",
+                resources=f"{too_long}:{key}",
+            )
+            field = too_long.removesuffix("_too_long")
+            return web.json_response(
+                {
+                    "error": f"A lesson's {field} is at most {MAX_SHORT_STRING} characters",
+                    "code": too_long,
+                },
+                status=422,
+            )
     # set_semantic may embed via blocking in-process model inference (and a
     # ~1s model load on first call); offload so it can't stall the event loop.
     err = await asyncio.to_thread(store.set_semantic, key, value, confidence, source)
@@ -1670,12 +1711,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MODEL_LOAD_TIMEOUT_SECS,
         _PIP_STDERR_LOG_CHARS,
         _SETUP_STEP_LEGACY,
+        _STORE_OPEN_TIMEOUT_SECS,
         _apply_embedding_model,
         _embedding_repair_status,
         _embedding_setup_status,
         _ensure_pip_available,
         _faiss_install_lock,
         _ollama_provider_refusal,
+        _open_unopened_stores,
         _probe_model_path,
         _redact_pip_stderr,
         _store_progress_adapter,

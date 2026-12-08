@@ -206,7 +206,14 @@ class TestTipParsing:
         assert len(result) == 1
         assert result[0]["doc"] == ""
 
-    def test_parse_keeps_valid_http_doc(self) -> None:
+    @pytest.mark.parametrize(
+        "doc",
+        [
+            pytest.param("https://docs.example.com/feature", id="http_doc"),
+            pytest.param("cron-and-scheduling.md", id="md_doc"),
+        ],
+    )
+    def test_parse_keeps_valid(self, doc) -> None:
         text = json.dumps(
             [
                 {
@@ -215,30 +222,13 @@ class TestTipParsing:
                     "title": "T",
                     "body": "B",
                     "why": "W",
-                    "doc": "https://docs.example.com/feature",
+                    "doc": doc,
                     "cta_prompt": "C",
                 }
             ]
         )
         result = _parse_tips(text)
-        assert result[0]["doc"] == "https://docs.example.com/feature"
-
-    def test_parse_keeps_valid_md_doc(self) -> None:
-        text = json.dumps(
-            [
-                {
-                    "id": "t1",
-                    "feature": "F",
-                    "title": "T",
-                    "body": "B",
-                    "why": "W",
-                    "doc": "cron-and-scheduling.md",
-                    "cta_prompt": "C",
-                }
-            ]
-        )
-        result = _parse_tips(text)
-        assert result[0]["doc"] == "cron-and-scheduling.md"
+        assert result[0]["doc"] == doc
 
 
 class TestValidateTipFields:
@@ -254,23 +244,18 @@ class TestValidateTipFields:
         }
         assert _validate_tip_fields(t) is True
 
-    def test_non_string_rejects(self) -> None:
+    @pytest.mark.parametrize(
+        "tip_id, title",
+        [
+            pytest.param(123, "T", id="non_string"),
+            pytest.param("x", "  ", id="empty_title"),
+        ],
+    )
+    def test_rejects(self, tip_id, title) -> None:
         t = {
-            "id": 123,
+            "id": tip_id,
             "feature": "F",
-            "title": "T",
-            "body": "B",
-            "why": "W",
-            "doc": "d.md",
-            "cta_prompt": "C",
-        }
-        assert _validate_tip_fields(t) is False
-
-    def test_empty_title_rejects(self) -> None:
-        t = {
-            "id": "x",
-            "feature": "F",
-            "title": "  ",
+            "title": title,
             "body": "B",
             "why": "W",
             "doc": "d.md",

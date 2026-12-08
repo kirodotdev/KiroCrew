@@ -856,6 +856,31 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(within(selectedRow!).queryByText('Sandbox turned off')).not.toBeInTheDocument()
   })
 
+  it('says an agent native Windows cannot run does not run there, and names the way forward', async () => {
+    // The probe row's `platform` cause: no host check or wait can change the
+    // answer, so neither "right now" nor `kirocrew doctor` is offered.
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
+      platform: 'Windows',
+      sandbox_backend_available: false,
+      unsandboxed_exec_permitted: true,
+      sandbox_blocked_backends: ['goose'],
+    }))
+    vi.mocked(api.acpBackends).mockResolvedValue({
+      backends: [probe({ id: 'goose', policy_id: 'goose', sandbox_refusal: 'platform' })],
+    })
+    render()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'goose' }))
+    expect(screen.getByRole('button', { name: /Use goose/ })).toBeDisabled()
+    const detail = screen.getByTestId('other-agent-detail')
+    expect(within(detail).getByText(
+      'Kiro Crew runs goose inside a sandbox that keeps your credentials out of its reach. Kiro Crew cannot build that sandbox for goose on native Windows, so goose does not run here. Choose an agent here that runs on Windows, or run Kiro Crew under WSL, on Linux or on macOS to use goose.',
+    )).toBeInTheDocument()
+    expect(detail).not.toHaveTextContent('right now')
+    expect(detail).not.toHaveTextContent('kirocrew doctor')
+  })
+
   it('lets a non-enforced agent start on a backend-less host that permits unsandboxed exec', async () => {
     // Native Windows: no OS sandbox backend, but unsandboxed exec is the
     // platform default. Claude Code needs no Crew OS credential mask, so it is

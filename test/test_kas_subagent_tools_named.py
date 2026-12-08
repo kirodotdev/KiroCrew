@@ -228,5 +228,5 @@ async def test_with_available_agents_the_names_in_tools_change_nothing(agents_di
 
     assert [a["id"] for a in extras.custom_agents] == ["delegator", "slack-agent"]
     notice = extras.withheld_credentials_notice
-    assert "agent delegator cannot hand work to ghost (no agent of that name was found)" in notice
+    assert "No agent named ghost was found, so it can't be used from this chat." in notice
     assert "other-old" not in notice and "slack-agent" not in notice

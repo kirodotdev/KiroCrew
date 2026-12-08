@@ -17,6 +17,8 @@
  * visible in the browser console, not only from server-side rotation counts.
  */
 
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 export interface RefreshResult {
   ok: boolean
   status: number
@@ -75,3 +77,4 @@ export function pendingRefresh(): Promise<RefreshResult> | null {
 export function __resetRefreshOnceForTests(): void {
   _inFlight = null
 }
+registerModuleStateReset(__resetRefreshOnceForTests)

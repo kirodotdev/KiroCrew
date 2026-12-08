@@ -51,6 +51,7 @@ from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     _resolve_folder_ref_off_loop,
     _run_off_loop,
     _set_folder_and_reload,
+    creating_app,
     logger,
 )
 from kiro_crew.dashboard.handlers.artifacts_parts.session_documents import _collision_report
@@ -436,6 +437,11 @@ async def api_artifacts_create(request: web.Request) -> web.Response:
                 # collapses to "".
                 session_key=_clean_origin_session_key(body.get("origin_session_key")),
                 webapp_metadata=webapp_metadata_from_dict(body.get("webapp_metadata")),
+                # The app whose own token made it, from the verified claim alone, so
+                # that app may later delete it. Only here, on a genuine create: the
+                # `source_path` dedup above updates an artifact someone else made and
+                # leaves its mark, or its lack of one, as it was.
+                created_by_app=creating_app(request),
             )
         )
     except ArtifactValidationError as exc:

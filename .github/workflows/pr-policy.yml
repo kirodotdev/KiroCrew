@@ -333,6 +333,18 @@ jobs:
           hits="$(printf '%s' "$added" | grep -nE '\.(split|join|rsplit)\(["'"'"']/["'"'"']\)|\+[[:space:]]*["'"'"']/["'"'"'][[:space:]]*\+' || true)"
           [ -n "$hits" ] && report "Manual '/' path assembly -- use pathlib or os.path.join so Windows separators work." "$hits"
 
+          # 5. A module-level import of a POSIX-only stdlib module: fcntl,
+          #    termios, resource and pty do not exist on Windows, so importing
+          #    the module fails there. Only an UNINDENTED import is flagged: a
+          #    guarded one (`if platform_compat.IS_POSIX:`, `try:` ... `except
+          #    ImportError`, or inside a function on a POSIX-only path) is
+          #    indented, and with --unified=0 the guard line is not in view.
+          #    shortcut: an unguarded import inside a function is indented too
+          #    and passes; catching it needs an AST scan, worth it once one
+          #    reaches a Windows user.
+          hits="$(printf '%s' "$added" | grep -nE '^\+(import|from)[[:space:]]+(fcntl|termios|resource|pty)([[:space:]]|,|$)' || true)"
+          [ -n "$hits" ] && report "Module-level import of a POSIX-only module -- it does not exist on Windows. Import it behind a platform_compat.IS_POSIX guard or use platform_compat's helper." "$hits"
+
           # NOTE -- deliberately NO "missing encoding=" rule. It cannot be done
           # reliably with a line regex: a nested call
           # (`write_text(json.dumps(x), encoding="utf-8")`) truncates any

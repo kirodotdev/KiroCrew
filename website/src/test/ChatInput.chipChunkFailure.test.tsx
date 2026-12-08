@@ -60,7 +60,12 @@ describe('ChatInput when a lazy chip chunk fails to load', () => {
   it('keeps each failure in its chip\'s place in the composer, and Try Again imports the chunk again', async () => {
     // React logs the caught render errors; the boundaries handling them are the point.
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    vi.spyOn(api, 'chatSlotEnvironment').mockResolvedValue({ profile: null, profiles: [] })
+    // A profile to offer: without one the environment chip draws nothing and
+    // its chunk is never fetched.
+    vi.spyOn(api, 'chatSlotEnvironment').mockResolvedValue({
+      profile: null,
+      profiles: [{ id: 'dev', name: 'Coder MicroVM', provider: 'coder', workdir: '/workspace/crew-session' }],
+    })
     renderWithProviders(
       // The chat route's own boundary (App.tsx), standing in for "the whole
       // chat page was replaced".

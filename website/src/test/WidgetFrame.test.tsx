@@ -924,12 +924,11 @@ describe('WidgetFrame exists-vs-pinned states', () => {
     expect(pinSpy).toHaveBeenCalled()
   })
 
-  it('starring invalidates the session-artifact-records query the tab reads', async () => {
+  it('starring invalidates the artifacts prefix the session tab reads under', async () => {
     // The in-session Artifacts tab is a pinned side panel, so it is usually open
     // while the user clicks a widget's star. Its widget rows come from
-    // ['session-artifact-records', slot] — a key React Query prefix-matching does
-    // NOT reach from ['artifacts'] — so omitting it leaves the tab showing the
-    // opposite star from chat for a full staleTime.
+    // ['artifacts', 'session-records', slot], which the ['artifacts'] prefix
+    // reaches; missing it leaves the tab showing the opposite star from chat.
     vi.spyOn(api, 'artifact').mockResolvedValue({ slug: 'x', name: 'T', pinned: false } as never)
     vi.spyOn(api, 'setArtifactPinned').mockResolvedValue({} as never)
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
@@ -945,7 +944,7 @@ describe('WidgetFrame exists-vs-pinned states', () => {
     await act(async () => { btn.click() })
 
     const keys = invalidateSpy.mock.calls.map(c => JSON.stringify((c[0] as { queryKey: unknown }).queryKey))
-    expect(keys).toContain(JSON.stringify(['session-artifact-records', 'chat-1']))
+    expect(keys).toContain(JSON.stringify(['artifacts']))
     expect(keys).toContain(JSON.stringify(['session-artifacts', 'chat-1']))
   })
 

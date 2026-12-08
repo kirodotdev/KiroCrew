@@ -8,7 +8,9 @@
             "max": 80,
             "min": 0
           },
+          "autoMoveToBackground": true,
           "checkpoints": true,
+          "codeReview": false,
           "executionTargets": [
             "local"
           ],
@@ -20,6 +22,7 @@
             "_kiro/memory/update",
             "_kiro/memory/delete",
             "_kiro/memory/import",
+            "_kiro/memory/previewImport",
             "_kiro/memory/export",
             "_kiro/memory/getImportPrompt",
             "_kiro/memory/getSyncStatus",
@@ -29,6 +32,7 @@
             "_kiro/environment/get_network_configuration",
             "_kiro/session/context",
             "_kiro/session/compact",
+            "_kiro/session/recap",
             "_kiro/session/export",
             "_kiro/session/history",
             "_kiro/session/recordRelationship",
@@ -44,6 +48,8 @@
             "_kiro/permissions/presets/remove",
             "_kiro/configuration/getState",
             "_kiro/configuration/set",
+            "_kiro/gateway/setKey",
+            "_kiro/gateway/removeKey",
             "_kiro/workflow/new",
             "_kiro/workflow/invoke",
             "_kiro/workflow/load",
@@ -62,19 +68,19 @@
           "logging": {
             "channels": [
               {
-                "filePath": "<kiro-home>/logs/20261125T154734274-8067/kiro.log",
+                "filePath": "<kiro-home>/logs/20261207T184423698-1099115/kiro.log",
                 "name": "kiro"
               },
               {
-                "filePath": "<kiro-home>/logs/20261125T154734274-8067/mcp.log",
+                "filePath": "<kiro-home>/logs/20261207T184423698-1099115/mcp.log",
                 "name": "mcp"
               },
               {
-                "filePath": "<kiro-home>/logs/20261125T154734274-8067/powers.log",
+                "filePath": "<kiro-home>/logs/20261207T184423698-1099115/powers.log",
                 "name": "powers"
               }
             ],
-            "logDir": "<kiro-home>/logs/20261125T154734274-8067"
+            "logDir": "<kiro-home>/logs/20261207T184423698-1099115"
           },
           "modelFallbackReporting": true,
           "policyNotifications": true,
@@ -86,6 +92,7 @@
           "sessionSources": [
             "local"
           ],
+          "sharedModelPicker": true,
           "sourceProviders": false,
           "strictSessionLoad": true
         }
@@ -148,10 +155,10 @@
           "_meta": {
             "kiro": {
               "resource": {
-                "krn": "krn:workspace:b0ef32df6a2942cb:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
+                "krn": "krn:workspace:1623af946a8d1467:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
                 "layer": "workspace",
                 "readFrom": {
-                  "krn": "krn:workspace:b0ef32df6a2942cb:file/.kiro/settings/mcp.json",
+                  "krn": "krn:workspace:1623af946a8d1467:file/.kiro/settings/mcp.json",
                   "uri": "file:///work/.kiro/settings/mcp.json"
                 },
                 "resourceType": "mcpServer",
@@ -233,10 +240,10 @@
           "_meta": {
             "kiro": {
               "resource": {
-                "krn": "krn:workspace:b0ef32df6a2942cb:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
+                "krn": "krn:workspace:1623af946a8d1467:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
                 "layer": "workspace",
                 "readFrom": {
-                  "krn": "krn:workspace:b0ef32df6a2942cb:file/.kiro/settings/mcp.json",
+                  "krn": "krn:workspace:1623af946a8d1467:file/.kiro/settings/mcp.json",
                   "uri": "file:///work/.kiro/settings/mcp.json"
                 },
                 "resourceType": "mcpServer",
@@ -330,10 +337,10 @@
           "_meta": {
             "kiro": {
               "resource": {
-                "krn": "krn:workspace:b0ef32df6a2942cb:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
+                "krn": "krn:workspace:1623af946a8d1467:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
                 "layer": "workspace",
                 "readFrom": {
-                  "krn": "krn:workspace:b0ef32df6a2942cb:file/.kiro/settings/mcp.json",
+                  "krn": "krn:workspace:1623af946a8d1467:file/.kiro/settings/mcp.json",
                   "uri": "file:///work/.kiro/settings/mcp.json"
                 },
                 "resourceType": "mcpServer",
@@ -430,10 +437,10 @@
           "_meta": {
             "kiro": {
               "resource": {
-                "krn": "krn:workspace:b0ef32df6a2942cb:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
+                "krn": "krn:workspace:1623af946a8d1467:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
                 "layer": "workspace",
                 "readFrom": {
-                  "krn": "krn:workspace:b0ef32df6a2942cb:file/.kiro/settings/mcp.json",
+                  "krn": "krn:workspace:1623af946a8d1467:file/.kiro/settings/mcp.json",
                   "uri": "file:///work/.kiro/settings/mcp.json"
                 },
                 "resourceType": "mcpServer",
@@ -560,10 +567,10 @@
           "_meta": {
             "kiro": {
               "resource": {
-                "krn": "krn:workspace:b0ef32df6a2942cb:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
+                "krn": "krn:workspace:1623af946a8d1467:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
                 "layer": "workspace",
                 "readFrom": {
-                  "krn": "krn:workspace:b0ef32df6a2942cb:file/.kiro/settings/mcp.json",
+                  "krn": "krn:workspace:1623af946a8d1467:file/.kiro/settings/mcp.json",
                   "uri": "file:///work/.kiro/settings/mcp.json"
                 },
                 "resourceType": "mcpServer",
@@ -716,10 +723,10 @@
           "_meta": {
             "kiro": {
               "resource": {
-                "krn": "krn:workspace:b0ef32df6a2942cb:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
+                "krn": "krn:workspace:1623af946a8d1467:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
                 "layer": "workspace",
                 "readFrom": {
-                  "krn": "krn:workspace:b0ef32df6a2942cb:file/.kiro/settings/mcp.json",
+                  "krn": "krn:workspace:1623af946a8d1467:file/.kiro/settings/mcp.json",
                   "uri": "file:///work/.kiro/settings/mcp.json"
                 },
                 "resourceType": "mcpServer",

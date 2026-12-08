@@ -19,6 +19,7 @@ from kiro_crew.acp.harness import process_adapter_for
 from kiro_crew.acp.harness.antigravity import (
     ANTIGRAVITY_ACP_BIN_ENV,
     ANTIGRAVITY_HARNESS_PATH_ENV,
+    ANTIGRAVITY_INSTALL_HINT,
     ANTIGRAVITY_PROTOCOL_VERSION,
     ANTIGRAVITY_VERIFIED_VERSION,
     AntigravityLaunch,
@@ -260,9 +261,33 @@ def test_antigravity_install_probe_names_the_missing_helper(
     state = backend_install._probe_antigravity()
     assert state.installed == backend_install.MISSING
     assert state.missing_components == ("localharness_external",)
-    assert "1.4.4" in (state.install_command or "")
-    assert "verifies Google Antigravity ACP 1.4.4 only" in (state.install_command or "")
-    assert "refuses other versions" in (state.install_command or "")
+    # An archive download is no command a terminal runs, so the card gets text to read.
+    assert state.install_command == ""
+    assert state.install_instructions == antigravity_mod.antigravity_install_hint()
+    assert "verifies Google Antigravity ACP 1.4.4 only" in state.install_instructions
+    assert "refuses other versions" in state.install_instructions
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "archive"),
+    [
+        ("Linux", "x86_64", "linux/agy-acp-server-1.4.4-linux-x86_64.zip"),
+        ("Linux", "aarch64", "linux/agy-acp-server-1.4.4-linux-arm64.zip"),
+        ("Darwin", "arm64", "macos/agy-acp-server-1.4.4-darwin-arm64.zip"),
+        ("Windows", "AMD64", "windows/agy-acp-server-1.4.4-windows-x86_64.zip"),
+    ],
+)
+def test_antigravity_install_hint_names_only_this_hosts_archive(
+    system: str, machine: str, archive: str
+) -> None:
+    hint = antigravity_mod.antigravity_install_hint(system, machine)
+    assert f"https://dl.google.com/agy-extensions/releases/{archive}" in hint
+    assert "PLATFORM" not in hint and "/OS/" not in hint
+
+
+def test_antigravity_install_hint_falls_back_where_no_archive_is_published() -> None:
+    assert antigravity_mod.antigravity_install_hint("FreeBSD", "x86_64") == ANTIGRAVITY_INSTALL_HINT
+    assert antigravity_mod.antigravity_install_hint("Linux", "riscv64") == ANTIGRAVITY_INSTALL_HINT
 
 
 def test_antigravity_probe_does_not_replace_the_spawn_cache(
@@ -1509,6 +1534,20 @@ async def test_a_call_that_completes_unasked_ends_the_session(
         await _feed(client, _call("call-1", kind, **extra), _end("call-1"))
     client._kill_process.assert_awaited_once_with(force=True)
     _tripped(audited, "call-1")
+
+
+@pytest.mark.asyncio
+async def test_the_stop_message_gives_no_other_harness_s_advice(unasked) -> None:
+    """The remedy after an unasked call names nothing Antigravity does not have."""
+    build, _audited = unasked
+    client = build()
+    with pytest.raises(AcpToolGateUnroutable) as raised:
+        await _feed(client, _call("call-1", "edit", title="Running edit_file"), _end("call-1"))
+    assert str(raised.value) == (
+        "Google Antigravity ran a tool without asking Kiro Crew's gate, so Kiro Crew can "
+        "no longer trust it to ask before running tools; the harness was stopped. "
+        "Start a new chat."
+    )
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,231 @@
+"""``GET /v1/crew/events`` as Server-Sent Events: the frames and the loop that sends them.
+
+The route (``crew_api_events``) decides who may read and which cursor the stream
+starts from, then hands the open stream to :func:`serve`. Every frame comes from
+:func:`event_frame`, :func:`start_frame`, :func:`error_frame` or :data:`KEEPALIVE`:
+
+* an event: ``id:`` is its ``seq``, ``event:`` its type, and one ``data:`` line holds
+  the event as JSON. ``json.dumps`` escapes every control character, CR and LF
+  included, and every character outside ASCII, so no text an event carries can end
+  its line or start another frame. A type or an id that holds a line end is never
+  written.
+* the start frame: only ``id:``, the cursor the stream starts from. It sets the
+  client's last event id and is no event, so a client that drops before its first
+  event reconnects from where it started.
+* the error frame: ``event: error`` with the error body of ``410 resync_required``
+  and no ``id:``, sent when the stream cannot be continued from what it sent.
+  The stream closes after it, and a reconnect is answered 410.
+* a comment every :data:`HEARTBEAT_SECS` while nothing is sent.
+
+The stream ends when the client leaves or stops reading (``write_sse_or_abort``),
+when the gateway stops (``EventLog.close``), when its conversation is deleted, when
+an event cannot be written as a frame or the stream cannot be read (both logged, no
+frame sent), and when the credential it was opened with fails its check. The
+credential is checked again at each keepalive, before each batch of events, and
+before each event once :data:`HEARTBEAT_SECS` have passed since the last check, so a
+write a slow reader holds up delays the check only until that write ends; a
+stream whose credential
+failed closes with no frame, and the reconnect is answered 401 by token auth. A
+request admitted without a credential of its own (``request["auth_token"]`` empty:
+the owner's implicit local session, and the admissions that publish none, such as the
+tailnet direct listener and the Kiro relay) has nothing to check again, and its stream
+keeps the behaviour that admission has on every other route.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from collections.abc import Callable
+from typing import Any, Final
+
+from aiohttp import web
+
+from kiro_crew.dashboard import crew_api_auth
+from kiro_crew.dashboard.chat_handlers import write_sse_or_abort
+from kiro_crew.dashboard.crew_api_errors import (
+    CREW_API_VERSION,
+    REQUEST_ID_HEADER,
+    VERSION_HEADER,
+    error_type,
+    request_id_for,
+)
+from kiro_crew.dashboard.crew_api_event_records import EventLog, Resync
+
+logger = logging.getLogger(__name__)
+
+#: The RFC's keepalive interval for an idle stream (rfc-crew-api.md, section 5, SSE),
+#: and the longest the stream sends events without checking its credential again.
+HEARTBEAT_SECS: Final = 15.0
+#: The clock that times those checks. Tests replace it.
+clock: Callable[[], float] = time.monotonic
+KEEPALIVE: Final = b": keepalive\n\n"
+#: The most events read from disk and sent at once: the contract's largest page.
+BATCH: Final = 1000
+#: The frame name of an error inside a stream, as the Responses stream names its own.
+ERROR_EVENT: Final = "error"
+
+#: A page after a cursor, or ``None`` when the conversation is gone. Blocks.
+Reader = Callable[[str, int, int], "dict[str, Any] | None"]
+
+
+def _one_line(value: str) -> str:
+    if "\r" in value or "\n" in value:
+        raise ValueError("an SSE field value holds a line end")
+    return value
+
+
+def event_frame(event: dict[str, Any]) -> bytes:
+    """*event* as one SSE frame. ``ValueError`` for a type or id that is no one line."""
+    seq = event["seq"]
+    if not isinstance(seq, int) or isinstance(seq, bool):
+        raise ValueError("an event's seq is not a whole number")
+    kind = _one_line(str(event["type"]))
+    return f"id: {seq}\nevent: {kind}\ndata: {json.dumps(event)}\n\n".encode("ascii")
+
+
+def start_frame(cursor: int) -> bytes:
+    """The frame that opens a stream: the cursor it starts from, and no event."""
+    return f"id: {cursor}\n\n".encode("ascii")
+
+
+def error_frame(resync: Resync, request_id: str) -> bytes:
+    """The frame that ends a stream that cannot be continued from what it sent."""
+    body = {
+        "error": {
+            "oldest_seq": resync.oldest_seq,
+            "latest_seq": resync.latest_seq,
+            "type": error_type(410, "resync_required"),
+            "code": "resync_required",
+            "message": "the stream cannot be continued from the last event sent; read the "
+            "current state, then continue from latest_seq",
+            "param": None,
+            "request_id": request_id,
+        }
+    }
+    return f"event: {ERROR_EVENT}\ndata: {json.dumps(body)}\n\n".encode("ascii")
+
+
+async def heard_within(future: asyncio.Future[None], secs: float) -> bool:
+    """Whether *future* is done within *secs*. Tests replace it: the clock of a wait."""
+    try:
+        await asyncio.wait_for(asyncio.shield(future), secs)
+    except asyncio.TimeoutError:
+        return False
+    return True
+
+
+async def credential_still_valid(request: web.Request) -> bool:
+    """Whether the credential the request was let in with would be let in now.
+
+    On a Crew API path token auth takes the credential from the session cookie or
+    from ``Authorization: Bearer``, judges both as a session
+    (``use_session_exp=True``), and publishes it as ``request["auth_token"]``;
+    :func:`crew_api_auth.verify_bearer` is that same judgement.
+    """
+    token = str(request.get("auth_token") or "")
+    if not token:
+        return True
+    valid, _user, _reason, _app = await crew_api_auth.verify_bearer(token)
+    return valid
+
+
+def stream_response(request: web.Request) -> web.StreamResponse:
+    resp = web.StreamResponse()
+    resp.content_type = "text/event-stream"
+    resp.headers["Cache-Control"] = "no-cache"
+    resp.headers["X-Accel-Buffering"] = "no"
+    # The owner gate adds these after the handler returns, when the headers have left.
+    resp.headers[REQUEST_ID_HEADER] = request_id_for(request)
+    resp.headers[VERSION_HEADER] = CREW_API_VERSION
+    return resp
+
+
+async def serve(
+    request: web.Request,
+    log: EventLog,
+    conversation_id: str,
+    read: Reader,
+    page: dict[str, Any],
+    cursor: int,
+    heard: asyncio.Future[None],
+) -> web.StreamResponse:
+    """Send the stream from *cursor* on. *page* is what comes after it, read after
+    *heard* began to listen, so an event written since that read ends the first wait.
+    The caller counts the stream and gives *heard* back."""
+    resp = stream_response(request)
+
+    async def write(data: bytes) -> None:
+        await write_sse_or_abort(request, resp, data)
+
+    checked_at = clock()
+
+    async def still_valid() -> bool:
+        nonlocal checked_at
+        checked_at = clock()
+        return await credential_still_valid(request)
+
+    async def waited() -> bool:
+        """Wait for the next event or one keepalive. False: the stream ends. The read
+        after a keepalive also finds a conversation that went without a wake."""
+        # Due a keepalive interval after the last check, not after the last write: a
+        # write a slow reader held up has already used part of it.
+        due = max(0.0, checked_at + HEARTBEAT_SECS - clock())
+        if await heard_within(listening, due):
+            return not log.closed
+        if not await still_valid():
+            return False
+        await write(KEEPALIVE)
+        return True
+
+    listening = heard
+    try:
+        await resp.prepare(request)
+        await write(start_frame(cursor))
+        while True:
+            if page["events"]:
+                if not await still_valid():
+                    break
+                try:
+                    frames = [event_frame(event) for event in page["events"]]
+                except ValueError as exc:
+                    logger.warning("Crew API event was not sent: %s", exc)
+                    break
+                revoked = False
+                for frame in frames:
+                    # A write a slow reader holds up stops no check: once a keepalive
+                    # interval has passed since the last one, check again first.
+                    if clock() - checked_at >= HEARTBEAT_SECS and not await still_valid():
+                        revoked = True
+                        break
+                    await write(frame)
+                if revoked:
+                    break
+                cursor = page["events"][-1]["seq"]
+            if log.closed or (not page["has_more"] and not await waited()):
+                break
+            log.unlisten(conversation_id, listening)
+            # Listening before the read, as the route does for the first page.
+            listening = log.listen(conversation_id)
+            try:
+                next_page = await asyncio.to_thread(read, conversation_id, cursor, BATCH)
+            except Resync as resync:
+                # Like every frame after the start, only on a credential that still holds.
+                if await still_valid():
+                    await write(error_frame(resync, request_id_for(request)))
+                break
+            except OSError as exc:
+                logger.warning("Crew API event stream was not read: %s", type(exc).__name__)
+                break
+            if next_page is None:
+                break
+            page = next_page
+    except OSError:
+        # The client left or stopped reading (``write_sse_or_abort``), or the socket
+        # failed: the headers have left, so the stream just ends.
+        pass
+    finally:
+        log.unlisten(conversation_id, listening)
+    return resp

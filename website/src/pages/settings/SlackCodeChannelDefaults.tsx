@@ -7,9 +7,10 @@
  */
 import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Bot, Folder, FolderGit2, Info, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, Bot, Folder, FolderGit2, ShieldCheck } from 'lucide-react'
 import { Trans } from 'react-i18next'
 import SimpleSelect from '../../components/SimpleSelect'
+import InfoTip from '../../components/InfoTip'
 import ErrorNotice from '../../components/ErrorNotice'
 import FolderConfigModal from '../../components/FolderConfigModal'
 import { invalidateFoldersWhenIdle } from '../../api/chatFoldersWrite'
@@ -22,7 +23,7 @@ import { EFFORT_LEVELS, effortLabel } from '../../lib/effort'
 import { Field, INHERIT_MODEL, ModelField } from '../../components/crew/crewFields'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { i18nT } from '../../i18n/t'
-import { compareText } from '../../i18n/format'
+import { compareText, joinSentences } from '../../i18n/format'
 import { APPROVAL_MODES, conductorModeFromEarlierKey, slackCodeDraftFrom, type SlackCodeDraft } from './slackCodeDraft'
 import { SlackUnsavedMark } from './SlackUnsavedMark'
 
@@ -283,9 +284,9 @@ export default function SlackCodeChannelDefaults({ data, draft, saved, onChange,
   return (
     <>
             <div className="mt-4 rounded-lg border border-border bg-bg-elevated p-4 flex flex-col gap-4" data-testid="slack-code-defaults">
-              <div>
+              <div className="flex items-center gap-1.5">
                 <div className="text-[13px] font-semibold text-text">{i18nT('pages.settings.slackPanel.slackCode.defaults_title')}</div>
-                <div className="text-[12px] text-muted mt-0.5">{i18nT('pages.settings.slackPanel.slackCode.defaults_desc')}</div>
+                <InfoTip text={i18nT('pages.settings.slackPanel.slackCode.defaults_desc')} placement="top" />
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 {/* Full width: its default row names the folder AND the agent it
@@ -406,7 +407,16 @@ export default function SlackCodeChannelDefaults({ data, draft, saved, onChange,
 
               {/* What a new code channel will actually run with. */}
               <div className="rounded-md border border-border bg-bg px-3 py-2.5 flex flex-col gap-1.5" data-testid="slack-code-preview">
-                <div className="text-[11px] uppercase tracking-wider text-muted font-medium">{i18nT('pages.settings.slackPanel.slackCode.preview_title')}</div>
+                <div className="flex items-center gap-1.5">
+                  <div className="text-[11px] uppercase tracking-wider text-muted font-medium">{i18nT('pages.settings.slackPanel.slackCode.preview_title')}</div>
+                  <InfoTip
+                    text={joinSentences([
+                      i18nT('pages.settings.slackPanel.slackCode.resolution_agent'),
+                      i18nT('pages.settings.slackPanel.slackCode.resolution_project'),
+                    ])}
+                    placement="top"
+                  />
+                </div>
                 <PreviewRow icon={<Folder size={12} />} label={i18nT('pages.settings.slackPanel.slackCode.preview_folder')}
                   value={(!savedFolderMissing && folderPath) || i18nT('pages.settings.slackPanel.slackCode.preview_unfiled')}
                   source={!draft.folder && autoInfo && !autoAmbiguous && !savedFolderMissing ? sourceLabel('auto') : undefined} />
@@ -425,13 +435,6 @@ export default function SlackCodeChannelDefaults({ data, draft, saved, onChange,
                 <PreviewRow icon={<ShieldCheck size={12} />} label={i18nT('components.approvalModePicker.approval_mode')}
                   value={approvalLabel(draft.approval)}
                   source={sourceLabel(draft.approval !== 'ask' ? 'default' : 'builtin')} />
-              </div>
-              <div className="flex items-start gap-2 text-[12px] text-muted">
-                <Info size={12} className="flex-none mt-0.5" />
-                <ul className="m-0 p-0 list-none flex flex-col gap-0.5">
-                  <li>{i18nT('pages.settings.slackPanel.slackCode.resolution_agent')}</li>
-                  <li>{i18nT('pages.settings.slackPanel.slackCode.resolution_project')}</li>
-                </ul>
               </div>
             </div>
           {creatingFolder && (

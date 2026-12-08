@@ -50,9 +50,7 @@ def _deleted_rows(log) -> list[tuple[str, str, str]]:
     return [(r["caller_identity"], r["outcome"], r["resources"]) for r in rows]
 
 
-# ---------------------------------------------------------------------------
 # Voice transcription helpers
-# ---------------------------------------------------------------------------
 
 
 class TestTranscribeWithReaction:
@@ -320,9 +318,7 @@ class TestTranscribeFiles:
         assert list(tmp_path.iterdir()), "the download should have landed in tmp_path"
 
 
-# ---------------------------------------------------------------------------
 # message_deleted
-# ---------------------------------------------------------------------------
 
 
 class TestHandleMessageDeleted:
@@ -399,9 +395,7 @@ class TestHandleMessageDeleted:
         ]
 
 
-# ---------------------------------------------------------------------------
 # _resolve_approval_mode
-# ---------------------------------------------------------------------------
 
 
 class TestResolveApprovalMode:

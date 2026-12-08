@@ -1508,6 +1508,7 @@ __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.handlers.hooks_scripts import (  # noqa: F401
         _UNSENT_AUTHORED,
+        _bot_configured,
         _get_hook_store,
         _mutate_hook_store,
         _store_failure_guard,

@@ -292,7 +292,16 @@ def test_record_session_start_swallows_a_raising_controller(monkeypatch):
 
 def test_record_session_start_without_a_controller_is_a_no_op(monkeypatch):
     monkeypatch.setattr(controller_mod, "current", lambda: None)
-    assert acp_runtime._record_session_start(time.monotonic(), ok=True) is None
+    assert acp_runtime._record_session_start(time.monotonic(), ok=True) == 0
+
+
+def test_record_session_start_returns_the_controllers_sample_id(monkeypatch):
+    class _Controller:
+        def record_start(self, *args, **kwargs):
+            return 41
+
+    monkeypatch.setattr(controller_mod, "current", lambda: _Controller())
+    assert acp_runtime._record_session_start(time.monotonic(), ok=False) == 41
 
 
 @pytest.mark.parametrize(

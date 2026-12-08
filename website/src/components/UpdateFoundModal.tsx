@@ -24,9 +24,11 @@ import { foldStableStamp } from '../utils/displayVersion'
 import { belowFloor, containerImagePromptDue, stagedConsumesOffer } from '../utils/releaseVersion'
 import { editionOwnsUpdatePrompts, type UpdateState } from '../hooks/useUpdateSubscription'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
+import { useUpdateReminders } from '../hooks/useUpdateReminders'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { reportForError } from '../utils/errorReport'
+import { RELEASE_DIALOG_FRAME, ReleaseNotesBox } from './ReleaseNotesDialog'
 
 /**
  * Proactive "update found" modal — the one interruption between an update
@@ -291,11 +293,19 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   // update only when a policy provider governs the install; an attached
   // gateway it does not bundle (adopted or remote) keeps the popup.
   // Mandatory updates still enforce their non-dismissible prompt.
+  // "Remind me about updates" turned off (Settings > About) keeps a voluntary
+  // popup shut. It waits for that read like it waits for the record, so it
+  // never opens on the default for a person who turned reminders off; a read
+  // that fails leaves reminders on. Read only once a candidate exists, like
+  // the record, so the browser-idle path still costs nothing.
+  const reminders = useUpdateReminders({ enabled: !!candidate })
   const onAboutPage = useLocation().pathname.replace(/\/+$/, '') === '/settings/about'
   const aboutShowsCandidate = candidate?.source === 'desktop' || !getUpdateApi() || gwPolicyManaged
   const open = !!candidate && !held && (required || !onAboutPage || !aboutShowsCandidate)
     && (required || (
       !handedOff
+      && reminders.settled
+      && reminders.on
       && recordLoaded
       && !sessionDismissed
       && shouldNudge(candidate.version, record, Date.now() / 1000)
@@ -625,7 +635,7 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
           )}
         </div>
 
-        <div className="px-4 py-3 text-sm text-text">
+        <div className="px-4 py-3 text-sm text-text min-h-0 overflow-y-auto" data-testid="update-found-body">
           {/* No body sentence where the one button names the version (the in-app
               Update): the title and that button say it all. */}
           {!(candidate.source === 'gateway' && candidate.affordance === 'arm') && (
@@ -661,9 +671,9 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
             // gateway notes come straight from CHANGELOG.md — headers, bold,
             // nested lists — and a real release runs dozens of lines, so a
             // plain pre-wrap paragraph would print raw markdown syntax.
-            <div className="mt-2 p-3 bg-bg rounded-lg border border-border max-h-56 overflow-y-auto text-[13px] text-muted">
+            <ReleaseNotesBox testId="update-found-notes" className="mt-2 max-h-[60vh] text-[13px] text-muted">
               <MarkdownRenderer content={notes} />
-            </div>
+            </ReleaseNotesBox>
           )}
           {candidate.source === 'desktop' && (preferenceUnread ? (
             <ErrorNotice variant="inline" className="mt-2" message={i18nT('pages.settings.aboutPanel.auto_download_unreadable')}
@@ -856,7 +866,7 @@ function UpdateFoundDialog({ dialogRef, label, children }: { dialogRef: RefObjec
     <div
       ref={dialogRef}
       tabIndex={-1}
-      className="bg-card border border-border rounded-xl shadow-xl w-[460px] max-w-[90vw] flex flex-col overflow-hidden outline-hidden"
+      className={`${RELEASE_DIALOG_FRAME} overflow-hidden outline-hidden`}
       role="dialog"
       aria-modal="true"
       aria-label={label}

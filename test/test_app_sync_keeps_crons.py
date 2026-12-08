@@ -28,11 +28,14 @@ from unittest.mock import MagicMock
 import pytest
 
 import kiro_crew.apps.execution as execution_mod
+from kiro_crew.apps import hook_load_backoff
 from kiro_crew.apps import hooks_integration as hi
 from kiro_crew.apps.bridges import _register_crons, register_app_crons_with_service
 from kiro_crew.apps.cron_sdk import CronSDK
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.cron import CronService
+from kiro_crew.cron_service.store import _CRONS_FILE
+from kiro_crew.testing.clock import ManualClock
 
 pytestmark = pytest.mark.usefixtures("command_crons_run_here")
 
@@ -401,9 +404,12 @@ def test_a_reconciler_reload_whose_enable_fails_rolls_back_retries_and_tears_dow
 ):
     """The reload keeps the manifest crons, then the enable raises. The kept job
     must not keep running for an app with no healthy hook wiring, so the
-    reconciler removes it. The next tick retries the load and registers the
-    manifest crons again; a later disable removes them like any other."""
+    reconciler removes it. The retry, once its backoff is due, loads it again and
+    registers the manifest crons again; a later disable removes them like any other."""
     from kiro_crew.apps import hook_reconcile as hr
+
+    backoff_clock = ManualClock(monotonic_start=0.0)
+    backoff_clock.install(monkeypatch, hook_load_backoff)
 
     async def scenario(svc):
         _dispatcher_stub(svc, monkeypatch)
@@ -418,6 +424,7 @@ def test_a_reconciler_reload_whose_enable_fails_rolls_back_retries_and_tears_dow
             after_failure = _jobs(svc)
             armed = hi.loaded_hook_signature(APP) is None
 
+            backoff_clock.advance(hook_load_backoff.FIRST_RETRY_DELAY_SECS)
             await hr._reconcile_app(APP, state["current"])
             after_retry = _jobs(svc)
 
@@ -430,7 +437,7 @@ def test_a_reconciler_reload_whose_enable_fails_rolls_back_retries_and_tears_dow
     before, after_failure, armed, after_retry, after_disable = _run(home, scenario)
 
     assert after_failure == {}, "no app job runs while its hooks are down"
-    assert armed, "the load is retried next tick"
+    assert armed, "the load is retried on the next tick"
     assert set(after_retry) == {KEPT}, "the retry registers the manifest crons again"
     assert after_retry[KEPT][0] != before[KEPT][0], "recreated, not the kept job"
     assert after_disable == {}, "a disable after the retry removes them"
@@ -609,7 +616,8 @@ def test_an_app_job_the_store_upgrade_keeps_on_utc_stays_there(home, monkeypatch
         await register_app_crons_with_service(APP, svc)
 
     _run(home, first)
-    store = home / "crons" / "crons.json"
+    store = home / "crons" / _CRONS_FILE
+    store.parent.mkdir(parents=True, exist_ok=True)
     document = json.loads(store.read_text(encoding="utf-8"))
     document["version"] = 2
     store.write_text(json.dumps(document), encoding="utf-8")

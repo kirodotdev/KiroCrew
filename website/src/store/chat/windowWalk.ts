@@ -88,7 +88,7 @@ export async function walkWindowBackTo(key: string, page: SlotDetailPage, held: 
   // is in flight shows up here as `running: false`, and the first page's
   // `running: true` must not outlive it (it would re-arm the run state over the
   // `_done` that already landed). Rows still come from every page.
-  let latest: SlotDetailPage = page
+  let latest: ReturnType<typeof normalizeSlotDetail> = page
   // Two independent stops besides the anchor: the page cap (the whole point of
   // walking instead of reading unbounded), and a cursor that failed to move
   // older -- a server answering the same `next_before` twice would otherwise
@@ -119,7 +119,7 @@ export async function walkWindowBackTo(key: string, page: SlotDetailPage, held: 
    * none -- more rows landed than a page holds -- keep the FIRST page's status
    * instead, so rows and status at least describe the same moment and the next
    * refresh reconciles both. */
-  let status: SlotDetailPage = latest
+  let status: ReturnType<typeof normalizeSlotDetail> = latest
   let newestEdge: { total: number | undefined } = page
   if (pages > 0) {
     const newest = normalizeSlotDetail(key, await api.chatSlotDetail(key, SLOT_DETAIL_MAX_LIMIT), true)

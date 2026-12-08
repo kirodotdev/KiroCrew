@@ -13,33 +13,35 @@
       "expansion": {"p-dollar": "Y", "p-envprefix": "Y"},
       "ambient": ["claude-user"],
       "crew_tool_bytes_ceiling": 40000,
-      "note": "claude-agent-acp 0.107.0 (agent SDK 0.3.323) sends none of Crew's tool specs on a model request: the largest request to the loopback model carried 13 tools (34669 bytes) and 0 bytes of Crew's: they are deferred, as on 0.100.0 (agent SDK 0.3.316), which deferred them behind ToolSearch in the same setup. 0.94.0 (agent SDK 0.3.303) sent them in full, about 127 KB. Re-measure on the bump."
+      "note": "claude-agent-acp 0.113.0 (agent SDK 0.3.331) sends none of Crew's tool specs on a model request: the largest request to the loopback model carried 13 tools (35967 bytes) and 0 bytes of Crew's: they are deferred, as on 0.107.0 (agent SDK 0.3.323) and 0.100.0 (agent SDK 0.3.316), which deferred them behind ToolSearch in the same setup. 0.94.0 (agent SDK 0.3.303) sent them in full, about 127 KB. Re-measure on the bump."
     },
     "codex": {
       "literal": "Y",
       "expansion": {"p-dollar": "Y", "p-envprefix": "Y"},
       "ambient": ["codex-project", "codex-user"],
       "toolless_ambient": [],
-      "crew_tool_bytes_ceiling": 140000
+      "crew_tool_bytes_ceiling": 143222,
+      "note": "143222: 142898 plus the 324 bytes artifact_get_comments' anchor-context sentences add (#45327). 142898: 141433 plus the pinned_memory tool (#46364: 1114 bytes, the size it adds on opencode, estimated here until Real Adapter Contract Tests measure it). 141433: the propose_hook tool took codex past 140000 (#47125: 141433 bytes measured on its head), and #47044's longer pinned_memory description adds 163, and #47415's chat argument adds 188, dropping back to the target once tool specs are deferred (#30603)."
     },
     "opencode": {
       "literal": "Y",
       "expansion": {"p-dollar": "Y", "p-envprefix": "Y"},
       "ambient": ["opencode-project", "opencode-user"],
-      "crew_tool_bytes_ceiling": 161929,
-      "note": "160000 plus the 486 bytes the app_store_search tool adds on this harness (#41498: 159403 bytes without it, 159889 with it, same base) and the bytes the aws_access tool adds (#44032: 161779 bytes measured with a description 449 bytes longer than the one that ships) and the 306 bytes monitor_stop's re-arm sentence adds (#44296) and the 293 bytes the spawn tools' served integer bounds and range text add (#46035: 161929 bytes measured on its head), dropping back to the target once tool specs are deferred (#30603)."
+      "crew_tool_bytes_ceiling": 166519,
+      "note": "166519: spawn_sub_agents' served prompt bound (its maxLength and HARD LIMIT sentence) took it 36 bytes past 166483 (#48953: 166519 bytes measured on its head). 166483: 160000 plus the 486 bytes the app_store_search tool adds on this harness (#41498: 159403 bytes without it, 159889 with it, same base) and the bytes the aws_access tool adds (#44032: 161779 bytes measured with a description 449 bytes longer than the one that ships) and the 306 bytes monitor_stop's re-arm sentence adds (#44296) and the 293 bytes the spawn tools' served integer bounds and range text add (#46035: 161929 bytes measured on its head) and the 184 bytes memory_recall's mode argument adds (#46586: 162689 bytes measured with a description 608 bytes longer than the one that ships) and the 80 bytes its open mode and that mode's id argument add (#46856: 162161 bytes measured on its head) and the propose_hook tool (#47125: 164694 bytes measured on its head), plus the 1114 bytes the pinned_memory tool adds (#46364: 163195 bytes measured on its head b9a104fd2c1, before #46856), and #47044's longer pinned_memory description adds 163, and #47415's chat argument adds 188, plus the 324 bytes artifact_get_comments' anchor-context sentences add (#45327), dropping back to the target once tool specs are deferred (#30603)."
     },
     "goose": {
       "literal": "Y",
       "expansion": {"p-dollar": "L", "p-envprefix": "L"},
       "ambient": [],
-      "crew_tool_bytes_ceiling": 160000
+      "crew_tool_bytes_ceiling": 166092,
+      "note": "166092: spawn_sub_agents' served prompt bound (its maxLength and HARD LIMIT sentence) took it 36 bytes past 166056 (#48953: 166092 bytes measured on its head). 166056: 165732 plus the 324 bytes artifact_get_comments' anchor-context sentences add (#45327). 165732: 164280 plus the pinned_memory tool. 164280: 161729 plus the propose_hook tool (#47125: 164280 bytes measured on its head). 161729: the 160001 bytes goose 1.50.1 carried (the 184 bytes memory_recall's mode argument adds took it one byte past 160000, #46586) plus 1632 that goose 1.61.1 adds itself. 1.61.1 writes \"strict\": false into every function tool it sends on an OpenAI chat request, 17 bytes each over Crew's 96 tools; nothing else in Crew's tool specs differs between the two releases on the same checkout (the largest request's tool lists were compared tool by tool). memory_recall's open mode and that mode's id argument add 96 more (#46856: 160097 bytes measured on goose 1.50.1, where the ceiling was 160001). The pinned_memory tool adds 1101 more (#46364: 1084 bytes measured on goose 1.50.1, plus an estimated 17 for the \"strict\" field 1.61.1 adds to one more tool); #47044's longer pinned_memory description adds 163; #47415's chat argument adds 188. It drops back to the target once tool specs are deferred (#30603)."
     },
     "pi": {
       "literal": "-",
       "ambient": ["pi-user"],
-      "crew_tool_bytes_ceiling": 171081,
-      "note": "171081: an ordinary pi session carries Kiro Crew's core and cron servers since #42217's fix (170788 and 170788 bytes measured on main 23f72347dfba with the fix merged), plus the spawn tools' served integer bounds and range text (#46035: 171081 bytes measured on its head), dropping back to the target once tool specs are deferred (#30603)."
+      "crew_tool_bytes_ceiling": 175887,
+      "note": "175887: spawn_sub_agents' served prompt bound (its maxLength and HARD LIMIT sentence) took it 36 bytes past 175851 (#48953: 175887 bytes measured on its head). 175851: 175527 plus the 324 bytes artifact_get_comments' anchor-context sentences add (#45327). 175527: 173969 plus the pinned_memory tool. 173969: 171313 plus the propose_hook tool (#47125: 173969 bytes measured on its head). 171313: an ordinary pi session carries Kiro Crew's core and cron servers since #42217's fix (170788 and 170788 bytes measured on main 23f72347dfba with the fix merged), plus the spawn tools' served integer bounds and range text (#46035: 171081 bytes measured on its head), plus the 184 bytes memory_recall's mode argument adds (#46586: 171841 bytes measured with a description 608 bytes longer than the one that ships), plus the 80 bytes its open mode and that mode's id argument add (#46856: 171313 bytes measured on its head), plus the 1207 bytes the pinned_memory tool adds (#46364: 172440 bytes measured on its head b9a104fd2c1, before #46856), and #47044's longer pinned_memory description adds 163, and #47415's chat argument adds 188, dropping back to the target once tool specs are deferred (#30603)."
     },
     "deepseek": {
       "literal": "Y",

@@ -24,6 +24,7 @@ from kiro_crew.dashboard.cron_inject import (
     stored_cron_line,
 )
 from kiro_crew.dashboard.state import MANUAL_RESUME_RECOVERY_PREFIX, DashboardState
+from kiro_crew.history_schema import is_retracted_steer_row
 from kiro_crew.session_summary import is_injected_text
 
 if TYPE_CHECKING:
@@ -176,7 +177,10 @@ def _continued_ending_at(messages: list[dict[str, Any]]) -> float | None:
     ended_at = _ending_written_at(_content(messages[result]))
     later = messages[result + 1 :]
     if ended_at is None or any(
-        m.get("role") == "user" and not is_injected_text(_content(m)) for m in later
+        m.get("role") == "user"
+        and not is_injected_text(_content(m))
+        and not is_retracted_steer_row(m)
+        for m in later
     ):
         return None
     continued = any(

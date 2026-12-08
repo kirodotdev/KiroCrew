@@ -78,9 +78,7 @@ def _stops(audit: sel_mod.SecurityEventLog) -> list[tuple[str, str]]:
     return [(e["caller_identity"], e["outcome"]) for e in reversed(rows)]
 
 
-# ---------------------------------------------------------------------------
 # View submission / closed registry
-# ---------------------------------------------------------------------------
 
 
 class TestViewRegistry:
@@ -144,9 +142,7 @@ class TestViewRegistry:
         assert "View closed handler failed for callback_id=cb_y" in _ix_messages(ix_logs)
 
 
-# ---------------------------------------------------------------------------
 # Config modal submission
-# ---------------------------------------------------------------------------
 
 
 class TestConfigSubmission:
@@ -204,9 +200,7 @@ class TestConfigSubmission:
         assert orch._tracking_channels == set()
 
 
-# ---------------------------------------------------------------------------
 # ack_button
-# ---------------------------------------------------------------------------
 
 
 class TestAckButton:
@@ -284,9 +278,7 @@ class TestAckButton:
         assert "chat.update fallback failed" in _ix_messages(ix_logs)
 
 
-# ---------------------------------------------------------------------------
 # dispatch — payload parsing and action routing
-# ---------------------------------------------------------------------------
 
 
 class TestDispatchPayloadParsing:
@@ -585,9 +577,7 @@ class TestDispatchRouting:
         fallback.assert_not_awaited()
 
 
-# ---------------------------------------------------------------------------
 # Channels modal handlers
-# ---------------------------------------------------------------------------
 
 
 class TestChannelsModal:
@@ -721,9 +711,7 @@ class TestChannelsModal:
         assert orch._tracking_channels == set()
 
 
-# ---------------------------------------------------------------------------
 # Voice config modal
-# ---------------------------------------------------------------------------
 
 
 def _voice_view(
@@ -823,9 +811,7 @@ class TestVoiceConfigSubmission:
         assert sh._vc.global_enabled is False
 
 
-# ---------------------------------------------------------------------------
 # Allowlist / tracking approve-deny buttons
-# ---------------------------------------------------------------------------
 
 
 class TestAllowlistButtons:
@@ -980,9 +966,7 @@ class TestTrackChannelButtons:
         assert not config_path().exists()
 
 
-# ---------------------------------------------------------------------------
 # Select menus
-# ---------------------------------------------------------------------------
 
 
 class TestAgentSelect:
@@ -1200,9 +1184,7 @@ class TestChannelsSelect:
         assert orch._tracking_channels == set()
 
 
-# ---------------------------------------------------------------------------
 # Stop cancel / list-remove buttons / new session
-# ---------------------------------------------------------------------------
 
 
 class TestStopCancel:
@@ -1389,9 +1371,7 @@ class TestSessionNew:
         assert _sel_ops(sel_log) == []
 
 
-# ---------------------------------------------------------------------------
 # Session resume choice
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture
@@ -1629,9 +1609,7 @@ class TestResumeChoice:
         assert set(ix._resume_locks) == locks_before
 
 
-# ---------------------------------------------------------------------------
 # Stop confirm
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture
@@ -1787,9 +1765,7 @@ class TestStopConfirm:
         assert wire.posts() == []
 
 
-# ---------------------------------------------------------------------------
 # Session resume (choice-button offer)
-# ---------------------------------------------------------------------------
 
 
 class TestSessionResume:

@@ -86,7 +86,7 @@ def test_a_hook_is_named_by_its_spec_place_or_its_own_name() -> None:
     assert hook_policy_name(page) == "email-guard"
 
 
-def test_a_compaction_hook_takes_no_number_so_a_grant_keeps_its_hook() -> None:
+def test_a_compaction_or_subagentstop_hook_takes_no_number_so_a_grant_keeps_its_hook() -> None:
     from kiro_crew.agent_sdk.spec_hooks import _convert
     from kiro_crew.hook_event_governance import hook_policy_name
 
@@ -98,12 +98,15 @@ def test_a_compaction_hook_takes_no_number_so_a_grant_keeps_its_hook() -> None:
         doc("PreToolUse", "a"),
         doc("postCompact", "c"),
         doc("PreToolUse", "b"),
+        doc("SubagentStop", "c"),
+        doc("PreToolUse", "d"),
     ]
     hooks, unconfirmable = _convert("guarded", {"hooks": documents})
     named = [dataclasses.replace(h, spec_origin="user") for h in hooks]
     assert [(hook_policy_name(h), h.command) for h in named] == [
         ("guarded/PreToolUse/1", "a"),
         ("guarded/PreToolUse/2", "b"),
+        ("guarded/PreToolUse/3", "d"),
     ]
     assert unconfirmable == 0
 
@@ -253,6 +256,19 @@ def test_a_name_that_reads_as_a_number_a_glob_or_two_hooks_is_no_stable_name() -
     assert [hook_stable_name(h) for h in hooks] == [""] * 8 + ["pkg/PreToolUse/read-guard"]
     (object_form,) = _spec_hooks("pkg", "user", "a")
     assert hook_stable_name(object_form) == ""
+
+
+def test_a_compaction_or_subagentstop_hook_shares_no_name_so_a_fired_hook_keeps_its_own() -> None:
+    from kiro_crew.hook_event_governance import hook_stable_name
+
+    (guard,) = _documents(
+        "guarded",
+        _doc("SubagentStop", "c", name="guard"),
+        _doc("PreToolUse", "a", name="guard"),
+        _doc("PreCompact", "c", name="GUARD"),
+        _doc("postCompact", "c", name="Guard"),
+    )
+    assert (guard.command, hook_stable_name(guard)) == ("a", "guarded/PreToolUse/guard")
 
 
 def test_a_deny_of_either_name_refuses_and_each_name_is_audited(monkeypatch) -> None:

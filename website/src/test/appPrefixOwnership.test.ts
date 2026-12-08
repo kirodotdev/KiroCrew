@@ -184,7 +184,7 @@ describe('app key-prefix ownership', () => {
   it('ignores tests, which may assert on any app key', () => {
     const inTest: SourceFile[] = [
       { path: 'test/somewhere.test.tsx', text: "queryKey: ['aws-control', 'drive']" },
-      { path: 'apps/aws-control/DrivePage.test.tsx', text: "queryKey: ['issue-radar', 'x']" },
+      { path: 'apps/aws-control/DrivePage.test.tsx', text: "queryKey: ['dev-fleet', 'x']" },
     ]
     expect(findForeignPrefixUses(owners, inTest)).toEqual([])
   })
@@ -257,7 +257,7 @@ describe('apps on the host query seam', () => {
     // still to do, not a failure of this file, and a scan that flagged it would
     // be red for reasons no one can fix in one change.
     const elsewhere: SourceFile[] = [
-      { path: 'apps/issue-radar/IssueRadarPage.tsx', text: "queryKey: ['issue-radar', 'repos']" },
+      { path: 'apps/dev-fleet/DevFleetPage.tsx', text: "queryKey: ['dev-fleet', 'fleet']" },
     ]
     expect(findOwnPrefixUses(owners, elsewhere, SEATED_ON_THE_SEAM)).toEqual([])
   })

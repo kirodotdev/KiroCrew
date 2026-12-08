@@ -199,7 +199,7 @@ class TestCarveOutStillRaises:
 
         Patched at the SOURCE (``governance_profiles.governance_floor_ordinal``)
         so both consumers of the shared read — ``_clamp_sandbox_mode`` and
-        ``_governance_sandbox_floor_active`` — see the same governed host.
+        ``_governance_sandbox_floor`` — see the same governed host.
         """
         monkeypatch.setattr(
             "kiro_crew.platform.governance_profiles.governance_floor_ordinal",

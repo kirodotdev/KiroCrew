@@ -46,10 +46,12 @@ import shlex
 import sys
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Iterator, Optional, Tuple
 
 from kiro_crew.kiro_cli_bundle import powershell_single_quoted
 
@@ -459,7 +461,45 @@ def _kiro_cli_rows(con: Any) -> list[_CliEntry]:
     return entries
 
 
+#: Inside :func:`one_kiro_cli_store_read`: the answer of the first read of kiro-cli's
+#: store that returned, once there is one. ``None`` outside every such block.
+_STORE_READ: ContextVar[Optional[list[Optional[_CliEntry]]]] = ContextVar(
+    "kiro_cli_store_read", default=None
+)
+
+
+@contextmanager
+def one_kiro_cli_store_read() -> Iterator[None]:
+    """Read kiro-cli's store at most once inside the block, for one answer built from it.
+
+    A reply that asks several sign-in questions (``GET /api/kas-bundle``, which the
+    dashboard polls) would otherwise read the store, and write its SEL audit row,
+    once per question. Inside the block the first read that returns is the answer for
+    every later one: that read is audited as every read is, and a later question reads
+    nothing. A read that raises is not kept, so the next question reads and audits
+    again. Nothing outlives the block. Only for one short answer: a sign-in that
+    changes inside the block is not seen.
+    """
+    token = _STORE_READ.set([])
+    try:
+        yield
+    finally:
+        _STORE_READ.reset(token)
+
+
 def _kiro_cli_entry() -> Optional[_CliEntry]:
+    """kiro-cli's stored sign-in (:func:`_read_kiro_cli_entry`), read once per
+    :func:`one_kiro_cli_store_read` block."""
+    kept = _STORE_READ.get()
+    if kept:
+        return kept[0]
+    entry = _read_kiro_cli_entry()
+    if kept is not None:
+        kept.append(entry)
+    return entry
+
+
+def _read_kiro_cli_entry() -> Optional[_CliEntry]:
     """kiro-cli's stored sign-in, ``None`` when it stores none, or raise (fail closed).
 
     ``None`` only for a store that is not there or holds no token row. A store that

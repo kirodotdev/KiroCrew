@@ -16,7 +16,9 @@ vi.mock('../api/client', async importOriginal => {
   // A status read with nothing to report, so the only alert is the capabilities one.
   return { ...actual, api: { ...actual.api, sharedCrewCapabilities: caps, status: vi.fn(async () => ({})) } }
 })
-vi.mock('../pages/settings/OverviewPanel', () => ({ OverviewPanel: () => <div data-testid="overview-panel" /> }))
+// Kiro account is the first tab, where an address with no tab of its own
+// lands. Stubbed so its own reads raise no alert next to the capabilities one.
+vi.mock('../pages/developer/KiroAccountPanel', () => ({ KiroAccountPanel: () => <div data-testid="kiro-account-panel" /> }))
 vi.mock('../pages/settings/PeoplePanel', () => ({ PeoplePanel: () => <div data-testid="people-panel" /> }))
 vi.mock('../pages/settings/SettingsSearch', () => ({ default: () => null }))
 vi.mock('../hooks/useSettingHighlight', async importOriginal => ({
@@ -60,7 +62,8 @@ describe('Settings > People behind the Shared Crew preview', () => {
     localStorage.setItem('kirocrew-shared-crew-preview', '1')
     mount('/settings/people')
     await waitFor(() => expect(caps).toHaveBeenCalled())
-    await waitFor(() => expect(screen.getAllByText('Overview').length).toBeGreaterThan(0))
+    // The rail has rendered; /settings/people with no People tab falls back to the first tab.
+    expect(await screen.findByTestId('kiro-account-panel', {}, { timeout: 5000 })).toBeInTheDocument()
     expect(peopleRow()).toHaveLength(0)
     expect(screen.queryByTestId('people-panel')).toBeNull()
   })

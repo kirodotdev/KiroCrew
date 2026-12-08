@@ -18,6 +18,7 @@ import pytest
 from test_snapshot import snapshot_family_source, unpinnable_argv
 
 from kiro_crew import snapshot as snap
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 
 def _real_db(path: Path) -> bytes:
@@ -82,12 +83,14 @@ class TestAMidMutationIoFailureIsReportedNotRaised:
         """
         original = _real_db(tmp_path / "live.db")
         (home / "memory.db").write_bytes(original)
-        (home / "crons.json").write_text('{"jobs": [{"id": "mine"}]}', encoding="utf-8")
+        (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (home / _CRONS_FILE).write_text('{"jobs": [{"id": "mine"}]}', encoding="utf-8")
 
         payload = tmp_path / "kirocrew-snapshot-20260101T000000Z"
         payload.mkdir(parents=True)
         (payload / "memory.db").write_bytes(_real_db(tmp_path / "in.db"))
-        (payload / "crons.json").write_text('{"jobs": []}', encoding="utf-8")
+        (payload / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (payload / _CRONS_FILE).write_text('{"jobs": []}', encoding="utf-8")
         (payload / "MANIFEST.json").write_text(
             '{"version": 3, "components": {"memory": "unresolved",' ' "crons": "unresolved"}}',
             encoding="utf-8",
@@ -115,8 +118,8 @@ class TestAMidMutationIoFailureIsReportedNotRaised:
         )
         out = capsys.readouterr().out
         assert rc == 1, out
-        assert (home / "crons.json").is_file(), "recovery deleted a file the restore never touched"
-        assert "mine" in (home / "crons.json").read_text(
+        assert (home / _CRONS_FILE).is_file(), "recovery deleted a file the restore never touched"
+        assert "mine" in (home / _CRONS_FILE).read_text(
             encoding="utf-8"
         ), "the operator's own crons were replaced or lost"
         assert (home / "memory.db").read_bytes() == original
@@ -133,10 +136,12 @@ class TestAMidMutationIoFailureIsReportedNotRaised:
         if pinned and unpinnable_argv():
             pytest.skip("no pinned staging on this platform")
         live = b'{"jobs": [{"id": "LIVE"}]}'
-        (home / "crons.json").write_bytes(live)
+        (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (home / _CRONS_FILE).write_bytes(live)
         payload = tmp_path / "kirocrew-snapshot-20260101T000000Z"
         payload.mkdir(parents=True)
-        (payload / "crons.json").write_text('{"jobs": [{"id": "ARCHIVE"}]}', encoding="utf-8")
+        (payload / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (payload / _CRONS_FILE).write_text('{"jobs": [{"id": "ARCHIVE"}]}', encoding="utf-8")
         (payload / "MANIFEST.json").write_text(
             '{"version": 3, "components": {"crons": "unresolved"}}', encoding="utf-8"
         )
@@ -158,7 +163,7 @@ class TestAMidMutationIoFailureIsReportedNotRaised:
             real_move = shutil.move
 
             def move(src, dst, *a, **k):
-                if Path(src) == home / "crons.json":
+                if Path(src) == home / _CRONS_FILE:
                     raise PermissionError(13, "The process cannot access the file")
                 return real_move(src, dst, *a, **k)
 
@@ -170,8 +175,8 @@ class TestAMidMutationIoFailureIsReportedNotRaised:
         )
         out = capsys.readouterr().out
         assert rc == 1, out
-        assert (home / "crons.json").is_file(), "recovery deleted a live file it never saved"
-        assert (home / "crons.json").read_bytes() == live, out
+        assert (home / _CRONS_FILE).is_file(), "recovery deleted a live file it never saved"
+        assert (home / _CRONS_FILE).read_bytes() == live, out
 
     def test_a_derived_index_whose_move_aside_fails_is_left_in_place(
         self, home, tmp_path, monkeypatch, capsys
@@ -231,11 +236,12 @@ class TestTheIntegrityCheckLeavesNoOpenHandle:
         untouched case above is the whole point of tracking what the phase installed.
         """
         (home / "config.json").write_text('{"mine": true}', encoding="utf-8")
-        assert not (home / "crons.json").exists(), "premise: no pre-restore crons"
+        assert not (home / _CRONS_FILE).exists(), "premise: no pre-restore crons"
 
         payload = tmp_path / "kirocrew-snapshot-20260101T000000Z"
         payload.mkdir(parents=True)
-        (payload / "crons.json").write_text('{"jobs": []}', encoding="utf-8")
+        (payload / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (payload / _CRONS_FILE).write_text('{"jobs": []}', encoding="utf-8")
         (payload / "config.json").write_text('{"incoming": true}', encoding="utf-8")
         (payload / "MANIFEST.json").write_text(
             '{"version": 3, "components": {"crons": "unresolved",' ' "config": "unresolved"}}',
@@ -265,7 +271,7 @@ class TestTheIntegrityCheckLeavesNoOpenHandle:
         out = capsys.readouterr().out
         assert rc == 1, out
         assert not (
-            home / "crons.json"
+            home / _CRONS_FILE
         ).exists(), "a file this restore created was left standing after recovery"
         assert (home / "config.json").read_text(
             encoding="utf-8"

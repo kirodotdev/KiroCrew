@@ -36,6 +36,7 @@ from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     _run_off_loop,
     logger,
 )
+from kiro_crew.publish_governance import bind_egress_session
 from kiro_crew.security import is_sensitive_path
 
 
@@ -156,7 +157,24 @@ async def api_artifact_delete(request: web.Request) -> web.Response:
             extra={"slug": request.match_info.get("slug", "")},
         )
         return _err("restricted session cannot delete artifacts", status=403)
-    slug = request.match_info.get("slug", "")
+    return await delete_artifact(request, state, request.match_info.get("slug", ""))
+
+
+async def delete_artifact(
+    request: web.Request, state: Any, slug: str, *, judged_created_at: str | None = None
+) -> web.Response:
+    """Delete *slug* as ``DELETE /api/artifacts/{slug}`` does, once its caller is admitted.
+
+    The withdrawal of a published copy first, then the removal pinned to the generation
+    read here, each outcome audited. *judged_created_at* is for a caller that decided
+    whether this request may delete the artifact from a record it read before this
+    call (an app deleting one it created): the generation that decision was made on.
+    When the slug now holds another generation, nothing is withdrawn or removed and the
+    answer is 409, so the decision never reaches an artifact it was not made on.
+    """
+    # The withdrawal below sends to the copy's destination, and each send is checked
+    # against the session bound here (`publish_governance.dispatch_denied_reason`).
+    bind_egress_session(request)
     # Capture the pre-delete version so the deleted-variant WS event carries the
     # last-known version.
     try:
@@ -167,6 +185,25 @@ async def api_artifact_delete(request: web.Request) -> web.Response:
         # reaches the delete() call below, which returns a clean 4xx (a bare
         # ArtifactNotFoundError catch here would leak ArtifactValidationError as a 500).
         _existing = None
+    # A record that could not be read here leaves `_existing` None, so the removal
+    # below is pinned to `EXPECT_ABSENT` and refuses whatever the slug holds.
+    if (
+        judged_created_at is not None
+        and _existing is not None
+        and _existing.created_at != judged_created_at
+    ):
+        msg = (
+            "The artifact under this name is not the one this delete was allowed for -- "
+            "it was replaced after that check, so it was left alone."
+        )
+        _audit(
+            tool="artifact_delete",
+            request=request,
+            outcome="denied",
+            error=msg,
+            extra={"slug": slug},
+        )
+        return _err(msg, status=409)
     # Withdraw the destination copy BEFORE the local delete, so the publication -- the
     # only handle that can withdraw it -- still exists while the attempt is made. The
     # reverse order was tried and reverted twice; this ordering is the one with the

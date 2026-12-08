@@ -166,9 +166,7 @@ def _relayed(ingress: RelayIngress, user: str, extra: dict[str, str] | None = No
     return ingress.stamp_headers(client_headers, relay_user=user)
 
 
-# ---------------------------------------------------------------------------
 # The header is ignored on a local request and on a tailnet request
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -271,9 +269,7 @@ def test_the_gateway_builds_its_ingress_from_the_relay_switch() -> None:
     assert ast.unparse(domains) == "_cfg.tunnel.relay_handle_email_domains"
 
 
-# ---------------------------------------------------------------------------
 # The stamp: the relay's own value always wins
-# ---------------------------------------------------------------------------
 
 
 def test_the_stamp_overwrites_every_client_relay_header() -> None:
@@ -403,9 +399,7 @@ async def test_a_handover_without_a_bound_host_is_refused() -> None:
         assert (await resp.json())["code"] == "relay_not_connected"
 
 
-# ---------------------------------------------------------------------------
 # The relayed caller: provenance, remote transport, never local
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -437,9 +431,7 @@ def _personal_like(client: TestClient) -> RelayIngress:
     return client.server.app[RELAY_INGRESS_APP_KEY]
 
 
-# ---------------------------------------------------------------------------
 # The client-sent strip just inside the ingress
-# ---------------------------------------------------------------------------
 
 
 def test_the_ingress_and_the_strip_read_one_prefix_definition() -> None:
@@ -510,9 +502,7 @@ async def test_the_strip_inside_the_ingress_keeps_a_verified_handovers_identity(
     assert request.remote == RELAY_REMOTE
 
 
-# ---------------------------------------------------------------------------
 # The owner check on a personal Crew
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -555,9 +545,7 @@ def test_a_personal_binding_needs_an_owner_and_a_team_binding_has_none() -> None
         HostBinding(crew_kind=CrewKind.TEAM, owner_user_id=OWNER)
 
 
-# ---------------------------------------------------------------------------
 # A teammate is never treated as the owner
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -615,9 +603,7 @@ async def test_a_crew_credential_over_the_relay_is_never_honored(
     assert body["auth_token"] == ""
 
 
-# ---------------------------------------------------------------------------
 # A refusal from each remote limit
-# ---------------------------------------------------------------------------
 
 _LIMIT_CASES = [
     # (crew, method, path, extra client headers, expected limit)
@@ -710,9 +696,7 @@ async def test_the_owner_and_a_teammate_keep_apps_and_ordinary_routes(crew: str)
             assert resp.status == 200, path
 
 
-# ---------------------------------------------------------------------------
 # The person's email and name: display only, decoded once at the ingress
-# ---------------------------------------------------------------------------
 
 NAME = "Ren\u00e9e \u00d8"
 EMAIL = "renee@example.com"

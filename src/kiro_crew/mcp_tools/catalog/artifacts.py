@@ -309,7 +309,12 @@ def schemas() -> list[dict[str, Any]]:
             "description": (
                 "Get all comments on an artifact (local + provider-synced). "
                 "Use to read feedback, review comments, or discussion threads "
-                "on an artifact before addressing them. Pass "
+                "on an artifact before addressing them. An anchored comment "
+                "shows its quote and the text just before and after it on the "
+                "rendered page (which can include UI labels): match the words "
+                "nearest the quote to find the right copy of a repeated quote. "
+                "For prose, `chars a:b` count that rendered text, not the source. If "
+                "several copies still match, ask the user which one. Pass "
                 "exclude_resolved=true to skip threads that are already "
                 "resolved, so a mid-review read does not hand you back feedback "
                 "you have addressed."

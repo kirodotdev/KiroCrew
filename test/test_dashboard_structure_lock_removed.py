@@ -22,6 +22,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from kiro_crew import agent_panel
 from kiro_crew.dashboard.handlers import member_dashboard as routes
 from kiro_crew.dashboard_templates import catalog, instance
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 SLUG = "fleet-conductor"
 MEMBER = "Fleet Conductor"
@@ -242,5 +243,6 @@ def test_no_product_source_names_the_lock() -> None:
         cwd=REPO,
         capture_output=True,
         encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.split()
     assert out == []

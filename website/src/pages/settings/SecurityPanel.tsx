@@ -321,12 +321,12 @@ export function SecurityPanel({ basePath }: { basePath?: string } = {}) {
               </SettingsSection>
             )}
             {key === 'apps' && (
-              <SettingsSection title={i18nT('pages.settings.securityPanel.third_party_apps_section')}>
+              <SettingsSection title={i18nT('pages.settings.securityPanel.third_party_apps_section')} hint={i18nT('pages.settings.securityPanel.trustedApps.description')}>
                 <ThirdPartyAppsCard />
               </SettingsSection>
             )}
             {key === 'registries' && (
-              <SettingsSection title={i18nT('pages.settings.securityPanel.trustedRegistries.section_title')}>
+              <SettingsSection title={i18nT('pages.settings.securityPanel.trustedRegistries.section_title')} hint={i18nT('pages.settings.securityPanel.trustedRegistries.description')}>
                 <TrustedRegistriesCard />
               </SettingsSection>
             )}

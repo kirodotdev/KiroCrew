@@ -352,9 +352,7 @@ class TestTheSkillCarriesTheTeamProcedure:
             assert gone not in lowered, gone
 
 
-# --------------------------------------------------------------------------- #
 # A failed team-lead rewrite must leave the ceiling HELD, not synced.
-# --------------------------------------------------------------------------- #
 
 
 class _RebuildRig:

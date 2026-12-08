@@ -43,6 +43,7 @@ vi.mock('../api/client', () => ({
 }))
 
 import { ChatPanel } from '../pages/settings/ChatPanel'
+import { UIModeProvider } from '../hooks/useUIMode'
 
 import { Provider } from 'react-redux'
 
@@ -53,7 +54,7 @@ import { createTestStore } from './helpers'
 
 function wrap(ui: React.ReactElement, sub = 'transcript') {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<MemoryRouter initialEntries={[`/settings?tab=chat&sub=${sub}`]}><Provider store={createTestStore()}><QueryClientProvider client={qc}>{ui}</QueryClientProvider></Provider></MemoryRouter>)
+  return render(<MemoryRouter initialEntries={[`/settings?tab=chat&sub=${sub}`]}><Provider store={createTestStore()}><QueryClientProvider client={qc}><UIModeProvider>{ui}</UIModeProvider></QueryClientProvider></Provider></MemoryRouter>)
 }
 
 describe('ChatPanel settings – Feature Tips toggle', () => {
@@ -99,7 +100,7 @@ describe('ChatPanel settings – Feature Tips toggle', () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     // Simulate a tip cached by a running Chat view before the user opts out
     qc.setQueryData(['tips-next'], { tip: { id: 'stale', title: 'Stale' }, glow: true })
-    render(<MemoryRouter initialEntries={['/settings?tab=chat&sub=discovery']}><Provider store={createTestStore()}><QueryClientProvider client={qc}><ChatPanel /></QueryClientProvider></Provider></MemoryRouter>)
+    render(<MemoryRouter initialEntries={['/settings?tab=chat&sub=discovery']}><Provider store={createTestStore()}><QueryClientProvider client={qc}><UIModeProvider><ChatPanel /></UIModeProvider></QueryClientProvider></Provider></MemoryRouter>)
     const label = await screen.findByText('Feature Tips')
     await waitFor(() => expect(tipsStatusMock).toHaveBeenCalled())
     fireEvent.click(label)

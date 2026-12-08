@@ -26,7 +26,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, Sequence
 
 from kiro_crew.agent_discovery import is_internal_agent_spec, list_agents
 from kiro_crew.sel import sel
@@ -170,6 +170,7 @@ class SpawnSDK:
         silent: bool = False,
         model: str = "",
         keep: bool = False,
+        require: Sequence[str] = (),
     ) -> str:
         """Start a background agent for *task*; return its spawn id.
 
@@ -188,9 +189,18 @@ class SpawnSDK:
         the agent pins a model. ``keep=True`` is the host's ``keep`` flag: the run
         gets its own process and its conversation is retained for hours rather than
         about one, for an app that expects to :meth:`continue_` it later.
+
+        ``require`` names harness guarantees the run must have (``"tools_allowlist"``):
+        the host starts it only on a harness that enforces every one, and never moves it
+        to one that does not. A refusal starts nothing and raises :class:`SpawnError`
+        whose ``code`` is ``unknown_requirement``, ``requirement_not_enabled``,
+        ``spec_not_bounded`` or ``no_enforcing_harness``. Empty (the default) is today's
+        spawn, unchanged.
         """
         if not task.strip():
             raise SpawnError("spawn task is empty")
+        if isinstance(require, str):
+            raise SpawnError("require is a list of requirement names, not one string")
         if not agent.strip():
             reason = (
                 f"spawn for app {self._app_name!r} requires a named agent: an empty "
@@ -202,7 +212,9 @@ class SpawnSDK:
         try:
             # ``keep`` rides as a keyword only when asked for, so an impl that
             # predates it still serves every spawn that does not ask.
-            extra = {"keep": True} if keep else {}
+            extra: dict[str, object] = {"keep": True} if keep else {}
+            if require:
+                extra["require"] = [str(r) for r in require]
             spawn_id = await self._impl(task, agent, silent, model, self._app_name, **extra)
         except SpawnError:
             raise
@@ -222,6 +234,21 @@ class SpawnSDK:
             silent,
         )
         return spawn_id
+
+    async def can_require(self, require: Sequence[str], agent: str) -> str:
+        """``"ok"`` when :meth:`run` with this *require* and *agent* would start, else
+        the refusal code it would raise. Starts nothing and audits nothing.
+
+        The same steps :meth:`run` takes, read now: a later :meth:`run` can still be
+        refused if the machine changes in between.
+        """
+        from kiro_crew.required_harness import UNKNOWN_REQUIREMENT, can_require
+
+        if isinstance(require, str):
+            return UNKNOWN_REQUIREMENT
+        return await asyncio.to_thread(
+            can_require, [str(r) for r in require], app=self._app_name, agent=agent
+        )
 
     async def continue_(
         self, spawn_id: str, task: str, *, model: str = "", silent: bool = False
@@ -313,7 +340,14 @@ def build_spawn_impl(subagents: object) -> SpawnImpl:
     """
 
     async def _impl(
-        task: str, agent: str, silent: bool, model: str, app: str, *, keep: bool = False
+        task: str,
+        agent: str,
+        silent: bool,
+        model: str,
+        app: str,
+        *,
+        keep: bool = False,
+        require: Sequence[str] = (),
     ) -> str:
         if subagents is None:
             raise SpawnError("no subagent manager on this gateway")
@@ -350,6 +384,23 @@ def build_spawn_impl(subagents: object) -> SpawnImpl:
             # skip the manager's synchronous re-scan on the event loop.
             _agent_prevalidated=True,
         )
+        pick = None
+        if require:
+            # Steps 1-6 before anything is admitted: a refusal starts nothing. The
+            # chosen harness rides as the run's backend, which a per-spawn pick turns
+            # into a process of its own (never the shared runtime), and ``require``
+            # is stored so every later start re-checks it.
+            from kiro_crew import required_harness
+
+            try:
+                pick = await asyncio.to_thread(
+                    required_harness.plan_required_run, require, app=app, agent=agent
+                )
+            except required_harness.RequiredHarnessUnavailable as exc:
+                required_harness.audit_refusal(app, agent, exc)
+                raise SpawnError(str(exc), code=exc.code) from None
+            spawn_kwargs["backend"] = pick.backend
+            spawn_kwargs["require"] = pick.require
         # Event-loop caller: the durable row is written on the store's writer
         # thread (``spawn_async``); a manager double without it spawns inline.
         # Shared Crew fair admission: the spawn is a child charged to the app's
@@ -406,7 +457,12 @@ def build_spawn_impl(subagents: object) -> SpawnImpl:
             # Stopped while it waited: its id never runs or finishes, so handing
             # it back would leave the app polling a run that does not exist.
             raise SpawnError("the spawn was stopped before it started; nothing ran")
-        return str(getattr(info, "id", "") or "")
+        run_id = str(getattr(info, "id", "") or "")
+        if pick is not None and run_id:
+            from kiro_crew.required_harness import audit_started
+
+            audit_started(app, agent, run_id, pick)
+        return run_id
 
     # Ride the probe on the impl callable rather than adding a second parameter
     # to every layer that threads spawn_impl (gateway -> lifecycle -> context).

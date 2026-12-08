@@ -83,7 +83,7 @@ const registryApps = [
     installed: true, installedVersion: '1.0.0', enabled: true,
   }),
   A('pptx-maker', 'Deck Maker', 'Turns an outline into a presentation.', ['productivity']),
-  A('code-review-sage', 'Code Review Sage', 'Deep-reviews pull requests and says which changes deserve attention.', ['code-review', 'git']),
+  A('standup-digest', 'Standup Digest', 'Collects yesterday\'s progress into one morning summary.', ['team', 'reports']),
   A('crew-companion', 'Crew Companion', 'Paces your day with break nudges and plain-language reminders.', ['wellbeing', 'reminders'], {
     origin: 'builtin', installed: true, enabled: false,
   }),
@@ -100,7 +100,7 @@ const APP_CARD = [{
 /** Frame 3: a collection -- one card, a theme, one row per member. */
 const COLLECTION = [{
   type: 'collection',
-  appRefs: ['pptx-maker', 'code-review-sage'],
+  appRefs: ['pptx-maker', 'standup-digest'],
   title: 'Ship it before lunch',
   blurb: 'A theme is what makes two unrelated apps belong on one card.',
   artwork: { url: art('#b45309', '#7c2d12', 'CURATOR artwork — collection'), alt: 'Two tools side by side' },
@@ -124,7 +124,7 @@ const FEED = [
   COLLECTION[0],
   {
     type: 'collection',
-    appRefs: ['auto-research', 'crew-companion', 'ops-mission-control', 'pptx-maker', 'code-review-sage'],
+    appRefs: ['auto-research', 'crew-companion', 'ops-mission-control', 'pptx-maker', 'standup-digest'],
     title: 'At the schema ceiling',
     blurb: 'Six is the cap, because every member is rendered and there is no detail page for an overflow.',
     artwork: { url: art('#155e75', '#164e63', 'CURATOR artwork — ceiling') },

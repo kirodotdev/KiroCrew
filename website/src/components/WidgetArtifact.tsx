@@ -32,14 +32,11 @@ export interface WidgetArtifactState {
  * reflects a star/unstar immediately. No-op without a slot (embedded/detached
  * renders have no session to attribute to).
  *
- * `session-artifact-records` is the query that actually feeds widget rows, and
- * React Query prefix-matching does NOT reach it from `['artifacts']` -- omitting
- * it left the in-session tab showing a stale star. Keep all three in sync with
- * `useSessionArtifacts` / `useSessionArtifactRecords`. */
+ * The in-session tab's widget rows come from `['artifacts', 'session-records', slot]`,
+ * which the `['artifacts']` prefix reaches. */
 function invalidateSessionArtifacts(queryClient: QueryClient, slotKey: string | undefined): void {
   if (!slotKey) return
   queryClient.invalidateQueries({ queryKey: ['session-artifacts', slotKey] })
-  queryClient.invalidateQueries({ queryKey: ['session-artifact-records', slotKey] })
   queryClient.invalidateQueries({ queryKey: ['artifacts'] })
 }
 

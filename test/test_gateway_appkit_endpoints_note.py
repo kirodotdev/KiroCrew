@@ -29,9 +29,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.state import _MAX_PENDING_CONTEXT, DashboardState, _ChatSlot
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 
-# ---------------------------------------------------------------------------
 # Note endpoint tests
-# ---------------------------------------------------------------------------
 
 
 class TestNoteEndpoint:

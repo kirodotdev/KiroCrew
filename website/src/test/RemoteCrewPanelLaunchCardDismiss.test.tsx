@@ -4,15 +4,16 @@
  * The card of the newest persisted launch used to stay on the setup tab for good, after every
  * reload, once the launch had finished ("Done — your new crew is ready"). Now a launch that
  * needs nothing more has a close button, closes by itself about 2 minutes after its last write,
- * and stays closed after a reload (the ids are kept in this browser). A failed or running
- * launch, and one still waiting on its sign-in, keep their card as before.
+ * and stays closed after a reload (the ids are kept in this browser). A failed launch has a
+ * close button too but never closes by itself; closing one that left nothing deletes its
+ * record. A running launch, and one still waiting on its sign-in, keep their card as before.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from './helpers'
 import { RemoteCrewPanel } from '../pages/settings/RemoteCrewPanel'
-import { LAUNCH_CARD_SHOWN_MS, LAUNCH_DISMISSED_KEY } from '../pages/settings/remoteCrewPanelModel'
+import { LAUNCH_CARD_SHOWN_MS, LAUNCH_CLOSED_BEFORE_KEY, LAUNCH_DISMISSED_KEY } from '../pages/settings/remoteCrewPanelModel'
 
 vi.mock('../api/client', () => {
   class ApiError extends Error {
@@ -37,6 +38,7 @@ vi.mock('../api/client', () => {
       cloudLaunch: vi.fn(),
       cloudLaunchStatus: vi.fn(),
       cloudLaunchCancel: vi.fn(),
+      cloudLaunchDelete: vi.fn(),
       cloudLaunchSignin: vi.fn(),
       cloudLaunchSigninRestart: vi.fn(),
     },
@@ -89,6 +91,7 @@ beforeEach(() => {
   } as never)
   vi.mocked(api.cloudIdentity).mockResolvedValue({ identity: null, suggested_target: null, discovery: 'read' } as never)
   vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [] } as never)
+  vi.mocked(api.cloudLaunchDelete).mockResolvedValue({ deleted: '' })
 })
 
 const openSetup = async (u: ReturnType<typeof userEvent.setup>) => {
@@ -151,9 +154,94 @@ describe('a finished launch card', () => {
   })
 })
 
+const FAILED = {
+  status: 'failed', error: 'The machine did not start.', signin_detected: false, instance_id: '',
+  steps: STEPS_DONE.map(s => (s.key === 'preflight' ? s : { ...s, state: (s.key === 'provision' ? 'failed' : 'pending') as 'failed' | 'pending', detail: '' })),
+}
+
+describe('a failed launch card', () => {
+  it('can be closed but does not close by itself, and says nothing keeps running', async () => {
+    useJob(job({ ...FAILED, updated_at: nowS() - 3600 }))
+    await withCardClock(async pass => {
+      const u = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      renderWithProviders(<RemoteCrewPanel />)
+      await openSetup(u)
+      await screen.findByText('Kiro Crew Cloud (kc-00fcd1)')
+      await pass()
+      expect(screen.getByText('Kiro Crew Cloud (kc-00fcd1)')).toBeInTheDocument()
+      expect(screen.getByTestId('launch-card-dismiss')).toBeInTheDocument()
+      expect(screen.queryByText(/This runs on the gateway/)).toBeNull()
+    })
+  })
+
+  it('closing one that left nothing deletes its record, and no older card takes its place', async () => {
+    const newest = job({ ...FAILED, left_nothing: true })
+    const older = job({ ...FAILED, id: 'bbbbbbbbbbbb', tag: 'kc-0older', left_nothing: false, created_at: nowS() - 900 })
+    vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [newest, older] } as never)
+    vi.mocked(api.cloudLaunchStatus).mockImplementation(async (id: string) => (id === older.id ? older : newest) as never)
+    vi.mocked(api.cloudLaunchDelete).mockImplementation(async () => {
+      vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [older] } as never)
+      return { deleted: newest.id } as never
+    })
+    const u = userEvent.setup()
+    const first = renderWithProviders(<RemoteCrewPanel />)
+    await openSetup(u)
+    await u.click(await screen.findByRole('button', { name: 'Hide card' }))
+    await waitFor(() => expect(api.cloudLaunchDelete).toHaveBeenCalledWith('aaaaaaaaaaaa'))
+    await waitFor(() => expect(vi.mocked(api.cloudLaunchStatus).mock.calls.some(c => c[0] === older.id)).toBe(true))
+    expect(screen.queryByTestId('launch-card-dismiss')).toBeNull()
+    expect(screen.queryByText('Kiro Crew Cloud (kc-0older)')).toBeNull()
+    first.unmount()
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetup(u)
+    await waitFor(() => expect(vi.mocked(api.cloudLaunchStatus).mock.calls.filter(c => c[0] === older.id).length).toBeGreaterThan(1))
+    expect(screen.queryByText('Kiro Crew Cloud (kc-0older)')).toBeNull()
+    expect(localStorage.getItem(LAUNCH_DISMISSED_KEY)).toBeNull()
+  })
+
+  it.each([
+    [500, true],
+    [404, false],
+  ])('a delete answering %i says so only when it failed', async (status, shown) => {
+    useJob(job({ ...FAILED, left_nothing: true }))
+    const { ApiError } = await import('../api/client')
+    vi.mocked(api.cloudLaunchDelete).mockRejectedValue(new ApiError(status, 'read-only store'))
+    const u = userEvent.setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetup(u)
+    await u.click(await screen.findByRole('button', { name: 'Hide card' }))
+    await waitFor(() => expect(api.cloudLaunchDelete).toHaveBeenCalled())
+    await waitFor(() => expect(vi.mocked(api.cloudLaunches).mock.calls.length).toBeGreaterThan(1))
+    const notice = screen.queryByText(/Could not remove this failed launch's record \(read-only store\)/)
+    expect(!!notice).toBe(shown)
+  })
+
+  it('closing one that may have left a machine only hides it here', async () => {
+    useJob(job({ ...FAILED, left_nothing: false }))
+    const u = userEvent.setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetup(u)
+    await u.click(await screen.findByRole('button', { name: 'Hide card' }))
+    await waitFor(() => expect(screen.queryByTestId('launch-card-dismiss')).toBeNull())
+    expect(api.cloudLaunchDelete).not.toHaveBeenCalled()
+    expect(Number(localStorage.getItem(LAUNCH_CLOSED_BEFORE_KEY))).toBeGreaterThan(0)
+  })
+
+  it('shows the kept log behind Show log', async () => {
+    useJob(job({ ...FAILED, failure_log: 'NOT_READY gateway not answering' }))
+    const u = userEvent.setup()
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetup(u)
+    expect(screen.queryByTestId('launch-failure-log')).toBeNull()
+    await u.click(await screen.findByRole('button', { name: 'Show log' }))
+    expect(screen.getByTestId('launch-failure-log')).toHaveTextContent('NOT_READY gateway not answering')
+    await u.click(screen.getByRole('button', { name: 'Hide log' }))
+    expect(screen.queryByTestId('launch-failure-log')).toBeNull()
+  })
+})
+
 describe('every other launch card is as before', () => {
   it.each([
-    ['a failed launch', { status: 'failed', error: 'boom', signin_detected: false }],
     ['a launch still waiting on its sign-in', { signin_detected: false }],
   ])('%s has no close button and does not time out', async (_name, over) => {
     useJob(job({ ...over, updated_at: nowS() - 3600 }))

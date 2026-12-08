@@ -134,6 +134,20 @@ _MOVED_READERS_THE_PATCH_SKIPS: dict[tuple[str, str, str, str], dict[str, str]] 
             "locates the repository's node-id lists and is never read by the guard"
         )
     },
+    (
+        "test/test_host_service_guard.py",
+        "TestRepositoryRootResidueGuard._started_on",
+        "conftest.py",
+        "_REPO_ROOT",
+    ): {
+        "test/conftest_floor_reporting.py::_list_entries": (
+            "the helper points the checkout guard's root at a temporary repository on a "
+            "private by-path copy to drive pytest_sessionstart and pytest_sessionfinish, "
+            "which stay in conftest.py and hand that root to the checkout helpers; this "
+            "reader's _REPO_ROOT is the part's own same-named binding, which locates the "
+            "repository's node-id lists and is never read by the guard"
+        )
+    },
 }
 
 #: Plugins written as a string that patch a conftest they import, which the scan does

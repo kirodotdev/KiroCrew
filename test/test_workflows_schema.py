@@ -36,9 +36,7 @@ FINDING_SCHEMA = {
 }
 
 
-# --------------------------------------------------------------------------- #
 # Pure validator (schema.py)
-# --------------------------------------------------------------------------- #
 
 
 def test_c1_valid_object_passes() -> None:
@@ -152,9 +150,7 @@ def test_nested_array_items_validated() -> None:
     assert validate_against_schema({"xs": [1, "two"]}, schema) != []
 
 
-# --------------------------------------------------------------------------- #
 # JSON parsing tolerance
-# --------------------------------------------------------------------------- #
 
 
 def test_parse_plain_json() -> None:
@@ -288,9 +284,7 @@ def test_coerce_and_validate_round() -> None:
     assert errs == [] and value == {"title": "x", "severity": "high"}
 
 
-# --------------------------------------------------------------------------- #
 # C2 — bounded retry loop
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -330,9 +324,7 @@ async def test_c2_schema_violation_retried_then_none() -> None:
     assert out is None
 
 
-# --------------------------------------------------------------------------- #
 # schema= THROUGH the runner (integration)
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio

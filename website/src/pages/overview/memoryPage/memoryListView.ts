@@ -140,7 +140,9 @@ export function facetLabel(group: MemoryRecordFacetGroup, value: string): string
   if (group === 'scope') return value === '' ? i18nT('memoryPage.scope_all_repos') : value === SCOPE_UNUSABLE ? i18nT('pages.overview.memoryTab.scope_unusable') : value
   if (group === 'source') return SOURCE_KEYS[value] !== undefined ? i18nT(SOURCE_KEYS[value]) : value
   // The channel and the crew are stamped on a bot's memory; an empty one was never recorded.
-  if (group === 'surface' || group === 'crew') return value === '' ? i18nT('pages.overview.memoryCarveCard.not_recorded') : value
+  if (group === 'surface' || group === 'crew') return value === '' ? i18nT('pages.overview.memoryCarveCard.not_recorded')
+    // A copy from another memory (`seed_item_if_absent` stamps `owner_seed`), not a chat channel.
+    : group === 'surface' && value === 'owner_seed' ? i18nT('memoryPage.surface_copied') : value
   if (group === 'strength') return STRENGTH_KEYS[value] ? i18nT(STRENGTH_KEYS[value]) : value
   return `#${value}`
 }

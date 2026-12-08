@@ -491,7 +491,7 @@ def _parse_forge_ref(token: str, lead: tuple[str, ...]) -> _ForgeRef | None:
     token = token.lstrip(_FORGE_LEAD_PUNCT).rstrip(_FORGE_TRAIL_PUNCT)
     if not token:
         return None
-    url = _FORGE_URL_RE.match(token)
+    url = _FORGE_URL_RE.fullmatch(token)
     if url:
         repo_match = _FORGE_URL_REPO_RE.match(token)
         return _ForgeRef(
@@ -499,7 +499,7 @@ def _parse_forge_ref(token: str, lead: tuple[str, ...]) -> _ForgeRef | None:
             url.group("kind").startswith("merge"),
             repo_match.group("repo") if repo_match else None,
         )
-    sigil = _FORGE_SIGIL_RE.match(token)
+    sigil = _FORGE_SIGIL_RE.fullmatch(token)
     if sigil:
         # The TYPED sigil decides the family, not the word before it: "#" names
         # the shared pull/issue sequence and "!" names GitLab's merge requests,
@@ -510,7 +510,7 @@ def _parse_forge_ref(token: str, lead: tuple[str, ...]) -> _ForgeRef | None:
             sigil.group("sigil") == "!",
             sigil.group("repo"),
         )
-    glued = _FORGE_WORD_NUM_RE.match(token)
+    glued = _FORGE_WORD_NUM_RE.fullmatch(token)
     if glued:
         return _ForgeRef(
             glued.group("number"),

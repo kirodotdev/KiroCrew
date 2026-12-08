@@ -9,7 +9,9 @@ import {
   PANEL_TOGGLES_SKIPPING_SHELL,
   PANEL_TOGGLE_SHORTCUTS_EVENT,
   PANEL_TOGGLE_SHORTCUTS_KEY,
+  requestStopTurn,
   resolvePanelToggleBinding,
+  STOP_TURN_EVENT,
   setPanelToggleBinding,
   TERMINAL_FOCUS_PANEL_TOGGLE_IDS,
   TERMINAL_PANEL_TOGGLE_IDS,
@@ -99,7 +101,7 @@ describe('defaults', () => {
   })
 
   it('covers exactly the known panel command ids', () => {
-    expect([...PANEL_TOGGLE_IDS].sort()).toEqual(['left-sidebar', 'session-panel', 'side-panel', 'side-terminal', 'terminal', 'terminal-clear', 'terminal-close', 'terminal-new', 'terminal-next', 'terminal-prev'])
+    expect([...PANEL_TOGGLE_IDS].sort()).toEqual(['left-sidebar', 'session-panel', 'side-panel', 'side-terminal', 'stop-turn', 'terminal', 'terminal-clear', 'terminal-close', 'terminal-new', 'terminal-next', 'terminal-prev'])
   })
 
   /* Clear terminal is answered by the focused terminal's own handler, never at
@@ -126,6 +128,40 @@ describe('defaults', () => {
     for (const id of PANEL_TOGGLE_IDS) {
       if (!id.endsWith('terminal') && !id.startsWith('terminal')) expect(PANEL_TOGGLES_SKIPPING_SHELL.has(id)).toBe(false)
     }
+  })
+})
+
+/* The Stop button is the one default way to stop a reply
+   (docs/decisions/2026-12-08-a-person-may-bind-a-stop-key-in-settings-shortcuts.md),
+   so the stop key ships with no chord, and a recorded one needs a modifier:
+   a bare Escape is the side panel's and the pickers'. */
+describe('stop-turn', () => {
+  it('ships unbound and outside the terminal sets', () => {
+    expect(DEFAULT_PANEL_TOGGLE_BINDINGS['stop-turn']).toBeNull()
+    expect(TERMINAL_PANEL_TOGGLE_IDS.has('stop-turn')).toBe(false)
+    expect(PANEL_TOGGLES_SKIPPING_SHELL.has('stop-turn')).toBe(false)
+    expect(matchPanelToggleEvent(ke({ key: 'Escape', code: 'Escape' }), {}, true)).toBeNull()
+  })
+
+  it('refuses a bare Escape and keeps a chord with a modifier', () => {
+    expect(setPanelToggleBinding('stop-turn', { key: 'Escape' })).toBe(false)
+    expect(loadPanelToggleOverrides()['stop-turn']).toBeUndefined()
+    expect(setPanelToggleBinding('stop-turn', { key: '.', mod: true, shift: true })).toBe(true)
+    const overrides = loadPanelToggleOverrides()
+    expect(matchPanelToggleEvent(ke({ key: '>', code: 'Period', metaKey: true, shiftKey: true }), overrides, true)).toBe('stop-turn')
+  })
+
+  it('reports a request as claimed only when a listener takes it', () => {
+    expect(requestStopTurn(false)).toBe(false)
+    const seen: boolean[] = []
+    const take = (e: Event) => { seen.push((e as CustomEvent<{ repeat: boolean }>).detail.repeat); e.preventDefault() }
+    window.addEventListener(STOP_TURN_EVENT, take)
+    try {
+      expect(requestStopTurn(true)).toBe(true)
+    } finally {
+      window.removeEventListener(STOP_TURN_EVENT, take)
+    }
+    expect(seen).toEqual([true])
   })
 })
 

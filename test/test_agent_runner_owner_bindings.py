@@ -138,9 +138,7 @@ def _source(module: ModuleType) -> str:
     return Path(module.__file__ or "").read_text(encoding="utf-8")
 
 
-# --------------------------------------------------------------------------- #
 # The owner set and what each owner defines
-# --------------------------------------------------------------------------- #
 
 
 def test_the_facade_mirrors_exactly_the_sibling_owners() -> None:
@@ -179,9 +177,7 @@ def test_the_facade_serves_exactly_the_moved_names_it_does_not_import() -> None:
         assert vars(facade)[name] is vars(sys.modules[holders[0]])[name], name
 
 
-# --------------------------------------------------------------------------- #
 # Import direction
-# --------------------------------------------------------------------------- #
 
 
 def _imported_spine_modules(tree: ast.Module, runtime_only: bool) -> dict[str, int]:
@@ -303,9 +299,7 @@ def test_the_owner_import_scan_finds_an_outside_importer() -> None:
     }
 
 
-# --------------------------------------------------------------------------- #
 # One logger, and the classes that stay
-# --------------------------------------------------------------------------- #
 
 
 def test_the_family_logs_through_one_logger_named_for_the_facade() -> None:
@@ -324,9 +318,7 @@ def test_the_runners_keep_the_facade_module() -> None:
         assert cls.__module__ == facade.__name__, cls
 
 
-# --------------------------------------------------------------------------- #
 # The mirror: a write through the facade reaches every owner that binds the name.
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_texts() -> list[tuple[str, str]]:

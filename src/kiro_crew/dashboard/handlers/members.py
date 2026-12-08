@@ -40,6 +40,7 @@ from kiro_crew import _facade_mirror
 #   ``members_thread_turns`` -- the first welcome and fresh start on that thread
 #   ``members_drawer`` -- one member's projections, activity and notes
 #   ``members_rules`` -- reading and writing a crewmate's permanent rules
+#   ``members_soul`` -- reading and writing a Bot's own Soul
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
     "kiro_crew.dashboard.handlers.members_access",
@@ -49,6 +50,7 @@ _OWNERS = (
     "kiro_crew.dashboard.handlers.members_thread_turns",
     "kiro_crew.dashboard.handlers.members_drawer",
     "kiro_crew.dashboard.handlers.members_rules",
+    "kiro_crew.dashboard.handlers.members_soul",
 )  # the loop below imports them in this order
 for _owner in _OWNERS:
     _importlib.import_module(_owner)
@@ -127,6 +129,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         api_member_rules_get,
         api_member_rules_put,
         logger,
+    )
+    from kiro_crew.dashboard.handlers.members_soul import (  # noqa: F401
+        _soul_audit,
+        _soul_logger,
+        _soul_refusal,
+        api_member_soul_get,
+        api_member_soul_put,
     )
     from kiro_crew.dashboard.handlers.members_thread import (  # noqa: F401
         _bind_member_workspace,

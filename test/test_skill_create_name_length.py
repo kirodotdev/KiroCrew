@@ -3,7 +3,7 @@
 Without it the whole submitted name reaches ``create_skill``, where an over-long
 component, an over-long joined path and an over-deep nesting each raise something
 no caller maps, so the client gets a 500 instead of the coded 400 the sibling
-``api_prompt_create`` returns. One arm per raise, plus the names still written.
+``api_prompts_create`` returns. One arm per raise, plus the names still written.
 """
 
 from __future__ import annotations

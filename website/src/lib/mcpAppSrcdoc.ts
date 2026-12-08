@@ -70,6 +70,9 @@ export interface McpAppRenderPayload {
   tool_input?: unknown
   /** Originating tools/call result `content` array, forwarded via tool-result. */
   result_content?: unknown
+  /** The sub-agent whose call produced the app, when a sub-agent's app renders in
+   * its parent chat; the frame's header names it. Absent for the chat's own call. */
+  sub_agent?: string
 }
 
 /** Longest chip title we emit. The chip itself truncates via CSS; this cap

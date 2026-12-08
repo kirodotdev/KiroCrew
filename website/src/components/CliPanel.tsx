@@ -25,6 +25,7 @@ import { i18nT } from '../i18n/t'
 import { searchOpeners, outputCopiers, registerDestroyTerm } from './terminalSessions'
 import { useStandInKeys } from '../utils/terminalStandInKeys'
 import { apiTransport } from '../api/apiTransport'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 /* ── Per-session xterm instance cache ──
  * Keyed by PTY session id. Instances persist across tab switches / chat
  * switches (so scrollback + cursor survive), and are only torn down when the
@@ -164,6 +165,7 @@ export function __resetTerminalThemeSyncForTests(): void {
   _themeObserver?.disconnect()
   _themeObserver = null
 }
+registerModuleStateReset(__resetTerminalThemeSyncForTests)
 
 /* ── Terminal font sync ──
  * Push the app-wide terminal font preference (useTerminalFont) onto every
@@ -967,7 +969,7 @@ export default function CliPanel({ sessionId, cwd, remoteSlot, chatSlot, visible
   onSendToChat?: (text: string) => void
   /** Hold a never-opened terminal behind a focus stand-in until this turns false. */
   deferOpen?: boolean
-  /** Toggle the app-wide dock panel fullscreen (Cmd+Shift+F on macOS; the header button elsewhere). Passed ONLY
+  /** Toggle the app-wide dock panel fullscreen (Cmd+Shift+F on macOS; the menu item elsewhere). Passed ONLY
    *  by the dock's TerminalTabsView — a chat side-panel terminal leaves it
    *  undefined so its chord does not maximize the unrelated dock panel. */
   onToggleFullscreen?: () => void

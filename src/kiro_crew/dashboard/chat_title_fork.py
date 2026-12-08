@@ -22,6 +22,7 @@ from kiro_crew.dashboard.chat_title import (
 from kiro_crew.dashboard.prompt_handoff import turn_handed_off
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 from kiro_crew.history import HUMAN_TURN_META_KEY
+from kiro_crew.history_schema import is_retracted_steer_row
 
 # The names a fork child is born with: the marker and one of these words in
 # front of the parent's title.
@@ -50,9 +51,12 @@ def _is_human_row(message: dict[str, Any]) -> bool:
 
 
 def _last_turn_is_human(slot: _ChatSlot) -> bool:
-    """True when the newest user row in *slot* is one a person typed."""
+    """True when the newest user row in *slot* is one a person typed.
+
+    A steer the person took back is stepped past: they did not send it in the end.
+    """
     for message in reversed(slot.messages):
-        if message.get("role") == "user":
+        if message.get("role") == "user" and not is_retracted_steer_row(message):
             return _is_human_row(message)
     return False
 

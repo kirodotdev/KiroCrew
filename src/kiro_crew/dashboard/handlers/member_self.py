@@ -216,7 +216,7 @@ async def api_member_self_update(request: web.Request) -> web.Response:
         # disagrees with the Bots page and the thread title.
         from kiro_crew.dashboard.mate_folders import follow_display_name
 
-        await follow_display_name(request.app.get("state"), thread_store, result["name"])
+        await follow_display_name(request.app.get("state"), member, thread_store, result["name"])
     _audit(sk, OP_UPDATE_SELF, "ok", ",".join(result["changed"]))
     return web.json_response(answer)
 
@@ -656,7 +656,9 @@ async def api_member_self_undo(request: web.Request) -> web.Response:
         # name the same way it follows the new one.
         from kiro_crew.dashboard.mate_folders import follow_display_name
 
-        await follow_display_name(request.app.get("state"), rec["memory_store"], result["name"])
+        await follow_display_name(
+            request.app.get("state"), rec["member"], rec["memory_store"], result["name"]
+        )
     return web.json_response(
         {"ok": True, "member": rec["member"], "changed": result["changed"], "status": "undone"}
     )

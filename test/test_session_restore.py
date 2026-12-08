@@ -616,38 +616,25 @@ class TestDashboardConfigAPI:
                 assert resp.status == 400
 
     @pytest.mark.asyncio
-    async def test_put_invalid_window_type(self, tmp_path, monkeypatch):
-        """PUT with non-integer restore_window_minutes returns 400."""
+    @pytest.mark.parametrize(
+        "key, value, want",
+        [
+            pytest.param("restore_window_minutes", "not a number", "integer", id="window"),
+            pytest.param("restore_sessions", "false", "boolean", id="restore_sessions"),
+        ],
+    )
+    async def test_put_invalid_type(self, tmp_path, monkeypatch, key, value, want):
+        """PUT with a value of the wrong type returns 400 naming the type."""
         monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda: tmp_path / "config.json")
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         with patch("kiro_crew.sel.sel") as mock_sel:
             mock_sel.return_value = MagicMock()
             app = _make_config_app(tmp_path)
             async with TestClient(TestServer(app)) as client:
-                resp = await client.put(
-                    "/api/dashboard/config",
-                    json={"restore_window_minutes": "not a number"},
-                )
+                resp = await client.put("/api/dashboard/config", json={key: value})
                 assert resp.status == 400
                 data = await resp.json()
-                assert "integer" in data["error"]
-
-    @pytest.mark.asyncio
-    async def test_put_invalid_restore_sessions_type(self, tmp_path, monkeypatch):
-        """PUT with non-boolean restore_sessions returns 400."""
-        monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda: tmp_path / "config.json")
-        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-        with patch("kiro_crew.sel.sel") as mock_sel:
-            mock_sel.return_value = MagicMock()
-            app = _make_config_app(tmp_path)
-            async with TestClient(TestServer(app)) as client:
-                resp = await client.put(
-                    "/api/dashboard/config",
-                    json={"restore_sessions": "false"},
-                )
-                assert resp.status == 400
-                data = await resp.json()
-                assert "boolean" in data["error"]
+                assert want in data["error"]
 
     @pytest.mark.asyncio
     async def test_get_after_put_reflects_changes(self, tmp_path, monkeypatch):

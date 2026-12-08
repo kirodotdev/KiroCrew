@@ -13,6 +13,7 @@ import { reportSeamCollision } from '../apps/seamCollision'
 import {
   loadPanelToggleOverrides,
   matchPanelToggleEvent,
+  requestStopTurn,
   PANEL_TOGGLE_SHORTCUTS_EVENT,
   PANEL_TOGGLE_SHORTCUTS_KEY,
   PANEL_TOGGLES_SKIPPING_SHELL,
@@ -850,6 +851,8 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     'terminal-prev': onPrevTerminalTab,
     'terminal-next': onNextTerminalTab,
     'side-terminal': onToggleSideTerminal,
+    // Asked of the open main chat through `requestStopTurn` in the handler below.
+    'stop-turn': undefined,
     // Handled by the focused terminal (TERMINAL_FOCUS_PANEL_TOGGLE_IDS), never here.
     'terminal-clear': undefined,
   }), [onToggleLeftSidebar, onToggleSessionPanel, onToggleSidePanel, onToggleTerminal, onNewTerminal, onCloseTerminalTab, onPrevTerminalTab, onNextTerminalTab, onToggleSideTerminal])
@@ -1007,6 +1010,15 @@ export function useKeyboardShortcuts({ onToggleShortcutsModal, onNewChat, onCycl
     // there would `preventDefault()` the browser's own Ctrl+J (Downloads) for a
     // feature the user turned off.
     const panelToggle = matchPanelToggleEvent(e, panelBindings)
+    // The stop key is claimed only when the open main chat answers it, i.e. a
+    // reply runs there; otherwise it falls through like any unbound chord. It
+    // yields to a terminal, as every chord outside the skip-shell set does, and
+    // to a crew window, which covers the main chat's Stop.
+    if (panelToggle === 'stop-turn' && enabled && !disabled && !e.defaultPrevented
+        && !isTerminalTarget(e.target) && !crewWindowShown() && requestStopTurn(e.repeat)) {
+      e.preventDefault()
+      return
+    }
     const panelAction = panelToggle ? panelToggleActions[panelToggle] : undefined
     if (panelToggle && panelAction && !e.defaultPrevented
         && (PANEL_TOGGLES_SKIPPING_SHELL.has(panelToggle) || !isTerminalTarget(e.target))) {

@@ -878,6 +878,10 @@ async def _retry_failed_run(
             # And on the same backend: a retry on the default harness would be a
             # different experiment, and a quiet one.
             backend=getattr(old, "backend", None),
+            # And under the same guarantees: a required run (``require``) retried
+            # without them would start unchecked and could take a failover hop.
+            # The retry's cold start re-checks the harness (``required_harness``).
+            **({"require": list(old.require)} if getattr(old, "require", ()) else {}),
             approval_mode=old.approval_mode or None,
             silent=old.silent,
             # A retry must see the SAME context scope as the run it replaces —

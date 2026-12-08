@@ -81,17 +81,18 @@ export function humanizeSecs(secs: number): string {
   return fmtUnit(secs, 'second', { maximumFractionDigits: 0 })
 }
 
-export function StatusBadge({ status }: { status: InstanceTunnelStatus }) {
-  const dot = STATE_DOT[status.state] ?? 'bg-muted'
+/** `pending` names a teardown in flight (Deleting…, Stopping…): it replaces the
+ *  tunnel's state, which reads Connected until the machine is gone. */
+export function StatusBadge({ status, pending }: { status: InstanceTunnelStatus; pending?: string }) {
+  const dot = pending ? 'bg-warn' : STATE_DOT[status.state] ?? 'bg-muted'
   return (
     <span className="inline-flex items-center gap-1.5 text-[13px] text-muted">
       <span className={`inline-block w-2 h-2 rounded-full ${dot}`} aria-hidden />
-      <span>{i18nT(STATE_LABEL_KEY[status.state])}</span>
+      <span>{pending ?? i18nT(STATE_LABEL_KEY[status.state])}</span>
       {/* The tunnel's own error from the backend. `askAgent` is safe: the crew
           record is already persisted, and every draft either host holds (the
           add form here, the add/edit forms in RemoteCrewPanel) lives in the
-          store, so the hand-off's navigation loses nothing. Props are unchanged
-          on purpose — RemoteCrewPanel renders this badge on its rows too. */}
+          store, so the hand-off's navigation loses nothing. */}
       <ErrorNotice variant="inline" className="max-w-[240px]" message={status.error} askAgent />
     </span>
   )

@@ -11,6 +11,7 @@
  *  (2) `running` — wider than `s.running`: a workflow run or goal loop counts.
  *  (3) `midTurn` — the RAW turn flag, deliberately NOT the widened one.
  *  (4) `unread`  — reaches the row's secondary-line status marker.
+ *  (5) `openKey` — the open chat, read while Unread, In progress or Recent is on.
  * Plus `pinned`, a payload field read through the same lookup.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
@@ -242,6 +243,21 @@ describe('sidebar slot derivation — every derived value still reaches the row'
     const { getByText, queryByText } = renderSidebar(slots, {}, { unreadSlots: ['u'] })
     expect(getByText('unread session')).toBeTruthy()
     expect(queryByText('read session')).toBeNull()
+  })
+
+  it('`openKey` reaches the In progress and Recent chips, which keep the open chat listed', () => {
+    const slots = [
+      { key: 'open', title: 'open session', running: false, messages: 2, last_turn_ts: STALE },
+      { key: 'other', title: 'other session', running: false, messages: 2, last_turn_ts: STALE },
+    ] as unknown as ChatSlot[]
+    for (const chip of ['mc-session-running-only', 'mc-session-recent-only']) {
+      localStorage.clear()
+      localStorage.setItem(chip, '1')
+      const { getByText, queryByText, unmount } = renderSidebar(slots, {}, { activeSlotProp: 'open' })
+      expect(getByText('open session')).toBeTruthy()
+      expect(queryByText('other session')).toBeNull()
+      unmount()
+    }
   })
 
   it('`pinned` still resolves through the same lookup as the derived keys', () => {

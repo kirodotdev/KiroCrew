@@ -176,4 +176,7 @@ async def verify_registration(client: AcpClient) -> None:
         )
         # Past the failed bucket's cap a row is dropped, as the mount check's are.
         for name, reason in failed.items():
+            logger.warning(
+                "pi session %s: MCP server %s not registered: %s", client._session_id, name, reason
+            )
             client._mcp_report.record_pruned(name, reason)

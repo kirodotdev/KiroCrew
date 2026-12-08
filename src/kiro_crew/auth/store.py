@@ -26,7 +26,7 @@ import os
 import secrets
 import threading
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -96,6 +96,10 @@ class KasToken:
     client_secret: str | None = None
     client_secret_expires_at: int | None = None  # RegisterClient's, epoch seconds
     token_endpoint: str | None = None  # external_idp refresh
+    # External IdP only: the granted scope and the audience its refresh grant repeats
+    # (an IdP may narrow a refresh that omits them).
+    scopes: str | None = None
+    audience: str | None = None
     extra: dict = field(default_factory=dict)
 
     def is_expired(self, *, margin_secs: int = REFRESH_MARGIN_SECS) -> bool:
@@ -363,6 +367,30 @@ class TokenStore:
         # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure - logs the identity slug only, never the token value
         logger.debug("saved KAS token for identity=%s", token.identity)
 
+    def set_profile_arn(self, identity: str, profile_arn: str) -> bool:
+        """Change the profile ARN of *identity*'s stored token; False when none is stored.
+
+        The token is read and written under the identity's refresh lock, so what is
+        kept is whatever a refresh last wrote: a caller holding an older copy cannot
+        put a renewed access or refresh token back. Raises like :meth:`save`.
+        """
+        changed = False
+
+        def _swap() -> None:
+            nonlocal changed
+            current = self.load(identity)
+            if current is None:
+                return
+            # The credentials are unchanged, so keep any refresh-rejected marker.
+            try:
+                self._vault.set_sync(identity, replace(current, profile_arn=profile_arn).to_json())
+            except (OSError, ValueError, TypeError, AttributeError) as err:
+                raise TokenStoreError(f"could not persist KAS token {identity}") from err
+            changed = True
+
+        self._with_refresh_lock(identity, _swap)
+        return changed
+
     def _set_aside_unopenable_vault(self) -> bool:
         """Rename a vault that can never be opened again; True when one was moved.
 
@@ -625,8 +653,10 @@ class TokenStore:
         (:func:`kiro_crew.auth.bridge.vault_identity_claims`). Two accounts of the
         same kind can come back with the same ``profileArn``, so none of the
         fingerprinted claims tells them apart; this marker does, because every
-        sign-in writes a new value and a token refresh writes none. An unreadable
-        marker reads as ``""``.
+        sign-in writes a new value and a token refresh writes none. A company
+        sign-in waiting for a profile pick reads it at approval too, and its pick
+        saves only while it is unchanged (``KasLoginService._save_token``). An
+        unreadable marker reads as ``""``.
         """
         try:
             return self._signin_generation_path().read_text(encoding="utf-8").strip()

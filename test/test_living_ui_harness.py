@@ -568,9 +568,7 @@ def test_refuses_a_missing_widget_and_writing_over_it(harness: Any, tmp_path: Pa
     assert widget.read_text(encoding="utf-8") == "<p>x</p>"
 
 
-# --------------------------------------------------------------------------- #
 # The Dashboard mode
-# --------------------------------------------------------------------------- #
 
 
 def _host_read(harness: Any, fields: dict[str, Any]) -> dict[str, Any]:

@@ -466,6 +466,10 @@ SESSION_CREATE_SCHEMA = ToolSchema(
         # A worker's trigger list (``worker_trigger_skills``). Bounded here; the
         # route checks each key against the worker's scope.
         _TRIGGER_SKILLS_FIELD,
+        # The new session's context scope (``session_context_scope``). No
+        # ``default``: an absent switch keeps its group, and only ``False`` is sent.
+        FieldSpec("include_memory", bool, required=False),
+        FieldSpec("include_lessons", bool, required=False),
     ],
 )
 

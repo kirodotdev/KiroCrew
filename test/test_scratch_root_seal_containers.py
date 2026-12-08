@@ -68,9 +68,7 @@ def read_only_remounts(_floor_monkeypatch: pytest.MonkeyPatch) -> set[tuple[int,
     return read_back_read_only_remounts(_floor_monkeypatch)
 
 
-# --------------------------------------------------------------------------- #
 # A mask that contains the sealed root, placed before it or after it.
-# --------------------------------------------------------------------------- #
 
 
 def _settled(run: program.Launch) -> None:
@@ -382,9 +380,7 @@ def test_a_crew_file_leaf_after_a_linked_container_refuses_as_on_the_base(tmp_pa
     assert str(root) not in message
 
 
-# --------------------------------------------------------------------------- #
 # The last check: each sealed root is its sealed stand-in, its windows in place.
-# --------------------------------------------------------------------------- #
 
 
 @_LINUX_ONLY
@@ -723,9 +719,7 @@ class _NoRecursiveBindLibc(_MovingSealLibc):
         return super().bound(source, target, fstype, flags)
 
 
-# --------------------------------------------------------------------------- #
 # The operator's read-only layer over the root.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("backend", [BACKEND_NAMESPACE, BACKEND_SEATBELT])

@@ -11,8 +11,9 @@ import { effortLabel } from '../lib/effort'
 import { fmtList } from '../i18n/format'
 import type { CardAddition, CardChange } from '../api/cards'
 import { CardRow } from './kindBodies'
-import { useCardAuthor } from './cardAuthor'
+import { CARD_AUTHOR_DEFAULT, useCardAuthor } from './cardAuthor'
 import { fmtCardCron } from './scheduleText'
+import { toolMeta } from '../components/crew/toolMeta'
 
 /** Localized labels for the card fields the gateway names in `field`. */
 export const FIELD_LABELS: Record<string, () => string> = {
@@ -47,6 +48,10 @@ export const FIELD_LABELS: Record<string, () => string> = {
   workflow_command: () => i18nT('components.changeCards.field_workflow_command'),
   workflow_source: () => i18nT('components.changeCards.field_workflow_source'),
   workflow_diff: () => i18nT('components.changeCards.field_workflow_diff'),
+  hook_matcher: () => i18nT('components.changeCards.field_hook_matcher'),
+  hook_command: () => i18nT('components.changeCards.field_hook_command'),
+  hook_does: () => i18nT('components.changeCards.field_hook_does'),
+  hook_effect: () => i18nT('components.changeCards.field_hook_effect'),
 }
 
 /** The import rows whose text the crewmate reads every turn: shown whole, line breaks kept. */
@@ -164,6 +169,36 @@ function ScriptDiff({ diff }: { diff: string }) {
   )
 }
 
+/** Shell punctuation a long command may break after when no space is near. */
+const COMMAND_BREAK_AFTER = /([/|;&,=:(])/
+
+/** *line* with a break opportunity (`<wbr>`) after each shell punctuation mark. A
+ *  `<wbr>` adds no character, so copying the command gets exactly its text. */
+function commandBreaks(line: string) {
+  const parts = line.split(COMMAND_BREAK_AFTER)
+  return parts.map((part, i) => (i % 2 === 1 ? <span key={i}>{part}<wbr /></span> : part))
+}
+
+/** A hook card's command, wrapped: every character stays in view, a source line
+ *  keeps one number, and a wrapped part hangs two columns in so it reads as the
+ *  same line continuing, not a new one. A line wraps at spaces and after shell
+ *  punctuation first; it breaks inside a word only when one word is wider than the
+ *  line (`overflow-wrap: anywhere`). */
+function WrappedScriptBlock({ source }: { source: string }) {
+  return (
+    <pre data-testid="change-card-code" data-wrapped="" className="m-0 mt-1 rounded bg-bg-hover py-1 font-mono text-[12px] leading-4">
+      {source.split('\n').map((line, i) => (
+        <span key={i} data-testid="change-card-code-line" className="flex">
+          <span aria-hidden="true" data-testid="change-card-line-number" className="w-[5ch] shrink-0 select-none border-r border-border pr-1 text-right text-muted">
+            {i + 1}
+          </span>
+          <span data-testid="change-card-line-text" className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere] pl-[calc(0.5rem+2ch)] [text-indent:-2ch]">{line ? commandBreaks(line) : '\u00a0'}</span>
+        </span>
+      ))}
+    </pre>
+  )
+}
+
 /** A workflow card's whole script, one numbered row per source line, so how many
  *  lines there are and where each starts is read off the gutter, not the wrapping. */
 function ScriptBlock({ source }: { source: string }) {
@@ -276,10 +311,30 @@ export function changeLabel(c: CardChange): string {
   return (c.field && FIELD_LABELS[c.field]?.()) || c.label
 }
 
+/** A matcher made only of plain tool names, alone or joined by `|`. */
+const MATCHER_TOOL_NAMES = /^[\w@./-]+(\|[\w@./-]+)*$/
+/** KAS's name for the shell tool; it reads as the same tool as `execute_bash`. */
+const TOOL_ALIASES: Record<string, string> = { shell: 'execute_bash' }
+
+/** Plain tool names in the words the agent's Tools list uses ("Run shell commands"),
+ *  once each; an id with no such words (an MCP tool) stays as written. */
+function toolNamesInWords(matcher: string): string {
+  // Own keys only: a tool named `toString` must not read an inherited function.
+  const labels = matcher.split('|').map(id => toolMeta(Object.hasOwn(TOOL_ALIASES, id) ? TOOL_ALIASES[id] : id).label)
+  return fmtList([...new Set(labels)], { type: 'disjunction' })
+}
+
 /** A row's value as the Schedule page would show it: cron reads as a clock and
  *  days, plus the recurrence the card must always state. */
 function changeValue(c: CardChange, v: unknown): string {
   if (c.field === 'cron_expr' && typeof v === 'string') return fmtCardCron(v)
+  // What a hook does when it matches, from its event: the system's words, not the agent's.
+  // It names the card's own "Runs before" row, the steps it checks, not "the call".
+  if (c.field === 'hook_effect' && v === 'can_stop') return i18nT('components.changeCards.hook_effect_can_stop', { runs_before: i18nT('components.changeCards.field_hook_matcher') })
+  // A hook's empty matcher means it runs before every tool call.
+  if (c.field === 'hook_matcher' && v === '') return i18nT('components.changeCards.hook_matcher_all')
+  // Plain tool names read as the tools' own words, alternatives as "a or b", not as code.
+  if (c.field === 'hook_matcher' && typeof v === 'string' && MATCHER_TOOL_NAMES.test(v)) return toolNamesInWords(v)
   // A crewmate's own "may request tools" flag: on or off, never a raw boolean.
   if (c.field === 'dynamic_capabilities' && typeof v === 'boolean') return i18nT(v ? 'components.changeCards.tool_access_allowed' : 'components.changeCards.tool_access_not_allowed')
   // An effort level is a code identifier on the wire; "" is the inherit
@@ -398,8 +453,13 @@ export function isAddChange(c: CardChange): boolean {
 
 function ChangeRow({ c }: { c: CardChange }) {
   const showBefore = !isAddChange(c)
+  const author = useCardAuthor()
+  // The Does row is the proposing bot's own words, so it is labelled as theirs.
+  const label = c.field === 'hook_does'
+    ? (author !== CARD_AUTHOR_DEFAULT ? i18nT('components.changeCards.field_hook_does_named', { name: author }) : i18nT('components.changeCards.field_hook_does'))
+    : changeLabel(c)
   return (
-    <CardRow label={changeLabel(c)}>
+    <CardRow label={label}>
       {isListChange(c) ? (
         <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0" data-testid="change-card-items">
           {(c.add ?? []).map((v, j) => (
@@ -415,6 +475,8 @@ function ChangeRow({ c }: { c: CardChange }) {
         </ul>
       ) : c.field === 'workflow_diff' && typeof c.after === 'string' ? (
         <ScriptDiff diff={c.after} />
+      ) : c.field === 'hook_command' && typeof c.after === 'string' ? (
+        <WrappedScriptBlock source={c.after} />
       ) : c.field && CODE_FIELDS.has(c.field) && typeof c.after === 'string' ? (
         <ScriptBlock source={c.after} />
       ) : (c.before !== undefined || c.after !== undefined) && (

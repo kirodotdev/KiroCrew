@@ -21,10 +21,8 @@ import pytest
 from external_registry_helpers import _catalog_absent  # noqa: F401
 from external_registry_helpers import _explicit_registry_execution_admission  # noqa: F401
 
-# ---------------------------------------------------------------------------
 # Install-path confused-deputy defense: credential-free clone for entries whose
 # repo URL originates from an owner-configured EXTERNAL registry index.
-# ---------------------------------------------------------------------------
 
 
 class TestInstallPathCredentialPosture:
@@ -195,12 +193,10 @@ class TestInstallPathCredentialPosture:
         assert captured["mode"] == reg._context_clone_sandbox_mode(url)
 
 
-# ---------------------------------------------------------------------------
 # Same-repo credential carve-out (companion to confused-deputy defense).
 # When an index entry's effective clone URL is byte-identical to the owner-
 # configured registry repo URL, the clone uses owner credentials instead of
 # the anonymous+strict posture. Sibling repos on the same host stay anonymous.
-# ---------------------------------------------------------------------------
 
 
 class TestSameRepoCredentialCarveOut:

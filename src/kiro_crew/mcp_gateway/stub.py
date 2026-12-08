@@ -401,6 +401,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _BINARY_HASH_CAP_BYTES,
         _CONFIG_SNAPSHOT_PLACEHOLDER,
         _KIROCREW_MCP_SUBCOMMANDS,
+        _SCRIPT_SUFFIXES,
         _ancestor_pids,
         _binary_version,
         _crew_home,

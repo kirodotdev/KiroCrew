@@ -56,7 +56,7 @@ function Host() {
     <>
       <button data-testid="recycle" onClick={() => setMounted(m => !m)}>recycle</button>
       {mounted && (
-        <ToolCallLine message={toolMsg()} running={false} disclosure={disclosure[KEY]} disclosureKey={KEY} onDisclosureChange={setFor} />
+        <ToolCallLine message={toolMsg()} disclosure={disclosure[KEY]} disclosureKey={KEY} onDisclosureChange={setFor} />
       )}
     </>
   )

@@ -33,9 +33,7 @@ from kiro_crew.platform.governance import (
 )
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Policy signature verification (identity.signature) — mirrors admission
-# ──────────────────────────────────────────────────────────────────────────
 def _sign_policy(body: dict, secret: str) -> dict:
     """Return *body* with a valid ``identity.signature`` for its issuer."""
     signed = json.loads(json.dumps(body))  # deep copy; body may be reused

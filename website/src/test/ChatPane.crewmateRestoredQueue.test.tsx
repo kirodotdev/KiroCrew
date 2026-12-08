@@ -140,16 +140,18 @@ describe("a held queued message in a mate's chat", () => {
     await waitFor(() => expect(api.interruptSlot).toHaveBeenCalledWith(SLOT, 'held-1'))
   })
 
-  it('offers only Send now on a held entry whose row is already written', async () => {
+  it.each([[{ restored: true, held: true }, 0], [{ withdrawable: true }, 1]])('offers Send now on a written entry %o, and Cancel only on a sign-in put-back', async (mark, cancels) => {
     ;(api.chatSlotDetail as ReturnType<typeof vi.fn>).mockResolvedValue({
       messages: HISTORY, running: false, has_more: false, total: HISTORY.length,
-      queue: [{ id: 'held-1', content: 'held words', meta: { restored: true, held: true, written: true } }],
+      queue: [{ id: 'held-1', content: 'held words', meta: { written: true, ...mark } }],
     })
     const view = renderPane()
     const card = await view.findByTestId('queue-card')
     expect(within(card).getAllByLabelText('Send now')).toHaveLength(1)
     expect(within(card).queryByLabelText('Edit queued message')).toBeNull()
-    expect(within(card).queryByLabelText('Cancel queued message')).toBeNull()
+    expect(within(card).queryAllByLabelText('Cancel queued message')).toHaveLength(cancels)
+    if (cancels) fireEvent.click(within(card).getByLabelText('Cancel queued message'))
+    await waitFor(() => expect(api.cancelQueuedMessage).toHaveBeenCalledTimes(cancels))
   })
 
 

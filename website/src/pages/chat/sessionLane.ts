@@ -32,6 +32,8 @@ export interface LaneSlotFields {
   has_options?: boolean
   interrupted?: boolean
   running?: boolean
+  /** The turn `running` names still waits in fair admission: in flight, not started. */
+  admission_queued?: boolean
   subagents_running?: boolean
   queue_depth?: number
   /** Of those, the restored cards no drain starts: they wait for the person. */
@@ -79,12 +81,36 @@ export interface LaneExtras {
   crewApproval?: boolean
 }
 
+/** Whether a session's own turn is running now. The server keeps `running` true
+ *  for a turn that waits in fair admission (`admission_queued`); that turn has not
+ *  started, so every place that SHOWS running reads this, never `running` alone. */
+export function turnRunning(slot: { running?: boolean; admission_queued?: boolean } | undefined): boolean {
+  return !!slot?.running && !slot.admission_queued
+}
+
 /** Current execution that makes an older `interrupted` flag stale. Shared by
  *  the sidebar row and board lane so Resume and Working cannot disagree. An
  *  armed goal loop is deliberately excluded: it is future work, not execution. */
 export function hasLiveSessionWork(slot: LaneSlotFields, extras: LaneExtras = {}): boolean {
+  return !!slot.running || hasOtherLiveWork(slot, extras)
+}
+
+/** {@link hasLiveSessionWork} for a place that SHOWS the session as working: a
+ *  turn still waiting in fair admission is in flight, but not running. */
+export function hasRunningWork(slot: LaneSlotFields, extras: LaneExtras = {}): boolean {
+  return turnRunning(slot) || hasOtherLiveWork(slot, extras)
+}
+
+/** In flight only because its turn waits in fair admission: a reader of the
+ *  sidebar's wider running set (which keeps such a row active, In progress and
+ *  out of the stale fold) does not SHOW it as running. shortcut: a workflow or
+ *  loop on that same row is not known here, so it is not shown then either. */
+export function onlyWaitsForAdmission(slot: LaneSlotFields): boolean {
+  return !!slot.running && !!slot.admission_queued && !hasOtherLiveWork(slot, {})
+}
+
+function hasOtherLiveWork(slot: LaneSlotFields, extras: LaneExtras): boolean {
   return !!(
-    slot.running ||
     slot.subagents_running ||
     readyQueueDepth(slot) > 0 ||
     extras.workflowActive ||

@@ -26,13 +26,14 @@ request-derived labels are:
   * ``status_class``    — the HTTP status bucketed to ``1xx``..``5xx`` / ``other``.
 
 BOUNDED CARDINALITY (structural guarantee):
-  The set of route templates is captured ONCE at server-build time from the
-  registered route table (:func:`collect_route_templates`). At request time
+  The set of route templates is captured ONCE from the registered route table
+  (:func:`collect_route_templates`); the gateway's middleware does it lazily, on
+  its first request, once every route is registered. At request time
   :func:`route_template` returns a template ONLY IF it is in that frozen set;
   anything else — an unmatched 404 (aiohttp ``SystemRoute``), or a route added
   after capture — collapses to the single sentinel :data:`UNKNOWN_ROUTE`.
   Therefore the number of distinct ``route_template`` label values is bounded by
-  ``len(known_templates) + 1``, a constant fixed at startup that CANNOT grow with
+  ``len(known_templates) + 1``, a constant fixed at capture that CANNOT grow with
   traffic. Combined with the fixed ``method`` allowlist (<= 8) and the fixed
   ``status_class`` domain (6), total series for the request histogram are bounded
   by ``(len(known_templates) + 1) * 8 * 6`` — no unbounded label can ever leak in.
@@ -59,9 +60,9 @@ logger = logging.getLogger(__name__)
 BOOT_METRIC = "kirocrew.gateway.boot.duration"
 REQUEST_METRIC = "kirocrew.gateway.request.duration"
 
-# Sentinel for any request that does NOT match a route template known at
-# server-build time. Keeping ONE sentinel (never the raw path) is what bounds
-# the ``route_template`` label cardinality.
+# Sentinel for any request that does NOT match a route template in the captured
+# set. Keeping ONE sentinel (never the raw path) is what bounds the
+# ``route_template`` label cardinality.
 UNKNOWN_ROUTE = "__unknown__"
 
 # Fixed HTTP-verb allowlist. Any other/forged method clamps to ``OTHER`` so the
@@ -97,9 +98,9 @@ def collect_route_templates(app: "web.Application") -> FrozenSet[str]:
 
     Enumerates the router's resources and reads each ``resource.canonical`` —
     the template form (``/api/artifacts/{slug}``), never a concrete path. Call
-    this AFTER all routes are registered (just before assembling the middleware
-    chain) so the returned frozen set is the complete, bounded universe of
-    templates the per-route latency middleware is allowed to emit.
+    this AFTER all routes are registered (the middleware's lazy path calls it on
+    the first request) so the returned frozen set is the complete, bounded
+    universe of templates the per-route latency middleware is allowed to emit.
     """
     templates: set[str] = set()
     try:
@@ -118,10 +119,11 @@ def route_template(
     """Return the request's matched route TEMPLATE, or :data:`UNKNOWN_ROUTE`.
 
     The template is taken from the matched route's ``resource.canonical`` and is
-    returned ONLY when it is a member of *known* (the set captured at build
-    time). Unmatched requests (aiohttp ``SystemRoute`` → no resource) and any
-    template not in *known* map to the single sentinel. This is the mechanism
-    that bounds the ``route_template`` label domain to ``len(known) + 1``.
+    returned ONLY when it is a member of *known* (the set
+    :func:`collect_route_templates` captured). Unmatched requests (aiohttp
+    ``SystemRoute`` → no resource) and any template not in *known* map to the
+    single sentinel. This is the mechanism that bounds the ``route_template``
+    label domain to ``len(known) + 1``.
     """
     try:
         match_info = request.match_info

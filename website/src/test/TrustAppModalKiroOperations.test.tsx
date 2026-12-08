@@ -97,6 +97,33 @@ describe('Kiro operations on the app page', () => {
     expect(stagedGrantsOf(mixed).firstKiroApproval).toBe(false)
   })
 
+  it('reads only never-approved install-held families as a first approval', () => {
+    const first = {
+      name: 'widgets',
+      approvedGrants: { api: ['/api/browser/media'], events: [] },
+      manifest: { permissions: { api: ['/api/browser/media'], bots: ['read'] } },
+      browserGrant: { approved: [], staged: ['view'], preview: false },
+      browserSitesGrant: { approved: [], staged: ['https://a.example/x'] },
+    } as unknown as AppInfo
+    expect(stagedGrantsOf(first).firstApproval).toBe(true)
+    const approvedBefore = { ...first, browserSitesGrant: { approved: ['https://a.example/y'], staged: ['https://a.example/x'] } } as unknown as AppInfo
+    expect(stagedGrantsOf(approvedBefore).firstApproval).toBe(false)
+    const botApproved = { ...first, approvedGrants: { api: ['/api/browser/media'], events: [], bots: ['read'] }, manifest: { permissions: { bots: ['read', 'write'] } } } as unknown as AppInfo
+    expect(stagedGrantsOf(botApproved).firstApproval).toBe(false)
+    const widened = { ...first, approvedGrants: { api: [], events: [] } } as unknown as AppInfo
+    expect(stagedGrantsOf(widened).firstApproval).toBe(false)
+    const flag = { ...first, slackGrant: { approved: false, staged: true } } as unknown as AppInfo
+    expect(stagedGrantsOf(flag).firstApproval).toBe(false)
+    const tool = (name: string) => ({ name, description: name, entry: `${name}@d1` })
+    const toolTurnedOff = { ...first, agentToolsGrant: { approved: [], staged: [tool('b')], revoked: [tool('a')] } } as unknown as AppInfo
+    expect(stagedGrantsOf(toolTurnedOff).firstApproval).toBe(false)
+    expect(stagedGrantsOf({ ...toolTurnedOff, agentToolsGrant: { approved: [], staged: [tool('b')] } } as unknown as AppInfo).firstApproval).toBe(true)
+    // An install approves the tools its card listed: they are no earlier approval of the rest.
+    expect(stagedGrantsOf({ ...first, agentToolsGrant: { approved: [tool('a')], staged: [] } } as unknown as AppInfo).firstApproval).toBe(true)
+    expect(stagedGrantsOf({ ...first, agentToolsGrant: { approved: [tool('a')], staged: [tool('b')] } } as unknown as AppInfo).firstApproval).toBe(false)
+    expect(stagedGrantsOf({ name: 'widgets' } as unknown as AppInfo).firstApproval).toBe(false)
+  })
+
   it('holds nothing back once every name is approved', () => {
     const app = { name: 'widgets', kiroOperationsGrant: { approved: ['GetWidget'], staged: [] } } as unknown as AppInfo
     expect(stagedGrantsOf(app).hasStagedGrants).toBe(false)

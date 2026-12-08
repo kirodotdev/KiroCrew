@@ -223,6 +223,9 @@ def _revision_pin(revision: AgentsDirRevision) -> bytes:
 
 
 T = TypeVar("T")
+# One walk of an agents directory: (directory, revision pin, the key it answers,
+# or ``None`` for the prefill that answers every key).
+_Walk = tuple[str, bytes, str | None]
 
 
 class AgentsDirMemo(Generic[T]):
@@ -246,14 +249,53 @@ class AgentsDirMemo(Generic[T]):
     revision, so stored answers stop matching without the memo being told.
 
     The stored object itself is returned, so a caller that may mutate it must
-    copy (the KAS projection deep-copies). Two threads missing at once compute
-    the same answer redundantly. The lock guards the dict only.
+    copy (the KAS projection deep-copies). Threads missing at once under one
+    revision share one walk: the first runs the prefill (or ``compute`` for its
+    key) and the rest wait for it, then read what it stored. When it stored
+    nothing (it raised, or the directory moved under it), a reader that waited
+    on the prefill goes on to its key's own walk and one that waited on a key's
+    walk computes for itself. So ``compute`` and ``prefill`` must never call
+    back into the same memo. The lock guards the dicts only.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         # dir -> (revision pin, answers, whether a prefill already ran under the pin).
         self._answers: dict[str, tuple[bytes, dict[str, T], bool]] = {}
+        # The walks running now -> set when that walk ends.
+        self._walks: dict[_Walk, threading.Event] = {}
+
+    def _join(
+        self, dir_key: str, pin: bytes, key: str, use_prefill: bool
+    ) -> tuple[list[T], _Walk, threading.Event | None]:
+        """Under one hold of the lock: ``[answer]`` when *key* is stored under *pin*.
+
+        Otherwise the walk that answers *key* (the prefill while none has run
+        under *pin* and *use_prefill* holds, else *key*'s own) and the event of
+        that walk when another thread runs it, or ``None`` when this thread now
+        runs it and must end it with :meth:`_end_walk`. A walk stores before it
+        ends, so a reader finding no walk running never misses its answer.
+        """
+        with self._lock:
+            current = self._current_locked(dir_key, pin)
+            if current is not None and key in current[0]:
+                return [current[0][key]], (dir_key, pin, key), None
+            prefilled = current is not None and current[1]
+            walk: _Walk = (dir_key, pin, None if use_prefill and not prefilled else key)
+            running = self._walks.get(walk)
+            if running is None:
+                self._walks[walk] = threading.Event()
+            return [], walk, running
+
+    def _current_locked(self, dir_key: str, pin: bytes) -> tuple[dict[str, T], bool] | None:
+        """The answers stored under *pin* and whether a prefill ran; the caller holds the lock."""
+        cached = self._answers.get(dir_key)
+        return None if cached is None or cached[0] != pin else (cached[1], cached[2])
+
+    def _end_walk(self, walk: _Walk) -> None:
+        with self._lock:
+            ended = self._walks.pop(walk)
+        ended.set()
 
     def get(
         self,
@@ -281,30 +323,48 @@ class AgentsDirMemo(Generic[T]):
         if revision is None:
             return compute()
         pin = _revision_pin(revision)
-        prefilled = False
-        with self._lock:
-            cached = self._answers.get(dir_key)
-            if cached is not None and cached[0] == pin:
-                if key in cached[1]:
-                    return cached[1][key]
-                prefilled = cached[2]
-        if prefill is not None and not prefilled:
-            found = self._prefill(agents_dir, dir_key, key, revision, pin, prefill)
-            if found is not None and key in found:
-                return found[key]
-        answer = compute()
-        if agents_dir_revision(agents_dir) != revision:
+        use_prefill = prefill is not None
+        # At most two rounds: the prefill's walk, then *key*'s own.
+        while True:
+            stored, walk, running = self._join(dir_key, pin, key, use_prefill)
+            if stored:
+                return stored[0]
+            if running is not None:
+                running.wait()
+                if walk[2] is not None:
+                    with self._lock:
+                        current = self._current_locked(dir_key, pin)
+                    if current is not None and key in current[0]:
+                        return current[0][key]
+                    # *key*'s own walk stored nothing: it raised, or the directory moved.
+                    return compute()
+                use_prefill = False
+            elif walk[2] is None and prefill is not None:
+                try:
+                    found = self._prefill(agents_dir, dir_key, key, revision, pin, prefill)
+                finally:
+                    self._end_walk(walk)
+                if found is not None and key in found:
+                    return found[key]
+                use_prefill = False
+            else:
+                break
+        try:
+            answer = compute()
+            if agents_dir_revision(agents_dir) != revision:
+                return answer
+            with self._lock:
+                cached = self._answers.get(dir_key)
+                if cached is None or cached[0] != pin:
+                    cached = (pin, {}, False)
+                    self._answers[dir_key] = cached
+                answers = cached[1]
+                if len(answers) >= _AGENTS_DIR_MEMO_MAX_KEYS:
+                    answers.clear()
+                answers[key] = answer
             return answer
-        with self._lock:
-            cached = self._answers.get(dir_key)
-            if cached is None or cached[0] != pin:
-                cached = (pin, {}, False)
-                self._answers[dir_key] = cached
-            answers = cached[1]
-            if len(answers) >= _AGENTS_DIR_MEMO_MAX_KEYS:
-                answers.clear()
-            answers[key] = answer
-        return answer
+        finally:
+            self._end_walk(walk)
 
     def _prefill(
         self,

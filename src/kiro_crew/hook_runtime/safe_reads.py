@@ -630,9 +630,13 @@ def safe_read_file_bytes_nolink(
 
 
 def safe_read_prefix(
-    raw: str, n: int, *, refuse: Callable[[str], bool] | None = None
+    raw: str,
+    n: int,
+    *,
+    refuse: Callable[[str], bool] | None = None,
+    canonical_gate: bool = False,
 ) -> bytes | None:
-    """Read the first *n* bytes of a file through is_sensitive_path enforcement.
+    """Read the first *n* bytes of a file through the sensitive-path gate.
 
     Like :func:`safe_read_file_bytes` but reads only a bounded prefix, for
     magic-byte / format sniffing of large binaries that exceed
@@ -648,11 +652,19 @@ def safe_read_prefix(
     open, so a caller's own fence judges the file actually read, never an
     earlier resolution a link swap could have moved.
 
+    *canonical_gate* judges the realpath this function computes and the opened
+    descriptor's kernel path with :func:`security.is_sensitive_canonical_path`,
+    as :func:`safe_read_file_bytes_nolink` does.
+
     Returns up to *n* bytes, or None if the path is rejected or unreadable.
     """
     if n <= 0:
         return b""
-    path = validate_file_path(raw)
+    # As in validate_file_path, the keyword is passed only when set.
+    if canonical_gate:
+        path = validate_file_path(raw, canonical_gate=True)
+    else:
+        path = validate_file_path(raw)
     if path is None:
         return None
     try:
@@ -660,7 +672,11 @@ def safe_read_prefix(
     except OSError:
         return None
     try:
-        if not _opened_file_matches_validated_path(fd, path):
+        if canonical_gate:
+            matched = _opened_file_matches_validated_path(fd, path, canonical_gate=True)
+        else:
+            matched = _opened_file_matches_validated_path(fd, path)
+        if not matched:
             return None
         if refuse is not None:
             opened = _fd_real_path(fd)

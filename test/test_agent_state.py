@@ -264,9 +264,7 @@ def test_strict_get_fork_info_surfaces_corruption_while_lenient_degrades(monkeyp
         agent_state.get_fork_info("any", strict=True)
 
 
-# --------------------------------------------------------------------------- #
 # managed_digest -- the installer-recorded ownership record.
-# --------------------------------------------------------------------------- #
 
 
 def test_spec_digest_matches_the_bytes_the_installer_writes():
@@ -319,10 +317,8 @@ def test_strict_get_managed_digest_surfaces_corruption_while_lenient_degrades(
         agent_state.get_managed_digest("any", strict=True)
 
 
-# --------------------------------------------------------------------------- #
 # Two-phase managed-write digest: the file reproduces one of the two
 # recorded digests at every instant, so a crash never freezes a managed spec.
-# --------------------------------------------------------------------------- #
 
 
 def test_managed_digest_matches_finalized_or_pending():

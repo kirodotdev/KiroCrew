@@ -103,3 +103,32 @@ describe('WebPreviewPanelNativeSurface', () => {
     expect(annotate.removeAnnotation).toHaveBeenCalledWith(2)
   })
 })
+
+// The IME Enter guard on the note editor (remedy catalogue: ImeEnterGuardSites.test.tsx).
+// The plain Enter and Escape controls are the note editor test above.
+describe('WebPreviewPanelNativeSurface note editor and IME Enter', () => {
+  function renderNote() {
+    const annotate = annotateState({ editing: { id: 1, text: '日本' } })
+    render(<Harness annotate={annotate} commitNative={vi.fn()} />)
+    return { input: screen.getByTestId('browser-annotation-note-input'), annotate }
+  }
+
+  it('leaves a mid-composition Enter to the IME and does not commit the note', () => {
+    const { input, annotate } = renderNote()
+    fireEvent.compositionStart(input)
+    const defaultNotPrevented = fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    expect(annotate.commitNote).not.toHaveBeenCalled()
+    expect(defaultNotPrevented).toBe(true)
+  })
+
+  it('does NOT commit the note on the committing Enter in the post-composition window', () => {
+    const { input, annotate } = renderNote()
+    // WebKit shape: compositionend already fired, native isComposing is false.
+    fireEvent.compositionStart(input)
+    fireEvent.compositionEnd(input, { data: '日本' })
+    const defaultNotPrevented = fireEvent.keyDown(input, { key: 'Enter' })
+    expect(annotate.commitNote).not.toHaveBeenCalled()
+    // The declined key is still consumed, as claimEnter owns both halves.
+    expect(defaultNotPrevented).toBe(false)
+  })
+})

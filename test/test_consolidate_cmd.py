@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from kind_label_helpers import label_answer
 
 
 def _draining(mock_log):
@@ -697,11 +698,15 @@ def _consolidate_with_reply(key: str, reply: dict) -> None:
     with history_mod.allow_on_loop_persist():
         log.append(key, "user", "Always run the linter before you commit.")
         log.append(key, "assistant", "Understood.")
+
+    async def answer(prompt: str, **_: object) -> dict:
+        return label_answer(prompt) or reply
+
     with (
         patch("kiro_crew.cli.sel"),
         patch("kiro_crew.cli.SessionManager"),
         patch("kiro_crew.cli.build_provider_factory"),
-        patch.object(HistoryConsolidator, "_call_llm", AsyncMock(return_value=reply)),
+        patch.object(HistoryConsolidator, "_call_llm", AsyncMock(side_effect=answer)),
     ):
         _consolidate_cmd(argparse.Namespace(session_key=key, consolidate_all=False))
 

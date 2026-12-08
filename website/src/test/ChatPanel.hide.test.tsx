@@ -2,7 +2,8 @@
  * `ChatPanel`'s `hide={['followUps']}` on the real chat page: the follow-up
  * chips and the composer's Tab suggestion of the first option are not mounted
  * under the panel's hide context, and both show without it. The reply that
- * carries the options is still drawn, so the app can read them itself.
+ * carries the options is still drawn, so the app can read them itself. The same
+ * real page also tells a panel's `onStatus` listener which messages it drew.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { ReactNode } from 'react'
@@ -18,6 +19,7 @@ import chatReducer from '../store/chatSlice'
 import dashboardReducer from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 import { ChatPanelHideContext } from '../app-sdk/chatPanelHideContext'
+import { ChatPanelTranscriptContext } from '../app-sdk/chatPanelTranscriptContext'
 import type { ChatPanelHideKey } from '../app-sdk/chatEmbedHide'
 
 vi.mock('react-virtuoso', () => ({
@@ -65,6 +67,34 @@ vi.mock('../components/MarkdownPanel', () => ({ default: () => null }))
 vi.mock('../pages/chat/ActivityViewer', () => ({ default: () => null }))
 vi.mock('../components/DetailPanel', () => ({ default: () => null }))
 vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ({ subscribeLogs: () => {} }) }))
+// Split View's grid draws its own panes; the single-chat transcript is what is checked.
+vi.mock('../components/SessionGridView', () => ({ default: () => <div data-testid="session-grid" /> }))
+// Holds the virtualizer's restore gate up, as a reading-position restore does while
+// the transcript waits hidden behind its skeleton.
+const restoring = vi.hoisted(() => ({ on: false }))
+vi.mock('../hooks/virtualizer/useVirtualChat', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../hooks/virtualizer/useVirtualChat')>()
+  return {
+    ...real,
+    useVirtualChat: (...args: Parameters<typeof real.useVirtualChat>) => {
+      const virt = real.useVirtualChat(...args)
+      return restoring.on ? { ...virt, restoreGate: true } : virt
+    },
+  }
+})
+// The page's Split View setter, captured so a test can enter Split View.
+const splitControl = vi.hoisted(() => ({ set: undefined as ((on: boolean) => void) | undefined }))
+vi.mock('../pages/chat/page/activeSlotState', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../pages/chat/page/activeSlotState')>()
+  return {
+    ...real,
+    useActiveSlotState: (...args: Parameters<typeof real.useActiveSlotState>) => {
+      const state = real.useActiveSlotState(...args)
+      splitControl.set = state.setSplitMode
+      return state
+    },
+  }
+})
 
 Object.defineProperty(window, 'matchMedia', {
   writable: true,
@@ -97,11 +127,16 @@ function makeStore() {
   })
 }
 
-async function renderChat(hide?: readonly ChatPanelHideKey[]) {
+async function renderChat(
+  hide?: readonly ChatPanelHideKey[],
+  report?: (messages: readonly unknown[] | null) => void,
+  embedMode: 'chat' | undefined = 'chat',
+) {
   const store = makeStore()
   vi.spyOn(appStore, 'getState').mockImplementation(store.getState)
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const page = <MemoryRouter><ChatPage embedded embedMode="chat" noUrlSync /></MemoryRouter>
+  const chat = <MemoryRouter><ChatPage embedded embedMode={embedMode} noUrlSync={embedMode ? true : undefined} /></MemoryRouter>
+  const page = report ? <ChatPanelTranscriptContext.Provider value={report}>{chat}</ChatPanelTranscriptContext.Provider> : chat
   await act(async () => {
     render(
       <QueryClientProvider client={qc}>
@@ -139,5 +174,44 @@ describe('ChatPanel hide on the full chat', { timeout: 20_000 }, () => {
     expect(screen.queryByRole('button', { name: 'Deploy' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Roll back' })).toBeNull()
     expect(input.placeholder).not.toContain('Deploy')
+  })
+
+  it("tells the panel's onStatus the messages its rows were drawn from", async () => {
+    const report = vi.fn()
+    await renderChat(undefined, report)
+    await waitFor(() => expect(report).toHaveBeenLastCalledWith([expect.objectContaining({ content: ASSISTANT.content })]))
+  })
+
+  it('reports no drawn rows while a restore hides the transcript', async () => {
+    restoring.on = true
+    try {
+      const report = vi.fn()
+      await renderChat(undefined, report)
+      expect(screen.getByText(/Ready to proceed\./)).toBeTruthy()
+      expect(report).toHaveBeenCalled()
+      expect(report).toHaveBeenLastCalledWith(null)
+      expect(report).not.toHaveBeenCalledWith(expect.any(Array))
+    } finally {
+      restoring.on = false
+    }
+  })
+
+  it('reports no drawn rows once Split View replaces the single-chat transcript', async () => {
+    const { api } = await import('../api/client')
+    const config = vi.mocked(api.dashboardConfig)
+    config.mockResolvedValue({ quick_send: false, decisions_enabled: false, session_grid: true } as never)
+    try {
+      const report = vi.fn()
+      // A panel without conversationOnly mounts the page with its own chrome, Split View included.
+      await renderChat(undefined, report, undefined)
+      await waitFor(() => expect(report).toHaveBeenLastCalledWith([expect.objectContaining({ content: ASSISTANT.content })]))
+      await waitFor(() => expect(config).toHaveBeenCalled())
+      // Entering Split View, as the title bar's Split control does.
+      await act(async () => { splitControl.set?.(true) })
+      expect(await screen.findByTestId('session-grid')).toBeTruthy()
+      expect(report).toHaveBeenLastCalledWith(null)
+    } finally {
+      config.mockResolvedValue({ quick_send: false, decisions_enabled: false } as never)
+    }
   })
 })

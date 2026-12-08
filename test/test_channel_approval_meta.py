@@ -340,9 +340,7 @@ def test_serialize_round_trips_meta_and_tolerates_its_absence():
     assert by_id["m1"].to_dict() == with_meta.to_dict()
 
 
-# --------------------------------------------------------------------------- #
 # How long an unanswered card waits: agent.tool_approval_timeout_secs, capped
-# --------------------------------------------------------------------------- #
 #
 # The window comes out of a real config.json, written the way the gateway writes
 # one. ``KiroCrewConfig.save()`` publishes every field, so a config nobody edited

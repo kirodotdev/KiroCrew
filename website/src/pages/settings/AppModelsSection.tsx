@@ -139,7 +139,7 @@ export function AppModelsSection({ index }: { index?: number }) {
 
   return (
     <div className="mt-8" data-testid="app-models-section">
-      <SettingsGroupHeader title={i18nT('pages.settings.appModels.title')} description={i18nT('pages.settings.appModels.description')} />
+      <SettingsGroupHeader title={i18nT('pages.settings.appModels.title')} />
       {/* No hand-off: this group mounts inside ChatPanel, whose `localRoleOther` /
           `localBudget` / `localKeepChars` drafts stay mounted while the Model page
           is open, so the agent-chat navigation would discard them. A refused save

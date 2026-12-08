@@ -111,7 +111,7 @@ def wait(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     Everything that decides HOW to sleep runs here, on the worker; the sleep
     itself is a :class:`_WaitStep` the dispatch loop times, so a thousand
     parked sessions cost no thread (see ``mcp_shared.DeferredTool``). Each step
-    is one keepalive POST, at most once per ``_ping_secs``.
+    is one keepalive POST, at most once per ``ping_secs``.
     """
     args = validate_tool_args(args, WAIT_SCHEMA)
 

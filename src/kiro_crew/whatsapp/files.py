@@ -21,11 +21,12 @@ then split what remains: a reference cut in half by the length splitter leaves
 half a markdown link in each chunk, which no later pass recognises and the user
 reads as broken markup.
 
-**A planned file must be decodable, because the transport decodes it.**
-``neonize``'s image build opens the bytes with Pillow to make a thumbnail before
-it uploads anything, so bytes that sniff as a raster yet cannot be decoded (a
-truncated PNG is the common case) raise inside the send and cost the whole
-message rather than one picture. The plan screens those out first, through the
+**A planned file must be decodable, because the send does not check.** The send
+uploads whatever bytes it is handed: its preview build
+(``whatsapp.client._image_thumbnail``) gives up without raising on bytes Pillow
+cannot read, so bytes that sniff as a raster yet whose header cannot be read (a
+write cut off before the header ends) would go out as a broken picture, and the
+reply would never mention it. The plan screens those out first, through the
 memoized Pillow handle in :mod:`kiro_crew.imaging`, and the refusal is spoken by
 :func:`rejection_note`, so the user still learns which picture is missing and
 why. Pillow is never imported at this module's top: ``whatsapp`` is reachable
@@ -77,10 +78,10 @@ WHATSAPP_MAX_TOTAL_UPLOAD_BYTES = 16 * 1024 * 1024
 
 #: Source pixels (width x height) an uploaded image may have. A chosen ceiling,
 #: not a sourced platform limit, and a CPU/memory bound rather than a size
-#: preference: ``neonize`` fully decodes the raster and rescales it to a thumbnail
-#: before uploading, at roughly 4 bytes per source pixel. 40M pixels clears any
-#: real screenshot or camera frame while keeping that decode off the order of a
-#: gigabyte.
+#: preference: the send's preview build decodes the raster on a worker thread and
+#: rescales it to a thumbnail before uploading, at up to roughly 4 bytes per source
+#: pixel. 40M pixels clears any real screenshot or camera frame while keeping that
+#: decode off the order of a gigabyte.
 WHATSAPP_MAX_IMAGE_PIXELS = 40_000_000
 
 #: Refusals named individually in :func:`rejection_note`. The note rides in the
@@ -151,9 +152,10 @@ def _decode_refusal(file: OutboundFile) -> Rejection | None:
     the decode it prevents.
     """
     if not pil_available():
-        # Nothing is verifiable without Pillow, and the transport's own image
-        # build needs Pillow too: on a hand-stripped install let that send fail
-        # loudly rather than refuse every picture here for an unrelated reason.
+        # Nothing is verifiable without Pillow, but the send does not need it:
+        # its preview build degrades to no preview. On a hand-stripped install
+        # every picture goes out unscreened rather than each being refused here
+        # for an unrelated reason.
         return None
     dims = image_dimensions(file.data)
     if dims is None:
@@ -174,8 +176,10 @@ def _plan_from(result: ExtractResult) -> UploadPlan:
     is the one thing the shared module warns against doing after extraction. It
     is not the silent drop that warning is about: the refusal is carried in
     :attr:`UploadPlan.rejections` and named in :func:`rejection_note`, so the user
-    is told which file is missing. The alternative is worse, because the decode
-    happens inside the transport and takes the whole reply down with it.
+    is told which file is missing. The alternative is worse, because the send
+    screens nothing: an undecodable picture would go out broken, with no word in
+    the reply, and an oversized one would cost the preview decode that
+    :data:`WHATSAPP_MAX_IMAGE_PIXELS` bounds.
     """
     files: list[OutboundFile] = []
     rejections = list(result.rejections)

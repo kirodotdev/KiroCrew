@@ -19,6 +19,7 @@ from git_maintenance_helpers import git_maintenance_off_entries
 
 from conftest import make_dir_link
 from kiro_crew import cli_doctor, extras
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 class TestPathLauncherOwnership:
@@ -703,6 +704,7 @@ class TestSourceCheckout:
                 text=True,
                 encoding="utf-8",
                 cwd=tmp_path,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         git("init", "-q", "-b", "main", str(upstream))

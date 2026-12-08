@@ -23,9 +23,7 @@ _clear_module_caches = ws_event_scoping_helpers._clear_module_caches
 _clear_ws_scope_module_caches = ws_event_scoping_helpers._clear_ws_scope_module_caches
 
 
-# ---------------------------------------------------------------------------
 # Helpers
-# ---------------------------------------------------------------------------
 
 
 def _chat_handler_source() -> str:
@@ -48,10 +46,8 @@ def _state_source() -> str:
     return "\n".join(path.read_text(encoding="utf-8") for path in [facade, *owners])
 
 
-# ---------------------------------------------------------------------------
 # _origin persistence — cron/system slots must survive a restart with the
 # correct origin so the WS scope gate doesn't mis-classify them.
-# ---------------------------------------------------------------------------
 
 
 class TestOriginPersistence:
@@ -209,10 +205,8 @@ class TestOriginPersistence:
         )
 
 
-# ---------------------------------------------------------------------------
 # Positive is_dashboard_user flag from token_auth — a token that does not
 # come through the auth middleware (or fails it) MUST NOT bypass the gate.
-# ---------------------------------------------------------------------------
 
 
 class TestAuthMiddlewareIsDashboardUser:
@@ -255,10 +249,8 @@ class TestAuthMiddlewareIsDashboardUser:
         assert state._ws_client_allowed(ws, "totally_unknown_event", {}) is False
 
 
-# ---------------------------------------------------------------------------
 # Missing _origin fails closed — a slot without the attribute must not be
 # treated as USER by default.
-# ---------------------------------------------------------------------------
 
 
 class TestMissingOriginFailsClosed:
@@ -304,9 +296,7 @@ class TestMissingOriginFailsClosed:
         )
 
 
-# ---------------------------------------------------------------------------
 # Write-side origin: an undeclared slot must NOT be called USER
-# ---------------------------------------------------------------------------
 
 
 class TestUntaggedOriginIsNotUser:

@@ -92,6 +92,57 @@ _FAILURE_TEXT = {
     "profile_lookup_failed": "The Kiro profile lookup failed. Run the command again.",
 }
 
+#: The whole line for a rate-limited profile lookup, with no "sign-in failed"
+#: around it: the browser approval worked and only a later step was refused.
+#: ``{detail}`` is what Kiro answered, as on the other lookup lines.
+_THROTTLED_LINE = (
+    "Sign-in not finished: Kiro answered too many requests{detail}. Nothing is "
+    "wrong with your account. Run this command again later; it asks for a new "
+    "approval."
+)
+
+#: The whole line for a profile lookup Kiro answered and that could not be used,
+#: by the class of its HTTP status. ``{detail}`` is the status and, when the answer
+#: named one, the error type.
+_REFUSAL_LINE = {
+    4: (
+        "Sign-in not finished. Kiro accepted the approval, then refused to list your "
+        "profiles ({detail})."
+    ),
+    5: (
+        "Sign-in not finished. Kiro accepted the approval, then answered the profile "
+        "lookup with an error ({detail})."
+    ),
+    2: (
+        "Sign-in not finished. Kiro accepted the approval, but its list of profiles "
+        "could not be read ({detail})."
+    ),
+}
+
+
+def _refusal_detail(refusal: object) -> str:
+    """``HTTP <status>[, <type>]`` for a lookup's ``refusal``; ``""`` when it names no status."""
+    if not isinstance(refusal, dict) or not isinstance(refusal.get("status"), int):
+        return ""
+    status = refusal["status"]
+    kind = refusal.get("type")
+    return f"HTTP {status}, {kind}" if isinstance(kind, str) and kind else f"HTTP {status}"
+
+
+def _throttled_line(refusal: object) -> str:
+    """The line for a rate-limited lookup, with what Kiro answered when it said."""
+    detail = _refusal_detail(refusal)
+    return _THROTTLED_LINE.format(detail=f" ({detail})" if detail else "")
+
+
+def _refusal_line(refusal: object) -> str:
+    """The line for a failed lookup's ``refusal``; ``""`` when there is none to show."""
+    detail = _refusal_detail(refusal)
+    if not detail or not isinstance(refusal, dict):
+        return ""
+    line = _REFUSAL_LINE.get(refusal["status"] // 100)
+    return line.format(detail=detail) if line else ""
+
 
 def add_kas_login_parsers(sub: Any) -> None:
     """Attach ``login`` / ``whoami`` / ``logout`` / ``route`` to the ``kas`` subparsers."""
@@ -437,8 +488,15 @@ async def _run_device_login(
                 )
                 return 1
             code = result.get("code") or "error"
+            line = ""
+            if code == "profile_lookup_throttled":
+                line = _throttled_line(result.get("refusal"))
+            elif code == "profile_lookup_failed":
+                line = _refusal_line(result.get("refusal"))
             plain = _FAILURE_TEXT.get(code)
-            if plain:
+            if line:
+                print(line, file=sys.stderr)
+            elif plain:
                 print(f"❌ sign-in failed. {plain} Nothing was stored.", file=sys.stderr)
             else:
                 print(f"❌ sign-in failed ({code}); nothing was stored.", file=sys.stderr)

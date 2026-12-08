@@ -39,7 +39,8 @@
   "permissions": {
     "api": [
       "/api/apps/aws-control",
-      "/api/apps/aws-control/*"
+      "/api/apps/aws-control/*",
+      "=/api/aws/consent"
     ],
     "storage": true,
     "network": true,

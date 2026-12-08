@@ -159,11 +159,11 @@ describe('McpTab needs_auth status', () => {
     // the two facts that make the badge honest instead of alarming.
     expect(hint).toContain('atlassian')
     expect(hint).toContain('Kiro CLI')
-    expect(hint).toMatch(/cannot see the authorization/)
+    expect(hint).toMatch(/can't check it/)
     expect(badge).not.toHaveAttribute('title')
 
     fireEvent.click(trigger)
-    expect(await screen.findByText(/cannot see the authorization/i)).toBeInTheDocument()
+    expect(await screen.findByText(/can't check it/i)).toBeInTheDocument()
   })
 
   /**

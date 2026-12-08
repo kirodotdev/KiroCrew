@@ -930,7 +930,7 @@ class TestGatewayAttachmentNormalization:
 
         class _Content:
             async def iter_chunked(self, size: int) -> Any:
-                assert size == 8192
+                assert size == 65536
                 yield b"first"
                 yield b"second"
 

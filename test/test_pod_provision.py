@@ -289,7 +289,7 @@ class TestProvisionBuildPaths:
     ) -> None:
         """A DANGLING link at `static/dist` must be replaced, not tripped over.
 
-        `frontend._ensure_tree_dist` makes it with `platform_compat.symlink_or_junction`,
+        `frontend._point_static_dist_at` makes it with `platform_compat.symlink_or_junction`,
         a junction on unelevated Windows. A dangling junction is False for
         `is_symlink()`, `is_file()` and `is_dir()`, so `shutil.copytree` would raise
         `FileExistsError [WinError 183]`. The test uses the same helper.

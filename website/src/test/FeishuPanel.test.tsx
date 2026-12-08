@@ -23,6 +23,8 @@ vi.mock('../api/client', () => ({
     // it reads the same mocks, so its own shape is set per test.
     getWeComConfig: mocks.getConfig,
     saveWeComConfig: mocks.saveConfig,
+    // The card's desktop restart asks what is running first; nothing is, here.
+    confirmRestartIfWorkRunning: vi.fn(async () => {}),
   },
 }))
 

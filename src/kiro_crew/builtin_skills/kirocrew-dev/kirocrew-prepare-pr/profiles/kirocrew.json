@@ -59,6 +59,7 @@
     "python3 scripts/check_per_file_coverage.py --test",
     "python3 scripts/verify_vendor_manifest.py",
     "uv tool run --quiet --from \"cfn-lint==1.22.3\" cfn-lint src/kiro_crew/deploy/skills/artifact-deploy/templates/*.yaml",
+    "python3 scripts/check_website_install.py",
     "npm --prefix website run build",
     "npm --prefix website run gen:ui -- --check",
     "(cd website && node ./node_modules/typescript/bin/tsc -p tsconfig.app.json)",
@@ -73,7 +74,7 @@
     "BASE=\"$(git merge-base HEAD refs/remotes/origin/main)\" && I18N_BASE_REF=\"$BASE\" SCOPED_TESTS_BASE_REF=\"$BASE\" python3 scripts/run_scoped_tests.py --surface frontend",
     "npm --prefix website run jscpd",
     "npm --prefix website run test:electron",
-    "(cd website && M=node_modules/.cache/kc-ui-auto/sites.json && OUT=node_modules/.cache/kc-bundle-gate && { [ ! -f \"$M\" ] || mv -f \"$M\" \"$M.aside\"; } && { node --max-old-space-size=6144 ./node_modules/vite/bin/vite.js build --mode analyze --outDir \"$OUT\"; RC=$?; if [ -f \"$M.aside\" ]; then mv -f \"$M.aside\" \"$M\" || RC=1; fi; [ \"$RC\" = 0 ]; } && node scripts/check-bundle-size.mjs \"$OUT/bundle-report.json\" && node scripts/check-chunk-cycles.mjs \"$OUT/bundle-report.json\")",
+    "(cd website && npm run gen:ui:auto && OUT=node_modules/.cache/kc-bundle-gate && node --max-old-space-size=6144 ./node_modules/vite/bin/vite.js build --mode analyze --outDir \"$OUT\" && node scripts/check-bundle-size.mjs \"$OUT/bundle-report.json\" && node scripts/check-chunk-cycles.mjs \"$OUT/bundle-report.json\")",
     "python3 scripts/check_memory_store_seam.py --test",
     "BASE=\"$(git merge-base HEAD refs/remotes/origin/main)\" && MEMSTORE_BASE_REF=\"$BASE\" python3 scripts/check_memory_store_seam.py"
   ],

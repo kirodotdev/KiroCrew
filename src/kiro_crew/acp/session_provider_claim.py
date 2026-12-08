@@ -78,16 +78,18 @@ def rekey(
     # The registry loopback site claims the children it relays to as this chat
     # from here on: the new key and the new channel move together.
     kas_registry_loopback.name_channel(getattr(self._handle, "stub_session_token", ""), channel_id)
-    _sp.schedule_claim(
-        self._runtime._mcp_gateway_socket,
-        self._runtime.pid,
-        session_key,
-        channel_id,
-        getattr(self._handle, "stub_session_token", ""),
-        str(getattr(self._handle, "_bound_cwd", "") or self._runtime._work_dir),
-        acp_backend=getattr(self._runtime, "_acp_backend", ""),
-        sandbox_mode=confinement_mode(self._runtime),
-    )
+    # No claim from a process with MCP switched off: no stub of it ever registers.
+    if not _starts_no_mcp_server(self):
+        _sp.schedule_claim(
+            self._runtime._mcp_gateway_socket,
+            self._runtime.pid,
+            session_key,
+            channel_id,
+            getattr(self._handle, "stub_session_token", ""),
+            str(getattr(self._handle, "_bound_cwd", "") or self._runtime._work_dir),
+            acp_backend=getattr(self._runtime, "_acp_backend", ""),
+            sandbox_mode=confinement_mode(self._runtime),
+        )
     # Re-point this session's SIGNED token mapping at the claiming session, for
     # the reason AcpClient.rekey states: the token survives the rekey so the
     # file is what moves. It matters more here — this runtime hosts several
@@ -104,11 +106,13 @@ def reclaim(self: AcpSessionProvider) -> None:
     and after a gatewayd respawn every one of those tokens is unbound, which
     gatewayd refuses rather than resolving from the shared process tree.
     Called at the start of every turn by the shared identity publisher.
+    Sends nothing from a process with MCP switched off, whose sessions start no
+    stub for a claim to name.
     """
     from kiro_crew.acp import session_provider as _sp
 
     token = getattr(self._handle, "stub_session_token", "")
-    if not token:
+    if not token or _starts_no_mcp_server(self):
         return
     _sp.schedule_claim(
         self._runtime._mcp_gateway_socket,
@@ -120,3 +124,13 @@ def reclaim(self: AcpSessionProvider) -> None:
         acp_backend=getattr(self._runtime, "_acp_backend", ""),
         sandbox_mode=confinement_mode(self._runtime),
     )
+
+
+def _starts_no_mcp_server(provider: AcpSessionProvider) -> bool:
+    """Whether *provider*'s runtime process switched MCP off (a KAS spawn for a tool-less agent).
+
+    Such a process starts no server for any session on it, so no stub ever
+    registers to read a claim and gatewayd could only answer ``claim-noop``.
+    ``is True`` because a test double's attribute may be any object.
+    """
+    return getattr(provider._runtime, "_mcp_switched_off", False) is True

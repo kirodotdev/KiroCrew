@@ -484,6 +484,35 @@ async def test_an_accepted_item_whose_worker_works_on_it_again_is_running():
     assert body["items"][0]["alive"] == "running"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("closed", [3, 12])
+async def test_a_closed_item_with_an_idle_worker_costs_no_binding_read(monkeypatch, closed):
+    """Only a running worker's binding decides a row, so an idle one's is never read.
+
+    The board is polled while it is on screen and a ledger keeps every closed item,
+    so a read per closed item would grow with every item the conductor finished.
+    """
+    slots = {}
+    for index in range(closed):
+        worker = f"chat-9-old{index}"
+        item_id = _item(title=f"old {index}")
+        _bind(item_id, worker)
+        _accept(item_id)
+        slots[worker] = _slot()
+    reads: list[str] = []
+    real = wl.read_binding
+
+    def counted(worker_slot_key, **kwargs):
+        reads.append(worker_slot_key)
+        return real(worker_slot_key, **kwargs)
+
+    monkeypatch.setattr(wl, "read_binding", counted)
+    body, _ = await _call(_state(slots), CONDUCTOR)
+
+    assert {row["alive"] for row in body["items"]} == {"idle"}
+    assert reads == [], f"{len(reads)} binding reads for {closed} closed items with idle workers"
+
+
 # ── terminal and orphaned ─────────────────────────────────────────────────
 
 

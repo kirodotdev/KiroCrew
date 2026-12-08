@@ -158,6 +158,13 @@ _DEFAULT_INTERVAL = 60
 _KEEP_LADDER_SECS = (60, 120, 240, 480, 900)
 _FTS_REBUILD_TICKS = 15  # rebuild every 15 ticks (15 min at 60s interval)
 _PRUNE_TICKS = 1440  # prune old history once per day (1440 min at 60s interval)
+# The tick counter starts at 0 with the process, so "every _PRUNE_TICKS" alone is
+# "once per 24h of UPTIME": a gateway restarted every day, as a laptop's is, would
+# never reach it and retention would never be enforced. The prune therefore runs
+# this many ticks into each start, and every _PRUNE_TICKS after that. Not on the
+# first beat, where it would add minutes-long work to a start, and clear of the
+# backup's tick (below).
+_PRUNE_OFFSET = 10
 # Memory backup runs on its OWN counter, offset from _PRUNE_TICKS rather than sharing
 # it: pruning history and copying every store are both minutes-long on a large
 # install, and landing them on the same tick puts two of four maintenance workers on
@@ -438,7 +445,7 @@ class HeartbeatService:
             count = await loop.run_in_executor(maintenance_executor(), self._memory.rebuild_index)
             logger.info("FTS index rebuilt: %d files", count)
 
-        if self._tick % _PRUNE_TICKS == 0:
+        if self._tick % _PRUNE_TICKS == _PRUNE_OFFSET:
             max_days = KiroCrewConfig.load().memory.history_max_days
             loop = asyncio.get_running_loop()
             from kiro_crew.memory_provider import resolver as _memory_provider

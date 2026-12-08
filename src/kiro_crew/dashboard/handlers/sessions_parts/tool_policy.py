@@ -588,7 +588,7 @@ async def api_session_tool_policy(request: web.Request) -> web.Response:
     (``kiro_crew.mcp_listing_gateway``). Only for a caller this route
     authenticated as the session; every refusal below is unchanged.
     """
-    member_store, refusal = await internal_memory_scope(
+    _member_store, refusal = await internal_memory_scope(
         request, "api_session_tool_policy", claimed_session=request.headers.get("X-Session-Key", "")
     )
     if refusal is not None:
@@ -638,7 +638,6 @@ async def api_session_tool_policy(request: web.Request) -> web.Response:
                 "",
                 code=request.query.get(CODE_PARAM, ""),
                 place=request.query.get(PLACE_PARAM, ""),
-                private_member=bool(member_store),
             )
             return web.Response(text=body, content_type="application/json")
         return web.json_response(withheld)
@@ -774,7 +773,6 @@ async def api_session_tool_policy(request: web.Request) -> web.Response:
             agent_name,
             code=request.query.get(CODE_PARAM, ""),
             place=request.query.get(PLACE_PARAM, ""),
-            private_member=bool(member_store),
             unregistered=unregistered,
         )
     if unregistered:

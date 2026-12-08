@@ -61,7 +61,7 @@ otherwise easy to argue backwards:
   SPEC-DECLARED server, because nothing here can resolve a marker against the
   admin's catalog. It does NOT withhold Crew's own control plane, which is
   re-derived from the managed source rather than read from the spec. That is
-  kiro-cli parity, not an exemption: ``agent._install_agent_spec`` stamps the
+  kiro-cli parity, not an exemption: ``agent._enforce_managed_mcp_ownership`` stamps the
   managed servers with ``"type": "registry"`` precisely so the client keeps them
   under registry mode, and ``agent._mcp_registry_mode`` records their
   disappearance as the defect ("the features they carry (``spawn_run``,
@@ -541,9 +541,9 @@ def _project_mcp_trusted(work_dir: str | Path | None) -> bool:
     Crew cannot read that verdict, and the project-skills consent covers skill
     files entering context, not commands launching, so neither is borrowed here.
     The answer stays ``False`` until a consent exists whose wording names MCP
-    servers. *work_dir* is the seam such a consent would key on. The same verdict
-    gates the spec's ``hooks`` (:func:`trusted_project_agent_spec`), so a consent
-    for it also admits the checkout's hook commands and must say so.
+    servers. *work_dir* is the seam such a consent would key on. It also gates the
+    spec's ``hooks`` (:func:`trusted_project_agent_spec`) and, on kiro-cli, whether
+    the session starts (``project_agent_commands``), and a consent must say so.
 
     Refusing the servers does not refuse the spec's restrictions: a project entry's
     switch-off keys (:func:`_project_restrictions`) still apply, because they can

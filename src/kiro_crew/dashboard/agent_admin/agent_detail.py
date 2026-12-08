@@ -627,7 +627,9 @@ async def api_agent_detail(request: web.Request) -> web.Response:
                 # signature; two writes inside the same mtime granularity
                 # would otherwise serve a stale skill list.
                 clear_list_agents_cache()
-                state.push_refresh("agents")
+                from kiro_crew.dashboard import agent_folders
+
+                await agent_folders.announce_written(state)
                 return web.json_response(
                     {"ok": True, "model": data.get("model", ""), "skills": mapped}
                 )

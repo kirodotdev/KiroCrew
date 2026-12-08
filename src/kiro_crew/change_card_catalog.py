@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew import _facade_mirror
 from kiro_crew import change_card_mcp_server as _mcp_server_kind
 from kiro_crew import change_card_memory as _memory_kind
+from kiro_crew import change_card_memory_send as _memory_send_kind
 from kiro_crew import guide_catalog
 from kiro_crew import member_goals as _goals
 from kiro_crew.change_card_catalog_kinds import (
@@ -167,6 +168,9 @@ def extract_evidence(
     if kind == _memory_kind.KIND_CREWMATE_MEMORY:
         # A group's preview returns the signed selection its apply step sends back.
         return pick("preview_id", "changed_count")
+    if kind == _memory_send_kind.KIND_MEMORY_SEND and op == OP_APPLY:
+        # The copy job the Send started: its Undo is that job's own.
+        return pick("store", "job_id", "run", "epoch")
     if kind == KIND_MCP_INSTALL:
         return pick("name")
     if kind == KIND_MCP_ADD_CUSTOM:
@@ -264,6 +268,8 @@ def _build_undo(
         return [step("DELETE", f"/api/crons/{_q(str(job_id))}")], None
     if kind == KIND_CREWMATE_IMPORT:
         return import_undo(p, evidence, applied_steps), None
+    if kind == _memory_send_kind.KIND_MEMORY_SEND:
+        return _memory_send_kind.undo_plan(p, ev(0))
     if kind in CREWMATE_CREATING_KINDS:
         plan = []
         at = _create_schedule_index(evidence)
@@ -698,6 +704,9 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("PATCH", "/api/workflows/definitions/{workflow_ref}"),
         ("POST", _memory_kind.PREVIEW_ROUTE),
         ("POST", _memory_kind.APPLY_ROUTE),
+        ("POST", "/api/hooks"),
+        ("POST", _memory_send_kind.START_ROUTE),
+        ("POST", _memory_send_kind.UNDO_ROUTE),
     }
 )
 #: The folder PATCH is hooked only so a ``folder.steering`` card can be applied
@@ -737,6 +746,11 @@ MEMORY_ROUTES: frozenset[tuple[str, str]] = HOOKED_ROUTES - {
     # writes its own audit and its own memory events.
     ("POST", _memory_kind.PREVIEW_ROUTE),
     ("POST", _memory_kind.APPLY_ROUTE),
+    # A hook is a command the gateway runs: code, never a memory line.
+    ("POST", "/api/hooks"),
+    # The copy job keeps its own record of each copy, in the target's memory.
+    ("POST", _memory_send_kind.START_ROUTE),
+    ("POST", _memory_send_kind.UNDO_ROUTE),
 }
 
 
@@ -793,7 +807,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         GATEWAY_RESOLVED_KINDS,
         HEARTBEAT_HOURS_KEY,
         KIND_CREWMATE_MEMORY,
+        KIND_HOOK_CREATE,
         KIND_MCP_SERVER,
+        KIND_MEMORY_SEND,
         KIND_PROJECT_MCP_SERVER,
         KIND_SCHEDULE_UPDATE,
         KIND_TRUST_APP,
@@ -895,6 +911,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
+    from kiro_crew import change_card_hook as _hook_kind  # noqa: F401
     from kiro_crew import change_card_project_mcp as _project_mcp_kind  # noqa: F401
     from kiro_crew import mate_capability_catalog as _mate_catalog  # noqa: F401
     from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES  # noqa: F401

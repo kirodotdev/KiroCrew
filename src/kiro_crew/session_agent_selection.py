@@ -1,10 +1,18 @@
-"""Session selection is part of the canonical execution record."""
+"""Session selection is part of the canonical execution record.
+
+It also holds the Crew Bot binding a channel starts a session with
+(:class:`ChannelCrew`, :func:`resolve_channel_crew`, :func:`chat_runs_bot`), so a
+Slack thread and a Discord or Telegram conversation that resumed a dashboard chat
+collapse a Bot to its template by one rule.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import uuid
+from dataclasses import dataclass
 from dataclasses import replace as dataclass_replace
 from typing import Any, NamedTuple
 
@@ -24,6 +32,8 @@ from kiro_crew.execution_context import (
     resolve_member_execution,
 )
 from kiro_crew.memory_stores import UnknownMemoryStore
+
+logger = logging.getLogger(__name__)
 
 _LEGACY_BINDING_FIELDS = ("memory_store", "memory_mode")
 
@@ -393,3 +403,96 @@ def restore_agent_selection(session_key: str, change: SelectionChange | None) ->
         # Under the lock, as every writer does, so the listing index and this
         # process's caches re-read the restored line.
         log._invalidate_cache(session_key)
+
+
+@dataclass(frozen=True)
+class ChannelCrew:
+    """What a channel-bound Crew agent record starts a session with."""
+
+    #: The kiro-cli agent mode the record runs (``agents.<name>.kiro_agent``).
+    kiro_agent: str
+    #: The record's own name, passed as ``crew_agent`` so member identity holds.
+    crew_agent: str
+    #: The record's workspace directory, anchored by the one placement rule.
+    cwd: str
+
+    def allocation_kwargs(self, *, with_cwd: bool) -> dict[str, Any]:
+        """The ``get_or_create`` keyword arguments this binding supplies.
+
+        Without *with_cwd* for a session the channel does not own: no cwd is passed, as
+        that chat's folder is the dashboard's to set.
+        """
+        kwargs: dict[str, Any] = {"agent": self.kiro_agent, "crew_agent": self.crew_agent}
+        if with_cwd:
+            kwargs["cwd"] = self.cwd
+        return kwargs
+
+
+def resolve_channel_crew(name: str | None) -> ChannelCrew | None:
+    """Resolve a channel's agent *name* to its Crew record's mode and workspace.
+
+    Blocking (a config read when no live snapshot exists): call it off the loop.
+    Returns ``None`` for an empty name, a name that is not a ``config.agents``
+    key, or any failure to read the record, so the caller keeps its current
+    behaviour rather than starting a session under a guess.
+    """
+    if not name:
+        return None
+    try:
+        from kiro_crew.config import KiroCrewConfig, live
+        from kiro_crew.config.loader import resolve_agent_bindings
+        from kiro_crew.config.loader_locations import usable_workspace_dir_from_entry
+
+        # The last APPLIED reload first, so a record created at runtime is seen
+        # without a gateway restart (the cron resolver reads the same way).
+        cfg = live.snapshot() or KiroCrewConfig.load()
+        record = (getattr(cfg, "agents", None) or {}).get(name)
+        if record is None:
+            return None
+        # validate_memory_files=False: only the mode is read here; the session's
+        # own execution-context resolution validates its store later.
+        bindings = resolve_agent_bindings(cfg, name, validate_memory_files=False)
+        kiro_agent = bindings.kiro_agent or ""
+        if not kiro_agent:
+            return None
+        # bindings.workspace_dir is the RAW configured value (the shipped default
+        # is the relative "workspace"); as a provider cwd that would resolve
+        # against the gateway process directory. workspace_dir_from_entry anchors
+        # a relative dir under the data home and an unmapped name to the base
+        # workspace directory, never another workspace's.
+        ws_entry = (getattr(cfg, "workspaces", None) or {}).get(record.workspace or "")
+        # A folder that is missing or sensitive falls back to the base workspace.
+        cwd = str(usable_workspace_dir_from_entry(ws_entry, record.workspace or ""))
+        return ChannelCrew(kiro_agent=kiro_agent, crew_agent=name, cwd=cwd)
+    except Exception:
+        logger.debug("channel agent %r: crew record not resolvable", name, exc_info=True)
+        return None
+
+
+def chat_runs_bot(session_key: str, bot: str, conversation_log: Any) -> bool:
+    """Whether the dashboard chat *session_key* runs the Crew Bot *bot*. Blocking.
+
+    Its execution record decides, as the chat's binder reads it: a member pick of *bot*
+    runs it, any other pick does not, whatever a Bot is called. A chat with no record runs
+    *bot* unless its transcript header marks its agent a template pick. A failed read
+    answers ``False``, so the session starts as selected.
+    """
+    from kiro_crew.config import KiroCrewConfig, live
+    from kiro_crew.execution_context import member_config_for_id, read_session_execution
+
+    try:
+        execution = read_session_execution(session_key)
+        if execution is None:
+            meta = conversation_log.get_metadata(session_key) if conversation_log else None
+            return (meta or {}).get("agent_kind") != "template"
+        if execution.selection_kind != "member":
+            return False
+        if execution.member_id is None:
+            return bool(execution.selection_name == bot)
+        name, _record = member_config_for_id(
+            live.snapshot() or KiroCrewConfig.load(), execution.member_id
+        )
+    except Exception:
+        logger.debug("linked chat %s: its agent pick is not readable", session_key, exc_info=True)
+        return False
+    return bool(name == bot)

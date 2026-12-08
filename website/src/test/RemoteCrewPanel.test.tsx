@@ -850,6 +850,10 @@ describe('RemoteCrewPanel', () => {
     await u.click(await screen.findByRole('button', { name: /^Stop Kiro Crew Cloud/i }))
     // While in flight the clicked button reports progress rather than still saying "Stop".
     await waitFor(() => expect(screen.getByRole('button', { name: /^Stop Kiro Crew Cloud/i })).toHaveTextContent('…'))
+    // The row's status says the stop too, not the tunnel's Connected.
+    const row = document.querySelector('[data-crew-id="kc1"]') as HTMLElement
+    expect(within(row).queryByText('Connected')).not.toBeInTheDocument()
+    expect(within(row).getAllByText('Stopping…')).toHaveLength(2)
     release({ ok: true })
   })
 
@@ -870,6 +874,10 @@ describe('RemoteCrewPanel', () => {
     // The row now reflects the in-flight teardown and cannot be re-triggered.
     const deleting = await screen.findByRole('button', { name: /Deleting…/i })
     expect(deleting).toBeDisabled()
+    // Its status no longer reads Connected beside "Deleting…".
+    const row = deleting.closest('[data-crew-id]') as HTMLElement
+    expect(within(row).queryByText('Connected')).not.toBeInTheDocument()
+    expect(within(row).getAllByText('Deleting…')).toHaveLength(2)
   })
 
   it('shows the enable CTA when the feature is disabled (403)', async () => {

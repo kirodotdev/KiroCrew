@@ -25,7 +25,7 @@ vi.mock('../chat/command-center/CrewWorkerList', () => ({
   crewWorkersQueryKey: (root: string) => ['crew-workers', root] as const,
   // `rootPaused` follows `paused` unless a case sets it: a root a Resume released.
   useCrewWorkerSummary: (root: string) => ({
-    paused: false, workers: [], failed: false, savedTitle: '', lastWorkers: undefined, closedOmitted: 0,
+    paused: false, workers: [], failed: false, savedTitle: '', lastWorkers: undefined, closedOmitted: 0, pausedAt: '',
     rootPaused: summary.byRoot[root]?.paused ?? false,
     ...summary.byRoot[root],
   }),

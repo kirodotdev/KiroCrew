@@ -28,9 +28,9 @@ from kiro_crew import subagent_standalone
 from kiro_crew.agent_discovery import (
     SCOPE_GLOBAL,
     _kiro_agents_dir,
-    _read_agent_spec,
     is_internal_agent_spec,
     list_agents,
+    parsed_agent_specs,
     spec_is_toolless,
 )
 from kiro_crew.config.loader import KiroCrewConfig
@@ -43,6 +43,7 @@ from kiro_crew.mcp_tools.catalog import loaded_binding
 from kiro_crew.spawn_label import SPAWN_LABEL_MAX_CHARS
 from kiro_crew.validation import (
     MAX_LONG_STRING,
+    MAX_MEDIUM_STRING,
     SPAWN_STATUS_LIMIT_MAX,
     SPAWN_STATUS_OFFSET_MAX,
 )
@@ -121,23 +122,24 @@ def _toolless_agent_names(rows: Iterable[Any]) -> set[str]:
 
     The spec judged is the one a spawn of that name runs: the declared-name resolver
     with ``agent.spec_pins`` applied (``declared_spec_claim``), not the file a roster
-    row kept, which may be another claimant's. Each file in the user-level folder is
-    read once through the hardened spec reader. A row with no file name, a name the
-    resolver refuses (an ambiguous or broken pin), or a spec that cannot be read, is
-    not tool-less (no mark is the safe answer). A name no file declares falls back to
-    the row's own file. A row of another scope is not judged and stays unmarked: the
-    rosters list the user-level folder only, and the resolver judges only specs in
-    that folder. Blocking: the caller holds the roster's own ``try``.
+    row kept, which may be another claimant's. The user-level specs come from the
+    hardened ``parsed_agent_specs`` snapshot, revalidated by the folder signature
+    ``list_agents`` uses, so a build while no spec changed opens no spec file. A row
+    with no file name, a name the resolver refuses (an ambiguous or broken pin), or a
+    spec that cannot be read, is not tool-less (no mark is the safe answer). A name no
+    file declares falls back to the row's own file. A row of another scope is not
+    judged and stays unmarked: the rosters list the user-level folder only, and the
+    resolver judges only specs in that folder. Blocking: the caller holds the roster's
+    own ``try``.
     """
     from kiro_crew.agent_discovery import (
         AgentSpecPinError,
         AmbiguousAgentSpecError,
         declared_spec_claim,
     )
-    from kiro_crew.agent_spec_format import iter_agent_spec_files
 
     agents_dir = _kiro_agents_dir()
-    parsed: list[tuple[Any, Any]] | None = None
+    parsed: list[tuple[dict[str, Any], Any]] | None = None
     by_file: dict[str, Any] = {}
     names: set[str] = set()
     for row in rows:
@@ -147,10 +149,7 @@ def _toolless_agent_names(rows: Iterable[Any]) -> set[str]:
         if getattr(row, "scope", SCOPE_GLOBAL) != SCOPE_GLOBAL:
             continue
         if parsed is None:
-            parsed = [
-                (_read_agent_spec(path, operation="spawn_roster", source="subagent"), path)
-                for path in iter_agent_spec_files(agents_dir)
-            ]
+            parsed = parsed_agent_specs(agents_dir, operation="spawn_roster", source="subagent")
             by_file = {path.name: spec for spec, path in parsed}
         try:
             claim = declared_spec_claim(
@@ -807,7 +806,14 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                                 },
                                 "prompt": {
                                     "type": "string",
-                                    "description": "Task/prompt for the sub-agent",
+                                    # The handler keeps only this many characters of a
+                                    # prompt (``spawn_sub_agents`` in ``wave.py``), so the
+                                    # model is told the bound before it writes, as
+                                    # ``_BRIEF_LIMIT`` tells it for spawn_run's brief.
+                                    "maxLength": MAX_MEDIUM_STRING,
+                                    "description": "Task/prompt for the sub-agent. HARD "
+                                    f"LIMIT: {MAX_MEDIUM_STRING} characters; put a longer "
+                                    "brief in a file.",
                                 },
                             },
                             "required": ["prompt"],

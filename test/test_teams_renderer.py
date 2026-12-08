@@ -10,6 +10,7 @@ import pytest
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
 from kiro_crew.messaging import TurnDriver
+from kiro_crew.messaging.approval import INPUT_HIDDEN
 from kiro_crew.teams.approvals import TeamsApprovalDecider
 from kiro_crew.teams.client import TeamsSendError
 from kiro_crew.teams.commands import HELP_TEXT, parse_command
@@ -171,6 +172,68 @@ class TestRenderer:
         await r.on_text_chunk("partial")
         await r.close()
         assert client.sent == ["partial"]
+
+
+class TestApprovalCardArguments:
+    """The approval card shows the request's own arguments, as the tool gets them.
+
+    In a monospace ``TextRun``, which renders no markdown, between the purpose and
+    the auto-approve note. An input that cannot be shown exactly becomes the
+    notice, and a request with no input gets the card it always had.
+    """
+
+    @staticmethod
+    async def _body(tool_input: str) -> list[dict]:
+        client = _FakeClient()
+        decider = TeamsApprovalDecider(session_key="teams:s1")
+        r = TeamsRenderer(
+            client,
+            "conv-1",
+            "https://smba.trafficmanager.net/",
+            TEAMS_CAPABILITIES,
+            decider=decider,
+        )
+        try:
+            await r.on_prompt_choice(
+                [{"label": "yes"}],
+                "rq",
+                tool_title="email_send",
+                tool_purpose="Send the report",
+                tool_input=tool_input,
+            )
+        finally:
+            decider.discard_reservations()
+        (card,) = client.cards
+        return card["content"]["body"]
+
+    @pytest.mark.asyncio
+    async def test_the_arguments_are_shown_as_written(self) -> None:
+        args = '{"to": "ops@example.com",\n  "body": "**see**  [a](https://x.example/a)"}'
+        body = await self._body(args)
+        assert [b.get("text") for b in body][:2] == ["Run `email_send`?", "Send the report"]
+        assert body[2] == {
+            "type": "RichTextBlock",
+            "inlines": [{"type": "TextRun", "text": args, "fontType": "Monospace"}],
+        }
+        assert body[3]["text"].startswith("Auto-approve:")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "args",
+        ["rm \u202e-rf x", f"echo {SAMPLE_SLACK_BOT_TOKEN[:4]}**{SAMPLE_SLACK_BOT_TOKEN[4:]}**"],
+        ids=["bidi-override", "split-token"],
+    )
+    async def test_an_input_that_cannot_be_shown_exactly_is_hidden(self, args: str) -> None:
+        body = await self._body(args)
+        assert body[2] == {"type": "TextBlock", "text": INPUT_HIDDEN, "wrap": True}
+        assert all(b["type"] == "TextBlock" for b in body)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("args", ["", " \n\t"])
+    async def test_no_input_leaves_the_card_unchanged(self, args: str) -> None:
+        body = await self._body(args)
+        assert [b["type"] for b in body] == ["TextBlock"] * 3
+        assert [b["text"] for b in body][:2] == ["Run `email_send`?", "Send the report"]
 
 
 class _EditingClient:

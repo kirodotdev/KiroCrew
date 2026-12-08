@@ -286,7 +286,9 @@ class TestOneTurnPerSessionKey:
             store=MemoryStoreRef("hook-store", "id-hook"),
             template_id="kirocrew",
         )
-        bind_session_execution(session_key, execution, replace_existing=True, vouch=True)
+        await asyncio.to_thread(
+            bind_session_execution, session_key, execution, replace_existing=True, vouch=True
+        )
         assert read_vouched_session_execution(session_key) == execution, "bind vouched nothing"
 
         H._hook_inflight_sessions.add(session_key)
@@ -543,7 +545,7 @@ class TestStoreFailuresDoNotCrashMutations:
         """
 
         class _RefusingStore:
-            def create(self, _validated):
+            def create(self, _validated, **_kw):
                 raise webhooks.WebhookStoreUnreadable("hooks.json is unreadable")
 
         monkeypatch.setattr(H, "_get_hook_store", lambda _state: _RefusingStore())

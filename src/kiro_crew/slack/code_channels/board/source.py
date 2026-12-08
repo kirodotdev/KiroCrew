@@ -438,9 +438,11 @@ def project(
     working row's running turn, published only as :func:`~.model.step_text`.
     """
     rows: list[model.WorkerRow] = []
-    # ``created_at`` is the ledger's own stamp (server-owned), ``item_id`` its own
-    # mint: dispatch order, ties broken by id.
-    ordered = sorted(items, key=lambda i: (str(getattr(i, "created_at", "") or ""), i.item_id))
+    # *items* arrive in the ledger listing's order (the instant of ``created_at``,
+    # ties by id), which is dispatch order. Kept as given: the stamp's text is
+    # local time with the offset of its day, so a text sort reorders items across
+    # a daylight-saving change or a zone move.
+    ordered = list(items)
     # Bounded at the read: settled items past the newest MAX_SETTLED are counted,
     # never projected, so a long-lived conductor's history costs no row or render.
     settled = [i for i in ordered if str(i.state or "") in _SETTLED_ITEM_STATES]

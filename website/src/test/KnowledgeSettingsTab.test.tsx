@@ -17,7 +17,10 @@ import { render, screen, fireEvent, waitFor, within } from '@testing-library/rea
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import React from 'react'
 
-const { patchConfigMock, kirocrewConfigMock } = vi.hoisted(() => ({
+const { patchConfigMock, kirocrewConfigMock, modelListBackends, modelListHealth } = vi.hoisted(() => ({
+  modelListBackends: [] as (string | undefined)[],
+  // Per requested backend (undefined = the configured list); absent = healthy.
+  modelListHealth: new Map<string | undefined, { isError?: boolean; isDegraded?: boolean }>(),
   patchConfigMock: vi.fn(() => Promise.resolve({})),
   kirocrewConfigMock: vi.fn(() => Promise.resolve({
     agent: { model: 'claude-opus-4.8' },
@@ -37,13 +40,35 @@ vi.mock('../api/client', () => ({
   },
 }))
 
-vi.mock('../hooks/useAvailableModels', () => ({
-  useAvailableModels: () => [
-    { name: 'auto', description: 'Default' },
-    { name: 'claude-opus-4.8', description: 'Opus' },
-    { name: 'claude-haiku-4.5', description: 'Haiku' },
-  ],
-}))
+vi.mock('../hooks/useAvailableModels', () => {
+  const list = (opts: { backend?: string }) => {
+    modelListBackends.push(opts.backend)
+    const health = modelListHealth.get(opts.backend) ?? {}
+    // A failed or degraded read serves the auto-only fallback, as the adapter does.
+    return health.isError || health.isDegraded
+      ? [{ name: 'auto', description: '' }]
+      : [
+          { name: 'auto', description: 'Default' },
+          { name: 'claude-opus-4.8', description: 'Opus' },
+          { name: 'claude-haiku-4.5', description: 'Haiku' },
+        ]
+  }
+  return {
+    useAvailableModels: (opts: { backend?: string } = {}) => list(opts),
+    useAvailableModelsQuery: (opts: { backend?: string } = {}) => {
+      const health = modelListHealth.get(opts.backend) ?? {}
+      return {
+        data: list(opts),
+        isError: !!health.isError,
+        isDegraded: !!health.isDegraded,
+        error: health.isError ? new Error('fail') : null,
+        isSuccess: !health.isError,
+        isFetching: false,
+        refetch: () => Promise.resolve(),
+      }
+    },
+  }
+})
 
 import { SettingsTab } from '../pages/knowledge/SettingsTab'
 
@@ -81,8 +106,11 @@ function rejectOnce(mock: ReturnType<typeof vi.fn>) {
 }
 
 beforeEach(() => {
-  patchConfigMock.mockClear()
-  kirocrewConfigMock.mockClear()
+  // Reset, not clear: seedCfg() sets an answer that would otherwise reach the next test.
+  patchConfigMock.mockReset()
+  kirocrewConfigMock.mockReset()
+  modelListBackends.length = 0
+  modelListHealth.clear()
   // The effort row's shared SchemaRestartBadge fetches GET /api/config/schema;
   // without a schema response the badge would honestly render an error notice
   // instead of the pill. Serve the two boot-only knowledge fields as the
@@ -95,6 +123,14 @@ beforeEach(() => {
         entries: [
           { path: 'knowledge.extraction_effort', type: 'string', requiresRestart: true },
           { path: 'knowledge.extraction_pool_size', type: 'integer', requiresRestart: true },
+          // The live values the gateway offers: Default, then what the pool can run now,
+          // and the harness Default runs now.
+          {
+            path: 'knowledge.extraction_backend',
+            type: 'string',
+            enumValues: ['', 'claude', 'kiro'],
+            defaultChoice: 'kiro',
+          },
         ],
       }),
     })) as unknown as typeof fetch,
@@ -117,11 +153,12 @@ async function openSelect(label: string): Promise<HTMLElement> {
 }
 
 describe('KnowledgeSettingsTab', () => {
-  it('renders all 4 settings fields and no removed rows', async () => {
+  it('renders all 5 settings fields and no removed rows', async () => {
     wrap()
     expect(await screen.findByText('Ingestion Settings')).toBeInTheDocument()
     // Check labels exist
     expect(screen.getByText('Embedding rate limit')).toBeInTheDocument()
+    expect(screen.getByText('Extraction harness')).toBeInTheDocument()
     expect(screen.getByText('Extraction model')).toBeInTheDocument()
     expect(screen.getByText('Extraction effort')).toBeInTheDocument()
     expect(screen.getByText('Extraction pool size')).toBeInTheDocument()
@@ -213,15 +250,143 @@ describe('KnowledgeSettingsTab', () => {
     expect(await screen.findByText(/Failed to save knowledge setting/)).toBeInTheDocument()
   })
 
+  describe('extraction harness', () => {
+    it('reads the harness list fresh on mount, not the page-load schema copy', async () => {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      qc.setQueryData(['config-schema'], new Map([
+        ['knowledge.extraction_backend', { path: 'knowledge.extraction_backend', type: 'string', enum: [''] }],
+      ]))
+      render(<QueryClientProvider client={qc}><SettingsTab /></QueryClientProvider>)
+      const box = await openSelect('Extraction harness')
+      await waitFor(() => expect(within(box).getAllByRole('option')).toHaveLength(3))
+    })
+
+    it('offers Default first, then only the harnesses the schema lists', async () => {
+      wrap()
+      const box = await openSelect('Extraction harness')
+      await waitFor(() => expect(within(box).getAllByRole('option')).toHaveLength(3))
+      // Default is bare, so no row reads as a copy of a harness below it.
+      expect(within(box).getAllByRole('option').map(o => o.textContent)).toEqual([
+        'Default',
+        'Claude Code',
+        'Kiro CLI',
+      ])
+      // The row's description names the harness Default runs now instead.
+      expect(screen.getByText(
+        "Which AI agent reads your documents. \"Default\" uses Kiro CLI now: it follows your chats' setting in Settings → Agent Harness when that agent can read documents. Your chats don't change.",
+      )).toBeInTheDocument()
+      // The open list is as wide as its longest label, not the trigger.
+      expect(box).toHaveClass('min-w-max')
+      // The list loaded, so the row carries no failure notice.
+      expect(screen.queryByTestId('knowledge-backend-list-error')).not.toBeInTheDocument()
+    })
+
+    it('says the harness list may be incomplete when the schema read fails', async () => {
+      // A failed read leaves the select at Default plus any stored pick; the row
+      // must say so instead of passing that off as the whole list.
+      vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 500 })) as unknown as typeof fetch)
+      wrap()
+      expect(await screen.findByTestId('knowledge-backend-list-error')).toHaveTextContent(
+        "Couldn't load the harness list, so it may be incomplete or out of date.",
+      )
+      // With no schema to name it, Default stays bare and the description names
+      // no harness rather than guessing one.
+      const box = await openSelect('Extraction harness')
+      expect(within(box).getAllByRole('option').map(o => o.textContent)).toEqual(['Default'])
+      expect(screen.getByText(
+        "Which AI agent reads your documents. \"Default\" follows your chats' setting in Settings → Agent Harness when that agent can read documents. Your chats don't change.",
+      )).toBeInTheDocument()
+    })
+
+    it('still says what "Default" uses when a harness is picked', async () => {
+      // The description says what Default runs in every state, as the accepted
+      // design asks, so a user who picked Claude Code still learns that switching
+      // back runs Kiro CLI. Quoting the option keeps the sentence from reading as
+      // a description of the Claude Code pick beside it.
+      seedCfg({ extraction_backend: 'claude' })
+      wrap()
+      const box = await openSelect('Extraction harness')
+      // The schema has loaded too, so defaultChoice is known to the row.
+      await waitFor(() => expect(within(box).getAllByRole('option')).toHaveLength(3))
+      const desc = await screen.findByText(
+        "Which AI agent reads your documents. \"Default\" uses Kiro CLI now: it follows your chats' setting in Settings → Agent Harness when that agent can read documents. Your chats don't change.",
+      )
+      expect(desc.textContent).toContain('"Default" uses Kiro CLI')
+    })
+
+    it('describes the harness row in plain words, naming harness only as the Agent Harness setting', async () => {
+      // A first-time reader is told what the control does, not handed "harness" as a
+      // bare noun to decode; the word appears only as the Agent Harness setting's name.
+      wrap()
+      // Default is picked and the schema names Kiro CLI, so the fullest description shows.
+      const desc = await screen.findByText(/^Which AI agent reads your documents\. "Default" uses Kiro CLI now:/)
+      expect(desc.textContent).toMatch(/^Which AI agent reads your documents\./)
+      expect(desc.textContent).toContain('Settings → Agent Harness')
+      expect(desc.textContent).not.toMatch(/\bharness\b/)
+    })
+
+    it('PATCHes knowledge.extraction_backend, Default as the empty string', async () => {
+      seedCfg({ extraction_backend: 'claude' })
+      wrap()
+      fireEvent.click(
+        await within(await openSelect('Extraction harness')).findByRole('option', { name: 'Default' }),
+      )
+      await waitFor(() =>
+        expect(patchConfigMock).toHaveBeenCalledWith('knowledge.extraction_backend', ''),
+      )
+    })
+
+    it('lists the picked harness models, and auto is that harness default', async () => {
+      seedCfg({ extraction_backend: 'claude' })
+      wrap()
+      const opts = within(await openSelect('Extraction model')).getAllByRole('option')
+      expect(opts[0].textContent).toBe('auto (Claude Code default)')
+      expect(modelListBackends).toContain('claude')
+      expect(screen.getByText(/"Auto" uses the default model of Claude Code, not your chat model/)).toBeInTheDocument()
+      // That list loaded, so the row carries no failure notice.
+      expect(screen.queryByTestId('knowledge-model-list-error')).not.toBeInTheDocument()
+    })
+
+    it.each([
+      ['degraded', { isDegraded: true }],
+      ['failed', { isError: true }],
+    ])('says the picked harness model list may be incomplete when its read is %s', async (_case, health) => {
+      // A signed-out harness's /api/models answers 503: the adapter serves the
+      // auto-only fallback, and the row must say so instead of passing that off
+      // as the whole list.
+      modelListHealth.set('kiro', health)
+      seedCfg({ extraction_backend: 'kiro' })
+      wrap()
+      expect(await screen.findByTestId('knowledge-model-list-error')).toHaveTextContent(
+        "Couldn't load the model list. What's shown may be incomplete or out of date.",
+      )
+      const opts = within(await openSelect('Extraction model')).getAllByRole('option')
+      expect(opts.map(o => o.textContent)).toEqual(['auto (Kiro CLI default)'])
+    })
+
+    it('keeps effort enabled on auto with a pick, whatever the chat model', async () => {
+      // agent.model alone would disable it; with a pick the harness default decides.
+      seedCfg({ extraction_backend: 'claude' }, 'claude-haiku-4.5')
+      wrap()
+      const trigger = await screen.findByRole('combobox', { name: 'Extraction effort' })
+      // The trigger is disabled until the config loads, so this waits for the loaded state.
+      await waitFor(() => expect(trigger).not.toHaveAttribute('data-disabled'))
+      expect(screen.getByText(/picked at run time/)).toBeInTheDocument()
+    })
+  })
+
   describe('extraction model', () => {
     it('lists auto plus the advertised models', async () => {
       wrap()
-      const opts = within(await openSelect('Extraction model')).getAllByRole('option')
+      const box = await openSelect('Extraction model')
+      const opts = within(box).getAllByRole('option')
       expect(opts.map(o => o.textContent)).toEqual([
         'auto (use chat model)',
         'claude-opus-4.8',
         'claude-haiku-4.5',
       ])
+      // The open list is as wide as its longest label, not the trigger.
+      expect(box).toHaveClass('min-w-max')
     })
 
     it('PATCHes the model, translating auto to the empty string', async () => {
@@ -305,9 +470,6 @@ describe('KnowledgeSettingsTab', () => {
       expect(screen.getByText(/picked at run time/)).toBeInTheDocument()
     })
 
-    // Last in this describe: it re-points the config mock for the rest of the
-    // run (beforeEach clears calls, not implementations), so anything after
-    // it would inherit the effort-incapable agent model.
     it('disables the effort select with the reasoning-model hint on an effort-incapable model', async () => {
       seedCfg({}, 'claude-haiku-4.5')
       wrap()

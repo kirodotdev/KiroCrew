@@ -95,17 +95,48 @@ def _stale_probe_replays(turn: _ChatTurn) -> bool:
     return not (turn._turn_emitted or turn._turn_native_activity)
 
 
-def _stale_replay_vetoed(turn: _ChatTurn) -> bool:
-    """Whether the person's newer intent cancels this turn's stall replay, so it gives up.
+def _stop_vetoes_stall_recovery(turn: _ChatTurn) -> bool:
+    """Whether a Stop cancels this stalled turn's continue-nudge, so it gives up.
 
-    An owed sub-agent completion is exempt. ``_on_complete`` labels the turn from this
+    The watchdog's cut of a stalled call (cancel, shell cleanup, cancel grace) is
+    when a person presses Stop. ``_on_complete`` labels the turn from this too.
+    """
+    return _should_suppress_requeue(turn.slot) or _stop_pressed(turn)
+
+
+def _stale_replay_vetoed(turn: _ChatTurn) -> bool:
+    """Whether the person's newer intent cancels this turn's stall re-queue, so it gives up.
+
+    A verbatim replay yields to any newer intent, except an owed sub-agent completion;
+    a continue-nudge yields to a Stop. ``_on_complete`` labels the turn from this
     too, so its metric names the give-up ``_turn_stop_recovery`` takes.
     """
-    return (
-        _stale_probe_replays(turn)
-        and not _replay_owes_delivery(turn)
-        and _user_intent_blocks_replay(turn)
+    if not _stale_probe_replays(turn):
+        return _stop_vetoes_stall_recovery(turn)
+    return not _replay_owes_delivery(turn) and _user_intent_blocks_replay(turn)
+
+
+def _tool_stall_recovery_message(turn: _ChatTurn) -> str:
+    """The tool-stall continue-nudge, under its card prefix, for the call the terminal named."""
+    _evidence = turn._stall_evidence or ""
+    _stall_status = turn._stall_status
+    _idle_m = re.search(r"idle_secs=(\d+)", _evidence)
+    _terminated_m = re.search(r"processes_terminated=(\d+)", _evidence)
+    # Typed first: an execution-layer / oracle ``waiting_input`` status
+    # is the verdict; the evidence-text marker stays as the fallback for
+    # a provider that forwards no status object.
+    _stuck = (
+        _stall_status is not None and _stall_status.wait_reason == WAIT_REASON_INPUT
+    ) or "stuck_input" in _evidence
+    _body = build_tool_stall_recovery_prompt(
+        turn._stall_tool_title,
+        int(_idle_m.group(1)) if _idle_m else 0,
+        command=turn._stall_command,
+        stuck_input=_stuck,
+        processes_terminated=int(_terminated_m.group(1)) if _terminated_m else 0,
+        timed_out=is_silence_timeout(_evidence),
     )
+    return f"{TOOL_STALL_RECOVERY_PREFIX}\n{_body}"
 
 
 async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
@@ -118,10 +149,7 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
     # the arms a nested turn takes below: it gives up with its notice, spends no
     # retry budget and queues nothing.
     _requeues = _prompt_depth == 0 and not turn._agent_started
-    _stall_command = turn._stall_command
     _stall_evidence = turn._stall_evidence
-    _stall_status = turn._stall_status
-    _stall_tool_title = turn._stall_tool_title
     _stop_class = turn._stop_class
     _stop_reason = turn._stop_reason
     _turn_emitted = turn._turn_emitted
@@ -186,6 +214,16 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
                     kind=SYNTHETIC_RECOVERY_KIND,
                     payload=payload_for_replay(_is_synthetic),
                 )
+            elif _stall_evidence:
+                # A tool stall whose cancel went unanswered: the resumed
+                # session is told what became of the stalled call.
+                _queue_recovery(
+                    turn,
+                    0,
+                    _tool_stall_recovery_message(turn),
+                    kind=SYNTHETIC_RECOVERY_KIND,
+                    payload=RecoveryPayload.CONTINUATION,
+                )
             else:
                 _queue_recovery(
                     turn,
@@ -238,30 +276,15 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
     if _stop_reason == STOP_REASON_TOOL_STALL:
         await _persist_partial_reply(turn, _stop_reason)
 
-        _idle_m = re.search(r"idle_secs=(\d+)", _stall_evidence or "")
-        _idle_secs = int(_idle_m.group(1)) if _idle_m else 0
-        _terminated_m = re.search(r"processes_terminated=(\d+)", _stall_evidence or "")
-        _terminated = int(_terminated_m.group(1)) if _terminated_m else 0
-        # Typed first: an execution-layer / oracle ``waiting_input`` status
-        # is the verdict; the evidence-text marker stays as the fallback for
-        # a provider that forwards no status object.
-        _stuck = (
-            _stall_status is not None and _stall_status.wait_reason == WAIT_REASON_INPUT
-        ) or "stuck_input" in (_stall_evidence or "")
-        if _requeues and slot._tool_stall_retries < STOP_RECOVERY_MAX_RETRIES:
+        if _stop_vetoes_stall_recovery(turn):
+            # The Stop wins over the continue-nudge, as in the generic ``error:`` arm.
+            pass
+        elif _requeues and slot._tool_stall_retries < STOP_RECOVERY_MAX_RETRIES:
             slot._tool_stall_retries += 1
-            _body = build_tool_stall_recovery_prompt(
-                _stall_tool_title,
-                _idle_secs,
-                command=_stall_command,
-                stuck_input=_stuck,
-                processes_terminated=_terminated,
-                timed_out=is_silence_timeout(_stall_evidence or ""),
-            )
             _queue_recovery(
                 turn,
                 0,
-                f"{TOOL_STALL_RECOVERY_PREFIX}\n{_body}",
+                _tool_stall_recovery_message(turn),
                 kind=SYNTHETIC_RECOVERY_KIND,
                 payload=RecoveryPayload.CONTINUATION,
             )
@@ -413,7 +436,12 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
         # after three own-fault deaths a shared one would read as 1 and hand
         # the slot fresh attempts it had used up.
         _death_attempts = max(slot._acp_pipe_death_retries, runtime_death.shared_deaths(slot.key))
-        if _requeues and _death_attempts < SESSION_RECOVERY_MAX_ATTEMPTS:
+        if _should_suppress_requeue(slot) or _stop_pressed(turn):
+            # A Stop the backend never acknowledged ends the turn as ``error: cancel
+            # unacked``; the person's Stop wins over this re-queue, as in the process-death
+            # handler (``_on_process_died``).
+            pass
+        elif _requeues and _death_attempts < SESSION_RECOVERY_MAX_ATTEMPTS:
             if _own_fault:
                 slot._acp_pipe_death_retries += 1
             else:

@@ -9,6 +9,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { TagListEditor } from './SlackPanel'
 
 import { i18nT } from '../../i18n/t'
+import { joinSentences } from '../../i18n/format'
 import { ChannelFolderBackfill } from './ChannelFolderBackfill'
 import { parseWholeNumber } from '../../utils/wholeNumber'
 /** Config shape shared by every bot-token channel (Discord, Telegram, …). */
@@ -113,8 +114,6 @@ export interface BotChannelSpec {
   namespace: string
   /** Brand logo element for the header (20px) — a *Logo.tsx component. */
   logo: ReactNode
-  /** One-line panel description under the title. */
-  description: string
   /** Host to check network access to in the failed-to-start hint. */
   host: string
   /** Setup guide URL (docs page). */
@@ -642,7 +641,6 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
             <h3 className="text-[15px] font-semibold text-text-strong">{spec.name}</h3>
             <StatusBadge config={data} />
           </div>
-          <p className="text-[12px] text-muted mt-1">{spec.description}</p>
           {/* No hand-off: `botToken` / `botId` (SecretField drafts, never
               persisted) and the unsaved `draft` (allow-lists, threshold, session
               folder) live in this panel's local state — navigating to the chat
@@ -714,7 +712,7 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
             <SecretField
               key={`botid-${botIdKey}`}
               label={spec.secondCredential.label}
-              description={spec.secondCredential.description}
+              hint={spec.secondCredential.description}
               placeholder={spec.secondCredential.placeholder}
               isSet={!!data.bot_id_set}
               preview={data.bot_id_preview ?? ''}
@@ -732,7 +730,7 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
           <SecretField
             key={`bot-${botKey}`}
             label={spec.tokenLabel ?? i18nT('pages.settings.botChannelPanel.bot_token', { channel: spec.name })}
-            description={spec.tokenDescription}
+            hint={spec.tokenDescription}
             placeholder={spec.tokenPlaceholder}
             isSet={data.bot_token_set}
             preview={data.bot_token_preview}
@@ -766,7 +764,7 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
           )}
           <TagListEditor
             label={i18nT('pages.settings.botChannelPanel.allowed_user_ids')}
-            description={spec.allowlistDescription}
+            hint={spec.allowlistDescription}
             values={draft.allowed_user_ids}
             placeholder={spec.allowlistPlaceholder}
             onChange={v => upd({ allowed_user_ids: v })}
@@ -781,7 +779,7 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
             <div className="border-t border-border mt-3 pt-3">
               <TagListEditor
                 label={spec.threadAllowlist.label}
-                description={spec.threadAllowlist.description}
+                hint={spec.threadAllowlist.description}
                 values={draft.allowed_thread_ids}
                 placeholder={spec.threadAllowlist.placeholder}
                 onChange={v => upd({ allowed_thread_ids: v })}
@@ -807,7 +805,7 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
           <SettingsCard index={3}>
             <TagListEditor
               label={spec.sharedChannels.label}
-              description={spec.sharedChannels.description}
+              hint={spec.sharedChannels.description}
               values={draft.allowed_channel_ids}
               placeholder={spec.sharedChannels.placeholder}
               onChange={v => upd({ allowed_channel_ids: v })}
@@ -856,7 +854,7 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
             <div className="border-t border-border mt-3 pt-3">
               <TagListEditor
                 label={spec.forum.allowlistLabel}
-                description={spec.forum.allowlistDescription}
+                hint={spec.forum.allowlistDescription}
                 values={draft.allowed_forum_chat_ids}
                 placeholder={spec.forum.allowlistPlaceholder}
                 onChange={v => upd({ allowed_forum_chat_ids: v })}
@@ -877,8 +875,7 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
               <div className="border-t border-border mt-3 pt-3">
                 <SettingsSelect
                   label={spec.forum.activation.label}
-                  description={spec.forum.activation.description}
-                  hint={spec.forum.activation.hint}
+                  hint={joinSentences([spec.forum.activation.description, spec.forum.activation.hint])}
                   value={draft.forum_activation}
                   options={spec.forum.activation.options}
                   optionLabels={spec.forum.activation.optionLabels}
@@ -905,7 +902,7 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
             <div className="border-t border-border mt-3 pt-3">
               <TagListEditor
                 label={spec.groupChats.allowlistLabel}
-                description={spec.groupChats.allowlistDescription}
+                hint={spec.groupChats.allowlistDescription}
                 values={draft.allowed_group_ids}
                 placeholder={spec.groupChats.allowlistPlaceholder}
                 onChange={v => upd({ allowed_group_ids: v })}
@@ -929,7 +926,7 @@ export function BotChannelPanel({ spec }: { spec: BotChannelSpec }) {
         <SettingsCard index={4}>
           <SettingsInput
             label={i18nT('pages.settings.botChannelPanel.soft_context_threshold')}
-            description={spec.thresholdDescription}
+            hint={spec.thresholdDescription}
             value={draft.soft_threshold_pct}
             onChange={v => upd({ soft_threshold_pct: v })}
             placeholder="80"

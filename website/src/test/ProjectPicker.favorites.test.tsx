@@ -95,6 +95,16 @@ describe('ProjectPicker favourites', () => {
     await waitFor(() => expect(screen.getByTestId('pp-recent-star-0')).toHaveAttribute('aria-pressed', 'true'))
   })
 
+  it('stars a recent whose folder name ends in a space as that folder, not its sibling', async () => {
+    vi.mocked(api.recentProjects).mockResolvedValue({ dirs: ['/home/u/projA '] })
+    const add = vi.spyOn(api, 'addFavoriteProject')
+      .mockResolvedValue({ dirs: ['/home/u/projB', '/home/u/projA '] })
+    open()
+    fireEvent.mouseDown(await screen.findByText('Recent'))
+    pressMouse(await screen.findByTestId('pp-recent-star-0'))
+    expect(add).toHaveBeenCalledWith('/home/u/projA ')
+  })
+
   it('shows an already-favourited recent as pressed, and un-stars it', async () => {
     const remove = vi.spyOn(api, 'removeFavoriteProject').mockResolvedValue({ dirs: [] })
     open()

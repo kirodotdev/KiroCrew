@@ -9,6 +9,8 @@ import type { ComposerEscapeKey } from './optimizeEscape'
  *
  * Lexical drops key events once it is non-editable, so this listener accepts a
  * press aimed inside that editor, or at the page body while it last held focus.
+ * The locked textarea's handler it returns also hands a bare Escape to the
+ * composer's Escape gate, turn or no turn.
  */
 export function useTypingLockKeys({ lockedRich, isRunning, sendOnEnter, connected, fireComposer, wrapperRef, ownsFocusRef, optimizingRef, escapeKey, ime }: {
   lockedRich: boolean
@@ -45,12 +47,12 @@ export function useTypingLockKeys({ lockedRich, isRunning, sendOnEnter, connecte
     return () => document.removeEventListener('keydown', onKey)
   }, [lockedRich, isRunning, sendOnEnter, connected, fireComposer, wrapperRef, ownsFocusRef, optimizingRef])
   return (e) => {
-    if (!isRunning) return
     const command = e.metaKey || e.ctrlKey
     if (e.key === 'Escape' && !command && !e.altKey && !e.shiftKey) {
       escapeKey(e, { native: e.nativeEvent, composing: ime.isComposing(e) })
       return
     }
+    if (!isRunning) return
     const sendKey = sendOnEnter === 'ctrl-enter'
       ? e.key === 'Enter' && command && !e.shiftKey
       : e.key === 'Enter' && !e.shiftKey && !(sendOnEnter === 'enter-ctrl-newline' && command)

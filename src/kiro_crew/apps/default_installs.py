@@ -318,7 +318,7 @@ async def _install_one(name: str, reg: Any, fresh: dict[str, Any], *, enabled: b
     if not fresh_url or reg_mod._git_target_is_unsupported(fresh_url):
         _audit(name, "denied", "refused_source")
         return "refused_source"
-    repository = reg_mod._normalize_git_target(fresh_url)
+    repository = reg_mod._grant_repository(fresh_url)
     registry = reg_mod._public_registry_name(reg)
 
     async with app_lifecycle_lock(name):

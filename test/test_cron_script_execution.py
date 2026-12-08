@@ -716,31 +716,27 @@ class TestRunScriptSandboxed:
         assert _SECRET[1:] not in result["error"]
         assert "credential]\nXXXX" in result["error"]
 
-    def test_ok_status(self, tmp_path):
+    @pytest.mark.parametrize(
+        "run_body, message, status",
+        [
+            pytest.param("    pass  # normal return = ok\n", "test-msg", "ok", id="ok_status"),
+            pytest.param("    raise Skip()\n", "", "skip", id="skip_status"),
+            pytest.param(
+                '    if ctx.message != "hello-world":\n'
+                '        raise RuntimeError(f"expected hello-world, got {ctx.message!r}")\n',
+                "hello-world",
+                "ok",
+                id="ctx_message_passed",
+            ),
+        ],
+    )
+    def test_status(self, tmp_path, run_body, message, status):
         script_path = self._write_script(
-            tmp_path,
-            """
-from kiro_crew.cron_script import Skip, Done
-def run(ctx):
-    pass  # normal return = ok
-""",
+            tmp_path, "\nfrom kiro_crew.cron_script import Skip, Done\ndef run(ctx):\n" + run_body
         )
         with patch("pathlib.Path.home", return_value=tmp_path):
-            result = run_script_sandboxed(script_path + ":run", "test-job-id", "test-msg")
-        assert result["status"] == "ok"
-
-    def test_skip_status(self, tmp_path):
-        script_path = self._write_script(
-            tmp_path,
-            """
-from kiro_crew.cron_script import Skip, Done
-def run(ctx):
-    raise Skip()
-""",
-        )
-        with patch("pathlib.Path.home", return_value=tmp_path):
-            result = run_script_sandboxed(script_path + ":run", "test-job-id", "")
-        assert result["status"] == "skip"
+            result = run_script_sandboxed(script_path + ":run", "test-job-id", message)
+        assert result["status"] == status
 
     def test_done_status_with_message(self, tmp_path):
         script_path = self._write_script(
@@ -756,46 +752,26 @@ def run(ctx):
         assert result["status"] == "done"
         assert result["message"] == "task complete"
 
-    def test_error_status(self, tmp_path):
-        script_path = self._write_script(
-            tmp_path,
-            """
-from kiro_crew.cron_script import Skip, Done
-def run(ctx):
-    raise RuntimeError("something broke")
-""",
-        )
+    @pytest.mark.parametrize(
+        "script, error",
+        [
+            pytest.param(
+                "\nfrom kiro_crew.cron_script import Skip, Done\ndef run(ctx):\n"
+                '    raise RuntimeError("something broke")\n',
+                "something broke",
+                id="error_status",
+            ),
+            pytest.param(
+                "\ndef other_func(ctx):\n    pass\n", "Function not found", id="function_not_found"
+            ),
+        ],
+    )
+    def test_error(self, tmp_path, script, error):
+        script_path = self._write_script(tmp_path, script)
         with patch("pathlib.Path.home", return_value=tmp_path):
             result = run_script_sandboxed(script_path + ":run", "test-job-id", "")
         assert result["status"] == "error"
-        assert "something broke" in result["error"]
-
-    def test_function_not_found(self, tmp_path):
-        script_path = self._write_script(
-            tmp_path,
-            """
-def other_func(ctx):
-    pass
-""",
-        )
-        with patch("pathlib.Path.home", return_value=tmp_path):
-            result = run_script_sandboxed(script_path + ":run", "test-job-id", "")
-        assert result["status"] == "error"
-        assert "Function not found" in result["error"]
-
-    def test_ctx_message_passed(self, tmp_path):
-        script_path = self._write_script(
-            tmp_path,
-            """
-from kiro_crew.cron_script import Skip, Done
-def run(ctx):
-    if ctx.message != "hello-world":
-        raise RuntimeError(f"expected hello-world, got {ctx.message!r}")
-""",
-        )
-        with patch("pathlib.Path.home", return_value=tmp_path):
-            result = run_script_sandboxed(script_path + ":run", "test-job-id", "hello-world")
-        assert result["status"] == "ok"
+        assert error in result["error"]
 
     def test_dataclass_with_postponed_annotations_loads(self, tmp_path):
         """A script that runs under plain Python must also load in the child.

@@ -6,7 +6,7 @@ auto-approve grant (the persisted intent flag and the SafetyOverride scope toget
 tears the run's sessions and shared runtime down on every exit path. New per-run state that
 must be bound at start or released at the end goes here.
 
-Instance fields written: none.
+Instance fields written: ``_run_session_keys``.
 
 Instance fields read: ``_ctx``, ``_sessions``.
 """
@@ -31,6 +31,19 @@ logger = logging.getLogger("kiro_crew.taskrunner")
 
 
 _SESSION_PREFIX = SESSION_PREFIX
+
+
+def _register_run_origin(self: TaskRunner, task_id: str, origin: str) -> None:
+    """Record the chat that started run *task_id*, before any turn runs under its keys.
+
+    Every key a run opens is ``_SESSION_PREFIX:<task_id>:...``, so registering the id is
+    registering all of them: the planning turn's ``:decompose`` key resolves to the chat
+    from its first tool call. Each place that makes a run calls this before it binds the
+    run's execution; it is the only writer of ``_run_session_keys``, which
+    ``test_run_origin_is_registered_at_mint`` pins.
+    """
+    if origin:
+        self._run_session_keys[task_id] = origin
 
 
 def _auto_approve_scope(task_id: str) -> str:

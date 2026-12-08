@@ -123,6 +123,8 @@ def _field_value_ok(kind: Any, value: Any) -> bool:
         )
     if kind in (str, dict):
         return isinstance(value, kind)
+    if typing.get_origin(kind) is list and typing.get_args(kind) == (str,):
+        return isinstance(value, list) and all(isinstance(item, str) for item in value)
     return False
 
 
@@ -170,9 +172,13 @@ def merged_entry(name: str, entry: Any) -> dict | None:
     ``reasoning_effort``, ``worker_reasoning_effort`` and ``dynamic_capabilities``
     are not copied, so this
     install's defaults apply. Every other key must be a ``KiroCrewAgentConfig`` field and its value of
-    that field's declared type (``bool`` is no ``int``; a ``float`` is finite), else
-    the whole entry is rejected.
+    that field's declared type (``bool`` is no ``int``; a ``float`` is finite; a
+    ``list[str]`` holds only ``str``), else the whole entry is rejected. ``starters``
+    keeps only what a save keeps (``member_starters.clean_starters``, which leaves out
+    a credential-shaped starter).
     """
+    from kiro_crew.member_starters import clean_starters
+
     if not isinstance(entry, dict):
         return None
     types = _agent_field_types()
@@ -182,6 +188,9 @@ def merged_entry(name: str, entry: Any) -> dict | None:
             continue
         if not isinstance(key, str) or key not in types or not _field_value_ok(types[key], value):
             return None
+        if key == "starters":
+            out[key] = clean_starters(value).kept
+            continue
         out[key] = copy.deepcopy(value)
     out["kiro_agent"] = name
     return out

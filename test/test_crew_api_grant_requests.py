@@ -243,6 +243,13 @@ async def test_a_denial_and_a_second_answer(client, clock):
             {"decision": "approve", "scopes": "all"}, 400, "invalid_request", id="bad-scopes"
         ),
         pytest.param(["approve"], 400, "invalid_request", id="not-an-object"),
+        # A null must not read as "left out", which would turn titles on.
+        pytest.param(
+            {"decision": "approve", "chat_titles": None}, 400, "invalid_request", id="null-titles"
+        ),
+        pytest.param(
+            {"decision": "approve", "chat_titles": "no"}, 400, "invalid_request", id="text-titles"
+        ),
     ],
 )
 async def test_a_bad_answer_is_refused_and_the_request_keeps_waiting(client, body, status, code):
@@ -551,7 +558,9 @@ async def test_the_owner_lists_the_grants_that_work_now(client, clock):
         "scopes": ["conversations:read"],
         "bots": {"mode": "selected", "ids": []},
         "memory": None,
+        "chat_titles": None,
         "status": "active",
+        "pause": None,
         "created_at": row["created_at"],
         "expires_at": row["created_at"] + la.REFRESH_MAX_SECS,
     }

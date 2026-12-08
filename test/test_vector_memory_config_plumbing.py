@@ -155,8 +155,8 @@ class TestMemoryTuningPlumbing:
 
     # Production stores on the live install whose episodic reads or writes reach
     # the similarity, cap-eviction or keyword-fallback paths. The cap check runs on
-    # deferred writes too, so the ops-mission-control ledger indexer and lesson
-    # recall are listed, as are the CLI's lesson, carve and import/migrate stores.
+    # deferred writes too, so lesson recall is listed, as are the CLI's lesson,
+    # carve and import/migrate stores.
     _PLUMBED_SITES = (
         "slack/gateway_runtime/service_boot.py",
         "cli_server.py",
@@ -166,8 +166,6 @@ class TestMemoryTuningPlumbing:
         # `kirocrew consolidate` hands its pass the default store.
         "cli_knowledge.py",
         "dashboard/handlers/memory_services.py",
-        "apps/builtins/ops_mission_control/backend/dispatch.py",
-        "apps/builtins/ops_mission_control/backend/routes.py",
         # Named stores, through declared_store.
         "context.py",
         # The consolidation write child opens the gateway's store file with the

@@ -48,9 +48,6 @@ _RESTORED = (
 
 #: (module relative to src/kiro_crew, innermost function) -> checked verdict.
 SLOT_CREATORS: dict[tuple[str, str], str] = {
-    ("apps/builtins/issue_radar/backend/crew_runtime_session.py", "ensure_crew_session"): (
-        "excluded: app=APP_NAME ('issue-radar') at birth"
-    ),
     ("apps/chat_slot_sdk.py", "open"): (
         "excluded: app=self._app at birth, non-empty because ChatSlotSDK refuses an empty "
         "app name"
@@ -136,6 +133,7 @@ SLOT_CREATORS: dict[tuple[str, str], str] = {
 _CALLS_PER_SITE: dict[tuple[str, str], int] = {
     ("apps/chat_slot_sdk.py", "open"): 2,
     ("dashboard/handlers/cron_runs.py", "api_cron_to_chat"): 2,
+    ("dashboard/crew_api_responses.py", "_run"): 2,
     ("dashboard/handlers/taskrunner.py", "_open_result_slot"): 2,
     ("dashboard/openai_compat.py", "api_completions"): 2,
 }

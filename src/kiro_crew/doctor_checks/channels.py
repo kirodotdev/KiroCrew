@@ -6,7 +6,6 @@ No token value is ever printed, in whole or in part.
 from __future__ import annotations
 
 import json
-import urllib.request
 from typing import TYPE_CHECKING
 
 from kiro_crew import cli_doctor
@@ -49,10 +48,12 @@ def _discord_live_state(port: int | None) -> dict[str, object] | None:
     """
     if not port:
         return None
+    # In-function: a family binds no project module at module scope (the facade rule).
+    # ``loopback_urlopen`` ignores any configured proxy, which would otherwise get it.
+    from kiro_crew.loopback_http import loopback_urlopen
+
     try:
-        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/discord/config")
-        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- loopback host literal plus a fixed internal path; the only interpolated value is the gateway port from config/env, so no scheme or host is reachable from input  # noqa: E501
-        with urllib.request.urlopen(req, timeout=2) as resp:
+        with loopback_urlopen(f"http://127.0.0.1:{port}/api/discord/config", timeout=2) as resp:
             data = json.loads(resp.read())
     except Exception:
         return None

@@ -353,7 +353,7 @@ class TestThroughTheRunner:
             LLMEvent(kind=EVENT_TOOL_CALL_UPDATE, tool_call_id="tc-1", status="completed"),
             LLMEvent(kind=EVENT_TEXT_CHUNK, text="It has 3 packages."),
         ]
-        slot, run_chat = _turn_harness(state, slot_key, events)
+        slot, run_chat = await asyncio.to_thread(_turn_harness, state, slot_key, events)
         with patch(
             "kiro_crew.dashboard.chat_runner._start_next_queued_turn",
             new_callable=AsyncMock,
@@ -382,7 +382,7 @@ class TestThroughTheRunner:
             LLMEvent(kind=EVENT_TEXT_CHUNK, text="Half an answer."),
             LLMEvent(kind=EVENT_COMPLETE, stop_reason=stop_reason),
         ]
-        slot, run_chat = _turn_harness(state, _bind(), events)
+        slot, run_chat = await asyncio.to_thread(_turn_harness, state, _bind(), events)
         with patch(
             "kiro_crew.dashboard.chat_runner._start_next_queued_turn",
             new_callable=AsyncMock,

@@ -509,7 +509,7 @@ def parse_codex_compaction_update(
         tool_call_update             status=completed    title="Compact conversation"
                          _meta={"contextCompaction": {"version": 1}}
 
-    codex-acp 2.2.2 and 2.3.0 send the pair without the marker
+    codex-acp 2.2.2, 2.3.0 and 2.12.1 send the pair without the marker
     (``test/fixtures/acp_frames/codex/compact-live.jsonl``)::
 
         tool_call        kind=think  status=in_progress  title="Compact conversation"

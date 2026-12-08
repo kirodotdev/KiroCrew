@@ -181,7 +181,7 @@ function NotificationsBellButton({ hidden = false }: { hidden?: boolean }) {
  */
 export function ShellHeader({ shell }: { shell: AppShell }) {
   const {
-    connected, gatewayConnecting, updateAvailable, authRequired, gatewayStatusMsg, gatewayStatusAnnounce, relayRetrying, focusModeChord, focusModeExitMsgVisible, focusChromeInert, dispatch, colorTheme, resolvedMode, branding, avatar, isMobile, focusMode,
+    connected, gatewayConnecting, updatePillShown, authRequired, gatewayStatusMsg, gatewayStatusAnnounce, relayRetrying, focusModeChord, focusModeExitMsgVisible, focusChromeInert, dispatch, colorTheme, resolvedMode, branding, avatar, isMobile, focusMode,
     toggleFocusMode, focusModeOffered, focusActive, topPeek, topPeekSurface, topChromeShown, quickSearchLauncher, commandPalette,
     setKiroUsageOpen, kiroUsageState, usageSegmentHidden, kiroSignInPrompt, openKiroSignIn, metrics, capsuleCollapsed, setCapsuleCollapsed,
     capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef, setReportProblemOpen,
@@ -575,7 +575,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
             fetch the class can lead the pill by a moment, which costs readout
             room briefly and harms nothing. */}
         {!mobileSingle && (
-        <div ref={metricsGroupRef} className={`tb-right relative${updateAvailable ? ' tb-has-update' : ''}`}>
+        <div ref={metricsGroupRef} className={`tb-right relative${updatePillShown ? ' tb-has-update' : ''}`}>
           <div className="tb-measure">
           {/* Zero-footprint probe for the metrics rung. It carries the readings'
               own class, so JS reads the LADDER's verdict rather than a copy of
@@ -782,7 +782,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
               only progress home, and hiding it on narrow windows would make
               "Download" consent produce zero visible feedback until the
               staged-build modal fires minutes later. */}
-          {updateAvailable && (
+          {updatePillShown && (
             <Suspense fallback={null}>
               <UpdatePill />
             </Suspense>
@@ -806,7 +806,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
               no readout capsule, the Explore ring sits just before it; with the
               update pill up the group would hold three controls, so it stands
               down (the chat page's ⋯ menu carries an Explore row). */}
-          {explore && isMobile && !updateAvailable && !tabStripOnly && <MilestonesIndicator compact />}
+          {explore && isMobile && !updatePillShown && !tabStripOnly && <MilestonesIndicator compact />}
           <NotificationsBellButton hidden={tabStripOnly} />
           </div>
         </div>
@@ -825,7 +825,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
                 and this cell holds only the bell there, so the pill itself
                 goes first: still two controls. It keeps its text on the
                 phone, since a bare download glyph does not say "update". */}
-            {membersRoute && updateAvailable && (
+            {membersRoute && updatePillShown && (
               <Suspense fallback={null}>
                 <UpdatePill showLabel />
               </Suspense>

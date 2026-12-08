@@ -8,6 +8,7 @@ import { MC_NOTIFICATION_EVENT, MC_SOUND_SETTINGS_CHANGED_EVENT, type McNotifica
 import { safeSetItem } from '../utils/safeStorage'
 import { CUSTOM_FILE_LIMITS, SOUND_FILE_KEY_RE, getSoundFile } from './customSoundFiles'
 import { activeThemeSoundTriggers } from './themeSound'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export const SOUND_PRESETS = ['chime', 'ding', 'blip', 'pop', 'pulse'] as const
 export type SoundPreset = typeof SOUND_PRESETS[number] | 'none'
@@ -306,6 +307,7 @@ export function __resetForTests(): void {
   ctxSingleton = null
   closedRecoveryCount = 0
 }
+registerModuleStateReset(__resetForTests)
 
 function getCtx(): AudioContext | null {
   if (typeof window === 'undefined') return null

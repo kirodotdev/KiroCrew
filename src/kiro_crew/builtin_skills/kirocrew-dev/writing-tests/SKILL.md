@@ -83,7 +83,7 @@ of anything. The floor helps, but it is not your discipline: the rootdir conftes
 set `KIROCREW_TMP_RESIDUE_STRICT=1`, so a leak of yours turns that shard red; a local run
 only warns unless you set it. Need a data home? Use the conftest's per-test `KIROCREW_HOME`
 pin, not a private temp home: a background worker can re-create a home you removed.
-The same goes for a store root that its own reads `mkdir` (the Issue Radar store does):
+The same goes for a store root that its own reads `mkdir`:
 in a `unittest` class, set it from `tmp_path` in an autouse fixture method.
 (Details: testing-conventions.md § Rules.)
 
@@ -125,7 +125,8 @@ shipped from this repo.
   checkout is asking a question *about the checkout*.
 
 The rootdir conftest fails the run on new non-ignored entries at the repository root,
-which is how this announces itself.
+and on any change `git status` shows in the checkout (a tracked file modified or
+deleted, a new file in any folder), which is how this announces itself.
 
 Two more things a spawning test owes, both learned from processes that outlived the run
 by **six days**, spinning at 1464% CPU between them:
@@ -260,8 +261,9 @@ that visibly removes it, suspect Rule 1d: something **re-created** the path afte
 cleanup. Confirm by wrapping `os.mkdir` in a throwaway `-p` plugin and printing a stack
 for paths under the run's temp root — that is how the `sel-writer` thread was found.
 
-For a repository-root residue failure, the cause is almost always Rule 1c: a subprocess
-spawned without `cwd=`.
+For a repository-root residue or a "repository checkout changed" failure, the cause is
+almost always Rule 1c: a subprocess spawned without `cwd=`, or a path joined onto an
+empty string. A file you saved yourself while the suite ran is reported the same way.
 
 ## Rule 5 — Keep the parallel suite fast
 

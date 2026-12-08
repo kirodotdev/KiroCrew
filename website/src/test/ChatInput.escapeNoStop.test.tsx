@@ -5,7 +5,7 @@ import { renderWithProviders } from './helpers'
 import ChatInput from '../components/ChatInput'
 
 // Escape in the message box never stops a running turn; the Stop button does
-// (docs/decisions/2026-11-24-escape-in-the-message-box-does-not-stop-the-turn.md).
+// (docs/decisions/2026-12-08-a-person-may-bind-a-stop-key-in-settings-shortcuts.md).
 // The rich-text editor's twin is in ChatInput.lexicalKeys.test.tsx.
 
 function Host(props: Partial<React.ComponentProps<typeof ChatInput>>) {

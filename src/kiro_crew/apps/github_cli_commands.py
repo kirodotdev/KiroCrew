@@ -2,8 +2,9 @@
 
 The owner's ruling D5 (option A) lets the gateway run ``gh`` for an app only for the
 commands the former built-in copies already ran. This module is that list, frozen from
-the wheel copies' own argv builders, and the matcher that holds a call to it. Nothing
-here names an app: a command is a shape (``GET repos/{owner}/{repo}/pulls/{number}``),
+the wheel copies' own argv builders and from the calls a copy's poster session ran
+through its shell (the stale pending review it deletes and the pending review it
+creates), and the matcher that holds a call to it. Nothing here names an app: a command is a shape (``GET repos/{owner}/{repo}/pulls/{number}``),
 and an app declares the shapes it runs in ``permissions.githubCli``. A shape the
 catalog does not hold cannot be declared, so a new one is a change here, reviewed like
 any other widening.
@@ -754,6 +755,7 @@ _CATALOG: tuple[GhCommand, ...] = (
     _api_write("repos/{owner}/{repo}/labels", "POST", stdin=True),
     _api_write("repos/{owner}/{repo}/pulls/{number}", "PATCH", stdin=True),
     _api_write("repos/{owner}/{repo}/pulls/{number}/reviews", "POST", stdin=True),
+    _api_write("repos/{owner}/{repo}/pulls/{number}/reviews/{id}", "DELETE", stdin=False),
     _api_write("repos/{owner}/{repo}/pulls/{number}/comments/{id}/replies", "POST", stdin=True),
     _api_write("repos/{owner}/{repo}/pulls/{number}/merge-async", "PUT", stdin=True),
     _api_write("repos/{owner}/{repo}/actions/runs/{id}/cancel", "POST", stdin=False),

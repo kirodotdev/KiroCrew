@@ -14,6 +14,7 @@ import pytest
 
 from kiro_crew import home_path_rewrite, portability
 from kiro_crew.config.loader_locations import normalize_workspace_path, workspace_root
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.home_path_rewrite import PathRewrite, map_home_path
 from kiro_crew.portability import apply_import_zip, create_export_zip
 
@@ -579,13 +580,14 @@ def test_import_extraction_is_gateway_private(homes, tmp_path, monkeypatch, mode
 def test_replace_from_private_staging_still_restores_crons(homes, tmp_path, monkeypatch):
     """The sensitive-file strip judges members as before; the private leaf drops none."""
     old_home, _new_home, _ = homes
-    (old_home / ".kiro" / "crew" / "crons.json").write_text(
+    (old_home / ".kiro" / "crew" / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (old_home / ".kiro" / "crew" / _CRONS_FILE).write_text(
         json.dumps({"jobs": []}), encoding="utf-8"
     )
 
     target, _summary = _export_then_import(homes, tmp_path, monkeypatch, "replace")
 
-    assert json.loads((target / "crons.json").read_text(encoding="utf-8")) == {"jobs": []}
+    assert json.loads((target / _CRONS_FILE).read_text(encoding="utf-8")) == {"jobs": []}
 
 
 @pytest.mark.parametrize("name", ["workspace_dir", "project_dir"])

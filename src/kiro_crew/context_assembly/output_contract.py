@@ -187,14 +187,6 @@ _DIFF_RULE_DASHBOARD = (
     "routine progress notes, only on content the user must see. Prefer "
     "restructuring the turn so the deliverable IS its last message; reach for "
     "the marker only when that is not possible.\n"
-    "When the session's work is clearly finished and nothing is left open (no "
-    "question, choice, approval or follow-up you expect), you may offer the user "
-    "a close-session chip: end the reply with <!-- option-action:close=<label> --> "
-    "on its own line, after any [OPTIONS:] line, where <label> is a few words "
-    "naming what was done (e.g. <!-- option-action:close=PR merged -->). The "
-    "dashboard shows it as a close-session chip the user can take or ignore; it "
-    "closes nothing by itself and is hidden from every other channel. Never "
-    "offer it while work is still running or something is still owed.\n"
 )
 
 
@@ -215,12 +207,14 @@ _CRITICAL_RULES_HEAD = "[CRITICAL RULES — always follow these]\n"
 # Behaviour, not UI: every variant carries it, the sub-agent one included.
 _LIVE_STATE_RULE = (
     "Before you state the status of anything outside this chat (a pull request "
-    "or code review, CI checks, a build, a deploy, a ticket, a merge), read it "
-    "live in this turn with whatever tool that system offers (for example `gh`, "
-    "`glab`, or your code review, CI, ticket or deploy tool's own CLI or API), "
-    "and quote what you read. Never report status from memory, from an earlier "
-    "turn, or from what you expect. If you cannot read it, say you could not "
-    "check and why.\n"
+    "or code review, CI checks, a build, a deploy, a ticket, a merge), or ask "
+    "someone to act on it (approve, cancel, merge, re-run), read it live in this "
+    "turn with whatever tool that system offers (for example `gh`, `glab`, or "
+    "your code review, CI, ticket or deploy tool's own CLI or API), and quote "
+    "what you read. Never report status from memory, from an earlier turn, from "
+    "another chat's or a worker's report, or from what you expect. If you cannot "
+    "read it yourself, have a chat or tool that can read it do so first; "
+    "otherwise say you could not check and why.\n"
 )
 
 
@@ -243,8 +237,9 @@ ASK_CORE = (
     "Otherwise pick the default, state it, and go on; never stop to confirm an "
     "approved plan. Act on a ruling already made (such as posting it on the PR) "
     "before you report. A report of done work is a statement, even when the next "
-    "step is theirs (such as a merge): no [OPTIONS:] unless it carries an ask; "
-    "this outranks the [OPTIONS:] rule. Safety holds: the same effect by another "
+    "step is theirs (such as a merge): no [OPTIONS:] unless it carries one of the "
+    "asks (a)-(e); an offer of more work is one plain sentence, made once; this "
+    "outranks the [OPTIONS:] rule. Safety holds: the same effect by another "
     "tool or spelling is the same blocked action, and your path must not hit "
     "(a)-(e) itself. Never bypass an approval or a required review, or ask to "
     "loosen a rule, sandbox or approval mode.\n"
@@ -267,7 +262,7 @@ WORKER_ASK_TAIL = (
 )
 
 
-_CRITICAL_RULES_TAIL_HEAD = (
+_CRITICAL_RULES_TAIL = (
     "When referencing file paths in your response, ALWAYS use the absolute path "
     "inside inline `code` backticks (e.g. `/home/user/project/src/main.py`). "
     "Never use relative paths or bare filenames. This enables the UI file viewer panel.\n"
@@ -278,17 +273,7 @@ _CRITICAL_RULES_TAIL_HEAD = (
     "with [OPTIONS: Choice A | Choice B | Choice C] as the very last line. "
     "This renders interactive buttons in the UI. Users can select multiple options before submitting.\n"
     "The [OPTIONS:] line MUST be the final line, appear exactly once, and have "
-)
-# Only the dashboard is taught the close tag, so only its copy of the [OPTIONS:]
-# last-line rule names that tag as the one line allowed after it.
-_OPTIONS_LAST_LINE_CHANNEL = (
     "NOTHING after it -- no closing remark, follow-up question, or sign-off. When "
-)
-_OPTIONS_LAST_LINE_DASHBOARD = (
-    "NOTHING after it except one <!-- option-action:close=... --> line -- no "
-    "closing remark, follow-up question, or sign-off. When "
-)
-_CRITICAL_RULES_TAIL_REST = (
     "your final message asks the user to choose or act, put everything they need "
     "(links, CR/ticket IDs, status, a gloss on any unclear option label, and any "
     "clarifying questions) in the body BEFORE the [OPTIONS:] line -- the UI "
@@ -320,19 +305,11 @@ _CRITICAL_RULES_TAIL_REST = (
     "pronouns, refer to them by name or with singular they/them.\n"
     "[END CRITICAL RULES]\n\n"
 )
-_CRITICAL_RULES_TAIL = (
-    _CRITICAL_RULES_TAIL_HEAD + _OPTIONS_LAST_LINE_CHANNEL + _CRITICAL_RULES_TAIL_REST
-)
-_CRITICAL_RULES_TAIL_DASHBOARD = (
-    _CRITICAL_RULES_TAIL_HEAD + _OPTIONS_LAST_LINE_DASHBOARD + _CRITICAL_RULES_TAIL_REST
-)
 
 
 # Every variant stays a fixed module constant, never templated: the
 # marker-neutralization prefix check matches _CRITICAL_RULES_VARIANTS exactly.
-_CRITICAL_RULES = (
-    _CRITICAL_RULES_HEAD + ASK_CORE + _DIFF_RULE_DASHBOARD + _CRITICAL_RULES_TAIL_DASHBOARD
-)
+_CRITICAL_RULES = _CRITICAL_RULES_HEAD + ASK_CORE + _DIFF_RULE_DASHBOARD + _CRITICAL_RULES_TAIL
 
 
 _CRITICAL_RULES_CHANNEL = (

@@ -10,9 +10,7 @@ import asyncio
 import functools
 import hashlib
 import logging
-import os
 import re
-import shutil
 import time as _time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, cast
@@ -62,7 +60,7 @@ from kiro_crew.llm_helpers import (
     stream_and_collect_json,
 )
 from kiro_crew.messaging.alternation_echo import drop_echo
-from kiro_crew.messaging.commands import compact_unsupported_backend
+from kiro_crew.messaging.commands import compact_unsupported_backend, start_compaction
 from kiro_crew.messaging.dispatch import (
     consume_reinjection,
     rearm_reinjection,
@@ -72,6 +70,7 @@ from kiro_crew.messaging.driver import strip_steering_markers
 from kiro_crew.messaging.link import telemetry_channel_of
 from kiro_crew.messaging.renderer import split_options_trailer
 from kiro_crew.parent_turns import note_turn_landed
+from kiro_crew.platform import redact_log_via_context
 from kiro_crew.providers.base import (
     EVENT_AGENT_SWITCHED,
     EVENT_COMPLETE,
@@ -83,7 +82,6 @@ from kiro_crew.providers.base import (
 from kiro_crew.recovery.ladder import L3_ACP_RUNTIME, default_ladder
 from kiro_crew.safety_override import safety_override
 from kiro_crew.sandbox import (
-    _resolve_spawn_target,
     create_subprocess_limited,
     sandboxed_spawn_argv,
     sandboxed_spawn_argv_async,
@@ -104,12 +102,14 @@ from kiro_crew.task_models import (
 )
 from kiro_crew.task_planner import group_parallel_tasks
 from kiro_crew.task_status_file import fail_on_declared_failure
+from kiro_crew.task_test_program import _test_command_start_problem, windows_batch_argv
 from kiro_crew.task_unattended import (
     HEADLESS_DENY_REASON,
     HEADLESS_RUNG,
     fail_on_unattended_refusals,
 )
 from kiro_crew.tracing import surfaces as trace_surfaces
+from kiro_crew.wrapper_chain import effective_agent
 
 if TYPE_CHECKING:
     from kiro_crew.name_grant import Refusal as NameRefusal
@@ -512,6 +512,7 @@ async def execute_single_task(
     )
     run.last_task_time = _time.time()
 
+    review_unverified = False
     if success:
         committed = commit_failed = False
         if run.branch_name:
@@ -533,6 +534,7 @@ async def execute_single_task(
             # push or CR the step made and pass without a review.
             task.status = TaskStatus.FAILED
             success = False
+            review_unverified = True
             await on_notify(
                 f"Error: Task {task.index}/{len(run.tasks)} failed",
                 f"{task.title}\n{task.error}",
@@ -565,17 +567,19 @@ async def execute_single_task(
                 except Exception:
                     pass
 
-        if success:
-            task.status = TaskStatus.PASSED
-            log_task_fn(history_key, run, task)
-            result_preview = (task.result or "")[:500]
-            await on_notify(
-                f"Done: Task {task.index}/{len(run.tasks)}",
-                f"{task.title}\n\n{result_preview}" if result_preview else task.title,
-                run=run,
-            )
-    elif task.status != TaskStatus.PENDING:
-        # PENDING: an [OPTIONS:] ask paused the run (_pause_on_options); nothing failed.
+    if success:
+        task.status = TaskStatus.PASSED
+        log_task_fn(history_key, run, task)
+        result_preview = (task.result or "")[:500]
+        await on_notify(
+            f"Done: Task {task.index}/{len(run.tasks)}",
+            f"{task.title}\n\n{result_preview}" if result_preview else task.title,
+            run=run,
+        )
+    elif task.status != TaskStatus.PENDING and not review_unverified:
+        # A first run or a review's re-run that failed. PENDING: an [OPTIONS:] ask
+        # paused the run (_pause_on_options); nothing failed. An unverified review
+        # sent its own notice above and teaches no lesson.
         await on_notify(
             f"Error: Task {task.index}/{len(run.tasks)} failed",
             f"{task.title}\n{task.error}",
@@ -684,6 +688,7 @@ def _step_permission_policy(
     agent: str,
     session_key: str,
     on_tool_approval: Callable | None,
+    switched: str = "",
 ) -> tool_permission.Policy:
     """The task runner's permission ladder for one step attempt and its current agent.
 
@@ -709,6 +714,7 @@ def _step_permission_policy(
             event.title,
             session_key=session_key,
             agent=agent,
+            served_agent=running_agent(client, switched) if switched else effective_agent(client),
             # The ladder's SpecHooks floor fired the PreToolUse hooks first.
             pre_tool_hooks_fire=True,
             **hook_gate_kwargs(event),
@@ -792,7 +798,7 @@ async def execute_task(
     # The agent a mid-step mode switch moved the session to, carried across
     # attempts so a retry on that same session is gated by ITS hooks. Only the
     # hook lookup reads it; the claim still asks for the step's own agent.
-    switched_agent = ""
+    switched_agent = own_switch = ""  # own_switch: never a co-tenant's; checks a grant's binding
     # Stores _error_fingerprint(task.error), not the raw text, so retries that
     # differ only in volatile runs still compare equal.
     previous_error = ""
@@ -842,8 +848,14 @@ async def execute_task(
     # the ceiling is too.
     # Counted across attempts: a retry after an abandoned turn may skip the refused call.
     unattended_refusals = 0
+    # The error this attempt's prompt renders: a death or a dependency wait
+    # re-runs the same attempt, which is still the retry of that error.
+    retry_error, retry_error_attempt = "", 0
     while attempt < MAX_RETRIES + stop_recoveries:
         attempt += 1
+        if attempt != retry_error_attempt:
+            retry_error, retry_error_attempt = (task.error if attempt > 1 else ""), attempt
+        result_text = ""  # this attempt's own text; a death before the stream has none
 
         if shutdown_event.is_set():
             task.status = TaskStatus.FAILED
@@ -908,6 +920,7 @@ async def execute_task(
                 # Nobody can reconnect a slow MCP server during a step, so its
                 # first prompt waits (bounded) for the agent spec's servers.
                 await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS)
+                own_switch = ""  # the grant stamp: a new session runs the step's own agent
             _mcp_at_open = _step_mcp_problems(client)
 
             task_prompt = await build_task_prompt(run, task, attempt, work_dir)
@@ -989,7 +1002,7 @@ async def execute_task(
                 session_key=session_key,
                 on_tool_approval=on_tool_approval,
             )
-            _policy = _policy_for(spec=_spec)
+            _policy = _policy_for(spec=_spec, switched=own_switch)
 
             result_text = ""
             refusal = RefusalHopText()
@@ -1034,12 +1047,12 @@ async def execute_task(
                     if settled.rung == HEADLESS_RUNG:
                         unattended_refusals += 1
                 elif event.kind == EVENT_AGENT_SWITCHED:
-                    # A mid-run mode switch runs a different agent, so ITS spec hooks gate
-                    # the permission requests that follow, not the previous agent's. An
-                    # unnamed switch falls back to the agent the session recorded for it.
+                    # The new agent's spec hooks gate what follows (unnamed: the session's).
                     switched_agent = event.text or switched_agent
+                    if not event.runtime_global:  # a bound grant follows only this session's own
+                        own_switch = event.text or own_switch
                     _spec = await turn_spec_hooks(client, event.text or "")
-                    _policy = _policy_for(spec=_spec)
+                    _policy = _policy_for(spec=_spec, switched=own_switch)
                     await refuse_stale_switch(client, event.text or "")
                 elif event.kind == CONTEXT_EVENT_COMPACTION:
                     # The backend compacted the session on its own: the
@@ -1181,7 +1194,9 @@ async def execute_task(
                     task.index,
                     runtime_death.shared_deaths(session_key),
                 )
-            partial = task.result or ""
+            # Not ``task.result``: refreshed every 50 chunks, it can still hold
+            # the previous attempt's reply.
+            partial = redact_log_via_context(result_text) if result_text else ""
             task.error = f"Process died (recovery {_death_attempts}/{MAX_RECOVERIES})"
             logger.warning(
                 "Task %d: process died (recovery %d/%d), partial: %.200s",
@@ -1212,6 +1227,9 @@ async def execute_task(
                     if _own_fault
                     else f"The runtime this task shares died {_death_attempts} times — giving up"
                 )
+                # The death that ends the step is sent like the ones before it, so
+                # the run's chat does not last read "Recovering" for a failed step.
+                await on_notify(f"Error: Task {task.index}: process died", task.error, run=run)
                 return False
 
             if partial:
@@ -1219,6 +1237,8 @@ async def execute_task(
                     f"Process crashed. Partial output before crash:\n"
                     f"{partial[:500]}\n\nContinue from where you left off."
                 )
+            if retry_error:
+                task.error = f"{retry_error}\n\n{task.error}"
             await on_notify(
                 f"Error: Task {task.index}: process died",
                 f"Recovering ({_death_attempts}/{MAX_RECOVERIES})…",
@@ -1255,7 +1275,7 @@ async def execute_task(
                 await sessions.reset(session_key)
             else:
                 try:
-                    await client.compact()
+                    await start_compaction(client)
                     # The manager's budget, the one resolver every caller uses; it
                     # holds in a standalone `kirocrew run`, which arms no
                     # live-config watcher.
@@ -1464,6 +1484,8 @@ async def execute_task(
                 # wait returns True -- a wake that re-claimed it wrote the mark,
                 # and a wait that never persisted left the row running.
                 run.last_task_time = _time.time()
+                # The wait was not this attempt's failure.
+                task.error = retry_error or task.error
                 attempt -= 1
                 continue
             # Reset session between retries to avoid StreamReader corruption
@@ -1631,7 +1653,10 @@ async def build_task_prompt(run: Project, task: Task, attempt: int, work_dir: Pa
 
     # Full execution plan with grouping
     completed_indices = {t.index for t in run.tasks if t.status == TaskStatus.PASSED}
-    groups = group_parallel_tasks(run.tasks, completed_indices)
+    # A step a revised plan replaced (Task.superseded) never runs again, so it is
+    # not listed as work to do.
+    live_tasks = [t for t in run.tasks if not t.superseded]
+    groups = group_parallel_tasks(live_tasks, completed_indices)
     parts.append("## Full Execution Plan (follow strictly)\n")
     parts.append(
         "Execute ONLY what the current task describes. Do not skip ahead or combine tasks.\n"
@@ -1911,30 +1936,6 @@ def _close_proc_pipes(proc: asyncio.subprocess.Process) -> None:
             logger.debug("run_tests: closing proc transport failed", exc_info=True)
 
 
-def _test_command_start_problem(test_cmd: list[str], work_dir: Path, env: dict[str, str]) -> str:
-    """Why *test_cmd* cannot start in *work_dir*, or "" when nothing says so.
-
-    On POSIX the program is exec'd in the child, by the spawn shim or by a
-    sandbox wrapper, where a missing one is only an exit status (the shim's 127).
-    So it is resolved here first, the way the child resolves it: a bare name on
-    the child's PATH with the spawn's own resolver, a path from the work
-    directory. On Windows CreateProcess resolves the program in the parent and
-    raises FileNotFoundError itself.
-    """
-    if not os.path.isdir(work_dir):
-        return f"working directory {work_dir} is not a directory"
-    if not platform_compat.IS_POSIX:
-        return ""
-    program = test_cmd[0]
-    try:
-        _resolve_spawn_target(test_cmd, env, work_dir)  # a bare name; a path comes back as is
-    except FileNotFoundError:
-        return f"{program!r} is not on PATH"
-    if os.sep in program and shutil.which(os.path.join(work_dir, program)) is None:
-        return f"{program!r} is not an executable file"
-    return ""
-
-
 async def run_tests(test_cmd: list[str], work_dir: Path) -> tuple[bool | None, str]:
     """Run the configured test command. Returns (success, output).
 
@@ -1982,6 +1983,10 @@ async def run_tests(test_cmd: list[str], work_dir: Path) -> tuple[bool | None, s
         logger.warning("TaskRunner: tests timed out after %ds", TEST_TIMEOUT)
         return False, f"Test timed out after {TEST_TIMEOUT}s"
     except FileNotFoundError:
+        # CreateProcess appends only .exe: on Windows npm, pnpm and yarn are .cmd files.
+        if batch_argv := await asyncio.to_thread(windows_batch_argv, test_cmd):
+            logger.info("TaskRunner: starting test command batch file %s", batch_argv[0])
+            return await run_tests(batch_argv, work_dir)
         logger.warning("TaskRunner: test command could not start; step not verified")
         return None, "test command could not start (not verified)"
     finally:

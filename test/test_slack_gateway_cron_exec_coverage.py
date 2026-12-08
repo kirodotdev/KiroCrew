@@ -468,10 +468,18 @@ class TestVettingHoldsAtClaimTime:
         """
         slack_dir = Path(gw.__file__).resolve().parent
         runtime = slack_dir / "gateway_runtime"
-        # The message arm runs on from its gate in cron_fire.py through cron_turn.py,
-        # cron_delivery.py and cron_failure.py, so those, then the facade, come last.
+        # The message arm runs on from its gate in cron_fire.py through cron_turn.py or
+        # cron_turn_sequence.py, cron_delivery.py and cron_failure.py, so those, then the
+        # facade, come last.
         message_path = [
-            runtime / f"{n}.py" for n in ("cron_fire", "cron_turn", "cron_delivery", "cron_failure")
+            runtime / f"{n}.py"
+            for n in (
+                "cron_fire",
+                "cron_turn",
+                "cron_turn_sequence",
+                "cron_delivery",
+                "cron_failure",
+            )
         ]
         source = "\n".join(
             path.read_text(encoding="utf-8")

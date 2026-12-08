@@ -30,6 +30,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
+from typing import Any
 
 from kiro_crew import crew_teams
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS
@@ -533,15 +534,19 @@ def declared_store_names() -> list[str]:
     return [DEFAULT_MEMORY_STORE, *sorted(declared - {DEFAULT_MEMORY_STORE})]
 
 
-def active_store_names() -> list[str]:
-    """Routine maintenance targets include every existing member store."""
+def active_store_names(config: Any = None) -> list[str]:
+    """Routine maintenance targets include every existing member store.
+
+    *config* is one already loaded, so a caller that also reads it loads it once.
+    """
     from kiro_crew.config.loader import KiroCrewConfig
 
-    try:
-        config = KiroCrewConfig.load()
-    except Exception:
-        logger.warning("could not enumerate active memory stores", exc_info=True)
-        return [DEFAULT_MEMORY_STORE]
+    if config is None:
+        try:
+            config = KiroCrewConfig.load()
+        except Exception:
+            logger.warning("could not enumerate active memory stores", exc_info=True)
+            return [DEFAULT_MEMORY_STORE]
     bindings: dict[str, list[str]] = {}
     for member, agent in config.agents.items():
         if isinstance(agent.memory_store, str):

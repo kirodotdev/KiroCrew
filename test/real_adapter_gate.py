@@ -29,7 +29,7 @@ module reads the manifest so the tests and the lane cannot disagree about which
 release the assertions were measured against, and the lane asserts the installed
 package against the same number.
 
-A bump arrives as its own pull request: Dependabot refreshes that manifest weekly,
+A bump arrives as its own pull request (``docs/guides/harness-auto-update.md``),
 and THAT PR's run of the lane is where adapter drift shows up -- red in a change
 that carries nothing but the new release, where the answer is to re-measure and
 adjust the assertions, never to relax one to match whatever the new tree does. To

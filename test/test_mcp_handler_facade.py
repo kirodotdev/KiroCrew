@@ -176,9 +176,7 @@ def _family() -> list[ModuleType]:
     return [mcp, *(sys.modules[name] for name in _index().owners)]
 
 
-# --------------------------------------------------------------------------- #
 # Patch reach
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_files() -> list[Path]:
@@ -228,9 +226,7 @@ def test_a_facade_patch_of_every_scanned_name_reaches_every_module_holding_it() 
     assert _index().divergent() == ()
 
 
-# --------------------------------------------------------------------------- #
 # Owners and names
-# --------------------------------------------------------------------------- #
 
 
 def test_the_owners_are_the_split_siblings_in_layer_order() -> None:
@@ -375,9 +371,7 @@ def test_the_type_checker_census_finds_a_dropped_name() -> None:
     assert "api_mcp_servers" not in _typing_names(pruned)
 
 
-# --------------------------------------------------------------------------- #
 # Logger, exception classes, ``python -m``
-# --------------------------------------------------------------------------- #
 
 
 def test_the_family_logs_under_the_facade_name() -> None:
@@ -416,9 +410,7 @@ def test_the_facade_runs_as_a_module(tmp_path: Path) -> None:
     assert out.returncode == 0, out.stdout + out.stderr
 
 
-# --------------------------------------------------------------------------- #
 # Who imports an owner
-# --------------------------------------------------------------------------- #
 
 
 def _owner_importers(
@@ -460,9 +452,7 @@ def test_the_owner_import_scan_finds_an_outside_importer(tmp_path: Path) -> None
     }
 
 
-# --------------------------------------------------------------------------- #
 # The tree walk
-# --------------------------------------------------------------------------- #
 
 
 def test_the_test_tree_walk_reaches_this_file() -> None:

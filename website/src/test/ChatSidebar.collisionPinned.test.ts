@@ -3,9 +3,12 @@
  * to, pinned against hand-built dnd-kit geometry (no render).
  *
  * Contract:
- *  (1) A `pinned-session` droppable (the insertion target between pinned rows) is
- *      eligible only when the dragged session is itself pinned AND was picked up
- *      in the same container. Otherwise it is invisible to every sidebar step.
+ *  (1) A `pinned-session` droppable (a pinned row) is eligible only for a
+ *      session picked up in the same container. Otherwise it is invisible to
+ *      every sidebar step. An unpinned session resolving to one would be pinned
+ *      by the drop (drag to pin), and the first collision carries `pinPlace`:
+ *      'after' in the row's lower half, 'before' in its upper half or with no
+ *      pointer. A pinned session's collision carries none.
  *  (2) The portaled `chat-pane-ref` zone wins only when no sidebar droppable
  *      contains the pointer.
  *  (3) A pointer-less (keyboard / synthetic) session drag with no sidebar
@@ -13,6 +16,9 @@
  *      sidebar droppable present it never resolves to the pane.
  *  (4) A pointer drag inside no droppable falls back to the nearest SIDEBAR
  *      droppable by edge distance, never to the pane or a Split View pane.
+ *  (5) In that fallback, a pinned row the drop would pin onto is a candidate
+ *      only less than one row height from the drag, so a release far from the
+ *      pinned rows pins nothing.
  *
  * Neighbouring cases already pinned elsewhere and not repeated here:
  *  - pane overlapping a containing sidebar folder, pane-only keyboard drag,
@@ -110,15 +116,98 @@ describe('sidebarCollision — pinned-session eligibility', () => {
     expect(ids(hits)).toEqual(['root-lane'])
   })
 
-  it('ignores the pinned target when the dragged session is not pinned', () => {
+  it('resolves an unpinned session in the same container to the pinned target, stamped with the half it is in', () => {
     const { lane, pinned } = pinnedWorld()
     for (const active of [
       { type: 'session', key: 'k1', pinned: false, container: 'root' },
       { type: 'session', key: 'k1', container: 'root' },
     ]) {
-      const hits = sidebarCollision(args({ active, containers: [lane, pinned], pointer: ON_PINNED_ROW }))
-      expect(ids(hits)).toEqual(['root-lane'])
+      // The row spans 100..140, so 120 is its middle and counts as the upper half.
+      for (const [y, place] of [[101, 'before'], [120, 'before'], [121, 'after'], [139, 'after']] as const) {
+        const hits = sidebarCollision(args({ active, containers: [lane, pinned], pointer: { x: 50, y } }))
+        expect(ids(hits)[0]).toBe('pinned-session:list:k2')
+        expect(hits[0].data?.pinPlace).toBe(place)
+      }
     }
+  })
+
+  it('stamps no place on a pinned session\'s reorder, or on a hit that is not a pinned row', () => {
+    const { lane, pinned } = pinnedWorld()
+    const reorder = sidebarCollision(args({
+      active: { type: 'session', key: 'k1', pinned: true, container: 'root' },
+      containers: [lane, pinned],
+      pointer: { x: 50, y: 130 },
+    }))
+    expect(ids(reorder)[0]).toBe('pinned-session:list:k2')
+    expect(reorder[0].data?.pinPlace).toBeUndefined()
+    const laneHit = sidebarCollision(args({
+      active: { type: 'session', key: 'k1', pinned: false, container: 'root' },
+      containers: [lane, pinned],
+      pointer: { x: 50, y: 400 },
+    }))
+    expect(ids(laneHit)).toEqual(['root-lane'])
+    expect(laneHit[0].data?.pinPlace).toBeUndefined()
+  })
+
+  it('stamps the near-miss fallback by the same halves, so just below the last pinned row is after it', () => {
+    // Only the pinned row is a candidate, so the pointer sits outside every droppable.
+    const pinned = container('pinned-session:list:k2', rect(100, 140), newRoot(),
+      { type: 'pinned-session', key: 'k2', container: 'root' })
+    const active = { type: 'session', key: 'k1', pinned: false, container: 'root' }
+    const below = sidebarCollision(args({ active, containers: [pinned], pointer: { x: 50, y: 150 } }))
+    expect(below[0].data?.pinPlace).toBe('after')
+    const above = sidebarCollision(args({ active, containers: [pinned], pointer: { x: 50, y: 90 } }))
+    expect(above[0].data?.pinPlace).toBe('before')
+  })
+
+  it('pins nothing on a release far from the pinned rows of the flat list with "Group by kind" on', () => {
+    // There the unpinned rows' targets are disabled and the lane registers no
+    // folder target, so the pinned rows (container `flat`) are the only
+    // droppables dnd-kit hands the detector: it passes only enabled ones.
+    const host = newRoot()
+    const pinnedA = container('pinned-session:flat:a', rect(100, 140), host,
+      { type: 'pinned-session', key: 'a', container: 'flat' })
+    const pinnedB = container('pinned-session:flat:b', rect(140, 180), host,
+      { type: 'pinned-session', key: 'b', container: 'flat' })
+    const containers = [pinnedA, pinnedB]
+    const active = { type: 'session', key: 'd', pinned: false, container: 'flat' }
+    // On the dragged session's own row, far below the pinned rows.
+    expect(sidebarCollision(args({ active, containers, pointer: { x: 50, y: 400 } }))).toEqual([])
+    // The rows are 40px tall: 39px below the last one still pins after it, 40px does not.
+    const near = sidebarCollision(args({ active, containers, pointer: { x: 50, y: 219 } }))
+    expect(ids(near)).toEqual(['pinned-session:flat:b'])
+    expect(near[0].data?.pinPlace).toBe('after')
+    expect(sidebarCollision(args({ active, containers, pointer: { x: 50, y: 220 } }))).toEqual([])
+    // A keyboard drag is held to the same limit, centre to centre.
+    expect(sidebarCollision(args({ active, containers, pointer: null, collisionRect: rect(380, 420) }))).toEqual([])
+    // A pinned session's own move is no pin, so it keeps the nearest pinned row.
+    const move = sidebarCollision(args({ active: { ...active, pinned: true }, containers, pointer: { x: 50, y: 400 } }))
+    expect(ids(move)[0]).toBe('pinned-session:flat:b')
+  })
+
+  it('hands a far miss to the nearest other target, as before pinned rows took unpinned drags', () => {
+    const { lane, pinned } = pinnedWorld()
+    // 60px right of both the lane and the pinned row: an edge tie that DOM
+    // containment breaks in the pinned row's favour, but the row is too far to pin.
+    const hits = sidebarCollision(args({
+      active: { type: 'session', key: 'k1', pinned: false, container: 'root' },
+      containers: [lane, pinned],
+      pointer: { x: 300, y: 120 },
+    }))
+    expect(ids(hits)).toEqual(['root-lane'])
+  })
+
+  it('stamps a pointer-less (keyboard) join before the row', () => {
+    const pinned = container('pinned-session:list:k2', rect(100, 140), newRoot(),
+      { type: 'pinned-session', key: 'k2', container: 'root' })
+    const hits = sidebarCollision(args({
+      active: { type: 'session', key: 'k1', pinned: false, container: 'root' },
+      containers: [pinned],
+      pointer: null,
+      collisionRect: rect(130, 150),
+    }))
+    expect(ids(hits)).toEqual(['pinned-session:list:k2'])
+    expect(hits[0].data?.pinPlace).toBe('before')
   })
 
   it('keeps an ineligible pinned target out of the near-miss fallback too', () => {

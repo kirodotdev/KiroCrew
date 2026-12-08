@@ -7,7 +7,9 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import BinaryIO
 
+from kiro_crew import platform_compat
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.pdf_extract import PDF_MAX_PAGES, extract_pdf_segments, pdfplumber_available
 from kiro_crew.pinned_fs import open_fenced_for_read
@@ -53,6 +55,20 @@ def _decode_text_bytes(raw: bytes) -> str:
         except UnicodeDecodeError:
             text = raw.decode('latin-1')
     return text.replace('\r\n', '\n').replace('\r', '\n')
+
+
+def open_shared(path: str | os.PathLike[str]) -> BinaryIO:
+    """*path* opened for reading in a way that shares it with the program holding it.
+
+    Windows CRT opens grant no delete sharing, so a Word or Excel document that
+    is open in its application refuses them; ``open_file_for_shared_read`` does not.
+    """
+    fd = platform_compat.open_file_for_shared_read(path)
+    try:
+        return os.fdopen(fd, 'rb')
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def _read_error(exc: Exception) -> tuple[str, dict]:
@@ -433,7 +449,7 @@ class FileReader:
             # One open, one read: decoding the buffer (rather than reopening
             # the path per encoding attempt) means the file that was
             # sensitive-path-checked is the file that gets indexed.
-            with open(path, 'rb') as f:
+            with open_shared(path) as f:
                 raw = f.read()
             return _decode_text_bytes(raw), {'format': fmt}
         except Exception as e:
@@ -479,7 +495,7 @@ class FileReader:
         if not pdfplumber_available():
             return _missing_dep('PDF', 'pdfplumber')
         try:
-            with open(path, 'rb') as fh:
+            with open_shared(path) as fh:
                 outcome = extract_pdf_segments(
                     fh,
                     max_chars=_PDF_MAX_CHARS,
@@ -514,7 +530,7 @@ class FileReader:
             return _missing_dep('PPTX', 'defusedxml')
         from kiro_crew.doc_parser import extract_slides
         try:
-            with open(path, 'rb') as fh:
+            with open_shared(path) as fh:
                 slides = extract_slides(
                     path, max_chars=_PPTX_MAX_CHARS, fileobj=fh, strict=True,
                     filename='deck.pptx',
@@ -558,7 +574,7 @@ class FileReader:
         except ImportError:
             return _missing_dep('XLSX', 'openpyxl')
         try:
-            with open(path, 'rb') as fh:
+            with open_shared(path) as fh:
                 walk = read_workbook_rows(
                     fh, deadline=time.monotonic() + _XLSX_WALL_SECS, max_chars=_XLSX_MAX_CHARS,
                     separator=' | ', stride=_XLSX_DEADLINE_STRIDE, labels_count=True,
@@ -585,7 +601,8 @@ class FileReader:
         except ImportError:
             return _missing_dep('DOCX', 'python-docx')
         try:
-            doc = Document(path)
+            with open_shared(path) as fh:
+                doc = Document(fh)
             lines = []
             # Walk physical paragraphs in body order, including nested tables
             # and content-control (w:sdt / w:customXml) wrappers, whose subtree
@@ -637,7 +654,7 @@ class FileReader:
         except ImportError:
             return _missing_dep('MSG', 'olefile')
         try:
-            with open(path, 'rb') as fh:
+            with open_shared(path) as fh:
                 size = os.fstat(fh.fileno()).st_size
                 header = fh.read(512)
                 if not header.startswith(_OLE_MAGIC):
@@ -657,7 +674,7 @@ class FileReader:
         try:
             # Same single-open buffer decode as _read_text: HTML saved by
             # Windows tooling can arrive as BOM'd UTF-16 too.
-            with open(path, 'rb') as f:
+            with open_shared(path) as f:
                 html = _decode_text_bytes(f.read())
         except Exception as e:
             return _read_error(e)

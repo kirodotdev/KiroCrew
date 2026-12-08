@@ -17,10 +17,11 @@ def test_gateway_restart_retains_home_and_replays_workflow():
     with _booted("rich") as (handle, client):
         started = client.post("/api/workflows/run", {"source": source})
         assert _finished(client, started["run_id"])["result"] == "restored"
-        old_pid, home = handle.proc.pid, handle.home
+        home = handle.home
         current = handle.restart()
         assert handle.proc.poll() is not None
-        assert current.proc.pid != old_pid
+        # A new process, told apart by its object: the OS may hand it the old pid.
+        assert current.proc is not handle.proc
         assert current.home == home
         client = _Client(current.port, current.token)
         client.diagnostics = current.diagnostics
@@ -31,7 +32,7 @@ def test_gateway_restart_retains_home_and_replays_workflow():
         previous = current
         current = current.restart()
         assert previous.proc.poll() is not None
-        assert current.proc.pid not in {old_pid, previous.proc.pid}
+        assert current.proc not in (handle.proc, previous.proc)
         assert current.home == home
         client = _Client(current.port, current.token)
         assert client.get(f"/api/workflows/runs/{rerun['run_id']}")["result"] == "restored"

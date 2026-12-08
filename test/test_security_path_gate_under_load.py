@@ -47,9 +47,11 @@ def _fresh_gate_state(_floor_monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     _floor_monkeypatch.setenv("HOME", str(home))
     _floor_monkeypatch.setenv("USERPROFILE", str(home))
     security._home_targets_cache.clear()
+    # Drop the resolver pool before and after: so each test starts on a fresh pool, and so
+    # this file's children cannot reach the next test.
+    ex.shutdown_maintenance_executor()
     yield
     security._home_targets_cache.clear()
-    # Drop the resolver pool so this file's children cannot reach the next test.
     ex.shutdown_maintenance_executor()
 
 

@@ -326,7 +326,6 @@ def test_scan_ui_mtimes_detects_edit_add_delete(tmp_path):
     assert count == 2
 
     # Edit bumps the digest (mtime + size fold in)
-    time.sleep(0.01)
     f1.write_text("aa")
     import os
     os.utime(f1, (time.time() + 5, time.time() + 5))

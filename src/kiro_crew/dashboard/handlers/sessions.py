@@ -63,6 +63,7 @@ if TYPE_CHECKING:
         _SHORT_SLOT_NAME_RE,
         _AppOwnedKeys,
         _app_search,
+        _filed_in_folder,
         _guarded_tail_wanted,
         _has_user_content,
         _is_machine_only_session,
@@ -136,10 +137,14 @@ if TYPE_CHECKING:
         _remove_slot_for_history_key,
     )
     from kiro_crew.dashboard.handlers.sessions_parts.delete_routes import (  # noqa: F401
+        _STACKED_PREFIX_DEPTH,
+        WORKER_RELEASE_UNRECORDED_CODE,
+        _another_transcript_shares_worker,
         _claim_history_delete,
         _clear_history_rows,
         _clearable_history_keys,
         _delete_claimed_session,
+        _release_work_binding,
         _user_only_query,
         api_session_delete,
         api_sessions_clear,
@@ -182,6 +187,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.sessions_parts.restart import (  # noqa: F401
         _SHUTDOWN_TIMEOUT_SECS,
         _reset_all_sessions,
+        _restart_mcp_broker,
         api_sessions_restart,
         reset_sessions,
     )
@@ -252,7 +258,6 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.interaction_coordinator import _slot_decision  # noqa: F401
     from kiro_crew.dashboard.state import _normalize_slot_key  # noqa: F401
     from kiro_crew.history import ConversationLog  # noqa: F401
-    from kiro_crew.history import _SEARCH_SCAN_WINDOW  # noqa: F401
     from kiro_crew.history import INCOGNITO_EXCLUDED_HEADER  # noqa: F401
     from kiro_crew.history import HistoryLockTimeout  # noqa: F401
     from kiro_crew.history import SEARCH_MIN_CHARS  # noqa: F401
@@ -1784,7 +1789,7 @@ async def _alert_on_cached_reading(state: DashboardState) -> None:
     takes them, and judged by the GET's rule (:func:`_reading_not_servable`) on a fresh
     :func:`_vault_owns_usage` verdict: a reading the GET would not serve is not checked.
     That identity names the account the alert record is kept for. Off, with no identity
-    read, while ``telemetry.plan_alert_pcts`` is empty. Never raises.
+    read, while ``telemetry.plan_alert_pcts`` is empty and ``day_spike_factor`` is 0. Never raises.
     """
     usage, vault_fp, user_id = _usage_cache, _usage_cache_vault_fp, _usage_cache_user_id
     try:
@@ -1854,7 +1859,9 @@ async def api_sessions_usage(request: web.Request) -> web.Response:
         if await _signin_marker_is_stale(served):
             # "Sign in again" from before the vault was last rewritten (or from
             # the kiro-cli path): the user may have just signed in, so ask now.
-            # The marker stays on screen until the refresh replaces it.
+            # Served as loading, as a foreign reading is: beside a fresh sign-in
+            # the marker reads as that sign-in having lapsed.
+            served = {}
             refresh_now = True
     elif not_servable == "vault_unowned":
         # The vault path published this reading, but the vault does not own

@@ -329,10 +329,22 @@ class DashboardFeed:
         caller on an event loop runs this through ``asyncio.to_thread``; a caller on
         the fold worker must not call it at all.
         """
+        from kiro_crew.crew_log import slot_prime
+
         self.unsubscribe()
+        folds = sorted(
+            frozenset(manifest.folds) | (frozenset({AGENTIC_FOLD}) if agentic else frozenset())
+        )
+        # One batch, so the cold folds of this page are primed over ONE walk of the slot
+        # rather than one walk (and one backfill child) per fold.
+        with slot_prime.batched():
+            unavailable = self._subscribe_each(folds)
+        self._folds = frozenset(folds)
+        return unavailable
+
+    def _subscribe_each(self, folds: "list[str]") -> list[str]:
+        """:meth:`subscribe`'s loop: each fold's baseline subscription, and the ones that failed."""
         unavailable: list[str] = []
-        extra = frozenset({AGENTIC_FOLD}) if agentic else frozenset()
-        folds = sorted(frozenset(manifest.folds) | extra)
         for fold in folds:
             scope = scope_for(fold)
             key = self.slot if scope == crew_log_bus.SCOPE_SLOT else self.session_unit
@@ -369,7 +381,6 @@ class DashboardFeed:
                     exc_info=True,
                 )
                 unavailable.append(fold)
-        self._folds = frozenset(folds)
         return unavailable
 
     def unsubscribe(self) -> None:

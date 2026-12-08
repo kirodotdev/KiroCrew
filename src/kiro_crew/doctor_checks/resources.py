@@ -953,12 +953,8 @@ def _measured_tmp_roots() -> list[str]:
     return roots
 
 
-def _kirocrew_test_homes(root: str) -> tuple[int, bool]:
-    """``(count, capped)``: top-level dirs of *root* that look like test homes.
-
-    ``capped`` is true when the scan stopped at :data:`_TEST_HOME_SCAN_CAP`
-    entries, so the count is a lower bound. An unreadable root counts zero.
-    """
+def _top_level_dirs_holding(root: str, *markers: tuple[str, ...]) -> tuple[int, bool]:
+    """``(count, capped)``: top-level dirs of *root* holding a marker; capped means a floor."""
     count = 0
     seen = 0
     try:
@@ -972,11 +968,27 @@ def _kirocrew_test_homes(root: str) -> tuple[int, bool]:
                         continue
                 except OSError:
                     continue
-                if os.path.isdir(os.path.join(entry.path, *_TEST_HOME_MARKER)):
+                if any(os.path.exists(os.path.join(entry.path, *m)) for m in markers):
                     count += 1
     except OSError:
         return 0, False
     return count, False
+
+
+def _print_ram_checkouts(root: str) -> None:
+    """Name the git checkouts and virtual environments atop *root* when it is tmpfs."""
+    from kiro_crew.taskq.store import _linux_mount_type  # function-local by the family-reads rule
+
+    if _linux_mount_type(Path(root)) != "tmpfs":
+        return
+    found, capped = _top_level_dirs_holding(root, (".git",), ("pyvenv.cfg",))
+    if found:
+        print(
+            f"               {'at least ' if capped else ''}{found} top-level dirs here look like"
+            " git checkouts or virtual environments, held in RAM until removed (agent scratch"
+            " work belongs in $KIROCREW_SCRATCH, on disk). Check each for unpushed work first;"
+            " remove a worktree with `git worktree remove`, never `git worktree prune`."
+        )
 
 
 def _tmpfs_usage(root: str) -> tuple[float, float, int, int] | None:
@@ -1032,7 +1044,7 @@ def _doctor_runtime_tmpfs(issues: list[str]) -> None:
                 f"Kiro Crew's own leaked mount dirs are the {cli_doctor._MOUNT_SOURCE_PREFIX}* "
                 "entries; a gateway restart reclaims them."
             )
-            homes, capped = _kirocrew_test_homes(root)
+            homes, capped = _top_level_dirs_holding(root, _TEST_HOME_MARKER)
             if homes:
                 at_least = "at least " if capped else ""
                 print(
@@ -1040,10 +1052,12 @@ def _doctor_runtime_tmpfs(issues: list[str]) -> None:
                     "leftover test homes (they hold .cache/kirocrew), left by test runs "
                     "that set HOME here. Remove the ones no running process uses."
                 )
+            _print_ram_checkouts(root)
             print("               Other entries belong to other applications: leave them alone.")
             issues.append(f"runtime tmpfs {root} low on {what} ({detail})")
         else:
             print(f"  {root}: ✅ {detail}")
+            _print_ram_checkouts(root)
 
 
 # ── Temp directory in use (tmpfs / no swap / age-cleaned) ────────────────────

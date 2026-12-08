@@ -42,9 +42,9 @@ else, and it is omitted altogether unless a caller asks for it. Command lines go
 through the canonical credential redactor before they leave this module.
 
 The module is deliberately PURE: it imports no recorder and holds no background
-state. :func:`roster_diff` is the history hook the recorder drives and
-:class:`RateBaseline` is the rate equivalent; the caller owns the ring, the
-cadence and the storage.
+state. :func:`roster_diff` is the history hook for a caller that keeps earlier
+rosters and :class:`RateBaseline` is the rate equivalent; the caller owns the
+ring, the cadence and the storage.
 """
 
 from __future__ import annotations
@@ -545,9 +545,8 @@ def _allowlisted_env(proc_root: Path, pid: int, roster: Roster) -> dict[str, str
     :func:`kiro_crew.session_pid._env_value`: that helper returns ``None`` off
     Linux whatever ``proc_root`` says, unlike the cmdline and marker readers
     beside it, which honour an explicit root on every host. Routing through it
-    made this map come back EMPTY WITH NO NOTE on macOS and Windows, and made
-    this module's tests accidentally Linux-only -- caught by the macOS and
-    Windows CI shards, not locally.
+    would make this map come back EMPTY WITH NO NOTE on macOS and Windows, and
+    this module's fixture tests pass only on Linux.
 
     An unreadable environ is counted, never guessed, and is kept distinct from
     a key that is simply unset (which is just absent from the result).
@@ -1175,9 +1174,9 @@ def _build_linux_node(
     former = _as_str(past.get("former_owner"))
     if former is not None:
         # Bounded even though it arrives from a caller rather than from the
-        # process table. A recorder may only ever store an already-bounded owner
-        # label, but that recorder does not exist yet, and one `_bounded` call is cheaper
-        # than depending on a module nobody has written behaving well.
+        # process table. A caller that keeps earlier rosters should only ever
+        # store an already-bounded owner label, but one `_bounded` call is
+        # cheaper than depending on every such caller behaving well.
         former = _bounded(former, MAX_OWNER_CHARS, roster, "former owner label")
     futex = threads.futex_wait or 0
     hint = bool(
@@ -1286,14 +1285,14 @@ def _as_float(value: object) -> float | None:
 def _darwin_parent_edges() -> dict[int, int] | None:
     """``{pid: ppid}`` on macOS, from the sanctioned ``ps`` snapshot.
 
-    Deliberately NOT ``acp.runtime._ps_process_table``, which the spec first
-    pointed at: the repo's agent-SDK import boundary is a blocking gate and
-    forbids application code from importing the ACP layer, so that helper is
-    unreachable from here however convenient it looks. CI caught it.
+    Deliberately NOT ``acp.runtime._ps_process_table``: the repo's agent-SDK
+    import boundary is a blocking gate and forbids application code from
+    importing the ACP layer, so that helper is unreachable from here however
+    convenient it looks.
     :func:`kiro_crew.platform_compat._posix_process_snapshot` sits in a
     sanctioned layer and answers the same question.
 
-    The trade is RSS: the ACP helper read ``rss=`` and this one reads
+    The trade is RSS: the ACP helper reads ``rss=`` and this one reads
     ``lstart=``, so this snapshot carries no memory column at all. ``rss_kb``
     comes from :func:`_darwin_footprint_bytes` instead, an in-process libproc
     read that spawns nothing, so no second ``ps`` is needed to fill it.

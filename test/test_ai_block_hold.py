@@ -1,7 +1,7 @@
 """The AI review hold: ci.yml's opt-in gate on a published reviewer BLOCK.
 
-``.github/scripts/ai-block-hold.sh`` is the whole read ci.yml's ``ai-block-hold``
-job makes. This file runs it end to end against a stubbed ``gh`` and pins the
+``.github/scripts/ai-block-hold.sh`` is the whole read the hold steps of ci.yml's
+``lint-gate`` make. This file runs it end to end against a stubbed ``gh`` and pins the
 three properties the workflow relies on:
 
 * it holds only on a BLOCK it positively read: every check-run of a blocking
@@ -12,10 +12,10 @@ three properties the workflow relies on:
   that fails or cannot be parsed, ``shadow`` mode, an unknown mode;
 * it spends at most four GETs and makes no write.
 
-The second half reads ci.yml: the job is skipped unless the repository variable
-asks for it, ``lint-gate`` keys on the ``hold`` output and never on the job's
-result, a hold skips every heavy job while Coverage Gate still reports, and the
-words the script matches are the words the two review workflows print.
+The second half reads ci.yml: the hold steps are skipped unless the repository
+variable asks for them, ``lint-gate`` fails only on a ``hold`` it read and never on
+a fault in reading, a hold skips every heavy job while Coverage Gate still reports,
+and the words the script matches are the words the two review workflows print.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ from kiro_crew.subprocess_utf8 import UTF8_TEXT
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT = _REPO_ROOT / ".github" / "scripts" / "ai-block-hold.sh"
 _WORKFLOWS = _REPO_ROOT / ".github" / "workflows"
-_JOB = "ai-block-hold"
+_JOB = "lint-gate"
 _VARIABLE = "vars.CI_AI_BLOCK_HOLD"
 
 _REPO = "kirodotdev/KiroCrew"
@@ -476,67 +476,69 @@ _SAME_REPO = {"github.repository": _REPO, "github.event.pull_request.head.repo.f
 
 
 class TestTheWorkflowEdge:
+    """The hold is steps of ``lint-gate``: scoped by one expression, read by one output."""
+
     @staticmethod
     def _heavy(ci: dict) -> list[str]:
         def needs(job: str) -> list[str]:
             raw = ci["jobs"][job].get("needs") or []
             return [raw] if isinstance(raw, str) else list(raw)
 
-        return [job for job in ci["jobs"] if _LINT_GATE in needs(job)]
+        # Coverage Gate needs the gate only for its `hold` output and reports on
+        # every outcome, so it is not one of the jobs a hold skips.
+        return [job for job in ci["jobs"] if _LINT_GATE in needs(job) and job != "coverage-gate"]
 
-    def test_with_the_variable_unset_the_job_is_skipped_and_the_heavy_jobs_run(
-        self, ci: dict
-    ) -> None:
+    @staticmethod
+    def _step(ci: dict, step_id: str) -> dict:
+        (step,) = [s for s in ci["jobs"][_JOB]["steps"] if s.get("id") == step_id]
+        return step
+
+    def test_there_is_no_hold_job_and_the_gate_needs_none(self, ci: dict) -> None:
+        assert "ai-block-hold" not in ci["jobs"]
+        assert all(
+            "ai-block-hold" not in json.dumps(spec.get("needs", [])) for spec in ci["jobs"].values()
+        )
+        assert ci["jobs"][_JOB]["name"] == "Lint Gate"
+
+    def test_without_a_hold_the_gate_passes_and_the_heavy_jobs_run(self, ci: dict) -> None:
         results = _simulate_pull_request(ci, _MIXED, context=_SAME_REPO)
-        assert results[_JOB] == "skipped"
         assert results[_LINT_GATE] == "success"
         heavy = self._heavy(ci)
         assert len(heavy) >= 10
         assert results["backend-test"] == "success"
         assert results["backend-test-windows"] == "success"
 
-    @pytest.mark.parametrize("mode", ["shadow", "enforce"])
-    def test_a_release_runs_the_heavy_jobs(self, ci: dict, mode: str) -> None:
-        results = _simulate_pull_request(ci, _MIXED, context={**_SAME_REPO, _VARIABLE: mode})
-        assert results[_JOB] == "success"
-        assert results[_LINT_GATE] == "success"
-        assert results["backend-test"] == "success"
-
     def test_a_hold_skips_every_heavy_job_and_coverage_gate_still_reports(self, ci: dict) -> None:
         results = _simulate_pull_request(
             ci,
             _MIXED,
-            forced={_JOB: "failure"},
-            context={
-                **_SAME_REPO,
-                _VARIABLE: "enforce",
-                f"needs.{_JOB}.outputs.hold": "true",
-            },
+            forced={_LINT_GATE: "failure"},
+            context={**_SAME_REPO, _VARIABLE: "enforce", f"needs.{_JOB}.outputs.hold": "true"},
         )
-        assert results[_JOB] == "failure"
-        assert results[_LINT_GATE] == "skipped"
+        assert results[_LINT_GATE] == "failure"
         ran = [job for job in self._heavy(ci) if results[job] == "success"]
         assert not ran, f"ran behind a hold: {sorted(ran)}"
-        # The held head is never green: the hold job is red, and the one job
-        # that reports for the skipped shards still runs.
+        # The held head is never green: the gate is red, and the one job that
+        # reports for the skipped shards still runs.
         assert results["coverage-gate"] == "success"
 
-    def test_the_job_failing_for_another_reason_releases_the_heavy_jobs(self, ci: dict) -> None:
-        # A runner fault or a timeout leaves the `hold` output empty.
-        results = _simulate_pull_request(
-            ci, _MIXED, forced={_JOB: "failure"}, context={**_SAME_REPO, _VARIABLE: "enforce"}
+    def test_only_a_hold_it_read_fails_the_gate(self, ci: dict) -> None:
+        checkout, read = (
+            s
+            for s in ci["jobs"][_JOB]["steps"]
+            if s.get("uses", "").startswith("actions/checkout") or s.get("id") == "read"
         )
-        assert results[_JOB] == "failure"
-        assert results[_LINT_GATE] == "success"
-        assert results["backend-test"] == "success"
-
-    def test_the_gate_reads_the_hold_output_and_never_the_jobs_result(self, ci: dict) -> None:
-        guard = str(ci["jobs"][_LINT_GATE]["if"])
-        assert f"needs.{_JOB}.outputs.hold != 'true'" in guard
-        assert f"needs.{_JOB}.result" not in guard
-        job = ci["jobs"][_JOB]
-        assert job["outputs"] == {"hold": "${{ steps.read.outputs.hold }}"}
-        assert job["steps"][-1]["id"] == "read"
+        # A fault or a timeout in reading leaves `hold` empty and the gate green.
+        assert checkout["continue-on-error"] is True
+        assert read["continue-on-error"] is True
+        # A hung read must end as its own failed step, before the gate times out.
+        budget = ci["jobs"][_JOB]["timeout-minutes"]
+        assert checkout["timeout-minutes"] + read["timeout-minutes"] < budget
+        release = ci["jobs"][_JOB]["steps"][-1]
+        assert release["env"] == {"HOLD": "${{ steps.read.outputs.hold }}"}
+        assert 'if [ "$HOLD" = "true" ]; then' in release["run"]
+        assert release["run"].count("exit 1") == 1
+        assert ci["jobs"][_JOB]["outputs"] == {"hold": "${{ steps.read.outputs.hold }}"}
 
     @pytest.mark.parametrize(
         "context",
@@ -548,33 +550,26 @@ class TestTheWorkflowEdge:
             ),
             pytest.param({_VARIABLE: ""}, id="variable-unset"),
             pytest.param({_VARIABLE: "true"}, id="variable-not-a-mode"),
-            pytest.param({"needs.backend-lint.result": "failure"}, id="lint-red"),
-            pytest.param({"needs.await-fast-gate.result": "failure"}, id="fast-gate-red"),
         ],
     )
-    def test_the_job_does_not_start_outside_its_scope(
+    def test_the_hold_reads_nothing_outside_its_scope(
         self, ci: dict, context: dict[str, str]
     ) -> None:
-        values = {
-            "github.event_name": "pull_request",
-            **_SAME_REPO,
-            _VARIABLE: "enforce",
-            "needs.changes.result": "success",
-            "needs.await-fast-gate.result": "success",
-            "needs.backend-lint.result": "success",
-            "needs.frontend-lint.result": "skipped",
-        }
-        guard = str(ci["jobs"][_JOB]["if"])
-        assert _evaluate_guard(guard, values)
-        assert not _evaluate_guard(guard, {**values, **context})
+        values = {"github.event_name": "pull_request", **_SAME_REPO, _VARIABLE: "enforce"}
+        scope = str(self._step(ci, "hold-on")["env"]["IN_SCOPE"])
+        assert _evaluate_guard(scope, values)
+        assert not _evaluate_guard(scope, {**values, **context})
+        for step in ci["jobs"][_JOB]["steps"]:
+            if step.get("id") == "read" or step.get("uses", "").startswith("actions/checkout"):
+                assert step["if"] == "steps.hold-on.outputs.on == 'true'", step
 
-    def test_the_job_holds_read_scopes_only_and_runs_the_script(self, ci: dict) -> None:
+    def test_the_gate_holds_read_scopes_only_and_runs_the_script(self, ci: dict) -> None:
         job = ci["jobs"][_JOB]
-        assert job["name"] == "AI Review Hold"
         assert job["permissions"] == {"checks": "read", "contents": "read"}
-        checkout, read = job["steps"]
+        checkout = next(s for s in job["steps"] if s.get("uses", "").startswith("actions/checkout"))
         assert checkout["with"]["persist-credentials"] is False
-        assert checkout["continue-on-error"] is True
+        assert checkout["with"]["sparse-checkout"] == ".github/scripts"
+        read = self._step(ci, "read")
         assert read["env"] == {
             "GH_TOKEN": "${{ github.token }}",
             "REPO": "${{ github.repository }}",

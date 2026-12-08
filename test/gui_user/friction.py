@@ -183,9 +183,7 @@ class FrictionError(ValueError):
     """A friction entry or ledger is malformed."""
 
 
-# --------------------------------------------------------------------------
 # Entries
-# --------------------------------------------------------------------------
 
 
 def _clean(value: Any, what: str) -> str:
@@ -310,9 +308,7 @@ def sort_entries(entries: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(entries, key=rank)
 
 
-# --------------------------------------------------------------------------
 # Ledger
-# --------------------------------------------------------------------------
 
 
 def empty_ledger() -> dict[str, Any]:
@@ -527,9 +523,7 @@ def rows_for(ledger: dict[str, Any], keys: Iterable[str]) -> list[dict[str, Any]
     )
 
 
-# --------------------------------------------------------------------------
 # Rendering
-# --------------------------------------------------------------------------
 
 
 _SCHEME = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*):(//)")
@@ -628,9 +622,7 @@ def render_section(
     return "\n".join(lines) + "\n"
 
 
-# --------------------------------------------------------------------------
 # Issues
-# --------------------------------------------------------------------------
 
 
 def issue_title(row: dict[str, Any]) -> str:
@@ -1048,9 +1040,7 @@ def file_issues(
     return {"opened": opened, "adopted": adopted, "commented": commented, "failed": failed}
 
 
-# --------------------------------------------------------------------------
 # CLI
-# --------------------------------------------------------------------------
 
 
 def _write(path: Path, doc: Any) -> None:

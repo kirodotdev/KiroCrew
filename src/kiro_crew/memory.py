@@ -1696,6 +1696,44 @@ class MemoryStore:
             if conn is not None:
                 conn.close()
 
+    def notebook_is_empty(self) -> bool:
+        """Whether no notebook source file exists on disk (V1): nothing to index, not a fault."""
+        fixed = (self._preferences_file, self._projects_file)
+        return not any(self._files.exists(path) for path in fixed) and not any(
+            True for _ in self._files.glob(self._history_dir, "*.md")
+        )
+
+    @named_store_operation
+    def catch_up_index(self) -> None:
+        """Bring the notebook index up to date with its files, by the catch-up
+        :meth:`search` runs first, so a file edited on disk is read as it is now.
+
+        Raises when a path is still stale afterwards: its row differs from the file, so
+        reading the index would answer from text the file does not hold. V1 only.
+        """
+        require_memory_ready(self._memory_store_name)
+        if self._memory_version == 2:
+            raise ValueError("The notebook index belongs to a V1 store.")
+        self._mark_ondisk_drift_stale()
+        if self._index_stale:
+            self._catch_up_stale_index()
+        if self._index_stale:
+            raise ValueError("The notebook index is behind its files.")
+
+    def iter_index_documents(self) -> Iterator[tuple[str, str]]:
+        """Every indexed notebook document as ``(path, content)``, read a few at a time on
+        one connection, so only those few are held. Raises when the index cannot be
+        read; no documents is a notebook with no files, never a failed read. Run
+        :meth:`catch_up_index` first. V1 only."""
+        conn = self._get_db()
+        try:
+            cursor = conn.execute("SELECT path, content FROM memory_fts")
+            while batch := cursor.fetchmany(16):
+                for path, content in batch:
+                    yield str(path), str(content)
+        finally:
+            conn.close()
+
     @named_store_operation
     def search(
         self, query: str, limit: int = 5, *, match_any: bool = False, strict: bool = False

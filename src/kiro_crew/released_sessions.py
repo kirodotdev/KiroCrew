@@ -39,6 +39,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -103,34 +104,78 @@ def _record_path(session_id: str) -> Path:
     return released_sessions_dir() / f"{session_id}.json"
 
 
-def schedule(session_id: str, *, backend: str, delay_secs: float, now: float | None = None) -> None:
+def schedule(
+    session_id: str,
+    *,
+    backend: str,
+    delay_secs: float,
+    now: float | None = None,
+    owner: str = "",
+) -> None:
     """Record that a session's record is to be deleted ``delay_secs`` from now.
+
+    ``owner`` names the Kiro Crew transcript the record belongs to, so
+    :func:`expedite` can make the delete due as soon as that transcript is gone.
 
     Raises ``OSError`` when the record cannot be stored and ``ValueError`` for an
     id that is not a safe file name. Either way the caller deletes the session's
     record at once, as a session with no delay is deleted.
     """
     path = _record_path(session_id)
+    released_at = time.time() if now is None else now
+    entry: dict[str, Any] = {
+        "version": 1,
+        "session_id": session_id,
+        "backend": backend,
+        "released_at": released_at,
+        "delete_at": released_at + max(0.0, float(delay_secs)),
+    }
+    if owner:
+        entry["owner"] = owner
+    _write_entry(path, entry)
+
+
+def _write_entry(path: Path, entry: dict[str, Any]) -> None:
     directory = path.parent
     directory.mkdir(parents=True, exist_ok=True)
     platform_compat.make_owner_only_dir(directory)
     platform_compat.restrict_dir_to_owner(directory)
-    released_at = time.time() if now is None else now
     # ``atomic_write`` applies the owner-only lockdown to the temp file before any
     # content reaches it, so the entry never exists in a readable file.
-    atomic_write(
-        path,
-        json.dumps(
-            {
-                "version": 1,
-                "session_id": session_id,
-                "backend": backend,
-                "released_at": released_at,
-                "delete_at": released_at + max(0.0, float(delay_secs)),
-            }
-        ),
-        restrict_to_owner=True,
-    )
+    atomic_write(path, json.dumps(entry), restrict_to_owner=True)
+
+
+def expedite(owners: Collection[str], *, now: float | None = None) -> int:
+    """Make every entry whose ``owner`` is in *owners* due now; return how many.
+
+    For a caller that has just deleted those owners' transcripts: the record they
+    named is due with them, not at the later time it was scheduled for. An entry
+    already due is left as it is. Raises ``OSError`` when the directory cannot be
+    listed; an entry that cannot be read or rewritten is skipped and logged.
+    """
+    wanted = {o for o in owners if isinstance(o, str) and o}
+    if not wanted:
+        return 0
+    at = time.time() if now is None else now
+    directory = released_sessions_dir()
+    if not directory.is_dir():
+        return 0
+    changed = 0
+    for path in sorted(directory.glob("*.json")):
+        try:
+            entry = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(entry, dict) or entry.get("owner") not in wanted:
+                continue
+            if path.name != f"{entry.get('session_id')}.json":
+                continue
+            if float(entry["delete_at"]) <= at:
+                continue
+            entry["delete_at"] = at
+            _write_entry(path, entry)
+            changed += 1
+        except (OSError, ValueError, KeyError, TypeError):
+            logger.warning("released sessions: could not expedite %s", path.name, exc_info=True)
+    return changed
 
 
 def forget(session_id: str, *, delete_at: float | None = None) -> None:

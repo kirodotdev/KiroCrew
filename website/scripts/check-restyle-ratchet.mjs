@@ -430,7 +430,7 @@ async function main(argv) {
 }
 
 // Run only as a program: an `import` of this module (a future unit test) must
-// not lint the tree and call `process.exit` mid-collection.
+// not lint the tree and set the importing process's exit code.
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.exit(await main(process.argv.slice(2)))
+  process.exitCode = await main(process.argv.slice(2))
 }

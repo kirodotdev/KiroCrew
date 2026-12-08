@@ -37,8 +37,8 @@ from kiro_crew.dashboard.handlers.agents import (
 )
 
 # The EXACT key set every row carries, from BOTH sources (the ``cfg.agents``
-# rows and the project-scope rows). ``name``, ``scope`` and ``owns_mate_file``
-# are handler-added;
+# rows and the project-scope rows). ``name``, ``scope``, ``owns_mate_file`` and
+# ``own_model`` are handler-added;
 # the rest are allowlisted record fields. Changing this set is a
 # network-boundary contract change: check the frontend consumers first
 # (``website/src/components/AgentSelector.tsx`` declares the ``KiroCrewAgent``
@@ -52,6 +52,7 @@ ROSTER_ROW_KEYS = frozenset(
         "workspace",
         "memory_store",
         "model",
+        "own_model",
         "reasoning_effort",
         "display_name",
         "description",
@@ -63,7 +64,7 @@ ROSTER_ROW_KEYS = frozenset(
 )
 
 # The keys the handler writes rather than copies off the record.
-HANDLER_ADDED_KEYS = frozenset({"name", "scope", "owns_mate_file"})
+HANDLER_ADDED_KEYS = frozenset({"name", "scope", "owns_mate_file", "own_model"})
 
 # Record fields deliberately withheld, each verified to have no consumer in
 # ``website/src``: the two watchdog windows and the compaction default are
@@ -112,6 +113,9 @@ WITHHELD_RECORD_FIELDS = frozenset(
         # Same home and same reason: the owner's Workers can conduct switch,
         # read at each worker's session start (``members.conducting_worker_session``).
         "worker_conducts",
+        # The Bot's empty-chat prompts: shipped on GET /api/members (the chat's own
+        # read), not here, so the crew editor does not round-trip them.
+        "starters",
     }
 )
 

@@ -161,6 +161,14 @@ class ChannelTurn:
     answer the user is waiting for.
     """
 
+    prepare: Optional[Callable[[Any, str], Awaitable[str]]] = None
+    """``(provider, text) -> prompt``, awaited once the session is held.
+
+    An attachment fetch that runs here keeps the person's own order: the session is
+    busy while the file downloads, so a message sent after it is folded in behind
+    it instead of starting a turn first. An empty return ends the turn with
+    nothing sent. ``None`` leaves ``user_text`` as it was."""
+
     persist: Optional[Callable[[str, str, bool], None]] = None
     """``(user_text, reply_text, is_new) -> None``, called off the event loop."""
 

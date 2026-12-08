@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+import kiro_crew.acp.harness.kas as kas_mod
 import kiro_crew.agent as agent_mod
 import kiro_crew.config.paths as paths_mod
 from kiro_crew.acp.harness.kas import KasHarness
@@ -164,9 +165,9 @@ async def test_the_star_rule_is_the_one_described_when_both_shapes_are_there(age
 async def test_a_linked_spec_is_not_blamed_on_the_file_named_for_the_agent(
     agents_dir, tmp_path, bystander_rules
 ):
-    """The reader follows a link that declares the agent; the path lookup skips it
-    and answers ``<agent>.json``, which here declares another agent. That file is
-    not the session's spec, whether or not it holds an equal rule."""
+    """The reader follows a link that declares the agent, so the link is the file
+    the read took and gets no line; ``<agent>.json`` beside it declares another
+    agent and is not the session's spec, whether or not it holds an equal rule."""
     target = tmp_path / "elsewhere" / "spec.json"
     target.parent.mkdir()
     target.write_text(json.dumps(_spec(_deny(match=["*"]))), encoding="utf-8")
@@ -183,6 +184,42 @@ async def test_a_linked_spec_is_not_blamed_on_the_file_named_for_the_agent(
 
     assert _deny(match=["*"]) in sent, "the linked spec is the one the session runs"
     assert str(agents_dir / f"{_AGENT}.json") not in (extras.withheld_credentials_notice or "")
+
+
+@pytest.mark.asyncio
+async def test_a_linked_spec_removed_during_the_start_is_not_blamed_on_its_neighbour(
+    agents_dir, tmp_path, monkeypatch
+):
+    """The link the session read is removed before the line is built, and
+    ``<agent>.json`` beside it declares another agent with the same rule: a lookup
+    made after the read would answer that file, so the line names only the file
+    the read took."""
+    target = tmp_path / "elsewhere" / "spec.json"
+    target.parent.mkdir()
+    target.write_text(json.dumps(_spec(_deny(match=["*"]))), encoding="utf-8")
+    link = agents_dir / "linked.json"
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("this platform does not let the test create a link")
+    neighbour = agents_dir / f"{_AGENT}.json"
+    neighbour.write_text(
+        json.dumps({**_spec(_deny(match=["*"])), "name": "someone-else"}), encoding="utf-8"
+    )
+    read = kas_mod.resolve_projected_spec
+
+    def read_then_remove_the_link(*args, **kwargs):
+        resolved = read(*args, **kwargs)
+        link.unlink()
+        return resolved
+
+    monkeypatch.setattr(kas_mod, "resolve_projected_spec", read_then_remove_the_link)
+
+    extras = await KasHarness().session_extras(_AGENT, work_dir=None)
+    notice = extras.withheld_credentials_notice or ""
+
+    assert str(neighbour) not in notice
+    assert "refuses every shell command" not in notice, "the file the read took is gone"
 
 
 #: An entry KAS cannot hold as a rule and Kiro Crew's gate can read, so the

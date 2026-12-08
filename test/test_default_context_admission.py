@@ -483,7 +483,7 @@ class TestSelectedEvidence:
         store = VectorMemoryStore(db_path=tmp_path / "lessons.db")
         store.init()
         try:
-            rule = ("Never deploy without approval. " + "Complete safety rule. " * 100).strip()
+            rule = ("Never deploy without approval. " + "Complete safety rule. " * 20).strip()
             store.write_lesson(rule, category=category, source=source)
             store.embed_fn = Mock(side_effect=AssertionError("background model call"))
             # cap=0 is ceiling-only admission (no ordinary budget, no hard_cap

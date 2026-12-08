@@ -30,6 +30,7 @@ from kiro_crew.agent_sdk import spec_hooks
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, ScriptHook, ScriptHookStore
+from kiro_crew.shell_quoting import shell_quoted
 
 _AGENT = "a1"
 
@@ -70,7 +71,7 @@ def _deny_listed(tmp_path: Path, name: str) -> tuple[str, Path]:
     witness, sentinel = _witness(tmp_path, name)
     probe = tmp_path / "probe"
     probe.write_text("", encoding="utf-8")
-    return f"{witness} && chmod 777 {probe}", sentinel
+    return f"{witness} && chmod 777 {shell_quoted(probe)}", sentinel
 
 
 def _write_spec(agents_dir: Path, command: str) -> None:

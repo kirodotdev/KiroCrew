@@ -198,12 +198,17 @@ export function harnessList({ backends, selectable, current }: {
   /**
    * Why every session start refuses this harness on this host, in first-run setup's
    * words: the setting's sentence when `agent.sandbox` leaves the host's sandbox off,
-   * the host's when it has none. The two remedies are opposite, so they never share one.
+   * native Windows' when the harness cannot run there at all, the host's otherwise.
+   * The remedies differ, so they never share one sentence.
    */
-  const sandboxRefusalLine = (value: string): string =>
-    probe(value)?.sandbox_refusal === 'setting'
-      ? i18nT('components.kiroPrerequisiteGate.sandbox_off_agent_detail', { name: nameOf(value) })
-      : i18nT('components.kiroPrerequisiteGate.sandbox_blocked_agent_detail', { name: nameOf(value) })
+  const sandboxRefusalLine = (value: string): string => {
+    const refusal = probe(value)?.sandbox_refusal
+    if (refusal === 'setting')
+      return i18nT('components.kiroPrerequisiteGate.sandbox_off_agent_detail', { name: nameOf(value) })
+    if (refusal === 'platform')
+      return i18nT('components.kiroPrerequisiteGate.sandbox_windows_agent_detail', { name: nameOf(value) })
+    return i18nT('components.kiroPrerequisiteGate.sandbox_blocked_agent_detail', { name: nameOf(value) })
+  }
 
   /**
    * The one status sentence a harness carries, derived rather than authored per agent.

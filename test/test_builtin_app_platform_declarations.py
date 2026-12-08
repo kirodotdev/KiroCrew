@@ -65,7 +65,6 @@ from kiro_crew.apps.manifest import PlatformConfig
 _NEEDS_BACKEND_CHILD_PROCESS = frozenset(
     {
         "dev_fleet",
-        "file_explorer",
         "workflows",
     }
 )

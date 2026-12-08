@@ -10,7 +10,6 @@ import { ThemeProvider } from '../hooks/useTheme'
 import chatReducer, { setActiveSlot, sseChatMessage } from '../store/chatSlice'
 import dashboardReducer from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
-import { fmtMessageTimeFull } from '../pages/chat/messageTime'
 import { __resetPaneDraftsForTests } from '../utils/chatPaneDrafts'
 
 /* A crewmate's chat (ChatPane with `crewmate`, as the Members page mounts it)
@@ -58,8 +57,7 @@ import ChatPane from '../components/ChatPane'
 import { api } from '../api/client'
 
 const SLOT = 'member-radar'
-// A minute apart: the footer's full-date title is minute-precise, and the
-// replies of one turn share a transcript row, so each must read differently.
+// A minute apart, so each reply carries its own timestamp.
 const at = (min: number) => `2026-03-02T10:${String(min).padStart(2, '0')}:00Z`
 
 const Q1 = { role: 'user', content: 'Is the build green?', cls: '', ts: at(1), meta: { mid: 'm1' } }
@@ -111,7 +109,12 @@ const rowOf = (text: string) => {
   if (!row) throw new Error(`no transcript row holds ${JSON.stringify(text)}`)
   return row as HTMLElement
 }
-const footerOf = (text: string, ts: string) => within(rowOf(text)).queryByTitle(fmtMessageTimeFull(ts))
+// A Bot's chat draws no time in a reply's footer (the time is a line between
+// messages), so the footer is found as the action row inside that reply.
+const footerOf = (text: string) => {
+  const reply = within(rowOf(text)).getByText(text).closest('[data-role="assistant"]')
+  return reply?.querySelector('[data-actions-beside]') ?? null
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -133,13 +136,13 @@ describe("a mate's run while a reply streams", () => {
     // Two replies of one turn: a1 opens the run, a2 ends it and carries the footer.
     expect(bubbleOf(A1.content)).toHaveClass('rounded-bl-md')
     expect(bubbleOf(A2.content)).toHaveClass('rounded-tl-md')
-    expect(footerOf(A2.content, A2.ts)).not.toBeNull()
+    expect(footerOf(A2.content)).not.toBeNull()
 
     // The crewmate keeps talking: the streaming reply continues the run.
     frame(store, 'chunk', 'And the deploy')
     expect(bubbleOf(A2.content)).toHaveClass('rounded-l-md')
     expect(bubbleOf(A2.content)).not.toHaveClass('rounded-tl-md')
-    expect(footerOf(A2.content, A2.ts)).toBeNull()
+    expect(footerOf(A2.content)).toBeNull()
     frame(store, 'chunk', ' finished too.')
     expect(screen.getByText('And the deploy finished too.')).toBeInTheDocument()
     expect(bubbleOf(A2.content)).toHaveClass('rounded-l-md')
@@ -149,9 +152,9 @@ describe("a mate's run while a reply streams", () => {
     frame(store, 'assistant', settled, { ts: at(4), meta: { mid: 'm4' } })
     frame(store, '_done', '')
     expect(bubbleOf(settled)).toHaveClass('rounded-tl-md')
-    expect(footerOf(settled, at(4))).not.toBeNull()
+    expect(footerOf(settled)).not.toBeNull()
     expect(bubbleOf(A2.content)).toHaveClass('rounded-l-md')
-    expect(footerOf(A2.content, A2.ts)).toBeNull()
+    expect(footerOf(A2.content)).toBeNull()
   })
 
   it('keeps a run ended at a patrol wake that is not drawn, while the next turn streams below it', async () => {
@@ -164,7 +167,7 @@ describe("a mate's run while a reply streams", () => {
     frame(store, 'chunk', ' since the last check.')
     // a2 still ends its own turn's run: corners and footer stay.
     expect(bubbleOf(A2.content)).toHaveClass('rounded-tl-md')
-    expect(footerOf(A2.content, A2.ts)).not.toBeNull()
+    expect(footerOf(A2.content)).not.toBeNull()
     // The new turn's reply opens a run of its own.
     expect(bubbleOf('Nothing new since the last check.')).not.toHaveClass('rounded-tl-md')
     expect(bubbleOf('Nothing new since the last check.')).not.toHaveClass('rounded-l-md')

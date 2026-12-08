@@ -277,7 +277,10 @@ def _write_instruction(
             ts=datetime.now(timezone.utc).isoformat(),
             rule=rule,
             category="preference",
-        )
+        ),
+        # The user's own text from another tool, held to the planner's paragraph
+        # limit, not the cap on a lesson the model or the API writes.
+        new_lesson=False,
     )
     return _WriteOutcome("rejected" if outcome == "refused" else "imported")
 
@@ -386,8 +389,9 @@ def _write_to_provider(item: _Item, category: str, route: Any) -> _WriteOutcome:
     from kiro_crew.memory_provider.migration import screen_refuses
 
     # The screens Crew's own stores run before a write, so a provider never keeps
-    # an imported directive they would refuse.
-    if screen_refuses(new):
+    # an imported directive they would refuse. Not the new-lesson length cap: an
+    # import keeps the planner's paragraph limit, as Crew's own stores do.
+    if screen_refuses(new, new_lesson=False):
         return _WriteOutcome("rejected")
     scope = scope_for("default", session_key="onboarding-import")
     if route.provider is None or scope is None:

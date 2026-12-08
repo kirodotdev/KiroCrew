@@ -1,6 +1,6 @@
 """The shared background runtime is recycled even when nobody reuses it.
 
-``_is_stale()``'s ceilings (6 h uptime, 500 MiB RSS) were only ever evaluated on
+``_is_stale()``'s ceilings (6 h uptime, the background RSS ceiling) were only ever evaluated on
 the reuse path in ``get_bg_session``, and the shared runtime's pid is shielded
 from the periodic orphan sweep for its whole life. A runtime that stopped being
 reused was therefore never asked the question again and never reaped by anything
@@ -221,3 +221,143 @@ async def test_the_hook_still_reaps_drained_runtimes(cfg):
     drained.kill.assert_awaited_once()
     assert mgr._draining_bg_runtimes == []
     await mgr.close_all()
+
+
+# ── The RSS ceiling the real runtime is built with ───────────────────────────
+#
+# The tests above stub ``_is_stale``. These build the runtime through
+# ``get_bg_session`` itself, so the ceiling it is constructed with and the real
+# ``_is_stale`` are what decide. Only the process is faked: its spawn, its tree
+# RSS reading and its handle count.
+
+#: A fresh kirocrew-lite tree on KAS, measured on an operator host 153 s after
+#: spawn: python 23 MB, kiro-cli 123 MB, node 524 MB.
+_FRESH_KAS_TREE_MB = 670.0
+#: Past the first RSS probe, where every one of 222 parked runtimes in that
+#: host's log was retired (323-340 s after spawn).
+_AGE_AT_FIRST_PROBE_SECS = 325.0
+
+
+def _build_real_runtimes(monkeypatch, tree_mb: float) -> list:
+    """Patch the ``AcpRuntime`` ``get_bg_session`` builds; return what it built."""
+    import time
+
+    from kiro_crew.acp import runtime_liveness
+    from kiro_crew.acp.runtime import AcpRuntime
+
+    assert _AGE_AT_FIRST_PROBE_SECS > runtime_liveness._RSS_PROBE_MIN_AGE_SECS
+    built: list = []
+
+    def build(**kwargs):
+        rt = AcpRuntime(**kwargs)
+
+        async def spawn(**_kw):
+            # The one step of the real spawn that touches the ceilings.
+            policy = rt._harness.reclaim_policy(
+                max_age_secs=rt._max_age_secs, max_rss_mb=rt._max_rss_mb
+            )
+            rt._max_age_secs, rt._max_rss_mb = policy.max_age_secs, policy.max_rss_mb
+            rt._pid = _UNALLOCATABLE_PID
+            rt._spawn_monotonic = time.monotonic() - _AGE_AT_FIRST_PROBE_SECS
+
+        rt.spawn = spawn
+        rt.is_alive = lambda: True
+        rt.create_session = AsyncMock(return_value=object())
+        rt.kill = AsyncMock()
+        built.append(rt)
+        return rt
+
+    monkeypatch.setattr("kiro_crew.acp.runtime.AcpRuntime", build)
+    monkeypatch.setattr(
+        runtime_liveness.runtime_process_tree,
+        "_get_rss_tree_mb",
+        lambda pid, depth=None: tree_mb,
+    )
+    monkeypatch.setattr(
+        runtime_liveness.platform_compat, "proc_handle_count_for_pid", lambda pid: None
+    )
+    return built
+
+
+@pytest.fixture(params=["kas", "kiro"])
+def kas_cfg(cfg, request):
+    """Both kiro-family backends that pass the ceiling through to the runtime."""
+    from kiro_crew.acp.types import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+
+    cfg.agent.acp_backend = {"kas": ACP_BACKEND_KAS, "kiro": ACP_BACKEND_KIRO}[request.param]
+    return cfg
+
+
+@pytest.mark.asyncio
+async def test_the_idle_sweep_keeps_a_healthy_fresh_kas_tree(kas_cfg, monkeypatch):
+    """A fresh tree over 500 MiB is the runtime's normal size, not growth.
+
+    Judged against the 500 MiB ``AcpRuntime`` default, it was parked at its first
+    RSS probe, about 325 s after every spawn: 265 cold starts a day on one host.
+    """
+    mgr = SessionManager(kas_cfg, provider_factory=_provider_factory())
+    built = _build_real_runtimes(monkeypatch, _FRESH_KAS_TREE_MB)
+    try:
+        await mgr.get_bg_session()
+        assert len(built) == 1
+
+        assert await built[0]._is_stale() is None
+        assert await mgr._reap_idle_stale_bg_runtime() is False
+        assert mgr._bg_runtime is built[0]
+        assert mgr._draining_bg_runtimes == []
+    finally:
+        await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_reuse_keeps_a_healthy_fresh_kas_tree(kas_cfg, monkeypatch):
+    """The reuse path in ``get_bg_session`` asks the same ``_is_stale``."""
+    mgr = SessionManager(kas_cfg, provider_factory=_provider_factory())
+    built = _build_real_runtimes(monkeypatch, _FRESH_KAS_TREE_MB)
+    try:
+        await mgr.get_bg_session()
+        await mgr.get_bg_session()
+
+        assert len(built) == 1
+        assert mgr._bg_runtime is built[0]
+        assert mgr._draining_bg_runtimes == []
+    finally:
+        await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_tree_past_the_background_ceiling_is_still_recycled(kas_cfg, monkeypatch):
+    """Growth past ``BACKGROUND_RSS_FALLBACK_MB`` still retires the runtime."""
+    from kiro_crew.session_background import BACKGROUND_RSS_FALLBACK_MB
+
+    mgr = SessionManager(kas_cfg, provider_factory=_provider_factory())
+    built = _build_real_runtimes(monkeypatch, BACKGROUND_RSS_FALLBACK_MB + 1.0)
+    try:
+        await mgr.get_bg_session()
+
+        assert await mgr._reap_idle_stale_bg_runtime() is True
+        assert mgr._bg_runtime is None
+        assert mgr._draining_bg_runtimes == [built[0]]
+
+        # And the reuse path displaces it the same way.
+        await mgr.get_bg_session()
+        await mgr.get_bg_session()
+        assert len(built) == 3
+        assert mgr._bg_runtime is built[2]
+    finally:
+        await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_lower_watchdog_ceiling_applies_to_the_runtime(kas_cfg, monkeypatch):
+    """``session.watchdog_rss_max_mb`` below the fallback is the ceiling, as after a turn."""
+    kas_cfg.session.watchdog_rss_max_mb = 600
+    mgr = SessionManager(kas_cfg, provider_factory=_provider_factory())
+    built = _build_real_runtimes(monkeypatch, _FRESH_KAS_TREE_MB)
+    try:
+        await mgr.get_bg_session()
+
+        assert await built[0]._is_stale() == "rss"
+        assert await mgr._reap_idle_stale_bg_runtime() is True
+    finally:
+        await mgr.close_all()

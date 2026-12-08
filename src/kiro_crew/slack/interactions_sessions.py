@@ -126,21 +126,32 @@ async def _handle_stop_confirm(payload: dict, channel: str, msg_ts: str, user_id
         # ``stop_turn`` parks them for the successor instead.
         _kw = {"force": True, "preserve_queue": True} if _force else {}
         # Imported here: ``slack.events`` imports this module.
-        from kiro_crew.slack.events import _entry_owner, slack_stop_in_flight
+        from kiro_crew.slack.events import (
+            _entry_owner,
+            _queued_by,
+            _unmark_dropped,
+            slack_stop_in_flight,
+        )
 
         # The PRESSER's queued messages, not the thread's: every member of a
         # thread queues under its one session key, the way ``!stop`` scopes it.
         # The hold keeps the others' kept entries from starting until the stop,
         # and the cancel of the task it ended, have settled.
+        owned_by = entries_queued_by(_entry_owner(user_id, channel))
+        # What the stop's own clear drops, read just before it: a dropped message
+        # never reaches _dispatch_queued, so its ⏳ comes off below. A forced stop
+        # drops nothing.
+        dropping = [] if _force else _queued_by(_orch, thread_ts, owned_by)
         async with slack_stop_in_flight(_orch, thread_ts):
             outcome = await _orch.sessions.stop_turn(
                 thread_ts,
-                owned_by=entries_queued_by(_entry_owner(user_id, channel)),
+                owned_by=owned_by,
                 on_soft=_on_soft,
                 on_hard=_on_hard,
                 **_kw,
             )
             if outcome != "compacting":
+                _unmark_dropped(_orch, dropping)
                 # Pop only the task this Stop ended. A successor dispatched from
                 # a message admitted mid-await is the user's newer intent: left
                 # running and tracked.
@@ -285,11 +296,17 @@ async def _handle_stop_kill_now(
                 channel, "⛔ Execution stopped — session reset.", thread_ts
             )
 
+    from kiro_crew.slack.events import _queued_by, _unmark_dropped
+
     # A shared user's Kill Now keeps the thread's queue (the owner's messages in it
-    # included) for the successor session, as the forced `!stop` does.
+    # included) for the successor session, as the forced `!stop` does. Anyone else's
+    # drops all of it, read just before the stop so each ⏳ comes off after.
+    keep_queue = is_shared_listed(user_id)
+    dropping = [] if keep_queue else _queued_by(_orch, session_key, None)
     outcome = await _orch.sessions.stop_turn(
-        session_key, force=True, preserve_queue=is_shared_listed(user_id), on_hard=_on_hard
+        session_key, force=True, preserve_queue=keep_queue, on_hard=_on_hard
     )
+    _unmark_dropped(_orch, dropping)
     sel().log_tool_invocation(
         session_key=session_key,
         source="slack",
@@ -669,7 +686,12 @@ async def _handle_inline_stop(
     # Judged again with nothing awaited before the stop: the checks above do not
     # carry across the cosmetic edit's await.
     from kiro_crew.slack.code_channels.shared_refusal import shared_stop_still_admitted
-    from kiro_crew.slack.events import _entry_owner, slack_stop_in_flight
+    from kiro_crew.slack.events import (
+        _entry_owner,
+        _queued_by,
+        _unmark_dropped,
+        slack_stop_in_flight,
+    )
 
     _thread = str((payload.get("message") or {}).get("thread_ts") or msg_ts or "")
     if not is_owner(user_id) and not shared_stop_still_admitted(
@@ -697,16 +719,20 @@ async def _handle_inline_stop(
             except Exception:
                 logger.debug("inline stop: refusal notice failed", exc_info=True)
         return
-    # The presser's queued messages only, held until the stop settles, for the
-    # reasons the confirm button gives.
+    # The presser's queued messages only, held until the stop settles, and their ⏳
+    # taken off once it went through, for the reasons the confirm button gives.
+    owned_by = entries_queued_by(_entry_owner(user_id, channel))
+    dropping = [] if _force else _queued_by(_orch, session_key, owned_by)
     async with slack_stop_in_flight(_orch, session_key):
         outcome = await _orch.sessions.stop_turn(
             session_key,
-            owned_by=entries_queued_by(_entry_owner(user_id, channel)),
+            owned_by=owned_by,
             on_soft=_on_soft,
             on_hard=_on_hard,
             **_kw,
         )
+        if outcome != "compacting":
+            _unmark_dropped(_orch, dropping)
     if outcome == "compacting":
         # The reply promises that a repeat forces, so arm the marker -- and only
         # once the reply landed. This update is conditional on a client and a

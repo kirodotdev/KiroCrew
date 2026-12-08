@@ -58,6 +58,8 @@ export interface MemoryStoreSummary {
   backup_count: number | null
   /** ISO-8601 UTC, or null when the store has never been backed up. */
   newest_backup: string | null
+  /** A memory provider replaces this store's own memory, so a copy into it is refused. */
+  provider_replaces?: boolean
 }
 
 /** One row of `GET /api/memory/retired` — an episode a semantic write superseded.
@@ -185,7 +187,14 @@ export interface SkillBudgetResponse {
   index_budget_chars?: number
   index_listed?: number | null
   index_total?: number | null
+  /** Where the index allowance and the project always-on budget come from:
+   *  the security policy, the config, or the built-in default. Absent from an
+   *  older gateway. */
+  index_budget_source?: SkillAllowanceSource
+  project_always_budget_chars?: number
+  project_always_budget_source?: SkillAllowanceSource
 }
+export type SkillAllowanceSource = 'default' | 'config' | 'policy'
 
 /** A single entry in a skill folder's tree listing. */
 export interface SkillTreeEntry {

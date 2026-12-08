@@ -710,7 +710,7 @@ def create_microvm_image(
     """Ask Lambda to build an image from the recipe zip at *code_artifact_uri*.
 
     Returns as soon as the service accepts the build, with the image in
-    ``CREATING``. Waiting for it is :func:`wait_image_active`'s job, because a
+    ``CREATING``. Waiting for it is :meth:`ImageResolver.wait_active`'s job, because a
     build takes minutes and a single blocking call for that dies to any timeout --
     the same reason ``RunMicrovm`` answers ``PENDING`` rather than provisioning
     inside the request.

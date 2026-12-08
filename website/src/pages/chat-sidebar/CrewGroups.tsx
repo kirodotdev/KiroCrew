@@ -23,6 +23,7 @@ import { Btn } from '../../components/ui'
 import { CREW_COLLAPSED_LS_KEY, CREW_SPACE_COLLAPSED_LS_KEY, readCollapsedCrews } from './persistence'
 import { opensElsewhereOf } from './rows'
 import type { Slot } from './types'
+import { onlyWaitsForAdmission } from '../chat/sessionLane'
 
 const HEADER_BOX_CLS = 'flex items-center gap-1.5 pl-2 pr-3 pt-3 pb-1 text-[11px] font-semibold text-muted select-none bg-transparent border-none text-left'
 const HEADER_CLS = `w-full ${HEADER_BOX_CLS}`
@@ -159,7 +160,8 @@ const NO_UNREAD: readonly string[] = []
  *  turn. A blocking card keeps the turn running, so the order is what stops one
  *  row from counting twice. */
 function crewAttentionOf(row: Slot, isRunning: (row: Slot) => boolean): CrewAttentionKind | null {
-  const status = tabStatus({ pending_approval: row.pending_approval, needs_input: row.needs_input, running: isRunning(row) }, NO_UNREAD, row.key)
+  const running = isRunning(row) && !onlyWaitsForAdmission(row)
+  const status = tabStatus({ pending_approval: row.pending_approval, needs_input: row.needs_input, running }, NO_UNREAD, row.key)
   return status === 'permission' ? 'approval' : status === 'question' ? 'question' : status === 'running' ? 'working' : null
 }
 

@@ -89,18 +89,16 @@ def a_key(**overrides) -> ChatRuntimeKey:
 class TestChatSharingEligibility:
     """Only a dashboard chat slot in persistent memory mode may share."""
 
-    def test_dashboard_chat_slot_is_eligible(self):
+    @pytest.mark.parametrize(
+        "session_key",
+        [
+            pytest.param("dashboard:chat-12-1790000000", id="dashboard_chat_slot"),
+            pytest.param("chat-12-1790000000", id="bare_chat_slot_key"),
+        ],
+    )
+    def test_chat_slot_is_eligible(self, session_key):
         assert eligible_for_chat_sharing(
-            session_key="dashboard:chat-12-1790000000",
-            memory_mode="persistent",
-            sharing_enabled=True,
-            **_SHAREABLE,
-            member_context=False,
-        )
-
-    def test_bare_chat_slot_key_is_eligible(self):
-        assert eligible_for_chat_sharing(
-            session_key="chat-12-1790000000",
+            session_key=session_key,
             memory_mode="persistent",
             sharing_enabled=True,
             **_SHAREABLE,
@@ -1397,7 +1395,7 @@ class TestAJoinerPassesForkGovernance:
     """A session that JOINS a live shared runtime must pass the same fork-governance
     admission gate the spawn path runs.
 
-    ``_spawn_chat_runtime`` runs ``require_fork_governance`` inside ``spawn()`` (the
+    The spawn path runs ``require_fork_governance`` inside ``spawn()`` (the
     harness spawn path), so a FOUNDER is already admitted. A JOINER lands on an
     existing runtime WITHOUT spawning, so without an explicit check it never passes
     the gate. The hole is reachable in ordinary operation: a fork whose governance

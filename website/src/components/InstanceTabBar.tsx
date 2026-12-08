@@ -27,6 +27,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { useQuery } from '@tanstack/react-query'
 import { Home, Loader2, ChevronDown, Pin, Check, Lock, X } from 'lucide-react'
 import { api, type InstanceView } from '../api/client'
+import { isPermissionRefusal } from '../api/apiError'
 import { isInstancesDisabledError } from '../utils/instancesDisabled'
 import { useAppSelector } from '../store'
 import { type WarmConn } from '../store/instancesSlice'
@@ -1468,9 +1469,10 @@ export default function InstanceTabBar({
   // Shared with InstancesViewport / InstancesPanel via the React Query cache.
   const instancesQuery = useQuery({ queryKey: ['instances'], queryFn: () => api.listInstances(), enabled: !embedded })
   const listOutage = useOutageFailure(instancesQuery.isError, instancesQuery.errorUpdatedAt, instancesQuery.refetch)
-  // Only the gateway's own `instances_disabled` 403 means "feature off"; a
-  // non-owner or Slack-origin 403 is a real failure and shows as one.
+  // `instances_disabled` means "feature off" and `owner_only` that the list is not this
+  // caller's (a Shared Crew teammate); any other 403 (Slack-origin) shows as a failure.
   const disabled = isInstancesDisabledError(instancesQuery.error)
+  const refused = isPermissionRefusal(instancesQuery.error)
   // Memoize so the `[] ` fallback doesn't produce a fresh array identity on every
   // render, which would otherwise churn the `onSelectInstance` useCallback deps.
   const instances = useMemo(() => instancesQuery.data?.instances ?? [], [instancesQuery.data?.instances])
@@ -1574,7 +1576,7 @@ export default function InstanceTabBar({
   // The relay's host-offline answer is the offline cover's to say, not this bar's.
   // So is a lost gateway: the header's own offline status already says it, and
   // the failed read's text is the browser's raw "Failed to fetch".
-  const listFailure = !disabled && !listOutage && instancesQuery.error && !isRelayHostOffline(instancesQuery.error)
+  const listFailure = !disabled && !refused && !listOutage && instancesQuery.error && !isRelayHostOffline(instancesQuery.error)
     ? (errMessage(instancesQuery.error) || i18nT('components.instanceTabBar.instances_load_failed'))
     : null
   // Team Crews keep the bar up on their own, even with the instances feature off.

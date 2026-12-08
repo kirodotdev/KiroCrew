@@ -5,6 +5,7 @@ import { AlertTriangle, ExternalLink } from 'lucide-react'
 
 import { DiscordIcon } from '../../components/DiscordIcon'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
 import { api } from '../../api/client'
 import { i18nT } from '../../i18n/t'
 import { BotChannelPanel, type BotChannelSpec } from './BotChannelPanel'
@@ -39,7 +40,6 @@ function discordSpec(): BotChannelSpec {
     queryKey: 'discord-config',
     namespace: 'discord',
     logo: <DiscordIcon size={20} />,
-    description: i18nT('pages.settings.discordPanel.description'),
     host: 'discord.com',
     setupGuide: SETUP_GUIDE,
     // One key for the whole passage rather than a key per clause: `Bot`,
@@ -205,10 +205,12 @@ function InviteLinks() {
   const ready = threads.startsWith(AUTHORIZE_PREFIX) && dmOnly.startsWith(AUTHORIZE_PREFIX)
   return (
     <div className="border-t border-border mt-3 pt-3" data-testid="discord-invite-links">
-      <p className="text-[13px] font-medium text-text-strong m-0">{i18nT('pages.settings.discordPanel.invite_title')}</p>
+      <div className="flex items-center gap-1.5">
+        <p className="text-[13px] font-medium text-text-strong m-0">{i18nT('pages.settings.discordPanel.invite_title')}</p>
+        {ready && <InfoTip text={i18nT('pages.settings.discordPanel.invite_body')} placement="top" />}
+      </div>
       {ready ? (
         <>
-          <p className="text-[12px] text-muted mt-1 mb-0">{i18nT('pages.settings.discordPanel.invite_body')}</p>
           <div className="flex items-center gap-4 mt-2 flex-wrap">
             <a href={dmOnly} target="_blank" rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 text-[13px] font-medium text-accent hover:underline">

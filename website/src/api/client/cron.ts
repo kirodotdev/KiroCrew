@@ -7,10 +7,38 @@
 import type { CronJob } from '../../types'
 import type { ClientTransport } from './transport'
 
+/**
+ * One read at a time, with at most one owed behind it: the rule `refreshDashboardReads`
+ * keeps for react-query reads, here for the cron list reads, which the Schedule page's
+ * `load()` calls directly and the cron caches re-read through a plain `invalidateQueries`
+ * that starts a new read beside the one out. A caller that asks while a read is out may have
+ * been told of a change that read was sent too early to see, so it waits for that read to end
+ * and gets the next one, which it shares with every caller that asked meanwhile.
+ */
+function latestRead<T>(read: () => Promise<T>): () => Promise<T> {
+  let flight: Promise<T> | null = null
+  let next: Promise<T> | null = null
+  const start = (): Promise<T> => {
+    const p = read()
+    flight = p
+    const end = () => { if (flight === p) flight = null }
+    p.then(end, end)
+    return p
+  }
+  const settled = () => undefined
+  return () => {
+    if (!flight) return start()
+    // `end` was attached to the read in flight before this, so by the time the follow-up
+    // runs that read has cleared `flight`; a read in `flight` then was sent after it ended.
+    next ??= flight.then(settled, settled).then(() => { next = null; return flight ?? start() })
+    return next
+  }
+}
+
 export function createCronEndpoints({ post, put, del, j, jfetch: fetch, sessionKeyHeader: _sk }: ClientTransport) {
   const jobs = {
     // Crons
-    crons: (): Promise<{ jobs?: CronJob[]; server_tz?: string | null; default_tz?: string; host_tz?: string | null }> => fetch('/api/crons').then(j),
+    crons: latestRead((): Promise<{ jobs?: CronJob[]; server_tz?: string | null; default_tz?: string; host_tz?: string | null }> => fetch('/api/crons').then(j)),
     /** One job, with the whole `last_result` and `last_error` the list cuts to a preview. */
     cron: (id: string): Promise<CronJob> => fetch('/api/crons/' + id).then(j),
     createCron: (body: object) => post('/api/crons', body).then(j),
@@ -53,7 +81,7 @@ export function createCronEndpoints({ post, put, del, j, jfetch: fetch, sessionK
     },
 
     // Cron Folders
-    cronFolders: () => fetch('/api/cron-folders').then(j),
+    cronFolders: latestRead(() => fetch('/api/cron-folders').then(j)),
     createCronFolder: (name: string) => post('/api/cron-folders', { name }).then(j),
     updateCronFolder: (id: string, body: { name?: string }) =>
       fetch('/api/cron-folders/' + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(j),

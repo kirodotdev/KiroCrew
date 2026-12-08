@@ -553,7 +553,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         assert "Needs-human checklist" in body
         for text in (prompt, body):
             assert "Round-0 go-ahead" in text
-            assert "7-day runaway backstop" in text
+            assert "7 days with no ledger activity" in text
             assert "Is it one of the ask cases (a)-(e)?" in text
             assert "Park just this item" in text
 

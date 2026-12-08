@@ -213,7 +213,10 @@ jobs:
           MERGE_BASE: ${{ steps.merge_base.outputs.tree }}
         run: |
           set -euo pipefail
-          changed="$(git diff --name-only "$MERGE_BASE"..HEAD)"
+          # `-z`, then one name per line: line output C-quotes a name holding a
+          # quote, a backslash, a control character or a non-ASCII byte
+          # ("website/caf\303\251.tsx"), and the quoted spelling matches no prefix.
+          changed="$(git diff --name-only -z "$MERGE_BASE"..HEAD | tr '\0' '\n')"
           # Here-string, NOT `printf … | grep -q`: under `pipefail` a matching
           # `grep -q` exits as soon as it has its answer, closing the pipe while
           # `printf` is still writing. `printf` then dies on SIGPIPE and the
@@ -328,7 +331,8 @@ jobs:
           MAX_CLIPS: "4"
         run: |
           set -euo pipefail
-          changed="$(git diff --name-only --diff-filter=AM "$MERGE_BASE"..HEAD)"
+          # `-z` for the reason the scope gate above gives.
+          changed="$(git diff --name-only -z --diff-filter=AM "$MERGE_BASE"..HEAD | tr '\0' '\n')"
           rm -rf "$BLIND_DIR" "$FETCH_DIR"
           mkdir -p "$BLIND_DIR" "$FETCH_DIR"
           : > "$SHOTS"

@@ -901,17 +901,21 @@ async def _build_board(state: DashboardState, requested: str, key: str, caller: 
     remote_live = await asyncio.to_thread(work_ledger.remote_liveness_map, key, items)
     # A closed item keeps its worker's key after the worker is bound to a newer
     # item, so the worker's busy turn says nothing about it unless the worker is
-    # still bound to it (a closed item asked to work again).
-    not_current = await asyncio.to_thread(
-        lambda: {
-            item.item_id
-            for item in items
-            if item.is_terminal
-            and item.worker_session_key
-            and not item.worker_instance_id
-            and not _binds_back(key, item)
-        }
+    # still bound to it (a closed item asked to work again). ``_alive_of`` asks
+    # that only of a running worker, so only a running worker's binding is read;
+    # any other closed item counts as not current, which reads idle anyway.
+    closed_local = [
+        item
+        for item in items
+        if item.is_terminal and item.worker_session_key and not item.worker_instance_id
+    ]
+    running_closed = [
+        item for item in closed_local if _slot_running(state, item.worker_session_key or "")
+    ]
+    bound_now = await asyncio.to_thread(
+        lambda: {item.item_id for item in running_closed if _binds_back(key, item)}
     )
+    not_current = {item.item_id for item in closed_local} - bound_now
     rows: list[dict[str, Any]] = []
     for item in items:
         row = item.to_dict()

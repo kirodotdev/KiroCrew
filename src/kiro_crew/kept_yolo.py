@@ -301,11 +301,21 @@ def describe(kept: KeptYolo) -> str:
             "Kiro Crew restarted without being stopped, so auto-approve is still on. "
             "It stays on until you stop Kiro Crew or pick another approval mode."
         )
-    minutes = max(1, kept.remaining_secs // 60)
     return (
         "Kiro Crew restarted without being stopped, so auto-approve is still on, "
-        f"with the time it had left ({minutes} min)."
+        f"with the time it had left ({_minutes_left(kept)} min)."
     )
+
+
+def note_copy(kept: KeptYolo) -> dict[str, Any]:
+    """The note's dashboard copy, naming the same words as :func:`describe`."""
+    if kept.remaining_secs < 0:
+        return {"id": "auto_approve_kept_until_stop"}
+    return {"id": "auto_approve_kept_timed", "params": {"minutes": _minutes_left(kept)}}
+
+
+def _minutes_left(kept: KeptYolo) -> int:
+    return max(1, kept.remaining_secs // 60)
 
 
 def _reset_for_tests() -> None:
@@ -315,10 +325,10 @@ def _reset_for_tests() -> None:
         _armed = False
         _gen = 0
         if _listening:
-            from kiro_crew import safety_override_breadcrumb
+            from kiro_crew.safety_override import _transition_listeners
 
             try:
-                safety_override_breadcrumb._transition_listeners.remove(request_sync)
+                _transition_listeners.remove(request_sync)
             except ValueError:
                 pass
             _listening = False

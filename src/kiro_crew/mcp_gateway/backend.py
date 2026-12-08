@@ -308,6 +308,11 @@ class Backend:
     # backend spawned by this daemon; the spawn-gate watcher reads the same
     # field, which is what keeps its permit window and this deadline aligned.
     initialize_timeout_secs: float = _DEFAULT_INITIALIZE_TIMEOUT_SECS
+    # The server ANSWERED its first ``initialize`` with an error or a malformed
+    # result: alive and responsive, so the failure is its own (an upstream
+    # sign-in that expired, a bad config), never host pressure. The spawn gate
+    # reads it to keep that failure out of its pressure evidence.
+    _init_refused: bool = False
     _dead_reason: Optional[str] = None
     # Idempotency guard for _broadcast_backend_gone (see there): the terminal
     # "backend gone" broadcast is reachable near-simultaneously from several

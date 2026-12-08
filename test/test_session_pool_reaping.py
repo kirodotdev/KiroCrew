@@ -31,9 +31,7 @@ from session_pool_helpers import (  # noqa: F401 -- the autouse fixture register
 from kiro_crew import platform_compat
 from kiro_crew.testing.wait import async_wait_until, finished
 
-# ---------------------------------------------------------------------------
 # _pool_health_loop
-# ---------------------------------------------------------------------------
 
 
 class TestPoolHealthLoop:
@@ -210,9 +208,7 @@ class TestPoolHealthLoop:
         mgr._schedule_replenish.assert_called_once()
 
 
-# ---------------------------------------------------------------------------
 # _pool_pids
-# ---------------------------------------------------------------------------
 
 
 class TestPoolPids:
@@ -275,9 +271,7 @@ class TestPoolPids:
         assert {1111, 2222} <= pids
 
 
-# ---------------------------------------------------------------------------
 # Discard reaping — a discarded provider's OS process must actually die
-# ---------------------------------------------------------------------------
 
 
 class TestDiscardReaping:

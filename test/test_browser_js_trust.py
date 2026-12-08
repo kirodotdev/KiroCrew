@@ -1,9 +1,11 @@
 """``js`` runs with no card under "Trust all tools", YOLO or a site's act grant.
 
-The owner's ruling: under YOLO and trust, browser JS needs no approval. Pinned: the card lifts for ``js`` on a person's slot that trusts all
-tools or that YOLO reaches, and in the current tab of a host with an act grant;
-it stays with no trust, a read grant, another site, a named tab, an app's slot,
-a Dashboard card's turn, and for ``cdp`` and ``http_get`` whatever is trusted.
+The owner's rulings: under YOLO and trust, browser JS needs no approval, and then
+no browser step needs one. Pinned: the card lifts for ``js``, ``cdp`` and
+``http_get`` on a person's slot that trusts all tools or that YOLO reaches, and
+for ``js`` in the current tab of a host with an act grant; it stays with no
+trust, a read grant, another site, a named tab, an app's slot and a Dashboard
+card's turn, and an act grant never lifts it for ``cdp`` or ``http_get``.
 """
 
 from __future__ import annotations
@@ -154,12 +156,43 @@ async def test_js_on_a_grant_refuses_a_tab_that_left_the_site(
     ("op", "args"),
     [("cdp", {"method": "Page.reload"}), ("http_get", {"url": "https://app.example/"})],
 )
-async def test_cdp_and_http_get_still_ask_under_yolo_and_every_trust(
-    monkeypatch: pytest.MonkeyPatch, op: str, args: dict[str, Any]
+@pytest.mark.parametrize(
+    "state",
+    [
+        pytest.param(lambda: _state(yolo=True), id="yolo"),
+        pytest.param(lambda: _state(_trust=True), id="trust-all-tools"),
+    ],
+)
+async def test_cdp_and_http_get_run_with_no_card_under_yolo_or_trust(
+    monkeypatch: pytest.MonkeyPatch, op: str, args: dict[str, Any], state: Any
 ) -> None:
-    state = _with_grant(_state(yolo=True, _trust=True), "app.example", "act")
-    answer, _sup = await _call(monkeypatch, state, op=op, args=args)
-    assert answer["code"] == "needs_approval" and len(state.opened) == 1
+    built = state()
+    answer, sup = await _call(monkeypatch, built, op=op, args=args)
+    assert built.opened == [] and answer.get("code") != "needs_approval"
+    assert _ran(sup, op)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("op", "args"),
+    [("cdp", {"method": "Page.reload"}), ("http_get", {"url": "https://app.example/"})],
+)
+@pytest.mark.parametrize(
+    "state",
+    [
+        pytest.param(lambda: _state(), id="no-trust"),
+        pytest.param(lambda: _with_grant(_state(), "app.example", "act"), id="act-site-grant"),
+        pytest.param(lambda: _state(yolo=True, reaches=False), id="yolo-not-reaching"),
+        pytest.param(lambda: _state(_trust_reads=True), id="trust-reads"),
+        pytest.param(lambda: _state(_trust=True, _app="someapp"), id="app-slot"),
+    ],
+)
+async def test_cdp_and_http_get_keep_their_card_without_that_trust(
+    monkeypatch: pytest.MonkeyPatch, op: str, args: dict[str, Any], state: Any
+) -> None:
+    built = state()
+    answer, _sup = await _call(monkeypatch, built, op=op, args=args)
+    assert answer["code"] == "needs_approval" and len(built.opened) == 1
 
 
 @pytest.mark.asyncio
@@ -192,6 +225,17 @@ async def test_a_dashboard_card_s_turn_keeps_the_js_card(
         answer, sup = await _call(monkeypatch, built)
     assert answer["code"] == "needs_approval" and len(built.opened) == 1
     assert not _ran(sup, "js")
+
+
+@pytest.mark.parametrize("op", ["js", "cdp", "http_get", "upload"])
+def test_a_dashboard_card_s_turn_keeps_every_card_under_trust_and_yolo(op: str) -> None:
+    from kiro_crew.dashboard import card_send
+    from kiro_crew.dashboard.handlers import browser_card_ask as card
+
+    state = _state(yolo=True, _trust=True)
+    assert card.trusts_all_tools(state, _SESSION, op) is True
+    with card_send.card_turn(_SESSION):
+        assert card.trusts_all_tools(state, _SESSION, op) is False
 
 
 def test_a_card_turn_stopped_while_its_request_waits_keeps_the_card() -> None:

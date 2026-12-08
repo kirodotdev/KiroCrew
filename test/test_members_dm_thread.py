@@ -1499,8 +1499,8 @@ class TestPinEnforcement:
     async def test_mid_turn_agent_switch_is_vetoed_on_member_threads(
         self, tmp_path, monkeypatch, mode, switch_to
     ):
-        state, slot, _run_chat = self._runner_harness(
-            tmp_path, monkeypatch, mode=mode, switch_to=switch_to
+        state, slot, _run_chat = await asyncio.to_thread(
+            self._runner_harness, tmp_path, monkeypatch, mode=mode, switch_to=switch_to
         )
 
         await _run_chat(state, slot, "test message")
@@ -1559,7 +1559,9 @@ class TestPinEnforcement:
             LLMEvent,
         )
 
-        state, slot, _run_chat = self._runner_harness(tmp_path, monkeypatch, mode=DM_SLOT_MODE)
+        state, slot, _run_chat = await asyncio.to_thread(
+            self._runner_harness, tmp_path, monkeypatch, mode=DM_SLOT_MODE
+        )
         merged_from = sanitize_merged_from(
             {
                 "session": "dashboard:fork",
@@ -1574,7 +1576,7 @@ class TestPinEnforcement:
         )
         assert merged_from is not None
         # The slot's transcript must exist for the card's durable hold to land.
-        state.flush_slot_now(slot)
+        await asyncio.to_thread(state.flush_slot_now, slot)
         delivery = await deliver_note(
             state,
             slot,

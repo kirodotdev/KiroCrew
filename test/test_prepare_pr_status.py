@@ -6,6 +6,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from types import ModuleType
 
+import pytest
 from prepare_pr_status_helpers import (
     _fake_git,
     _fake_git_with,
@@ -459,18 +460,11 @@ def test_check_run_named_pr_readiness_cannot_mask_a_failure() -> None:
     assert module.main(["pr_status.py", "42"]) == 20
 
 
-def test_merged_pull_request_is_terminal_not_running() -> None:
+@pytest.mark.parametrize("state", ["MERGED", "CLOSED"], ids=["merged", "closed"])
+def test_pull_request_is_terminal_not_running(state: str) -> None:
     """A non-open PR must exit 20, not wait on mergeability GitHub never computes."""
     module = _load_script()
-    payload = _pr_payload([], state="MERGED", mergeable="UNKNOWN", mergeStateStatus="UNKNOWN")
-    _install_fake_gh(module, payload)
-
-    assert module.main(["pr_status.py", "42"]) == 20
-
-
-def test_closed_pull_request_is_terminal_not_running() -> None:
-    module = _load_script()
-    payload = _pr_payload([], state="CLOSED", mergeable="UNKNOWN", mergeStateStatus="UNKNOWN")
+    payload = _pr_payload([], state=state, mergeable="UNKNOWN", mergeStateStatus="UNKNOWN")
     _install_fake_gh(module, payload)
 
     assert module.main(["pr_status.py", "42"]) == 20

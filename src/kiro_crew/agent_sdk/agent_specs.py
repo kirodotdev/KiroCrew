@@ -7,7 +7,8 @@ custom-agent specs the way a session would: the hardened reader in
 The shared execution-prompt reader (``context_assembly.agent_spec``) takes KAS's
 prompt spelling, ``file://`` expansion and path check here too, the dashboard's
 unread-prompt notice its wording and backend gate, and a script cron's MCP client
-(``cron_script_mcp``) reads how KAS's header bridge dials a remote entry.
+(``cron_script_mcp``) reads how KAS's header bridge dials a remote entry, and a channel
+turn's spec-hook gate (``channel_spec_hooks``) asks whether its read finds a spec.
 Application code may not import ``kiro_crew.acp``
 (``scripts/check_agent_sdk_boundary.py``), so this module is the one seam they
 reach those reads through.
@@ -127,6 +128,29 @@ def agent_spec_absent(
     if pins is None:
         return kas_agents.agent_spec_absent(agents_dir, agent_id)
     return kas_agents.agent_spec_absent(agents_dir, agent_id, pins)
+
+
+def turn_spec_declared(provider: object, agent: str) -> bool:
+    """Whether the spec read a turn on *provider* makes for *agent*'s hooks finds one. Blocking.
+
+    The read ``spec_hooks.turn_spec_hooks`` makes: a crewmate session's merged spec,
+    a trusted checkout spec, the user level, then on KAS the crewmate file the session
+    is handed or a consented folder agent. A spec that exists but cannot be read
+    answers ``True``; that read refuses on it.
+    """
+    from kiro_crew.agent_sdk import spec_hooks
+
+    try:
+        spec = spec_hooks._agent_spec(
+            agent,
+            spec_hooks.spec_project_dir(provider),
+            spec_hooks.provider_session_key(provider),
+            kas_checkout=spec_hooks.kas_hook_checkout(provider),
+            kas_folder=spec_hooks.kas_session_folder(provider),
+        )
+    except Exception:  # noqa: BLE001 - the turn's own read fails closed on it
+        return True
+    return bool(spec)
 
 
 def session_mcp_server_is_disabled(

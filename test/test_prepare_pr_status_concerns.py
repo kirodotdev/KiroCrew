@@ -18,12 +18,10 @@ from prepare_pr_status_helpers import (
     _pr_payload,
 )
 
-# ---------------------------------------------------------------------------
 # A whole-design lane says PASS or BLOCK. A BLOCK reds the lane's own check (the
 # rollup and the required status carry that), and there is no unanswered-verdict
 # stop in the local loop any more: CONCERNS is not a verdict, so a body that still
 # says it reads as no verdict at all.
-# ---------------------------------------------------------------------------
 
 _CONCERNS_HEAD = "f" * 40
 

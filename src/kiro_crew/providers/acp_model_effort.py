@@ -41,6 +41,7 @@ from kiro_crew.acp.session_handle import (
     EntitlementRevalidating,
 )
 from kiro_crew.acp.types import (
+    ACP_BACKEND_KAS,
     ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION,
     ACP_BACKENDS_EFFORT_OVERLAY,
     ACP_BACKENDS_KIRO_FAMILY,
@@ -336,6 +337,12 @@ def supports_effort(self: AcpProvider) -> bool:
     # that advertises none drops every pick (change_effort skips it).
     if self._client.backend in ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS and not (
         self._client.supports_config_option(effort_config_option_id(self._client.backend))
+    ):
+        return False
+    # KAS serves its effort option per model, so a session whose options name none
+    # takes no level for the model it runs, whatever the model's name says.
+    if self._client.backend == ACP_BACKEND_KAS and not (
+        self._client.supports_config_option(effort_config_option_id(ACP_BACKEND_KAS))
     ):
         return False
     return model_supports_effort(self._effort_model)

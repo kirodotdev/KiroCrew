@@ -122,7 +122,7 @@ export default function QuoteCard({ quote, variant, onJump, onRemove }: {
             {head}
           </button>
         ) : head}
-        <SentQuoteBody text={quote.text} softBreaks={quote.role === 'user'} />
+        <SentQuoteBody text={quote.text} />
       </div>
     </div>
   )
@@ -142,9 +142,10 @@ const inertLink: LinkOverride = ({ children }) => <span>{children}</span>
  *  code, no widgets, images as their alt text) and clamped to
  *  `QUOTE_CLAMP_PX` with a fade. Show more grows the same box in place up to
  *  a third of the viewport, past which the box scrolls on its own, so a long
- *  quote never pushes the message under the composer. `softBreaks`: a quoted user message keeps its Shift+Enter
- *  line breaks, as its transcript row does. */
-function SentQuoteBody({ text, softBreaks }: { text: string; softBreaks: boolean }) {
+ *  quote never pushes the message under the composer. It passes `softBreaks`,
+ *  so a quoted message keeps its single line breaks, as its transcript row
+ *  does (the user's and the agent's alike). */
+function SentQuoteBody({ text }: { text: string }) {
   const [expanded, setExpanded] = useState(false)
   const [overflows, setOverflows] = useState(false)
   const contentRef = useRef<HTMLDivElement | null>(null)
@@ -195,7 +196,7 @@ function SentQuoteBody({ text, softBreaks }: { text: string; softBreaks: boolean
         <div ref={contentRefCb} className="[&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
           <LinkOverrideCtx.Provider value={inertLink}>
             <QuotedContentCtx.Provider value>
-              <MarkdownRenderer content={text} readOnlyCode compactImages softBreaks={softBreaks} />
+              <MarkdownRenderer content={text} readOnlyCode compactImages softBreaks />
             </QuotedContentCtx.Provider>
           </LinkOverrideCtx.Provider>
         </div>

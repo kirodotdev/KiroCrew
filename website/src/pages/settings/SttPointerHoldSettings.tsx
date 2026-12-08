@@ -47,8 +47,7 @@ export function PointerHoldConfig() {
   }, [])
 
   return (
-    <SettingsSection title={i18nT('pages.settings.sttSettings.pointer_heading')} collapsible>
-      <p className="text-[12px] text-muted mb-1">{i18nT('pages.settings.sttSettings.pointer_heading_desc')}</p>
+    <SettingsSection title={i18nT('pages.settings.sttSettings.pointer_heading')} hint={i18nT('pages.settings.sttSettings.pointer_heading_desc')} collapsible>
       <SettingsToggle
         label={i18nT('pages.settings.sttSettings.pointer_enabled')}
         hint={i18nT('pages.settings.sttSettings.pointer_enabled_hint')}

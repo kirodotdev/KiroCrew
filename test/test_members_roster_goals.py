@@ -7,7 +7,9 @@ Pinned here:
 * a record that cannot be read costs the row its facts, never the roster its answer;
 * ``GET /api/members`` ships both on every row;
 * one change listener is registered per process, and a goal write pushes the
-  ``agents`` refresh frame on the serving loop, from any thread.
+  ``agents`` refresh frame on the serving loop, from any thread;
+* only a write that moves a roster fact pushes, plus the first write after a start:
+  a key-result reading leaves both facts as they were and pushes nothing.
 """
 
 from __future__ import annotations
@@ -169,3 +171,101 @@ def test_a_goal_write_before_the_loop_is_bound_pushes_nothing(monkeypatch) -> No
     members_roster_goals.start_roster_refresh(state)
     member_goals._notify_change("scout", ORDINARY, {})
     assert state.pushed == []
+
+
+class _InlineLoop:
+    def call_soon_threadsafe(self, fn: Any, *args: Any) -> None:
+        fn(*args)
+
+
+@pytest.fixture
+def inline_state(monkeypatch) -> _State:
+    monkeypatch.setattr(member_goals, "_change_listeners", [])
+    monkeypatch.setattr(members_roster_goals, "_registered", False)
+    monkeypatch.setattr(members_roster_goals, "_state_ref", None)
+    state = _State(None)
+    state.serving_loop = _InlineLoop()  # type: ignore[assignment]
+    members_roster_goals.start_roster_refresh(state)
+    return state
+
+
+def test_key_result_readings_push_no_agents_refresh(inline_state: _State) -> None:
+    member_goals.set_goal("scout", ORDINARY, "Keep main green", by="user")
+    member_goals.set_key_results(
+        "scout", ORDINARY, [{"text": f"Merged PRs, lane {i}", "target": "40"} for i in range(3)]
+    )
+    ids = [kr["id"] for kr in member_goals.read_goals("scout", ORDINARY)["key_results"]]
+    before = list(inline_state.pushed)
+    for n in range(10):
+        member_goals.record_key_result("scout", ORDINARY, ids[n % len(ids)], f"{n} merged")
+    assert inline_state.pushed == before
+    assert members_roster_goals.goal_facts("scout", ORDINARY) == {
+        "has_goal": True,
+        "heartbeat_on": False,
+    }
+
+
+def test_each_write_that_moves_a_roster_fact_pushes(inline_state: _State) -> None:
+    member_goals.set_goal("scout", ORDINARY, "Keep main green", by="user")
+    assert inline_state.pushed == [("agents",)]
+    member_goals.set_schedules("scout", ORDINARY, {"heartbeat": True})
+    assert inline_state.pushed == [("agents",)] * 2
+    member_goals.set_schedules("scout", ORDINARY, {"heartbeat": False})
+    assert inline_state.pushed == [("agents",)] * 3
+    (goal,) = member_goals.read_goals("scout", ORDINARY)["goals"]
+    member_goals.remove_goal("scout", ORDINARY, goal["id"])
+    assert inline_state.pushed == [("agents",)] * 4
+    assert members_roster_goals.goal_facts("scout", ORDINARY) == {
+        "has_goal": False,
+        "heartbeat_on": False,
+    }
+
+
+def test_the_first_write_after_start_pushes_whatever_it_holds(inline_state: _State) -> None:
+    member_goals._notify_change("scout", ORDINARY, {})
+    assert inline_state.pushed == [("agents",)]
+    member_goals._notify_change("scout", ORDINARY, {})
+    assert inline_state.pushed == [("agents",)]
+
+
+def test_a_goal_text_edit_pushes_nothing(inline_state: _State) -> None:
+    member_goals.set_goal("scout", ORDINARY, "Keep main green", by="user")
+    (goal,) = member_goals.read_goals("scout", ORDINARY)["goals"]
+    before = list(inline_state.pushed)
+    member_goals.set_goal(
+        "scout", ORDINARY, "Keep main green all week", by="user", goal_id=goal["id"]
+    )
+    assert inline_state.pushed == before
+
+
+def test_removing_the_last_goal_with_the_heartbeat_on_pushes_once(inline_state: _State) -> None:
+    member_goals.set_goal("scout", ORDINARY, "Keep main green", by="user")
+    member_goals.set_schedules("scout", ORDINARY, {"heartbeat": True})
+    before = list(inline_state.pushed)
+    (goal,) = member_goals.read_goals("scout", ORDINARY)["goals"]
+    member_goals.remove_goal("scout", ORDINARY, goal["id"])
+    assert inline_state.pushed == [*before, ("agents",)]
+    assert members_roster_goals.goal_facts("scout", ORDINARY) == {
+        "has_goal": False,
+        "heartbeat_on": False,
+    }
+
+
+def test_a_restart_forgets_what_the_last_start_announced(inline_state: _State) -> None:
+    member_goals._notify_change("scout", ORDINARY, {})
+    assert inline_state.pushed == [("agents",)]
+    members_roster_goals.start_roster_refresh(inline_state)
+    member_goals._notify_change("scout", ORDINARY, {})
+    assert inline_state.pushed == [("agents",)] * 2
+
+
+def test_a_push_the_closed_loop_refused_is_not_remembered(inline_state: _State) -> None:
+    class _ClosedLoop:
+        def call_soon_threadsafe(self, fn: Any, *args: Any) -> None:
+            raise RuntimeError("Event loop is closed")
+
+    inline_state.serving_loop = _ClosedLoop()  # type: ignore[assignment]
+    member_goals._notify_change("scout", ORDINARY, {})
+    inline_state.serving_loop = _InlineLoop()  # type: ignore[assignment]
+    member_goals._notify_change("scout", ORDINARY, {})
+    assert inline_state.pushed == [("agents",)]

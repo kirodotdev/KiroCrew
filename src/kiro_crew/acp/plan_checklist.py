@@ -10,7 +10,7 @@ client that declares no ``clientCapabilities.plan``, and Crew declares none::
 The list is TodoWrite's, or, where Claude Code offers the Task* tools instead
 (``TaskCreate``, ``TaskUpdate``, ``TaskList``), the session's task list. Every update
 carries the whole list, in the agent's order, and ``entries: []`` means the list is
-gone (claude-agent-acp 0.107.0 ``plans.js`` ``checklistPlanUpdate``, ``tools.js``
+gone (claude-agent-acp 0.113.0 ``plans.js`` ``checklistPlanUpdate``, ``tools.js``
 ``planEntries`` / ``taskStateToPlanEntries``). An ``in_progress`` entry's ``content``
 is the task's ``activeForm`` ("Running the tests") where it has one. A task created
 or completed arrives twice, from the adapter's Task* hook and from the tool result

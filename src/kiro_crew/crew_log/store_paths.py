@@ -19,7 +19,6 @@ import time
 import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
 from pathlib import Path
 
 from kiro_crew.config.paths import data_home
@@ -33,7 +32,9 @@ from kiro_crew.crew_log.schema import (
 )
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE, mkdirs_owner_only
 from kiro_crew.platform_compat import file_lock, restrict_dir_to_owner
-from kiro_crew.session_ledger import _store_name, resolved_within
+from kiro_crew.resolved_pass import held, hold, once_per_pass, resolved_pass
+from kiro_crew.session_ledger import _store_name, resolved_within  # noqa: F401 - store serves it
+from kiro_crew.session_ledger_layout import resolved_within_once
 
 #: The store's one logger, named for the facade every caller imports, so a record
 #: names the store whichever owner writes it.
@@ -81,43 +82,26 @@ def crew_log_root(kind: str) -> Path:
     return data_home() / _ROOT_LEAF / _ROOT_DIR[require_kind(kind)]
 
 
-#: The data home resolved once for one fold pass, keyed by its unresolved spelling, or
-#: ``None`` outside a pass. Per context, so a pass on one thread never lends its answer
-#: to another.
-_pass_home: "ContextVar[dict[str, Path] | None]" = ContextVar("crew_log_pass_home", default=None)
-
-
 @contextmanager
 def resolved_home_for_pass() -> Iterator[None]:
-    """Resolve the data home at most once inside this block, for one fold pass.
+    """Resolve each crew log path at most once inside this block, for one pass.
 
-    Only the data home's own resolution is shared. The kind root's ``lstat``,
-    ``exists`` and ``resolve`` still run on every :func:`_checked_crew_log_root`
-    call, so a root swapped for a link mid-pass is refused on the next call. A data
-    home that moves mid-pass makes the root resolve somewhere the cached canonical
-    path is not, and the check fails closed. A nested block reuses the outer one.
+    Shared: the data home's resolution, the kind root's checked answer and each unit
+    directory's checked answer (:mod:`kiro_crew.resolved_pass`). The first call of a
+    pass runs every check, so a root or unit directory swapped for a link between two
+    passes is refused. A swap between two calls of ONE pass is seen by the next pass:
+    the crew log root is hidden from sandboxed processes, so only a writer that could
+    already write the log itself can make one. Every key names the data home, so a
+    home that changes mid-pass is checked afresh. A nested block reuses the outer one.
     """
-    if _pass_home.get() is not None:
+    with resolved_pass():
         yield
-        return
-    token = _pass_home.set({})
-    try:
-        yield
-    finally:
-        _pass_home.reset(token)
 
 
 def _canonical_home() -> Path:
     """``data_home().resolve()``, shared across one :func:`resolved_home_for_pass` block."""
     home = data_home()
-    memo = _pass_home.get()
-    if memo is None:
-        return home.resolve()
-    key = str(home)
-    resolved = memo.get(key)
-    if resolved is None:
-        resolved = memo[key] = home.resolve()
-    return resolved
+    return once_per_pass(("home", str(home)), home.resolve)
 
 
 def _checked_crew_log_root(kind: str) -> Path:
@@ -131,9 +115,9 @@ def _checked_crew_log_root(kind: str) -> Path:
     the data home establishes -- readable, and writable by whoever owns the
     target.
 
-    Two conditions, both cheap and both checked on every call rather than cached,
-    because the directory can be replaced between calls by anything that can
-    write the parent:
+    Two conditions, both cheap and both checked on every call outside a pass, and on
+    the first call of each pass inside one, because the directory can be replaced
+    between calls by anything that can write the parent:
 
     * the kind directory is not itself a link -- ``lstat`` rather than ``stat``,
       so the answer is about the name and not about what it points at;
@@ -141,14 +125,23 @@ def _checked_crew_log_root(kind: str) -> Path:
       ``crew-log`` tree, with both sides resolved so one symlinked ancestor cannot
       make two spellings of the same directory disagree.
 
-    Inside :func:`resolved_home_for_pass` the data home's own resolution is shared for
-    that one pass; both conditions above still run on every call.
+    Inside :func:`resolved_home_for_pass` a root that existed and passed is not checked
+    again until the pass ends. A pass is one call (a ledger record, a fold), so a root
+    swapped during it is refused by the next pass. Making that swap needs write access
+    to ``<data home>/crew-log``, which is hidden from sandboxed processes
+    (``sandbox_leaves``), so only a writer that could already write the log can.
 
     An absent directory is fine and is not an error: the callers that write
     create it, and the ones that read report their own absence. Only a directory
     that EXISTS and is wrong is refused.
     """
     root = crew_log_root(kind)
+    # Inside one pass a root already checked is not checked again
+    # (:func:`resolved_home_for_pass`). Only a root that EXISTED and passed is held:
+    # one created later in the pass is checked when it is first seen.
+    key = ("crew-log-root", str(root))
+    if held(key) is not None:
+        return root
     try:
         is_link = root.is_symlink()
     except OSError as exc:  # pragma: no cover -- a stat fault on the parent
@@ -179,6 +172,7 @@ def _checked_crew_log_root(kind: str) -> Path:
             f"refusing a crew log root outside the data home: {root} resolves to {resolved}",
             code=CODE_BAD_ROOT,
         )
+    hold(key, root)
     return root
 
 
@@ -207,7 +201,8 @@ def crew_log_dir(kind: str, unit_id: str) -> Path:
     symlink-safely that the resolved path stays under the root.
     """
     require_unit_id(unit_id)
-    resolved = resolved_within(_checked_crew_log_root(kind), _store_name(unit_id))
+    root = _checked_crew_log_root(kind)
+    resolved = resolved_within_once(root, _store_name(unit_id))
     if resolved is None:
         raise CrewLogError(
             f"path traversal blocked for crew log id: {unit_id!r}",

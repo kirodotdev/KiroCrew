@@ -38,7 +38,7 @@ from kiro_crew.acp.types import (
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.chat_utils import RecoveryPayload
-from kiro_crew.dashboard.state import STALE_RECOVERY_PREFIX
+from kiro_crew.dashboard.state import STALE_RECOVERY_PREFIX, TOOL_STALL_RECOVERY_PREFIX
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.testing.wait import await_until
 
@@ -202,6 +202,7 @@ class TestRunChatLocalCommands:
             acp_backend,
             backend_override=None,
             crew_backend=None,
+            required_pick=None,
         )
 
         notices = [
@@ -352,8 +353,10 @@ class TestRunChatLocalCommands:
         cfg.save()
         # save() keeps the harness fields as stored, so the choice goes on disk.
         pin_harness_choice(member_acp_backend="claude")
-        member_memory_auth.bind_private_session_store(
-            chat_runner.effective_session_key(slot), store
+        await asyncio.to_thread(
+            member_memory_auth.bind_private_session_store,
+            chat_runner.effective_session_key(slot),
+            store,
         )
         client.capabilities = capabilities_for("")
         client.memory_mode = "persistent"
@@ -631,6 +634,7 @@ class TestRunChatLocalCommands:
                 "",
                 backend_override=None,
                 crew_backend=None,
+                required_pick=None,
             )
 
     @pytest.mark.asyncio
@@ -864,6 +868,47 @@ class TestRunChatRecoveryLadders:
         assert any("Recovering a stalled turn" in err for err in _errors(slot))
         (_turn, _index, content), kwargs = queue_recovery.call_args
         assert content.startswith(STALE_RECOVERY_PREFIX)
+        assert kwargs["payload"] == RecoveryPayload.CONTINUATION
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("names_a_call", [True, False], ids=["unanswered-stall", "stale-probe"])
+    async def test_stale_recover_naming_a_stalled_call_hands_it_back_after_the_reset(
+        self, tmp_path, names_a_call
+    ):
+        """A tool stall whose cancel went unanswered ends ``stale_recover`` with the
+        call's facts: the session is reset and the model is then told that call timed
+        out. A stale probe's end names no call and gets the generic continue."""
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        title = "Fetching the release notes"
+        facts = {
+            "title": title,
+            "text": (
+                "verdict=unknown; idle_secs=301; processes_terminated=0; "
+                "silence_timer=builtin: no frame for this call in 301s (bound 300s)"
+            ),
+        }
+        _set_stream(
+            client,
+            [
+                LLMEvent(kind=EVENT_TEXT_CHUNK, text="partial"),
+                _complete(STOP_REASON_STALE_RECOVER, **(facts if names_a_call else {})),
+            ],
+        )
+        queue_recovery = MagicMock(wraps=chat_runner._queue_recovery)
+
+        with (
+            patch.object(chat_runner, "_start_next_queued_turn", new=AsyncMock(return_value=True)),
+            patch.object(chat_runner, "_queue_recovery", new=queue_recovery),
+        ):
+            await _drive(state, slot)
+
+        state.sessions.reset.assert_awaited_once()
+        assert slot._stale_recovery_retries == 1
+        (_turn, _index, content), kwargs = queue_recovery.call_args
+        prefix = TOOL_STALL_RECOVERY_PREFIX if names_a_call else STALE_RECOVERY_PREFIX
+        assert content.startswith(prefix)
+        assert (title in content and "timeout error" in content) is names_a_call
         assert kwargs["payload"] == RecoveryPayload.CONTINUATION
 
     @pytest.mark.asyncio

@@ -95,9 +95,7 @@ def test_a_table_that_names_no_frozen_grants_is_never_loaded(monkeypatch, tmp_pa
     assert not seam._pin_table_may_freeze()
 
 
-# --------------------------------------------------------------------------- #
 # The freeze: what the copy granted, read from its source, nothing else
-# --------------------------------------------------------------------------- #
 
 
 def test_the_freeze_carries_a_copys_grants_as_the_seam_reads_them():
@@ -146,9 +144,7 @@ def test_a_copy_whose_grants_a_row_could_not_carry_fails_the_freeze(
         seam.freeze_copy_host_grants(tmp_path, NAME)
 
 
-# --------------------------------------------------------------------------- #
 # The row: held to the shipped rules for its own name, or dropped
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -178,9 +174,7 @@ def test_a_row_whose_frozen_grants_follow_the_rules_loads():
     assert NAME in pins_mod.parse_adoption_pins({"schemaVersion": 1, "pins": [row]})
 
 
-# --------------------------------------------------------------------------- #
 # The reads: relay always, the rest only for an adopted record, nothing unread
-# --------------------------------------------------------------------------- #
 
 
 def test_an_adopted_record_gets_every_frozen_grant(monkeypatch, tmp_path: Path):

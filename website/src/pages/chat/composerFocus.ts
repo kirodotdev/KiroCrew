@@ -262,15 +262,27 @@ export function focusComposer(): void {
  * safe in DOM environments that do not implement it.
  */
 export function revealComposer(): void {
+  requestAnimationFrame(() => queryComposerOrExpand(revealComposerElement))
+}
+
+/**
+ * The same, for the composer inside `root`: a surface that mounts its own
+ * composer over the page (the crew window) reveals that one, never the page's
+ * composer behind it, which a document-wide lookup could pick.
+ */
+export function revealComposerIn(root: HTMLElement | null): void {
   requestAnimationFrame(() => {
-    queryComposerOrExpand(ta => {
-      if (isTouchDevice()) {
-        if (typeof ta.scrollIntoView === 'function') ta.scrollIntoView({ block: 'nearest' })
-      } else {
-        focusComposerElement(ta)
-      }
-    })
+    const ta = root?.querySelector<HTMLElement>('[data-composer-input]')
+    if (ta) revealComposerElement(ta)
   })
+}
+
+function revealComposerElement(ta: HTMLElement): void {
+  if (isTouchDevice()) {
+    if (typeof ta.scrollIntoView === 'function') ta.scrollIntoView({ block: 'nearest' })
+  } else {
+    focusComposerElement(ta)
+  }
 }
 
 /**

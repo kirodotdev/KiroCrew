@@ -161,7 +161,7 @@ describe('ToolCallLine edit runs', () => {
 
   it('the lead row carries the run: one chip, summed counts, every diff', () => {
     const { a, store } = setup()
-    const { container, getByText } = renderWithProviders(<ToolCallLine message={a} running={false} />, { store })
+    const { container, getByText } = renderWithProviders(<ToolCallLine message={a} />, { store })
     const chip = container.querySelector<HTMLElement>('[data-testid="tool-diff-chip"]')!
     expect(chip.textContent).toContain('3 edits')
     expect(getByText('-6')).toBeTruthy()
@@ -173,7 +173,7 @@ describe('ToolCallLine edit runs', () => {
 
   it('labels each card of an opened run "Edit N of M"', () => {
     const { a, store } = setup()
-    const { container } = renderWithProviders(<ToolCallLine message={a} running={false} />, { store })
+    const { container } = renderWithProviders(<ToolCallLine message={a} />, { store })
     fireEvent.click(container.querySelector<HTMLElement>('[data-testid="tool-diff-chip"]')!)
     const labels = [...container.querySelectorAll('[data-testid="edit-run-card-label"]')].map(el => el.textContent)
     expect(labels).toEqual(['Edit 1 of 3', 'Edit 2 of 3', 'Edit 3 of 3'])
@@ -182,7 +182,7 @@ describe('ToolCallLine edit runs', () => {
   it('a single edit card carries no "Edit N of M" label', () => {
     const a = edit('a', diff(BLOG, ['x'], ['y']))
     const store = createTestStore({ chat: { messages: [a], toolLog: [], slotRunning: false } as unknown as ChatState })
-    const { container } = renderWithProviders(<ToolCallLine message={a} running={false} />, { store })
+    const { container } = renderWithProviders(<ToolCallLine message={a} />, { store })
     fireEvent.click(container.querySelector<HTMLElement>('[data-testid="tool-diff-chip"]')!)
     expect(container.querySelector('[data-testid="edit-run-card-label"]')).toBeNull()
   })
@@ -203,7 +203,7 @@ describe('ToolCallLine edit runs', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    const { container, getByRole } = renderWithProviders(<ToolCallLine message={a} running={false} />, { store })
+    const { container, getByRole } = renderWithProviders(<ToolCallLine message={a} />, { store })
     fireEvent.click(getByRole('button', { name: /Show details/i }))
     const text = container.textContent ?? ''
     const at = (s: string) => text.indexOf(s)
@@ -222,9 +222,9 @@ describe('ToolCallLine edit runs', () => {
     const store = createTestStore({
       chat: { messages: [a, done('a'), b, done('b'), perm, c, done('c')], toolLog: [], slotRunning: false } as unknown as ChatState,
     })
-    const lead = renderWithProviders(<ToolCallLine message={a} running={false} />, { store }).container
+    const lead = renderWithProviders(<ToolCallLine message={a} />, { store }).container
     expect(lead.querySelector<HTMLElement>('[data-testid="tool-diff-chip"]')!.textContent).toContain('2 edits')
-    const own = renderWithProviders(<ToolCallLine message={c} running={false} />, { store }).container
+    const own = renderWithProviders(<ToolCallLine message={c} />, { store }).container
     expect(own.innerHTML).not.toBe('')
     const chip = own.querySelector<HTMLElement>('[data-testid="tool-diff-chip"]')
     expect(chip).not.toBeNull()
@@ -241,7 +241,7 @@ describe('ToolCallLine edit runs', () => {
       if (resolved !== undefined) meta.resolved = resolved
       const perm: ChatMessage = { role: 'permission', content: 'approve?', cls: '', meta }
       const store = createTestStore({ chat: { messages: [perm, c], toolLog: [], slotRunning: false } as unknown as ChatState })
-      return renderWithProviders(<ToolCallLine message={c} running={false} />, { store })
+      return renderWithProviders(<ToolCallLine message={c} />, { store })
         .container.querySelector('[data-testid="tool-approved-tag"]')
     }
     expect(tagFor('trust')).not.toBeNull()
@@ -253,15 +253,15 @@ describe('ToolCallLine edit runs', () => {
   it('an auto-approved edit (no approval record) carries no tag', () => {
     const c = edit('c', diff(BLOG, ['r'], ['s']))
     const store = createTestStore({ chat: { messages: [c, done('c')], toolLog: [], slotRunning: false } as unknown as ChatState })
-    const { container } = renderWithProviders(<ToolCallLine message={c} running={false} />, { store })
+    const { container } = renderWithProviders(<ToolCallLine message={c} />, { store })
     expect(container.querySelector('[data-testid="tool-diff-chip"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="tool-approved-tag"]')).toBeNull()
   })
 
   it('a follower row draws nothing', () => {
     const { b, c, store } = setup()
-    expect(renderWithProviders(<ToolCallLine message={b} running={false} />, { store }).container.innerHTML).toBe('')
-    expect(renderWithProviders(<ToolCallLine message={c} running={false} />, { store }).container.innerHTML).toBe('')
+    expect(renderWithProviders(<ToolCallLine message={b} />, { store }).container.innerHTML).toBe('')
+    expect(renderWithProviders(<ToolCallLine message={c} />, { store }).container.innerHTML).toBe('')
   })
 
   it('after a Stop rejects the second edit, both rows draw on their own', () => {
@@ -277,16 +277,16 @@ describe('ToolCallLine edit runs', () => {
         slotRunning: false,
       } as unknown as ChatState,
     })
-    const lead = renderWithProviders(<ToolCallLine message={a} running={false} />, { store }).container
+    const lead = renderWithProviders(<ToolCallLine message={a} />, { store }).container
     const chip = lead.querySelector<HTMLElement>('[data-testid="tool-diff-chip"]')
     expect(chip).not.toBeNull()
     expect(chip!.textContent).not.toContain('edits')
-    expect(renderWithProviders(<ToolCallLine message={b} running={false} />, { store }).container.innerHTML).not.toBe('')
+    expect(renderWithProviders(<ToolCallLine message={b} />, { store }).container.innerHTML).not.toBe('')
   })
 
   it('shows the file name decoded, once', () => {
     const { a, store } = setup()
-    const { container, getByTestId } = renderWithProviders(<ToolCallLine message={a} running={false} />, { store })
+    const { container, getByTestId } = renderWithProviders(<ToolCallLine message={a} />, { store })
     const label = getByTestId('tool-pill-label').textContent ?? ''
     expect(label).toContain('The Power of Running Remote Blog.md')
     expect(container.textContent).not.toContain('%20')

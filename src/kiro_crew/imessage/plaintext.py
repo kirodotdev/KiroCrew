@@ -74,7 +74,7 @@ _KEPT_TOKEN_RE = re.compile(r"\x00(\d+)\x00")
 _EMPHASIS_RES = (
     re.compile(r"\*\*\*([^*]+)\*\*\*"),
     re.compile(r"\*\*([^*]+)\*\*"),
-    re.compile(r"(?<![\w*])\*([^*\n]+)\*(?![\w*])"),
+    re.compile(r"(?<![\w*])\*(?![\s*])([^*\n]+?)(?<!\s)\*(?![\w*])"),
     re.compile(r"___([^_]+)___"),
     re.compile(r"__([^_]+)__"),
     re.compile(r"(?<![\w_])_([^_\n]+)_(?![\w_])"),
@@ -90,6 +90,14 @@ def to_plaintext(text: str) -> str:
     """
     if not text:
         return ""
+    # Imported here: this module's other importers (chat titles, computer-use
+    # output) only cut on graphemes and never flatten a reply.
+    from kiro_crew.messaging.markup import flatten_pipe_tables
+    from kiro_crew.messaging.split import rewrite_outside_fences
+
+    # A pipe table becomes one labelled line per row, the reduction WhatsApp
+    # applies; a table inside a fence is code and stays as written.
+    text = rewrite_outside_fences(text, flatten_pipe_tables)
     out: list[str] = []
     fence: str | None = None
     # True while the last line kept was a blank prose line, so a run of them

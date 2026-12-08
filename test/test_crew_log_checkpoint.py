@@ -397,9 +397,7 @@ def _spy_on_reads(monkeypatch) -> list[int]:
     return seen
 
 
-# --------------------------------------------------------------------------- #
 # Writing one
-# --------------------------------------------------------------------------- #
 
 
 def test_a_folded_session_writes_one_savepoint_per_fold():
@@ -472,9 +470,7 @@ def test_one_requested_fold_writes_only_its_own_file():
     assert _files() == ["status.json"]
 
 
-# --------------------------------------------------------------------------- #
 # Resuming from one
-# --------------------------------------------------------------------------- #
 
 
 def test_a_resumed_fold_equals_a_cold_fold(monkeypatch):
@@ -596,9 +592,7 @@ def test_the_load_helper_reports_nothing_for_a_session_with_no_files():
     assert savepoints.load(handle, crew_log.PROJECTION_NAMES) is None
 
 
-# --------------------------------------------------------------------------- #
 # Reasons not to resume
-# --------------------------------------------------------------------------- #
 
 
 def _spy_on_prefix_digests(monkeypatch) -> list[int]:
@@ -1408,9 +1402,7 @@ def test_a_savepoint_file_over_the_cap_is_not_read(monkeypatch):
     assert resumed.projection("status").value["turns_completed"] == _LONG_TURNS
 
 
-# --------------------------------------------------------------------------- #
 # Against removal
-# --------------------------------------------------------------------------- #
 
 
 def test_a_lone_surrogate_in_fold_state_still_writes_and_reloads():

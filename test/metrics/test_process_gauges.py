@@ -34,9 +34,7 @@ from kiro_crew.metrics.schema import validate_name
 # 1000x unit/scale mistakes this invariant is meant to catch.
 RSS_ACCOUNTING_SLACK = 4 * 1024 * 1024
 
-# ---------------------------------------------------------------------------
 # helpers
-# ---------------------------------------------------------------------------
 
 
 def _collect(register=pg.register_process_gauges):
@@ -79,9 +77,7 @@ def _collect_data(register=pg.register_process_gauges):
     return out
 
 
-# ---------------------------------------------------------------------------
 # raw readers
-# ---------------------------------------------------------------------------
 
 
 def test_python_thread_count_positive():
@@ -112,9 +108,7 @@ def test_readers_return_none_not_raise_when_proc_missing():
         assert pg.read_open_fds() is None
 
 
-# ---------------------------------------------------------------------------
 # OTEL registration + collection
-# ---------------------------------------------------------------------------
 
 
 def test_all_names_pass_core_namespace_validation():
@@ -327,9 +321,7 @@ def test_observable_counters_survive_provider_rebuild(tmp_path):
     assert rows[0]["total"] == 50.0, f"got {rows[0]['total']}"
 
 
-# ---------------------------------------------------------------------------
 # provider wiring
-# ---------------------------------------------------------------------------
 
 
 def _enable_telemetry(monkeypatch):
@@ -366,11 +358,9 @@ def test_gauge_registration_failure_keeps_telemetry_alive(monkeypatch):
         provider_mod.reset_for_testing()
 
 
-# ---------------------------------------------------------------------------
 # Share-of-machine arithmetic — pure, SDK-free, and the reason the helper is
 # separate from the instruments: every case below is a decision about whether a
 # number was MEASURED, and none of them needs a metrics pipeline to check.
-# ---------------------------------------------------------------------------
 
 
 def test_new_histogram_names_pass_core_namespace_validation():

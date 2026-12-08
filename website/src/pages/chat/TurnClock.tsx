@@ -1,6 +1,7 @@
 import { memo } from 'react'
 import { Bell, Timer, X } from 'lucide-react'
 import { useAppSelector } from '../../store'
+import { slotRowByKey } from '../../store/slotIndex'
 import { Glass } from '../../components/Glass'
 import { Btn } from '../../components/ui'
 import { useSecondClock } from '../../hooks/useSecondClock'
@@ -43,28 +44,31 @@ function TurnElapsed({ startedTs }: { startedTs: number }) {
  * the same figure, counted on the gateway's clock so a remote dashboard's skew
  * does not show. Renders nothing while no turn runs or the gateway sent no stamp.
  *
- * Once the turn passes `chatCompleteOfferSeconds()` it offers the turn-done
- * toast in one click, while that toast is off, the browser could show it, and
- * the person has not declined the offer. The host selects only whether the turn
- * passed that threshold, so it repaints once when it does; the label below ticks.
+ * A short turn shows nothing: the stop button already says a turn runs. The
+ * clock appears once the turn passes `chatCompleteOfferSeconds()`, whether or
+ * not the turn-done toast is on, and then offers that toast in one click, while
+ * it is off, the browser could show it, and the person has not declined the
+ * offer. The host selects only whether the turn passed that threshold, so it
+ * repaints once when it does; the label below ticks.
  */
 const TurnClock = memo(function TurnClock({ slot }: { slot: string | null }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const startedTs = useAppSelector(s => {
-    const row = (s.dashboard.slots ?? []).find(x => x.key === slot)
-    return row?.running && typeof row.run_started_ts === 'number' ? row.run_started_ts : null
+    const row = slotRowByKey(s.dashboard.slots ?? [], slot)
+    // A turn still waiting in fair admission has not started: no clock counts it.
+    return row?.running && !row.admission_queued && typeof row.run_started_ts === 'number' ? row.run_started_ts : null
   })
   const notifyOn = useChatCompleteNotify()
   const dismissed = useChatCompleteOfferDismissed()
-  const offerable = startedTs !== null && !notifyOn && !dismissed
+  const running = startedTs !== null
   // Read once per render, not per tick: it is a localStorage read.
-  const threshold = offerable ? chatCompleteOfferSeconds() : 0
+  const threshold = running ? chatCompleteOfferSeconds() : 0
   const pastThreshold = useSecondClock(
     now => startedTs !== null && secondsSince(startedTs, now) >= threshold,
-    offerable,
+    running,
   )
-  if (!slot || startedTs === null) return null
-  const offer = offerable && pastThreshold && canOfferChatCompleteNotify()
+  if (!slot || startedTs === null || !pastThreshold) return null
+  const offer = !notifyOn && !dismissed && canOfferChatCompleteNotify()
   return (
     // `relative z-[2]` clears the transcript's bottom mask, as TaskProgressBar's does.
     <div className="px-4 mx-auto w-full relative z-[2]" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>

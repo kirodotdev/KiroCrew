@@ -13,6 +13,7 @@ import type { McpApplyChange, McpServer } from '../../types'
 import { Badge, Btn, ContentSkeleton, SearchInput } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import RestartButton from '../../components/RestartButton'
+import InfoTip from '../../components/InfoTip'
 import { fmtList, joinSentences } from '../../i18n/format'
 import { findReport, parseErrorCode } from '../../utils/errorReport'
 import { OAUTH_ENDPOINT_ALLOWLIST_GUIDE_URL, docSectionHref } from '../../utils/docsLink'
@@ -962,11 +963,11 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
     <section className="min-w-0" aria-label={t('pages.connectionsPage.connections')}>
       {/* Apply & Restart lives here because a Connect adds an MCP server: a
           newly enabled server reaches a chat that is already running only after
-          its session is relaunched. The muted line beside it says what restarts
-          and what is kept BEFORE the click. */}
-      <div className="mb-4 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border pb-2 sm:justify-end sm:pb-1.5">
-        <span className="min-w-0 max-w-[34rem] text-[11.5px] leading-snug text-muted">{t('components.restartButton.beside_hint')}</span>
+          its session is relaunched. The tip beside it says what restarts and
+          what is kept BEFORE the click, and the confirm says it again. */}
+      <div className="mb-4 flex min-w-0 items-center gap-1.5 border-b border-border pb-2 sm:justify-end sm:pb-1.5 [&_button]:whitespace-nowrap">
         <RestartButton />
+        <InfoTip text={t('components.restartButton.beside_hint')} />
       </div>
 
       <div id="connections-services-panel">

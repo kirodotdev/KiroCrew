@@ -17,6 +17,7 @@ from kiro_crew.dashboard import (
     handlers_channel,
     handlers_cloud,
     handlers_cloud_instance_types,
+    handlers_cloud_launch_close,
     handlers_cloud_signin_skip,
     handlers_crew_turn,
     handlers_instances,
@@ -30,6 +31,10 @@ from kiro_crew.dashboard.handlers.auth_refresh import (
     api_auth_refresh,
 )
 from kiro_crew.dashboard.handlers.mobile_connect import api_mobile_connect_methods
+from kiro_crew.dashboard.handlers.pod_host_sign_in import (
+    api_pod_host_sign_in_refused,
+    api_pod_host_sign_in_token,
+)
 from kiro_crew.dashboard.handlers.relay_viewer import (
     api_relay_viewer_browser_open,
     api_relay_viewer_crews,
@@ -201,6 +206,9 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/cloud/launch", handlers_cloud.api_cloud_launch_list)
     app.router.add_post("/api/cloud/launch", handlers_cloud.api_cloud_launch_create)
     app.router.add_get("/api/cloud/launch/{id}", handlers_cloud.api_cloud_launch_get)
+    app.router.add_delete(
+        "/api/cloud/launch/{id}", handlers_cloud_launch_close.api_cloud_launch_delete
+    )
     # The ECS task a Fargate launch started, read live: the cloud panel's
     # liveness source for that lane (the EC2 lane's is the Instances registry).
     app.router.add_get("/api/cloud/launch/{id}/task", handlers_cloud.api_cloud_launch_task)
@@ -228,3 +236,8 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/relay-viewer/token", api_relay_viewer_token)
     # A browser tab's open: the gateway keeps the grant and relays the Crew.
     app.router.add_post("/api/relay-viewer/browser-open", api_relay_viewer_browser_open)
+    # A pod's own gateway borrows this host's Crew sign-in (off by default): token
+    # auth lets these through only while the preview is on, and the handler admits
+    # only the named pod's gateway process on this gateway's unix socket.
+    app.router.add_post("/api/pods/host-sign-in/token", api_pod_host_sign_in_token)
+    app.router.add_post("/api/pods/host-sign-in/refused", api_pod_host_sign_in_refused)

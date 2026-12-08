@@ -532,13 +532,17 @@ def get_setup_status(home: "str | os.PathLike[str] | None" = None) -> dict[str, 
 
         if sup_mod._shared is not None:
             sup_status = sup_mod._shared.status()
+        # Progress before disk: an install writes its record and only then clears
+        # ``running``, so a read in the other order can catch the old disk state
+        # with ``running`` already off and report a finished install as missing.
+        install_progress = install_mod.PROGRESS.snapshot()
         return build_status(
             platform=_platform(),
             choice=enable_state.driver_choice(keystone),
             keystone_enabled=enable_state.is_enabled(keystone),
             locked=enable_state.locked_by_policy(),
             install_state=install_mod.install_state(root),
-            install_progress=install_mod.PROGRESS.snapshot(),
+            install_progress=install_progress,
             session=session_mod.detect(),
             progress=load_progress(root),
             supervisor_status=sup_status,

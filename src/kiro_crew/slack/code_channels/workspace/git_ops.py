@@ -89,7 +89,8 @@ def run_git_capped(
         raise SandboxUnavailable(str(exc)) from exc
     try:
         argv, env, cleanup = sandboxed_spawn_argv(
-            ["git", *_wt._git_no_repo_code(), *hook_off, *args], mode=_wt._SANDBOX_MODE
+            ["git", *_wt._git_no_repo_code(), *_wt._git_long_paths(), *hook_off, *args],
+            mode=_wt._SANDBOX_MODE,
         )
     except RuntimeError as exc:
         raise SandboxUnavailable(str(exc)) from exc

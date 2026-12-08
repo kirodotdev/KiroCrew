@@ -14,6 +14,7 @@ import { inviteErrorCode } from '../../api/sharedCrewInvites'
 import { SSM_GUIDE_URL, ssmStatusKey, type SsmCreated, type SsmInvite, type SsmStatus } from '../../api/sharedCrewSsm'
 import { Badge, Btn, Input } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
+import TruncatedText from '../../components/TruncatedText'
 import { useGuardedMutation } from '../../hooks/sharedCrew/useGuardedMutation'
 import { useSharedCrewPeople } from '../../hooks/sharedCrew/useSharedCrew'
 import { fmtDateTime } from '../../i18n/format'
@@ -182,7 +183,7 @@ export function SsmInviteRow({ invite, chip }: { invite: SsmInvite; chip?: React
       </span>
       <div className="flex flex-col gap-0.5 min-w-0 flex-1 opacity-60">
         <div className="flex items-center gap-2 min-w-0 flex-wrap">
-          <span className="text-sm font-medium text-text-strong truncate max-w-full" title={name}>{name}</span>
+          <TruncatedText full={name} className="text-sm font-medium text-text-strong max-w-full" />
           {chip}
         </div>
         <span className="text-[12px] text-muted">

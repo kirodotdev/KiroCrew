@@ -1,10 +1,11 @@
 """Read the SEL back: verify its chains, and serve recent events, newest first.
 
 ``verify_integrity`` walks every closed segment and then the live log; ``recent`` reads
-backward from the tail and stops once a window or a limit is met. Both open rotated
-segments through a read-side pin on ``security_events.d`` and a per-file funnel that
-refuses a planted link, FIFO or swapped directory, and ``recent`` admits a segment only
-once one of its records verifies under this log's key.
+backward from the tail and stops once a window or a limit is met. Its rows come from
+``_iter_window_rows``, the one window walk, which also yields each row's stored length.
+Both open rotated segments through a read-side pin on ``security_events.d`` and a
+per-file funnel that refuses a planted link, FIFO or swapped directory, and the window
+walk admits a segment only once one of its records verifies under this log's key.
 
 Each function here whose first parameter is ``self`` is a ``SecurityEventLog`` method:
 the class binds it by name, so it reads and writes the log's own state on the instance,
@@ -22,9 +23,11 @@ import json
 import logging
 import os
 import stat
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Literal, NamedTuple, overload
 
@@ -241,17 +244,42 @@ def recent(
     asked for, and skipped when one was: a record that cannot be placed in
     time cannot be asserted to fall inside the window.
     """
-    self.flush()  # surface any queued-but-unwritten events
-    result: list[dict] = []
     if limit <= 0:
-        return result
+        self.flush()  # surface any queued-but-unwritten events
+        return []
+    # Closed as soon as the limit is met, so the segment-dir pin is released now
+    # rather than whenever the half-read generator is collected.
+    with closing(self._iter_window_rows(since=since, until=until)) as rows:
+        return [row for row, _size in islice(rows, limit)]
+
+
+def _iter_window_rows(
+    self: SecurityEventLog,
+    *,
+    since: datetime | None = None,
+    until: datetime | None = None,
+) -> Generator[tuple[dict, int], None, None]:
+    """Yield each row in the window, newest first, with its stored line length.
+
+    The one walk behind :meth:`recent` and the per-type count of
+    ``kirocrew security events --by-type``. The length is the reader's stripped
+    line plus the ``os.linesep`` the text-mode writer stores for its newline (two
+    bytes on Windows); the writer writes ASCII, so it is the bytes the row takes
+    on disk. A caller that stops early must close the generator, which releases
+    the segment-dir pin at once.
+
+    The window rule is :meth:`recent`'s: inclusive ``since``, exclusive
+    ``until``, a row whose timestamp cannot be placed is skipped inside a
+    window, and the walk stops at the first row older than ``since``.
+    """
+    self.flush()  # surface any queued-but-unwritten events
     windowed = since is not None or until is not None
     # Newest first: the live log, then rotated segments newest to oldest.
-    # Segments are discovered LAZILY (only if the live log has not already
-    # satisfied the request), so the common tail read touches one file.
+    # Segments are discovered LAZILY (only if the caller keeps reading past
+    # the live log), so the common tail read touches one file.
     # The segment dir is PINNED for the whole walk so a directory
-    # swapped mid-read cannot redirect later opens; the early returns below
-    # all unwind through the finally that releases the pin.
+    # swapped mid-read cannot redirect later opens; every way out of the
+    # walk, a close included, unwinds through the finally that releases it.
     pin, _absent = _open_segment_dir(self._segment_dir)
     try:
         for path in self._read_sources_newest_first(pin=pin):
@@ -273,14 +301,11 @@ def recent(
                         continue
                     if since is not None and ts < since:
                         # Append-ordered log: everything from here back is older.
-                        return result
-                result.append(data)
-                if len(result) >= limit:
-                    return result
+                        return
+                yield data, len(line) + len(os.linesep)
     finally:
         if pin is not None:
             pin.close()
-    return result
 
 
 def _read_sources_newest_first(

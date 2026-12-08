@@ -57,9 +57,6 @@ _MODULE_NAMES = tuple(
 )
 
 
-# ──────────────────────────────────────────────────────────────────────────
-# Import safety
-# ──────────────────────────────────────────────────────────────────────────
 class TestImportSafety:
     @pytest.mark.parametrize("module_name", _MODULE_NAMES)
     def test_every_module_imports_on_any_platform(self, module_name):
@@ -207,9 +204,7 @@ class TestImportSafety:
         assert argvs == ["platform_compat.isolated_python_argv('-P', '-m', OVERLAY_MODULE)"], argvs
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # Refusals with no driver
-# ──────────────────────────────────────────────────────────────────────────
 @pytest.fixture
 def unsupported_backend(monkeypatch):
     """Pin the process to a driverless platform and install its backend.

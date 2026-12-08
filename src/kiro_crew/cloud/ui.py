@@ -18,6 +18,8 @@ from typing import Optional, TextIO
 _ENABLE_COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
 # A spinner up this long adds the elapsed time to its line, so a long wait never looks hung.
 _ELAPSED_AFTER_SECS = 30
+# Off a TTY or with NO_COLOR set, how often Spinner.status prints its changing line.
+_STATUS_EVERY_SECS = 60
 # Indirection so tests can drive the spinner's clock.
 _now = time.monotonic
 
@@ -283,6 +285,8 @@ class Spinner:
         self.msg = msg
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        self._last_status: Optional[float] = None
+        self._counts_down = False
 
     def __enter__(self) -> "Spinner":
         if _ENABLE_COLOR:
@@ -293,7 +297,7 @@ class Spinner:
         return self
 
     def _line(self, waited: float) -> str:
-        if waited < _ELAPSED_AFTER_SECS:
+        if waited < _ELAPSED_AFTER_SECS or self._counts_down:
             return self.msg
         mins, secs = divmod(int(waited), 60)
         line = f"{self.msg} {mins}:{secs:02d} elapsed"
@@ -315,6 +319,23 @@ class Spinner:
     def update(self, msg: str) -> None:
         self.msg = msg
         if not _ENABLE_COLOR:
+            info(msg)
+
+    def status(self, msg: str) -> None:
+        """Like :meth:`update`, for a line that carries its own clock (a countdown).
+
+        In a terminal the live line shows it without the elapsed time; off a TTY or
+        with ``NO_COLOR`` set it prints at most once per :data:`_STATUS_EVERY_SECS`,
+        so a log still shows the step is alive."""
+        self.msg = msg
+        self._counts_down = True
+        if _ENABLE_COLOR:
+            return
+        now = _now()
+        if self._last_status is None:
+            self._last_status = now
+        elif now - self._last_status >= _STATUS_EVERY_SECS:
+            self._last_status = now
             info(msg)
 
     def __exit__(self, *_exc: object) -> None:

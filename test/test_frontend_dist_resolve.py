@@ -1550,7 +1550,7 @@ def test_an_overlay_removal_that_fails_part_way_is_undone(tmp_path):
         return real_replace(src, dst)
 
     def _fails_part_way(path, *args, **kwargs):
-        if Path(path) == served:
+        if Path(platform_compat.strip_extended_length_prefix(str(path))) == served:
             (served / "assets" / "old-1.js").unlink()
             raise OSError(errno.EIO, "Input/output error", str(served / "assets"))
         return real_rmtree(path, *args, **kwargs)
@@ -1579,7 +1579,7 @@ def test_an_overlay_removal_interrupted_part_way_is_undone(tmp_path):
         return real_replace(src, dst)
 
     def _interrupted_part_way(path, *args, **kwargs):
-        if Path(path) == served:
+        if Path(platform_compat.strip_extended_length_prefix(str(path))) == served:
             (served / "assets" / "old-1.js").unlink()
             raise KeyboardInterrupt
         return real_rmtree(path, *args, **kwargs)

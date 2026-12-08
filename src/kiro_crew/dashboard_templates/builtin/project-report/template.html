@@ -979,8 +979,10 @@
     var t = (text || '').replace(/`/g, '').trim();
     if (!t) return '';
     //: A sentence ends at . ! ? followed by space and a capital letter, so ".md",
-    //: "docs/." and "(incl. nested)" do not cut a sentence in half.
-    var parts = t.split(/(?<=[.!?])\s+(?=[A-Z])/);
+    //: "docs/." and "(incl. nested)" do not cut a sentence in half. The CJK 。！？,
+    //: the danda ।॥, the Arabic ؟ and the Urdu ۔ end one with or without a space;
+    //: a run of them ("！？") ends one sentence.
+    var parts = t.split(/(?<=[.!?])\s+(?=[A-Z])|(?<=[。！？।॥؟۔])\s*(?=[^\s.!?。！？।॥؟۔])/);
     var pick = '', k;
     for (k = 0; k < parts.length; k++) {
       if (STOP_WORDS.test(parts[k])) { pick = parts[k]; break; }

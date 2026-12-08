@@ -57,7 +57,6 @@ def _state_with_slot(tmp_path, name: str = NAME):
     return state
 
 
-# --------------------------------------------------------------------------- #
 # the two predicates
 #
 # The teardown's destructive steps do not all answer to the same owner, so there
@@ -65,7 +64,6 @@ def _state_with_slot(tmp_path, name: str = NAME):
 # ``_slot_still_ours`` for the KEY (``sessions.remove`` on ``dashboard:{name}``, the
 # failure-arm ``_slots`` restore, cleanup's ``archived`` report) and
 # ``_replacement_shares_transcript`` for the FILE (the closed=True save).
-# --------------------------------------------------------------------------- #
 
 
 def test_still_ours_treats_a_freed_key_as_ours(tmp_path) -> None:
@@ -137,9 +135,7 @@ def test_shares_transcript_compares_files_not_key_strings(tmp_path) -> None:
     assert handlers._replacement_shares_transcript(state, stem, original) is True
 
 
-# --------------------------------------------------------------------------- #
 # api_chat_slot_delete
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -490,9 +486,7 @@ async def test_delete_ordinary_close_still_saves_and_removes(tmp_path, monkeypat
     assert removed_keys == [f"dashboard:{NAME}"], "ordinary close did not tear down the session"
 
 
-# --------------------------------------------------------------------------- #
 # api_chat_slots_cleanup (bulk archive)
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -794,14 +788,12 @@ async def test_cleanup_ordinary_archive_still_saves_and_removes(tmp_path, monkey
     assert removed_keys == [f"dashboard:{NAME}"], "ordinary cleanup did not tear down the session"
 
 
-# --------------------------------------------------------------------------- #
 # the KEY-SCOPED restricted marker
 #
 # ``state._restricted_keys`` holds ``dashboard:{name}``, a SESSION KEY, and
 # ``_is_restricted_session`` checks it before the slot. An incognito original yielding
 # its key must not leave a persistent replacement answering 403; a restricted
 # replacement KEEPS the marker, so a blanket discard is not a legal fix.
-# --------------------------------------------------------------------------- #
 
 
 def _state_with_restricted_slot(tmp_path, mode: str = "temporary"):
@@ -1053,9 +1045,7 @@ async def test_cleanup_failure_arm_hands_the_marker_to_the_replacement(
     assert RKEY not in state._restricted_keys, "the failed drain kept the guest tab's marker"
 
 
-# --------------------------------------------------------------------------- #
 # what the hand-over must NOT cost: the original's unpersisted tail
-# --------------------------------------------------------------------------- #
 #
 # The periodic flush walks ``state._slots``, so a popped slot has no retry path. These
 # drive the REAL ``save_slot_off_loop`` and pin both halves: the replacement survives

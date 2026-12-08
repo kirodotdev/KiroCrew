@@ -63,14 +63,10 @@ export function browserTimeZone(): string {
   }
 }
 
-/** Current-week Monday in the given timezone (returns a UTC Date whose
- *  `toLocaleString(..., timeZone=tz)` parts are that Monday at 12:00).
- *
- *  LIMITATION: The noon-UTC anchor is safe for IANA zones whose offset
- *  falls within ±13:59 from UTC. Zones at UTC+14 (Pacific/Kiritimati,
- *  Pacific/Apia during DST) may misalign by one calendar day because
- *  noon UTC + 14h crosses into the following day. Not currently in
- *  scope for the Schedule UI. */
+/** Current-week Monday in the given timezone, as a Date at 12:00 UTC whose
+ *  UTC year, month and day are that Monday's date in `tz`. Read the date with
+ *  `getUTC*`, never back through `tz`: noon UTC is already the next day in a
+ *  zone 12 or more hours ahead of UTC (Auckland, Fiji, Tonga, Kiritimati). */
 function mondayInTz(tz: string, now: Date = new Date()): Date {
   // Read the current wall-clock weekday in `tz` without bouncing through
   // the browser's local TZ.
@@ -88,10 +84,6 @@ function mondayInTz(tz: string, now: Date = new Date()): Date {
   const WEEKDAY_TO_INDEX: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
   const jsDow = WEEKDAY_TO_INDEX[weekdayStr] ?? 1
   const mondayOffset = jsDow === 0 ? -6 : 1 - jsDow
-  // Anchor at 12:00 UTC so the calendar day is stable when read back in
-  // any common IANA zone (offsets from UTC-12 to ~UTC+12 preserve the
-  // calendar day at noon UTC; extreme +14 zones are not currently used
-  // by KiroCrew and fall outside scope of the Schedule UI).
   const anchor = new Date(Date.UTC(year, month - 1, day, 12))
   anchor.setUTCDate(anchor.getUTCDate() + mondayOffset)
   return anchor
@@ -113,13 +105,6 @@ export function convertCronTime(
   targetTz: string,
   now: Date = new Date(),
 ): { dow: number; hour: number; minute: number } {
-  // LIMITATION: Assumes IANA-zone UTC offsets fall within ±13:59. Zones
-  // at UTC+14 (Pacific/Kiritimati, Pacific/Apia DST) may produce
-  // off-by-one-day results because the noon-UTC week anchor in
-  // `mondayInTz` can roll into the next calendar day at +14h offsets.
-  // Not currently in scope for the Schedule UI; revisit if KiroCrew
-  // adds support for those zones.
-
   // Fast path: same zone (and both non-empty) → no arithmetic needed.
   if (srcTz && targetTz && srcTz === targetTz) {
     return { dow: srcDow, hour: srcHour, minute: srcMinute }
@@ -134,17 +119,13 @@ export function convertCronTime(
   sourceDay.setUTCDate(monday.getUTCDate() + dayOffset)
 
   // 3. Find the UTC instant whose wall-clock time in `srcTz` equals
-  //    (sourceDay's Y/M/D in srcTz, srcHour:srcMinute). Using fixed-point
+  //    (sourceDay's Y/M/D, srcHour:srcMinute). Using fixed-point
   //    iteration: start by assuming srcTz-offset ≈ 0, then refine.
-  const srcYmd = new Intl.DateTimeFormat('en-US', {
-    timeZone: srcTz || 'UTC',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(sourceDay)
-  const y = parseInt(srcYmd.find(p => p.type === 'year')?.value || '2026')
-  const m = parseInt(srcYmd.find(p => p.type === 'month')?.value || '1')
-  const d = parseInt(srcYmd.find(p => p.type === 'day')?.value || '1')
+  //    sourceDay's UTC fields already hold the source zone's date (see
+  //    `mondayInTz`).
+  const y = sourceDay.getUTCFullYear()
+  const m = sourceDay.getUTCMonth() + 1
+  const d = sourceDay.getUTCDate()
 
   // Start from a UTC instant and iterate twice — converges for any IANA
   // zone including fractional UTC offsets (e.g. Asia/Kolkata = UTC+5:30).

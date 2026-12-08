@@ -47,7 +47,7 @@ def _audit_denial(operation: str, session_key: str, resources: str, error: str =
     Best effort, as the host's admission audit is: the refusal stands whether or not
     the row could be written.
     """
-    from kiro_crew.dashboard.handlers.cron_shared import _sel
+    from kiro_crew.dashboard.handlers.cron import _sel
 
     try:
         _sel().log_api_access(

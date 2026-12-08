@@ -54,8 +54,9 @@ class RegenerateTarget:
     matched by identity. ``history_key`` and ``slot_name`` pin the rewrite.
     ``reply_mids`` holds the ids of the reply rows this turn appends: model
     segments and partial replies (``_note_reply_row``) and command replies
-    (``_append_command_reply``). Only the first surviving one is ever used, so
-    the list is bounded at ``_MAX_SLOT_MESSAGES`` like ``_turn_reply_mids``.
+    (``_append_command_reply``). Only the last surviving one is ever used, so
+    the list is bounded at ``_MAX_SLOT_MESSAGES`` like ``_turn_reply_mids``,
+    dropping its oldest id first.
 
     ``recovery_qid`` is set when the turn queued a recovery before it had any
     reply (a session-not-found replay, a refusal fallback, a continuation): that
@@ -167,8 +168,9 @@ def note_regenerate_reply(slot: "_ChatSlot", row: dict[str, Any]) -> None:
         return
     if not is_regenerate_answer(slot, str(row.get("content") or "")):
         return
-    if len(target.reply_mids) < _MAX_SLOT_MESSAGES:
-        target.reply_mids.append(mid)
+    if len(target.reply_mids) >= _MAX_SLOT_MESSAGES:
+        del target.reply_mids[0]
+    target.reply_mids.append(mid)
 
 
 def note_regenerate_notice(slot: "_ChatSlot", chunk: str) -> None:
@@ -220,10 +222,15 @@ def regenerate_replaced_rows(slot: "_ChatSlot") -> list[dict[str, Any]]:
     return list(target.rows) if target is not None else []
 
 
-def _first_reply(slot: "_ChatSlot", target: RegenerateTarget) -> dict[str, Any] | None:
-    """The first reply row the Regenerate turn left in the window, or ``None``."""
+def _last_reply(slot: "_ChatSlot", target: RegenerateTarget) -> dict[str, Any] | None:
+    """The last reply row the Regenerate turn left in the window, or ``None``.
+
+    A turn that called a tool between two texts leaves one row per text. The
+    versions go on its last one: that is the row the next Regenerate stashes
+    them from, the version switch finds and the turn's footer sits on.
+    """
     mids = set(target.reply_mids)
-    for row in slot.messages:
+    for row in reversed(slot.messages):
         if row_mid(row) in mids:
             return row
     return None
@@ -241,7 +248,7 @@ async def settle_regenerate(state: "DashboardState", slot: "_ChatSlot") -> None:
     if target is None:
         return
     slot._regenerate_target = None
-    reply = _first_reply(slot, target)
+    reply = _last_reply(slot, target)
     if reply is None:
         if target.recovery_qid and _queued(slot, target.recovery_qid):
             # The turn queued a replay of its own message: that replay is this

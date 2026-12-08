@@ -14,14 +14,14 @@ the corpus does and does not prove.
 | `zero-tools-refused-live.jsonl` | live | four turns on an agent spec declaring `"tools": []`: a `write`, a `bash` and an `mcp__probe_server__echo` call, each with the `session/request_permission` the gate extension raised and the `tool_call_update` that ended it `failed`, and a `frobnicate` call pi failed itself with no permission frame |
 | `effort-live.jsonl` | live | the initialize and `session/new` responses on pi's own catalog model `claude-opus-4-8` (a `thought_level` select offering `max`), a `thought_level=max` write reading back `max`, a model write to `claude-sonnet-4-5` (select now off through `high`, current `high`), a `max` write there answered with success and read back `high`, and the `current_mode_update` / `config_option_update` after each write |
 | `steering-live.jsonl` | live | the initialize, `session/new` and set-model responses, a `tool_call` for a `bash` sleep, the `session/request_permission` forwarded from Kiro Crew's gate extension, the updates through `completed`, the extension's consumed-steer notification (an `agent_message_chunk` carrying `_meta.piAcp.notify`), the model's answer to the steer, `usage_update`, and the `end_turn` result |
-| `model-error-live.jsonl` | live | the initialize, `session/new` and set-model responses, the gate extension's failed-model-call envelope (an `agent_message_chunk` carrying `_meta.piAcp.notify` level `error`), `usage_update`, the `session_info_update` pair around the turn, and the `end_turn` result |
+| `model-error-live.jsonl` | live | the initialize, `session/new` and set-model responses, the gate extension's failed-model-call envelope (an `agent_message_chunk` carrying `_meta.piAcp.notify` level `error`), `usage_update`, the `session_info_update` pair around the turn and the one naming the session (`title`, `updatedAt`), and the `end_turn` result |
 | `saved-spec-projection-live.jsonl` | live | the initialize and `session/new` responses of a crew member session on a saved spec the client confirmed, then one turn: a `tool_call` for the spec's own `mcp__probe_server__echo`, the `session/request_permission` forwarded from the gate extension, the update through `completed` carrying the server's answer, and the result |
 | `write-edit-live.jsonl` | live | a slice: the initialize response, then the `tool_call` and updates of a `write` call (`rawInput` `{path, content}`) and an `edit` call (`{path, edits}`), each naming the file relative to the working directory, and the completed updates' diff blocks; the shapes `dashboard/chat_turn/file_change_shapes.py` reads for the file-change chip |
 | `worker-kit-live.jsonl` | live | the initialize and `session/new` responses of a Bot's worker session, then one turn: a `tool_call` for the Bot's own `mcp__pixel_probe__probe_codeword`, the `session/request_permission` forwarded from the gate extension, the update through `completed` carrying the server's answer, the reply, `usage_update` and `session_info_update` frames, and the result |
 
-Every file is captured off `pi-acp` 0.0.34 spawning `pi` 1.4.0, the pair the Real
+Every file is captured off `pi-acp` 0.0.35 spawning `pi` 1.7.0, the pair the Real
 Adapter lane pins in `test/real_adapters/package.json` (installed with `npm ci`
-there), driving a scripted OpenAI-compatible endpoint on the loopback interface
+from that lock, into a scratch folder), driving a scripted OpenAI-compatible endpoint on the loopback interface
 named in pi's own `models.json`; `model-error-live.jsonl` instead names pi's built-in
 `amazon-bedrock` provider, whose call fails before any request leaves the host.
 `test/test_real_adapter_fixture_pins.py` reds when
@@ -32,16 +32,38 @@ project, not a home directory. `session-live.jsonl` and `session-load-live.jsonl
 run without the gate extension, as the first captures did; the rest run through
 Crew's own `PiLaunch` with the gate extension loaded.
 
+Three things every drive on this pair shares. The scripted model is declared in
+`models.json` as a reasoning model whose levels reach `xhigh` (`"reasoning": true`,
+`"thinkingLevelMap": {"xhigh": "xhigh"}`): pi 1.7.0 offers a model that declares none
+only `off`, as 1.6.1 did (`worker-kit-live.jsonl`, whose model declares none, shows
+that select), where pi 1.4.0 offered it every level through `xhigh`. npm ran offline
+(`NPM_CONFIG_OFFLINE=true`), so pi-acp's own `npm view` check for a newer pi finds
+none and `session/new` carries no update banner. And the recording host refuses user
+namespaces, so each drive through Crew's launch stood in for the OS sandbox (the
+routing's preflight and the argv wraps), as the Real Adapter lane does.
+
+Where a drive runs moves every `used` number, and the release need not. pi walks up
+from its working directory and puts each `AGENTS.md` it finds into its system prompt:
+a scratch project inside a checkout of this repository added that file's about 33,000
+characters to every model request, and `used` rose by about 8,400. So the scratch
+project and the scratch home of each drive sit in a folder beside the checkout, not
+inside it. pi's system prompt also names the absolute paths of its own install's
+documentation and of the working directory, so `used` moves by a few dozen with the
+length of those paths alone: `session-live.jsonl` reads 1492 here and read 1437 on pi
+1.6.1 from a shorter folder. A control that had pi 1.6.1 and pi 1.7.0 answer the same
+prompt from the same folder got the same system prompt and the same four tool specs
+from both, once the install path was set aside.
+
 ## What the compaction capture establishes
 
 `compact-live.jsonl` was taken with `scripts/capture_acp_compaction.py` off `pi-acp`
-0.0.34 spawning `pi` 1.4.0, against a scripted OpenAI-compatible endpoint on the
+0.0.35 spawning `pi` 1.7.0, against a scripted OpenAI-compatible endpoint on the
 loopback interface named in pi's own `models.json`. That endpoint reports `prompt_tokens`
 as the character count of the messages pi sent, divided by four, so the `used` series
 measures what pi itself put on the wire. Over four ordinary turns `used` climbed
-13484 -> 25572 -> 37611 -> 49649. The `/compact` turn ended `end_turn` inside the same
+13435 -> 25475 -> 37515 -> 49555. The `/compact` turn ended `end_turn` inside the same
 `session/prompt` request with pi's own `Compaction completed` chunk and nothing after
-it. The next ordinary turn added another ~12k-token prompt and read 13597, below the
+it. The next ordinary turn added another ~12k-token prompt and read 13497, below the
 pre-compact peak. That is the bar `ACP_BACKENDS_COMPACT` holds its members to, and the
 absence of a status frame is what puts pi in `ACP_BACKENDS_INLINE_COMPACTION` too.
 
@@ -50,7 +72,7 @@ absence of a status frame is what puts pi in `ACP_BACKENDS_INLINE_COMPACTION` to
 pi-acp accepts the `session/new` `mcpServers` array and never hands it to pi, so
 `mcp-stdio-mount-live.jsonl` was driven with the array AND the per-session handoff
 file the launch writes (`acp.harness.pi.pi_mcp_handoff_payload`), named in
-`KIROCREW_PI_MCP_HANDOFF`. Taken off `pi-acp` 0.0.34 spawning `pi` 1.4.0 through
+`KIROCREW_PI_MCP_HANDOFF`. Taken off `pi-acp` 0.0.35 spawning `pi` 1.7.0 through
 the gate launcher, against a scripted model on the loopback
 interface that called `mcp__probe_server__echo`. The gate extension registered the
 one stdio server with pi's built-in MCP support; the server's own log recorded
@@ -59,19 +81,20 @@ raised `session/request_permission` through the gate first; and the server's res
 (`ECHO:ping`) reached the turn. On the earlier pi 1.2.0 drive, the same drive with a
 same-named server in pi's own `mcp.json` ended the call `failed` with the gate's
 refusal, and the file-configured server was never asked `tools/call`; an array-only
-drive spawned no server at all. Those two controls were not re-run on 1.3.0 or 1.4.0.
+drive spawned no server at all. Those two controls were not re-run on 1.3.0, 1.4.0, 1.6.1 or 1.7.0.
 
 ## What the member panel capture establishes
 
 `member-panel-mount-live.jsonl` is the evidence `ACP_BACKENDS_MEMBER_PANEL` holds pi
-to. Taken off `pi-acp` 0.0.34 spawning `pi` 1.4.0 through the gate launcher, for a
+to. Taken off `pi-acp` 0.0.35 spawning `pi` 1.7.0 through the gate launcher, for a
 crew member session key. The array was not written by hand: `AcpClient`'s own resolver
-composed it for that key on pi (`kirocrew-dashboard`, then `kirocrew-panel`, each with
+composed it for that key on pi (the spec's own `kirocrew-core` and `kirocrew-cron`,
+then `kirocrew-dashboard`, then `kirocrew-panel`, each with
 the signed per-session token, `KIROCREW_SESSION_KEY` and the bound port of a
 disposable gateway bound to loopback on a scratch data home),
 `acp.harness.pi.pi_mcp_handoff_payload` sealed it into the
-handoff file, and the gate extension registered both. The scripted model on the
-loopback interface was offered all ten `mcp__kirocrew_panel__*` tools and called
+handoff file, and the gate extension registered them. The scripted model on the
+loopback interface was offered all eleven `mcp__kirocrew_panel__*` tools and called
 `panel_publish`; the call raised `session/request_permission` through the gate
 first; and the panel server's own answer reached the turn.
 
@@ -89,7 +112,7 @@ backend.
 
 `zero-tools-refused-live.jsonl` was recorded by the in-product recorder
 (`KIROCREW_ACP_RECORD_FRAMES`) while an `AcpClient(acp_backend="pi")` session ran an
-agent spec declaring `"tools": []`, off `pi-acp` 0.0.34 spawning `pi` 1.4.0 through the
+agent spec declaring `"tools": []`, off `pi-acp` 0.0.35 spawning `pi` 1.7.0 through the
 gate launcher, against a scripted model on the loopback interface named in pi's own
 `models.json`, with one stdio MCP server handed over through the per-session handoff.
 The consumer driving it approved every permission event it was handed, the way a user
@@ -105,31 +128,32 @@ handed the consumer all three requests and each took effect.
 The recording host refuses user namespaces, so no sandbox backend runs there and the
 routing's refuse-then-mask preflight refuses an enforced harness. The capture ran the
 client with `sandbox_mode="off"`, replaced that preflight with "no mask", and stood in
-for the sandbox wrap the pi Node probe runs in, as the Real Adapter lane does; the gate
-extension seal, its read-back, the envelope nonce and the permission path ran as
-shipped. The refusal is after the spawn and does not read the sandbox.
+for the sandbox wrap the pi Node probe runs in, as the Real Adapter lane does, and for
+the gatewayd pool, whose one stub was the probe server; the gate extension seal, its
+read-back, the envelope nonce and the permission path ran as shipped. The refusal is
+after the spawn and does not read the sandbox.
 
 ## What the saved-spec capture establishes
 
 `saved-spec-projection-live.jsonl` is the evidence `ACP_BACKENDS_MEMBER_CAPABILITIES`
 holds pi to. It was recorded by the in-product recorder while an
 `AcpClient(acp_backend="pi")` session ran as a crew member on a saved spec, off
-`pi-acp` 0.0.34 spawning `pi` 1.4.0 (installed by `npm ci` in `test/real_adapters`), through the gate
+`pi-acp` 0.0.35 spawning `pi` 1.7.0 (installed by `npm ci` from the lane's lock), through the gate
 launcher, against a scripted model on the loopback interface. The saved intent was
 stamped with the digest a save stamps over the spec. After `session/new` the client
 confirmed the spec it consumed, which is the parse `_mirrorless_member_mounts`
 recorded: the confirmation passed, the session reported the template loaded with no
 projection gaps, and a turn then called the spec's own server, gated through
 `session/request_permission` first, and got the server's answer. That server reached
-pi the way a pooled server does, as a same-named element of the per-session handoff;
-a server the gateway does not pool never reaches pi, and the Capabilities pane then
-reads unverified rather than applied. The same drive with the spec edited after its
+pi as an element of the per-session handoff, mounted from the spec's own entry as a
+member session's servers are; the same-named pooled stub was dropped as a duplicate.
+The same drive with the spec edited after its
 save was refused before its first prompt with `capability_runtime_unverified`, and the
 server was never called. A third drive, whose saved `tools` list did not reference
 the server, was confirmed with the `native_tools` gap (so the pane reads unverified),
-and the pooled stub never reached pi: on a member session the stubs pass the spec's
-`tools` allowlist, as a mirror's do, so the server was not spawned. The fixture holds
-the first drive's frames; the other two are recorded in its header note.
+and neither the spec's entry nor the pooled stub reached pi: on a member session both
+pass the spec's `tools` allowlist, as a mirror's do, so the server was not spawned.
+The fixture holds the first drive's frames; the other two are recorded in its header note.
 
 The recording host refuses user namespaces, so as for the zero-tool capture the
 routing's sandbox preflight was replaced with "no mask"; the gatewayd pooling was
@@ -139,8 +163,8 @@ read-back, envelope nonce, permission path and member confirmation ran as shippe
 ## What the worker-kit capture establishes
 
 `worker-kit-live.jsonl` is the evidence `ACP_BACKENDS_MATE_WORKER_KIT` and
-`ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT` hold pi to. Taken off `pi-acp` 0.0.34
-spawning `pi` 1.4.0, both installed by `npm ci` in `test/real_adapters`, through Kiro
+`ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT` hold pi to. Taken off `pi-acp` 0.0.35
+spawning `pi` 1.7.0, both installed by `npm ci` from the lane's lock, through Kiro
 Crew's own `PiLaunch` (the gate extension sealed and read back, the launcher, the
 per-session MCP handoff), against a scripted model named `scripted` on the loopback
 interface in pi's own `models.json`. The session was a Bot's WORKER: its key was
@@ -160,8 +184,9 @@ The call raised `session/request_permission` through the gate first, the server
 logged `initialize`, `notifications/initialized`, `tools/list` and `tools/call`, and
 the reply was the server's codeword.
 
-This recording host has a working namespace sandbox, so the routing's preflight, the
-read-back's wrap and the Node probe's wrap ran as shipped; the driver spawned the
+The recording host refuses user namespaces, so the routing's preflight, the
+read-back's wrap and the Node probe's wrap were stood in for, as the Real Adapter lane
+does (the capture on pi 1.4.0 ran them as shipped); the driver spawned the
 adapter from the launch plan's argv, as `test/test_pi_real_adapter.py` does. The
 Bot's file and the worker's execution record were supplied in-process, the seams the
 worker spec reads. The capture proves no single-tool limit: pi has no per-tool deny
@@ -192,13 +217,15 @@ way `AcpClient` does — and the `.expected.json` beside the fixture shows the e
 that results, with the real tool name as its title and the arguments as its trusted
 params. Replayed WITHOUT the nonce, the same frame is read as the dialog it is.
 
-Two things it does *not* pin. It was observed on pi-acp 0.0.34 over pi 1.4.0, and
+Two things it does *not* pin. It was observed on pi-acp 0.0.35 over pi 1.7.0, and
 only the Real Adapter lane re-measures per-call forwarding on an adapter upgrade; the
 read-back pins only that the extension loaded. And the ORDER of the permission frame
 against the adapter's own `tool_call` / `tool_call_update` frames is not fixed. This
 capture holds two calls, and the frame follows the `in_progress` update for both; the
 first capture (pi-acp 0.0.33 over pi 0.85.1) had it arrive before the `tool_call` for
-one of its two calls. The two orders are possible because the adapter emits those from pi's
+one of its two calls, and so did the `bash` call of `zero-tools-refused-live.jsonl`
+on pi 1.6.1; on this pair that call's frame follows its `in_progress` update, as in
+every other capture here. The two orders are possible because the adapter emits those from pi's
 `tool_execution_start` while the dialog is raised from the extension's `tool_call`
 handler, and the two are not ordered against each other on the wire. The command
 itself does not run until the dialog is answered, whichever frame lands first.
@@ -214,11 +241,16 @@ code and nothing else -- the output is meant to be read through the ACP
 
 `model-error-live.jsonl` was recorded by the in-product recorder while the real
 `kirocrew chat -m` CLI ran one turn on pi's built-in `amazon-bedrock` provider with no
-AWS credential reachable, off `pi-acp` 0.0.34 spawning `pi` 1.4.0 through the gate
-launcher, inside the namespace sandbox backend the recording host provides. pi's
+AWS credential reachable, off `pi-acp` 0.0.35 spawning `pi` 1.7.0 through the gate
+launcher. The recording host refuses user namespaces, so the CLI ran in-process with
+`--no-jail` and the sandbox stood in for (the capture on pi 1.4.0 ran inside the
+namespace sandbox backend). The drive named a region (`AWS_REGION`): without one pi
+1.7.0 stops at `Region is missing` before it looks for a credential, as 1.6.1 did (a
+control drive with the variable unset failed the turn with that message). pi's
 assistant message ended `stopReason: "error"` with `Could not load credentials from
-any providers`. Before the extension reported it, the same drive carried no chunk at
-all between the turn's two `session_info_update` frames and the prompt answered
+any providers`. Before the extension reported it (on pi 1.4.0; not re-run on this
+pair), the same drive carried no chunk at
+all between the turn's two running `session_info_update` frames and the prompt answered
 `end_turn`: an empty reply. Now the extension records the failure at `turn_end` and,
 at `agent_settled`, notifies one envelope (the `kiro-crew-model-error` marker, the
 gate nonce in `_meta.gate_envelope_nonce`, provider, model, error), which pi-acp
@@ -231,8 +263,8 @@ and fails the turn with `pi's model call failed (<provider>/<model>): <error>`;
 ## What the steering capture establishes
 
 `steering-live.jsonl` is the evidence `ACP_BACKENDS_STEERING_REQUEST` holds pi to.
-Taken off `pi-acp` 0.0.34 spawning `pi` 1.4.0, both installed by `npm ci` in
-`test/real_adapters`, through Kiro Crew's own `AcpClient` and `PiLaunch`: the gate extension sealed
+Taken off `pi-acp` 0.0.35 spawning `pi` 1.7.0, both installed by `npm ci` from the
+lane's lock, through Kiro Crew's own `AcpClient` and `PiLaunch`: the gate extension sealed
 and read back, the launcher, and this launch's steer channel
 (`acp.harness.pi_steer`). The recording host has no sandbox backend (no user
 namespaces), so the client ran with `sandbox_mode` off and the routing's sandbox

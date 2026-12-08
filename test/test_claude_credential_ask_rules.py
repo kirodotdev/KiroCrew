@@ -30,7 +30,7 @@ from acp_seed_provenance_helpers import _client, _seed, _settings
 
 from kiro_crew import model_registry as mr
 from kiro_crew.acp import client as client_mod
-from kiro_crew.acp import client_claude_seed, client_claude_session
+from kiro_crew.acp import client_claude_file_asks, client_claude_seed, client_claude_session
 from kiro_crew.acp.transport_framing import _repair_lone_surrogates
 
 _SCHEDULER_TOOLS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
@@ -53,6 +53,8 @@ _BUDGET_WARNING = "too long for the command line"
 def _fake_targets(_floor_monkeypatch):
     """A fixed credential target set and a cold model cache, so the payload is exact."""
     _floor_monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: _FAKE_TARGETS)
+    # The write-protected asks have their own tests (test_claude_write_protected_ask_rules).
+    _floor_monkeypatch.setattr(client_claude_file_asks, "_claude_write_ask_rules", lambda: ())
     _floor_monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {})
     _floor_monkeypatch.setattr(
         client_claude_seed, "other_sources_define_available_models", lambda *a, **k: False

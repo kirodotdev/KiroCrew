@@ -17,6 +17,7 @@ import asyncio
 import functools
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.kas_record_retirement import never_prompted_session, retire_never_prompted
 from kiro_crew.metrics.sessions import (
     END_REASON_RETIRED,
     END_REASON_SHUTDOWN,
@@ -412,6 +413,9 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
         except Exception:
             logger.debug("close_all: displaced subagent runtime cleanup failed", exc_info=True)
 
+    # Providers whose engine holds nothing, by identity: their record is deleted
+    # once their shutdown below is confirmed (``kas_record_retirement``).
+    never_prompted: dict[int, str] = {}
     # Drain queued warm providers. This intentionally does not call the
     # public pool drain helper, whose informational log is not present on
     # the close_all path.
@@ -420,6 +424,9 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
         try:
             provider, _ = owner._warm_pool.get_nowait()
             pool_providers.append(provider)
+            # An unclaimed pooled process never ran; no key maps it, so nothing to mark.
+            if unused := never_prompted_session(provider):
+                never_prompted[id(provider)] = unused
         except asyncio.QueueEmpty:
             break
 
@@ -460,6 +467,11 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
                         cwd=cwd_str,
                         kas_memory=getattr(sess.provider, "kas_memory_mode", ""),
                     )
+                if sid and never_prompted_session(sess.provider) == sid:
+                    # Before the flush below, the last durable write: the next boot
+                    # must not resume an id whose record is deleted after the close.
+                    owner._session_map.mark_sid_unlanded(key, sid)
+                    never_prompted[id(sess.provider)] = sid
             elif claude_code_provider_type is not None and isinstance(
                 sess.provider,
                 claude_code_provider_type,
@@ -519,7 +531,13 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
             try:
                 await provider.shutdown()
             except Exception:
-                pass
+                return
+            sid = never_prompted.get(id(provider))
+            if sid:
+                try:
+                    await asyncio.to_thread(retire_never_prompted, provider, sid)
+                except Exception:
+                    logger.debug("close_all: KAS record delete not scheduled", exc_info=True)
 
     all_providers = [session.provider for session in sessions.values()] + pool_providers
     if not all_providers:

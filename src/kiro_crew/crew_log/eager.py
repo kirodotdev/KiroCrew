@@ -21,7 +21,7 @@ thread's home (a memo hit after the append that resolved it). Not the slot looku
 not the fold, not the frame: those are the worker's, because each of them reads a file
 or builds a value and the thread that just committed an entry is either the event loop
 or the one writer thread every session's appends are serialized through. A full queue
-DROPS and counts (:func:`eager_dropped`) rather than waiting, for the reason the
+DROPS and counts (:func:`dropped_wakes`) rather than waiting, for the reason the
 emitter gives about its own buffer: a slow consumer must cost currency, never turn
 latency. Dropping is safe because the fold is not the record -- the log is -- so a
 dropped wake leaves the memo behind the file and the next READ carries it forward,
@@ -116,7 +116,6 @@ _WAKE_TYPES: Final[frozenset[str]] = frozenset(
         "work/charged",
         "panel/published",
         "ledger/recorded",
-        "radar/recorded",
         "dashboard/agentic_value",
         "dashboard/agentic_refused",
         "dashboard/goal_recorded",
@@ -808,9 +807,9 @@ def _fold_batch(
     for slot, name in work:
         if projection.slot_fold_over_ceiling(slot, name):
             # The last pass could not keep this cell -- its charge is above the whole
-            # ceiling (``radar`` at its caps is) -- so advancing it now would fold every
-            # unit the slot ran under and throw the result away. Left to the read path,
-            # which folds it when a reader asks.
+            # ceiling (a ``work`` board holding its full parked set is) -- so advancing it
+            # now would fold every unit the slot ran under and throw the result away. Left
+            # to the read path, which folds it when a reader asks.
             continue
         if not _slot_fold_wanted(slot, name):
             # Nobody subscribes to this cell (the dashboard exporter holds keyed

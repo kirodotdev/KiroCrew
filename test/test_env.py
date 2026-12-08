@@ -200,7 +200,7 @@ class TestAugmentedPath:
         for an in-process ``shutil.which()`` even though it works in a shell.
 
         Every other bin-dir list in the tree already pairs them -- see
-        ``deploy/engine._AWS_BIN_DIRS``, ``kiro_cli._kiro_cli_dirs`` and
+        ``deploy/engine._AWS_BIN_DIRS``, ``kiro_cli.known_kiro_cli_dirs`` and
         ``dashboard/tailnet`` -- so omitting one here made this helper the
         outlier those call sites had to compensate for locally.
         """

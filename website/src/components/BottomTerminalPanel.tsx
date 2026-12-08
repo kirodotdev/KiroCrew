@@ -11,7 +11,7 @@ import { useKeyboardLift } from '../hooks/useKeyboardLift'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { beginPanelSlide } from '../utils/panelSlide'
 import { isTerminalFullscreenAllowed, findKeycap, fullscreenKeycap, fullscreenAriaKeyshortcuts, terminalChord } from '../utils/terminalFullscreen'
-import { TerminalSquare, Plus, X, XSquare, ChevronDown, ChevronRight, PictureInPicture2, MoreHorizontal, PanelRight, PanelBottom, Loader2, Maximize2, Minimize2, Search, Copy } from 'lucide-react'
+import { TerminalSquare, Plus, X, XSquare, PictureInPicture2, MoreHorizontal, EyeOff, PanelRight, PanelBottom, Loader2, Maximize2, Minimize2, Search, Copy } from 'lucide-react'
 import { DropdownMenuItem } from './ui/dropdown-menu'
 import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from './ui/context-menu'
 import { Input } from './ui'
@@ -387,15 +387,10 @@ export function TerminalTabsView({ variant, deferOpen = false }: { variant: 'doc
   useEffect(() => {
     if (!fullscreenAllowed && fullscreen) setTerminalFullscreen(false)
   }, [fullscreenAllowed, fullscreen])
-  const fullscreenToggleLabel = fullscreen
-    ? i18nT('components.bottomTerminalPanel.exit_fullscreen')
-    : i18nT('components.bottomTerminalPanel.fullscreen')
   const fullscreenShortcut = fullscreenKeycap(isMac)
-  const fullscreenToggleTitle = !fullscreenShortcut
-    ? fullscreenToggleLabel
-    : fullscreen
-      ? i18nT('components.bottomTerminalPanel.exit_fullscreen_shortcut', { shortcut: fullscreenShortcut })
-      : i18nT('components.bottomTerminalPanel.fullscreen_shortcut', { shortcut: fullscreenShortcut })
+  const exitFullscreenTitle = fullscreenShortcut
+    ? i18nT('components.bottomTerminalPanel.exit_fullscreen_shortcut', { shortcut: fullscreenShortcut })
+    : i18nT('components.bottomTerminalPanel.exit_fullscreen')
   // Tabs restored from storage are unverified until the backend has said which
   // shells still exist. Nothing is drawn for them before that ruling — a
   // mounted CliPanel would reconnect and spawn a shell for a tab the probe is
@@ -688,48 +683,72 @@ export function TerminalTabsView({ variant, deferOpen = false }: { variant: 'doc
                   {position === 'bottom' ? <PanelRight size={13} className="shrink-0" /> : <PanelBottom size={13} className="shrink-0" />}
                   {position === 'bottom' ? i18nT('components.bottomTerminalPanel.move_panel_to_right') : i18nT('components.bottomTerminalPanel.move_panel_to_bottom')}
                 </DropdownMenuItem>
+                {/* Fullscreen is a menu row so the header keeps Hide one click
+                    away (the row holds two buttons: More actions + Hide).
+                    While fullscreen the header's slot becomes Exit fullscreen,
+                    so this row only goes in. The macOS chord is keycap data,
+                    not copy (i18n-opaque); Linux/Windows have none, since
+                    Ctrl+Shift+F is find there. */}
+                {fullscreenAllowed && !fullscreen && (
+                <DropdownMenuItem onSelect={toggleTerminalFullscreen} data-testid="terminal-menu-fullscreen">
+                  <Maximize2 size={13} className="shrink-0" />
+                  {i18nT('components.bottomTerminalPanel.fullscreen')}
+                  {fullscreenShortcut && (
+                  <span aria-hidden="true" data-i18n-opaque="" data-testid="terminal-fullscreen-shortcut" className="ml-auto pl-4 text-[11px] leading-none text-muted">
+                    {fullscreenShortcut}
+                  </span>
+                  )}
+                </DropdownMenuItem>
+                )}
                 <DropdownMenuItem onSelect={popOut}>
                   <PictureInPicture2 size={13} className="shrink-0" />
                   {i18nT('components.bottomTerminalPanel.pop_out_to_window')}
                 </DropdownMenuItem>
-                {/* Where fullscreen is allowed, the header's second slot is the
-                    Fullscreen toggle, so Hide lives here (the row keeps two
-                    buttons). */}
+                {/* Hide is also a menu row, so it sits beside the panel's
+                    other actions and stays reachable while fullscreen, when
+                    the header's slot is Exit fullscreen. */}
                 {fullscreenAllowed && (
                 <DropdownMenuItem onSelect={() => closeBottomTerminal()} data-testid="terminal-menu-hide">
-                  {position === 'bottom' ? <ChevronDown size={13} className="shrink-0" /> : <ChevronRight size={13} className="shrink-0" />}
+                  <EyeOff size={13} className="shrink-0" />
                   {i18nT('components.bottomTerminalPanel.hide_terminal_panel')}
                 </DropdownMenuItem>
                 )}
             </AllTabsMenu>
-            {/* One toggle for both states, so focus stays on it. The macOS
-                chord is shown in its tooltip; Linux/Windows have no fullscreen
-                chord (Ctrl+Shift+F is find there). */}
-            {fullscreenAllowed ? (
+            {/* The header's second slot: Hide, one click. While fullscreen
+                covers the content area it is Exit fullscreen instead, because
+                Linux/Windows have no fullscreen chord and the way out must be
+                visible. Same element in both states, so focus stays on it.
+                Hide is icon-only like More actions: the eye-slash reads as
+                "hide" on its own, and title + aria-label carry the name. */}
+            {fullscreen && fullscreenAllowed ? (
             <button
-              className="flex items-center justify-center w-7 h-7 rounded-md text-muted hover:text-text hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0"
-              onClick={toggleTerminalFullscreen}
+              className="flex items-center gap-1.5 h-7 px-2 rounded-md text-[12px] text-muted hover:text-text hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0 whitespace-nowrap"
+              onClick={() => setTerminalFullscreen(false)}
               // Claim the advertised chord so the global ⇧⌘F binding skips it.
               onKeyDown={e => {
                 if (terminalChord(e, isMac) !== 'fullscreen') return
                 e.preventDefault()
-                toggleTerminalFullscreen()
+                setTerminalFullscreen(false)
               }}
-              title={fullscreenToggleTitle}
-              aria-label={fullscreenToggleLabel}
+              title={exitFullscreenTitle}
+              aria-label={i18nT('components.bottomTerminalPanel.exit_fullscreen')}
               aria-keyshortcuts={fullscreenAriaKeyshortcuts(isMac)}
-              data-testid="terminal-fullscreen-toggle"
+              data-testid="terminal-exit-fullscreen"
             >
-              {fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+              <Minimize2 size={13} aria-hidden="true" />
+              {i18nT('components.bottomTerminalPanel.exit_fullscreen')}
             </button>
             ) : (
             <button
               className="flex items-center justify-center w-7 h-7 rounded-md text-muted hover:text-text hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0"
-              onClick={() => closeBottomTerminal()}
+              // A double-click on Exit fullscreen lands its second click here
+              // (same element); only a fresh click hides the panel.
+              onClick={e => { if (e.detail <= 1) closeBottomTerminal() }}
               title={i18nT('components.bottomTerminalPanel.hide_terminal_panel')}
               aria-label={i18nT('components.bottomTerminalPanel.hide_terminal_panel')}
+              data-testid="terminal-hide"
             >
-              {position === 'bottom' ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+              <EyeOff size={14} aria-hidden="true" />
             </button>
             )}
           </div>

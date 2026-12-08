@@ -7,6 +7,8 @@
  * nothing and reported no progress, so it reads as not yet sending.
  */
 
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 /** Upload requests in flight at once, across every composer in this window. */
 export const UPLOAD_CONCURRENCY = 3
 
@@ -58,3 +60,4 @@ export function __resetUploadQueueForTests() {
   running = 0
   waiting.length = 0
 }
+registerModuleStateReset(__resetUploadQueueForTests)

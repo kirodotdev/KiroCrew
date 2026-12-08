@@ -32,24 +32,27 @@ server's tools, and their outcomes into one series.
   **``caller`` is the axis that makes this counter exist.** The gateway already
   records ``kirocrew.gateway.request.duration`` for every route it serves,
   labelled ``method`` x ``route_template`` x ``status_class``, so per-route
-  volume and per-route failures for these twenty paths are readable there
-  today. What no instrument carries is WHO called: that histogram has no
+  volume and per-route failures for the session-control paths are readable
+  there today. What no instrument carries is WHO called: that histogram has no
   caller-identity label, and adding one would multiply every route in the
-  gateway's bounded template set by sixteen rather than only these twenty.
-  ``op`` and ``outcome`` are kept here as the dimensions ``caller`` is crossed
-  with -- "which verbs does a conductor drive, and which of them fail for it" is
-  one question, not three -- and not as a second way to count a request.
+  gateway's bounded template set by eighteen rather than only the
+  session-control ones. ``op`` and ``outcome`` are kept here as the dimensions
+  ``caller`` is crossed with -- "which verbs does a conductor drive, and which of
+  them fail for it" is one question, not three -- and not as a second way to
+  count a request.
 * ``outcome`` -- ``ok`` or ``error``, decided by the HTTP status the route
   answered with (:func:`outcome_for_status`), or ``error`` for a handler that
   raised.
 
 At most 20 x 18 x 2 = 720 series: twenty ``op`` values (the nineteen named
-verbs plus ``other``, which the registered ``revive`` and ``history`` routes
-reach), eighteen ``caller`` values and two outcomes. A backend that should not
+verbs plus ``other``, reached by the registered routes listed at
+:data:`OP_OTHER`), eighteen ``caller`` values and two outcomes. A backend that should not
 carry all of them can drop ``outcome`` from its dimensions.
 
-**One count per completed call.** The emit site is a wrapper around each route
-handler in ``dashboard/handlers/session_control.py``, placed OUTSIDE the
+**One count per completed call.** The emit site is ``_counted`` in
+``dashboard/handlers/session_control.py``, a wrapper around each
+``/api/session-control/`` route handler (the ``crews`` and
+``worker_capabilities`` handlers import it from there), placed OUTSIDE the
 handler's own internal-auth gate, so a call refused before the handler body runs
 is still counted once -- with ``outcome=error``, which is what it was. Nothing
 inside the handler emits, so the layering cannot double-count, and a call that
@@ -77,11 +80,14 @@ logger = logging.getLogger(__name__)
 SESSION_CONTROL_CALLS_METRIC: Final[str] = "kirocrew.crew.session_control.calls"
 
 #: The ``op`` value for a session-control route this list has no name for.
-#: Reachable: ``/revive`` and ``/history`` are registered routes :data:`SESSION_CONTROL_OPS`
-#: does not name, so both fold here rather than widening the enum without a
-#: decision. Their per-route volume stays readable off
-#: ``kirocrew.gateway.request.duration``, which labels every route by its own
-#: template, so folding them loses nothing that is only available here.
+#: Reachable: ``/revive``, ``/history``, ``/set-color``, ``/set-note``, ``/queue``,
+#: ``/run-queued``, ``/crews`` and ``/worker-capabilities`` are registered routes
+#: :data:`SESSION_CONTROL_OPS` does not name, so they fold here rather than
+#: widening the enum without a decision (``folded_on_purpose`` in
+#: ``test/metrics/test_session_control_calls.py`` is the reviewed list).
+#: Their per-route volume stays readable off ``kirocrew.gateway.request.duration``,
+#: which labels every route by its own template, so folding them loses nothing
+#: that is only available here.
 OP_OTHER: Final[str] = "other"
 
 #: Every ``op`` this counter names, one per session-control tool verb. This

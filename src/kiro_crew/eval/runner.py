@@ -365,9 +365,16 @@ def _redacted(text: str) -> str:
     return redact(text) if text else ""
 
 
+def _printed(text: str) -> str:
+    """*text* as the report prints it: redacted, one line, no terminal controls, and
+    redacted again as rendered. The renderer drops a carriage return or a NUL, which
+    the scan reads as content, so what stood on its two sides is one text after it."""
+    return _redacted(safe_terminal_line(_redacted(text)))
+
+
 def _tool_label(name: str) -> str:
-    """A tool name as the report prints it: redacted, one line, no terminal controls."""
-    return safe_terminal_line(_redacted(name)) if name else UNNAMED_TOOL_LABEL
+    """A tool name as the report prints it (:func:`_printed`), or the placeholder."""
+    return _printed(name) if name else UNNAMED_TOOL_LABEL
 
 
 # ── Tool permission ──
@@ -1010,7 +1017,7 @@ def format_results(results: list[ScenarioResult]) -> str:
                     lines.append(f"     Tools: {names}")
                 for i, (assertion, ok) in enumerate(tr.assertion_results):
                     a_status = "PASS" if ok else "FAIL"
-                    label = safe_terminal_line(_redacted(assertion.label))[:50]
+                    label = _printed(assertion.label)[:50]
                     note = tr.assertion_notes[i] if i < len(tr.assertion_notes) else ""
                     lines.append(
                         f"     {a_status} {assertion.type.value}: "

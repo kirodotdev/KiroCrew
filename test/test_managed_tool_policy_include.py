@@ -36,9 +36,7 @@ CORE = "kirocrew-core"
 DASHBOARD = "kirocrew-dashboard"
 
 
-# --------------------------------------------------------------------------- #
 # The ``tools`` reader
-# --------------------------------------------------------------------------- #
 
 
 class TestPerToolGrants:
@@ -81,9 +79,7 @@ class TestPerToolGrants:
         assert per_tool_grants(tools, CORE) is None
 
 
-# --------------------------------------------------------------------------- #
 # The gateway's policy read
-# --------------------------------------------------------------------------- #
 
 
 def _policy_for(tmp_path: Path, spec: dict[str, Any]) -> dict[str, Any] | None:
@@ -193,9 +189,7 @@ class TestGatewayPolicyAnswer:
             )
 
 
-# --------------------------------------------------------------------------- #
 # The managed server's reading of the answer
-# --------------------------------------------------------------------------- #
 
 
 def _reset_policy_state() -> None:
@@ -379,9 +373,7 @@ class TestManagedServerHonoursInclude:
             loop.close()
 
 
-# --------------------------------------------------------------------------- #
 # ``excludeServers``: a managed server withheld whole
-# --------------------------------------------------------------------------- #
 
 
 class TestExcludeServers:
@@ -433,9 +425,7 @@ class TestExcludeServers:
         assert policy.include_for(CORE) is None
 
 
-# --------------------------------------------------------------------------- #
 # ``excludedTools``: managed tools withheld on every harness
-# --------------------------------------------------------------------------- #
 
 
 class TestExcludedToolsJoinExclude:

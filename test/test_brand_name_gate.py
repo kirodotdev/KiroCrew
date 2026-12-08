@@ -20,6 +20,8 @@ import sys
 import pytest
 from push_guard_helpers import _fixture_git_env
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SCRIPT_PATH = os.path.join(_REPO_ROOT, "scripts", "check_brand_name.py")
 
@@ -40,9 +42,7 @@ def _hits(line: str, path: str = "probe.py", in_code: bool = False) -> list[str]
     return [v.token for v in gate.scan_line(path, 1, line, in_code=in_code)]
 
 
-# ---------------------------------------------------------------------------
 # The misspellings the gate exists to catch
-# ---------------------------------------------------------------------------
 
 
 class TestCaught:
@@ -79,9 +79,7 @@ class TestCaught:
         assert _hits("KiroCrew talks to KiroCrew over SSH") == ["KiroCrew", "KiroCrew"]
 
 
-# ---------------------------------------------------------------------------
 # Identifiers keep the spelling their own system gave them
-# ---------------------------------------------------------------------------
 
 
 class TestExempt:
@@ -284,9 +282,7 @@ class TestUrlBoundary:
         assert_rejected_without_backtracking(reject, lambda n: "`x`" * n + " KiroCrew")
 
 
-# ---------------------------------------------------------------------------
 # Markdown code context
-# ---------------------------------------------------------------------------
 
 
 class TestMarkdownCode:
@@ -345,9 +341,7 @@ class TestMarkdownCode:
         assert _hits("run kiro crew from a shell", path="doc.md") == ["kiro crew"]
 
 
-# ---------------------------------------------------------------------------
 # Scope: files and diffs
-# ---------------------------------------------------------------------------
 
 
 class TestScope:
@@ -433,7 +427,12 @@ def brand_repo_seed(tmp_path_factory) -> str:
     # Session scope runs before the per-test git floor, so the host's git config,
     # templates and hooks are shut out here explicitly.
     env = _fixture_git_env()
-    run = lambda *a: subprocess.run(a, cwd=root, env=env, check=True, capture_output=True)  # noqa: E731
+
+    def run(*a):
+        subprocess.run(
+            a, cwd=root, env=env, check=True, capture_output=True, timeout=FALLBACK_TIMEOUT_SECS
+        )
+
     run("git", "init", "-q", "-b", "main")
     run("git", "config", "user.email", "t@example.com")
     run("git", "config", "user.name", "t")
@@ -463,7 +462,13 @@ class TestDiffScopedRun:
     @staticmethod
     def _head(root: str) -> str:
         return subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, encoding="utf-8", check=True
+            ["git", "rev-parse", "HEAD"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
 
     @staticmethod
@@ -491,14 +496,32 @@ class TestDiffScopedRun:
         os.makedirs(os.path.dirname(target), exist_ok=True)
         with open(target, "w", encoding="utf-8") as fh:
             fh.write(body)
-        subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True)
-        subprocess.run(["git", "commit", "-qm", msg], cwd=root, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "add", "-A"],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
+        subprocess.run(
+            ["git", "commit", "-qm", msg],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
 
     def test_preexisting_violation_does_not_fail_the_diff_gate(self, tmp_path, brand_repo_seed) -> None:
         root = self._repo(tmp_path, brand_repo_seed)
         self._commit(root, "doc.md", "Old line about KiroCrew.\n", "base")
         base = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, encoding="utf-8", check=True
+            ["git", "rev-parse", "HEAD"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
         self._commit(root, "doc.md", "Old line about KiroCrew.\nA clean new line.\n", "head")
 
@@ -512,7 +535,13 @@ class TestDiffScopedRun:
         root = self._repo(tmp_path, brand_repo_seed)
         self._commit(root, "doc.md", "Nothing to see.\n", "base")
         base = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, encoding="utf-8", check=True
+            ["git", "rev-parse", "HEAD"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
         self._commit(root, "doc.md", "Nothing to see.\nNow with KiroCrew in it.\n", "head")
 
@@ -564,8 +593,20 @@ class TestDiffScopedRun:
         base = self._head(root)
         with open(os.path.join(root, "notes.txt"), "wb") as fh:
             fh.write(b"text\n\xff\xfe not utf-8\n")
-        subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True)
-        subprocess.run(["git", "commit", "-qm", "head"], cwd=root, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "add", "-A"],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
+        subprocess.run(
+            ["git", "commit", "-qm", "head"],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
 
         result = self._run(root, base)
         assert result.returncode == 1, result.stdout
@@ -602,11 +643,15 @@ class TestDiffScopedRun:
             cwd=root,
             check=True,
             capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         self._commit(root, "doc.md", "Now with KiroCrew in it.\n", "orphan")
         assert (
             subprocess.run(
-                ["git", "merge-base", "main", "HEAD"], cwd=root, capture_output=True
+                ["git", "merge-base", "main", "HEAD"],
+                cwd=root,
+                capture_output=True,
+                timeout=FALLBACK_TIMEOUT_SECS,
             ).returncode
             != 0
         ), "precondition: the two histories must share no ancestor"

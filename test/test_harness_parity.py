@@ -114,9 +114,7 @@ def _field_enum(name: str) -> object:
     raise AssertionError(f"AgentConfig has no field {name!r}")
 
 
-# ---------------------------------------------------------------------------
 # Group A: KAS is the default; Kiro is the floor
-# ---------------------------------------------------------------------------
 
 
 def test_kas_is_the_default_backend() -> None:
@@ -256,9 +254,7 @@ def test_selectability_has_one_logged_gate() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
 # Group B: identity is tested positively
-# ---------------------------------------------------------------------------
 
 
 def test_session_sharing_is_opt_in() -> None:
@@ -673,9 +669,7 @@ def test_unknown_backend_rejected_at_construction() -> None:
         providers_acp.AcpProvider(acp_backend="byo-harness")
 
 
-# ---------------------------------------------------------------------------
 # Group C: the Kiro path keeps its own machinery
-# ---------------------------------------------------------------------------
 
 
 def test_kiro_spawn_argv_keeps_its_own_branch() -> None:
@@ -1225,9 +1219,7 @@ def test_model_preflight_allows_unknown_advertised_set() -> None:
     assert acp_client.model_is_unusable("absent", {"present"}) is True
 
 
-# ---------------------------------------------------------------------------
 # The added-line gate
-# ---------------------------------------------------------------------------
 
 
 def test_added_line_gate_self_test_passes() -> None:
@@ -1340,9 +1332,7 @@ def test_vocabulary_home_exempts_the_vocabulary_module_and_its_listed_owners_onl
     assert all(os.path.isfile(os.path.join(_REPO_ROOT, path)) for path in gate.VOCABULARY_PATHS)
 
 
-# ---------------------------------------------------------------------------
 # H6 completeness — every per-host answer on the runtime path reads its table
-# ---------------------------------------------------------------------------
 #
 # H5 and H6 each catch a SITE: the added-line gate catches a negative identity
 # test, and the assertions above catch one capability granted by negation. Neither

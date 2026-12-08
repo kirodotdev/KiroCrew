@@ -86,6 +86,27 @@ export const isUnansweredRead = (error: unknown): boolean => {
 export const retryThroughRestart = (failureCount: number, error: unknown): boolean =>
   isUnansweredRead(error) ? failureCount < 3 : retryPolicy(failureCount, error)
 
+/** Retries for `readThroughRestart`: 1s, 2s, 4s, 8s, 16s, 30s, about a minute in
+ *  all, which covers a boot whose session restore runs for tens of seconds. */
+const READ_THROUGH_RESTART_RETRIES = 6
+
+/**
+ * Run a plain (non-react-query) read, retrying only while the gateway has not
+ * answered it (`isUnansweredRead`): a restart, a dropped link, or the 503 a
+ * route returns until its part of the gateway has finished booting. Any other
+ * failure, and the last unanswered one, is thrown to the caller unchanged.
+ */
+export async function readThroughRestart<T>(read: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await read()
+    } catch (error) {
+      if (attempt >= READ_THROUGH_RESTART_RETRIES || !isUnansweredRead(error)) throw error
+      await new Promise(resolve => setTimeout(resolve, retryDelayPolicy(attempt, error)))
+    }
+  }
+}
+
 /**
  * `refetchInterval` for a read whose failure is a standing notice: re-read
  * every 30s while it is failed, never while it holds an answer. With the
@@ -191,6 +212,28 @@ export function invalidateAcrossQueryClients(
   filters: Parameters<QueryClient['invalidateQueries']>[0],
 ): void {
   for (const client of recoverableQueryClients()) void client.invalidateQueries(filters)
+}
+
+/**
+ * After a sign-in recovers the session, refetch only the queries that failed and
+ * never held data: the ones the lapse broke.
+ *
+ * `status === 'error'` alone is not enough. React Query KEEPS the last
+ * successful `data` when a later refetch fails: measured against
+ * `@tanstack/query-core`, a query that succeeds and then fails a refetch reports
+ * `status: 'error'` with its `data` still defined and unchanged. Refetching one
+ * of those re-delivers data to whatever watches it, and `McpCustomServerModal`'s
+ * effect runs `setText(JSON.stringify(specQuery.data.spec, ...))` on every change
+ * of `specQuery.data` -- so an unsaved spec draft would be silently overwritten by
+ * the server's copy. A no-argument `invalidateQueries()` does that to every panel
+ * at once, which is the wider version of the same bug. `data === undefined`
+ * narrows it to queries that never carried a successful value, the only ones
+ * with nothing to overwrite a draft with.
+ */
+export function refetchQueriesThatNeverLoaded(): void {
+  invalidateAcrossQueryClients({
+    predicate: (q) => q.state.status === 'error' && q.state.data === undefined,
+  })
 }
 
 type DefaultMemoryMode = 'persistent' | 'incognito' | 'temporary'

@@ -203,12 +203,13 @@ def _resolve_session_start_concurrency() -> int:
         return _SESSION_START_CONCURRENCY_DEFAULT
 
 
-def _record_session_start(start_t0: float, *, ok: bool, attributable_timeout: bool = False) -> None:
+def _record_session_start(start_t0: float, *, ok: bool, attributable_timeout: bool = False) -> int:
     """Feed one ``session/new`` outcome to the adaptive controller, when one runs.
 
     The controller is process-wide (``adaptive.controller.current``); without
     one this is a no-op. ``key`` groups the samples by the start kind so a slow
-    ACP handshake reads apart from a slow MCP backend spawn.
+    ACP handshake reads apart from a slow MCP backend spawn. Returns the
+    controller's id for the sample, or 0 when none was recorded.
     """
     from kiro_crew.acp.runtime import time
 
@@ -217,15 +218,17 @@ def _record_session_start(start_t0: float, *, ok: bool, attributable_timeout: bo
 
         controller = _current_controller()
         if controller is None:
-            return
-        controller.record_start(
+            return 0
+        sample_id = controller.record_start(
             (time.monotonic() - start_t0) * 1000.0,
             ok=ok,
             attributable_timeout=attributable_timeout,
             key="acp:session/new",
         )
+        return sample_id if isinstance(sample_id, int) else 0
     except Exception:
         logger.debug("session start sample not recorded", exc_info=True)
+        return 0
 
 
 class SessionStartGate:
