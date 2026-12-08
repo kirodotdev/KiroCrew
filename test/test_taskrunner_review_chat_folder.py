@@ -147,6 +147,22 @@ async def test_a_cancelled_git_runs_review_names_the_repository(tmp_path: Path) 
     await _assert_prompt_points_at_the_branch(summary, run)
 
 
+@requires_git
+@pytest.mark.asyncio
+async def test_a_retried_git_run_whose_worktree_survives_names_that_worktree(
+    tmp_path: Path,
+) -> None:
+    run = await _finished_git_run(await _repo(tmp_path), "completed", StepStatus.PASSED)
+    # A retry restores the run's worktree and its end does not remove it again.
+    assert await git_coord.reinit_workspace_for_retry(run)
+    assert Path(run.worktree_path).is_dir()
+    summary = await _review_summary(tmp_path, run)
+    assert _work_dir_line(summary) == run.work_dir == run.worktree_path
+    assert f"Review the changes in `{run.work_dir}`" in summary
+    assert "not checked out" not in summary
+    await git_coord.finalize(run)
+
+
 def _plain_run(folder: Path, status: str, last_step: StepStatus) -> TaskRun:
     return TaskRun(
         task_id=f"t-plain-{status}",

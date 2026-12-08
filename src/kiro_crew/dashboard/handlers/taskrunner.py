@@ -1005,9 +1005,14 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
     lines.append(f"**Status**: {run.status} | **Steps**: {len(run.tasks)}\n")
     # A git run works in its own worktree, which the run removes as it ends
     # (git_coord.finalize); its work stays on the branch in the repository the
-    # worktree came from, so that is the folder to name.
-    own_worktree = bool(run.worktree_path and run.branch_name and run.repo_root)
-    folder = run.repo_root if own_worktree else run.work_dir
+    # worktree came from, so that is the folder to name. A retried run keeps its
+    # worktree, so a worktree that is still there is named as before.
+    from kiro_crew import git_coord
+
+    worktree_gone = bool(
+        run.worktree_path and run.branch_name and run.repo_root
+    ) and not await git_coord.workspace_is_valid(run)
+    folder = run.repo_root if worktree_gone else run.work_dir
     if folder:
         lines.append(f"**Work dir**: `{folder}`")
     if run.branch_name:
@@ -1047,7 +1052,7 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
         "check out the branch in, or edit files of, that checkout."
     )
     if run.status == "completed" and not failed_steps:
-        if own_worktree:
+        if worktree_gone:
             lines.append(
                 f"\n---\nThis task completed successfully. {on_branch} Review its "
                 "changes and verify everything works as expected. "
@@ -1064,14 +1069,14 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
         titles = ", ".join(f"Step {s.index}" for s in failed_steps)
         progress = (
             f"{on_branch} The branch has the partial progress from passed steps."
-            if own_worktree
+            if worktree_gone
             else "The work dir and git branch have the partial progress from passed steps."
         )
         lines.append(
             f"\n---\nThis task failed at {titles}. Read the errors above, "
             f"diagnose the root cause, and fix the issues. {progress}"
         )
-    elif own_worktree:
+    elif worktree_gone:
         lines.append(
             f"\n---\nReview this task run. {on_branch} Check the results, "
             "fix any issues, or continue the work."
