@@ -11,6 +11,7 @@ never imports it.
 from __future__ import annotations
 
 import asyncio
+import codecs
 import functools
 import os
 import re
@@ -77,6 +78,14 @@ def _description_from_text(text: str) -> str:
     return ""
 
 
+def _prompt_metadata_codec(raw: bytes) -> str:
+    """The strict codec a prompt's metadata is read with: UTF-16 when the bytes open
+    with its byte-order mark, ``utf-8-sig`` for everything else. A UTF-32 LE mark
+    starts with the UTF-16 LE one, so it is excluded and decodes as before."""
+    utf16 = raw[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+    return "utf-16" if utf16 and raw[:4] != codecs.BOM_UTF32_LE else "utf-8-sig"
+
+
 def _extract_sop_description(path: Path) -> str:
     """Description for a path the caller has NOT already read — the PACKAGE SOP walk.
 
@@ -136,7 +145,9 @@ def _extract_sop_description(path: Path) -> str:
     # Strict decode: a file that is not UTF-8 has no description we can trust,
     # and replacement characters would put mojibake in the list. ``utf-8-sig``
     # is still strict; it drops a leading byte-order mark so the column-0
-    # frontmatter fence of a file saved "UTF-8 with BOM" is still seen.
+    # frontmatter fence of a file saved "UTF-8 with BOM" is still seen. A UTF-16
+    # mark (PowerShell 5.1's ``Out-File``, Notepad's "Unicode" save) selects
+    # ``utf-16``, also strict, which reads the byte order from the mark.
     try:
         canonical = validate_file_path(str(path))
         if canonical is None:
@@ -148,7 +159,7 @@ def _extract_sop_description(path: Path) -> str:
         if raw is None:
             _audit_unread("api_prompts", "prompt", "error", {"path": str(path)})
             return ""
-        return _description_from_text(raw.decode("utf-8-sig"))
+        return _description_from_text(raw.decode(_prompt_metadata_codec(raw)))
     except (OSError, UnicodeDecodeError):
         return ""
 
@@ -185,8 +196,9 @@ def _gated_sop_description(path: Path, root_real: Path) -> str:
     withheld read is SEL-recorded — an entry listing with no description is
     otherwise byte-identical to a prompt that simply has none, so a planted alias
     would leave the operator nothing to find. Strict decode, so a file that is not
-    UTF-8 yields no description rather than mojibake; that one is NOT recorded,
-    being a property of bytes the gate already admitted.
+    UTF-8 (or UTF-16 with a byte-order mark) yields no description rather than
+    mojibake; that one is NOT recorded, being a property of bytes the gate
+    already admitted.
 
     ``allow_truncate`` rather than a byte cap, for the reason
     :func:`_extract_sop_description` gives: a description is frontmatter or a
@@ -200,7 +212,7 @@ def _gated_sop_description(path: Path, root_real: Path) -> str:
         _audit_unread("api_prompts", "prompt", "error", {"path": str(path)})
         return ""
     try:
-        return _description_from_text(raw.decode("utf-8-sig"))
+        return _description_from_text(raw.decode(_prompt_metadata_codec(raw)))
     except UnicodeDecodeError:
         return ""
 

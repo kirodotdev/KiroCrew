@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from codecs import BOM_UTF16_BE, BOM_UTF16_LE, BOM_UTF32_LE
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -457,7 +458,12 @@ def _resolve_prompt_mention(
         # unreadable file, so a refusal reveals nothing a link's target could be
         # probed with.
         return message, "not_found", ""
-    content = raw.decode("utf-8", errors="replace")
+    # A UTF-16 mark (PowerShell 5.1's ``Out-File``, Notepad's "Unicode" save)
+    # selects ``utf-16``, which reads the byte order from the mark and drops it;
+    # read as UTF-8 the text would be NUL-filled replacement characters. A UTF-32
+    # LE mark starts with the UTF-16 LE one, so it is excluded and decodes as before.
+    utf16 = raw[:2] in (BOM_UTF16_LE, BOM_UTF16_BE) and raw[:4] != BOM_UTF32_LE
+    content = raw.decode("utf-16" if utf16 else "utf-8", errors="replace")
     # Strip display-metadata frontmatter BEFORE redaction and the char count,
     # so both the redaction pass and the user-visible "Loaded prompt … chars"
     # line operate on exactly what the agent receives.

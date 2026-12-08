@@ -41,6 +41,7 @@ from kiro_crew.dashboard.handlers.prompts_paths import (
 from kiro_crew.dashboard.handlers.prompts_reading import (
     _description_from_text,
     _find_prompt,
+    _prompt_metadata_codec,
     _redact_prompt,
 )
 from kiro_crew.dashboard.state import DashboardState
@@ -692,10 +693,13 @@ async def _api_user_prompt_detail(request: web.Request, name: str, scope: str) -
         # but the description does not: strict-decode for metadata so a file
         # that is not UTF-8 yields no description rather than mojibake, which
         # is what the listing path does too. utf-8-sig drops a leading BOM,
-        # which would otherwise hide the column-0 frontmatter fence.
-        lossy = False
+        # which would otherwise hide the column-0 frontmatter fence. A UTF-16
+        # file decodes strictly for its description, but the content copy is
+        # still read as UTF-8, so that copy is lossy and never an edit base.
+        codec = _prompt_metadata_codec(raw)
+        lossy = codec == "utf-16"
         try:
-            description = _description_from_text(raw.decode("utf-8-sig"))
+            description = _description_from_text(raw.decode(codec))
         except UnicodeDecodeError:
             # The content copy below substitutes U+FFFD for the bytes it could
             # not decode. That copy is a TRANSFORMATION of the file, so it must
