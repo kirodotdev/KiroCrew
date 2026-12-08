@@ -6851,7 +6851,9 @@ it); `{skill}` adds a loaded skill; each server may name `auto_approve` tools.
 session, filed under `worker kit` (`mate_capability_catalog.spec_unusable`), or a
 live worker session of this Bot cannot use it, read through `session_unusable` from
 reports of the session each worker's next turn runs in: not an ended session, a
-reload owed or an MCP re-inject pending;
+reload owed or an MCP re-inject pending or still loading (the slot keeps the
+old session's report, under the id the reload keeps, until the reloaded one is
+handed over; `AcpProvider.mcp_reinject_pending`);
 the refusal says how, `capabilities.already_has_not_loaded`, and carries `fix`, the
 link where the person fixes it, when there is one: the governance guide for a
 registry, the dashboard's MCP Servers page for a switch or a url,

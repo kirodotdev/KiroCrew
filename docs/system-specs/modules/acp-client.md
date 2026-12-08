@@ -2622,7 +2622,11 @@ load's failure arms end the
 session through `terminate_session`, whose KAS verb deletes the stored record,
 and inside that scope the call evicts instead. The engine replays the
 conversation, the load re-projects the batch from the spec as it now is, and the
-returned handle replaces the provider's. Measured:
+returned handle replaces the provider's. The mark is consumed before the load's
+first await, so the provider holds `_mcp_reinject_applying` from then until the
+apply returns, and `AcpProvider.mcp_reinject_pending` answers True for either: the
+slot keeps the old session's MCP report under the same id until the swap hands the
+reloaded one over. Measured:
 `test/fixtures/acp_frames/kas/mcp-live-apply-live.jsonl`,
 `mcp-live-remove-live.jsonl`. The decision and the mark are the dashboard's
 (`docs/architecture/mcp.md`, "Live reconcile"); the apply runs at the session's

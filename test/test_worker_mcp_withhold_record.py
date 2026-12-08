@@ -438,9 +438,15 @@ def _worker(state: FakeState, key: str, payload: dict[str, Any] | None):
 
 
 class _Sessions:
-    def __init__(self, ids: dict[str, str], reinject: frozenset[str] = frozenset()) -> None:
+    def __init__(
+        self,
+        ids: dict[str, str],
+        reinject: frozenset[str] = frozenset(),
+        applying: frozenset[str] = frozenset(),
+    ) -> None:
         self._ids = ids
         self._reinject = reinject
+        self._applying = applying
 
     def get_provider(self, key: str):
         from kiro_crew.providers.acp import AcpProvider
@@ -453,15 +459,19 @@ class _Sessions:
         # ``AcpProvider.mark_mcp_config_changed`` leaves it.
         outer = AcpProvider.__new__(AcpProvider)  # no spawn
         outer._client = SimpleNamespace(
-            _session_id=sid, _mcp_reinject_pending=key in self._reinject
+            _session_id=sid,
+            _mcp_reinject_pending=key in self._reinject,
+            _mcp_reinject_applying=key in self._applying,
         )
         return outer
 
 
-def _live(state: FakeState, ids: dict[str, str], reinject=frozenset()) -> FakeState:
+def _live(
+    state: FakeState, ids: dict[str, str], reinject=frozenset(), applying=frozenset()
+) -> FakeState:
     from kiro_crew.dashboard.state_parts import slots_frame
 
-    state.sessions = _Sessions(ids, frozenset(reinject))
+    state.sessions = _Sessions(ids, frozenset(reinject), frozenset(applying))
     state._drop_orphaned_mcp_report = MethodType(slots_frame._drop_orphaned_mcp_report, state)
     return state
 
@@ -729,6 +739,30 @@ def test_find_right_after_a_send_still_marks_it(crewmate, monkeypatch):  # noqa:
     assert status == 200, body
     rows = {s["name"]: s for s in body["worker"]["servers"]}
     assert rows["outlook"]["unusable_in"] == {cat.SPEC_KEY: SWITCHED_OFF}
+
+
+@pytest.mark.parametrize("reloading", [False, True])
+def test_a_server_turned_back_on_is_not_named_while_the_worker_reloads(
+    crewmate, proposed, monkeypatch, reloading  # noqa: F811
+):
+    # outlook is on again, so the spec names nothing. The slot still holds the report
+    # of the session that ran with it off, under the same id the reload keeps, until
+    # the reloaded report is handed over (session_provider_mcp_reinject).
+    _with_outlook(monkeypatch)
+    key = "dashboard:chat-w1"
+    state = _live(FakeState(), {key: "s1"}, applying={key} if reloading else ())
+    _thread(state)
+    _cached(state, "chat-w1", "s1", _payload(withheld={"outlook": "switched_off"}))
+    status, body = _post(state, FIND, "/api/member/self/capabilities", {})
+    assert status == 200, body
+    row = {s["name"]: s for s in body["worker"]["servers"]}["outlook"]
+    status, asked = _ask(state, {"additions": [{"server": "outlook", "source": "gateway"}]})
+    if reloading:
+        assert "unusable_in" not in row
+        assert (status, asked["code"]) == (400, "already_has"), asked
+    else:
+        assert row["unusable_in"] == {"chat-w1": SWITCHED_OFF}
+        assert (status, asked["code"]) == (400, "not_loaded"), asked
 
 
 def test_after_the_bot_closed_its_worker_find_and_request_still_say_why(

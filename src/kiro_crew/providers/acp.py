@@ -1064,11 +1064,16 @@ class AcpProvider(LLMProvider):
         """True while the inner session provider owes its session a re-sent MCP projection.
 
         The mark :meth:`mark_mcp_config_changed` hands down
-        (``session_provider_mcp_reinject``); read here so a caller holding this
-        provider sees it. Only a literal ``True`` passes, as for
-        :attr:`mcp_config_wire_reinject`.
+        (``session_provider_mcp_reinject``), and the re-send it starts until the
+        reloaded session's report is handed over (``_mcp_reinject_applying``); read
+        here so a caller holding this provider sees it. Only a literal ``True``
+        passes, as for :attr:`mcp_config_wire_reinject`.
         """
-        return getattr(self._client, "_mcp_reinject_pending", False) is True
+        client = self._client
+        return any(
+            getattr(client, name, False) is True
+            for name in ("_mcp_reinject_pending", "_mcp_reinject_applying")
+        )
 
     def mark_mcp_config_changed(self) -> None:
         """Hand the mark to the inner session provider, or set it on the direct client."""
