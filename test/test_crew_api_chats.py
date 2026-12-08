@@ -351,15 +351,132 @@ async def test_the_whole_list_is_returned_without_a_default_limit(world, order) 
     assert body["last_id"] == body["data"][-1]["id"]
 
 
+def _titles(body: Any) -> list[str]:
+    # An assertion, not a KeyError, on an error body: prove.py judges assertions only.
+    assert "data" in body, body
+    return [row["title"] for row in body["data"]]
+
+
+def _id_of(key: str) -> str:
+    return rows_mod.chat_id(rows_mod.id_key(b"s" * 32), f"dashboard:{key}")
+
+
+def _close(world, key: str) -> None:
+    world.rows = [row for row in world.rows if row["key"] != key]
+    del world.slots[key]
+
+
+@pytest.fixture
+def four(world) -> SimpleNamespace:
+    """Four listable chats, Plan 0 the oldest."""
+    world.rows = [_row(f"c{i}", i) for i in range(4)]
+    world.slots = {row["key"]: _slot() for row in world.rows}
+    return world
+
+
+async def _read_in_pages(world, order: str, limit: int) -> list[str]:
+    seen: list[str] = []
+    query = f"order={order}&limit={limit}"
+    while True:
+        status, page, _ = await _list(_request(world, query))
+        assert status == 200
+        _valid(page)
+        assert len(page["data"]) <= limit
+        seen += _titles(page)
+        if not page["has_more"]:
+            return seen
+        query = f"order={order}&limit={limit}&after={page['last_id']}"
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("parameter", ["after", "limit"])
-@pytest.mark.parametrize("value", ["", "1", "100", "chat_" + "0" * 32])
-async def test_paging_parameters_are_not_supported(world, store, clock, parameter, value) -> None:
-    tokens = _grant(store, clock)
-    status, body, _ = await _list(_as_app(_request(world, f"{parameter}={value}"), store, tokens))
+@pytest.mark.parametrize("order", ["asc", "desc"])
+@pytest.mark.parametrize("limit", [1, 3, 100])
+async def test_pages_join_to_the_whole_list(four, order, limit) -> None:
+    _, whole, _ = await _list(_request(four, f"order={order}"))
+    assert await _read_in_pages(four, order, limit) == _titles(whole)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("order", "closed", "rest"),
+    [("asc", "c1", ["Plan 2", "Plan 3"]), ("desc", "c2", ["Plan 1", "Plan 0"])],
+)
+async def test_a_chat_that_closes_between_pages_does_not_end_the_read(
+    four, order, closed, rest
+) -> None:
+    status, first, _ = await _list(_request(four, f"order={order}&limit=2"))
+    assert (status, first.get("has_more"), first.get("last_id")) == (200, True, _id_of(closed))
+    _close(four, closed)
+    status, second, _ = await _list(_request(four, f"order={order}&limit=2&after={_id_of(closed)}"))
+    assert status == 200
+    assert (_titles(second), second["has_more"]) == (rest, False)
+
+
+@pytest.mark.asyncio
+async def test_a_chat_whose_time_moves_between_pages_is_served_again_at_most_once(four) -> None:
+    _, first, _ = await _list(_request(four, "order=asc&limit=2"))
+    assert _titles(first) == ["Plan 0", "Plan 1"]
+    # An old record's tab opened again before its first save: a new creation time.
+    four.rows[1]["created"] = "2026-12-01T10:09:00+00:00"
+    _, second, _ = await _list(_request(four, f"order=asc&limit=2&after={first['last_id']}"))
+    _, third, _ = await _list(_request(four, f"order=asc&limit=2&after={second['last_id']}"))
+    assert (_titles(second), _titles(third), third["has_more"]) == (
+        ["Plan 2", "Plan 3"],
+        ["Plan 1"],
+        False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_after_a_restart_a_gone_chat_is_400_and_a_listed_one_is_found(four) -> None:
+    status, first, _ = await _list(_request(four, "order=asc&limit=2"))
+    assert status == 200
+    chats._served_places.clear()  # what a gateway restart forgets
+    status, body, _ = await _list(_request(four, f"order=asc&after={first['last_id']}"))
+    assert (status, _titles(body)) == (200, ["Plan 2", "Plan 3"])
+    _close(four, "c1")
+    status, body, _ = await _list(_request(four, f"order=asc&after={_id_of('c1')}"))
     assert (status, body["error"]["code"]) == (400, "invalid_request")
-    assert body["error"]["message"] == f"{parameter} is not supported yet"
-    assert world.reads == 0
+    assert body["error"]["message"] == "after is not an id of this list"
+
+
+@pytest.mark.asyncio
+async def test_a_page_answered_304_keeps_where_its_chats_stood(four) -> None:
+    status, _, first = await _list(_request(four, "order=asc&limit=2"))
+    assert status == 200
+    chats._served_places.clear()  # a reader that polls across a restart gets 304s
+    asked = _request(four, "order=asc&limit=2", {"If-None-Match": first.headers["ETag"]})
+    status, _, _ = await _list(asked)
+    assert status == 304
+    _close(four, "c1")
+    status, second, _ = await _list(_request(four, f"order=asc&limit=2&after={_id_of('c1')}"))
+    assert (status, _titles(second), second["has_more"]) == (200, ["Plan 2", "Plan 3"], False)
+
+
+@pytest.mark.asyncio
+async def test_a_grant_without_the_terms_cannot_page_by_a_served_id(world, store, clock) -> None:
+    _, owner, _ = await _list(_request(world))
+    tokens = _grant(store, clock)
+    with la._LOCK:
+        state = store._load()
+        del state["grants"][tokens["grant_id"]]["chats_list_terms"]
+        store._save(state, clock())
+    query = f"after={owner['data'][0]['id']}"
+    status, body, _ = await _list(_as_app(_request(world, query), store, tokens))
+    assert (status, body["error"]["code"]) == (400, "invalid_request")
+    assert world.reads == 1
+
+
+@pytest.mark.asyncio
+async def test_a_page_is_304_under_the_whole_lists_etag(world, store, clock) -> None:
+    tokens = _grant(store, clock)
+    _, whole, first = await _list(_as_app(_request(world), store, tokens))
+    etag = first.headers["ETag"]
+    query = f"limit=1&after={whole['data'][0]['id']}"
+    status, body, page = await _list(
+        _as_app(_request(world, query, {"If-None-Match": etag}), store, tokens)
+    )
+    assert (status, body, page.headers["ETag"]) == (304, None, etag)
 
 
 @pytest.mark.asyncio
@@ -371,6 +488,9 @@ async def test_paging_parameters_are_not_supported(world, store, clock, paramete
         ("instance=", 400, "invalid_request"),
         ("limit=0", 400, "invalid_request"),
         ("limit=101", 400, "invalid_request"),
+        ("limit=two", 400, "invalid_request"),
+        ("limit=100", 200, None),
+        ("after=", 400, "invalid_request"),
         ("order=sideways", 400, "invalid_request"),
     ],
 )
