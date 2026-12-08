@@ -33,11 +33,18 @@ from test_worktree_create import (
 
 from kiro_crew import crewmate_worktree as cw
 from kiro_crew.dashboard import chat_runner
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def _git(cwd, *args: str) -> str:
     return subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8"
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 
@@ -94,6 +101,7 @@ def _not_a_worktree_reason(path: str) -> str:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return "" if proc.returncode == 0 else proc.stderr.strip()
 
