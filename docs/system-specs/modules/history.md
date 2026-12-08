@@ -2872,7 +2872,14 @@ no longer destroy older turns.
   `offset ≤ msg_count` true yet still shifted every index, silently marking
   never-consolidated retained messages as done); the `offset > msg_count` check
   remains as a defense-in-depth fallback for legacy callers that pass no
-  generation. Reconsolidating a few already-processed messages is harmless and
+  generation. A dashboard rewrite save applies the same count check to the
+  marker it writes (`metadata_line.build_full_line`, given the rows the save
+  writes, transient rows excluded): a rewind that leaves fewer rows than
+  `last_consolidated` saves it as 0, so the rows written next are not read as
+  already consolidated until the chat passes its old length. A marker at or
+  below the rows written is kept, even when the edit replaced rows below it;
+  that case is not handled yet.
+  Reconsolidating a few already-processed messages is harmless and
   idempotent; dropping unprocessed ones is a persisted data-integrity failure.
 - **Client-supplied row `meta` survives the whole path (the client-meta
   survival contract).** The `meta` a dashboard send carries (`POST /api/chat`

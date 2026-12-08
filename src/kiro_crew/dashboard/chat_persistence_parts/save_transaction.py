@@ -37,6 +37,7 @@ if TYPE_CHECKING:
         _write_guards,
         apply_pending_slot_memory_mode,
         atomic_write,
+        durable_row_count,
         is_channel_session_key,
         logger,
         queue_persist_signature,
@@ -591,6 +592,7 @@ def _save_slot_to_history(
                     autocompact_override=_metadata_line.autocompact_fold(
                         slot, autocompact_override, routed_binding, history_key
                     ),
+                    rows_written=disk_older + durable_row_count(window),
                 )
             )
             meta_str = json.dumps(meta_line) + "\n"

@@ -828,6 +828,7 @@ def build_full_line(
     source_links_off_override: bool | None = None,
     turn_timeout_override: tuple[int | None] | None = None,
     autocompact_override: tuple[float | None] | None = None,
+    rows_written: int | None = None,
 ) -> tuple[dict, str, list[dict], set[str], str | None]:
     """The line a full save writes: ``(line, mode, queue, retired note ids, tab_id)``.
 
@@ -993,6 +994,23 @@ def build_full_line(
     # repeatedly regenerating a reply cannot re-bill a failing
     # consolidation turn on each gesture.
     rotation = int(existing_meta.get("rotation_generation", 0) or 0) + 1 if rewrite else None
+    # A rewind can leave fewer rows than the consolidation marker counts, and a
+    # marker past the end would read every new row as already consolidated. As
+    # ``ConversationLog.mark_consolidated`` does for an offset past the current
+    # count, it resets to 0: redoing the retained rows is harmless.
+    # *rows_written* counts durable rows only and may miss foreign rows a
+    # regenerate keeps, so an error resets a marker it could keep, never the
+    # reverse. shortcut: an edit that replaces rows below the marker but
+    # writes at least as many rows keeps it; catching that needs the edit
+    # paths to pass how many leading rows they kept.
+    last_consolidated = existing_meta.get("last_consolidated", 0)
+    if (
+        rewrite
+        and rows_written is not None
+        and isinstance(last_consolidated, int)
+        and last_consolidated > rows_written
+    ):
+        last_consolidated = 0
     closed_id = close_identity(closed)
     if keeps_own_close(slot, closed, existing_meta):
         # Written back verbatim, ``closed_id`` included, so the close still
@@ -1010,7 +1028,7 @@ def build_full_line(
         folds=cp._metadata_codec.SaveFolds(
             memory_mode=_mode,
             created_at=existing_meta.get("created_at") or slot.created_at,
-            last_consolidated=existing_meta.get("last_consolidated", 0),
+            last_consolidated=last_consolidated,
             closed=closed,
             closed_at=closed_at,
             closed_id=closed_id,
