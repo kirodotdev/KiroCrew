@@ -52,6 +52,7 @@ def _orch(
         _wecom_secret="sec-1",
         _owner_id="Wei",
         _approval_mode=approval,
+        _channel_transports_started=False,
         sessions=SimpleNamespace(),
         ctx_builder=SimpleNamespace(hooks=None),
         conv_log=None,
