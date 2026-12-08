@@ -333,6 +333,63 @@ Declare the operations in `permissions.kiroOperations` and have the owner approv
 then read the gateway's error body: `error` is the message text and `code` sits beside
 it, not inside an `error` object.
 
+### Connection calls
+
+Level 64. Your app can call tools on a Connection the person already has (Settings →
+Connections), with the sign-in Kiro Crew holds for it, without ever holding the token.
+Name each tool on each Connection in the manifest:
+
+```json
+"permissions": { "connectionCalls": { "atlassian": ["getJiraIssue", "searchJiraIssuesUsingJql"] } }
+```
+
+Installing approves none of them: the trust prompt lists each `<connection>/<tool>` entry,
+and the owner approves them on the app's detail page. An approval is standing: an approved
+tool runs without a prompt, a tool that changes data included, until the app is turned
+off or uninstalled, or the Connection's sign-in ends (a Disconnect, an expired sign-in that
+cannot be renewed, or a new sign-in), which withdraws the approval.
+An update that adds a tool holds it there; the approved ones keep working.
+
+From your backend, with your app token (no `permissions.api` entry is needed):
+
+```
+POST /api/apps/<name>/connections/<connection>/call
+Content-Type: application/json
+
+{ "tool": "getJiraIssue", "arguments": { "cloudId": "...", "issueIdOrKey": "PROJ-1" } }
+```
+
+The answer is the tool's MCP `CallToolResult`: `content`, `structuredContent` and
+`isError`. A tool's own `isError: true` is still a 200. From an in-gateway hook:
+
+```python
+result = await ctx.connection_call("atlassian", "getJiraIssue", {"issueIdOrKey": "PROJ-1"})
+```
+
+It raises `ConnectionCallError` with the same `code`, `message` and `status` as the route.
+Only your backend's own app token may call the route.
+The gateway checks the arguments against the tool's own `inputSchema` before it sends
+anything, and treats a vendor result as untrusted data: mark it so if you hand it to an
+agent.
+
+| `code` | Status | When |
+|---|---|---|
+| `forbidden` | 403 | Not your app's own token (the owner's dashboard session is refused too) |
+| `app_disabled` | 403 | The app is off |
+| `unknown_connection_call` | 404 | Your manifest does not declare the entry |
+| `connection_call_not_approved` | 403 | Declared, not approved yet |
+| `invalid_json` / `body_too_large` | 400 / 413 | The body is not `{tool, arguments}`, or past 1 MiB or 32 levels |
+| `too_many_calls` | 429 | 8 calls of your app are running (`Retry-After: 1`) |
+| `connection_unavailable` | 409 | Kiro Crew does not hold this Connection's sign-in |
+| `connection_sign_in_required` | 409 | Not connected, or the vendor refused the renewed sign-in: the person connects it in Settings → Connections |
+| `connection_grant_changed` | 409 | The person signed in again since approving the tool; nothing was sent, and the tool waits for their approval on the app's page |
+| `connection_governance_denied` | 403 | The governance policy forbids the tool |
+| `connection_tool_missing` | 404 | The Connection's server does not offer the tool |
+| `connection_invalid_arguments` | 400 | The arguments do not fit the tool's `inputSchema` |
+| `connection_call_failed` | 502 | The vendor answered an error; `upstream` has `{status, type, message}` |
+| `connection_unreachable` | 502 / 504 | Network error, or no answer in 60 seconds |
+| `connection_bad_reply` | 502 | The reply is past 8 MiB or not JSON-RPC |
+
 ## Embedded Chat
 
 `ChatEmbed` mounts Kiro Crew's native transcript and compact composer for an
@@ -4130,7 +4187,9 @@ on your app's page, and level 60 adds the backend SDK's `is_sensitive_write_path
 `aws_executable`, and level 61 adds the backend SDK's names for the classes the
 [AWS CLI](#aws-cli-ctxaws_cli) and the artifact library raise, and level 62 adds the
 backend SDK's `copy_file_nofollow`, and level 63 adds `agent` on
-[`ctx.members.create`](#bots-of-your-own-ctxmembers), a Bot made on one of your own agents;
+[`ctx.members.create`](#bots-of-your-own-ctxmembers), a Bot made on one of your own agents,
+and level 64 adds `permissions.connectionCalls` with its route and `ctx.connection_call`
+([Connection calls](#connection-calls));
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

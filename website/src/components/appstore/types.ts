@@ -1,3 +1,4 @@
+import type { ConnectionCallsGrant } from './connectionCallGrant'
 import { i18nT } from '../../i18n/t'
 import type { BackendStatus } from '../../utils/backendStatus'
 import type { AgentToolGrant } from './agentTools'
@@ -182,6 +183,8 @@ export type StagedGrantRows = {
   browserSitesGrant?: { approved: string[]; staged: string[] }
   /** `permissions.kiroOperations` the owner approved, and the ones waiting; absent when undeclared. */
   kiroOperationsGrant?: { approved: string[]; staged: string[] }
+  /** `permissions.connectionCalls` `<connection>/<tool>` entries the owner approved, and the ones waiting; absent when undeclared. */
+  connectionCallsGrant?: ConnectionCallsGrant
   /** `permissions.githubCli` commands: approved, and held for the owner (apps/github_cli_commands.py). */
   githubCliGrant?: { approved: string[]; staged: string[] }
   /** `permissions.awsCli` operations: approved, and held for the owner (apps/aws_cli_operations.py). */

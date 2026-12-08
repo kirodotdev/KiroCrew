@@ -1,12 +1,12 @@
 ---
 title: "Connection calls for apps: the gateway calls approved Connection tools with the Crew-held sign-in"
-status: draft
+status: partial
 author: schleidl
 created: 2026-11-25
-last-audited: 2026-11-25
-audited-at: 87a55854da
+last-audited: 2026-12-07
+audited-at: 061182cc6c
 doc-pr: 47197
-implementation-prs: []
+implementation-prs: [49006]
 tracking-issues: [26266]
 supersedes: []
 superseded-by: []
@@ -14,7 +14,17 @@ superseded-by: []
 
 # RFC: Let Apps Use a Person's Connections
 
-> **Status:** `draft`. Nothing is built, and this document changes no code.
+> **Status:** `partial`. Accepted 2026-12-07 by maintainer buluoray, who approved and
+> merged #47197 and decided open question 1 on it (standing approval, no "ask each time").
+> Phase 1 is on main: `permissions.connectionCalls`, the owner-approved `connectionCalls`
+> family, `POST /api/apps/{name}/connections/{slug}/call` and `ctx.connection_call`
+> (`apps/connection_calls.py`, App Kit seam level 64). Built narrower than appendix C: only
+> the app's own token may call the route (the dashboard owner's session is refused), and an
+> approval is for one sign-in: it is given only while the Connection is connected, it names
+> that grant's id, and a call sends a token only under the approval of its grant, so a
+> Disconnect or a new sign-in asks the owner again. Not built yet: a control on the app's page that
+> unticks one tool (the app's approvals end today by turning it off, uninstalling it or a
+> Disconnect), and Phases 2 and 3.
 > It answers [#26266](https://github.com/kirodotdev/KiroCrew/issues/26266).
 > It is the follow-up that section 9 of the accepted
 > [rfc-app-kiro-bff-calls.md](rfc-app-kiro-bff-calls.md) left to "its own RFC", and
@@ -111,14 +121,14 @@ app's tool, and the app's handler makes the Connection call.
 | Crew makes the call; the app never gets the token | A readable token can leave the machine and be replayed against any tool or API. Kiro calls chose the same for the same reason. |
 | Approvals name MCP tools, not REST URLs | Crew's sign-in issues the token for the vendor's MCP server only (RFC 8707 `resource`). Atlassian's MCP scopes do not cover its REST API (#26266). |
 | Only the host owner approves | Crew holds one sign-in per provider today, so every call spends the owner's account. Teammates in a Shared Crew cannot approve. Per-person sign-ins come later. |
-| No per-call prompt | Same as Kiro calls: the owner's standing approval of a named tool is the consent. Whether write tools need an "ask each time" option is open question 1. |
+| No per-call prompt | Same as Kiro calls: the owner's standing approval of a named tool is the consent, write tools included (open question 1, decided). |
 | No new Feature Preview | The feature only works where `crew_oauth` already holds the sign-in; elsewhere every call answers "unavailable". |
 
 ## Risks
 
 - **Write tools act without asking.** An approved `createJiraIssue` changes the
   person's data at the vendor with no prompt. The owner approves it by name, and
-  open question 1 asks whether that is enough.
+  that is enough (open question 1, decided); unticking it stops the next call.
 - **The app's own credential.** Whoever holds the app's token can call that app's
   approved tools, the same exposure Kiro calls have.
 - **Vendor content is untrusted.** A result is data from outside. An app that feeds
@@ -158,8 +168,10 @@ ships.
 
 ## Open questions
 
-1. **Write tools.** Is the owner's standing approval enough for a tool that changes
-   vendor data, or should the owner be able to mark a tool "ask each time"?
+1. **Write tools.** Decided 2026-12-07 by maintainer buluoray on #47197: standing approval
+   is enough. The owner approves a tool once when granting it to the app, and the app can
+   call it from then on. There is no "ask each time" mode; unticking the tool stops the
+   next call.
 2. **Shared Crews, after per-person sign-ins.** A backend or hook call names no
    person. Refuse it, or extend the per-person consent rules to app backends?
 3. **Connection reuse.** Open a fresh MCP session per call (phase 1), or keep one
@@ -192,7 +204,7 @@ Paths are under `src/kiro_crew/` unless they start with `docs/`. Verified at
   (`ACP_BACKENDS_CREW_OAUTH_BRIDGE` in `agent_sdk/backends_mcp.py`; #33597, #33799).
 - `Permissions` in `apps/manifest_sections.py` has no Connection key;
   `apps/point_grants.py` registers no `connectionCalls` family; the App SDK
-  (`APP_SDK_LEVEL = 13`) exports nothing about Connections.
+  exports nothing about Connections.
 - `_apply_agent_mcp_policy` (`apps/bridges_agents.py`) lets only a built-in app copy
   a server the default agent mounts.
 - The Jira Issues panel authenticates with its own API token

@@ -286,6 +286,7 @@ def cron_permission_error(manifest: AppManifest) -> str:
 #:   ``update``, ``enable``, ``disable``, ``open``, ``dev``, ``migrate-cleanup``,
 #:   ``bot-grants``; ``apps/owner_ceilings_routes.py`` -- ``owner-ceilings``
 #: * ``apps/routes_kiro.py`` -- ``kiro``; ``apps/own_artifacts_routes.py`` -- ``artifacts``
+#: * ``apps/connection_call_routes.py`` -- ``connections``
 #: * ``dashboard/routes/system.py`` -- ``token``
 #: * ``apps/job_routes.py`` -- ``_jobs``
 #: * ``apps/sel_routes.py`` -- ``_sel``
@@ -303,6 +304,7 @@ CORE_APP_ROUTE_SEGMENTS = frozenset(
         "bot-grants",
         "browser-sites",
         "config",
+        "connections",
         "dev",
         "disable",
         "enable",

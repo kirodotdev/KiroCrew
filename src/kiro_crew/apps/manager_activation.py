@@ -143,6 +143,7 @@ def enable_app(
     session_approval_consent: bool = False,
     member_threads_consent: bool = False,
     grants_consent: dict[str, list[str]] | None = None,
+    connection_call_grants: dict[str, str] | None = None,
 ) -> AppResult:
     """Enable an installed app.
 
@@ -157,6 +158,10 @@ def enable_app(
     those, and only while the live manifest still declares them, join the
     approved set; an entry added after the owner looked stays held back.
     Without it the app is enabled on the approved set.
+
+    ``connection_call_grants`` is the ``{slug: grant id}`` the page showed beside
+    the Connection tools: an approved tool is bound to that grant, and only while
+    Crew still holds it (``connection_call_grants.connection_consent_bindings``).
     """
     if not _check_path_safety(name):
         return AppResult(ok=False, name=name, error=f"unsafe app name: {name!r}")
@@ -265,6 +270,26 @@ def enable_app(
                 error_code="grants_manifest_unreadable",
             )
         declared = _declared_grant_entries(grant_source(live))
+        # Checked in full before anything is written: a refusal stores nothing. Deferred:
+        # it reaches crew_oauth, which the MCP listing path must not load.
+        from kiro_crew.apps.connection_call_grants import (  # noqa: PLC0415
+            GRANT_FAMILY as CONNECTION_CALLS,
+        )
+        from kiro_crew.apps.connection_call_grants import (  # noqa: PLC0415
+            ConnectionConsentRefused,
+            connection_consent_bindings,
+        )
+
+        calls_shown = {e for e in grants_consent.get(CONNECTION_CALLS, ()) if isinstance(e, str)}
+        call_bindings: dict[str, str] = {}
+        calls_consented = [e for e in declared[CONNECTION_CALLS] if e in calls_shown]
+        if calls_consented:
+            try:
+                call_bindings = connection_consent_bindings(calls_consented, connection_call_grants)
+            except ConnectionConsentRefused as refused:
+                return AppResult(
+                    ok=False, name=name, error=refused.message, error_code=refused.code
+                )
         approved: dict[str, list[str]] = {}
         for family in STAGED_GRANT_FAMILIES:
             shown = {e for e in grants_consent.get(family, ()) if isinstance(e, str)}
@@ -300,6 +325,19 @@ def enable_app(
                 error="the change was not saved; try again",
                 error_code="agent_tools_not_saved",
             )
+        if call_bindings:
+            # After the set: a binding that fails to land leaves a tool no binding
+            # names, which asks again, never one bound to the wrong grant.
+            try:
+                protected_app_state.update_connection_grants(name, call_bindings)
+            except (OSError, ValueError):
+                logger.warning("Could not store an app's Connection grant bindings")
+                return AppResult(
+                    ok=False,
+                    name=name,
+                    error="the change was not saved; try again",
+                    error_code="connection_calls_not_saved",
+                )
         meta.approvedGrantsStored = True
         sel().log_api_access(
             caller="app_enable",

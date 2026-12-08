@@ -1185,6 +1185,7 @@ def _declared_grant_entries(permissions: Any) -> dict[str, list[str]]:
 #: ``browser``: the verbs ``ctx.browser`` and ``BrowserView`` use on its own slots' tabs.
 #: ``browserRecipes``: the fixed clicks Crew runs on the app's own agent's tab.
 #: ``browserRecipeWatch``: the separate yes for a watch recipe to run by itself.
+#: ``connectionCalls``: the Connection tools Crew calls for the app with the owner's sign-in.
 #: ``agentTools``: a third-party app's agent tools. An install approves only the
 #: entries its trust card listed (``install_app(agent_tools_consent=...)``).
 _OWNER_APPROVED_FAMILIES = (
@@ -1192,6 +1193,7 @@ _OWNER_APPROVED_FAMILIES = (
     "browserSites",
     "browser",
     "kiroOperations",
+    "connectionCalls",
     "browserRecipes",
     "browserRecipeWatch",
     "agentTools",

@@ -416,6 +416,7 @@ from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytes
 )
 from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_app_auto_update_state,
+    _forget_connection_call_state,
     _forget_hook_load_backoff,
 )
 from conftest_resets_aws_vend import (  # noqa: E402,F401 -- bound for pytest and importers

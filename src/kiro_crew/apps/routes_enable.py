@@ -329,6 +329,13 @@ async def handle_enable_app(request: web.Request) -> web.Response:
             for family in ("api", "events", *point_grant_families())
             if isinstance(raw_grants.get(family) or [], list)
         }
+    # The grant id of each Connection the page showed, sent back with its approval.
+    raw_calls = body.get("connectionCallGrants")
+    connection_call_grants = (
+        {k: v for k, v in raw_calls.items() if isinstance(k, str) and isinstance(v, str)}
+        if isinstance(raw_calls, dict)
+        else None
+    )
     if session_approval_consent or grants_consent is not None:
         # Consent hands an app control of the OWNER's sessions, so only the
         # owner can give it. Same gate the other machine-global mutations use.
@@ -340,6 +347,12 @@ async def handle_enable_app(request: web.Request) -> web.Response:
             return denied
         # Kiro operations run with the host owner's own Kiro sign-in: the host owner only.
         denied = kiro_consent_refusal(request, grants_consent)
+        if denied is not None:
+            return denied
+        # Connection tools spend the host owner's own sign-in: the host owner only.
+        from kiro_crew.apps.connection_call_routes import connection_call_consent_refusal
+
+        denied = connection_call_consent_refusal(request, grants_consent)
         if denied is not None:
             return denied
 
@@ -360,6 +373,7 @@ async def handle_enable_app(request: web.Request) -> web.Response:
             session_approval_consent=session_approval_consent,
             member_threads_consent=member_threads_consent,
             grants_consent=grants_consent,
+            connection_call_grants=connection_call_grants,
         )
         if not result.ok:
             sel().log_api_access(
@@ -369,6 +383,15 @@ async def handle_enable_app(request: web.Request) -> web.Response:
                 resources=name,
                 error=result.error,
             )
+            from kiro_crew.apps.connection_call_grants import CONSENT_REFUSAL_STATUS
+
+            refused = CONSENT_REFUSAL_STATUS.get(result.error_code or "")
+            if refused is not None:
+                # A refused approval of Connection tools: the page reloads (409) or retries (503).
+                return web.json_response(
+                    {"ok": False, "name": name, "error": result.error, "code": result.error_code},
+                    status=refused,
+                )
             return web.json_response(result.to_dict(), status=400)
 
         resp: dict[str, Any] = result.to_dict()

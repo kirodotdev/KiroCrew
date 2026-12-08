@@ -570,7 +570,8 @@ def _disclosed_permissions_manifest(entry: dict[str, Any]) -> dict[str, Any] | N
     ``reachableByUserSessions`` is a list of verbs and ``desktopCapabilities`` a list
     of capabilities, each kept to the known ones; ``browser`` (``apps/browser_sdk.py``)
     is a list of verbs too, ``kiroOperations`` a list of the valid operation names
-    (``apps/kiro_operations.py``), ``githubCli`` a list of the catalog's ``gh``
+    (``apps/kiro_operations.py``), ``connectionCalls`` a list of the valid ``<slug>/<tool>``
+    entries (``apps/connection_call_grants.py``), ``githubCli`` a list of the catalog's ``gh``
     commands (``apps/github_cli_commands.py``) and ``workflows`` a list of the valid
     workflow ids (``apps/app_workflows.py``). ``chatLaunch`` is kept only as it
     parses (``apps/chat_launch.py``), normalized. ``api`` is kept to its non-empty
@@ -602,6 +603,11 @@ def _disclosed_permissions_manifest(entry: dict[str, Any]) -> dict[str, Any] | N
 
     if operations := declared_operations(permissions.get(KIRO_OPERATIONS_KEY)):
         disclosed[KIRO_OPERATIONS_KEY] = operations
+    from kiro_crew.apps.connection_call_grants import GRANT_FAMILY as CONNECTION_CALLS_KEY
+    from kiro_crew.apps.connection_call_grants import declared_entries as connection_calls
+
+    if calls := connection_calls(permissions.get(CONNECTION_CALLS_KEY)):
+        disclosed[CONNECTION_CALLS_KEY] = calls
     from kiro_crew.apps.github_cli_commands import GRANT_FAMILY as GITHUB_CLI_KEY
     from kiro_crew.apps.github_cli_commands import declared_commands as github_cli_commands
 

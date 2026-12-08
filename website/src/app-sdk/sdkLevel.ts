@@ -221,5 +221,8 @@
  * that level.
  * Level 63 adds `agent` on the backend's `ctx.members.create`, a Bot made on one of the
  * app's own agents; a page gains nothing at that level.
+ * Level 64 adds `permissions.connectionCalls`: the gateway calls the Connection tools the
+ * owner approved for the app, with Crew's sign-in for that Connection, through
+ * `/api/apps/<name>/connections/<slug>/call`; a page gains no SDK export at that level.
  */
-export const APP_SDK_LEVEL = 63
+export const APP_SDK_LEVEL = 64
