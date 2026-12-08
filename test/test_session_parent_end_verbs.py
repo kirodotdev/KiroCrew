@@ -87,6 +87,7 @@ class TestParentEndCancelsItsChildren(_TestParentEndCancelsItsChildrenHarness):
                 self._agents = {info.id: info}
                 self._queue = []
                 self._undurable_in_dispatch = {}
+                self._dismissed_held_infos = {}
                 self._teardown_cancelled_ids = set()
                 self._followup_watchers = {info.id: watcher}
                 self._followup_watcher_parents = {info.id: parent}
