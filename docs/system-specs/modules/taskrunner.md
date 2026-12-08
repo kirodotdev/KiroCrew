@@ -1004,9 +1004,11 @@ error `The step reported failure in <file>: <reason>`, quoting a `reason`,
 `error` or `message` string from the file, redacted and bounded. A file that is
 missing, unreadable, outside the work directory once symlinks resolve, larger
 than `STATUS_FILE_MAX_BYTES`, not valid JSON or not a JSON object fails it the
-same way, because the step said it would write it. The gateway reads it, not the
-step, so the read goes through `hooks.safe_read_file_bytes_nolink` held to the work
-directory: a sensitive path (`~/.aws/credentials` in a work directory that is the
+same way, because the step said it would write it. The bytes go to `json.loads`
+whole, so UTF-8, UTF-16 or UTF-32, with or without a byte-order mark, is read as
+written. The gateway reads it, not the step, so the read goes through
+`hooks.safe_read_file_bytes_nolink` held to the work directory: a sensitive
+path (`~/.aws/credentials` in a work directory that is the
 home directory), a hardlinked inode, or a FIFO or other non-regular file is refused
 without being read or opened for blocking, and that refusal (`could not be read
 safely`) fails the step too. Any other status, or none,
