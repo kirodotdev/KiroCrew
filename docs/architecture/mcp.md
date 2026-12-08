@@ -1541,7 +1541,11 @@ nonce (`agent_spec_format.volatile_env_keys()`): a launcher that re-stamps one
 into such a file on every launch has not edited it, so no session start and no
 poll of the MCP declaration watch, which takes the same digest, rebuilds for
 it. The key itself, every other `env` value and the rest of the file still
-count. A server added to
+count. The launch digest the watch keeps per declared stdio server
+(`mcp_gateway.folder_use._launch_digest`, compared through
+`auto_share.changed_launch_names` and `edited_launch_names`) leaves that value
+out too, through the same helper, so a re-stamped nonce in an agent spec is not
+a changed launch and restarts no broker. A server added to
 `~/.kiro/settings/mcp.json` by hand or with `kiro-cli mcp add` while the gateway
 runs therefore reaches the next new chat without a sync or a restart; on KAS the
 projection would otherwise exclude it, because a stale spec does not declare it.

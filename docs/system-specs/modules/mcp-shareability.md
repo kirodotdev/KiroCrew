@@ -553,7 +553,12 @@ review dialog or folder question for such a server.
   (`auto_share.refresh_agent_specs`), since nothing else rebuilds them from such an
   edit on every platform. When the declared stdio launches change (a server added, removed, or
   its command, args or env edited by hand), it re-runs the pass and applies it
-  through `_apply_mcp_stub`. It forces a broker restart (`launch_approved=True`,
+  through `_apply_mcp_stub`. A new value of a per-launch env nonce
+  (`agent_spec_format.volatile_env_keys()`) is not such an edit: the launch
+  digest the watch compares (`folder_use._launch_digest`) leaves that value out,
+  as the MCP source-file digest does, so a launcher that re-stamps it into the
+  agent specs on every launch changes no launch. The key itself and every other
+  env value still count. It forces a broker restart (`launch_approved=True`,
   which also resets open chats so they pick the change up) only when the pass
   changed the shared set or the launch of a server the broker routes moved
   (`auto_share.changed_launch_names`); an edit to a per-chat server, or sharing
