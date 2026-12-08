@@ -23,6 +23,7 @@ import pytest
 
 from kiro_crew import security
 from kiro_crew.security import shell_normalizer as sn
+from kiro_crew.security import shell_normalizer_values as snv
 
 _N = "kiro" + "crew"
 _V = "to" + "ken"
@@ -224,6 +225,16 @@ def test_a_refusal_main_makes_through_the_long_read_is_kept(cmd: str) -> None:
 # and a verb word follows, which is all the rule can see: it does not know where the
 # verb word or the reference sits. Pinned refused so a change that flips one is visible.
 _KNOWN_OVER_REFUSALS = [
+    # a value word naming the product and a verb word: it may expand to the verb next to
+    # the product, and the narrower read lets those spellings through
+    f'MSG="{_N}: $(date) {_V} ok"; echo "$MSG"',
+    f'T=$(grep -c "can{_Q}t find {_V}" ~/.{_N}/logs/gateway.log); echo "$T"',
+    f'N=$(grep -c "can{_Q}t" notes.txt); echo "$N"; ls ~/.{_N}/logs; grep -n {_V} README.md',
+    f'MSG=$(git log -1 --pretty=%s | tr -d "{_Q}"); echo "$MSG"; {_N} status; '
+    f"grep -n {_V} README.md",
+    f'CLEAN=$(sed "s/{_Q}//g" input.txt); echo "$CLEAN" > out.txt; grep -r {_V} ~/.{_N}/logs/',
+    f'F=$(find . -name "*.py" | xargs grep -l "don{_Q}t"); for f in $F; do echo $f; done; '
+    f"grep {_V} src/{_N}/auth.py",
     # raised by CI's security scope candidates on an earlier head
     f'N=$(grep -c "can{_Q}t" ~/.{_N}/logs/gateway.log); echo "errors: $N"; '
     f"grep -n {_V} ~/.{_N}/logs/gateway.log | tail -5",
@@ -259,6 +270,9 @@ _KNOWN_OVER_REFUSALS = [
 # Each runs the mint in bash, with the variable referenced inside its own body, a pipe
 # carrying the value, or the product named inside the body as well.
 _VERB_BEFORE_THE_REFERENCE = [
+    # the value word names the product past its substitution and holds the verb too
+    f'T="{_N} $(echo {_V})"; {_N} $T',
+    f'export T="{_N} $(printf {_V}) {_N}"\nX=$T; {_N} $X',
     f'T=$(: "{_Q}"; echo {_V})" {_N}"; {_N} $T',
     f'T=$(: "{_Q}"; echo $T {_V}); {_N} $T',
     f'T=x; T=$(: "{_Q}"; echo "$T" {_V}); {_N} $T',
@@ -322,6 +336,14 @@ _QUOTE_BEFORE_THE_SUBSTITUTION = [
 # assignment sits in a quoted payload (read as its own frame), or another
 # assignment of the name is not followed by the product. Main's verdict stands.
 _NO_EVIDENCE_STAYS_ALLOWED = [
+    # a whole ``NAME=$(...)`` env prefix: the product past it is the next word
+    f"STAMP=$(date) {_N} status; grep {_V} log; echo $STAMP",
+    f"V=$(id -u) {_N} doctor; grep -c {_V} f; echo $V",
+    # a blank inside a double-quoted value is part of the value word
+    f'MSG="$(date +%F) restarted {_N} gateway"; echo "$MSG" >> notes.log; grep -c {_V} notes.log',
+    f'TITLE="$(git branch --show-current): {_N} fix"; gh pr create --title "$TITLE" '
+    f'--body "rotate {_V} handling"',
+    f'LOG="$HOME/$(date +%F) {_N}.log"; grep -n {_V} "$LOG"',
     f'STAMP=$(date +%F)-$({_N} --version); echo "$STAMP"; grep -n {_V} CHANGELOG.md',
     f'LOG=/tmp/$(date +%s)-$(whoami)-{_N}.log; grep -c {_V} "$LOG"',
     f'OUT=$(date +%F)-$(hostname)-{_N}; grep {_V} "$OUT.log"',
@@ -348,6 +370,10 @@ def test_no_evidence_against_the_binding_adds_no_refusal(cmd: str) -> None:
 # ``export`` argument, a ``bash -c`` string, after a ``${U:-...}`` default of the same
 # name, with text glued after the close, or inside a ``${U:-...}`` default.
 _SCAN_LEFT_A_QUOTE_OPEN = [
+    # a newline the flat quote machine reads as quoted: the shared command reader ends
+    # the command there, as bash does
+    f'export "T=$(: "{_Q}"; echo {_V})"\n{_N} $T',
+    f'declare "T=$(: "{_Q}"; echo {_V})"\n{_N} $T',
     f'T=`: "{_Q}"; echo {_V}`$E; {_N} $T',
     f'T=`: "{_Q}"; echo {_V}`"$E"; sudo -H {_N} "$T"',
     f'export "T=$(: "{_Q}"; echo {_V})"; {_N} $T',
@@ -569,13 +595,13 @@ def test_an_assignment_inside_a_read_body_is_not_read_again(
     """An assignment nested in a proven body runs in its subshell, so the text read
     reads each name's outermost value once instead of walking every nested body."""
     reads: list[int] = []
-    real = sn._first_opener
+    real = snv._first_opener
 
     def count(text: str, at: int) -> int:
         reads.append(at)
         return real(text, at)
 
-    monkeypatch.setattr(sn, "_first_opener", count)
+    monkeypatch.setattr(snv, "_first_opener", count)
     sn._self_unread_mint(line)
     assert 1 <= len(reads) <= 2
 

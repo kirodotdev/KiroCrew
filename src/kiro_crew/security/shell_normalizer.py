@@ -84,8 +84,14 @@ from .shell_normalizer_redirects import (  # noqa: F401  (also re-exported for i
 from .shell_normalizer_values import (  # noqa: F401  (also re-exported for importers)
     _INDIRECT_VAR_USE_RE,
     _PARAM_TRANSFORM_RE,
+    _QUOTING_OFF,
+    _first_opener,
+    _past_its_close,
     _protected_name_in_substitution,
     _protected_name_scan,
+    _reader_separated_lines,
+    _value_word_end,
+    _written_assignments,
 )
 from .shell_normalizer_walk import (  # noqa: F401  (also re-exported for importers)
     _AMBIGUOUS_EXPANSION_RE,
@@ -985,130 +991,8 @@ def _mint_verb_in_text(joined: str) -> bool:
     return False
 
 
-_QUOTING_OFF = str.maketrans("", "", "\"'\\")
 # The name in any reference to a variable: ``$V``, ``${V}``, ``${V%x}``, ``${#V}``.
 _VAR_REFERENCE_RE = re.compile(r"\$\{?#?([A-Za-z_][A-Za-z0-9_]*)")
-
-
-_ASSIGN_WORD_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=")
-_VALUE_WORD_END = frozenset(" \t\n;&|<>()")
-
-
-def _written_assignments(text: str) -> "dict[str, tuple[int, ...]]":
-    """Where each ``NAME=`` word's value starts on *text*, in order, read with the shared
-    quote machine: unquoted, at a word start, and outside ``#`` comments. A comment ends
-    at its newline, where the walk starts again unquoted."""
-    found: dict[str, list[int]] = {}
-    pos = 0
-    while pos >= 0:
-        resume = -1
-        for step in _iter_shell_chars(text, start=pos):
-            i = step.offset
-            if not step.active:
-                continue
-            if step.char == "#" and _opens_comment(text, i):
-                resume = text.find("\n", i)
-                break
-            if i == 0 or text[i - 1] in _SHELL_WORD_BREAK:
-                match = _ASSIGN_WORD_RE.match(text, i)
-                if match:
-                    found.setdefault(match.group(1), []).append(match.end())
-        pos = resume
-    return {name: tuple(starts) for name, starts in found.items()}
-
-
-def _first_opener(text: str, at: int) -> int:
-    """Offset of the first ``$(`` or backtick in the value word starting at *at*, read
-    with the shared quote machine (outside single quotes, before the word ends), or -1.
-
-    The quote machine does not nest quotes inside a ``${...}`` word the way bash does
-    (``"${U:+"'"}$(printf <verb>)"``), so for a value that opens with one, the first
-    ``$(`` or backtick after it as written is taken instead when the machine finds none.
-    """
-    state = 0
-    for step in _iter_shell_chars(text, start=at):
-        if state != 1 and (
-            step.text == "`" or (step.text == "$" and text.startswith("$(", step.offset))
-        ):
-            return step.offset
-        if step.active and step.char in _VALUE_WORD_END:
-            break
-        state = step.state
-    if not text.startswith(("${", '"${'), at):
-        return -1
-    found = [i for i in (text.find("$(", at), text.find("`", at)) if i >= 0]
-    return min(found, default=-1)
-
-
-def _value_word_end(text: str, at: int) -> int:
-    """Where the word that continues at *at* ends on *text*: the first live blank or
-    operator, with each ``$(...)`` or backtick substitution in it stepped over whole.
-    An unproven close runs the word to the end of *text*."""
-    pos = at
-    while True:
-        for step in _iter_shell_chars(text, start=pos):
-            i = step.offset
-            if step.state == 1 or not (step.text in ("$", "`") or step.active):
-                continue
-            if step.text == "`":
-                close, proven = _matching_close_backtick(text, i + 1)
-            elif step.text == "$" and text.startswith("$(", i):
-                close, proven = _matching_close_paren(text, i + 2, (0, False))
-            elif step.active and step.char in _VALUE_WORD_END:
-                return i
-            else:
-                continue
-            if not proven:
-                return len(text)
-            pos = close
-            break
-        else:
-            return len(text)
-
-
-def _past_its_close(
-    text: str,
-    at: int,
-    name_len: int,
-    product: str,
-    unproven_from: "list[int]",
-    read_to: "list[int]",
-) -> bool:
-    """Whether the ``NAME=`` value starting at *at* on *text* gives positive evidence
-    that a binding to *product* came from past the value: its first substitution's body
-    is proven closed, *product* is named past the value word, and either the value
-    word does not hold *product* or main's token scan, run on the assignment's
-    own words as written, does not find it there; or the close is not proven. A value
-    with no substitution is no evidence. *unproven_from* holds the first opener whose
-    body ran to the end; a later opener is taken as unproven without another walk.
-    *read_to* holds where the last proven value of this name ended: an assignment inside
-    it runs in that substitution's subshell, binds nothing here and is not read again."""
-    if at < read_to[0]:
-        return False
-    opener = _first_opener(text, at)
-    if opener < 0:
-        return False
-    if 0 <= unproven_from[0] < opener:
-        return True
-    if text.startswith("`", opener):
-        end, proven = _matching_close_backtick(text, opener + 1)
-    else:
-        end, proven = _matching_close_paren(text, opener + 2, (0, False))
-    if not proven:
-        if unproven_from[0] < 0:
-            unproven_from[0] = opener
-        return True
-    read_to[0] = end
-    # The value word runs on past that close (``$(date)-<product>.log``): read to its end,
-    # stepping over each further substitution in it with the same span reader.
-    end = _value_word_end(text, end)
-    if text.rfind(product) < end:
-        return False
-    assignment = text[at - name_len - 1 : end]
-    return not (
-        product in assignment.translate(_QUOTING_OFF)
-        and _protected_name_in_substitution(_split_shell_words(assignment), 0) == product
-    )
 
 
 def _resolve_local_assignments(tokens: "list[str]") -> "list[str]":
@@ -1177,7 +1061,9 @@ def _read_local_assignments(
         if key not in evidence:
             read_to = [0]
             evidence[key] = any(
-                _past_its_close(raw_source or "", at, len(key[0]), name, unproven_from, read_to)
+                _past_its_close(
+                    raw_source or "", at, len(key[0]), name, unproven_from, read_to, _is_mint_verb
+                )
                 for at in written.get(key[0], ())
             )
         return not evidence[key]
@@ -1293,10 +1179,21 @@ def _read_local_assignments(
                 values[assign.group(1)] = produced
                 # Evidence the name came from past the body: the scan reached it only
                 # through a quote a token left open, or the text as written shows it.
+                # A ``NAME=$(...)`` that opens and closes in its own token with no quote
+                # left open is read whole by main (``STAMP=$(date) <product> ...``): a
+                # name past it is the next word, which main reads as it is.
+                value = assign.group(2).rstrip(";&|")
+                walk = _shell_quote_walk(value)
+                whole = (
+                    value.startswith("$(")
+                    and value.endswith(")")
+                    and walk.paren_delta == 0
+                    and walk.end_state == 0
+                )
                 if (
                     raw_source is not None
                     and _verb_follows(idx)
-                    and (opened or not _confirmed(idx, produced))
+                    and (opened or (not whole and not _confirmed(idx, produced)))
                 ):
                     unread.add(assign.group(1))
             elif _mint_verb_in_substitution(tokens, idx):
@@ -1341,6 +1238,22 @@ def _read_local_assignments(
             )
         out.append(token)
     return out, unread_used
+
+
+def _reader_readings(view: str) -> "list[list[str]]":
+    """One more reading of *view* for the credential-mint floor, when it differs.
+
+    The flat quote machine does not nest a quote inside ``"$(...)"``, so a lone quote
+    there can hide a live newline from it and join two commands into one argv. The
+    shared command reader nests them as bash does: its newlines, written as `` ; ``,
+    give this reading, which the floor judges beside its others."""
+    if "\n" not in view:
+        return []
+    joined = _self_command(view, separate_lines=False)
+    by_reader = _reader_separated_lines(joined)
+    if by_reader in (joined, _self_command(view)):
+        return []
+    return [_self_tokens(by_reader)]
 
 
 # shortcut: bodies nested deeper than this are left to main's reading, which keeps the

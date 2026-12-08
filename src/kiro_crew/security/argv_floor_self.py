@@ -525,6 +525,7 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
     )
     view = text_lower if cased is None or guarded else _heredoc_data_view(cased).lower()
     readings = _self_token_frames(view)
+    readings += _shell_normalizer._reader_readings(view)  # judged beside the others
     # PowerShell's reading of each source is judged BESIDE the bash one, never in its
     # place: bash runs ``$T = v`` as a command and ``[ $T = v ]`` as a test.
     for source, _tokens in _self_frames(view):
@@ -606,8 +607,7 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
                 if depth <= 0 and _ends_argv(later):
                     break
                 depth = max(depth, 0)
-    # A second read, on its own copy of each frame's text; the readings above are
-    # untouched by it, and either one refuses (``_self_unread_mint``).
+    # A second read on its own copy of each frame; either one refuses.
     return _shell_normalizer._unread_mint_in(view, [s for s, _ in _self_frames(view)])
 
 
