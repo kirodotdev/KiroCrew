@@ -81,6 +81,7 @@ def _tool_against(port: int, *, strict: str):
             method="POST",
         )
         try:
+            # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- fixed http://127.0.0.1 test server, only the port and route path vary
             with urllib.request.urlopen(request, timeout=FALLBACK_TIMEOUT_SECS) as resp:
                 return json.loads(resp.read())
         except urllib.error.HTTPError as exc:
