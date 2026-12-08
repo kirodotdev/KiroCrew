@@ -2355,7 +2355,10 @@ no longer destroy older turns.
   when the turn produced a reply, through one rewrite pinned to the transcript
   and slot the Regenerate was authorized against that names the rows it removes
   (`retired_rows`). The variants stashed at the press keep the endpoint's
-  existing cap (`_MAX_VARIANTS`, the newest kept). Each keeps the `mid` of the
+  existing cap (`_MAX_VARIANTS`, the newest kept). They go on the turn's last
+  reply row (a turn that called a tool between two texts leaves one row per
+  text): the next Regenerate stashes them from that row, the version switch
+  finds it and the turn's footer sits on it. Each keeps the `mid` of the
   row it was written as (`variant_from_row`), so that id names the same version
   after the swap moves it into the new reply's list; the discussion card keys
   its sends on it (`grillKey`). A stash of a row that already has versions

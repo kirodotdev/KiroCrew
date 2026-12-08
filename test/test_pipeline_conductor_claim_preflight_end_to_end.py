@@ -32,6 +32,7 @@ from pipeline_conductor_claim_preflight_helpers import (
 )
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 class TestAPartialScanKeepsWhatItConfirmed:
@@ -1218,5 +1219,6 @@ def _git(root: Path, args: list[str]):
         text=True,
         encoding="utf-8",
         errors="replace",
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return done.returncode, (done.stdout or "").strip(), (done.stderr or "").strip()
