@@ -8388,7 +8388,7 @@
       "masked_restored_message": "La tua ultima modifica ripristina una nota la cui credenziale nascosta era già stata eliminata, quindi non è stata salvata. Ripeti l'eliminazione (Ctrl+Maiusc+Z o ⇧⌘Z) per continuare a modificare o ricarica la lavagna.",
       "masked_edited_message": "Una nota con più credenziali nascoste si può modificare solo prima della prima o dopo l'ultima, quindi la tua ultima modifica non è stata salvata. Annullala (Ctrl+Z o ⌘Z) per continuare a modificare o ricarica la lavagna.",
       "masked_refused_message": "La tua ultima modifica tocca una credenziale nascosta in un modo che non si può salvare, quindi non è stata salvata. Annullala (Ctrl+Z o ⌘Z) per continuare a modificare o ricarica la lavagna.",
-      "masked_saved_note": "[REDACTED: credential] nasconde una chiave o una password salvata. Modifica qualsiasi testo intorno e la chiave resta. Elimina il tag per eliminare la chiave.",
+      "masked_saved_note": "[REDACTED: credential] sta per una chiave salvata. Modifica le parole intorno e la chiave resta. Se lo elimini, elimini la chiave.",
       "masked_stale_message": "Un altro dispositivo o scheda ha modificato questa lavagna, e contiene una credenziale nascosta, quindi la tua versione non può essere salvata sopra. Copia prima le tue note modificate, poi ricarica la lavagna per continuare.",
       "custom_colour": "Colore personalizzato",
       "default_colour": "Colore predefinito",

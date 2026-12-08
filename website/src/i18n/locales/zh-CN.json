@@ -8066,7 +8066,7 @@
       "masked_restored_message": "你最近一次更改恢复了一条隐藏凭据已被删除的便签，因此未保存。重做删除（Ctrl+Shift+Z 或 ⇧⌘Z）以继续编辑，或重新加载画布。",
       "masked_edited_message": "含有多个隐藏凭据的便签只能编辑第一个之前或最后一个之后，因此你最近一次更改未保存。撤销它（Ctrl+Z 或 ⌘Z）以继续编辑，或重新加载画布。",
       "masked_refused_message": "你最近一次更改以无法保存的方式改动了隐藏凭据，因此未保存。撤销它（Ctrl+Z 或 ⌘Z）以继续编辑，或重新加载画布。",
-      "masked_saved_note": "[REDACTED: credential] 隐藏了一个已保存的密钥或密码。编辑它周围的任何文字，密钥都会保留。删除该标记即可删除密钥。",
+      "masked_saved_note": "[REDACTED: credential] 代表一个已保存的密钥。编辑它周围的文字，密钥会保留。删除它，密钥也会被删除。",
       "masked_stale_message": "另一台设备或标签页更改了这块画布，其中含有隐藏凭据，因此无法用你的版本覆盖保存。请先复制你编辑过的便签，再重新加载画布继续。",
       "custom_colour": "自定义颜色",
       "default_colour": "默认颜色",

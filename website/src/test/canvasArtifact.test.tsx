@@ -292,7 +292,7 @@ describe('a canvas artifact', () => {
     render(wrap(<CanvasArtifactBody artifact={art(serializeCanvas(masked), { content_redacted: true })} isCurrent />))
     expect(screen.getByTestId('canvas-dock')).toBeTruthy()
     expect(screen.queryByTestId('canvas-readonly-note')).toBeNull()
-    expect(screen.getByTestId('canvas-masked-note')).toHaveTextContent('[REDACTED: credential] hides a saved key or password. Edit any text around it and the key stays. Delete the tag to delete the key.')
+    expect(screen.getByTestId('canvas-masked-note')).toHaveTextContent('[REDACTED: credential] stands for a saved key. Edit the words around it and the key stays. Delete it to delete the key.')
     addSticky()
     await act(async () => { await vi.advanceTimersByTimeAsync(800) })
     expect(updateArtifact).toHaveBeenCalledTimes(1)

@@ -225,7 +225,7 @@ def _origin_unproven(text: str, path: _Path, hidden: dict[_Path, tuple[str, str]
     With no other hidden note there is no value to land under the wrong words, so
     any edit that keeps the placeholder's pairing is allowed. shortcut: an owner who
     cuts or rewords the words next to the placeholder is refused too, and a paste of
-    words no longer than the note's own (or text typed to match another note's longer
+    words of at most the note's own length (or text typed to match another note's longer
     words) is not told apart; upgrade with placeholder identity in the masked read.
     """
     runs, now = _TAG_RE.split(hidden[path][0]), _TAG_RE.split(text)

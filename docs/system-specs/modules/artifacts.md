@@ -2292,7 +2292,7 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   of its own) is refused whenever the pasted words are longer than none. Known
   limits: an edit that cuts or rewords the words next to the placeholder is
   refused in a canvas that hides more than one note, and a paste of words that are
-  no longer than the note's own is not told apart from typing; closing that needs
+  of at most the note's own length is not told apart from typing; closing that needs
   placeholder identity in the masked read. Known limit: a page that
   holds a credential it typed gets 200 when the typed text equals the value
   stored in that slot and 400 otherwise, so a save can confirm a whole-value

@@ -8227,7 +8227,7 @@
       "masked_restored_message": "Deine letzte Änderung bringt eine Notiz zurück, deren verborgene Zugangsdaten bereits gelöscht wurden, deshalb wurde sie nicht gespeichert. Stelle das Löschen wieder her (Strg+Umschalt+Z oder ⇧⌘Z), um weiterzubearbeiten, oder lade den Canvas neu.",
       "masked_edited_message": "Eine Notiz mit mehreren verborgenen Zugangsdaten lässt sich nur vor den ersten oder nach den letzten bearbeiten, deshalb wurde deine letzte Änderung nicht gespeichert. Mach sie rückgängig (Strg+Z oder ⌘Z), um weiterzubearbeiten, oder lade den Canvas neu.",
       "masked_refused_message": "Deine letzte Änderung betrifft verborgene Zugangsdaten auf eine Weise, die sich nicht speichern lässt, deshalb wurde sie nicht gespeichert. Mach sie rückgängig (Strg+Z oder ⌘Z), um weiterzubearbeiten, oder lade den Canvas neu.",
-      "masked_saved_note": "[REDACTED: credential] verbirgt einen gespeicherten Schlüssel oder ein Passwort. Bearbeite beliebigen Text darum herum, dann bleibt der Schlüssel erhalten. Lösche das Tag, um den Schlüssel zu löschen.",
+      "masked_saved_note": "[REDACTED: credential] steht für einen gespeicherten Schlüssel. Bearbeite die Wörter darum herum, dann bleibt der Schlüssel erhalten. Löschst du es, ist der Schlüssel weg.",
       "masked_stale_message": "Ein anderes Gerät oder ein anderer Tab hat diesen Canvas geändert, und er enthält verborgene Zugangsdaten, deshalb kann deine Version nicht darüber gespeichert werden. Kopiere zuerst deine bearbeiteten Notizen und lade den Canvas dann neu, um weiterzuarbeiten.",
       "custom_colour": "Eigene Farbe",
       "default_colour": "Standardfarbe",
