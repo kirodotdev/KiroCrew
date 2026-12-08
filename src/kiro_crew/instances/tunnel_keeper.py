@@ -233,6 +233,17 @@ class PaneForwards:
             )
         )
         self._held[port] = (task, stop)
+        task.add_done_callback(lambda done, p=port: self._ended(p, done))
+
+    def _ended(self, port: int, task: asyncio.Task[None]) -> None:
+        """Forget a forward whose loop died on its own, so a later ``forward`` can rebuild it."""
+        held = self._held.get(port)
+        if held is None or held[0] is not task:
+            return
+        del self._held[port]
+        if not task.cancelled() and task.exception() is not None:
+            logger.warning("pane forward %d ended unexpectedly", port, exc_info=task.exception())
+            self._emit(_PANE_REFUSED.format(label=_pane_label(port), reason="ended unexpectedly"))
 
     def drop(self, port: int) -> None:
         """Stop holding *port*; its forward is torn down by its own loop."""
