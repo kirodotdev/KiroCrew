@@ -650,12 +650,14 @@ _FOLDS: Final[dict[str, _Fold]] = {
         copy_state=_work_copy,
         count_rows=_work_rows,
         count_opaque=_work_opaque,
-        # Three past the base. The state carries ``closed``, ``tombstones`` and
+        # Four past the base. The state carries ``closed``, ``tombstones`` and
         # ``forgotten``, and a closed item past the window leaves ``items``: a
         # savepoint of the shape that holds every item would resume holding them.
         # Each item carries ``pending_since`` and ``pending_wake_at``, which a
-        # savepoint without them would resume short of.
-        state_version=_FOLD_STATE_VERSION_BASE + 3,
+        # savepoint without them would resume short of. And a board-copy ``done``
+        # clears a ``fail`` verdict (``work_vocab.verdict_after_report``), so a
+        # savepoint folded without that rule would resume still holding the ``fail``.
+        state_version=_FOLD_STATE_VERSION_BASE + 4,
     ),
     PANEL_FOLD_NAME: _Fold(
         PANEL_FOLD_NAME,
@@ -704,11 +706,12 @@ _FOLDS: Final[dict[str, _Fold]] = {
         _workstreams_render,
         bind_slot=_workstreams_bind_slot,
         affects=WORKSTREAMS_TYPES,
-        # Four past the base: ``charged`` joined the state, then each item's
+        # Five past the base: ``charged`` joined the state, then each item's
         # ``reason`` and ``answered``, then ``asked``, then ``answered`` came to mean
-        # answered since the newer of the report and the ``ask``; an older savepoint
-        # lacks them or reads the old meaning, so it rebuilds.
-        state_version=_FOLD_STATE_VERSION_BASE + 4,
+        # answered since the newer of the report and the ``ask``, then a board-copy
+        # ``done`` came to clear a ``fail`` verdict; an older savepoint lacks them or
+        # reads the old meaning, so it rebuilds.
+        state_version=_FOLD_STATE_VERSION_BASE + 5,
         copy_state=_workstreams_copy,
         count_rows=_workstreams_rows,
     ),
