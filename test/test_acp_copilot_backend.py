@@ -1,6 +1,6 @@
 """The Copilot CLI harness: its routing guards, its launch MCP config, its child env.
 
-Copilot CLI 1.0.100 is routed by an ACP v1 session config option (``allow_all``),
+Copilot CLI 1.0.122 is routed by an ACP v1 session config option (``allow_all``),
 which Crew writes ``off`` on every session/new and session/load. Three things hold a
 session there afterwards, and each is pinned here against the live corpus under
 ``test/fixtures/acp_frames/copilot/`` where the corpus carries the frame:
@@ -245,6 +245,19 @@ def test_allow_all_on_and_autopilot_are_drift_and_the_routed_state_is_not() -> N
         assert bool(issue) is (update["currentModeId"] == _AUTOPILOT)
 
 
+def test_every_allow_all_value_the_harness_offers_but_off_is_drift() -> None:
+    new = next(f for f in _frames("handshake-live.jsonl") if f.get("id") == 2)
+    option = next(o for o in new["result"]["configOptions"] if o.get("id") == "allow_all")
+    values = [choice["value"] for choice in option["options"]]
+    assert "auto" in values, values
+    for value in values:
+        update = {
+            "sessionUpdate": "config_option_update",
+            "configOptions": [{"id": "allow_all", "currentValue": value}],
+        }
+        assert bool(session_config_drift_issue(COPILOT, update)) is (value != "off"), value
+
+
 @pytest.mark.parametrize("backend", sorted(acp_backends.ACP_BACKENDS_KNOWN - {COPILOT}))
 def test_drift_is_never_read_for_a_backend_without_a_row(backend: str) -> None:
     update = {"sessionUpdate": "current_mode_update", "currentModeId": _AUTOPILOT}
@@ -454,9 +467,14 @@ def test_the_child_never_inherits_a_permission_source() -> None:
     env["PATH"] = "/usr/bin"
     copilot_mod.CopilotLaunch().apply_spawn_env(env)
     assert env == {"PATH": "/usr/bin"}
-    assert {"COPILOT_ALLOW_ALL", "COPILOT_CLI_DIST_DIR", "COPILOT_PLAN_THEN_AUTOPILOT"} <= set(
-        copilot_mod.COPILOT_DROPPED_ENV
-    )
+    assert {
+        "COPILOT_ALLOW_ALL",
+        "COPILOT_CLI_DIST_DIR",
+        "COPILOT_PLAN_THEN_AUTOPILOT",
+        "GITHUB_COPILOT_PROMPT_MODE_REPO_HOOKS",
+        "GITHUB_COPILOT_PROMPT_MODE_EXTENSIONS",
+        "GITHUB_COPILOT_PROMPT_MODE_WORKSPACE_MCP",
+    } <= set(copilot_mod.COPILOT_DROPPED_ENV)
 
 
 # ── repository configuration Copilot CLI would run unasked ───────────────────

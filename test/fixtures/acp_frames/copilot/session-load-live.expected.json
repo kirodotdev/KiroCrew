@@ -19,7 +19,7 @@
         "list": {}
       }
     },
-    "agent_version": "1.0.100",
+    "agent_version": "1.0.122",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -34,63 +34,17 @@
     "action": "update",
     "events": [
       {
+        "diff_path": "/work/copilot-probe/edited.txt",
         "kind": "tool_call",
-        "title": "probe-marker",
+        "raw_tool_params": {
+          "file_text": "kiwi\n",
+          "path": "/work/copilot-probe/edited.txt"
+        },
+        "title": "Creating /work/copilot-probe/edited.txt",
         "tool_call_id": "call-1",
-        "tool_kind": "other",
-        "wire_title": "probe-marker"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "tool_call"
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "tool_result",
-        "tool_call_id": "call-1",
-        "tool_final": true,
-        "tool_output": "PROBE-MARKER-7731",
-        "tool_output_bytes": 17,
-        "tool_output_digest": "e3559d24f5bbd12293cfd016e6c5e783f6257b4746804e44bcfe03c9892e50e4",
-        "tool_status": "completed"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "tool_call_update"
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": "PROBE-MARKER-7731"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "PROBE-MARKER-7731",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "user_message_chunk"
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "tool_call",
-        "title": "apply_patch",
-        "tool_call_id": "call-2",
-        "tool_input": "*** Begin Patch\n*** Add File: edited.txt\n+kiwi\n*** End Patch\n",
+        "tool_input": "--- /work/copilot-probe/edited.txt\n+++ /work/copilot-probe/edited.txt\n@@ -0,0 +1 @@\n+kiwi",
         "tool_kind": "edit",
-        "wire_title": "apply_patch"
+        "wire_title": "Creating /work/copilot-probe/edited.txt"
       }
     ],
     "frame": "session/update",
@@ -101,11 +55,11 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "call-2",
+        "tool_call_id": "call-1",
         "tool_final": true,
-        "tool_output": "{\"content\": \"Added 1 file(s): /work/copilot-probe/edited.txt\", \"detailedContent\": \"\\ndiff --git a/work/copilot-probe/edited.txt b/work/copilot-probe/edited.txt\\ncreate file mode 100644\\nindex 0000000..0000000\\n--- a/dev/null\\n+++ b/work/copilot-probe/edited.txt\\n@@ -1,0 +1,2 @@\\n+kiwi\\n+\\n\\n\"}",
-        "tool_output_bytes": 294,
-        "tool_output_digest": "c17156177db91e42bedf7ebeab4f6f35c615baec34a6f971ada219891782103d",
+        "tool_output": "{\"content\": \"Created file /work/copilot-probe/edited.txt with 5 characters\", \"detailedContent\": \"\\ndiff --git a/work/copilot-probe/edited.txt b/work/copilot-probe/edited.txt\\ncreate file mode 100644\\nindex 0000000..0000000\\n--- a/dev/null\\n+++ b/work/copilot-probe/edited.txt\\n@@ -1,0 +1,1 @@\\n+kiwi\\n\"}",
+        "tool_output_bytes": 303,
+        "tool_output_digest": "dc5fa40d64df48c837af5bee626d0faf86725bd6f32ce7b15a8aeccfb5dac8cf",
         "tool_status": "completed"
       }
     ],
@@ -117,13 +71,14 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "Created `edited.txt` containing `kiwi`."
+        "message_id": "msg-1",
+        "text": "I created `edited.txt` in `/work/copilot-probe` with the word \"kiwi\" in it."
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "Created `edited.txt` containing `kiwi`.",
+      "text": "I created `edited.txt` in `/work/copilot-probe` with the word \"kiwi\" in it.",
       "thinking": false
     }
   },
@@ -155,21 +110,93 @@
         "type": "select"
       },
       {
+        "category": "model",
+        "currentValue": "claude-sonnet-5.5",
+        "description": "The AI model Copilot uses to generate responses.",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "description": "Versatile · Medium cost",
+            "name": "Claude Sonnet 5.5",
+            "value": "claude-sonnet-5.5"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "thought_level",
+        "currentValue": "medium",
+        "description": "How much reasoning the model performs before responding. Higher effort can improve quality at the cost of speed.",
+        "id": "reasoning_effort",
+        "name": "Reasoning Effort",
+        "options": [
+          {
+            "description": "Minimal reasoning before responding.",
+            "name": "low",
+            "value": "low"
+          },
+          {
+            "description": "Balanced reasoning and speed.",
+            "name": "medium",
+            "value": "medium"
+          },
+          {
+            "description": "More thorough reasoning; slower responses.",
+            "name": "high",
+            "value": "high"
+          },
+          {
+            "description": "Extensive reasoning for the hardest problems.",
+            "name": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "description": "Maximum reasoning; slowest but most thorough.",
+            "name": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "currentValue": "default",
+        "description": "The context window available to the model. Larger contexts may cost more.",
+        "id": "contextTier",
+        "name": "Context Size",
+        "options": [
+          {
+            "name": "200K",
+            "value": "default"
+          },
+          {
+            "name": "936K",
+            "value": "long_context"
+          }
+        ],
+        "type": "select"
+      },
+      {
         "category": "permissions",
         "currentValue": "off",
         "description": "Controls whether Copilot prompts for approval before using tools, accessing paths, or fetching URLs.",
         "id": "allow_all",
-        "name": "Allow All",
+        "name": "Permissions",
         "options": [
           {
-            "description": "Automatically approve all tool, path, and URL requests",
-            "name": "On",
-            "value": "on"
+            "description": "Require approval for tool, path, and URL requests",
+            "name": "Manual",
+            "value": "off"
           },
           {
-            "description": "Require approval for tool, path, and URL requests",
-            "name": "Off",
-            "value": "off"
+            "description": "LLM review approves requests it judges safe; prompts otherwise. Not a security boundary.",
+            "name": "Assisted",
+            "value": "auto"
+          },
+          {
+            "description": "Automatically approve all tool, path, and URL requests",
+            "name": "Allow All",
+            "value": "on"
           }
         ],
         "type": "select"
@@ -191,10 +218,16 @@
     "action": "update",
     "events": [],
     "frame": "session/update",
+    "session_update": "config_option_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      14039,
-      272000
+      26446,
+      200000
     ],
     "usage_cost": null
   },
@@ -203,28 +236,14 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "ki"
+        "message_id": "msg-2",
+        "text": "Kiwi."
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "ki",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": "wi"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "wi",
+      "text": "Kiwi.",
       "thinking": false
     }
   },
@@ -232,10 +251,10 @@
     "frame": "response",
     "id": 3,
     "prompt_tokens": [
-      12690,
-      6,
-      12629,
-      58
+      27248,
+      8,
+      27140,
+      104
     ],
     "stop_reason": "end_turn"
   },
@@ -258,10 +277,10 @@
     "frame": "response",
     "id": 4,
     "prompt_tokens": [
-      12690,
-      6,
-      12629,
-      58
+      27248,
+      8,
+      27140,
+      104
     ],
     "stop_reason": "end_turn"
   },

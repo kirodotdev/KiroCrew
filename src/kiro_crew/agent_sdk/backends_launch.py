@@ -182,7 +182,7 @@ class SelfServedLaunch:
 #: are lists read off this release's bundle and fail open on a release that adds an
 #: entry they do not know.
 #: Re-measure against a fresh capture before raising it.
-COPILOT_VERIFIED_VERSION = "1.0.100"
+COPILOT_VERIFIED_VERSION = "1.0.122"
 
 #: The one Strands CLI release Crew's Strands gate is verified on: its
 #: Python-project ACP server forwards a Strands interrupt as
@@ -277,8 +277,9 @@ ACP_BACKEND_LAUNCH: Mapping[str, SelfServedLaunch] = {
     # its built-in GitHub MCP servers, which act with the operator's own GitHub
     # credential and are not projected by Crew, out of the session;
     # ``--disallow-temp-dir`` withdraws the access to the system temp directory it
-    # otherwise grants itself. Both measured on 1.0.100 to leave a session, its
-    # launch MCP mount and its permission requests working.
+    # otherwise grants itself. Both measured on 1.0.122 to leave a session and its
+    # permission requests working, and on 1.0.100 to leave its launch MCP mount
+    # working.
     ACP_BACKEND_COPILOT: SelfServedLaunch(
         label="GitHub Copilot CLI",
         binary="copilot",

@@ -614,7 +614,7 @@ async def _set_effort_config_option(self: AcpProvider, level: str, *, client: An
                 # nothing to set; skip silently rather than reset.
                 logger.debug("adapter rejected %r as unknown; skipping", effort_option)
                 return False
-            if not _is_config_value_rejection(exc, effort_option):
+            if not _is_config_value_rejection(exc, effort_option, self._client.backend):
                 raise  # not a value-rejection — a real failure
             last_exc = exc
             continue

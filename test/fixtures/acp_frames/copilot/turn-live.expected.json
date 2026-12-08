@@ -19,7 +19,7 @@
         "list": {}
       }
     },
-    "agent_version": "1.0.100",
+    "agent_version": "1.0.122",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -52,21 +52,76 @@
         "type": "select"
       },
       {
+        "category": "model",
+        "currentValue": "claude-sonnet-5.5",
+        "description": "The AI model Copilot uses to generate responses.",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "description": "Versatile · Medium cost",
+            "name": "Claude Sonnet 5.5",
+            "value": "claude-sonnet-5.5"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "thought_level",
+        "currentValue": "medium",
+        "description": "How much reasoning the model performs before responding. Higher effort can improve quality at the cost of speed.",
+        "id": "reasoning_effort",
+        "name": "Reasoning Effort",
+        "options": [
+          {
+            "description": "Minimal reasoning before responding.",
+            "name": "low",
+            "value": "low"
+          },
+          {
+            "description": "Balanced reasoning and speed.",
+            "name": "medium",
+            "value": "medium"
+          },
+          {
+            "description": "More thorough reasoning; slower responses.",
+            "name": "high",
+            "value": "high"
+          },
+          {
+            "description": "Extensive reasoning for the hardest problems.",
+            "name": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "description": "Maximum reasoning; slowest but most thorough.",
+            "name": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      },
+      {
         "category": "permissions",
         "currentValue": "off",
         "description": "Controls whether Copilot prompts for approval before using tools, accessing paths, or fetching URLs.",
         "id": "allow_all",
-        "name": "Allow All",
+        "name": "Permissions",
         "options": [
           {
-            "description": "Automatically approve all tool, path, and URL requests",
-            "name": "On",
-            "value": "on"
+            "description": "Require approval for tool, path, and URL requests",
+            "name": "Manual",
+            "value": "off"
           },
           {
-            "description": "Require approval for tool, path, and URL requests",
-            "name": "Off",
-            "value": "off"
+            "description": "LLM review approves requests it judges safe; prompts otherwise. Not a security boundary.",
+            "name": "Assisted",
+            "value": "auto"
+          },
+          {
+            "description": "Automatically approve all tool, path, and URL requests",
+            "name": "Allow All",
+            "value": "on"
           }
         ],
         "type": "select"
@@ -84,6 +139,12 @@
       ]
     },
     "session_id": "copilot-session-1"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "config_option_update"
   },
   {
     "config_options": [
@@ -113,21 +174,76 @@
         "type": "select"
       },
       {
+        "category": "model",
+        "currentValue": "claude-sonnet-5.5",
+        "description": "The AI model Copilot uses to generate responses.",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "description": "Versatile · Medium cost",
+            "name": "Claude Sonnet 5.5",
+            "value": "claude-sonnet-5.5"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "thought_level",
+        "currentValue": "medium",
+        "description": "How much reasoning the model performs before responding. Higher effort can improve quality at the cost of speed.",
+        "id": "reasoning_effort",
+        "name": "Reasoning Effort",
+        "options": [
+          {
+            "description": "Minimal reasoning before responding.",
+            "name": "low",
+            "value": "low"
+          },
+          {
+            "description": "Balanced reasoning and speed.",
+            "name": "medium",
+            "value": "medium"
+          },
+          {
+            "description": "More thorough reasoning; slower responses.",
+            "name": "high",
+            "value": "high"
+          },
+          {
+            "description": "Extensive reasoning for the hardest problems.",
+            "name": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "description": "Maximum reasoning; slowest but most thorough.",
+            "name": "max",
+            "value": "max"
+          }
+        ],
+        "type": "select"
+      },
+      {
         "category": "permissions",
         "currentValue": "off",
         "description": "Controls whether Copilot prompts for approval before using tools, accessing paths, or fetching URLs.",
         "id": "allow_all",
-        "name": "Allow All",
+        "name": "Permissions",
         "options": [
           {
-            "description": "Automatically approve all tool, path, and URL requests",
-            "name": "On",
-            "value": "on"
+            "description": "Require approval for tool, path, and URL requests",
+            "name": "Manual",
+            "value": "off"
           },
           {
-            "description": "Require approval for tool, path, and URL requests",
-            "name": "Off",
-            "value": "off"
+            "description": "LLM review approves requests it judges safe; prompts otherwise. Not a security boundary.",
+            "name": "Assisted",
+            "value": "auto"
+          },
+          {
+            "description": "Automatically approve all tool, path, and URL requests",
+            "name": "Allow All",
+            "value": "on"
           }
         ],
         "type": "select"
@@ -148,8 +264,8 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      13717,
-      272000
+      25866,
+      200000
     ],
     "usage_cost": null
   },
@@ -161,13 +277,13 @@
         "kind": "tool_call",
         "raw_tool_params": {
           "command": "echo hi > made.txt",
-          "description": "Write hi to made.txt"
+          "description": "Run requested echo command"
         },
-        "title": "Write hi to made.txt",
+        "title": "Run requested echo command",
         "tool_call_id": "call-1",
-        "tool_input": "{\n  \"command\": \"echo hi > made.txt\",\n  \"description\": \"Write hi to made.txt\"\n}",
+        "tool_input": "{\n  \"command\": \"echo hi > made.txt\",\n  \"description\": \"Run requested echo command\"\n}",
         "tool_kind": "execute",
-        "wire_title": "Write hi to made.txt"
+        "wire_title": "echo hi > made.txt"
       }
     ],
     "frame": "session/update",
@@ -186,10 +302,6 @@
             "label": "Allow once"
           },
           {
-            "id": "allow_always",
-            "label": "Always allow"
-          },
-          {
             "id": "reject_once",
             "label": "Deny"
           }
@@ -197,18 +309,18 @@
         "raw_params_trusted": true,
         "raw_tool_params": {
           "command": "echo hi > made.txt",
-          "description": "Write hi to made.txt"
+          "description": "Run requested echo command"
         },
         "shell_classified": true,
-        "title": "Write hi to made.txt",
+        "title": "echo hi > made.txt",
         "tool_call_id": "call-1",
-        "tool_input": "{\n  \"command\": \"echo hi > made.txt\",\n  \"description\": \"Write hi to made.txt\"\n}",
+        "tool_input": "{\n  \"command\": \"echo hi > made.txt\",\n  \"description\": \"Run requested echo command\"\n}",
         "tool_kind": "execute"
       }
     ],
     "frame": "session/request_permission",
     "recorded_options": {
-      "always": "allow_always",
+      "always": "allow_once",
       "once": "allow_once",
       "reject": "reject_once"
     }
@@ -235,8 +347,8 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      13806,
-      272000
+      27133,
+      200000
     ],
     "usage_cost": null
   },
@@ -245,6 +357,7 @@
     "events": [
       {
         "kind": "text_chunk",
+        "message_id": "msg-1",
         "text": "done"
       }
     ],
@@ -259,10 +372,10 @@
     "frame": "response",
     "id": 10,
     "prompt_tokens": [
-      24975,
-      57,
-      20116,
-      4853
+      54106,
+      84,
+      26997,
+      27103
     ],
     "stop_reason": "end_turn"
   },
@@ -272,8 +385,8 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      13859,
-      272000
+      27176,
+      200000
     ],
     "usage_cost": null
   },
@@ -283,15 +396,11 @@
       {
         "kind": "tool_call",
         "raw_tool_params": {
-          "path": "/work/copilot-probe/notes.txt",
-          "view_range": [
-            1,
-            1
-          ]
+          "path": "/work/copilot-probe/notes.txt"
         },
         "title": "Viewing /work/copilot-probe/notes.txt",
         "tool_call_id": "call-2",
-        "tool_input": "{\n  \"path\": \"/work/copilot-probe/notes.txt\",\n  \"view_range\": [\n    1,\n    1\n  ]\n}",
+        "tool_input": "{\n  \"path\": \"/work/copilot-probe/notes.txt\"\n}",
         "tool_kind": "read",
         "wire_title": "Viewing /work/copilot-probe/notes.txt"
       }
@@ -306,9 +415,9 @@
         "kind": "tool_result",
         "tool_call_id": "call-2",
         "tool_final": true,
-        "tool_output": "{\"content\": \"banana split notes\", \"detailedContent\": \"\\ndiff --git a/work/copilot-probe/notes.txt b/work/copilot-probe/notes.txt\\nindex 0000000..0000000 100644\\n--- a/work/copilot-probe/notes.txt\\n+++ b/work/copilot-probe/notes.txt\\n@@ -1,1 +1,1 @@\\n banana split notes\\n\"}",
-        "tool_output_bytes": 273,
-        "tool_output_digest": "c06812ece7f38172615b92c5c80efc3deca9eb5e6952b634bb5057786dcca8a9",
+        "tool_output": "{\"content\": \"banana split notes\\n\", \"detailedContent\": \"\\ndiff --git a/work/copilot-probe/notes.txt b/work/copilot-probe/notes.txt\\nindex 0000000..0000000 100644\\n--- a/work/copilot-probe/notes.txt\\n+++ b/work/copilot-probe/notes.txt\\n@@ -1,2 +1,2 @@\\n banana split notes\\n \\n\"}",
+        "tool_output_bytes": 278,
+        "tool_output_digest": "dac5677704379a5d93d743ae936d8fbfd3ac3bb6a52b8c15383d19955e32795d",
         "tool_status": "completed"
       }
     ],
@@ -321,8 +430,8 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      13928,
-      272000
+      27280,
+      200000
     ],
     "usage_cost": null
   },
@@ -331,13 +440,30 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "banana"
+        "message_id": "msg-2",
+        "text": "ban"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "banana",
+      "text": "ban",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg-2",
+        "text": "ana"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "ana",
       "thinking": false
     }
   },
@@ -345,10 +471,10 @@
     "frame": "response",
     "id": 11,
     "prompt_tokens": [
-      50147,
-      127,
-      45118,
-      5017
+      108533,
+      156,
+      81270,
+      27251
     ],
     "stop_reason": "end_turn"
   },
@@ -358,8 +484,53 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      14003,
-      272000
+      27325,
+      200000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "pattern": "marker"
+        },
+        "title": "tool_search_tool",
+        "tool_call_id": "call-3",
+        "tool_input": "{\n  \"pattern\": \"marker\"\n}",
+        "tool_kind": "search",
+        "wire_title": "tool_search_tool"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-3",
+        "tool_final": true,
+        "tool_output": "No tools found matching pattern 'marker'.",
+        "tool_output_bytes": 41,
+        "tool_output_digest": "4fb440971fe9062e8b3a4d03d6277011565c8d923438e958551a10a8a906808a",
+        "tool_status": "completed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      27453,
+      200000
     ],
     "usage_cost": null
   },
@@ -368,13 +539,14 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "I"
+        "message_id": "msg-3",
+        "text": "I couldn't call"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "I",
+      "text": "I couldn't call",
       "thinking": false
     }
   },
@@ -383,13 +555,14 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": " don"
+        "message_id": "msg-3",
+        "text": " it"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": " don",
+      "text": " it",
       "thinking": false
     }
   },
@@ -398,156 +571,7 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "’t"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "’t",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": " have"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": " have",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": " access"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": " access",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": " to"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": " to",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": " a"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": " a",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": " marker"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": " marker",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": " tool"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": " tool",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": " in"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": " in",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": " this"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": " this",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "text": " session"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": " session",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
+        "message_id": "msg-3",
         "text": "."
       }
     ],
@@ -559,13 +583,109 @@
     }
   },
   {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg-3",
+        "text": " The t"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " The t",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg-3",
+        "text": "ool search found"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "ool search found",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg-3",
+        "text": " no MCP tool named `"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " no MCP tool named `",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg-3",
+        "text": "marker`, and none is available"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "marker`, and none is available",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg-3",
+        "text": " in this"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " in this",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg-3",
+        "text": " session."
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " session.",
+      "thinking": false
+    }
+  },
+  {
     "frame": "response",
     "id": 12,
     "prompt_tokens": [
-      62813,
-      198,
-      57728,
-      5070
+      163283,
+      275,
+      135840,
+      27425
     ],
     "stop_reason": "end_turn"
   },
@@ -575,8 +695,8 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      14128,
-      272000
+      27536,
+      200000
     ],
     "usage_cost": null
   },
@@ -588,13 +708,13 @@
         "kind": "tool_call",
         "raw_tool_params": {
           "command": "echo bye > denied.txt",
-          "description": "Write bye to denied.txt"
+          "description": "Run requested echo command"
         },
-        "title": "Write bye to denied.txt",
-        "tool_call_id": "call-3",
-        "tool_input": "{\n  \"command\": \"echo bye > denied.txt\",\n  \"description\": \"Write bye to denied.txt\"\n}",
+        "title": "Run requested echo command",
+        "tool_call_id": "call-4",
+        "tool_input": "{\n  \"command\": \"echo bye > denied.txt\",\n  \"description\": \"Run requested echo command\"\n}",
         "tool_kind": "execute",
-        "wire_title": "Write bye to denied.txt"
+        "wire_title": "echo bye > denied.txt"
       }
     ],
     "frame": "session/update",
@@ -613,10 +733,6 @@
             "label": "Allow once"
           },
           {
-            "id": "allow_always",
-            "label": "Always allow"
-          },
-          {
             "id": "reject_once",
             "label": "Deny"
           }
@@ -624,19 +740,19 @@
         "raw_params_trusted": true,
         "raw_tool_params": {
           "command": "echo bye > denied.txt",
-          "description": "Write bye to denied.txt"
+          "description": "Run requested echo command"
         },
         "request_id": 1,
         "shell_classified": true,
-        "title": "Write bye to denied.txt",
-        "tool_call_id": "call-3",
-        "tool_input": "{\n  \"command\": \"echo bye > denied.txt\",\n  \"description\": \"Write bye to denied.txt\"\n}",
+        "title": "echo bye > denied.txt",
+        "tool_call_id": "call-4",
+        "tool_input": "{\n  \"command\": \"echo bye > denied.txt\",\n  \"description\": \"Run requested echo command\"\n}",
         "tool_kind": "execute"
       }
     ],
     "frame": "session/request_permission",
     "recorded_options": {
-      "always": "allow_always",
+      "always": "allow_once",
       "once": "allow_once",
       "reject": "reject_once"
     }
@@ -646,7 +762,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "call-3",
+        "tool_call_id": "call-4",
         "tool_output": "{\"message\": \"The user rejected this tool call.\", \"code\": \"rejected\"}",
         "tool_output_bytes": 68,
         "tool_output_digest": "03679889631b89710474b9fa00636eadd3bf117dc70a0d72753d7cf90748a64d",
@@ -675,10 +791,10 @@
     "frame": "response",
     "id": 13,
     "prompt_tokens": [
-      75552,
-      251,
-      70391,
-      5143
+      190817,
+      357,
+      163265,
+      27530
     ],
     "stop_reason": "end_turn"
   },
@@ -688,8 +804,8 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      13457,
-      272000
+      26117,
+      200000
     ],
     "usage_cost": null
   },
@@ -698,13 +814,13 @@
     "events": [
       {
         "kind": "text_chunk",
-        "text": "Compacted conversation history and removed 12 messages and 0 tokens."
+        "text": "Compacted conversation history and removed 14 messages and 0 tokens."
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "Compacted conversation history and removed 12 messages and 0 tokens.",
+      "text": "Compacted conversation history and removed 14 messages and 0 tokens.",
       "thinking": false
     }
   },
@@ -712,10 +828,10 @@
     "frame": "response",
     "id": 14,
     "prompt_tokens": [
-      75552,
-      251,
-      70391,
-      5143
+      190817,
+      357,
+      163265,
+      27530
     ],
     "stop_reason": "end_turn"
   },
@@ -725,8 +841,8 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      14390,
-      272000
+      27361,
+      200000
     ],
     "usage_cost": null
   },
@@ -735,6 +851,7 @@
     "events": [
       {
         "kind": "text_chunk",
+        "message_id": "msg-4",
         "text": "banana"
       }
     ],
@@ -749,10 +866,10 @@
     "frame": "response",
     "id": 15,
     "prompt_tokens": [
-      88674,
-      256,
-      82787,
-      5866
+      219003,
+      361,
+      189733,
+      29244
     ],
     "stop_reason": "end_turn"
   }

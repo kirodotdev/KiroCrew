@@ -64,15 +64,16 @@ logger = logging.getLogger("kiro_crew.agent_sdk.backends")
 # the value is passed through exactly as advertised rather than parsed. That is what
 # ``ACP_BACKENDS_ADVERTISED_MODEL_SELECTION`` membership is for.
 #
-# ``ACP_BACKEND_COPILOT`` is a member on the Copilot CLI 1.0.107 capture
-# (``test/fixtures/acp_frames/copilot/model-effort.jsonl``), taken on an
+# ``ACP_BACKEND_COPILOT`` is a member on the Copilot CLI 1.0.122 capture
+# (``test/fixtures/acp_frames/copilot/model-effort-live.jsonl``), taken on an
 # account whose plan offers model choice: ``session/new`` advertises a ``model``
 # select (category ``model``) whose ``currentValue`` matches ``models.currentModelId``,
 # and a ``model`` write answers with the switched select. Its ``-32602`` reads as a
 # value refusal (``handshake-live.jsonl``: a refused ``allow_all`` value), and an
 # unknown option id answers "Unknown config option", so a session on a plan with
-# only ``auto`` -- whose ``session/new`` advertises no ``model`` select, as every
-# 1.0.100 capture beside it shows -- keeps its default when a pin is inherited.
+# only ``auto`` -- whose ``session/new`` advertises no ``model`` select, as the
+# 1.0.100 ``mcp-stdio-mount-live.jsonl`` capture shows -- keeps its default when a
+# pin is inherited.
 ACP_BACKENDS_MODEL_VIA_CONFIG_OPTION = frozenset(
     {
         ACP_BACKEND_CLAUDE,
@@ -110,12 +111,11 @@ def model_refusal_phrase(backend: str) -> str:
 
 
 #: How a member of the effort channel below says the CURRENT MODEL takes no effort
-#: level, where the session advertises the option anyway. Copilot CLI 1.0.107 serves
-#: its ``reasoning_effort`` select on every session but answers a write on a model
-#: without that setting with ``-32603`` "Request session.model.setReasoningEffort
-#: failed with message: This model does not support reasoning_effort configuration."
-#: (``test/fixtures/acp_frames/copilot/model-effort.jsonl``). That is neither an
-#: unknown option nor a refused value, so no lower level can succeed either.
+#: level. Copilot CLI 1.0.122 answers an effort write on such a model (``auto``)
+#: with ``-32602`` "This model does not support reasoning_effort configuration."
+#: (``test/fixtures/acp_frames/copilot/model-effort-live.jsonl``). That is neither
+#: an unknown option nor a refused value, so no lower level can succeed either;
+#: ``_is_config_value_rejection`` reads this text before the bare code.
 _EFFORT_MODEL_REFUSAL_PHRASE_BY_BACKEND: Mapping[str, str] = {
     ACP_BACKEND_COPILOT: "does not support reasoning_effort configuration",
 }
@@ -202,13 +202,15 @@ def effort_refused_by_model(backend: str, exc: BaseException) -> bool:
 # ``xiaomi/mimo-v2.6-flash/low`` beside ``xiaomi/mimo-v2.6-flash``), so the level is
 # chosen with the model and there is no separate option for this channel to write.
 # copilot IS a member, under ``reasoning_effort`` (category ``thought_level``),
-# offering low, medium, high, xhigh and max, on the Copilot CLI 1.0.107 capture
-# (``test/fixtures/acp_frames/copilot/model-effort.jsonl``). The
-# select is advertised on every session, but the setting is PER MODEL: on the
-# starting model a write answers ``-32603`` "This model does not support
-# reasoning_effort configuration" (``effort_refused_by_model``), and after a model
-# switch a write of ``high`` reads back as ``high``. A session on a plan with only
-# ``auto`` advertises no such select (the 1.0.100 captures), so it writes nothing.
+# offering low, medium, high, xhigh and max, on the Copilot CLI 1.0.122 capture
+# (``test/fixtures/acp_frames/copilot/model-effort-live.jsonl``). The setting is
+# PER MODEL: ``session/new`` and a switch onto a model that has it advertise the
+# select, and a write of ``high`` there reads back as ``high``; the answer to a
+# switch onto ``auto`` carries no such select, and a write there answers ``-32602``
+# "This model does not support reasoning_effort configuration"
+# (``effort_refused_by_model``). A session on a plan with only ``auto`` advertises
+# no such select (the 1.0.100 ``mcp-stdio-mount-live.jsonl`` capture), so it writes
+# nothing.
 ACP_BACKENDS_EFFORT_VIA_CONFIG_OPTION = frozenset(
     {
         ACP_BACKEND_CLAUDE,
@@ -550,8 +552,8 @@ def effort_config_option_clear_value(backend: str) -> str | None:
 # from kiro-cli's ``--list-models`` catalog, which names models this harness does not
 # serve, so membership is what makes ``GET /api/models`` answer from copilot's own
 # namespace -- ``auto`` alone until a session advertises more, which a session on a
-# plan with model choice does: on Copilot CLI 1.0.107 ``session/new`` carries a
-# ``models`` block and a ``model`` select (``copilot/model-effort.jsonl``).
+# plan with model choice does: on Copilot CLI 1.0.122 ``session/new`` carries a
+# ``models`` block and a ``model`` select (``copilot/model-effort-live.jsonl``).
 ACP_BACKENDS_ADVERTISED_MODEL_SELECTION = frozenset(
     {
         ACP_BACKEND_CLAUDE,

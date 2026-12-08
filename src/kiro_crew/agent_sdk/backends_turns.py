@@ -342,11 +342,12 @@ ACP_BACKENDS_STEER_RETRACT = frozenset({ACP_BACKEND_KIRO})
 # ``session/prompt`` with ``rawOutput`` ``preTokens`` 31818 -> ``postTokens`` 2685,
 # then ``end_turn`` with no status frame. The next ordinary turn read 14270.
 #
-# copilot is a member on a LIVE drive against Copilot CLI 1.0.100. Over three large
-# turns its ``usage_update.used`` climbed 22058 -> 30579 -> 39041. A ``/compact``
-# prompt then answered its own ``Compacted conversation history ...`` chunk, read
-# ``used: 19913`` and returned ``stopReason: end_turn`` with no status frame after
-# it, and the next ORDINARY turn read 20843, below the pre-compact peak
+# copilot is a member on a LIVE drive against Copilot CLI 1.0.122. Over three large
+# turns its ``usage_update.used`` climbed 37705 -> 50756 -> 62664. A ``/compact``
+# prompt then answered its own ``Compacted conversation history ...`` chunk and
+# returned ``stopReason: end_turn`` with no status frame after it; its one
+# ``usage_update``, ``used: 37593``, arrived after that ``end_turn``. The next
+# ORDINARY turn read 38840, below the pre-compact peak
 # (``test/fixtures/acp_frames/copilot/compact-live.jsonl``). ``compact`` is in its
 # ``available_commands_update`` and in ``ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST``, so
 # the prompt guard lets it through.
@@ -458,8 +459,8 @@ ACP_BACKENDS_CONTEXT_RECYCLE = frozenset({ACP_BACKEND_DEEPSEEK})
 # after it, so awaiting one would strand the waiter: claude; codex, whose completed
 # compaction ``tool_call_update`` arrives BEFORE the ``session/prompt`` response;
 # opencode, which sends no status frame at all; goose (``Compaction complete``
-# chunk); pi (``Compaction completed`` chunk); copilot, whose chunk and
-# ``usage_update`` land before its ``end_turn``; mimocode, whose turn streams the
+# chunk); pi (``Compaction completed`` chunk); copilot, whose chunk lands before its
+# ``end_turn`` and whose ``usage_update`` follows it; mimocode, whose turn streams the
 # summary and ends ``end_turn`` (``test/fixtures/acp_frames/mimocode/compact-live.jsonl``).
 ACP_BACKENDS_INLINE_COMPACTION = frozenset(
     {

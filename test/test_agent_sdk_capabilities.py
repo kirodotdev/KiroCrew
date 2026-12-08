@@ -708,7 +708,7 @@ def test_honor_zero_tool_ban_membership_matches_the_rule() -> None:
     from kiro_crew.providers.mirrors.registry import MIRRORS, ProjectionKind, projection_for
 
     # A fourth fact the three above assume: the harness asks about EVERY call, so
-    # ``_deny_zero_tools`` sees each one. Copilot CLI 1.0.100 reads a file inside the
+    # ``_deny_zero_tools`` sees each one. Copilot CLI 1.0.122 reads a file inside the
     # session's own directory without asking (measured, see the set's comment), so a
     # total ban cannot be honoured there even though the three facts hold.
     # Antigravity ACP 1.4.4 ran every file read of a signed-in turn without asking
