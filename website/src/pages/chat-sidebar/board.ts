@@ -18,7 +18,7 @@ import { useDocumentImeLatch } from '../../hooks/useImeGuard'
 import { errMessage } from '../../utils/thunkError'
 import { i18nT } from '../../i18n/t'
 import { SESSION_LANES, inferLane, type LaneExtras } from '../chat/sessionLane'
-import { normalizeRunSessionKey } from '../../components/workflows/runModel'
+import { slotRunKeys } from '../../components/workflows/runModel'
 import type { Slot } from './types'
 import { loadBoardFolderCollapse, boardCollapseKey, persistBoardOverride, clearFolderOverrides, persistClearFolderOverrides } from '../../utils/boardFolderCollapse'
 
@@ -378,7 +378,7 @@ export function crewLaneSets(slots: readonly CrewLaneRow[], now: number): { busy
   return { busy, open, stalled, person, approval }
 }
 
-export function laneExtrasFor(slotKey: string, sig: LaneSignals): LaneExtras {
+export function laneExtrasFor(slotKey: string, sig: LaneSignals, linkedSessionKey?: string | null): LaneExtras {
   // Clamped against the running count exactly as the row status chain does:
   // an approval count above the live agent count is stale, and unclamped it
   // would pin an otherwise-idle session to Needs Approval indefinitely.
@@ -389,7 +389,7 @@ export function laneExtrasFor(slotKey: string, sig: LaneSignals): LaneExtras {
   // too, or a session renders a workflow spinner while sitting in Idle.
   return {
     subagentAwaiting: Math.min(sig.subagentApprovalCounts[slotKey] || 0, running),
-    workflowActive: sig.workflowActiveSet.has(normalizeRunSessionKey(slotKey)),
+    workflowActive: slotRunKeys(slotKey, linkedSessionKey).some(k => sig.workflowActiveSet.has(k)),
     goalLoopActive: sig.automationRunningSet.has(slotKey),
     detailedSubagentsRunning: running > 0,
     crewBusy: !!sig.crewBusySet?.has(slotKey),
@@ -423,7 +423,7 @@ export function useColumnMatches({ subagentStartedCounts, subagentApprovalCounts
       if (!col.state_key) return false
       return inferLane(slot, laneExtrasFor(slot.key, {
         subagentStartedCounts, subagentApprovalCounts, workflowActiveSet, automationRunningSet, crewBusySet, crewOpenSet, crewStalledSet, crewPersonSet, crewApprovalSet,
-      })) === col.state_key
+      }, slot.linked_session_key)) === col.state_key
     }
     const slotTags = slot.tags || []
     if (!col.tag_ids || col.tag_ids.length === 0) {

@@ -64,6 +64,10 @@ export interface Slot {
    *  `sessionRowIdentity` falls back to the bare `key`. Never parse it to recover
    *  the local slot key — read `key`. */
   row_identity?: string
+  /** The session this tab's turns run on when it is not `dashboard:<key>` (a cron
+   *  tab on `cron:<id>`, a channel-born tab on `slack:<ts>`); its workflow runs
+   *  carry this key. */
+  linked_session_key?: string
   peer_name?: string
   /** A peer row's folder in the PEER's own tree (`InstanceSessionRow`); read
    *  only by the crew group's spaces, never as a local `folder_id`. */

@@ -3,6 +3,7 @@ import { render, screen, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider, useSelector } from 'react-redux'
 import { configureStore } from '@reduxjs/toolkit'
+import dashboardReducer from '../store/dashboardSlice'
 import chatReducer, { setActiveSlot, sseChatMessage, sseSubagentPending, resolveApprovalRow } from '../store/chatSlice'
 import type { RootState } from '../store'
 import { permissionRowTarget } from '../types/approvalTarget'
@@ -36,7 +37,7 @@ vi.mock('../api/client', async importOriginal => ({
 const APPROVAL_META = { approval_id: 'ap-1', mid: 'mid-1', tool_input: '{"command":"ls /tmp"}', tool_call_id: 'tc-1' }
 
 function makeStore() {
-  const store = configureStore({ reducer: { chat: chatReducer } })
+  const store = configureStore({ reducer: { chat: chatReducer, dashboard: dashboardReducer } })
   store.dispatch(setActiveSlot('slot-a'))
   store.dispatch(sseChatMessage({ slot: 'slot-a', role: 'user', content: 'list files', meta: { mid: 'mid-0' } }))
   return store

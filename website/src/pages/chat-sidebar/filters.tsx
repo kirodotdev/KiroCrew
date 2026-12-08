@@ -12,7 +12,7 @@ import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { previewFlagsLocked } from '../../utils/previewFlags'
 import { selectSidebarWorkflowActiveKeys, selectSidebarAutomationRunningKeys, selectSidebarStartedSubagentCounts, selectSidebarSubagentCounts, selectSidebarApprovalCounts } from '../../store/chatSlice'
 import { decomposeRecentWindow, type RecentUnit, clampRecentAmount, customRecentWindowMs, recentTickIntervalMs, isWithinRecentWindow } from '../recentWindow'
-import { normalizeRunSessionKey } from '../../components/workflows/runModel'
+import { slotRunKeys } from '../../components/workflows/runModel'
 import { slotActivityTs } from '../chat/sessionOrder'
 import { decideUnreadDrain } from '../unreadDrain'
 import { selectUnread, useRowStatusSelect } from './rowStatus'
@@ -398,7 +398,7 @@ export function useSessionStatusFilters({ activeFilters, pausedFilters, enableFi
   // arrays): a mid-loop cycle-count bump or a workflow phase update re-renders
   // one row, never the whole sidebar.
   // Keys are NORMALIZED session keys (normalizeRunSessionKey) — membership
-  // tests must normalize the slot key the same way.
+  // tests look a slot up by `slotRunKeys`, which normalizes the same way.
   const workflowActiveKeys = useAppSelector(selectSidebarWorkflowActiveKeys, shallowEqual)
   const workflowActiveSet = useMemo(() => new Set(workflowActiveKeys), [workflowActiveKeys])
   // As above, the shell needs only active automation membership. A probe count
@@ -497,7 +497,7 @@ export function useSessionStatusFilters({ activeFilters, pausedFilters, enableFi
       const automationRunning = automationRunningSet.has(s.key)
       const subagentsWorking = (subagentStartedCounts[s.key] || 0) - (subagentApprovalCounts[s.key] || 0) > 0
       if (s.running
-        || workflowActiveSet.has(normalizeRunSessionKey(s.key))
+        || slotRunKeys(s.key, s.linked_session_key).some(k => workflowActiveSet.has(k))
         || automationRunning
         || subagentsWorking) out.add(s.key)
     }

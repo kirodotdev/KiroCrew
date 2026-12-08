@@ -138,9 +138,18 @@ export function groupByPhase(events: WfEvent[]): PhaseGroup[] {
  * slot key). A run with NO session_key (UI-launched, no chat link) belongs to no
  * chat slot and is shown only in the standalone Workflows tab — never pinned to a
  * chat. This is what keeps an active run in ITS chat, not every open chat.
+ *
+ * A slot whose turns run on a linked session (a cron tab `cron-<id>` on
+ * `cron:<id>`, a channel-born tab on `slack:<ts>`) tags its runs with that key,
+ * so pass the slot row's `linked_session_key` to match it too.
  */
-export function runBelongsToSlot(sessionKey: string | undefined | null, slotKey: string | undefined | null): boolean {
+export function runBelongsToSlot(
+  sessionKey: string | undefined | null,
+  slotKey: string | undefined | null,
+  linkedSessionKey?: string | null,
+): boolean {
   if (!sessionKey || !slotKey) return false
+  if (linkedSessionKey && normalizeRunSessionKey(sessionKey) === normalizeRunSessionKey(linkedSessionKey)) return true
   if (sessionKey === slotKey) return true
   if (sessionKey === `dashboard:${slotKey}`) return true
   // Tolerate a leading "dashboard:" / "dashboard_" prefix on either side.
@@ -156,6 +165,16 @@ export function runBelongsToSlot(sessionKey: string | undefined | null, slotKey:
  *  key form) prefix. */
 export function normalizeRunSessionKey(s: string): string {
   return s.replace(/^dashboard[:_]/, '')
+}
+
+/** The normalized keys a slot's runs are filed under in a map built with
+ *  `normalizeRunSessionKey`: the slot's own key and, for a tab whose turns run
+ *  on a linked session, that key too. Matches the pairs `runBelongsToSlot`
+ *  accepts when given the same `linkedSessionKey`. */
+export function slotRunKeys(slotKey: string, linkedSessionKey?: string | null): string[] {
+  const own = normalizeRunSessionKey(slotKey)
+  const linked = linkedSessionKey ? normalizeRunSessionKey(linkedSessionKey) : ''
+  return linked && linked !== own ? [own, linked] : [own]
 }
 
 /** Latest budget snapshot from the stream, if any. */

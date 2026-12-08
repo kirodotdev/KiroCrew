@@ -69,6 +69,8 @@ export interface BroadcastSlot {
   peer_id?: string
   /** `remote` marks a relay archive, which refuses every send. */
   executor?: string
+  /** The session the row's turns run on, when not its own (a cron or channel tab). */
+  linked_session_key?: string
 }
 
 /** How a row receives the message, matching what `/api/chat` does with it:

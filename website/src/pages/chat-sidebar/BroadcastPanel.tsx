@@ -112,7 +112,7 @@ export default function BroadcastPanel({ slots: rowSlots, folders, tags, agents,
   const slots = useMemo(() => withLiveLastTs(rowSlots, lastTsOverlay), [rowSlots, lastTsOverlay])
   const now = Date.now()
   const isCrewmate = (s: BroadcastSlot) => isCrewmateChat(s.agent_kind, s.agent ?? '', agents)
-  const extrasFor = (s: BroadcastSlot) => laneExtrasFor(s.key, signals)
+  const extrasFor = (s: BroadcastSlot) => laneExtrasFor(s.key, signals, s.linked_session_key)
   const ctx = { folders, now, isCrewmate, extrasFor }
 
   const [message, setMessage] = useState('')

@@ -6,7 +6,7 @@ import { useMemo, type MutableRefObject } from 'react'
 import type { QueryClient } from '@tanstack/react-query'
 import { store, type AppDispatch } from '../../store'
 import { markSlotUnread } from '../../store/dashboardSlice'
-import { setSlotStatusDetail, refreshSlot, warmSlotCache, selectSidebarSubagentCounts, selectSidebarWorkflowActive, selectSidebarAutomationRunningKeys } from '../../store/chatSlice'
+import { setSlotStatusDetail, refreshSlot, warmSlotCache, selectSidebarSubagentCounts, selectSlotWorkflowActive, selectSidebarAutomationRunningKeys } from '../../store/chatSlice'
 import { dispatchMcNotification, APPROVAL_KIND, TURN_DONE_KIND, shouldChimeOnTurnDone } from '../notificationEvent'
 import { shouldNotifyOnChatComplete } from '../chatCompleteNotify'
 import { appsMutingSessions, isSlotMuted } from '../sessionMute'
@@ -14,7 +14,6 @@ import { takeTurnErrored } from '../turnError'
 import { isMemberThreadSlot, takeMemberThreadSpoke } from '../unreadOnAttention'
 import { postNativeNotification } from '../../lib/nativeNotify'
 import { isSoundMuted, loadSoundSettings } from '../useNotificationSound'
-import { normalizeRunSessionKey } from '../../components/workflows/runModel'
 import { dashboardAutomationSlotKey } from '../../monitoring/automation'
 import { i18nT } from '../../i18n/t'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
@@ -73,11 +72,7 @@ export function useTurnCompletion({ dispatch, queryClient, reconnectingRef }: Tu
           data.slot,
           appsMutingSessions(queryClient.getQueryData(['kirocrewConfig'])),
         )
-        const workflows = selectSidebarWorkflowActive(soundState)
-        const workflowActive = !!(
-          workflows[normalizeRunSessionKey(data.slot)]
-          || (soundSlot?.linked_session_key && workflows[normalizeRunSessionKey(soundSlot.linked_session_key)])
-        )
+        const workflowActive = !!selectSlotWorkflowActive(soundState, data.slot)
         const continuing = data.continuing ?? !!(
           workflowActive
           || selectSidebarSubagentCounts(soundState)[data.slot]

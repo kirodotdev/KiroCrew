@@ -4,7 +4,8 @@
 import { createSelector, type PayloadAction } from '@reduxjs/toolkit'
 import type { RootState } from '../index'
 import type { WorkflowRunSummary } from '../../types'
-import { normalizeRunSessionKey } from '../../components/workflows/runModel'
+import { normalizeRunSessionKey, slotRunKeys } from '../../components/workflows/runModel'
+import { slotRowByKey } from '../slotIndex'
 import type { ChatState, WorkflowRunProgress } from './state'
 import { isUnsafeKey, safeKey, workflowText } from './wire'
 
@@ -52,6 +53,15 @@ export const selectSidebarWorkflowActive = createSelector(
     return active
   },
 )
+
+/** One slot's entry of `selectSidebarWorkflowActive`: filed under its own key
+ *  or, for a tab whose turns run on a linked session (a cron or channel tab),
+ *  under that key. */
+export function selectSlotWorkflowActive(state: RootState, slotKey: string) {
+  const active = selectSidebarWorkflowActive(state)
+  const linked = slotKey ? slotRowByKey(state.dashboard.slots, slotKey)?.linked_session_key : undefined
+  return slotRunKeys(slotKey, linked).map(k => active[k]).find(Boolean)
+}
 
 /** Just the keys of `selectSidebarWorkflowActive` — the sidebar shell's
  *  presence signal (the In-progress filter and the board's state lanes need

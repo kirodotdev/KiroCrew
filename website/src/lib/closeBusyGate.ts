@@ -2,12 +2,11 @@ import type { RootState } from '../store'
 import {
   selectSidebarStartedSubagentCounts,
   selectSidebarApprovalCounts,
-  selectSidebarWorkflowActive,
+  selectSlotWorkflowActive,
   selectSidebarAutomationRunningKeys,
 } from '../store/chatSlice'
 import { isAutomationRunning } from '../monitoring/automation'
 import { hasLiveSessionWork } from '../pages/chat/sessionLane'
-import { normalizeRunSessionKey } from '../components/workflows/runModel'
 import { slotRowByKey } from '../store/slotIndex'
 
 /**
@@ -68,7 +67,7 @@ export function closeBusyReasons(state: RootState, slotKey: string): CloseBusyRe
   const subagentsRunning = selectSidebarStartedSubagentCounts(state)[slotKey] || 0
   const subagentAwaiting = Math.min(selectSidebarApprovalCounts(state)[slotKey] || 0, subagentsRunning)
   const extras = {
-    workflowActive: normalizeRunSessionKey(slotKey) in selectSidebarWorkflowActive(state),
+    workflowActive: !!selectSlotWorkflowActive(state, slotKey),
     detailedSubagentsRunning: subagentsRunning > 0,
   }
   // A turn blocked on a tool approval, or a sub-agent blocked on one the parent

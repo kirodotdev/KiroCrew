@@ -14,7 +14,7 @@ import { offlineProps } from '../../utils/offline'
 import { sessionRefBlockReason } from '../../utils/sessionRefs'
 import { OfflineReasonRow } from '../../components/OfflineMenuReason'
 import { crewOf } from '../../hooks/useInstanceSessions'
-import { switchSlot, selectSidebarWorkflowActive, selectAutomationForSlot, selectSlotStreamState } from '../../store/chatSlice'
+import { switchSlot, selectSlotWorkflowActive, selectAutomationForSlot, selectSlotStreamState } from '../../store/chatSlice'
 import { api } from '../../api/client'
 import { recencyTintShadow } from '../../utils/recencyTint'
 import { resolveSessionColor } from '../../utils/sessionColors'
@@ -29,7 +29,6 @@ import { ChannelBrandIcon } from '../../components/ChannelBrandIcon'
 import { RemoteCrewChip } from '../../components/RemoteCrewChip'
 import { DndDraggable, DndDroppable } from '../../components/dnd'
 import { RowInsertionLine } from './dnd/targets'
-import { normalizeRunSessionKey } from '../../components/workflows/runModel'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import type { ChatTag } from '../../types'
 import { hasLiveSessionWork, hasRunningWork } from '../chat/sessionLane'
@@ -78,7 +77,7 @@ import { ExecutorCrewChip } from './ExecutorCrewChip'
  *  (rebuilt per run event) is spread into primitives for the same reason the
  *  old per-field subscription compared it shallowly. */
 function selectRowLive(st: RootState, localSlotKey: string) {
-  const wf = selectSidebarWorkflowActive(st)[normalizeRunSessionKey(localSlotKey)]
+  const wf = selectSlotWorkflowActive(st, localSlotKey)
   return {
     statusDetail: st.chat.slotStatusDetail?.[localSlotKey],
     compacting: selectSlotStreamState(st, localSlotKey) === 'compacting',

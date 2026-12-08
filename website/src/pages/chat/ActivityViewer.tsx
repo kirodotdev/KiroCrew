@@ -1199,6 +1199,7 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
   // freshly-accepted wave, which is flatly false and the single most confusing
   // state this panel had.
   const queuedCount = useAppSelector(s => s.chat.subagentQueued?.[slot] ?? 0)
+  const slotLinkedKey = useAppSelector(s => slotRowByKey(s.dashboard.slots, slot)?.linked_session_key)
   // Why they wait, when the gateway said (memory floor, critical posture, a
   // paused adaptive cap); undefined keeps the concurrency text below.
   const queuedReason = useAppSelector(s => s.chat.subagentQueuedReason?.[slot])
@@ -1274,10 +1275,10 @@ export default function ActivityViewer({ subagents, toolLog, open, onToggle, slo
     enabled: open,
     // Fast only on the Workflows view or while this chat has a running run;
     // a slow heal tick otherwise, and no tick at all on a hidden tab.
-    refetchInterval: query => workflowRunsPollInterval(view ?? tab, query.state.data, slot),
+    refetchInterval: query => workflowRunsPollInterval(view ?? tab, query.state.data, slot, slotLinkedKey),
     refetchIntervalInBackground: false,
   })
-  const wfRunsForSlot = wfRuns.filter(r => runBelongsToSlot(r.session_key, slot))
+  const wfRunsForSlot = wfRuns.filter(r => runBelongsToSlot(r.session_key, slot, slotLinkedKey))
   const wfRunningCount = wfRunsForSlot.filter(r => r.status === 'running').length
 
   // Subagent events are subscribed eagerly at WS connect time — no need to toggle here.
