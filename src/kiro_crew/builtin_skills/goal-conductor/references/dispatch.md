@@ -41,6 +41,8 @@ or pieces AND a failed piece should re-run alone, add one line: run it with
 `workflow_run` (check `workflow_library_list` first), pass any checkout to every
 step as `ctx.agent(cwd=)`, and put the run id in `artifacts`. Otherwise the
 worker orders its own steps. You still never call `workflow_run` yourself.
+On a session environment `workflow_run` is refused, so leave this line out
+(`references/session-environments.md`).
 
 **Trigger skills (optional).** When the item should load a skill on its own wording
 (a PR or CR procedure, for one), pass `skills: ["<key>", ...]` to `work_dispatch`:

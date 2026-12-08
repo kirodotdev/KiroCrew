@@ -21,6 +21,9 @@ tool.
 
 ## Only without the `accept_eval` tool
 
+Not on a session environment: there your shell runs in the remote workspace,
+where this script does not exist (`references/session-environments.md`).
+
 Pipe the same filtered document through the script with a **quoted heredoc**
 (one approval per call):
 

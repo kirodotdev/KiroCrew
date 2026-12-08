@@ -79,6 +79,8 @@ _OWNERS = (
     "kiro_crew.dashboard.session_control_parts.session_create_pins",
     "kiro_crew.dashboard.session_control_parts.worker_skills",
     "kiro_crew.dashboard.session_control_parts.session_create_folder",
+    "kiro_crew.dashboard.session_control_parts.session_create_environment",
+    "kiro_crew.dashboard.session_control_parts.session_create_crewmate",
     "kiro_crew.dashboard.session_control_parts.session_create",
     "kiro_crew.dashboard.session_control_parts.session_tree",
     "kiro_crew.dashboard.session_control_parts.session_handoff",
@@ -303,8 +305,21 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _record_spawn,
         _refuse_if_crew_paused,
         _register_spawn_pending_edge,
-        _store_s_crewmate,
         create_session,
+    )
+    from kiro_crew.dashboard.session_control_parts.session_create_crewmate import (  # noqa: F401
+        _store_s_crewmate,
+    )
+    from kiro_crew.dashboard.session_control_parts.session_create_environment import (  # noqa: F401
+        INHERITED_PROVIDERS,
+        _bind_locked,
+        _placement,
+        _record_placement,
+        _unavailable,
+        _unreadable,
+        bind_child_environment,
+        check_child_environment,
+        retract_child,
     )
     from kiro_crew.dashboard.session_control_parts.session_create_folder import (  # noqa: F401
         folder_project_for_create,

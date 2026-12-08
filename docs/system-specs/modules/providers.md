@@ -1065,6 +1065,17 @@ owner key resolved to the root session, and `prepare_for_session` reuses the
 owner's workspace. The child takes the dedicated-process arm with its own
 worker and fence; an unreadable choice or a malformed `parent` refuses the run.
 Its spawn owes only the local engine's reserve ([subagent](subagent.md)).
+A session `session_create` makes for a creator on a Coder, Sprites or boxd
+profile (a conductor's worker, a conductor-mode chat's worker) takes the
+creator's profile through
+`bind_child_environment` ([session-control](session-control.md), "What a created
+child inherits"), but not its workspace: it is a full chat that outlives its
+creator, so its row is its own (no `parent`) and its first start prepares a
+workspace of its own, which the creator's archive never reaches. Only those
+three providers are inherited: a creator on any other provider, a person's own
+connected computer included, leaves its child on this machine. The create refuses rather than starting it here when the choice
+cannot be written (`environment_unavailable`) or the child's harness is not KAS
+(`environment_needs_kas`).
 
 ### Start progress
 

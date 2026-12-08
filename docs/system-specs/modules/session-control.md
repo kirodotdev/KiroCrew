@@ -1343,6 +1343,41 @@ its creator. A Bot's conductor chat and its workers are the exception: they
 are seeded again from the Bot's record at the start of their next turn
 (see crew-mode.md, "Conductor and worker").
 
+**Session environment** -- the child runs where `bind_child_environment`
+(`session_create_environment.py`) places it. The bind runs inside the birth record's
+retraction guard, so it lands before the birth record and before the prewarm,
+which skips a bound session. A creator on a Coder, Sprites or boxd profile
+(`INHERITED_PROVIDERS`) gives the child that profile and provider; any other
+creator's child runs on this machine as before, a connected computer's included
+(a person picks that computer per chat, never a dispatcher). Unlike a `spawn_run` subagent, which
+shares its parent's workspace (`inherit_environment_for_subagent`) because it
+ends with the parent's run, the child is its own owner: its row names no
+`parent`, so its first start creates its own billed workspace, kept by that
+provider's normal retention. Closing the creator archives only the creator's
+own workspace, never one an open child works in, and parallel workers never
+share one checkout. The
+engine and the Crew MCP servers stay on the gateway ([providers](providers.md)),
+so the child keeps `kirocrew-work` and `kirocrew-dashboard` wherever its spec
+mounts them. A local creator's child writes nothing. The bind fails closed and
+the child is retracted: a choice that cannot be read or written refuses
+`environment_unavailable` (503); a child whose harness is not KAS, the only one
+a remote workspace can fence, refuses `environment_needs_kas` (409) rather than
+half-starting. It never falls back to this machine. A create that fails after
+the bind and retracts the child also drops the child's row (`retract_child`), so
+no placement outlives a session that never existed; the bind's write runs to
+completion before a cancellation lands, so the retraction always sees it. The
+child is published before the bind, so the bind holds the child's
+`slot_switch_session_lock` from its first step through the write: a first
+turn's cold start registers under that lock, so it either waits and starts in
+the environment, or registered a session here first, which refuses the bind
+`environment_started_here` (409). Each
+written row is a SEL record, operation `create_environment` (`environment`), and a
+dropped one a `retracted` record of the same
+operation. The same refusals are
+checked read-only once the child's harness is known (`check_child_environment`),
+before the rate admission and a dry run's answer, so a preview never passes a
+create the bind refuses.
+
 The create's SEL record carries `agent`, `folder_id`, `model` and
 `reasoning_effort` (each empty when none was pinned), `inherited` (which of the
 two the dispatching Bot's profile supplied, `""` when neither),
