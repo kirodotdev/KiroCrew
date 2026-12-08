@@ -344,6 +344,22 @@ def _tool_row(state: dict[str, Any], name: str) -> dict[str, Any] | None:
     exact while the value stays bounded.
     """
     by_name: dict[str, Any] = state["by_name"]
+    if not name:
+        # An empty name is what the declaration allows when the frame carried no
+        # trusted identity, and like an empty call_id it identifies NOTHING: keyed,
+        # every unnamed call would be one tool called "". Those calls stay in the
+        # totals and are reported as omitted detail, and since how many distinct
+        # tools they were cannot be told, the omitted count becomes a floor.
+        _note_omitted(
+            state,
+            name,
+            seen_key="omitted_names",
+            count_key="names_omitted",
+            saturated_key="names_omitted_saturated",
+            budget=TOOL_NAME_LIMIT,
+        )
+        state["names_omitted_saturated"] = True
+        return None
     if _keyable(name):
         row = by_name.get(name)
         if row is not None:
@@ -486,9 +502,9 @@ def _tools_render(state: dict[str, Any]) -> dict[str, Any]:
             for name, row in sorted(state["by_name"].items())
         },
         "names_omitted": state["names_omitted"],
-        # True once the dedup budget is spent: ``names_omitted`` is then a floor,
-        # not a total. Without this a reader cannot tell an exact count from a
-        # stalled one.
+        # True once the dedup budget is spent or a call carried no trusted name:
+        # ``names_omitted`` is then a floor, not a total. Without this a reader
+        # cannot tell an exact count from a stalled one.
         "names_omitted_saturated": state["names_omitted_saturated"],
     }
 

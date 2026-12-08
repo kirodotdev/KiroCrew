@@ -247,7 +247,12 @@ two unrelated tools (or models) in one row reporting each other's totals, which 
 a wrong answer rather than a big value. `tools.by_name` and `usage.by_model`
 therefore give no detail row to a label at that length, and it goes where a label
 past the COUNT budget goes: the whole-session totals stay exact, and the label is
-reported as omitted detail. An IDENTITY is refused for the same reason at
+reported as omitted detail. An empty tool name, which `tool/called` carries when
+the frame named no trusted tool (every built-in call on claude-agent-acp, OpenCode
+and several other harnesses), names no tool at all and takes the same path: those
+calls stay in the totals, count once in `names_omitted`, and set
+`names_omitted_saturated`, because how many distinct tools they were cannot be told.
+An IDENTITY is refused for the same reason at
 `ID_LIMIT`, and both sides of a pair coerce it identically so a call and its
 completion never disagree about what an identity is.
 

@@ -502,6 +502,10 @@ _FOLDS: Final[dict[str, _Fold]] = {
         _tools_render,
         affects=TOOL_TYPES,
         copy_state=_tools_copy,
+        # One past the base: a call with no trusted name stopped being keyed as a
+        # tool called "" and is counted as omitted detail instead, so a savepoint
+        # written before holds a "" row this version never builds.
+        state_version=_FOLD_STATE_VERSION_BASE + 1,
     ),
     "approvals": _Fold(
         "approvals",
