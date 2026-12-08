@@ -49,6 +49,7 @@ union is :data:`_RESERVED_TOKENS`, which a user prompt may not claim.
 
 from __future__ import annotations
 
+import codecs
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -271,7 +272,11 @@ def _read_user_prompt(path: Path, root: str) -> UserQuickPrompt | None:
     # carries. Left in, the mark sits in front of the column-0 ``---`` fence,
     # so the frontmatter parses as empty and the opt-in is lost; it would also
     # land in the spliced body. A file without the mark decodes as before.
-    text = raw.decode("utf-8-sig", errors="replace")
+    # A UTF-16 mark (PowerShell 5.1's ``Out-File``, Notepad's "Unicode" save)
+    # selects ``utf-16``, which reads the byte order from the mark and drops it;
+    # read as UTF-8 the text is NUL-filled and the fence is never found.
+    utf16 = raw[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+    text = raw.decode("utf-16" if utf16 else "utf-8-sig", errors="replace")
     try:
         meta = parse_frontmatter(text, SKILL_LOADER)
     except ValueError:

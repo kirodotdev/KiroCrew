@@ -17,6 +17,7 @@ every surface inherits it.
 
 from __future__ import annotations
 
+import codecs
 import importlib
 import json
 import re
@@ -318,6 +319,37 @@ class TestUserQuickPrompts:
             "/bomlf",
             "/plainlf",
         ]
+
+    def test_a_prompt_saved_as_utf16_with_a_mark_keeps_its_opt_in(self, prompts_dir):
+        # PowerShell 5.1's ``Out-File`` and Notepad's "Unicode" save write
+        # UTF-16 with a byte-order mark; such a file reads like its UTF-8 twin.
+        text = _opted_in("Say hello to {arg}.", "demo")
+        (prompts_dir / "utf8.md").write_bytes(text.encode("utf-8"))
+        (prompts_dir / "le.md").write_bytes(codecs.BOM_UTF16_LE + text.encode("utf-16-le"))
+        crlf = text.replace("\n", "\r\n")
+        (prompts_dir / "lecrlf.md").write_bytes(codecs.BOM_UTF16_LE + crlf.encode("utf-16-le"))
+        (prompts_dir / "be.md").write_bytes(codecs.BOM_UTF16_BE + text.encode("utf-16-be"))
+
+        twin = user_quick_prompt("/utf8")
+        assert twin is not None
+        for name in ("/le", "/lecrlf", "/be"):
+            assert user_quick_prompt(name) == twin
+        expanded = expand_quick_prompt("/le world")
+        assert expanded == "[QUICK PROMPT /le]\nSay hello to world.\n"
+        assert "\ufeff" not in expanded
+        assert [row["name"] for row in user_quick_prompt_menu()] == [
+            "/be",
+            "/le",
+            "/lecrlf",
+            "/utf8",
+        ]
+
+    def test_a_utf16_prompt_without_the_flag_is_still_ordinary_text(self, prompts_dir):
+        text = "---\ndescription: x\n---\nReview.\n"
+        (prompts_dir / "cr.md").write_bytes(codecs.BOM_UTF16_LE + text.encode("utf-16-le"))
+
+        assert user_quick_prompt("/cr") is None
+        assert user_quick_prompt_menu() == []
 
     def test_a_bom_prompt_without_the_flag_is_still_ordinary_text(self, prompts_dir):
         (prompts_dir / "cr.md").write_bytes(b"\xef\xbb\xbf---\ndescription: x\n---\nReview.\n")
