@@ -1,8 +1,9 @@
 """Field coercion for the ``agent`` section and the crew records it shares values with.
 
 Model pins and the per-role model and effort maps, the context-token map, approval modes,
-the avatar record and the bot-name filter, the jail and ACP-backend readers, the YOLO
-duration labels, the completion-keep modes, and the KAS engine bundle url.
+the avatar record and the bot-name filter, the jail and ACP-backend readers, the
+chat-runtime-sharing harness defaults, the YOLO duration labels, the completion-keep
+modes, and the KAS engine bundle url.
 
 An owner of the :mod:`kiro_crew.config.sections` facade; it never imports the facade.
 """
@@ -905,6 +906,17 @@ def _normalize_acp_backend(value: object) -> str:
     module) that the old local import of ``acp.types`` existed to dodge.
     """
     return resolve_selected_backend(value)
+
+
+def _chat_runtime_sharing_harness_defaults() -> dict:
+    """``{harness: default}`` for ``agent.chat_runtime_sharing_harnesses``.
+
+    Imported here rather than at module level so this owner binds no new imported
+    name the sections facade would have to bind too.
+    """
+    from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES
+
+    return dict(CHAT_RUNTIME_SHARING_HARNESSES)
 
 
 def _unselectable_failover_names(chain: tuple[str, ...]) -> list[str]:
