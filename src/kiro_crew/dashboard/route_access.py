@@ -775,6 +775,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("PUT", "/api/slack/shared-access/users/{user_id}"): RouteAccess(
         "slack.shared_access.set_person", UNSTABLE
     ),
+    # Owner dashboard only, gated like the other /api/source reads
+    # (handlers/source_providers.py). Reads one change or issue title for a chip
+    # hover; writes nothing.
+    ("POST", "/api/source/title"): RouteAccess("source.title.read", UNSTABLE),
 }
 
 
