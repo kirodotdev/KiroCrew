@@ -199,9 +199,26 @@ _GRAPH_NODE = r"\w+(?:\[[^\]]*\]|\{[^}]*\}|\([^)]*\))?"
 _GRAPH_NODE_RE = re.compile(r"(\w+)(?:\[([^\]]*)\]|\{([^}]*)\}|\([^)]*\))?")
 # Nodes joined by ``&`` (``B & C``) share every edge into and out of the group.
 _GRAPH_GROUP = rf"{_GRAPH_NODE}(?:[ \t]*&[ \t]*{_GRAPH_NODE})*"
+# One link: a bare arrow with an optional ``|text|`` label, or a link with its text
+# written inline, ``A -- text --> B`` (also ``== text ==>`` and ``-. text .->``), which
+# reads as the same edge as ``A -->|text| B``. Two label groups, piped then inline.
+# The inline text never holds a link opener or the start of a closer (``--``,
+# ``==``, ``-.``, ``.-``), so a search stops at the next one and a long line of
+# unclosed openers stays linear. Its words and the blanks between them are separate
+# runs that share no character, so a long blank run splits only one way and stays
+# linear too.
+# shortcut: text holding ``--``, ``==``, ``-.`` or ``.-``, or written with no blank
+# after the opener (``A --yes--> B``), is not read as link text; widen it if Bots
+# write it.
+_GRAPH_LINK_WORD = r"(?:[^-=.|\n \t]|-(?![-.])|=(?!=)|\.(?!-))+"
+_GRAPH_ARROW = (
+    r"(?:(?:-->|---|-\.->|==>)(?:\|([^|]*)\|)?"
+    rf"|(?:--|==|-\.)[ \t]+({_GRAPH_LINK_WORD}(?:[ \t]+{_GRAPH_LINK_WORD})*)"
+    r"[ \t]*(?:-->|---|==>|\.->))"
+)
 # One group followed by one arrow, ``A[label] -->|text|``: a line is a chain of
 # these steps ending in a bare group, ``A --> B --> C`` being two steps and ``C``.
-_GRAPH_STEP_RE = re.compile(rf"({_GRAPH_GROUP})[ \t]*(?:-->|---|-\.->|==>)(?:\|([^|]*)\|)?[ \t]*")
+_GRAPH_STEP_RE = re.compile(rf"({_GRAPH_GROUP})[ \t]*{_GRAPH_ARROW}[ \t]*")
 _GRAPH_GROUP_RE = re.compile(_GRAPH_GROUP)
 _GRAPH_STATEMENT_SEPARATOR_RE = re.compile(r"[ \t]*;[ \t]*")
 # One ``src arrow dst`` edge found anywhere in a line the statement parser draws
@@ -209,7 +226,7 @@ _GRAPH_STATEMENT_SEPARATOR_RE = re.compile(r"[ \t]*;[ \t]*")
 # search starts only at a word start.
 _GRAPH_EDGE_RE = re.compile(
     r"(?<!\w)(\w+)(?:\[([^\]]*)\]|\{([^}]*)\}|(?:\([^)]*\)))?"
-    r"\s*(-->|---|-\.->|==>)(?:\|([^|]*)\|)?\s*"
+    rf"\s*{_GRAPH_ARROW}\s*"
     r"(\w+)(?:\[([^\]]*)\]|\{([^}]*)\}|(?:\([^)]*\)))?"
 )
 # sequenceDiagram messages: ``Actor->>Actor: message``. A ``+`` or ``-`` before
@@ -256,7 +273,7 @@ def _graph_line_edges(
         step = _GRAPH_STEP_RE.match(line, end)
         while step:
             groups.append(step.group(1))
-            edge_labels.append(step.group(2))
+            edge_labels.append(step.group(2) or step.group(3))
             end = step.end()
             step = _GRAPH_STEP_RE.match(line, end)
 
@@ -290,7 +307,7 @@ def _graph_arrows(body: str) -> str:
     An ellipsis after :data:`_MAX_GRAPH_EDGES` arrows marks omitted edges.
     ``""`` means no edge can be read from the body.
     """
-    if not any(arrow in body for arrow in ("-->", "---", "-.->", "==>")):
+    if not any(arrow in body for arrow in ("-->", "---", ".->", "==>")):
         return ""
 
     labels: dict[str, str] = {}
@@ -310,8 +327,8 @@ def _graph_arrows(body: str) -> str:
                         src,
                         src_square,
                         src_brace,
-                        _arrow,
-                        edge_label,
+                        piped_label,
+                        inline_label,
                         dst,
                         dst_square,
                         dst_brace,
@@ -320,7 +337,7 @@ def _graph_arrows(body: str) -> str:
                         labels[src] = src_square or src_brace
                     if dst_square or dst_brace:
                         labels[dst] = dst_square or dst_brace
-                    line_edges = [(src, edge_label, dst)]
+                    line_edges = [(src, piped_label or inline_label, dst)]
         for src, edge_label, dst in line_edges:
             joint = f" ({edge_label.strip()}) " if edge_label else " "
             edges.append(f"{_EDGE_INDENT}{labels.get(src, src)} →{joint}{labels.get(dst, dst)}")
