@@ -266,7 +266,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "send_error": ("function", True, "f8eeeb44db9e", "runtime_wire"),
     "send_notification": ("function", True, "78b195a50312", "runtime_wire"),
     "send_request": ("function", True, "5d6b16e9d26f", "runtime_wire"),
-    "send_request_for_answer": ("function", True, "f3fe127a3feb", "runtime_wire"),
+    "send_request_for_answer": ("function", True, "61b3833fc64e", "runtime_wire"),
     "send_response": ("function", True, "74f287d889d6", "runtime_wire"),
     "session_activity_at": ("function", False, "8912ecd7f5d6", "runtime_session_registry"),
     "set_cloud_sandbox": ("function", False, "4ae712c0a572", "runtime_remote_workspace"),
