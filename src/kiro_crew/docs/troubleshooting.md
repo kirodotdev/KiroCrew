@@ -54,10 +54,12 @@ too.
 
 Codex can reply in chat even when shell commands fail. Look for this notice:
 
-> Shell commands, git included, fail in this codex chat: this codex-acp does not offer the external-sandbox mode Kiro Crew's sandbox needs.
+> Shell commands, git included, cannot run inside Codex's own sandbox in this codex chat: this codex-acp does not offer the external-sandbox mode Kiro Crew's sandbox needs.
 
 A command may report `bwrap: Failed to make / …: Operation not permitted`
-when Codex tries to start its own sandbox inside Crew's Linux sandbox.
+when Codex tries to start its own sandbox inside Crew's Linux sandbox. Codex
+may then ask to run the command outside its own sandbox; Crew asks you first,
+and the command still runs inside Crew's sandbox.
 
 Run `kirocrew doctor` in the Ubuntu environment where the gateway runs. Check
 the `codex-acp:` row for the adapter Crew actually finds. Crew checks
