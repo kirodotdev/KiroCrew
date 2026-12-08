@@ -377,7 +377,7 @@ auto-install (see the driver section).
 |---|---|---|
 | macOS, Linux desktop, Windows with Chrome | the user's Chrome | enable `chrome://inspect/#remote-debugging` once, then Allow |
 | Windows without Chrome | Edge | same |
-| Server, no display, remote gateway | Kiro's Chromium, `--headless=new --remote-debugging-pipe --user-data-dir=<data-home>/browser-profile` (`--remote-debugging-port=0` on Windows only) | none |
+| Server, no display, remote gateway | Kiro's Chromium, `--headless=new --user-agent=<windowed string> --remote-debugging-pipe --user-data-dir=<data-home>/browser-profile` (`--remote-debugging-port=0` on Windows only) | none |
 | Chrome's `RemoteDebuggingAllowed` policy is off | Kiro's Chromium | none |
 | Windows without Chrome, Edge's own `RemoteDebuggingAllowed` policy (`SOFTWARE\Policies\Microsoft\Edge`) is off | Kiro's Chromium, with a window | none |
 
@@ -409,6 +409,24 @@ On macOS and Linux Kiro's Chromium speaks CDP over `--remote-debugging-pipe`
 (fds 3 and 4, moved into place by `/bin/sh` before `exec`), so it opens no port
 at all; Python cannot hand a Windows child fds 3 and 4, so there it keeps an
 ephemeral port, reachable by any local process (security table).
+A headless launch also passes `--user-agent=<the windowed string>`
+(`browser_harness/user_agent.py`): headless Chromium's user agent reads
+`HeadlessChrome/<major>.0.0.0`, and some sites answer 403 to any request carrying
+that token, their own sign-in script included, so the page never leaves its
+loading screen. The string is Chromium's reduced user agent, built as Chromium
+builds it: the frozen platform token of the build's OS (`X11; Linux x86_64` on
+every Linux CPU, `Macintosh; Intel Mac OS X 10_15_7`, `Windows NT 10.0; Win64;
+x64`) and `Chrome/<major>.0.0.0`, the major read from the build being launched
+(`ChromiumState.version`), never written out. A platform with no token or a
+version whose major is not a number adds no switch. The switch covers every
+browser context, tab, popup and worker from the first request, which a per-tab
+CDP override could not. The switch does not set the client hint brands. On the
+full build they need nothing: `Sec-CH-UA` names `Chromium` and a GREASE brand,
+never a headless one, and with the switch set Chromium leaves the high-entropy
+`fullVersionList` hint empty. The headless shell still lists a `HeadlessChrome`
+brand in `Sec-CH-UA` and `navigator.userAgentData` (measured on 154.0.8037.0;
+#48941). A windowed Kiro's Chromium and the user's own Chrome or Edge get no
+switch.
 `--no-sandbox` is added only when the gateway runs as root. Kiro's Chromium is
 always launched with `--use-mock-keychain --password-store=basic`: its network
 service otherwise fetches the cookie-encryption key from the OS keystore, and on a
