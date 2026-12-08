@@ -19,7 +19,8 @@ exactly one ``unknown`` node naming the construct, and every node found inside i
 marked ``certain: False``:
 
 * ``if`` / ``for`` / ``while`` / ``async for`` / ``try`` (``except*`` too) /
-  ``match``, a conditional expression, and a comprehension — may not run, or may run a number of times only
+  ``match``, a conditional expression, the operands after the first of ``and`` /
+  ``or``, and a comprehension — may not run, or may run a number of times only
   the run knows.
 * ``ctx.parallel(<not a literal list or tuple>)`` — fan-out width is a runtime value.
 * ``ctx.pipeline(...)`` — width times stage count, both runtime.
@@ -337,6 +338,8 @@ class _Planner:
         self._current: Optional[dict[str, Any]] = None
         self._nodes = 0
         self.truncated = False
+        # Set on the scratch planner ``_draws_anything`` walks, which only counts.
+        self._probing = False
 
     # --- accumulation -------------------------------------------------------
 
@@ -475,6 +478,19 @@ class _Planner:
             return
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             return
+        if isinstance(node, ast.BoolOp):
+            # ``a or b`` / ``a and b``: the first operand always runs, every later one
+            # only when the ones before it did not settle the answer -- a conditional
+            # expression in another spelling, so it is fenced the same way, after ``a``.
+            # Only when a later operand draws something: ``args.get("x") or "default"``
+            # starts no work, and a fence there would stop pairing for nothing.
+            self._visit_expr(node.values[0], certain=certain)
+            later = node.values[1:]
+            if not self._probing and self._draws_anything(later):
+                self._add("unknown", "if", certain=False)
+            for value in later:
+                self._visit_expr(value, certain=False)
+            return
         for node_type, word in _BRANCHING_EXPRS:
             if isinstance(node, node_type):
                 self._add("unknown", word, certain=False)
@@ -485,6 +501,18 @@ class _Planner:
             return
         for child in ast.iter_child_nodes(node):
             self._visit_expr(child, certain=certain)
+
+    def _draws_anything(self, nodes: list[ast.expr]) -> bool:
+        """True when walking *nodes* would add a node, read on a scratch planner.
+
+        The scratch planner adds no fence of its own, so a nested ``and`` / ``or`` is
+        walked once per enclosing one rather than once per path through them.
+        """
+        probe = _Planner(self._ctx, self._locals, self._module_functions, self._ctx_readers)
+        probe._probing = True
+        for node in nodes:
+            probe._visit_expr(node, certain=False)
+        return probe._nodes > 0 or probe.truncated
 
     def _visit_call(self, call: ast.Call, *, certain: bool) -> bool:
         """Model *call* if it is one this module draws. True when fully consumed."""

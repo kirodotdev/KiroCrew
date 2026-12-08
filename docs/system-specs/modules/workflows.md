@@ -2162,7 +2162,9 @@ read as a phase the plan missed.
 An `unknown` node is the whole safety property. A construct whose shape depends on a
 runtime value is never guessed at: `if` / `for` / `while` / `try` (and `try` with
 `except*`) / `match`, a
-conditional expression, a comprehension, `ctx.parallel` over anything but a literal
+conditional expression, an `and` / `or` whose later operands draw something (fenced
+after its first operand, which always runs), a comprehension, `ctx.parallel` over
+anything but a literal
 list or tuple, `ctx.pipeline`, `ctx.workflow`, a `ctx.phase` whose title is not a
 literal (the title is read positionally or as `title=`, as the runner accepts both), and
 a call into a helper the script defines (inside `workflow(ctx)`, or at module level
