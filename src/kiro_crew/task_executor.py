@@ -70,6 +70,7 @@ from kiro_crew.messaging.driver import strip_steering_markers
 from kiro_crew.messaging.link import telemetry_channel_of
 from kiro_crew.messaging.renderer import split_options_trailer
 from kiro_crew.parent_turns import note_turn_landed
+from kiro_crew.platform import redact_log_via_context
 from kiro_crew.providers.base import (
     EVENT_AGENT_SWITCHED,
     EVENT_COMPLETE,
@@ -843,8 +844,14 @@ async def execute_task(
     # the ceiling is too.
     # Counted across attempts: a retry after an abandoned turn may skip the refused call.
     unattended_refusals = 0
+    # The error this attempt's prompt renders: a death or a dependency wait
+    # re-runs the same attempt, which is still the retry of that error.
+    retry_error, retry_error_attempt = "", 0
     while attempt < MAX_RETRIES + stop_recoveries:
         attempt += 1
+        if attempt != retry_error_attempt:
+            retry_error, retry_error_attempt = (task.error if attempt > 1 else ""), attempt
+        result_text = ""  # this attempt's own text; a death before the stream has none
 
         if shutdown_event.is_set():
             task.status = TaskStatus.FAILED
@@ -1183,7 +1190,9 @@ async def execute_task(
                     task.index,
                     runtime_death.shared_deaths(session_key),
                 )
-            partial = task.result or ""
+            # Not ``task.result``: refreshed every 50 chunks, it can still hold
+            # the previous attempt's reply.
+            partial = redact_log_via_context(result_text) if result_text else ""
             task.error = f"Process died (recovery {_death_attempts}/{MAX_RECOVERIES})"
             logger.warning(
                 "Task %d: process died (recovery %d/%d), partial: %.200s",
@@ -1224,6 +1233,8 @@ async def execute_task(
                     f"Process crashed. Partial output before crash:\n"
                     f"{partial[:500]}\n\nContinue from where you left off."
                 )
+            if retry_error:
+                task.error = f"{retry_error}\n\n{task.error}"
             await on_notify(
                 f"Error: Task {task.index}: process died",
                 f"Recovering ({_death_attempts}/{MAX_RECOVERIES})…",
@@ -1469,6 +1480,8 @@ async def execute_task(
                 # wait returns True -- a wake that re-claimed it wrote the mark,
                 # and a wait that never persisted left the row running.
                 run.last_task_time = _time.time()
+                # The wait was not this attempt's failure.
+                task.error = retry_error or task.error
                 attempt -= 1
                 continue
             # Reset session between retries to avoid StreamReader corruption
