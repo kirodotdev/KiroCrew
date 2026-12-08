@@ -299,6 +299,11 @@ class _ProviderBgSession:
     def __init__(self, sess: _BackgroundSessionEntry) -> None:
         self._sess = sess
         self._sem_held = False
+        #: ``None`` while this handle's latest turn has not held the permit, then a
+        #: 1-tuple of the provider's billing stats as they stood when it did. A
+        #: caller's snapshot taken before the permit can predate a queued turn that
+        #: ran in between, and comparing against it would bill that turn again.
+        self.stats_at_permit: tuple[object | None] | None = None
         #: Whether ``sess`` was spawned under a looser ``agent.sandbox`` than is now
         #: configured; ``_provider_backed_bg_session`` supplies the real check.
         self.looser_than_configured: Callable[[], bool] = lambda: False
@@ -334,8 +339,16 @@ class _ProviderBgSession:
     ) -> AsyncIterator[AcpEvent]:
         # timeout is accepted for AcpSessionHandle signature parity; the
         # underlying provider/client manages its own stale-turn watchdog.
+        # Function-local: the billing helpers pull in the acp package, which
+        # importing this module does not otherwise load.
+        from kiro_crew.llm_helpers_parts.turn_usage import _billing_stats
+
+        # A turn still waiting here has run nothing, even when an earlier turn on
+        # this handle (a fallback retry's first attempt) held the permit.
+        self.stats_at_permit = None
         await self._sess.semaphore.acquire()
         self._sem_held = True
+        self.stats_at_permit = (_billing_stats(self),)
         try:
             # A handle can outlive a tightening, so each turn checks once it holds the permit.
             if self.looser_than_configured():

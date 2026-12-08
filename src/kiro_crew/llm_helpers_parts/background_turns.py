@@ -444,7 +444,19 @@ async def run_bg_oneliner(
                     await _close_cut_turn(session, sel_source)
                 except asyncio.CancelledError as exc:
                     close_cancelled = exc
-                usage = provider_last_turn_usage(session, since=stats_before)
+                # A handle that queues on the shared ``_bg`` permit records the
+                # stats its latest turn found once it held it (``stats_at_permit``):
+                # ``stats_before`` predates that wait, so a turn another caller ran
+                # meanwhile would read as this one's. Cut while that turn still
+                # waited (``None``), it ran nothing, and the current stats bill
+                # nothing. Any other handle keeps ``stats_before``.
+                billed_since = stats_before
+                held = getattr(session, "stats_at_permit", ())
+                if held is None:
+                    billed_since = _billing_stats(session)
+                elif isinstance(held, tuple) and len(held) == 1:
+                    billed_since = held[0]
+                usage = provider_last_turn_usage(session, since=billed_since)
                 # The shared predicate: a claude-seam turn can bill cost or cache
                 # tokens with zero credits AND zero fresh tokens, which a gate on
                 # the kiro dimensions alone would drop.
