@@ -2914,7 +2914,8 @@ on nothing it counts. The words are never cut or shortened; where they do not fi
 beside Refresh (a narrow phone), Refresh goes to the next line and the words wrap.
 It is polled each second (`CATCH_UP_POLL_MS`, `poll=1`; a failed poll is asked
 again). When it ends the age comes back. If the poll that saw it end names a
-new placement of the drawn picture's own build, one unseen read moves the
+new placement of the drawn picture's own build, or its placement at a later revision
+(the last batch landed between the read's revision and its bounds), one unseen read moves the
 picture to it by itself, keeping the view and the selection as any same-build
 swap does; if a read is running then, that read ends first (landed or failed)
 and the unseen read follows it. Another build is not swapped in: Refresh is

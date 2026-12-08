@@ -447,6 +447,28 @@ describe('the graph while it waits', () => {
       expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2)
     })
 
+    it('a catch-up whose last batch lands inside the read: the final overview names the drawn placement at a later revision, and the page reads it once more', async () => {
+      // The forced race: the read's overview took revision R1 before the last batch and
+      // its placement B1.1 after it, so its pages are of B1.1 without the dot that batch
+      // added (B). The progress poll then sees the catch-up end at that same placement,
+      // at R2. Every wait below resolves on a mock call or a committed picture.
+      vi.mocked(api.memoryGraphOverview)
+        .mockResolvedValueOnce({ ...catching('B1.1'), revision: 'R1' } as never)
+        .mockResolvedValue({ ...OVERVIEW, layout: 'B1.1', revision: 'R2' } as never)
+      vi.mocked(api.memoryGraphNodes)
+        .mockResolvedValueOnce(at('B1.1', [NODE(A, 0)]) as never)
+        .mockResolvedValue(at('B1.1', [NODE(A, 0), NODE(B, 0.5)]) as never)
+      const { result } = renderHook(() => useGraphPicture('s'), { wrapper: wrapper() })
+      await waitFor(() => expect(result.current.picture?.ids).toEqual([A]))
+      expect(result.current.picture?.revision).toBe('R1')
+      // The poll that names the end is the second overview; the read it starts is the second page.
+      await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2), SLOW)
+      await waitFor(() => expect(result.current.picture?.ids).toEqual([A, B]))
+      expect(result.current.picture?.revision).toBe('R2')
+      expect(result.current.refreshing).toBe(false)
+      expect(result.current.error).toBeNull()
+    })
+
     it.each(['lands', 'fails'])('a catch-up that ends while a Refresh runs: the page reads the final placement after that read %s', async how => {
       let ended = false, polled = false
       vi.mocked(api.memoryGraphOverview).mockImplementation((async (_s: string, o?: { poll?: boolean }) => {

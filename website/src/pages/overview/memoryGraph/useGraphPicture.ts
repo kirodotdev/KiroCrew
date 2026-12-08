@@ -171,8 +171,12 @@ function noteCatchUp(key: string, o: Parameters<typeof catchingUp>[0]): void {
   // A catch-up the page saw running has ended: the drawn picture moves to the final
   // placement of its build by itself, with an unseen read (a newer build stays a
   // Refresh that is due). One read per store: if one runs, it is read after it ends.
+  // The revision too: a read whose overview took its revision before the last batch
+  // and its bounds after it drew that batch's placement without the dot it added,
+  // so a final overview of the same placement at a later revision is read once more.
   const e = pictures.get(key)
-  if (ended && o?.status === 'ready' && e && o.layout !== e.picture.layout && sameBuild(o.layout, e.picture.layout)) followFinal(key)
+  const moved = !!e && o?.status === 'ready' && (o.layout !== e.picture.layout || (typeof o.revision === 'string' && o.revision !== e.picture.revision))
+  if (ended && moved && sameBuild(o.layout, e!.picture.layout)) followFinal(key)
   if (o?.status === 'ready' && o.catchup?.failed && pictures.has(key)) { retryCatchUp(key); return }
   const r = catchUpRetries.get(key)
   if (r?.timer) clearTimeout(r.timer)
