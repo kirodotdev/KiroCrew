@@ -7,9 +7,9 @@ update_plan". The codex launch sets it in ``CODEX_CONFIG``
 writes as the legacy ACP ``plan`` update Crew already reads for claude
 (``acp.plan_checklist``), because Crew declares no ``clientCapabilities.plan``.
 
-``plan-checklist-live.jsonl`` is one live codex-acp 2.3.0 turn against a stub model
-that made three ``update_plan`` calls: a three-step plan started, its first step done
-and the second in progress, then every step done.
+``plan-checklist-live.jsonl`` is one live codex-acp 2.12.1 turn (the lane pin) against a
+stub model that made three ``update_plan`` calls: a three-step plan started, its first
+step done and the second in progress, then every step done.
 
 Section 1 replays the frames through the real ``AcpClient._dispatch_events``, section 2
 a real dashboard turn, section 3 the spawn env that turns the tool on.
