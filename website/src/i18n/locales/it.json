@@ -12630,6 +12630,8 @@
       "mint_failure_grant_unproven": "Non è stato possibile confermare l'accesso salvato. Prova a connetterti di nuovo.",
       "mint_failure_process_gone": "Il processo di autorizzazione si è interrotto prima del completamento dell’approvazione. Prova a connetterti di nuovo.",
       "mint_failure_kiro_cli_missing": "Per connettersi, kiro-cli deve essere installato e con l'accesso effettuato su questo computer. Installa kiro-cli, esegui kiro-cli login e riprova.",
+      "mint_failure_no_sign_in_request": "{{provider}} non ha chiesto l’accesso, quindi non è stato connesso nulla. Riconnetterti qui non cambierà le cose.",
+      "mint_failure_no_sign_in_request_kas": "{{provider}} non ha chiesto l’accesso, quindi non è stato connesso nulla. Attiva «Accesso MCP tramite {{productName}}» per connetterlo.",
       "mint_failure_server_absent": "La voce del server MCP è scomparsa prima che l’autorizzazione potesse iniziare. Prova a connetterti di nuovo.",
       "mint_failure_sign_in_rejected": "Il provider non ha accettato l’accesso. Connetti di nuovo.",
       "mint_failure_sign_in_timed_out": "Accesso scaduto. Connetti di nuovo.",
