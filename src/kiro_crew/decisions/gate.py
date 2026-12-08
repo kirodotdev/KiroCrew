@@ -45,7 +45,7 @@ import threading
 import time
 from dataclasses import replace
 from hashlib import sha256
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, NamedTuple, Sequence
 
 from kiro_crew import credential_patterns as _cred
 from kiro_crew.config.sections import (
@@ -87,11 +87,12 @@ DECISION_POINT_NAMES = (
     "browser.step",
 )
 
-#: The ONE point that has two providers, so its authority is not simply "the
-#: keystone consents"; the lane selection below is keyed on it. Its module in
-#: ``decisions/points/`` owns the questions and the verdict mapping and does not
-#: know which lane answered.
+#: The two points that have two lanes, so their authority is not simply "the
+#: keystone consents" (:data:`LANE_POINTS`). Each point's module in
+#: ``decisions/points/`` owns its questions and its mapping and does not know
+#: which lane answered.
 JUDGE_POINT = "nudge.wake"
+ROUTE_POINT = "model.route"
 
 #: The two lanes, owned by the provider registry (``decisions.provider``).
 #: :data:`LANE_ENDPOINT` is the configured System One endpoint, hosted or an
@@ -104,6 +105,34 @@ LANE_ENDPOINT = _provider.LANE_ENDPOINT
 LANE_SESSION_LLM = _provider.LANE_SESSION_LLM
 LANE_LLM = LANE_SESSION_LLM
 LANE_JEV = LANE_ENDPOINT
+
+
+class _LanePoint(NamedTuple):
+    """How one two-lane point reads its lane knob and authorizes each lane."""
+
+    #: The ``decisions.<section>`` carrying the point's ``provider`` and ``llm_model``.
+    section: str
+    #: Whether the endpoint lane is armed only with the point's OWN scope on top of
+    #: the endpoint consent: true for a point whose request carries a category the
+    #: main switch was not reviewed for.
+    endpoint_needs_scope: bool
+    #: Whether the LLM lane needs the keystone switch ON as the owner's act, and
+    #: runs only on the asking session's backend. False for the judge, whose lane
+    #: can only omit a wake. True for ``model.route``: a routed turn can run on a
+    #: dearer model and the lane knob is agent-writable, so the pin alone is no act;
+    #: ``auto`` then never falls to the small model.
+    llm_owner_gated: bool
+    #: The SEL source and usage label (``bg:<label>``) the LLM lane's calls carry.
+    sel_source: str
+
+
+#: Every point with a lane knob. The resolver, the model reader and the authority
+#: walk all read this table; a point absent from it has exactly one lane (the
+#: endpoint) and exactly one authority (the keystone).
+LANE_POINTS: dict[str, _LanePoint] = {
+    JUDGE_POINT: _LanePoint("nudge_wake", True, False, "wake_judge"),
+    ROUTE_POINT: _LanePoint("model_route_judge", False, True, "model_route_judge"),
+}
 
 #: The LLM lane's budget floor and ceiling, in seconds, from the registry entry
 #: that owns them (``provider.SESSION_LLM_TIMEOUT_WINDOW``). ``provider.timeout_ms``
@@ -660,42 +689,55 @@ def timeout_secs(config: Any | None = None, *, lane: str = LANE_ENDPOINT) -> flo
     return secs
 
 
-def _judge_config(config: Any | None) -> Any | None:
-    """The ``decisions.nudge_wake`` section of *config*, or of the live snapshot.
+def _lane_config(config: Any | None, point: str) -> Any | None:
+    """The section carrying *point*'s lane knob (:data:`LANE_POINTS`), or ``None``.
 
-    Read through ``getattr`` rather than by attribute access so a config object
-    that predates the section -- an older snapshot, a test double, a hand-trimmed
-    file -- reads as absent instead of raising. Absent resolves to every default.
+    Read through ``getattr`` so a config object that predates the section -- an
+    older snapshot, a test double, a hand-trimmed file -- reads as absent instead
+    of raising. Absent resolves to every default.
     """
-    return getattr(_decisions_config(config), "nudge_wake", None)
+    entry = LANE_POINTS.get(point)
+    if entry is None:
+        return None
+    return getattr(_decisions_config(config), entry.section, None)
 
 
-def judge_lane(config: Any | None = None, *, endpoint_consented: bool) -> str:
-    """Which lane :data:`JUDGE_POINT` would use: :data:`LANE_ENDPOINT` or :data:`LANE_LLM`.
+def point_lane(point: str, config: Any | None = None, *, endpoint_consented: bool) -> str:
+    """Which lane *point* would use: :data:`LANE_ENDPOINT` or :data:`LANE_LLM`.
 
-    ``decisions.nudge_wake.provider`` decides; ``auto`` (the default) means the
-    endpoint when it is ARMED for this point, the small model otherwise.
-    *endpoint_consented* is that arming, resolved by the caller: consent for the
-    configured endpoint AND this point's own scope.
+    The point's own ``provider`` decides. A pinned ``jev`` (the endpoint lane's
+    stored value) or ``llm`` is honoured even when it cannot be authorized, and the
+    caller then refuses: answering from a model other than the one the owner named
+    would be worse than doing nothing.
 
-    An explicit ``jev`` (the endpoint lane's stored value) is honoured even with no
-    consent, and the caller then refuses: answering from a model other than the one
-    the owner named would be worse than doing nothing.
+    ``auto`` (the default) is the endpoint when *endpoint_consented* -- the arming
+    the caller resolved: consent for the configured endpoint plus, where the point
+    needs it, its own scope. Otherwise the judge falls to the small model, and an
+    owner-gated point (``model.route``) stays on the endpoint lane, which refuses.
 
-    Never raises: an unreadable section resolves the same way an absent one does.
+    A point outside :data:`LANE_POINTS` is always the endpoint lane. Never raises:
+    an unreadable section resolves the same way an absent one does.
     """
+    entry = LANE_POINTS.get(point)
+    if entry is None:
+        return LANE_ENDPOINT
     try:
-        provider = str(getattr(_judge_config(config), "provider", "") or "").strip().lower()
+        provider = str(getattr(_lane_config(config, point), "provider", "") or "").strip().lower()
     except Exception:
         provider = ""
     if provider == LANE_ENDPOINT:
         return LANE_ENDPOINT
     if provider == LANE_LLM:
         return LANE_LLM
-    return LANE_ENDPOINT if endpoint_consented else LANE_LLM
+    return LANE_ENDPOINT if endpoint_consented or entry.llm_owner_gated else LANE_LLM
 
 
-def lane_model(config: Any | None = None, *, lane: str) -> str:
+def judge_lane(config: Any | None = None, *, endpoint_consented: bool) -> str:
+    """:func:`point_lane` for :data:`JUDGE_POINT`."""
+    return point_lane(JUDGE_POINT, config, endpoint_consented=endpoint_consented)
+
+
+def lane_model(config: Any | None = None, *, lane: str, point: str = JUDGE_POINT) -> str:
     """The model id *lane* would name, for the scrub to bound before anything is sent.
 
     Both lanes put an agent-writable id somewhere it must not reach unbounded (the
@@ -703,14 +745,15 @@ def lane_model(config: Any | None = None, *, lane: str) -> str:
     ``ERROR_SCRUBBED_MODEL`` refusal in :func:`scrub_reason`.
 
     :data:`LANE_ENDPOINT` gives ``provider.model`` with the shipped fallback.
-    :data:`LANE_LLM` resolves an empty ``llm_model`` to ``impl_llm.JUDGE_MODEL_DEFAULT``
-    ("inherit": the runner passes no model), the same word the picker shows.
+    :data:`LANE_LLM` resolves an empty ``llm_model`` in *point*'s own section to
+    ``impl_llm.JUDGE_MODEL_DEFAULT`` ("inherit": the runner passes no model), the
+    same word the picker shows.
     """
     if lane == LANE_LLM:
         from kiro_crew.decisions.impl_llm import JUDGE_MODEL_DEFAULT
 
         try:
-            configured = str(getattr(_judge_config(config), "llm_model", "") or "").strip()
+            configured = str(getattr(_lane_config(config, point), "llm_model", "") or "").strip()
         except Exception:
             configured = ""
         return configured or JUDGE_MODEL_DEFAULT
@@ -727,7 +770,13 @@ def lane_model(config: Any | None = None, *, lane: str) -> str:
     return str(getattr(provider, "model", "") or _DEFAULT_MODEL)
 
 
-def _oracle(lane: str, provider: Any, model: str = "") -> _provider.DecisionProvider:
+def _oracle(
+    lane: str,
+    provider: Any,
+    model: str = "",
+    point: str = JUDGE_POINT,
+    backend: str | None = None,
+) -> _provider.DecisionProvider:
     """A fresh provider for one decision on *lane*, chosen by the registry.
 
     ``decisions.provider.select`` picks the registered spec; its factory imports the
@@ -735,13 +784,31 @@ def _oracle(lane: str, provider: Any, model: str = "") -> _provider.DecisionProv
     the hot paths' import graph.
 
     *model* is the id :func:`lane_model` resolved (the one the scrub bounded and the
-    log records); the LLM lane asks for exactly it.
+    log records); the LLM lane asks for exactly it, billed under *point*'s label.
+    For an owner-gated point the LLM lane carries *backend*, the asking session's,
+    and refuses when it is unreadable (``None``).
     """
     endpoint = _consent.normalize_endpoint(getattr(provider, "endpoint", ""))
     spec = _provider.select(
         lane, endpoint=endpoint, model=str(getattr(provider, "model", "") or "")
     )
-    return spec.build(provider, model)
+    entry = LANE_POINTS.get(point)
+    if lane != LANE_LLM or entry is None:
+        return spec.build(provider, model)
+    from kiro_crew.decisions.impl_llm import (
+        REFUSED_BACKEND_UNKNOWN,
+        JudgeSource,
+        LlmBackendMismatch,
+    )
+
+    if entry.llm_owner_gated and backend is None:
+        raise LlmBackendMismatch(REFUSED_BACKEND_UNKNOWN)
+    source = JudgeSource(
+        entry.sel_source,
+        f"decisions.{entry.section}.llm_model",
+        backend=backend if entry.llm_owner_gated else None,
+    )
+    return spec.build(provider, model, source)
 
 
 def _takes_call(lane: str, provider: Any) -> bool:
@@ -809,42 +876,66 @@ def _point_scope_granted(point: str, state: dict) -> bool:
         return False
 
 
-def _judge_authority(
-    config: Any | None, session_key: str | None, *, endpoint_consented: bool
+def _lane_authority(
+    point: str,
+    config: Any | None,
+    session_key: str | None,
+    *,
+    endpoint_consented: bool,
+    scopes: Sequence[str] = (),
 ) -> tuple[str, bool]:
-    """``(lane, authorized)`` for :data:`JUDGE_POINT`. Filesystem IO on this thread.
+    """``(lane, authorized)`` for a point in :data:`LANE_POINTS`. Filesystem IO on this thread.
 
     The two lanes are authorized by different things, because they send to different
     places:
 
-    * The endpoint lane sends conversation state to a paid third party, so it needs
-      the keystone in full: consent for the endpoint (``endpoint_consented``, read by
-      the caller off the event loop, fleet ceiling included) AND the point's own
-      ``nudge_evidence`` scope, read here fail-closed.
-    * The LLM lane adds no destination: its evidence goes to the provider the owner's
-      sessions already send to. The judge only chooses QUIET against firing and is
-      fail-open, so the worst case is one delayed wake. ``provider = llm`` plus a
-      ``judge`` spec on the loop is the whole authorization (RFC ``rfc-wake-judge``).
+    * The endpoint lane sends conversation state to a third party, so it needs the
+      keystone: consent for the endpoint (``endpoint_consented``, read by the caller
+      off the event loop, fleet ceiling and request scopes included) AND, for a
+      point whose request carries a category of its own (the judge's
+      ``nudge_evidence``), that scope, read here fail-closed.
+    * The LLM lane adds no destination: it sends to the provider the owner's
+      sessions already send to. For the judge, which only chooses QUIET against
+      firing and fails open, ``provider = llm`` plus a ``judge`` spec on the loop is
+      the whole authorization (RFC ``rfc-wake-judge``). An owner-gated point
+      (``model.route``) also needs the keystone switch ON, read as the owner's act
+      rather than as consent to a destination, because its lane knob is
+      agent-writable and a routed turn can run on a dearer model; the runner then
+      sends only on the asking session's backend (:func:`_oracle`). Every request
+      scope in *scopes* is held against the keystone on this lane too, because a
+      scope names a category of content, not a destination.
 
-    ``auto`` resolves against the endpoint ARMED, not merely consented, so a missing
-    scope gives the small model instead of a refusal; a pinned ``jev`` still refuses.
-    The FLEET ceiling (``capabilities.decisions``) binds both lanes, so the LLM lane
-    pays the governed probe itself.
+    ``auto`` resolves against the endpoint ARMED, not merely consented
+    (:func:`point_lane`). The FLEET ceiling (``capabilities.decisions``) binds both
+    lanes, so the LLM lane pays the governed probe itself.
 
-    Fail-closed on anything unreadable: ``(LANE_ENDPOINT, False)``, a tick that fires
-    exactly as the ungated timer would.
+    Fail-closed on anything unreadable: ``(LANE_ENDPOINT, False)``.
     """
     try:
-        endpoint_armed = endpoint_consented and _point_scope_granted(
-            JUDGE_POINT, _consent.load_state()
+        entry = LANE_POINTS[point]
+        endpoint_armed = endpoint_consented and (
+            not entry.endpoint_needs_scope or _point_scope_granted(point, _consent.load_state())
         )
-        lane = judge_lane(config, endpoint_consented=endpoint_armed)
+        lane = point_lane(point, config, endpoint_consented=endpoint_armed)
         if lane == LANE_ENDPOINT:
             return LANE_ENDPOINT, endpoint_armed
+        if entry.llm_owner_gated or scopes:
+            state = _consent.load_state()
+            if entry.llm_owner_gated and not _consent.is_enabled(state):
+                return LANE_LLM, False
+            if not _request_scopes_consented(scopes, state):
+                return LANE_LLM, False
         return LANE_LLM, not _capability_denied(session_key)
     except Exception as exc:
-        logger.debug("decisions: judge authority unreadable (%s)", type(exc).__name__)
+        logger.debug("decisions: %s lane authority unreadable (%s)", point, type(exc).__name__)
         return LANE_ENDPOINT, False
+
+
+def _judge_authority(
+    config: Any | None, session_key: str | None, *, endpoint_consented: bool
+) -> tuple[str, bool]:
+    """:func:`_lane_authority` for :data:`JUDGE_POINT`."""
+    return _lane_authority(JUDGE_POINT, config, session_key, endpoint_consented=endpoint_consented)
 
 
 def judge_evidence_scope_granted(
@@ -1165,13 +1256,12 @@ def is_enabled(point: str, *, session_key: str | None = None, config: Any | None
         if cfg is None:
             return False
         consented = _consented_for(cfg, session_key, point)
-        # The judge is the one point whose authority is not simply the keystone:
-        # its LLM lane runs on the provider key alone. Resolved here as well as in
-        # ``decide`` so a hook that skips expensive state building on a False reads
-        # the same answer the call would give.
+        # A two-lane point's authority is not simply the keystone. Resolved here as
+        # well as in ``decide`` so a hook that skips expensive state building on a
+        # False reads the same answer the call would give.
         authorized = (
-            _judge_authority(cfg, session_key, endpoint_consented=consented)[1]
-            if point == JUDGE_POINT
+            _lane_authority(point, cfg, session_key, endpoint_consented=consented)[1]
+            if point in LANE_POINTS
             else consented
         )
         return _sampled(point, session_key, cfg, consented=authorized)
@@ -1193,6 +1283,7 @@ async def decide(
     images: Mapping[str, ImageAsset] | None = None,
     max_wait_s: float | None = None,
     unclipped: str = "",
+    backend: str | None = None,
 ) -> Answers | None:
     """Ask *questions* about *state* at *point*, or return ``None``.
 
@@ -1239,6 +1330,13 @@ async def decide(
     *unclipped* is the text a point clipped to build *state*, usually the new
     message. It is scanned by :func:`scrub_reason` and never sent, so a credential
     the clip halved still refuses the request.
+
+    *backend* is the asking session's backend (``""`` is kiro-cli, ``None``
+    unreadable), which an owner-gated point's LLM lane must run on. Other points
+    leave it unset.
+
+    For an owner-gated point (:data:`LANE_POINTS`) every row carries ``lane``, and
+    the receipt carries it too once the config is read.
     """
     if receipt is not None:
         receipt["row_written"] = False
@@ -1270,18 +1368,29 @@ async def decide(
         # The keystone is a file read, so it leaves the event loop; everything
         # else `_sampled` checks is attribute reads on the snapshot.
         consented = await asyncio.to_thread(_consented_for, cfg, session_key, point, scopes)
-        # Which provider answers, and on whose authority. Every point but the judge
-        # has exactly one lane and exactly one authority -- the keystone -- so this
-        # is inert for all of them. The judge's LLM lane runs on its provider key
-        # alone, because it adds no destination: the model provider the session
-        # already sends to. ``_judge_authority`` is where that reasoning lives.
-        # Off the loop for the same reason the keystone read is: it may run the
-        # governed capability probe, which reads from disk.
+        # Which provider answers, and on whose authority. Every point outside
+        # ``LANE_POINTS`` has exactly one lane and exactly one authority -- the
+        # keystone -- so this is inert for all of them. ``_lane_authority`` is where
+        # the two-lane reasoning lives. Off the loop for the same reason the
+        # keystone read is: it reads the keystone and may run the governed
+        # capability probe, both from disk.
         lane, authorized = LANE_ENDPOINT, consented
-        if point == JUDGE_POINT:
+        if point in LANE_POINTS:
             lane, authorized = await asyncio.to_thread(
-                _judge_authority, cfg, session_key, endpoint_consented=consented
+                _lane_authority,
+                point,
+                cfg,
+                session_key,
+                endpoint_consented=consented,
+                scopes=scopes,
             )
+            # Every row an owner-gated point writes says which lane it was on, so a
+            # timeout on the small model is not read as an endpoint timeout. The
+            # gate's word wins over a caller's stale one.
+            if LANE_POINTS[point].llm_owner_gated:
+                extra = {**(extra or {}), "lane": lane}
+                if receipt is not None:
+                    receipt["lane"] = lane
         if not _sampled(point, session_key, cfg, consented=authorized):
             return None
         budget = timeout_secs(cfg, lane=lane)
@@ -1374,7 +1483,7 @@ async def decide(
     # The model id the SELECTED lane will name, so the scanned id IS the sent id.
     # For every lane but the judge's LLM one this is ``provider.model`` with the
     # same fallback the System One client applies, unchanged.
-    model = lane_model(cfg, lane=lane)
+    model = lane_model(cfg, lane=lane, point=point)
     # The scrub runs first: the list check below writes the model id to the SEL,
     # so an id the scrub refuses (a pasted credential) never reaches that row.
     refusal = scrub_reason(state, questions, model=model, unclipped=unclipped)
@@ -1403,7 +1512,7 @@ async def decide(
                 # is the same never-raise ERROR_PROVIDER as a call failure, not an
                 # exception out of ``decide``. Bound to a name so its response
                 # metadata can be read after a successful call.
-                oracle = _oracle(lane, provider, model)
+                oracle = _oracle(lane, provider, model, point, backend)
                 # Assets only to a provider that declared images (checked above), so
                 # every other provider keeps the two-argument call.
                 if images:
@@ -1421,7 +1530,8 @@ async def decide(
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                if attempt >= attempts:
+                # A refusal sent nothing and would refuse again.
+                if attempt >= attempts or _refusal_error(exc) is not None:
                     raise
                 logger.info(
                     "decisions: %s provider call failed (%s); retrying once",

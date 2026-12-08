@@ -876,6 +876,19 @@ _EDITABLE_CONFIG["decisions.nudge_wake.llm_model"] = {
     "validate_fn": _validate_role_model,
 }
 
+# The routing judge's two settings, on the wake judge's terms. Neither widens what
+# a turn can be routed TO: that is the ``decisions.model_route.<tier>`` map.
+_EDITABLE_CONFIG["decisions.model_route_judge.provider"] = {
+    "type": "enum",
+    "values": list(JUDGE_PROVIDERS),
+}
+_EDITABLE_CONFIG["decisions.model_route_judge.llm_model"] = {
+    "type": "str",
+    "max_len": 64,
+    "pattern": r"^[A-Za-z0-9._\-\[\]]*$",
+    "validate_fn": _validate_role_model,
+}
+
 
 # ``apps.<name>.model``, the model each app's row in Settings → Apps writes. Apps
 # install and uninstall while the gateway runs, so the path is matched by the

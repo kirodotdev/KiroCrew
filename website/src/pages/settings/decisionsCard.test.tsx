@@ -51,6 +51,9 @@ import { SETTINGS_REGISTRY } from '../../components/commandPalette/settingsRegis
  */
 const HOSTED_KEY_DRAWS = namedCeiling('HOSTED_KEY_DRAWS', 5000)
 
+/** Ceiling for the lazy `DecisionsPointPanel` to replace its Suspense fallback. */
+const POINT_PANEL_DRAWS = () => namedCeiling('POINT_PANEL_DRAWS', 5000)
+
 /** An older gateway has no consent route: the client rejects with a 404. */
 const notFound = () => Object.assign(new Error('Not Found'), { status: 404 })
 
@@ -757,6 +760,29 @@ describe('Decisions preview card', () => {
     // on" and its intro says nothing is sent while it is off. Both are beside the point
     // on this lane, so the panel states which lane answers and where the evidence goes.
     expect(panelText).toContain('switch above does not govern it')
+  })
+
+  it('keeps the judge lane note on a nudge.wake row that names the small model while off', async () => {
+    // Only model.route withholds its note on an Off row; the wake judge's note is drawn
+    // whenever its row names the small-model lane.
+    stubGateway(
+      {
+        enabled: false,
+        points: pointsOf(false, false, false, false, 'llm').map(row =>
+          row.id === 'nudge.wake' ? { ...row, status: 'off' } : row,
+        ),
+      },
+      { decisions: { bucket: 100, nudge_wake: { provider: 'llm', llm_model: '' } } },
+    )
+    renderSection()
+    await waitFor(() => {
+      expect(pointRow('Quiet check-ins: wake or skip')).toBeInTheDocument()
+    })
+    openPoint('Quiet check-ins: wake or skip')
+    await waitFor(() => {
+      expect(screen.getByText('Which judge answers')).toBeInTheDocument()
+    }, POINT_PANEL_DRAWS())
+    expect(screen.getByRole('tabpanel').textContent ?? '').toContain('switch above does not govern it')
   })
 
   it('opens the judge point when a link asks for its provider or model', async () => {

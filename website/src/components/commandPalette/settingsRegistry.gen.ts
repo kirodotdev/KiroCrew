@@ -2984,6 +2984,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.model-for-rating-turns",
+    "label": "Model for rating turns",
+    "labelKey": "pages.developer.featurePreviewsTab.decisions_route_judge_model",
+    "hint": "Only used when the small model rates turns. Leave the default, the judge agent's own model, unless you want a cheaper one.",
+    "tab": "developer",
+    "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "decisions.model_route_judge.llm_model"
+  },
+  {
     "id": "developer.model-for-the-small-model-judge",
     "label": "Model for the small-model judge",
     "labelKey": "pages.developer.featurePreviewsTab.decisions_judge_model",
@@ -3143,6 +3156,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "feature-previews"
     },
     "configKey": "decisions.nudge_wake.provider"
+  },
+  {
+    "id": "developer.which-judge-rates-the-turn",
+    "label": "Which judge rates the turn",
+    "labelKey": "pages.developer.featurePreviewsTab.decisions_route_judge_provider",
+    "tab": "developer",
+    "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "decisions.model_route_judge.provider"
   },
   {
     "id": "developer.worker-guidance-for-conductor-chats",

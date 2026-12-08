@@ -1999,6 +1999,15 @@
       "guidable": true
     },
     {
+      "id": "developer.model-for-rating-turns",
+      "label": "Model for rating turns",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Adecisions.model_route_judge.llm_model",
+      "hint": "Only used when the small model rates turns. Leave the default, the judge agent's own model, unless you want a cheaper one.",
+      "configKey": "decisions.model_route_judge.llm_model",
+      "guidable": true
+    },
+    {
       "id": "developer.model-for-the-small-model-judge",
       "label": "Model for the small-model judge",
       "tab": "developer",
@@ -2105,6 +2114,14 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Adecisions.nudge_wake.provider",
       "configKey": "decisions.nudge_wake.provider",
+      "guidable": true
+    },
+    {
+      "id": "developer.which-judge-rates-the-turn",
+      "label": "Which judge rates the turn",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Adecisions.model_route_judge.provider",
+      "configKey": "decisions.model_route_judge.provider",
       "guidable": true
     },
     {

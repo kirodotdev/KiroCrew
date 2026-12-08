@@ -167,7 +167,7 @@ def _while_alive(owner: Any, call: Callable[..., Any], gone: Callable[..., Any])
     return hook
 
 
-def _no_runner_after_close(model: str) -> Callable[[str], Any]:
+def _no_runner_after_close(model: str, _source: Any = None) -> Callable[[str], Any]:
     """The decisions runner once its session manager is gone: every ask raises.
 
     The lane treats a raising ``ask`` as a provider failure and fires the tick ungated,
@@ -398,7 +398,9 @@ class DashboardState:
             impl_llm.set_runner_factory(
                 _while_alive(
                     sessions,
-                    lambda live, model: impl_llm.build_session_runner(live, model=model),
+                    lambda live, model, source: impl_llm.build_session_runner(
+                        live, model=model, source=source
+                    ),
                     _no_runner_after_close,
                 )
             )

@@ -7764,6 +7764,10 @@
           "provider": "auto",
           "llm_model": "",
           "quiet_streak_floor": 0
+        },
+        "model_route_judge": {
+          "provider": "auto",
+          "llm_model": ""
         }
       }
     },
@@ -7975,6 +7979,51 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0
+    },
+    {
+      "path": "decisions.model_route_judge",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Routing judge",
+      "help": "Which judge answers the difficulty question at model.route, and the model id for the small-model lane. Both lanes need this card's main switch: the decision model lane also needs its consent, and the small-model lane runs only on the provider the session already uses. Either judge only picks a tier: the model a tier runs on is the map above.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "provider": "auto",
+        "llm_model": ""
+      }
+    },
+    {
+      "path": "decisions.model_route_judge.provider",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Routing judge provider",
+      "help": "Which judge puts a chat turn in a difficulty tier at model.route: 'jev' (the System One model this card's consent switch covers), 'llm' (a small text-only model on the provider the session already uses, no extra key needed), or 'auto', which is 'jev'. Anything else reads as 'auto'. Either lane runs only with this card's switch on: 'jev' also needs its consent, and 'llm' needs the switch as your say-so, because an agent can write this file. The switch needs a decision model chosen, and it also turns on the other decision points for that model. 'llm' runs only where the background agent has a shared runtime, and never routes a session on another agent backend than the background one. The turn waits for the small model before the prompt is sent, for 8 to 60 seconds at most (the decision timeout, held to that range). It only picks a tier: the model each tier runs on is the map above.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": "auto"
+    },
+    {
+      "path": "decisions.model_route_judge.llm_model",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Routing judge model (LLM lane)",
+      "help": "The model id the 'llm' lane answers the tier question with, spelled as your provider advertises it. EMPTY INHERITS: the judge keeps the model its background agent already resolves, which is the default. A value that is not a short model id is ignored rather than sent.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
     },
     {
       "path": "watchdog",

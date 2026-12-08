@@ -15,6 +15,9 @@ import { useAvailableModelsQuery } from '../../hooks/useAvailableModels'
 import {
   DECISIONS_BUCKET_PATH,
   DECISIONS_LANE_LLM,
+  DECISIONS_MODEL_POINT,
+  DECISIONS_MODEL_ROUTE_JUDGE_MODEL_PATH,
+  DECISIONS_MODEL_ROUTE_JUDGE_PROVIDER_PATH,
   DECISIONS_MODEL_ROUTE_PATH,
   DECISIONS_NUDGE_WAKE_MODEL_PATH,
   DECISIONS_NUDGE_WAKE_POINT,
@@ -23,6 +26,7 @@ import {
   POINT_NEEDS_SCOPE,
   readDecisions,
   readModelRoute,
+  readModelRouteJudge,
   readNudgeWake,
   type DecisionPointRow,
 } from './decisionsPreview'
@@ -185,6 +189,14 @@ const JUDGE_SETTING_TARGETS = new Set([
   'developer.model-for-the-small-model-judge',
 ])
 
+/** The routing judge's two controls, named the same two ways; both open `model.route`. */
+const ROUTE_JUDGE_SETTING_TARGETS = new Set([
+  `key:${DECISIONS_MODEL_ROUTE_JUDGE_PROVIDER_PATH}`,
+  `key:${DECISIONS_MODEL_ROUTE_JUDGE_MODEL_PATH}`,
+  'developer.which-judge-rates-the-turn',
+  'developer.model-for-rating-turns',
+])
+
 /** The one notice any failed write on this card renders into. */
 const SAVE_ERROR_TESTID = 'decisions-save-error'
 
@@ -239,9 +251,12 @@ export function DecisionsCard() {
   // derived value cannot outlive a row the gateway stopped shipping.
   const [highlighted, setHighlighted] = useState<string | null>(null)
   const judgeTargeted = highlightTarget !== null && JUDGE_SETTING_TARGETS.has(highlightTarget)
+  const routeJudgeTargeted =
+    highlightTarget !== null && ROUTE_JUDGE_SETTING_TARGETS.has(highlightTarget)
   useEffect(() => {
     if (judgeTargeted) setHighlighted(DECISIONS_NUDGE_WAKE_POINT)
-  }, [judgeTargeted])
+    else if (routeJudgeTargeted) setHighlighted(DECISIONS_MODEL_POINT)
+  }, [judgeTargeted, routeJudgeTargeted])
   const rows = view.points
   const ids = rows.map(r => r.id)
   const shown = highlighted !== null && ids.includes(highlighted) ? highlighted : (ids[0] ?? '')
@@ -257,6 +272,13 @@ export function DecisionsCard() {
   const judgeModelOptions = ['', ...modelsQ.data.map(m => m.name).filter(m => m !== 'auto')]
   if (nudgeWake.llmModel && !judgeModelOptions.includes(nudgeWake.llmModel)) {
     judgeModelOptions.splice(1, 0, nudgeWake.llmModel)
+  }
+  // The routing judge's two values, off its own section beside the tier map, with
+  // its own option list on the same rules.
+  const routeJudge = readModelRouteJudge(configQ.data)
+  const routeJudgeModelOptions = ['', ...modelsQ.data.map(m => m.name).filter(m => m !== 'auto')]
+  if (routeJudge.llmModel && !routeJudgeModelOptions.includes(routeJudge.llmModel)) {
+    routeJudgeModelOptions.splice(1, 0, routeJudge.llmModel)
   }
   // The reviewed CEILING, off the keystone the switch writes. `config.json` carries
   // what the seam asks for and an agent may raise it; this is the number the gate
@@ -299,6 +321,17 @@ export function DecisionsCard() {
     mutationFn: ({ path, value }: { path: string; value: unknown }) =>
       api.patchConfig(path, value),
     onSettled: () => qc.invalidateQueries({ queryKey: ['kirocrewConfig'] }),
+  })
+  // The routing judge's writes refetch the points too: its row's status and lane
+  // are the gate's resolution of this provider against the keystone.
+  const routeJudgeMut = useMutation({
+    mutationFn: ({ path, value }: { path: string; value: unknown }) =>
+      api.patchConfig(path, value),
+    onSettled: () =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: ['kirocrewConfig'] }),
+        qc.invalidateQueries({ queryKey: ['decisionsConsent'] }),
+      ]),
   })
   // The prior-conversation ceiling, on the keystone beside the switch. `enabled` is
   // omitted for the reason a scope omits it: raising a ceiling is not a review of an
@@ -381,6 +414,9 @@ export function DecisionsCard() {
   const smallModelJudgeWord = i18nT(
     'pages.developer.featurePreviewsTab.decisions_status_judged_by_small_model',
   )
+  const smallModelRouteWord = i18nT(
+    'pages.developer.featurePreviewsTab.decisions_status_routed_by_small_model',
+  )
   // A label per SCOPE, so a point that needs a new one draws its switch with no
   // per-point branch here.
   const SCOPE_LABEL: Record<string, string> = {
@@ -408,12 +444,23 @@ export function DecisionsCard() {
     jev: i18nT('pages.developer.featurePreviewsTab.decisions_judge_provider_jev'),
     llm: i18nT('pages.developer.featurePreviewsTab.decisions_judge_provider_llm'),
   }
+  // The routing judge's labels for the same three words. Its own set because `auto`
+  // means something narrower here: with the switch off nothing routes, where the
+  // wake judge would fall to the small model.
+  const ROUTE_PROVIDER_LABEL: Record<string, string> = {
+    auto: i18nT('pages.developer.featurePreviewsTab.decisions_route_judge_provider_auto'),
+    jev: i18nT('pages.developer.featurePreviewsTab.decisions_route_judge_provider_jev'),
+    llm: i18nT('pages.developer.featurePreviewsTab.decisions_route_judge_provider_llm'),
+  }
   const inheritLabel = i18nT('pages.developer.featurePreviewsTab.decisions_tier_inherit')
   // The judge's own word for INHERIT. The tier label above says the SESSION's model,
   // which is what a tier's empty value keeps; the judge's empty value resolves the
   // judge agent's own model instead, so reusing that label would name the wrong one.
   const judgeInheritLabel = i18nT(
     'pages.developer.featurePreviewsTab.decisions_judge_model_inherit',
+  )
+  const routeJudgeInheritLabel = i18nT(
+    'pages.developer.featurePreviewsTab.decisions_route_judge_model_inherit',
   )
   const offWord = i18nT('pages.developer.featurePreviewsTab.decisions_status_off')
 
@@ -443,12 +490,11 @@ export function DecisionsCard() {
   // register -- so deriving it from the switch would print the generic word over a
   // small-model judge for the default provider.
   const statusWord = (row: DecisionPointRow) => {
-    if (
-      row.id === DECISIONS_NUDGE_WAKE_POINT &&
-      row.status === POINT_ACTIVE &&
-      row.lane === DECISIONS_LANE_LLM
-    ) {
-      return smallModelJudgeWord
+    if (row.status === POINT_ACTIVE && row.lane === DECISIONS_LANE_LLM) {
+      if (row.id === DECISIONS_NUDGE_WAKE_POINT) return smallModelJudgeWord
+      // The small model RATES a turn here rather than judging a wake, and the verb
+      // is what a reader acts on.
+      if (row.id === DECISIONS_MODEL_POINT) return smallModelRouteWord
     }
     return STATUS_WORD[row.status] ?? offWord
   }
@@ -673,7 +719,7 @@ export function DecisionsCard() {
           )}
         />
       )}
-      {(consentMut.isError || scopeMut.isError || configMut.isError || budgetMut.isError) && (
+      {(consentMut.isError || scopeMut.isError || configMut.isError || routeJudgeMut.isError || budgetMut.isError) && (
         // No hand-off: the budget box may hold a typed draft, and asking the agent
         // unmounts this card. The notice states the failure and the reader retries.
         // A scope write names the switch it was about. "Could not save this setting"
@@ -979,6 +1025,17 @@ export function DecisionsCard() {
                     }
                     onJudgeModelChange={value =>
                       configMut.mutate({ path: DECISIONS_NUDGE_WAKE_MODEL_PATH, value })
+                    }
+                    routeJudgeProvider={routeJudge.provider}
+                    routeJudgeModel={routeJudge.llmModel}
+                    routeJudgeModelOptions={routeJudgeModelOptions}
+                    routeJudgeInheritLabel={routeJudgeInheritLabel}
+                    routeProviderLabel={ROUTE_PROVIDER_LABEL}
+                    onRouteJudgeProviderChange={value =>
+                      routeJudgeMut.mutate({ path: DECISIONS_MODEL_ROUTE_JUDGE_PROVIDER_PATH, value })
+                    }
+                    onRouteJudgeModelChange={value =>
+                      routeJudgeMut.mutate({ path: DECISIONS_MODEL_ROUTE_JUDGE_MODEL_PATH, value })
                     }
                   />
                 </Suspense>
