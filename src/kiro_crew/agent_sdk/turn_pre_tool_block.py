@@ -18,7 +18,13 @@ _NO_AGENT_REFUSAL = "no agent is known for this call, so its PreToolUse hooks ca
 
 
 async def turn_pre_tool_block(
-    provider: Any, agent_id: str, event: Any, *, session_key: str, acp_session_id: str
+    provider: Any,
+    agent_id: str,
+    event: Any,
+    *,
+    session_key: str,
+    acp_session_id: str,
+    also_agent_id: str = "",
 ) -> str | None:
     """Why the PreToolUse hooks a turn of *agent_id* on *provider* fires block *event*, or None.
 
@@ -28,9 +34,11 @@ async def turn_pre_tool_block(
     governance and scope are judged under; *acp_session_id* is the ACP session the
     call runs in, which the spec hooks get as their session (``""`` for none). On
     a backend Crew fires no spec hooks for, *provider* None included, only the
-    Hooks page's hooks fire. Fails closed where spec hooks gate: an empty
-    *agent_id* (whose hooks apply is unknown), a spec or saved hooks that cannot be
-    read and a fire that raises all block.
+    Hooks page's hooks fire. *also_agent_id*, when it names another agent, adds
+    that agent's spec hooks to the same fire, so either agent's block refuses and
+    the Hooks page's and the user's hooks still run once. Fails closed where spec
+    hooks gate: an empty *agent_id* (whose hooks apply is unknown), a spec or saved
+    hooks that cannot be read and a fire that raises all block.
     """
     # Deferred: kiro_crew.hooks and tool_permission import this package at load time.
     from kiro_crew import hooks as hooks_mod
@@ -40,21 +48,23 @@ async def turn_pre_tool_block(
     if not agent_id and capabilities_of(provider).crew_fires_spec_hooks:
         # turn_spec_hooks would read the session's own agent in its place.
         return _NO_AGENT_REFUSAL
-    spec = await turn_spec_hooks(provider, agent_id)
-    if spec.unreadable:
+    agents = [agent_id] + ([also_agent_id] if also_agent_id not in ("", agent_id) else [])
+    specs = [await turn_spec_hooks(provider, agent) for agent in agents]
+    if any(spec.unreadable for spec in specs):
         from kiro_crew.tool_permission import SPEC_HOOKS_UNREADABLE
 
         return SPEC_HOOKS_UNREADABLE
+    spec_hooks = [hook for spec in specs for hook in spec.hooks]
     return await hooks_mod.permission_pre_tool_block(
         None,
-        spec.hooks,
-        spec.cwd,
+        spec_hooks,
+        specs[0].cwd,
         str(getattr(event, "title", "") or ""),
         getattr(event, "tool_input", None),
         tool_identity=str(getattr(event, "tool_name", "") or ""),
         mcp_server=str(getattr(event, "mcp_server_name", "") or ""),
         harness_tool_id=str(getattr(event, "harness_tool_id", "") or ""),
         session_key=session_key or None,
-        acp_session_id=acp_session_id if spec.hooks and acp_session_id else None,
+        acp_session_id=acp_session_id if spec_hooks and acp_session_id else None,
         raw_tool_params=getattr(event, "raw_tool_params", None),
     )

@@ -247,6 +247,15 @@ def _gate_refusal(
         )
 
 
+def _chat_hooks_agent(provider: Any, chat_agent: str) -> str:
+    """The agent whose spec hooks the chat's own turn fires: the one its Kiro Agent
+    session runs (``kas_projected_agent``, the agent's own id, never the id it was
+    registered under), else the chat's *chat_agent*."""
+    from kiro_crew.agent_sdk.spec_hooks import session_agent
+
+    return session_agent(provider, "") or chat_agent
+
+
 def _held(event: Any, session_key: str, chat_agent: str, step_agent: str) -> bool:
     """Whether a moved Bot's held rule covers *event* under the chat's agent, or under
     *step_agent* when a profile is bound to it (:func:`_has_own_profile`)."""
@@ -280,7 +289,9 @@ async def step_gate(
     then, with *fire_hooks*, the PreToolUse hooks a Kiro Agent turn of the step's
     *agent* in its ACP session *step_session* fires on the chat's session
     *provider* (:func:`kiro_crew.agent_sdk.turn_pre_tool_block.turn_pre_tool_block`),
-    a block refusing; then a moved Bot's held rules (``mate_held_rules.held_for``)
+    with the chat agent's own spec hooks in the same fire when the step runs
+    another agent (:func:`_chat_hooks_agent`), a block refusing; then a moved Bot's
+    held rules (``mate_held_rules.held_for``)
     and the calls only a person may approve (``person_ask``), which hold the call
     for a person. The gate and the held rules judge the call
     as the chat's turn would, with *chat*, the chat's ``(agent, app)``, and again
@@ -303,7 +314,12 @@ async def step_gate(
         return StepGate(refusal=reason)
     if fire_hooks:
         blocked = await turn_pre_tool_block(
-            provider, agent, event, session_key=session_key, acp_session_id=step_session
+            provider,
+            agent,
+            event,
+            session_key=session_key,
+            acp_session_id=step_session,
+            also_agent_id=_chat_hooks_agent(provider, chat[0]),
         )
         if blocked:
             return StepGate(refusal=f"PreToolUse hook: {blocked}")

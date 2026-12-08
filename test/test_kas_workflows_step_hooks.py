@@ -5,7 +5,9 @@
 own spec hooks (the chat's agent file, a turned-on folder's agent file) and the
 user's ``~/.kiro/hooks`` files, read from the chat's session, with the call's own
 arguments (``raw_tool_params``). An edit's display input is the diff shown to the
-person, which is not JSON, so a hook given only that sees no ``tool_input``.
+person, which is not JSON, so a hook given only that sees no ``tool_input``. A step
+run as another agent than the chat's also meets the chat agent's hooks
+(``test_kas_workflows_step_chat_agent_hooks.py``).
 """
 
 from __future__ import annotations

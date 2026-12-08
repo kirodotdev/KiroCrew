@@ -55,7 +55,7 @@ nobody claimed.
 | `src/kiro_crew/kas_workflows/chat_sessions.py` | The session map's copy of each dashboard chat's Kiro Agent sessions, earlier ones included, and its folder. |
 | `src/kiro_crew/kas_workflows/asks.py` | Step questions in both of KAS's shapes, and the plan view of a plan approval. |
 | `src/kiro_crew/kas_workflows/policy.py` | The deny-rule screen and the tool gate on a step's request. |
-| `src/kiro_crew/agent_sdk/turn_pre_tool_block.py` | The PreToolUse hooks one turn of an agent fires, built and run on one permission request; the step gate's only hook call. |
+| `src/kiro_crew/agent_sdk/turn_pre_tool_block.py` | The PreToolUse hooks one turn of an agent fires, with a second agent's spec hooks in the same fire when asked, built and run on one permission request; the step gate's only hook call. |
 | `src/kiro_crew/kas_workflows/step_transcripts.py` | Each step session's conversation and the model and effort level it runs on, kept in memory from the frames its process sends. |
 | `src/kiro_crew/kas_workflows/project_root.py` | Which project directories a request may name. |
 | `src/kiro_crew/kas_workflows/step_identity.py` | Re-exports the step identity caches from `src/kiro_crew/agent_sdk/kas_step_identity.py`. |
@@ -247,7 +247,14 @@ The router answers a claimed step request in this order:
    (none for Kiro Agent's own agents; the agent file's when the step runs the
    chat's agent or another Kiro Crew agent; a folder agent's after Turn on), with
    the call's own arguments and the step's ACP session as the spec hooks'
-   session. The step's agent is the one the run's plan names
+   session. When the step runs another agent than the chat's, the chat agent's own
+   spec hooks join the same fire (the agent the chat's Kiro Agent session runs,
+   `kas_projected_agent`, else the chat's agent; `policy._chat_hooks_agent`), so
+   either agent's block refuses, as the gate and the held rules judge the call as
+   both, and the Hooks page's hooks and the user's files still run once. A chat
+   agent whose spec cannot be read refuses the step, as it refuses the chat's own
+   calls. A step whose plan names the chat's agent by the id Kiro Agent registered
+   it under (`<id>-crewmate` for a reserved id) meets that agent's hooks this way. The step's agent is the one the run's plan names
    (`RunMirror.step_agent`), and the chat's session is the provider its latest
    turn named (`note_chat_session`); before any turn named one, only the Hooks
    page's hooks fire. A step whose plan names no agent is refused, and so is one
