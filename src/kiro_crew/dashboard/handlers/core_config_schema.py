@@ -367,6 +367,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # monitor tool descriptions name as the default.
     "monitoring.prefer_structured_arming": {"type": "bool"},
     "auto_update": {"type": "bool"},
+    "overnight_update": {"type": "bool"},
     "app_updates.mode": {"type": "enum", "values": list(APP_UPDATE_MODES)},
     "dashboard.mcp_probe_timeout_secs": {
         "type": "int",

@@ -307,6 +307,7 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "agent.soft_stop_budget_secs",
         "agent.tool_search",
         "auto_update",
+        "overnight_update",
         # A list, so no card reaches it (see ``skills.extra_paths``). Adding a
         # domain can widen where the edition's sign-in is used, so if cards ever
         # carry list values this moves to a widening class.

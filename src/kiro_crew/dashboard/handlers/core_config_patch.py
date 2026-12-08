@@ -830,9 +830,9 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
                 # A keyed change, merged under the lock with the map saved now.
                 stored = merge_env_patch(section.get(parts[-1]), value)
             if path_key == "dashboard.update_nudge":
-                # This host's clock beside the browser's ``snoozed_until``: the
-                # unattended-apply hold counts from it (update_deferral.py).
-                # Skips merge with the saved ones under the lock, so a verdict
+                # This host's clock beside the browser's ``snoozed_until``.
+                # Nothing decides an install from the record
+                # (update_deferral.py); skips merge with the saved ones under the lock, so a verdict
                 # from a dashboard holding a stale record cannot erase a skip.
                 stored = {
                     **merge_update_nudge_record(section.get(parts[-1]), value),

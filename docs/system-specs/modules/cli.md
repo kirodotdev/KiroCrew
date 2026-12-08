@@ -4203,13 +4203,15 @@ resets to:
   still reads newer than the imported version; without that requirement the
   same reset would drop those commits.
 
-(The gateway's loop does not reset a checkout; see "What `auto_update` does on
+(The gateway's loop does not reset a checkout; see "What the update switch does on
 this install is derived once".)
 
-**No update restarts the gateway under running work, and no unattended path
-restarts a running gateway at all** (maintainer decision of 2026-11-10,
-[decision](../../decisions/2026-11-10-updates-never-restart-a-running-gateway.md)),
-except the restart once idle that applies a refused bind address
+**One unattended path restarts a running gateway for an update: the overnight
+update** ([decision](../../decisions/2026-12-08-updates-install-overnight-and-never-pop-up.md),
+in [slack-gateway](slack-gateway.md), "Automatic apply on a managed-venv
+install"), which restarts onto a staged managed-venv build shortly after local
+midnight, even under running work, and resumes the chats it cut. The other
+unattended restarts are the restart once idle that applies a refused bind address
 ([decision](../../decisions/2026-11-25-a-refused-bind-address-restarts-the-gateway-once-idle.md))
 and the desktop app's restart, once idle, of the gateway it started when its
 window shows the fallback page
@@ -4239,10 +4241,10 @@ the tree it serves from), so both only decide what the badge and `POST
 /api/update` offer. Commit distance without a version bump lights the dashboard
 badge, and `POST /api/update` is the non-destructive way to apply it.
 
-**What `auto_update` does on this install is derived once.**
+**What the update switch (`overnight_update`) does on this install is derived once.**
 `update_capability.auto_update_effect()` answers `install` (with the switch on,
-an available update is built beside the running install and left for the next
-restart; the gateway is never restarted for it), `notify` (the switch cannot
+an available update is built beside the running install, and the overnight
+update restarts onto it), `notify` (the switch cannot
 install here, policy turns unattended installs off, or the route replaces the
 running tree in place, so it only notifies), or `mandatory` (a policy floor this
 build is below stages it whatever the switch says, on the managed venv; on a
@@ -4358,14 +4360,14 @@ the operator's home directory, so an app socket's `dashboard` frame drops it, as
 drops `branch` and `commit`. The notice keeps its "ask whoever set this up" line
 either way: a file in the home directory does not show who wrote it.
 
-**`auto_update` is validated on read and on write.** Validation and the loader
+**`overnight_update` is validated on read and on write** (it replaced `auto_update`, which no code reads and whose old `false` does not carry over). Validation and the loader
 run it through `fields._coerce_bool(..., False)`: a recognized spelling is
 honoured (`"false"`/`"off"`/`"0"` read OFF, `"true"`/`"on"`/`"1"` read ON) and
 anything else unreadable reads OFF rather than being repaired to the ON
 default; an absent key still defaults ON. And `POST /api/update/auto` refuses a non-boolean
 `enabled` with 400 `invalid_enabled` (and a non-object body with 400
 `invalid_json`) instead of storing it. That endpoint writes `config.json`, which
-`config.local.json` deep-merges OVER, so when the overlay sets `auto_update` it
+`config.local.json` deep-merges OVER, so when the overlay sets `overnight_update` it
 refuses with 409 `auto_update_overlay_owned` and writes nothing — the same
 refusal the trust-settings and MCP writers give an overlay-owned key — rather
 than a 200 the next load would undo. A successful response carries the
@@ -4373,7 +4375,7 @@ EFFECTIVE value read back after the merge, the `requested` one beside it, and
 `overlay_override`, the flag (and the best-effort read,
 `config.loader.overlay_pins`) the telemetry switches share. Beside it,
 `overlay_source` says whose entry pins the key: `"user"` for the person's own,
-`"policy"` when a downstream edition registered an owner for `auto_update`
+`"policy"` when a downstream edition registered an owner for `overnight_update`
 (`config.overlay_owners.register_overlay_owner`, see
 [platform-context](platform-context.md#edition-seam-additions-v1-no-contract_version-bump))
 and that owner claims the value the overlay holds, and `null` when nothing pins
@@ -4383,8 +4385,8 @@ The 409 carries the same three fields, and for a policy pin its `error` names th
 policy and its detail and gives no removal advice, since the edition writes the
 entry back. `GET /api/update/check` and the
 channel switch carry all three too, since those are where the UI reads
-`auto_update`, and `GET /api/update/auto` returns them alone (one overlay read, no
-check), which the switch reads on every mount and window focus so a pinned
+`overnight_update`, and `GET /api/update/auto` returns them with the saved
+`overnight_update`, `overnight_update_next_at` and `overnight_update_tz` (no check), which the switch reads on every mount and window focus so a pinned
 install shows it held with its note before any click. Settings > About's note
 (and the refusal shown under the switch) names the policy and its detail for a
 policy pin; for the person's own entry it says to remove the entry, and to apply
@@ -4408,15 +4410,10 @@ applies it as `kirocrew update`, whose git route refuses a diverged checkout
 git config that names a command git would run, each with the checkout untouched
 (see the Update Command above).
 
-- Topbar shows a `📦 v<version>` badge (the live `__version__`) — click to check and view changelog
-- If newer version found: badge turns into "📦 Update Available"
-- Clicking opens a dismissible changelog modal with rendered markdown and the
-  update switches (`components/WhatsNewAutoUpdateToggle.tsx`). The modal draws
-  only those switches, with no policy note: when a policy command owns updates
-  (`update_managed_by == "command"`, which the gateway publishes on every
-  provider check, "already latest" included), Settings → About explains the
-  update policy, where the update itself is offered. The gateway switch reads
-  the saved value each time the modal opens.
+- If a newer version is found, the top bar shows the update pill and the
+  Settings nav row a dot. Clicking the pill opens Settings > About, which
+  holds every update action. No update opens a dialog, a changelog or an
+  overlay by itself.
 - "Update Now" button: `POST /api/update` arms the update, which the next start
   applies before it serves anything. A 409 renders inline in the modal through
   `ErrorNotice`; on a voluntary update the notice offers "Ask the agent" (the

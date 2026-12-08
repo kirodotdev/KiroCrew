@@ -34,7 +34,6 @@ import { PREVIEW_CREW_CLIENT, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_EXPLORE, s
 import { createSettingsProvider, useSettingsProvider } from './providers/settingsProvider'
 import { SETTINGS_REGISTRY } from './settingsRegistry.gen'
 import {
-  APP_AUTO_DOWNLOAD_SETTING_ID,
   AUTO_CONNECT_CREWS_SETTING_ID,
   DECISIONS_SETTING_ID,
   DECISIONS_SETTING_IDS,
@@ -83,7 +82,7 @@ const CHANNELS_SETTING_ID = 'display.show-channels'
 
 /** Every id some governance answer can withhold. */
 const GOVERNED_IDS = new Set([
-  ...DECISIONS_SETTING_IDS, FEATURE_TIPS_SETTING_ID, GATEWAY_AUTO_UPDATE_SETTING_ID, APP_AUTO_DOWNLOAD_SETTING_ID,
+  ...DECISIONS_SETTING_IDS, FEATURE_TIPS_SETTING_ID, GATEWAY_AUTO_UPDATE_SETTING_ID,
   KIRO_SIGN_IN_SETTING_ID, ENABLE_REMOTE_CREWS_SETTING_ID, AUTO_CONNECT_CREWS_SETTING_ID, CHANNELS_SETTING_ID,
   REOPEN_LAST_PAGE_SETTING_ID,
   TERMINAL_CTRL_COPY_PASTE_SETTING_ID,
@@ -182,14 +181,12 @@ describe('settingEntryOffered', () => {
     expect(settingEntryOffered(otherEntry(), TIPS_OFF)).toBe(true)
   })
 
-  it('offers each About update switch only where About draws it', () => {
-    const app = entryById(APP_AUTO_DOWNLOAD_SETTING_ID)
-    const gateway = entryById(GATEWAY_AUTO_UPDATE_SETTING_ID)
+  it('offers the overnight switch wherever About draws it, under either updater', () => {
+    const overnight = entryById(GATEWAY_AUTO_UPDATE_SETTING_ID)
     const only = (updateSwitches: SettingsSearchGovernance['updateSwitches']) => ({ ...ON, updateSwitches })
-    expect(settingEntryOffered(app, only({ app: true, gateway: false }))).toBe(true)
-    expect(settingEntryOffered(gateway, only({ app: true, gateway: false }))).toBe(false)
-    expect(settingEntryOffered(app, only({ app: false, gateway: true }))).toBe(false)
-    expect(settingEntryOffered(gateway, only({ app: false, gateway: true }))).toBe(true)
+    expect(settingEntryOffered(overnight, only({ app: true, gateway: false }))).toBe(true)
+    expect(settingEntryOffered(overnight, only({ app: false, gateway: true }))).toBe(true)
+    expect(settingEntryOffered(overnight, only({ app: false, gateway: false }))).toBe(false)
     expect(settingEntryOffered(otherEntry(), only({ app: false, gateway: false }))).toBe(true)
   })
 
@@ -334,11 +331,10 @@ describe('a read that did not succeed is not a denial', () => {
 
   // The rule's case table is `utils/updateSwitches.test.ts`; these prove the
   // search feeds it this window's bridge, the cached updater answer and the effect.
-  it("offers the app switch, and not the app's own notify-only gateway, in a desktop window", async () => {
+  it("offers the overnight switch in a desktop window whose app updater owns a notify-only gateway", async () => {
     window.updateAPI = desktopShell()
     const { result } = await renderProvider(ok, undefined, 'notify', { autoDownload: true })
-    expect(offers(result.current, APP_AUTO_DOWNLOAD_SETTING_ID)).toBe(true)
-    expect(offers(result.current, GATEWAY_AUTO_UPDATE_SETTING_ID)).toBe(false)
+    expect(offers(result.current, GATEWAY_AUTO_UPDATE_SETTING_ID)).toBe(true)
   })
 
   it("offers a self-updating gateway's switch, not the app's, where the cached answer says the updater is disabled", async () => {
@@ -347,7 +343,6 @@ describe('a read that did not succeed is not a denial', () => {
     window.updateAPI = desktopShell()
     const { result } = await renderProvider(ok, undefined, 'install', { disabled: 'dev' })
     expect(offers(result.current, GATEWAY_AUTO_UPDATE_SETTING_ID)).toBe(true)
-    expect(offers(result.current, APP_AUTO_DOWNLOAD_SETTING_ID)).toBe(false)
   })
 
   it('costs one getInfo() at startup, shared with the update subscription', async () => {

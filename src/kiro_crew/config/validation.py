@@ -782,8 +782,9 @@ def validate_config_data(data: dict) -> dict:
     # recognized spelling becomes its bool here, before the type check sees it,
     # and anything else unreadable becomes False. The loader applies the same
     # rule (``fields._coerce_bool``) for a host without ``jsonschema``.
-    if "auto_update" in data and not isinstance(data["auto_update"], bool):
-        data["auto_update"] = _coerce_bool(data["auto_update"], False)
+    for key in ("auto_update", "overnight_update"):
+        if key in data and not isinstance(data[key], bool):
+            data[key] = _coerce_bool(data[key], False)
 
     # 3c. A retired verbosity level is renamed, not rejected: the enum check
     # would otherwise delete it and drop the user back to the verbose default.
