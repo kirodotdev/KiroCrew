@@ -1030,7 +1030,10 @@ tested on a fake clock.
 `headless`, `step`, `steps`, `rung`, `fps`, `turn_over`, `tab`, `loop`,
 `handback_options`, `ask`, `aim` once something aimed, and
 `started_at_ms`/`ended_at_ms`, the turn's wall-clock start and end in epoch ms, 0
-while not yet). A newly
+while not yet). `title` is the page's own title; a page without one, which Chrome
+titles with its address and so with a GET form's fields, is titled with its
+address as `clean_url` keeps it, `http://` left out (`recording.shown_title`),
+whatever the credential redaction setting and `mask_passwords` say. A newly
 connected owner socket is sent each open chat's last published event
 (`LiveHub.snapshot_events`, from `dashboard/ws.py`), so a reloaded tab shows the
 card, a waiting quick ask included, without waiting for a change. The card takes
