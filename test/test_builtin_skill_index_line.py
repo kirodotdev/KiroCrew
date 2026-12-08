@@ -52,13 +52,27 @@ OVER_THE_CUT_BASELINE = {
 # on main today.
 DIRECTIVE_PAST_THE_CUT_BASELINE = frozenset({"apps/dev_fleet/pod-e2e"})
 
+# Shrink-only: packaged descriptions with no routing directive at all on main
+# today, so the index line says what the skill is but never when to load it.
+NO_DIRECTIVE_BASELINE = frozenset(
+    {
+        "apps/auto_improvement/ai-discover",
+        "apps/auto_improvement/metric-design",
+        "crystallize",
+        "dashboard",
+        "goal-ledger-conductor",
+        "kirocrew-dev/kirocrew-worktree-dev",
+        "living-ui-blocks",
+    }
+)
+
 # Phrases a description uses to say WHEN the skill applies. Case-insensitive.
-# Deliberately narrow: a description with none of these has no routing
-# directive to protect and is not judged by this guard.
+# Every packaged description carries one (``NO_DIRECTIVE_BASELINE`` lists the
+# ones that do not yet), so the position check below judges every skill.
 _DIRECTIVE = re.compile(
     r"\b("
-    r"use (this )?(skill )?(when|for)"
-    r"|load (this|it|the skill)"
+    r"use (this )?(skill )?(when|for|whenever|after)"
+    r"|load (this|it|the skill|when|for|on)"
     r"|invoke (this|it|when)"
     r"|apply when"
     r"|is the default"
@@ -115,6 +129,37 @@ class TestEveryDescriptionFitsTheIndexLine:
 
 
 class TestRoutingDirectiveSurvivesIndexCut:
+    def test_every_description_carries_a_directive(self) -> None:
+        """A description with no directive escapes the position check below."""
+        missing = {
+            name for name, desc in _packaged_descriptions().items() if not _DIRECTIVE.search(desc)
+        }
+        new = sorted(missing - NO_DIRECTIVE_BASELINE)
+        assert not new, (
+            "description has no routing directive ('Use when ...', 'Load when ...'), so "
+            f"the Available Skills line never says when to load it: {new}"
+        )
+        gained = sorted(NO_DIRECTIVE_BASELINE - missing)
+        assert not gained, f"now carries a directive; delete from NO_DIRECTIVE_BASELINE: {gained}"
+
+    @pytest.mark.parametrize(
+        ("text", "phrase"),
+        [
+            ("Load when asked to draw an image.", "Load when"),
+            ("Load for Dynamic Dashboards on long workflows.", "Load for"),
+            ("Load on a 'command denied' result.", "Load on"),
+            ("Use whenever you start a dev server.", "Use whenever"),
+            ("Use after a user-visible UI edit.", "Use after"),
+            ("Use when the user asks.", "Use when"),
+            ("LOAD THIS FOR EVERY PR.", "LOAD THIS"),
+            ("Capture the current session as a reusable skill.", None),
+            ("Loads one helper; uses no tools.", None),
+        ],
+    )
+    def test_directive_phrases(self, text: str, phrase: str | None) -> None:
+        m = _DIRECTIVE.search(text)
+        assert (m.group(0) if m else None) == phrase
+
     def test_first_directive_lands_inside_the_index_line(self) -> None:
         offenders: list[str] = []
         late: set[str] = set()
