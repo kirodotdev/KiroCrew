@@ -899,6 +899,8 @@ async def _retry_failed_run(
             # the parent's record is gone and admission cannot read it.
             _depth=getattr(old, "depth", None),
             _root_session_key=getattr(old, "root_session_key", None),
+            # And what a person approved for that backend (``subagent_backend_guards``).
+            _guard_consent=getattr(old, "guard_consent", None),
             **({"_preassigned_id": run_id} if run_id else {}),
         )
         import contextlib

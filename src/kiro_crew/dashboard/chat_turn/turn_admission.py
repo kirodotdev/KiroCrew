@@ -35,6 +35,7 @@ from kiro_crew.members import DM_SLOT_MODE, is_dispatchable_member_name, member_
 from kiro_crew.platform import redact_log_via_context
 from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt, segments_of
 from kiro_crew.quick_prompts import QUICK_PROMPTS, user_quick_prompt
+from kiro_crew.requested_start_agent import requested_start_agent
 from kiro_crew.session_context_scope import allocation_kwargs as _context_scope_allocation_kwargs
 
 if TYPE_CHECKING:
@@ -908,7 +909,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             state.sessions,
             slot,
             session_key,
-            agent=kiro_agent or slot.agent or None,
+            agent=requested_start_agent(kiro_agent, None, slot.agent),
             crew_agent=crew_alias,
         )
     # Commit a pending session_set_model pick before get_or_create reads
@@ -1028,7 +1029,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     _requested_model = slot.model or agent_model or ""
     _overlay_mark = effort_overlay_clear_kwargs(slot)
     _allocation_kwargs: dict[str, Any] = dict(
-        agent=kiro_agent or slot.agent or None,
+        agent=requested_start_agent(kiro_agent, None, slot.agent),
         # Same canonical crew identity as the eager-spawn path — the two
         # must agree or an eager session and its real first turn would
         # carry different watchdog windows.

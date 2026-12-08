@@ -40,6 +40,7 @@ from kiro_crew.dashboard.chat_utils import (
     slot_history_key,
 )
 from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, allow_create, has_create_budget
+from kiro_crew.dashboard.session_control_parts import session_create_guards as create_guards
 from kiro_crew.dashboard.session_control_parts.caller_access import (
     UNATTENDED_SLOT_PREFIXES,
     SessionControlError,
@@ -49,6 +50,7 @@ from kiro_crew.dashboard.session_control_parts.caller_access import (
     _delegation_lineage_fenced,
     _dispatch_bypass,
     _member_caller,
+    _store_s_crewmate,
     caller_slot_key,
     prewarm_enabled_check,
     session_control_enabled,
@@ -736,6 +738,7 @@ async def create_session(
     from kiro_crew.mate_worker import crewmate_worker_backend, worker_kit_backend_refusal
 
     backend_stored = backend_to_stored(backend) if backend is not None else ""
+    _worker_member = (getattr(caller_execution, "member_id", None) or "") if own_worker else ""
     crew = crew_for_member_id(cfg, getattr(caller_execution, "member_id", None) or "")
     try:
         if backend is not None:
@@ -1042,6 +1045,12 @@ async def create_session(
                     status=403,
                 )
 
+    # Refused when the backend runs the agent the chat really runs without guards of
+    # its own file and nothing configures it; else the line to say once it exists.
+    chat = (child_execution, agent_name)
+    guard_line = await create_guards.judge_create_backend(
+        caller_session_key, chat, project_dir, child_backend, cfg, _worker_member
+    )
     # SlotOrigin.USER, not SYSTEM: the visibility semantics must match an
     # ordinary session, because the point of creating it here is that the user
     # can see and take over the work. SYSTEM-origin slots fall outside the
@@ -1640,6 +1649,7 @@ async def create_session(
     # import is what binds the eager-spawn module's names (``chat_turn.compose``).
     from kiro_crew.dashboard.chat_runner import schedule_eager_spawn
 
+    await create_guards.say_create_line(guard_line, caller_session_key, state, slot)
     schedule_eager_spawn(state, slot)
     lineage_recorded = await _record_spawn(caller_key, slot)
     _audit(
@@ -1840,33 +1850,6 @@ def _caller_member_workspace(
         return None
     name = crewmate.workspace or ""
     return name if name in cfg.workspaces else None
-
-
-def _store_s_crewmate(cfg: KiroCrewConfig, caller_execution: ExecutionContext) -> Any | None:
-    """The crewmate whose own store *caller_execution* runs on, or ``None``.
-
-    A crewmate's worker runs as a template, so :func:`_dispatching_crewmate`
-    does not name it, but its attested record keeps the crewmate's id (or, for
-    an id-less crewmate, its selection) and store. Only the workspace is read
-    from the answer: the child then runs where its worker runs, on the same
-    store. A store that is not that crewmate's own answers ``None``.
-    """
-    from kiro_crew.memory_stores import require_member_memory_store
-
-    try:
-        if caller_execution.member_id is not None:
-            alias, record = member_config_for_id(cfg, caller_execution.member_id)
-        elif caller_execution.selection_kind == "member":
-            alias = caller_execution.selection_name
-            record = cfg.agents.get(alias)
-        else:
-            return None
-        if record is None:
-            return None
-        store = require_member_memory_store(cfg, alias, require_directory=False)
-    except Exception:  # noqa: BLE001 - a missing or ambiguous member is "no crewmate"
-        return None
-    return record if store == caller_execution.store.store_id else None
 
 
 async def _record_spawn(caller_key: str, child: Any) -> bool:

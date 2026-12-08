@@ -682,7 +682,14 @@ class _RunContext:
         transcript = StepTranscript(
             self._run_id, agent_id, lambda t: _redact_then_cut(t, PROGRESS_MAX_TOOL_CHARS)
         )
-        opts = {**opts, "_on_progress": report_progress, "_transcript": transcript}
+        opts = {
+            **opts,
+            "_on_progress": report_progress,
+            "_transcript": transcript,
+            # A line about the step's session (``subagent_backend_guards.say_once``),
+            # kept in the run's log when its chat has no tab to show it.
+            "_on_notice": lambda t: self._record(self._stream.log(self.now, message=t)),
+        }
         error = ""
         # A live call is one turn under its phase in the run's trace; a replayed one
         # streams nothing, so it emits nothing. Named by the script's own label or

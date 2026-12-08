@@ -868,6 +868,13 @@ class SubagentInfo:
     # the whole array. Recorded when the session is established; "" when the
     # tools were delivered.
     crew_tools_withheld: str = ""
+    # What a person approved on this run's spawn card when its backend runs without
+    # guards of its agent's own file: ``(agent, backend, guards)``. A continuation
+    # and a retry carry it (``subagent_backend_guards.consent_covers``).
+    guard_consent: tuple | None = field(default=None, kw_only=True)
+    # The line saying this run's backend runs without its agent's guards, when no
+    # dashboard tab of its origin could show it; its completion carries it.
+    guard_note: str = ""
     # Continue-nudges already spent recovering a ``stalled`` / ``recovering``
     # completion in place (``STOP_RECOVERY_MAX_RETRIES`` budget, shared with
     # the main chat's ``slot._tool_stall_retries``).

@@ -7,6 +7,7 @@ import { dispatchIsCommandShaped } from '../../../app-sdk/protocol/dispatchShape
 import { fmtNumber } from '../../../i18n/format'
 import { slotChannelNamespace } from '../../../utils/channelOrigin'
 import { deriveToolCallTitle, parseToolArgs } from '../../../utils/toolCallTitle'
+import { spawnPromptLabel } from '../../../utils/spawnApprovalText'
 import { isPrivateMemoryMode } from '../../../utils/sessionRefs'
 import { crewApprovalDecidableHere, crewRootOf, liveMateThreads, mateRootOf } from '../../../lib/crewMode'
 import { readyQueueDepth, turnRunning } from '../sessionLane'
@@ -92,8 +93,10 @@ export interface AttentionItem {
  * when the inventory carried no tool input to title. */
 export function approvalTitle(approval: PendingApproval): string {
   const input = approval.tool_input
+  // A spawn approval's reason is drawn on its own line; the title names the task.
+  const tool = approval.tool === undefined ? undefined : spawnPromptLabel(approval.id, approval.tool)
   return deriveToolCallTitle({
-    toolName: approval.tool, title: approval.tool || '',
+    toolName: tool, title: tool || '',
     rawInput: parseToolArgs(input) ?? (typeof input === 'string' ? { command: input } : input),
   }).title
 }

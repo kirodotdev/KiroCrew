@@ -95,6 +95,7 @@ class _WaveDigest(NamedTuple):
     announce: str
     sub_meta: dict[str, Any]
     carried: tuple[str, ...]
+    body: str
 
 
 def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _SubagentReport:
@@ -247,6 +248,12 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
     _worktree_note = "" if _flush_only else str(getattr(info, "worktree_note", "") or "")
     if _worktree_note:
         no_tools_note = f"{no_tools_note}\n{_worktree_note}" if no_tools_note else _worktree_note
+    # The line saying its backend ran it without guards of its agent's own file, when
+    # no tab of its origin could show it (``subagent_backend_guards.say_once``).
+    _guard_note = "" if _flush_only else str(getattr(info, "guard_note", "") or "")
+    if _guard_note:
+        body = f"{_guard_note}\n\n{body}"
+        no_tools_note = f"{no_tools_note}\n{_guard_note}" if no_tools_note else _guard_note
     # A run whose session got none of Crew's tools, because a settings file in its
     # folder withheld them, says so and why on any outcome: the parent and the
     # person reading its chat otherwise see only a worker that had no tools.
@@ -330,6 +337,7 @@ def _subagent_wave_digest(
     no_tools_note = report.no_tools_note
     announce, sub_meta = report.announce, report.sub_meta
     # A single completion carries itself; a digest chunk replaces this below.
+    body = report.body
     carried = [info.id]
     if _batch_id:
         if _flush_only:
@@ -607,6 +615,8 @@ def _subagent_wave_digest(
                 carried.append(info.id)
             for _held in bp.get("held_infos", []):
                 _held._digest_held_at = 0.0
+            held_notes = [m.guard_note for m in bp.get("held_infos", []) if m.guard_note]
+            body = "\n\n".join([*held_notes, body])
             bp["held_infos"] = []
             _failures = bp["fail_lines"]
             _oks = bp["ok_lines"]
@@ -769,4 +779,4 @@ def _subagent_wave_digest(
                 bp["ok_lines"] = []
                 bp["held_ok_deliveries"] = []
                 bp["chunk_credits"] = 0.0
-    return _WaveDigest(announce, sub_meta, tuple(carried))
+    return _WaveDigest(announce, sub_meta, tuple(carried), body)
