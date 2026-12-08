@@ -790,6 +790,14 @@ _oversize_slot_cells: "OrderedDict[tuple[str, str, str], int]" = OrderedDict()
 #: large fleet holds few; past this the oldest is forgotten and costs one retry.
 OVERSIZE_SLOT_CELL_LIMIT: Final[int] = 256
 
+#: How many units before the newest a resume looks beside for a savepoint, newest first.
+#: Every unit keeps its own, so a slot that ran under a hundred sessions holds a hundred
+#: per fold, and when none admits (a fold whose stored shape changed refuses them all)
+#: reading every one of them added seconds to a cold read. A rollover leaves the one it
+#: needs beside the unit just before the newest. shortcut: a slot whose last eight units' savepoints are
+#: all refused folds cold even if an older one would admit; raise this if that shows up.
+OLDER_SAVEPOINT_PROBES: Final[int] = 8
+
 
 def slot_fold_over_ceiling(slot: str, name: str) -> bool:
     """Whether *slot*'s *name* cell was last refused as too big for the CURRENT ceiling.
@@ -801,6 +809,13 @@ def slot_fold_over_ceiling(slot: str, name: str) -> bool:
     with _slot_memo_guard:
         weight = _oversize_slot_cells.get(key)
     return weight is not None and weight > slot_fold_cache_bytes()
+
+
+def slot_fold_held(slot: str, name: str) -> bool:
+    """Whether this process holds a warm cell for *slot*'s *name*, which needs no fold."""
+    key = (str(data_home()), slot, name)
+    with _slot_memo_guard:
+        return key in _slot_memos
 
 
 def _minted_revision() -> int:
@@ -1678,9 +1693,10 @@ def _resume_older_slot_fold(
     :func:`_extended` and :func:`_folded_prefix_holds` checks. So the value is the one a
     cold fold over *units* reaches, and anything either step refuses folds cold.
 
-    The newest unit with a savepoint wins; ``None`` when no older unit has one.
+    The newest unit with a savepoint wins; ``None`` when no older unit has one among the
+    :data:`OLDER_SAVEPOINT_PROBES` units before the newest.
     """
-    for count in range(len(units) - 1, 0, -1):
+    for count in range(len(units) - 1, max(len(units) - 1 - OLDER_SAVEPOINT_PROBES, 0), -1):
         held = _resume_slot_fold(name, units[:count], marks[:count], slot=slot, lead=lead)
         if held is None:
             continue

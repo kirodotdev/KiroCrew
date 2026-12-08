@@ -1685,6 +1685,10 @@ class SlackRenderer(
             # It is the reply now, so its images go with the reply's below.
             if self._narration_raw.endswith(self._last_segment):
                 self._narration_raw = self._narration_raw[: -len(self._last_segment)]
+        if not self._accumulated.strip() and self.empty_turn_notice:
+            # A turn that closed with no text: the driver's verdict is the reply,
+            # as on the other bridges, so the thread never ends on a bare footer.
+            self._accumulated = self.empty_turn_notice
         if self._accumulated.strip() and self._stream_ts is None:
             # Nothing has opened the reply yet (a turn with no tool call, or the
             # first text after a ``wait``): open it now, on the surface the

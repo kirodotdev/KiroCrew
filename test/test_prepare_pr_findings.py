@@ -131,9 +131,7 @@ class TestCredentialRedaction:
             assert module.redact(text) == text, text
 
 
-# ---------------------------------------------------------------------------
 # Stable span_hash per reviewer finding + marker-regex parity.
-# ---------------------------------------------------------------------------
 
 STATUS_SCRIPT = SCRIPT.with_name("pr_status.py")
 REVIEW_CONTRACT_SCRIPT = SCRIPT.with_name("_review_contract.py")
@@ -657,12 +655,10 @@ class TestDegradedRollup:
         assert "--- CI" not in captured.out
 
 
-# ---------------------------------------------------------------------------
 # The one-lane / one-rationale-per-finding disposition rule is
 # mechanical, not prose. A writer's disposition record claims the finding it
 # rules on by span= identity; the shared contract reports it here (non-gating)
 # and pr_status.py gates on the same computation.
-# ---------------------------------------------------------------------------
 
 
 def _disposition_comment(author: str, body: str, comment_id: int = 1) -> dict:
@@ -1239,12 +1235,10 @@ class TestDispositionViolations:
         assert len(violations) == 1
 
 
-# ---------------------------------------------------------------------------
 # Whole-design lanes reach the drill-in with span ids of their own. FINDING_RE
 # reads the `BLOCKING -- path:line` shape only GPT and Opus emit, so a Design
 # or First Principles Blocker is invisible to FINDING_RE alone even though
 # SKILL.md ranks those lanes ABOVE the line-level ones in triage.
-# ---------------------------------------------------------------------------
 
 
 def _design_body(verdict: str = "BLOCK", head: str = _HEAD) -> str:

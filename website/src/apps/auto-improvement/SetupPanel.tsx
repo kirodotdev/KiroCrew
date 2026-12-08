@@ -112,6 +112,11 @@ async function postJson<T>(path: string, body: unknown, method = 'POST'): Promis
   return data
 }
 
+/** A run owns the clone while it works and while it winds down after a Stop: the backend
+ *  refuses a new run, a clone and a config write in both. Its `_ACTIVE_RUN_STATUSES` also
+ *  holds `calibrating`, which this page neither starts nor shows. */
+const isActive = (status?: string) => status === 'running' || status === 'stopping'
+
 export default function SetupPanel({ config }: { config?: Record<string, unknown> }) {
   const ime = useImeGuard()
   const qc = useQueryClient()
@@ -189,9 +194,11 @@ export default function SetupPanel({ config }: { config?: Record<string, unknown
   const { data: run } = useQuery({
     queryKey: ['auto-improvement-run'],
     queryFn: () => fetch(`${API}/run`).then((r) => r.json() as Promise<RunStatus>),
-    refetchInterval: (q) => (q.state.data?.status === 'running' ? 3000 : 15000),
+    refetchInterval: (q) => (isActive(q.state.data?.status) ? 3000 : 15000),
   })
-  const running = run?.status === 'running'
+  const running = isActive(run?.status)
+  // Stop was accepted: the run finishes its current candidate, then ends.
+  const stopping = run?.status === 'stopping'
 
   const startRun = useMutation({
     mutationFn: () => postJson<RunStatus>('/run', {}),
@@ -314,26 +321,36 @@ export default function SetupPanel({ config }: { config?: Record<string, unknown
       {configured ? (
         <div className="mt-4 flex items-center gap-3 border-t border-border pt-3">
           {running ? (
-            <Btn danger onClick={() => stopRun.mutate()} disabled={stopRun.isPending}>
-              <Square className="lucide-inline" size={14} /> {i18nT('autoImprovement.stopBtn')}
+            // busy, not disabled: a disabled button drops the focus of the keyboard
+            // user who just pressed Stop, for the request and the whole wind-down.
+            <Btn danger busy={stopping || stopRun.isPending} onClick={() => stopRun.mutate()}>
+              <Square className="lucide-inline" size={14} />{' '}
+              {i18nT(stopping ? 'autoImprovement.stoppingBtn' : 'autoImprovement.stopBtn')}
             </Btn>
           ) : (
             <Btn primary onClick={() => startRun.mutate()} disabled={startRun.isPending}>
               <Play className="lucide-inline" size={14} /> {i18nT('autoImprovement.runBtn')}
             </Btn>
           )}
-          <span className="text-[13px] text-muted">
-            {running
+          <span className="text-[13px] text-muted" role="status">
+            {stopping
+              ? i18nT('autoImprovement.stoppingStatus')
+              : running
               ? i18nT('autoImprovement.runningStatus', {
                   cycle: run?.cycle ?? 0,
                   kept: run?.kept ?? 0,
                   drafted: run?.drafted ?? 0,
                 })
               : run?.status === 'error'
-                ? run?.error || i18nT('autoImprovement.runError')
+                ? null
                 : i18nT('autoImprovement.idleStatus')}
           </span>
         </div>
+      ) : null}
+      {/* No hand-off: the repository URL typed above is unsaved, and "Ask the
+          agent" unmounts this panel and discards it. */}
+      {configured && run?.status === 'error' ? (
+        <ErrorNotice message={run?.error || i18nT('autoImprovement.runError')} />
       ) : null}
 
       {/* Live activity feed while a run is going */}

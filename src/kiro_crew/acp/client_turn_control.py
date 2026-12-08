@@ -1404,9 +1404,16 @@ async def _read_steer_answers(
     approval it asks for is answered ``cancelled``. Each answer is recorded in
     *into* the moment it is read, with whether such a frame came before it, so
     a caller cut short keeps what was read.
+
+    *bound* is the harness's time to answer. Crew's own handling of a request
+    the loop sends (an approval's SEL record, a hop on a shared thread pool) is
+    not charged to it, so a slow audit never reads as a loop that ignored its
+    cancel. That time is lent up to one more *bound*, so a loop that keeps
+    asking while the audit is stuck still ends the wait.
     """
     other_output = False
     deadline = time.monotonic() + bound
+    latest_deadline = deadline + bound
     while ids - set(into):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -1423,13 +1430,16 @@ async def _read_steer_answers(
             continue
         if msg.method is None and msg.id in ids:
             into[msg.id] = (msg, other_output)
-        elif msg.is_method(METHOD_REQUEST_PERMISSION) and msg.id is not None:
-            other_output = True
-            await self._audit_cancelled_approvals([msg.id], cause="steer_loop")
-            await self._send_response(msg.id, {"outcome": {"outcome": OUTCOME_CANCELLED}})
         elif msg.method is not None and msg.id is not None:
             other_output = True
-            await self._reject_unknown_server_request(msg)
+            handling_started = time.monotonic()
+            if msg.is_method(METHOD_REQUEST_PERMISSION):
+                await self._audit_cancelled_approvals([msg.id], cause="steer_loop")
+                await self._send_response(msg.id, {"outcome": {"outcome": OUTCOME_CANCELLED}})
+            else:
+                await self._reject_unknown_server_request(msg)
+            handling_secs = time.monotonic() - handling_started
+            deadline = min(latest_deadline, deadline + handling_secs)
         elif msg.is_method(METHOD_SESSION_UPDATE):
             other_output = True
 

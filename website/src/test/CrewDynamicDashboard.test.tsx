@@ -33,6 +33,7 @@ function withIsland(credits: number): string {
 import { handleDashboardMoved } from '../hooks/useWebSocket'
 import { focusEntry, frameInputs, hostInput } from '../hooks/useFrameLinkBridge'
 import { LANG_STORAGE_KEY } from '../i18n/detect'
+import { i18nT } from '../i18n/t'
 
 /**
  * Every srcdoc the component minted, newest LAST, and a url that CHANGES on each
@@ -388,6 +389,36 @@ describe('CrewDynamicDashboard', () => {
       )
       await screen.findByTestId('crew-dashboard-frame')
       expect(screen.queryByTestId('crew-dashboard-card-send-badge')).toBeNull()
+    })
+
+    it('offers Refresh on a bot\'s live page, with when the bot last wrote it', async () => {
+      vi.spyOn(api, 'memberDashboard').mockResolvedValue(page({
+        rendered_html: '<script type="application/json" id="kirocrew-dashboard-data">{"written_at":{"summary":"2026-12-07T11:57:00+00:00"}}</script><p>hello</p>',
+      }))
+      const onSend = vi.fn().mockResolvedValue('sent')
+      renderWithProviders(
+        <CrewDynamicDashboard target={{ kind: 'member', slug: 'oncall', member: 'oncall' }} displayName="On Call" onAct={vi.fn()} onSend={onSend} />,
+      )
+      fireEvent.click(await screen.findByTestId('crew-dashboard-refresh'))
+      expect(onSend).toHaveBeenCalledWith(i18nT('pages.membersPage.dashboard_refresh_request'))
+      // The line sits above the page, and the button names it as its description.
+      const line = screen.getByTestId('crew-dashboard-updated').textContent ?? ''
+      expect(line).toMatch(/\S/)
+      expect(screen.getByTestId('crew-dashboard-refresh')).toHaveAccessibleDescription(line)
+    })
+
+    it('clears a refused send\'s notice when the next Refresh is sent', async () => {
+      vi.spyOn(api, 'memberDashboard').mockResolvedValue(page())
+      const onSend = vi.fn().mockResolvedValueOnce('refused').mockResolvedValueOnce('sent')
+      renderWithProviders(
+        <CrewDynamicDashboard target={{ kind: 'member', slug: 'oncall', member: 'oncall' }} displayName="On Call" onAct={vi.fn()} onSend={onSend} />,
+      )
+      fireEvent.click(await screen.findByTestId('crew-dashboard-refresh'))
+      expect(await screen.findByTestId('crew-dashboard-send-error')).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('crew-dashboard-refresh')).not.toHaveAttribute('aria-disabled'))
+      fireEvent.click(screen.getByTestId('crew-dashboard-refresh'))
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2))
+      await waitFor(() => expect(screen.queryByTestId('crew-dashboard-send-error')).toBeNull())
     })
 
     it('hides the one-click-send badge for good once dismissed, on every bot', async () => {

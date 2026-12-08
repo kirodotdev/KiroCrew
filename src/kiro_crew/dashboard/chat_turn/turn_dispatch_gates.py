@@ -26,6 +26,7 @@ from kiro_crew.dashboard.recovery_replays import (
     replays_of,
 )
 from kiro_crew.dashboard.slack_reconnect_wait import wait_for_slack_reconnect
+from kiro_crew.dashboard.slot_queue_repository import PUT_BACK_KEY
 from kiro_crew.dashboard.state import row_mid
 from kiro_crew.hooks import HOOK_EVENT_AGENT_SPAWN, HOOK_EVENT_USER_PROMPT_SUBMIT
 from kiro_crew.members import DM_SLOT_MODE
@@ -187,6 +188,20 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
                 turn._request_prefix_context = _request_prefix_context
         except Exception:
             logger.debug("self-change undo block skipped", exc_info=True)
+        # Memories the user sent into this bot's memory with a ``memory.send``
+        # card: told once, as counts only, so the bot knows they are there.
+        try:
+            from kiro_crew.context_blocks import render_memory_received
+            from kiro_crew.dashboard import memory_send_notice
+
+            # Counted again now: copies an undo, a delete or an edit took away
+            # since the send are not named.
+            _received, _dropped = await memory_send_notice.take_live(turn.state, slot.key)
+            if _received or _dropped:
+                _request_prefix_context += render_memory_received(_received, _dropped)
+                turn._request_prefix_context = _request_prefix_context
+        except Exception:
+            logger.debug("memory received block skipped", exc_info=True)
 
     # Ensure the mirror-source message is always bound before both the Slack
     # and channel-neutral user-message mirror legs run. The assignment in _turn_build_prompt's
@@ -355,9 +370,8 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # tells them so (``"replay": true``), so one person turn is not taken for two.
     # A runner continuation (``_synthetic_payload``) is not a re-send, and nor is
     # a requeue whose earlier attempt died before this fire (``_prompt_hooks_ran``).
-    _replays_prompt = (
-        _synthetic_recovery_turn and not turn._synthetic_payload and _prompt_hooks_ran(turn)
-    )
+    _resent = _synthetic_recovery_turn or any(e.get(PUT_BACK_KEY) for e in turn._queued_entries)
+    _replays_prompt = _resent and not turn._synthetic_payload and _prompt_hooks_ran(turn)
     # An observe turn is not a prompt the person submitted (see _turn_build_prompt).
     if _sends_prompt and not turn._kas_observe:
         injected = await _fire(turn, HOOK_EVENT_USER_PROMPT_SUBMIT, message, replay=_replays_prompt)

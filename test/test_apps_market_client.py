@@ -26,10 +26,8 @@ SHA = "a" * 64
 COMP_SHA = "b" * 64
 
 
-# ---------------------------------------------------------------------------
 # CBOR codec: RFC 8949 Appendix A vectors, so the fake server below is not
 # checked only against the codec it uses.
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -73,9 +71,7 @@ def test_cbor_decode_refuses_trailing_bytes_and_truncation() -> None:
         cbor_decode(bytes.fromhex("6449"))
 
 
-# ---------------------------------------------------------------------------
 # Fake listing server
-# ---------------------------------------------------------------------------
 
 
 def _perms(**over: Any) -> dict[str, Any]:
@@ -187,9 +183,7 @@ def _plan(*nodes: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     return 200, {"nodes": list(nodes), "permissionsUnion": _perms(), "planDigest": "d" * 64}
 
 
-# ---------------------------------------------------------------------------
 # GetInstallPlan -> ResolvedApp
-# ---------------------------------------------------------------------------
 
 
 def test_resolve_install_posts_rpcv2cbor_and_maps_the_requested_node(server: FakeServer) -> None:
@@ -349,9 +343,7 @@ def test_a_403_that_is_not_cbor_stays_invalid(server: FakeServer) -> None:
     assert err.value.code == "market_api_invalid"
 
 
-# ---------------------------------------------------------------------------
 # GetListingDownload -> ListingDownload, and the signed-URL fetch
-# ---------------------------------------------------------------------------
 
 
 def _download_reply(**over: Any) -> tuple[int, dict[str, Any]]:
@@ -425,10 +417,8 @@ def test_oversized_api_answer_is_refused(
     assert err.value.code == "market_api_invalid"
 
 
-# ---------------------------------------------------------------------------
 # Until GetInstallPlan names crons, MCP servers and agents, an app that has
 # any is refused with a message naming each one (fail closed).
-# ---------------------------------------------------------------------------
 
 
 def test_app_with_crons_mcp_servers_or_agents_is_refused_while_the_api_lacks_them(

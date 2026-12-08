@@ -27,7 +27,7 @@ SEED_HOME_PY = Path(__file__).resolve().parents[2] / "scripts" / "gui-user-test"
 
 SHIPPED_SMOKE = {
     "apps-discover-enable-auto-improvement",
-    "apps-library-enable-ops-mission-control",
+    "apps-library-enable-dev-fleet",
     "artifacts-library-table-and-kind-filter",
     "auth-sign-in-card-signed-out",
     "capabilities-agents-list-and-open-editor",
@@ -355,7 +355,7 @@ class TestShippedScenarios:
             "files": ["chat-files-side-panel-browse"],
             "apps": [
                 "apps-discover-enable-auto-improvement",
-                "apps-library-enable-ops-mission-control",
+                "apps-library-enable-dev-fleet",
             ],
             "task-runner": ["taskrunner-projects-page-compose"],
             "schedule": [
@@ -505,7 +505,9 @@ class TestShippedScenarios:
 
         A quoted label the dashboard does not draw fails the scenario on every
         nightly, at a model-call cost, so the quote is read from the same en
-        catalog the page renders and the retired readings are refused.
+        catalog the page renders and the retired readings are refused. The
+        memory scenario starts on Overview, so that page's subtitle must not
+        promise memory there either.
         """
         locales = Path(__file__).resolve().parents[2] / "website/src/i18n/locales"
         en = json.loads((locales / "en.json").read_text(encoding="utf-8"))
@@ -540,10 +542,13 @@ class TestShippedScenarios:
 
         memory = text("memory-open-browser-from-overview")
         memory_tab = pages["overview"]["memoryTab"]
+        assert f'"{manual["settings"]["tabs"]["memory"]["label"]}"' in memory
+        assert f'"{manual["memoryPage"]["tab_settings"]}"' in memory
         assert f'"{memory_tab["consolidation_idle_hours"]}"' in memory
         assert f'"{memory_tab["memory_settings"]}"' in memory
-        assert f'"{pages["overview"]["memoryStoreCard"]["memory_store"]}"' in memory
-        assert "Consolidation idle" not in memory
+        for retired in ("View details", "Memory store", "Consolidation idle"):
+            assert retired not in memory, retired
+        assert "memory" not in manual["settings"]["tabs"]["overview"]["description"].lower()
 
     def test_shortcuts_scenario_judges_everything_on_the_frame_it_lands_on(self) -> None:
         """The harness judges every expectation on the last screenshot.

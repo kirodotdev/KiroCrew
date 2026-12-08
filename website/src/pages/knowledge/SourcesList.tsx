@@ -679,6 +679,9 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
       queryClient.invalidateQueries({ queryKey: ['knowledge-items'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-graph'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-stats'] })
+      // An open file panel reads whether its file is a source under this prefix
+      // (useFileKnowledgeState), and that read never goes stale on its own.
+      queryClient.invalidateQueries({ queryKey: ['knowledge-config'] })
     },
   })
 

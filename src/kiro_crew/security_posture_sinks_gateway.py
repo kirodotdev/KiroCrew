@@ -1041,6 +1041,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "continuations discarded. Approved links' token values are redacted too.",
     ),
     (
+        "Crew API chat list",
+        "dashboard/crew_api_chat_rows.py",
+        "The title of each chat served by GET /v1/crew/chats, to the owner and to an app "
+        "that holds chats:list. It passes the exfiltration-URL scanner, then the "
+        "credential scanner, and is then cut to its length cap; a grant with titles off "
+        "gets null. Every other field of a row is an id, a time, a model name or a fixed "
+        "value, never text written in the chat.",
+    ),
+    (
         "A conductor mode root's worker list and timeline",
         "dashboard/handlers/crew_workers.py",
         "The side panel's worker cards (a closed worker's saved title, the ledger "
@@ -1245,6 +1254,16 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "app pass the replies take (`redact_via_context`, both scanners, under `always_scan`), and "
         "only then is it cut to 200 characters, so a credential the cut would split is "
         "still masked. The tool's input and output never reach the callback.",
+    ),
+    (
+        "A session's first title, to the app whose row created it",
+        "dashboard/app_title_notice.py",
+        "The first automatic title of a session an app's Sessions New row created, on its way "
+        "to the app's `on_session_title_ready` hook. Titling runs inside the chat output seam, "
+        "where the owner's redaction switch can stand the chat pass down, so the title passes "
+        "`redacted_for_app` in a worker thread (both scanners, under `always_scan`) before the "
+        "hook is called. The row id and the session's project directory go with it; no "
+        "message of the session does.",
     ),
     (
         "An app's host export archives",

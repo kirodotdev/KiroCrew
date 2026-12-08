@@ -55,8 +55,10 @@ is a design of its own, and replaces this bound once it lands. The candidates
 not yet dispatched are readable through :func:`waiting_names`, so a restart or
 stop during the run records them with the running ones.
 
-Every resumed turn keeps the person's provenance (the press is the owner's)
-but starts at BACKGROUND priority (``START_BACKGROUND_META_KEY`` on its queue
+A press's resumed turns keep the person's provenance (the press is the owner's);
+a run started with ``user_origin=False`` (the boot after a planned restart)
+carries none. Every resumed turn starts at BACKGROUND priority
+(``START_BACKGROUND_META_KEY`` on its queue
 entry). The request answers 202 at once, so nobody waits on any one of those
 starts, and a FOREGROUND claim would put each of them in the person-only start
 reserve ahead of the owner's next typed message
@@ -264,6 +266,8 @@ async def _resume_candidates(
     candidates: list[tuple[str, _ChatSlot]],
     claims: Mapping[str, Any],
     outcome: dict[str, Any],
+    *,
+    user_origin: bool = True,
 ) -> None:
     """Continue every candidate, at most ``RESUME_ALL_MAX_RUNNING`` turns at once.
 
@@ -284,7 +288,8 @@ async def _resume_candidates(
     ``failed`` carries ``{slot, error}`` with the exception's class name for
     anything else; the other slots are unaffected. *claims* is the caller's
     ``app`` claim, passed to the same replaced-while-queued probe the
-    single-slot route uses.
+    single-slot route uses. *user_origin* is whether each resumed turn counts
+    as one the person sent: a press does, being the owner's.
     """
     resumed: list[str] = outcome["resumed"]
     skipped: list[dict[str, str]] = outcome["skipped"]
@@ -328,7 +333,7 @@ async def _resume_candidates(
             await _ch.continue_slot_turn(
                 state,
                 slot,
-                directive_user_origin=True,
+                directive_user_origin=user_origin,
                 via=RESUME_ALL_VIA,
                 require_interrupted=True,
                 # The owner's press, as on the per-row Resume: an interrupted
@@ -420,6 +425,8 @@ async def _run_in_background(
     candidates: list[tuple[str, _ChatSlot]],
     claims: Mapping[str, Any],
     outcome: dict[str, Any],
+    *,
+    user_origin: bool = True,
 ) -> None:
     """The run the handler starts: every candidate, then one outcome frame.
 
@@ -436,7 +443,7 @@ async def _run_in_background(
     A tab waiting on the run is never left pending.
     """
     try:
-        await _resume_candidates(state, candidates, claims, outcome)
+        await _resume_candidates(state, candidates, claims, outcome, user_origin=user_origin)
     except asyncio.CancelledError:
         outcome["cancelled"] = True
         raise
@@ -468,13 +475,16 @@ def start_resume_all(
     crew_mode: bool = False,
     only: frozenset[str] | None = None,
     modes: frozenset[str] = CHAT_PAGE_MODES,
+    user_origin: bool = True,
 ) -> tuple[int, dict[str, Any]]:
     """Start a run, or refuse when one is in flight. ``(status, body)`` for the route.
 
     *only*, when given, is the set of session keys the press counted (and the
     owner confirmed): a candidate outside it is left alone, so a session that
     became interrupted after the press never joins its run. *modes* is
-    :func:`collect_interrupted_idle`'s.
+    :func:`collect_interrupted_idle`'s. *user_origin* is whether the resumed
+    turns count as ones the person sent: the route's press does; a caller that
+    resumes on its own passes False.
 
     Synchronous end to end: the in-flight check, the collect and the task
     registration happen with no await between them, so of two presses landing
@@ -495,7 +505,9 @@ def start_resume_all(
         return 200, {"ok": True, "total": 0, "run_id": ""}
     run_id = uuid.uuid4().hex[:12]
     outcome = _new_outcome(len(candidates), run_id)
-    task = asyncio.ensure_future(_run_in_background(state, candidates, claims, outcome))
+    task = asyncio.ensure_future(
+        _run_in_background(state, candidates, claims, outcome, user_origin=user_origin)
+    )
     _track(state, task)
     setattr(state, _RUN_ATTR, (task, run_id, len(candidates)))
     task.add_done_callback(lambda t: _clear_run(state, t))

@@ -290,9 +290,7 @@ _REMEDY = (
 )
 
 
-# --------------------------------------------------------------------------- #
 # The gate                                                                     #
-# --------------------------------------------------------------------------- #
 def test_no_new_whole_file_state_write_site() -> None:
     sites = collect_repo_write_sites()
     live = _census_counts(sites)
@@ -352,9 +350,7 @@ def test_every_census_entry_still_exists() -> None:
     )
 
 
-# --------------------------------------------------------------------------- #
 # Meta-tests: prove each gate above still discriminates                        #
-# --------------------------------------------------------------------------- #
 #: A gate whose own assertion is dropped passes silently, and the detector
 #: meta-tests further down cannot see that: they exercise the scanner, never a
 #: gate's verdict. So each gate is driven here against a census or a site list
@@ -412,9 +408,7 @@ def test_the_coroutine_gate_fails_on_a_write_in_a_coroutine_body(
         test_no_state_write_directly_in_a_coroutine_body()
 
 
-# --------------------------------------------------------------------------- #
 # Meta-tests: prove the detector finds and ignores the right things             #
-# --------------------------------------------------------------------------- #
 def _labels(source: str) -> list[str]:
     return [label for _p, _f, label, _a, _l in find_write_sites(source)]
 

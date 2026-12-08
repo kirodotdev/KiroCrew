@@ -19,6 +19,13 @@ from ``stream`` under the shared-turn claim, so no turn is in flight on the
 session). Never mid-turn: ``session/close`` on a session with a running prompt
 would cut it.
 
+The close drops the engine's last hold on every MCP connection the session has,
+so a re-inject restarts ALL its servers, and most writes change nothing a given
+session carries. So the load is composed first and compared with the set the
+session was sent (:mod:`kiro_crew.acp.mcp_projection_fingerprint`): when they
+are equal nothing is closed or sent and the mark is spent; only a different set
+closes the session and sends the load.
+
 Each function here whose first parameter is ``self`` is an ``AcpSessionProvider``
 method: the class binds it by name, so it reads and writes the provider's own
 state on the instance, and a patch of the method on the class or on an instance
@@ -35,9 +42,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from kiro_crew.acp import kas_client_secret
 from kiro_crew.acp.client import DEFAULT_MODEL, AcpError
+from kiro_crew.acp.mcp_projection_fingerprint import McpProjectionUnchanged
 from kiro_crew.acp.types import ACP_BACKENDS_MCP_WIRE_REINJECT, ACP_BACKENDS_MEMBER_DISPATCH
 
 if TYPE_CHECKING:
@@ -90,14 +99,49 @@ def _mcp_independent(self: AcpSessionProvider) -> bool:
     return self._runtime.is_cloud_sandbox is True
 
 
+async def _keep_resident_session(
+    self: AcpSessionProvider, old: Any, unchanged: McpProjectionUnchanged
+) -> None:
+    """Leave the session as it runs: the load it composed carries the set it was sent.
+
+    Nothing was sent, so the engine still holds the session and every MCP
+    connection stays up. The composition still took holds on launch snapshots and
+    pushed a claim for the token it minted; the holds go to this handle, released
+    at its shutdown as a loaded handle's are, and the claim is pushed again for
+    the token the running stubs carry. The session's own agent is active, so a
+    confidential client whose earlier send failed is sent to it now; one the
+    engine took is skipped (``kas_client_secret.deliver_prereg_clients``).
+    """
+    old.kas_launch_snapshots = [
+        *getattr(old, "kas_launch_snapshots", []),
+        *unchanged.launch_snapshots,
+    ]
+    try:
+        self.reclaim()
+    except Exception:
+        logger.debug("re-injection: stub re-claim failed", exc_info=True)
+    if unchanged.prereg_clients:
+        await kas_client_secret.deliver_prereg_clients(
+            self._runtime, old.session_id, unchanged.prereg_clients
+        )
+    logger.info(
+        "session %s: MCP config changed, but not the set this session runs; kept as is",
+        old.session_id,
+    )
+
+
 async def apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     """Re-send this session's projection if a config change is pending.
 
     Called under the shared-turn claim, before the prompt. No-op when nothing is
-    pending. Otherwise: evict the resident session (``session/close``, record
-    kept), then ``AcpRuntime.load_session`` on the same id, which re-reads the
+    pending. Otherwise ``AcpRuntime.load_session`` on the same id re-reads the
     agent spec, re-projects the batch, re-declares the broker stubs and
-    activates the mode exactly as a resume does. The returned handle replaces
+    activates the mode exactly as a resume does; the resident session is evicted
+    (``session/close``, record kept) just before that load is sent. A session
+    whose start recorded the set it was sent is evicted only when the composed
+    load carries a different one: an equal one sends nothing and the session
+    keeps running, its servers untouched (``_keep_resident_session``). A session
+    with no recorded set is evicted before the load is composed. The returned handle replaces
     this provider's, and the session's gateway claim is re-pushed for the stubs
     the load relaunched.
 
@@ -169,20 +213,52 @@ async def apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
                 and await asyncio.to_thread(mounts_session_control, self._session_key)
             ):
                 member_session_key = self._session_key
+        # A session whose start recorded the set it was sent is evicted only once the
+        # load is composed and carries a different one; any other is evicted first.
+        recorded = getattr(old, "mcp_projection_fingerprint", "")
+        comparable = isinstance(recorded, str) and bool(recorded)
+        compare: dict[str, Any] = {}
+        if comparable:
+            closed = False
+
+            async def _send_if_changed(fingerprint: str) -> bool:
+                nonlocal closed
+                # Once closed, every later call of this hook (a fallback retry
+                # recomposes the same load) sends: the engine holds nothing of the
+                # closed session, whatever the retry composed.
+                if closed:
+                    return True
+                if fingerprint == recorded:
+                    return False
+                # Cleared before the close: after it the engine holds nothing the
+                # old handle records, so a load that then fails must not let a
+                # later equal compose keep the closed session.
+                old.mcp_projection_fingerprint = ""
+                closed = True
+                await runtime.evict_session(sid)
+                return True
+
+            compare["before_send"] = _send_if_changed
         with runtime.keep_record_on_teardown(sid), person_turn_claim(person):
-            await runtime.evict_session(sid)
-            new_handle = await runtime.load_session(
-                "",
-                sid,
-                cwd=old._bound_cwd or None,
-                agent=agent,
-                crew_agent=old._crew_agent,
-                member_session_key=member_session_key,
-                session_key=self._session_key,
-                channel_id=self._channel_id or "",
-                kas_memory_mode=self.kas_memory_mode,
-                harness_options=self._harness_options,
-            )
+            if not comparable:
+                await runtime.evict_session(sid)
+            try:
+                new_handle = await runtime.load_session(
+                    "",
+                    sid,
+                    cwd=old._bound_cwd or None,
+                    agent=agent,
+                    crew_agent=old._crew_agent,
+                    member_session_key=member_session_key,
+                    session_key=self._session_key,
+                    channel_id=self._channel_id or "",
+                    kas_memory_mode=self.kas_memory_mode,
+                    harness_options=self._harness_options,
+                    **compare,
+                )
+            except McpProjectionUnchanged as unchanged:
+                await _keep_resident_session(self, old, unchanged)
+                return
     except BaseException as exc:
         # Restored on EVERY exit that is not a loaded session, a cancel included,
         # so the change is applied at the next boundary rather than lost.

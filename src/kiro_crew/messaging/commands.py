@@ -67,6 +67,7 @@ from kiro_crew.cron import (
     never_fires,
 )
 from kiro_crew.cron_inflight import running_note, running_since_by_job
+from kiro_crew.cron_service.removed_runs import end_removed_runs
 from kiro_crew.messaging.empty_turn_copy import (
     EMPTY_TURN_NOTICE,
     EMPTY_TURN_NOTICE_AFTER_WORK,
@@ -506,6 +507,20 @@ def format_ttl(ttl_secs: int) -> str:
 
 
 COMPACT_FOCUS_LIMIT = 500
+
+#: Seconds a channel waits for ``provider.compact()`` (the ``/compact`` prompt turn)
+#: to end while it holds the session semaphore. ``wait_for_compaction`` keeps its
+#: own deadline, so it is not nested inside this one.
+COMPACT_PROMPT_TIMEOUT_SECS = 120.0
+
+
+async def start_compaction(provider: Any) -> None:
+    """Send ``/compact`` and wait for its prompt turn to end, bounded.
+
+    Without the bound a backend that streams without ending the turn holds the
+    conversation's semaphore for the provider's own multi-hour prompt deadline.
+    """
+    await asyncio.wait_for(provider.compact(), timeout=COMPACT_PROMPT_TIMEOUT_SECS)
 
 
 def clean_compact_focus(text: str, limit: int = COMPACT_FOCUS_LIMIT) -> str:
@@ -1155,6 +1170,7 @@ async def cron_remove_all_reply(
         return _CRON_BUSY
     except CronStoreUnreadable as exc:
         return _cron_unreadable(exc)
+    await end_removed_runs(cron_service, removed)
     # The listing above is cache-only; ``removed`` is what the store re-read
     # and actually deleted, so only those jobs are reported.
     gone = set(removed)
@@ -1206,6 +1222,8 @@ async def cron_command_reply(
             # Same "nothing happened, so nothing to audit" reasoning, minus the
             # retry: the store will not become readable by itself.
             return _cron_unreadable(exc)
+        if removed:
+            await end_removed_runs(cron_service, [job_id])
         return f"✅ Removed cron job `{job_id}`" if removed else f"❌ Job `{job_id}` not found"
     if action in ("pause", "resume"):
         enabled = action == "resume"

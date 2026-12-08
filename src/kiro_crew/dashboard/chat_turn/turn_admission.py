@@ -37,7 +37,7 @@ from kiro_crew.kas_workflows.router import session_binding as kas_session_bindin
 from kiro_crew.llm_helpers import _billing_stats
 from kiro_crew.members import DM_SLOT_MODE, is_dispatchable_member_name, member_lifecycle
 from kiro_crew.platform import redact_log_via_context
-from kiro_crew.prompt_segments import SOURCE_USER, segments_of
+from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt, segments_of
 from kiro_crew.quick_prompts import QUICK_PROMPTS, user_quick_prompt
 from kiro_crew.session_context_scope import allocation_kwargs as _context_scope_allocation_kwargs
 
@@ -1912,6 +1912,11 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         if _status == "ok":
             prompt_expanded = True
             turn.prompt_expanded = prompt_expanded
+            if isinstance(message, SegmentedPrompt):
+                # A package's prompt body: context, but the typed words.
+                turn._mention_typed_words = "".join(
+                    text for source, text in message.segments if source == SOURCE_USER
+                )
             sel().log_tool_invocation(
                 session_key=session_key,
                 agent=slot.agent or "kirocrew",

@@ -423,3 +423,37 @@ async def test_the_chain_a_callback_may_return_to_ends_with_the_page_shown() -> 
     after = set(guard._callback_hosts(TAB))
     assert not after & {"app.example.com"}
     assert {"next.example.org"} <= after
+
+
+def _bumping_may_act(guard: SignInGuard, *, bump: bool) -> list[int]:
+    """Replace ``guard._may_act`` with one that allows the tab and, on its first call
+    only, applies new settings (the generation moves) while it is awaited."""
+    calls: list[int] = []
+
+    async def may_act(_target_id: str) -> bool:
+        calls.append(guard.generation)
+        if bump and len(calls) == 1:
+            guard.generation += 1  # a reconcile lands inside the first check
+        return True
+
+    guard._may_act = may_act  # type: ignore[method-assign]
+    return calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bump", [False, True])
+async def test_settings_applied_during_the_first_check_void_the_steps_answer(bump: bool) -> None:
+    relay, provider = Relay(), HopProvider()
+    guard = _guard(relay, provider)
+    guard.active = True
+    calls = _bumping_may_act(guard, bump=bump)
+    answered: list[bool] = []
+    await asyncio.wait_for(
+        sign_in_guard_hop.hop(guard, TAB, SID, "R2", STEP_URL, (IDP,), answered), _HANG
+    )
+    assert len(calls) == 2 and provider.steps == [STEP_URL]
+    if bump:
+        assert _fulfilled(relay) == []
+        assert {"requestId": "R2"} in relay.methods("Fetch.continueRequest")
+    else:
+        assert _fulfilled(relay)[0]["responseHeaders"][0]["value"] == CALLBACK

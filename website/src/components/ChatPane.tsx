@@ -412,10 +412,10 @@ export default function ChatPane({
   // no pending-turn mark for a slot that is not the active one.
   const composerBusy = busy || awaitingReply
   // A crewmate's chat draws a queued message as the person's own bubble, which
-  // the next drain sends. A held entry (the server's `meta.held`) is the
-  // exception: no drain sends it, so it keeps the queue card and its send, edit
+  // the next drain sends. A held entry (`meta.held`) or sign-in put-back
+  // (`meta.withdrawable`) is the exception: it keeps the queue card and its send, edit
   // and cancel controls.
-  const crewmateHeldQueue = useMemo(() => (crewmate ? queuedMessages.filter(m => m.meta?.held === true) : []), [crewmate, queuedMessages])
+  const crewmateHeldQueue = useMemo(() => (crewmate ? queuedMessages.filter(m => m.meta?.held === true || m.meta?.withdrawable === true) : []), [crewmate, queuedMessages])
   const crewmateBubbleQueue = useMemo(() => queuedMessages.filter(m => !crewmateHeldQueue.includes(m)), [queuedMessages, crewmateHeldQueue])
   // Queued rows are drawn in place from the slot's full row list, so a parked
   // message sits where it was sent (`withQueuedAsBubbles`).
@@ -701,9 +701,7 @@ export default function ChatPane({
     staleTime: Infinity,
     enabled: !heldWarm.warm,
   })
-  // On the warm path the warm stands in for the hydrate read: its failure shows
-  // the same notice, and its Retry runs the warm again.
-  const slotDetailFailed = heldWarm.warm ? heldWarm.failed : slotDetailQueryFailed
+  // On the warm path the warm stands in for the hydrate read: its Retry runs the warm again.
   const refetchSlotDetail = heldWarm.warm ? heldWarm.retry : refetchSlotDetailQuery
   // ...and its landed page sets the hydrated latch the unread landing waits on.
   useEffect(() => {
@@ -730,6 +728,15 @@ export default function ChatPane({
   // transcript, so the watch does not drop when the active slot moves away.
   const activePageLoaded = useAppSelector((s) => selectPageLoaded(s, slotKey))
   const transcriptLoaded = paneIsActive ? activePageLoaded : warmHasMore !== undefined
+  // A page that landed by another read (the reconnect or return catch-up warms every
+  // mounted pane) answers the failed hydrate, as it clears the chat page's own load notice.
+  // On the warm path the warm stands in for the hydrate read: its failure shows the same notice.
+  const slotDetailFailed = heldWarm.warm ? heldWarm.failed : slotDetailQueryFailed && !transcriptLoaded
+  // That page also sets the hydrated latch, which only a later successful hydrate (the hidden Retry) would otherwise set.
+  const failedHydrateAnswered = !heldWarm.warm && slotDetailQueryFailed && transcriptLoaded
+  useEffect(() => {
+    if (failedHydrateAnswered) setHydratedSlot(slotKey)
+  }, [failedHydrateAnswered, slotKey])
   // A conductor mode root on a conductor that is the default agent keeps its picker
   // until its first message (a transcript still loading or with older rows counts
   // as one) and while no turn runs.

@@ -453,12 +453,13 @@ def _operator_confirms_call(state: Any, event: Any) -> bool:
 
     The gate's own grants withhold on the same match (``gate_tiers._operator_confirms``);
     this rung runs after the gate, so it asks again. Every call is matched on its
-    title, normalized title and tool name; an MCP call also on its MCP identity
-    spellings. Fails CLOSED: no hooks config, or a confirm list the load could not
-    read, names every call.
+    title, normalized title and tool name, a shell call also on each command segment,
+    an MCP call also on its MCP identity spellings. Fails CLOSED: no hooks config, or
+    a confirm list the load could not read, names every call.
     """
     from kiro_crew.hooks import _normalize_tool_name, _tool_matches, mcp_identity_ref
     from kiro_crew.platform.governance import confirm_tools_unknown_now
+    from kiro_crew.shell_grant_match import event_confirm_targets
 
     builder = getattr(state, "context_builder", None)
     config = getattr(getattr(builder, "hooks", None), "_config", None)  # noqa: SLF001
@@ -470,7 +471,7 @@ def _operator_confirms_call(state: Any, event: Any) -> bool:
     # Every spelling the gate's matcher tries (the title and its normalized form
     # included), plus the tool name. Extra spellings can only make this ask more,
     # never less.
-    targets = [title, _normalize_tool_name(title), tool]
+    targets = [title, _normalize_tool_name(title), tool, *event_confirm_targets(event)]
     if not server and tool:
         from kiro_crew.platform.tool_names import builtin_names
 

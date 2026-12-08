@@ -89,9 +89,7 @@ class TestAPartialScanKeepsWhatItConfirmed:
         assert "risk=high" in out
 
 
-# --------------------------------------------------------------------------- #
 # the read-only guard — the no-write property, enforced not promised
-# --------------------------------------------------------------------------- #
 
 
 class TestNoWrites:
@@ -166,9 +164,7 @@ class TestNoWrites:
                 assert argv[3] in {"rev-parse", "merge-base", "grep"}, argv
 
 
-# --------------------------------------------------------------------------- #
 # end to end, over a stubbed forge
-# --------------------------------------------------------------------------- #
 
 
 def a_xref(number: int, *, repo: str = REPO) -> dict:

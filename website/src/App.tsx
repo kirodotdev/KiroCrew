@@ -1106,14 +1106,14 @@ export default function App() {
       {/* The local pane hides its notices with it while a Remote Crew tab is
           shown, but the fullscreen hint is about the window, so it shows here. */}
       {activeInstanceId !== null && isFullScreenExitHint(agentSwitchNotice) && <AgentSwitchNoticeBanner notice={agentSwitchNotice} />}
-      {/* macOS and Windows: window-drag strips for the LOCAL header's gaps while it is on
+      {/* macOS, Windows and frameless Linux: window-drag strips for the LOCAL header's gaps while it is on
           screen (docked, or peeked in focus mode), placed to be structurally
           identical to the pane strips that provably work — the
           .host-drag-strip mechanism, in the same top-level container, OUTSIDE
           the shell's grid/overflow/stacking context, painted after everything
           drag-related. Every in-shell variant failed on the desktop app. Why
           docked needs them as well: useFocusChrome's localHeaderDragGaps. */}
-      {activeInstanceId === null && (macInset || isWinElectron) && (!focusActive || topChromeShown) &&
+      {activeInstanceId === null && (macInset || isWinElectron || isLinuxFramelessElectron) && (!focusActive || topChromeShown) &&
         localHeaderDragGaps.map((g, i) => (
           <div key={`header-drag-${i}`} aria-hidden data-testid="header-drag-strip" className="host-drag-strip" style={{ left: g.x, width: g.w, zIndex: 63 }} />
         ))}

@@ -657,7 +657,10 @@ its own hydrate read, whose page `hydrateSlotMessages` would discard
 (`components/chat/useHeldWindowWarm.ts`). The warm's outcome does that read's other
 two jobs: its landed page sets the pane's hydrated latch, which the unread landing
 waits on, and its failure shows the pane's history notice, whose Retry runs the warm
-again. `switchSlot` likewise drops the cached
+again. A pane that read its page by its own hydrate drops that notice once any other
+read (the reconnect warm, a return from a hidden tab) has landed a page, as the chat
+page's load notice clears when a load of the chat lands, and that page sets the
+pane's hydrated latch as a landed warm does. `switchSlot` likewise drops the cached
 trailing reply when it has no row identity, the page reports the slot idle, no chunk
 arrived during the fetch, and the page already answers the prompt that reply belongs
 to (`pageAnswersLocalPrompt`): re-attached, that frozen partial would sit under the
@@ -763,13 +766,18 @@ way that status moved (a guide replay takes `completed` back to `offered`).
 The same step writes the `card/*` / `guide/*` crew-log entries ([crew-log-core](crew-log-core.md) section 5,
 "Cards and guides").
 
-Two surfaces record a change the agent already made, so they have no store
+Three surfaces record a change already made, so they have no store
 behind them and the row itself is the record. `self` is a Bot's own
 `update_self` (see [mcp](../../architecture/mcp.md)). `lesson` is a lesson
 `learn_add` wrote: one row per write that changed the store, carrying the redacted
 `rule` and the write `status` (`inserted` / `enriched`), appended by
 `chat_cards.record_lesson_saved` ([learn-cron-dashboard](learn-cron-dashboard.md),
-"`learn_add` in the conversation"). Neither row authorizes anything.
+"`learn_add` in the conversation"). `pinned` is a change to the chat's pinned memory:
+a memory pinned or unpinned (`text` the memory's first characters), or one the chat is
+told about once (`deleted`, `replaced`, `expired`), in `status`, appended
+by the pin route and by a send ([memory-skills-hooks](memory-skills-hooks.md), "Pinned
+memory"); the pins themselves live in the metadata line. None of these rows authorizes
+anything.
 
 `card` is in `history_projection.DISPLAY_ONLY_ROLES`: no model-bound reader
 (provenance citations, consolidation, skill detection) carries it, and the other
@@ -1304,7 +1312,8 @@ workspace-scoped by default (fail-closed via `_caller_workspace`/`_ws_bucket`,
   and checked against the cut after redaction and sanitizing by `fit_page_reply`, and a line under
   the title names the newer ones left out and the `max_messages` that reads them (a message added
   between the two reads moves that window, and the line says so). A reply the cut keeps whole, and
-  a one-message read, are not fitted.
+  a one-message read, are not fitted. A `crew=` read renders the peer's messages through the same
+  `_transcript_reply`, under its own title.
 - `list_sessions` — browse/overview counterpart to search: returns recent
   sessions newest-first (title, owning agent, message count, last-active and created times in UTC) built
   on `ConversationLog.list_sessions()`, with `limit` (default 20, max 100). The process keeps one
@@ -1668,8 +1677,12 @@ learn-cron-dashboard):
 - `metadata_values.py` -- what a metadata-line value must satisfy before a
   restored slot takes it: the title state, the clamped compaction threshold and
   turn time limit, the dismissed source links, the retired modes, the model and
-  effort, and a fork child's bounded parent key (`_restore_fork_lineage`) and fork
-  point. New validation of a value read back from the line.
+  effort, the app-agent binding's shape (`_restore_app_agent_owner`), the
+  fail-closed remote-execution marker (`_restore_executor`), and a fork child's
+  bounded parent key (`_restore_fork_lineage`) and fork point. New validation of a
+  value read back from the line. `session_title_notice` is checked by its own
+  reader, `read_title_notice` in `dashboard/app_title_notice.py`, the module that
+  owns the record ([app-kit-platform §18m](app-kit-platform.md)).
 - `takeover_ordering.py` -- the rewrite-vs-takeover rules a save and a reopen
   consult: the dispatch basis, the truncation claim scope, the overtaken-rewrite
   refusal, the close tombstone gate and the deferred dismissal. New ordering
@@ -3066,7 +3079,9 @@ archived instead of being permanently deleted:
   archive-blind semantics: `_disk_older_count` and `last_consolidated` offsets
   are counted against the un-archived files and must not shift when a rotation
   lands. Rotated rows parse with a per-key cache invalidated on the segments'
-  stat signature.
+  stat signature. It holds at most 8 keys and drops an entry unread for
+  `_TRANSCRIPT_CACHE_IDLE_TTL`, as `_msg_cache` does, so a chat's parsed archive
+  rows (tens of MB for a long chat) leave memory once nothing has read them.
 - **A page in the live rows does not read the archive.** A paged slot-detail
   read whose page lies wholly in the live rows needs only how many archived rows
   come before them (`dashboard/archived_prefix.py`). Each chat keeps a record
@@ -3395,7 +3410,7 @@ writer:
   not the privacy snapshot.
 - **The suggestions builder skips restricted transcripts.**
   `suggestions._build_context` walks `list_sessions_indexed()` and pulls each
-  session's last user messages into a prompt shipped to the model and cached
+  session's last user messages and their replies into a prompt shipped to the model and cached
   for the dashboard; it skips any session whose `memory_mode` is restricted,
   mirroring `chat_folder_suggest`, so a restricted transcript is never read
   there at all.

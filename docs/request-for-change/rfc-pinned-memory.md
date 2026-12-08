@@ -14,12 +14,14 @@ superseded-by: []
 
 # RFC: Pinned memory
 
-- Status: in-progress. Sections 1 to 9 describe what the open pull requests build.
-  Nothing of it is on main. [#46364](https://github.com/kirodotdev/KiroCrew/pull/46364)
-  builds the pins, the send after compaction and the tool;
-  [#46450](https://github.com/kirodotdev/KiroCrew/pull/46450) draws each pin change as
-  a line in the chat; [#47044](https://github.com/kirodotdev/KiroCrew/pull/47044)
-  reminds the agent to tend its pins; [#47068](https://github.com/kirodotdev/KiroCrew/pull/47068)
+- Status: in-progress. Sections 1 to 9 describe what the stack builds. Two parts are
+  on main: [#46364](https://github.com/kirodotdev/KiroCrew/pull/46364) (merged)
+  builds the pins, the send after compaction and the tool, behind the
+  `memory.pinned_memory` preview, off by default;
+  [#46450](https://github.com/kirodotdev/KiroCrew/pull/46450) (merged) draws each pin
+  change as a line in the chat. Two are still open:
+  [#47044](https://github.com/kirodotdev/KiroCrew/pull/47044) reminds the agent to
+  tend its pins; [#47068](https://github.com/kirodotdev/KiroCrew/pull/47068)
   pins a lesson a person taught. Section 10 ("Reading pins") is in progress with no
   pull request yet. Section 11 ("Pinning onto workers") is proposed, not built.
 - Tracking issue: [#46328](https://github.com/kirodotdev/KiroCrew/issues/46328).

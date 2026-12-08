@@ -529,7 +529,7 @@ class _Sessions:
     def release(self, _key) -> None:
         self.released += 1
 
-    async def remove(self, key) -> None:
+    async def remove(self, key, *, forget_unused_start=False) -> None:
         self.removed.append(key)
         self.provider = None
 

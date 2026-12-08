@@ -153,8 +153,9 @@ nobody watches.
 `router.get_router()` creates the one router on first use, which is when the first
 Kiro Agent runtime is constructed. It holds the mirror and, in memory, which process
 drives each run and each step session, which chat each parent ACP session belongs
-to, each chat's approval-mode reader, session binding and session provider (all
-from `note_chat_session`), the held approvals and questions, and two counters every
+to, each chat's approval-mode reader, `(agent, app)` reader, session binding and
+session provider (all from `note_chat_session`, which every caller must give the
+`(agent, app)` reader), the held approvals and questions, and two counters every
 surface reads as its change key: `revision` (moved on every change a surface would
 render; each move calls `DashboardHooks.changed`, which must return at once) and
 `recipes_revision` (moved on `recipes_changed`).
@@ -227,7 +228,9 @@ The router answers a claimed step request in this order:
    tool-input screen (`llm_helpers_parts.tool_approval.tool_input_screen`, which
    `policy.step_input_denial` shares with the chat path), the tool gate
    (`HookManager.on_tool_call`), the PreToolUse hooks and a moved Bot's held rules
-   (`policy.step_gate`). The PreToolUse hooks are the ones a Kiro Agent turn of the
+   (`policy.step_gate`). The tool gate and the held rules judge the call as the
+   chat's turn would and, when a profile is bound to the step's agent, again as
+   that agent ("The step gate's inputs", below). The PreToolUse hooks are the ones a Kiro Agent turn of the
    step's agent fires on the chat's session, built and fired by one function,
    `agent_sdk.turn_pre_tool_block.turn_pre_tool_block`: the Hooks page's saved
    hooks, the user's `~/.kiro/hooks` files and the step agent's own spec hooks
@@ -290,6 +293,61 @@ a second gate on the requests KAS sends. A call KAS allows by its own policy (a
 workspace read, a read-only shell command, a rule in the operator's KAS permission
 files) never becomes a request, so neither `policy.deny_reason` nor the tool gate
 sees it. A chat's own calls have the same limit.
+
+#### The step gate's inputs
+
+The chat turn judges a call with two `HookManager.on_tool_call` calls on
+`run_in_tool_gate_pool` (the first judgement, and the second one of a deny a person
+overrode) and one `mate_held_rules.held_for` call, all in
+`dashboard/chat_turn/tool_approval.py`. Each input they pass, and what
+`policy.step_gate` passes for it:
+
+| Input | Chat turn | Step gate |
+|---|---|---|
+| The gate call | on the tool-gate pool; a full queue refuses unjudged (`hook_gate_busy`) | `permission_floor.refusal_for` on its own thread, with a gate built from the same config; one that cannot be built or consulted refuses |
+| Title, `hook_gate_kwargs(event)`, `session_key` | the call's, under the turn's key | the same, under the chat's key |
+| `agent`, `app` | the chat's agent alias and app (`slot.agent`, `slot._app`) | the same, from the reader the chat's turn gave `note_chat_session`; then, only when a profile is bound to the step's agent itself, that agent with no app |
+| `resolved_agent`, `trust_reads`, `pre_tool_hooks_fire` | the agent that served the turn, the chat's Reads mode, true | none: each only lets the gate grant (the owner app of a first-party MCP grant, the read-only tier, a grant a hook held) and never refuses; a step is auto-approved only by the router's own Trust and Trust reads rungs |
+| `deny_waivers` | the keys of a deny a person overrode | none: a step is never offered that override |
+| `unattended_turn` | only on a monitor wake | always: a governance check that cannot be evaluated refuses |
+| `held_for` | the turn's key and `agent=slot.agent` | the chat's key with the chat's agent, then, only when a profile is bound to the step's agent, with that agent; held when either holds |
+| `_operator_confirms_call` | read by the own-child verbs rung and approve-for-me only | not read: a step has neither rung, and the gate's own confirm match only withholds grants |
+
+The gate judges first with the chat's agent and app, exactly as its turn passes
+them, so a step gets the verdict its chat's own call gets. If that allows and a
+profile is bound to the step's agent (`RunMirror.step_agent`) itself, it judges
+again with that agent and no app. Whether one is bound is
+`governance_profiles.resolve_task_bound_profile`, which reads that agent's `task`
+bind and nothing else, as `mcp_gateway/app_call.py` narrows a first resolution by
+a second agent's own profile. Either refusal refuses the step, so a profile bound
+to the chat's agent, the chat's app or the step's agent applies, and where the two
+agents differ the stricter wins. A step's agent with no bind of its own is not
+judged again: that judgement would fall to the session's surface profile, which
+the chat's own resolution already read or outranked, so a chat whose app profile
+is looser than its surface's would see its step refused where its own call is
+allowed. A step run as the chat's own agent is judged once, as the chat, with or
+without an app, even when that agent has a bind the chat's app outranks. Both
+are counted consultations: `refusal_for` with `security_only=False` emits the
+approval-decision counter, and on a governance deny the `governance_decision` row
+with the agent it judged. A call of a step whose agent has its own profile is
+therefore counted twice: an allowed one as two allows, one that profile refuses as
+an allow and a deny. A deny-tier refusal comes from the first only, since that
+tier reads no agent or app; its allow-side rows (`push_allowed`, `deny_exception`)
+are written again by a second judgement, as by the transport floor's second look
+at a chat turn's call. Whichever judgement refuses, the router writes one
+`auto_rejected` row with the gate's reason before it sends the reject
+(`KasWorkflowRouter._reject_unheld`). The held rules follow the same rule: the
+chat's agent always, the step's agent only when a profile is bound to it, although
+`held_for` finds a moved Bot's rules by the Bot's name, not by a profile bind.
+
+A step whose chat the router holds no `(agent, app)` reader for, or whose reader
+raises, is refused: its governance check cannot be evaluated. A request is claimed
+only while its chat has a mode reader, and the call that gives one gives the
+`(agent, app)` reader too, so this happens only when the reader was dropped at its
+bound (1,024 chats) before the request or a held one's re-check was judged.
+`test/test_kas_workflows_step_identity.py` fails when a call in this table passes a
+keyword the table has no row for, or a positional argument past the title or the
+event, and when a row leaves the table.
 
 ### Questions
 
@@ -751,13 +809,13 @@ three rows are steps a turn takes after its claim.
 
 | # | Step after the claim | What the launch route does | Why |
 |---|---|---|---|
-| 1 | A failed agent start is counted toward the cap and its backoff (`_note_eager_spawn_failure`); a Windows policy block puts the count at the cap, and a refusal before any process ran is not counted (`_is_pre_spawn_refusal`) | Does not take it: the claim's catch logs one warning ("Kiro Workflows launch: the chat's session did not start") and answers the no-session refusal | The route answers a person's request, so a failed start is that request's error, not a background failure to count; a turn's failed start is not counted either |
+| 1 | A failed agent start is counted toward the cap and its backoff (`_note_eager_spawn_failure`); a Windows policy block or an update that removed the gateway's install (`install_removed`) puts the count at the cap, and a refusal before any process ran is not counted (`_is_pre_spawn_refusal`) | Does not take it: the claim's catch logs one warning ("Kiro Workflows launch: the chat's session did not start") and answers the no-session refusal | The route answers a person's request, so a failed start is that request's error, not a background failure to count; a turn's failed start is not counted either |
 | 2 | A refused resume (`SpeculativeResumeRefused`) is logged "left to first turn (refused)" and the start ends | Claims once more with `speculative_resume=False`, then answers the no-session refusal when that is refused too | A resume hint with no saved session must start fresh, and only the chat's next turn can load a session that needs a history replay |
 | 3 | A gateway shutdown during the start (`SessionClosingError`, logged "aborted"), a key being ended (`SessionEndingError`, re-raised) and any other failure are logged and not counted | Its own: the same catch as row 1, nothing counted, the no-session refusal | Neither side counts them; the route's caller gets an answer where the background start writes only a log line |
 | 4 | The first message's history is read early for a fresh session (`_warm_history`, `warm_recent_history`) | Does not take it | The early read is kept for one use and 60 s (`_HISTORY_REUSE_MAX_SECS`), for the message a person types right after a pre-warm. After a launch the person watches a run, and the chat's next turn reads the history itself, as after any cold start |
 | 5 | A session another creator registered (`is_new` False) is released under `releasing_without_a_turn` and left alone | The same function: `_keep_claimed_session` | Both claims end in one function, so a change to a step reaches both |
-| 6 | A chat closed while the claim ran: its session removed (`_remove_if_slot_closed`) | The same function, called in `_keep_claimed_session`; the route answers 400 `invalid_slot` | No run starts on the session of a chat that is gone |
-| 7 | A chat rebound while the claim ran (`_slot_binding(slot)` differs from the snapshot): its session removed (`_remove_if_bindings_changed`) | The same function, called in `_keep_claimed_session`; the route answers the no-session refusal | The route's switch lock does not cover every writer of the bindings: an app's model switch (`switch_model` in `apps/chat_slot_controls.py`) takes no lock and, with nothing registered and no background start in flight, owes no reset, so without the check the run would start on the old model |
+| 6 | A chat closed while the claim ran: its session removed (`_remove_if_slot_closed`), with `forget_unused_start=True`, so a start no turn prompted leaves no resume pointer | The same function, called in `_keep_claimed_session`; the route answers 400 `invalid_slot` | No run starts on the session of a chat that is gone |
+| 7 | A chat rebound while the claim ran (`_slot_binding(slot)` differs from the snapshot): its session removed (`_remove_if_bindings_changed`), as in row 6 | The same function, called in `_keep_claimed_session`; the route answers the no-session refusal | The route's switch lock does not cover every writer of the bindings: an app's model switch (`switch_model` in `apps/chat_slot_controls.py`) takes no lock and, with nothing registered and no background start in flight, owes no reset, so without the check the run would start on the old model |
 | 8 | The session is released (`sessions.release`) | The same function: `_keep_claimed_session` | As row 5 |
 | 9 | The effort overlay mark is settled (`settle_effort_overlay_clear`) | The same function, called in `_keep_claimed_session` | As row 5 |
 | 10 | The requested model is stamped on a fresh session (`slot._session_requested_model`) | The same function: `_keep_claimed_session` | As row 5 |

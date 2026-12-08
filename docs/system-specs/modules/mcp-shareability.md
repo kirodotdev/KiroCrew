@@ -85,6 +85,13 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
   `--filter foo/*` and `--filter=foo/*` do not name a folder. Explicit relative
   roots and folder placeholders still win. Values with whitespace, positional
   arguments, other flags' values and all env values keep the usual path rule.
+  One shell script is read as the launch it runs: `sh` or `dash` with exactly
+  `-c` and a script that is `exec` and one path starting `/`, `~/`, `$HOME/` or
+  `${HOME}/`, either the whole rest in double quotes (no `~/`, no space inside the
+  quotes) or unquoted and followed by plain words, using only letters, digits,
+  spaces and `. _ / + - =`, with no `HOME`, `ENV` or `BASH_ENV` in the server's env.
+  Each word keeps the path rule. Any other script, and `bash` or `zsh` (which can
+  read startup files), keep the usual rule.
   An answer of
   `uses_cwd`, or a roots request, still keeps it per chat, and one that names the
   folder is asked as before. So the question is asked only where Kiro Crew's own

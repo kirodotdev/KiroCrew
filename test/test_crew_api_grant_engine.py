@@ -138,6 +138,39 @@ def test_a_workspace_rule_file_counts_too(kiro_home):
     assert "0f3a" in engine.rule_file_refusal()
 
 
+def test_a_workspace_roots_folder_that_cannot_be_listed_refuses(kiro_home, monkeypatch):
+    roots = kiro_home / "workspace-roots"
+    (roots / "0f3a").mkdir(parents=True)
+    real_iterdir = type(roots).iterdir
+
+    def iterdir(self):
+        if self == roots:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_iterdir(self)
+
+    monkeypatch.setattr(type(roots), "iterdir", iterdir)
+
+    assert "workspace-roots could not be read" in engine.rule_file_refusal()
+
+
+def test_a_rule_file_that_cannot_be_stated_refuses(kiro_home, monkeypatch):
+    bucket = kiro_home / "workspace-roots" / "0f3a"
+    bucket.mkdir(parents=True)
+    hidden = bucket / "permissions.yaml"
+    real_stat = type(hidden).stat
+
+    def stat(self, *args, **kwargs):
+        if self == hidden:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(hidden), "stat", stat)
+
+    reason = engine.rule_file_refusal()
+
+    assert "0f3a" in reason and "could not be read" in reason
+
+
 # -- what the engine is told -------------------------------------------------------
 
 

@@ -20,6 +20,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -51,22 +52,36 @@ def test_relocation_moves_a_valid_cache_into_engines(tmp_path):
     build = _cache_build_with(tmp_path)
     cache = tmp_path / "engines" / "node-compile" / "kas-bundle"
     cache.mkdir(parents=True)
-    assert ncc._relocate_prewarm_cache(str(build), str(cache)) is True
-    assert (cache / "v22.23.3-x64-9de703df" / "entry.bin").read_bytes() == b"compiled"
+    entry = cache / "v22.23.3-x64-9de703df" / "entry.bin"
+    assert ncc._relocate_prewarm_cache(str(build), str(cache)) == {str(entry)}
+    assert entry.read_bytes() == b"compiled"
 
 
-def test_relocation_merges_into_an_existing_tag(tmp_path):
-    # An earlier bundle already left a cache; a new build adds a file under the
-    # same version tag. The new file must land, not be discarded because the tag
-    # dir already exists.
+def test_relocation_replaces_an_earlier_builds_entries_in_the_same_tag(tmp_path, monkeypatch):
+    # An earlier engine build of the same Node release left its entries and stamp;
+    # the new build's entry lands in the existing tag dir, and the earlier build's
+    # entry (another install path, so never read again) and stamp go, also a stamp
+    # another build wrote while its entries were being removed.
     cache = tmp_path / "engines" / "node-compile" / "kas-bundle"
     existing = cache / "v22.23.3-x64-9de703df"
     existing.mkdir(parents=True)
     (existing / "old.bin").write_bytes(b"old")
+    (cache / _OLD_STAMP).touch()
+    (cache / ".prewarmed-current").touch()  # this build's, written by a peer meanwhile
     build = _cache_build_with(tmp_path)  # same tag, a different file "entry.bin"
-    assert ncc._relocate_prewarm_cache(str(build), str(cache)) is True
-    assert (cache / "v22.23.3-x64-9de703df" / "old.bin").read_bytes() == b"old"
-    assert (cache / "v22.23.3-x64-9de703df" / "entry.bin").read_bytes() == b"compiled"
+    real_unlink = ncc._unlink_regular
+
+    def unlink_while_a_peer_stamps(path):
+        real_unlink(path)
+        if os.path.basename(path) == "old.bin":
+            (cache / ".prewarmed-peer").touch()
+
+    monkeypatch.setattr(ncc, "_unlink_regular", unlink_while_a_peer_stamps, raising=True)
+    kept = ncc._relocate_prewarm_cache(str(build), str(cache), ".prewarmed-current")
+    assert kept == {str(existing / "entry.bin")}
+    assert sorted(os.listdir(existing)) == ["entry.bin"]
+    assert (existing / "entry.bin").read_bytes() == b"compiled"
+    assert sorted(os.listdir(cache)) == [".prewarmed-current", "v22.23.3-x64-9de703df"]
 
 
 def test_relocation_refuses_a_symlinked_entry(tmp_path):
@@ -77,7 +92,7 @@ def test_relocation_refuses_a_symlinked_entry(tmp_path):
     os.symlink(secret, build / "v22.23.3-x64-9de703df" / "link")
     cache = tmp_path / "engines" / "node-compile" / "kas-bundle"
     cache.mkdir(parents=True)
-    assert ncc._relocate_prewarm_cache(str(build), str(cache)) is False
+    assert ncc._relocate_prewarm_cache(str(build), str(cache)) == set()
     assert list(cache.iterdir()) == [], "a batch with a symlink must be discarded whole"
 
 
@@ -87,7 +102,7 @@ def test_relocation_refuses_an_oversize_file(tmp_path, monkeypatch):
     (build / "v22.23.3-x64-9de703df" / "big.bin").write_bytes(b"x" * 64)
     cache = tmp_path / "engines" / "node-compile" / "kas-bundle"
     cache.mkdir(parents=True)
-    assert ncc._relocate_prewarm_cache(str(build), str(cache)) is False
+    assert ncc._relocate_prewarm_cache(str(build), str(cache)) == set()
     assert list(cache.iterdir()) == []
 
 
@@ -96,7 +111,7 @@ def test_relocation_refuses_a_stray_top_level_name(tmp_path):
     (build / "not-a-cache-tag").mkdir()  # a top-level entry that is not a version tag
     cache = tmp_path / "engines" / "node-compile" / "kas-bundle"
     cache.mkdir(parents=True)
-    assert ncc._relocate_prewarm_cache(str(build), str(cache)) is False
+    assert ncc._relocate_prewarm_cache(str(build), str(cache)) == set()
     assert list(cache.iterdir()) == []
 
 
@@ -219,6 +234,42 @@ def test_the_prewarm_fails_closed_when_no_sandbox_backend(tmp_path, monkeypatch)
     argv = ["/opt/engine/node/bin/node", "/opt/engine/bundle/acp-server.js"]
     assert ncc.prewarm_engine_bundle_cache(argv) is False
     assert not cache.exists() or list(cache.iterdir()) == [], "no cache was relocated"
+
+
+def _aged(path: Path, *, read_days: int, written_days: int) -> None:
+    path.write_bytes(b"compiled")
+    now = time.time()
+    os.utime(path, (now - read_days * 86400, now - written_days * 86400))
+
+
+def test_where_the_prewarm_cannot_run_the_engines_own_cache_drops_unused_entries(
+    tmp_path, monkeypatch
+) -> None:
+    # The prewarm fails closed, so the engine fills this cache itself and writes
+    # back any entry it still uses.
+    cache = tmp_path / "engines" / "node-compile" / ncc.ROUTE_ENGINE_BUNDLE
+    tag = cache / "v22.23.3-x64-9de703df"
+    tag.mkdir(parents=True)
+    _aged(tag / "earlier-build.bin", read_days=31, written_days=31)
+    _aged(tag / "in-use.bin", read_days=0, written_days=31)
+    monkeypatch.setattr(ncc, "node_compile_cache_dir", lambda _route: str(cache), raising=True)
+
+    def raise_no_backend(*_a, **_kw):
+        raise RuntimeError("no OS sandbox backend on this host")
+
+    monkeypatch.setattr(
+        "kiro_crew.sandbox_spawn.sandboxed_spawn_argv", raise_no_backend, raising=True
+    )
+
+    argv = ["/opt/engine/node", "/opt/engine/acp.js"]
+    assert ncc.prewarm_engine_bundle_cache(argv) is False
+    assert sorted(os.listdir(tag)) == ["in-use.bin"]
+
+    # A stamp: a prewarm filled it, for engines that may not write an entry back.
+    (cache / _OLD_STAMP).touch()
+    _aged(tag / "sealed.bin", read_days=31, written_days=31)
+    assert ncc.prewarm_engine_bundle_cache(argv) is False
+    assert sorted(os.listdir(tag)) == ["in-use.bin", "sealed.bin"]
 
 
 @pytest.fixture
@@ -646,6 +697,38 @@ def _threads(monkeypatch, *, run: bool) -> _Threads:
     return threads
 
 
+def test_every_spawn_removes_kiro_cli_entries_unused_for_a_month(
+    monkeypatch, tmp_path, fresh_prune_state, sandbox_on
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _aged(outside / "theirs.bin", read_days=40, written_days=40)
+    cache = Path(ncc.node_compile_cache_dir(ncc.ROUTE_KIRO_CLI))
+    tag = cache / "v22.20.0-x64-9de703df-1000"
+    tag.mkdir(parents=True)
+    _aged(tag / "dead.bin", read_days=31, written_days=31)
+    _aged(tag / "read.bin", read_days=1, written_days=31)
+    _aged(tag / "written.bin", read_days=31, written_days=1)
+    make_dir_link(cache / "v24.0.0-x64-964aae3f-1000", outside)
+    kept = {"read.bin", "written.bin"}
+    try:
+        os.symlink(outside / "theirs.bin", tag / "linked.bin")
+        kept.add("linked.bin")
+    except OSError:  # no file symlinks here (unprivileged Windows): the tag link still runs
+        pass
+    threads = _threads(monkeypatch, run=True)
+
+    # Crew's own engine, the cache turned off, an enforced tier: the route is still aged.
+    env = {ncc.NODE_DISABLE_COMPILE_CACHE_ENV: "1"}
+    apply_node_compile_cache(env, engine_bundle=True)
+
+    assert threads.targets() == [ncc._prune_unused]
+    assert set(os.listdir(tag)) == kept, "the tag dir, a linked entry and used entries stay"
+    assert (outside / "theirs.bin").is_file(), "a linked tag is not followed"
+    assert NODE_COMPILE_CACHE_ENV not in env
+    assert ncc._prune_running is False
+
+
 def _engine_argv(tmp_path) -> list[str]:
     return [str(tmp_path / "node"), str(tmp_path / "acp-server.js")]
 
@@ -883,6 +966,26 @@ def test_a_prune_error_is_skipped(monkeypatch, tmp_path, fresh_prune_state) -> N
     assert (cache / _OTHER_NODE_TAG).is_dir()
     assert not (cache / _OLD_ENGINE_TAG).exists()
     assert ncc._prune_running is False
+
+
+def test_a_prewarm_whose_entries_another_build_removed_leaves_no_stamp(
+    monkeypatch, tmp_path, sandbox_passthrough
+) -> None:
+    monkeypatch.setattr("kiro_crew.sandbox.run_limited", _FakeEngine(), raising=True)
+    real = ncc._relocate_prewarm_cache
+
+    def relocate_then_lose(cache_build, cache, stamp=""):
+        kept = real(cache_build, cache, stamp)
+        for path in kept:  # another build's prewarm on this data home removes them
+            os.unlink(path)
+        return kept
+
+    monkeypatch.setattr(ncc, "_relocate_prewarm_cache", relocate_then_lose, raising=True)
+
+    assert ncc.prewarm_engine_bundle_cache(_engine_argv(tmp_path)) is False
+
+    cache = ncc.node_compile_cache_dir(ncc.ROUTE_ENGINE_BUNDLE)
+    assert not [n for n in os.listdir(cache) if n.startswith(ncc._STAMP_PREFIX)]
 
 
 def test_a_prewarm_that_left_no_tag_of_its_node_version_writes_no_stamp(

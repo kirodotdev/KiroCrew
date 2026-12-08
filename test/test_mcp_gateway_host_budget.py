@@ -103,7 +103,7 @@ class TestExhaustion:
 class TestResolveLimits:
     def test_explicit_ceilings_pass_through(self) -> None:
         limits = hb.resolve_limits(
-            max_procs=7, max_rss_mb=900, max_fds=42, available_mb=100000.0, max_backends=64
+            max_procs=7, max_rss_mb=900, max_fds=42, memory_mb=100000.0, max_backends=64
         )
         assert (limits.max_procs, limits.max_rss_mb, limits.max_fds) == (7, 900, 42)
 
@@ -111,18 +111,45 @@ class TestResolveLimits:
         # 3000 MiB / 150 MiB per backend = 20 processes, below a 64-slot pool:
         # the budget must not refuse a spawn the pool would admit.
         limits = hb.resolve_limits(
-            max_procs=0, max_rss_mb=0, max_fds=0, available_mb=3000.0, max_backends=64
+            max_procs=0, max_rss_mb=0, max_fds=0, memory_mb=3000.0, max_backends=64
         )
         assert limits.max_procs == 64
         # 30000 MiB gives 200, above the pool: memory wins.
         limits = hb.resolve_limits(
-            max_procs=0, max_rss_mb=0, max_fds=0, available_mb=30000.0, max_backends=64
+            max_procs=0, max_rss_mb=0, max_fds=0, memory_mb=30000.0, max_backends=64
         )
         assert limits.max_procs == 200
 
+    @pytest.mark.parametrize(
+        ("memory_mb", "max_backends", "expected"),
+        [
+            # A 16 GB laptop: 16384 / 150 = 109, room for 25 servers in 4 chats.
+            (16384.0, 64, 109),
+            # A 32 GB laptop: 218.
+            (32768.0, 64, 218),
+            # A 4 GB container limit: 27, lifted to the 64-slot pool.
+            (4096.0, 64, 64),
+            # A pool raised past the memory figure (more stubbed servers) wins.
+            (16384.0, 120, 120),
+        ],
+    )
+    def test_auto_procs_follow_the_machine_size(
+        self, memory_mb: float, max_backends: int, expected: int
+    ) -> None:
+        limits = hb.resolve_limits(
+            max_procs=0, max_rss_mb=0, max_fds=0, memory_mb=memory_mb, max_backends=max_backends
+        )
+        assert limits.max_procs == expected
+
+    @pytest.mark.parametrize("flag", ["--host-memory-mb", "--host-available-mb"])
+    def test_the_daemon_parses_the_memory_flag_and_its_old_spelling(self, flag: str) -> None:
+        from kiro_crew.mcp_gateway.daemon.cli import _build_argparser
+
+        assert _build_argparser().parse_args([flag, "16384"]).host_memory_mb == 16384.0
+
     def test_auto_procs_without_a_memory_sample_use_the_floors(self) -> None:
         limits = hb.resolve_limits(
-            max_procs=0, max_rss_mb=0, max_fds=0, available_mb=None, max_backends=4
+            max_procs=0, max_rss_mb=0, max_fds=0, memory_mb=None, max_backends=4
         )
         assert limits.max_procs == hb._AUTO_PROCS_FLOOR
         assert limits.max_rss_mb == 0, "auto memory stays unbounded: procs already bound it"
@@ -130,11 +157,11 @@ class TestResolveLimits:
     def test_auto_fds_take_a_share_of_the_soft_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(hb, "_nofile_soft_limit", lambda: 1000)
         limits = hb.resolve_limits(
-            max_procs=0, max_rss_mb=0, max_fds=0, available_mb=None, max_backends=4
+            max_procs=0, max_rss_mb=0, max_fds=0, memory_mb=None, max_backends=4
         )
         assert limits.max_fds == 600
         monkeypatch.setattr(hb, "_nofile_soft_limit", lambda: 0)
         limits = hb.resolve_limits(
-            max_procs=0, max_rss_mb=0, max_fds=0, available_mb=None, max_backends=4
+            max_procs=0, max_rss_mb=0, max_fds=0, memory_mb=None, max_backends=4
         )
         assert limits.max_fds == 0, "no readable limit leaves descriptors unbounded"

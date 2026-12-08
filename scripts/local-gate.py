@@ -40,8 +40,10 @@ Contract
   (``run_scoped_tests.py --surface backend --tree-scans``).
 - The frontend runner starts the lockfile's own vitest
   (``node ./node_modules/vitest/vitest.mjs`` from ``website/``), so it never fetches a
-  package or runs a global one. With that vitest not installed, a diff that touched no frontend file skips
-  the frontend set with a note (CI still runs it); a frontend diff fails
+  package or runs a global one. With that vitest not installed, or an install that is
+  not the one ``website/package-lock.json`` locks (``check_website_install.py``), a
+  diff that touched no frontend file skips
+  the frontend set with a note (CI still runs it); a frontend diff or ``--full`` fails
   closed: exit 2, run nothing, and say to run ``npm ci``.
 - There is NO automatic path to a full suite. Not for a meta change, not for a
   diff touching both surfaces, not for a large related set (its size is printed
@@ -122,6 +124,7 @@ from run_scoped_tests import (  # noqa: E402  (path set immediately above)
     related_targets,
     tree_scan_tier,
 )
+from check_website_install import install_mismatch  # noqa: E402  (path set immediately above)
 
 
 def _load_base_ref():
@@ -240,6 +243,9 @@ def _backend_full(plan: Plan) -> None:
 
 
 def _frontend_full(plan: Plan) -> None:
+    install_problem = frontend_install_problem()
+    if install_problem is not None:
+        raise GateCannotSee(f"cannot run the frontend full suite (exit 2): {install_problem}")
     plan.add("frontend (full)", ["npm", "test"], _REPO_ROOT / "website")
 
 
@@ -300,17 +306,18 @@ def _add_related(plan: Plan, surface: str, paths: list[str], surface_changed: bo
         plan.notes.append(f"{surface}: {verdict} -- NOT RUN HERE: {exc}; CI runs them")
         plan.skipped.append(surface)
         return targets
-    if not frontend_dependencies_installed():
-        # Node is here but the website's vitest is not (a fresh worktree, or a
-        # partial install).
+    install_problem = frontend_install_problem()
+    if install_problem is not None:
+        # Node is here but the website's install is not the locked one (a fresh
+        # worktree, a partial install, or one older than the lockfile).
         # A diff that never touched the frontend still has CI's cross-surface
         # specs selected; skipping them here loses nothing CI does not run.
         # A frontend diff left untested locally would be a silent pass.
         if surface_changed:
             raise GateCannotSee(
-                f"cannot run the {surface} related set (exit 2): {_NO_NODE_MODULES}"
+                f"cannot run the {surface} related set (exit 2): {install_problem}"
             )
-        plan.notes.append(f"{surface}: {verdict} -- NOT RUN HERE: {_NO_NODE_MODULES}; CI runs them")
+        plan.notes.append(f"{surface}: {verdict} -- NOT RUN HERE: {install_problem}; CI runs them")
         plan.skipped.append(surface)
         return targets
     plan.notes.append(f"{surface}: {verdict}")
@@ -318,9 +325,17 @@ def _add_related(plan: Plan, surface: str, paths: list[str], surface_changed: bo
     return targets
 
 
-def frontend_dependencies_installed() -> bool:
-    """True when ``npm ci`` installed the vitest entry point the frontend runner starts."""
-    return (_REPO_ROOT / "website" / VITEST_ENTRY).is_file()
+def frontend_install_problem() -> str | None:
+    """Why the website gates cannot run on this install, or None when they can.
+
+    The vitest entry point the frontend runner starts must be there, and the
+    install must be the one ``website/package-lock.json`` locks: an install older
+    than a package main added fails on that import, which reads as a branch failure.
+    """
+    website = _REPO_ROOT / "website"
+    if not (website / VITEST_ENTRY).is_file():
+        return _NO_NODE_MODULES
+    return install_mismatch(website)
 
 
 def _add_batches(plan: Plan, label: str, batches: list[list[str]], cwd: Path) -> None:

@@ -719,7 +719,7 @@ copy.
 ## In-Process Backend for External Apps (CRITICAL — differs from builtins)
 
 External (installed) apps CAN ship a Python backend that runs inside the gateway
-process — but the contract DIFFERS from builtins (`ops_mission_control` etc.):
+process — but the contract DIFFERS from builtins (`aws_control` etc.):
 
 - Manifest: use ONLY `backend.hooks` (`"routes": "backend.routes:register_routes"`).
   Do NOT set the `backend.routes` base-path string — that field triggers the

@@ -33,6 +33,9 @@ row does not stage (one the owner removed, turned off or added there), and a
 framed-origin or link declaration that fails validation, which its row offers
 none of (a re-registration is not validated).
 
+The app listing reads the same set (:func:`has_permissions_waiting`), so a script
+can find every app waiting for approval without opening each page.
+
 Total: a note or snapshot that cannot be worked out or stored is logged, never
 raised, so the update or approval it rides on never fails over it.
 """
@@ -110,6 +113,20 @@ def waiting_permissions(name: str) -> dict[str, list[str]] | None:
             for family in families:
                 held.pop(family, None)
     return {family: sorted(entries) for family, entries in sorted(held.items()) if entries}
+
+
+def has_permissions_waiting(name: str) -> bool | None:
+    """Whether anything waits for the owner on *name*'s page. BLOCKING; total.
+
+    A ``GET /api/apps`` row's ``permissionsWaiting`` and the PERMISSIONS column of
+    ``kirocrew app list``. ``None`` when the read raises (logged), so a listing
+    neither fails over it nor reports a guess.
+    """
+    try:
+        return bool(waiting_permissions(name))
+    except Exception:
+        logger.warning("could not read what waits on app %r", name, exc_info=True)
+        return None
 
 
 async def snapshot(name: str) -> dict[str, list[str]] | None:
