@@ -85,6 +85,7 @@ from .shell_normalizer_values import (  # noqa: F401  (also re-exported for impo
     _INDIRECT_VAR_USE_RE,
     _PARAM_TRANSFORM_RE,
     _protected_name_in_substitution,
+    _protected_name_scan,
 )
 from .shell_normalizer_walk import (  # noqa: F401  (also re-exported for importers)
     _AMBIGUOUS_EXPANSION_RE,
@@ -99,6 +100,7 @@ from .shell_normalizer_walk import (  # noqa: F401  (also re-exported for import
     _PROCESS_SUBSTITUTION_OPENERS,
     _SHELL_ACTIVE_CHARS,
     _SHELL_ASSIGN_RE,
+    _SHELL_WORD_BREAK,
     _SHELL_WRAPPER_CHARS,
     _VAR_USE_RE,
     _arms_case_context,
@@ -866,7 +868,9 @@ def _self_tokens(
         return []
 
 
-def _self_command(text_lower: str, cased: "str | None" = None) -> str:
+def _self_command(
+    text_lower: str, cased: "str | None" = None, *, separate_lines: bool = True
+) -> str:
     """The text :func:`_self_tokens` tokenizes: continuations folded, here-document
     bodies read under ``_HEREDOC_RESET``, live newlines as `` ; ``."""
     # shlex treats bare newlines as whitespace, which joins separate
@@ -902,7 +906,7 @@ def _self_command(text_lower: str, cased: "str | None" = None) -> str:
         )
     elif _HEREDOC_RESET.get() and "<<" in command:
         command = _heredoc_body_quotes_literal(command)
-    if "\n" in command:
+    if separate_lines and "\n" in command:
         command = "".join(
             " ; " if step.active and step.char == "\n" else step.text
             for step in _iter_shell_chars(command)
@@ -986,6 +990,98 @@ _QUOTING_OFF = str.maketrans("", "", "\"'\\")
 _VAR_REFERENCE_RE = re.compile(r"\$\{?#?([A-Za-z_][A-Za-z0-9_]*)")
 
 
+_ASSIGN_WORD_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=")
+_VALUE_WORD_END = frozenset(" \t\n;&|<>()")
+
+
+def _written_assignments(text: str) -> "dict[str, tuple[int, ...]]":
+    """Where each ``NAME=`` word's value starts on *text*, in order, read with the shared
+    quote machine: unquoted, at a word start, and outside ``#`` comments. A comment ends
+    at its newline, where the walk starts again unquoted."""
+    found: dict[str, list[int]] = {}
+    pos = 0
+    while pos >= 0:
+        resume = -1
+        for step in _iter_shell_chars(text, start=pos):
+            i = step.offset
+            if not step.active:
+                continue
+            if step.char == "#" and _opens_comment(text, i):
+                resume = text.find("\n", i)
+                break
+            if i == 0 or text[i - 1] in _SHELL_WORD_BREAK:
+                match = _ASSIGN_WORD_RE.match(text, i)
+                if match:
+                    found.setdefault(match.group(1), []).append(match.end())
+        pos = resume
+    return {name: tuple(starts) for name, starts in found.items()}
+
+
+def _first_opener(text: str, at: int) -> int:
+    """Offset of the first ``$(`` or backtick in the value word starting at *at*, read
+    with the shared quote machine (outside single quotes, before the word ends), or -1.
+
+    The quote machine does not nest quotes inside a ``${...}`` word the way bash does
+    (``"${U:+"'"}$(printf <verb>)"``), so for a value that opens with one, the first
+    ``$(`` or backtick after it as written is taken instead when the machine finds none.
+    """
+    state = 0
+    for step in _iter_shell_chars(text, start=at):
+        if state != 1 and (
+            step.text == "`" or (step.text == "$" and text.startswith("$(", step.offset))
+        ):
+            return step.offset
+        if step.active and step.char in _VALUE_WORD_END:
+            break
+        state = step.state
+    if not text.startswith(("${", '"${'), at):
+        return -1
+    found = [i for i in (text.find("$(", at), text.find("`", at)) if i >= 0]
+    return min(found, default=-1)
+
+
+def _past_its_close(
+    text: str,
+    at: int,
+    name_len: int,
+    product: str,
+    unproven_from: "list[int]",
+    read_to: "list[int]",
+) -> bool:
+    """Whether the ``NAME=`` value starting at *at* on *text* gives positive evidence
+    that a binding to *product* came from past the value: its first substitution's body
+    is proven closed, *product* is named later in *text*, and either the value up to
+    that close does not hold *product* or main's token scan, run on the assignment's
+    own words as written, does not find it there; or the close is not proven. A value
+    with no substitution is no evidence. *unproven_from* holds the first opener whose
+    body ran to the end; a later opener is taken as unproven without another walk.
+    *read_to* holds where the last proven value of this name ended: an assignment inside
+    it runs in that substitution's subshell, binds nothing here and is not read again."""
+    if at < read_to[0]:
+        return False
+    opener = _first_opener(text, at)
+    if opener < 0:
+        return False
+    if 0 <= unproven_from[0] < opener:
+        return True
+    if text.startswith("`", opener):
+        end, proven = _matching_close_backtick(text, opener + 1)
+    else:
+        end, proven = _matching_close_paren(text, opener + 2, (0, False))
+    if not proven:
+        if unproven_from[0] < 0:
+            unproven_from[0] = opener
+        return True
+    read_to[0] = end
+    if text.rfind(product) < end:
+        return False
+    assignment = text[at - name_len - 1 : end]
+    return not (
+        product in assignment.translate(_QUOTING_OFF)
+        and _protected_name_in_substitution(_split_shell_words(assignment), 0) == product
+    )
+
+
 def _resolve_local_assignments(tokens: "list[str]") -> "list[str]":
     """Substitute ``$VAR`` uses with a literal assigned earlier in the same command.
 
@@ -1009,7 +1105,7 @@ def _read_local_assignments(
     tokens: "list[str]", raw_source: "str | None" = None
 ) -> "tuple[list[str], bool]":
     """:func:`_resolve_local_assignments`, and whether a variable whose binding the
-    words as written (*raw_source*) do not confirm is referenced later. Without
+    text as written (*raw_source*) does not confirm is referenced later. Without
     *raw_source* nothing is checked; the tokens are the same either way."""
     values: dict[str, str] = {}
     out: list[str] = []
@@ -1028,68 +1124,34 @@ def _read_local_assignments(
     # (``T=$(: "'"; echo <verb>)``) reads as an OPEN quote on them and the substitution
     # never closes: the scan of the tokens runs on into the next command and binds the
     # variable to the program named there, though bash sets it to the verb. The binding
-    # itself is left as the tokens give it. The words as written, which keep their
-    # quotes, only CONFIRM it: the protected name the token scan found has to sit
-    # inside the substitution as the shared span reader closes it on those words. If
-    # it does not, it may have come from past the end; if a verb word follows as well,
-    # the variable is *unread* and a later reference to it is refused. The resolved
-    # tokens are never changed by this, so it can add a refusal and cannot remove one.
-    # Split on the first such assignment only: most commands have none.
-    written: "list[str] | None" = None
-    joined = ""  # the lined-up words as one text, built once, and where each word starts
-    starts: list[int] = []
-
-    def _extent() -> "list[str]":
-        nonlocal written, joined
-        if written is None:
-            words = _split_glued_operators(_split_shell_words(raw_source or ""))
-            home = os.path.expanduser("~")
-
-            def bare(word: str) -> str:
-                # what the token is: quoting off, ``$HOME`` and a leading ``~`` expanded
-                word = _HOME_VAR_RE.sub(lambda _m: home, word.translate(_QUOTING_OFF))
-                word = os.path.expanduser(word) if word.startswith("~") else word
-                return word.translate(_QUOTING_OFF)
-
-            # Lined up means each word IS its token; an equal count alone pairs
-            # unrelated words.
-            lined_up = len(words) == len(tokens) and all(
-                bare(w) == t.translate(_QUOTING_OFF) for w, t in zip(words, tokens)
-            )
-            written = words if lined_up else tokens
-            if lined_up:
-                joined = " ".join(words)
-                offset = 0
-                for word in words:
-                    starts.append(offset)
-                    offset += len(word) + 1
-        return written
+    # itself is left as the tokens give it. The text as written (*raw_source*) is
+    # then read for positive evidence against it: each ``NAME=`` of that name is found
+    # on the text with the shared quote machine, and its first substitution's body is
+    # read with the shared span reader (:func:`_past_its_close`). When any of them shows
+    # the binding came from past the close, and a verb word follows, the variable is
+    # *unread* and a later reference to it is refused. A text read that finds no such
+    # assignment, or no substitution in it, adds nothing: main's verdict stands. The
+    # resolved tokens are never changed by this, so it can add a refusal and cannot
+    # remove one.
+    written: "dict[str, tuple[int, ...]] | None" = None  # the text's assignments, read once
+    evidence: dict[tuple[str, str], bool] = {}
+    unproven_from = [-1]  # the first opener whose body ran to the end unproven
 
     def _confirmed(start: int, name: str) -> bool:
-        words = _extent()
-        if words is tokens:
-            return False  # the words do not line up: nothing to read the span on
-        value = words[start]
-        opener = min((i for i in (value.find("$("), value.find("`")) if i >= 0), default=-1)
-        if opener < 0:  # a ``${...}`` value: the name is in the word itself or nowhere
-            return name in value.translate(_QUOTING_OFF)
-        at = starts[start] + opener
-        if joined[at] == "`":
-            at += 1
-            end, proven = _matching_close_backtick(joined, at)
-        else:
-            # Read from the opener in the fresh quoting context bash gives a
-            # substitution body, so a ``"`` that wraps the value does not hold it open.
-            at += 2
-            end, proven = _matching_close_paren(joined, at, (0, False))
-        # Both readers have to agree: the name sits in the proven body, AND the token
-        # scan finds it on the written words too, where no lone quote carries it on. A
-        # body that merely mentions the name does not confirm a name read from past it.
-        return (
-            proven
-            and name in joined[at : end - 1].translate(_QUOTING_OFF)
-            and _protected_name_in_substitution(words, start) == name
-        )
+        nonlocal written
+        assign = _LOCAL_ASSIGN_RE.match(tokens[start])
+        if not assign:
+            return True
+        if written is None:
+            written = _written_assignments(raw_source or "")
+        key = (assign.group(1), name)
+        if key not in evidence:
+            read_to = [0]
+            evidence[key] = any(
+                _past_its_close(raw_source or "", at, len(key[0]), name, unproven_from, read_to)
+                for at in written.get(key[0], ())
+            )
+        return not evidence[key]
 
     last_verb: "int | None" = None  # index of the last token holding a verb word
 
@@ -1103,7 +1165,12 @@ def _read_local_assignments(
                 (
                     i
                     for i, tok in enumerate(tokens)
-                    if any(_is_mint_verb(w) or _is_mint_verb(w.rstrip(')}";')) for w in tok.split())
+                    if any(
+                        _is_mint_verb(w)
+                        or _is_mint_verb(w.rstrip(')}";'))
+                        or _is_mint_verb(w.split(")")[0])
+                        for w in tok.split()
+                    )
                 ),
                 default=-1,
             )
@@ -1191,10 +1258,16 @@ def _read_local_assignments(
             # the variable as holding that name.  Over-approximating here is the safe
             # direction -- the value only matters when ``$X`` is later used as a
             # program, and a wrong guess there is a refusal, not a bypass.
-            produced = _protected_name_in_substitution(tokens, idx)
+            produced, opened = _protected_name_scan(tokens, idx)
             if produced:
                 values[assign.group(1)] = produced
-                if raw_source is not None and _verb_follows(idx) and not _confirmed(idx, produced):
+                # Evidence the name came from past the body: the scan reached it only
+                # through a quote a token left open, or the text as written shows it.
+                if (
+                    raw_source is not None
+                    and _verb_follows(idx)
+                    and (opened or not _confirmed(idx, produced))
+                ):
                     unread.add(assign.group(1))
             elif _mint_verb_in_substitution(tokens, idx):
                 # ``T=$(printf <verb>); <name> $T`` computes the VERB rather than the
@@ -1202,6 +1275,10 @@ def _read_local_assignments(
                 # where it is later used, so binding it to the verb is the safe
                 # over-approximation.
                 values[assign.group(1)] = "token"
+            elif raw_source is not None and opened and _verb_follows(idx):
+                # The scan names nothing, but a token left a quote open, so it cannot
+                # say what the value holds: a verb word may sit inside it.
+                unread.add(assign.group(1))
             out.append(token)
             continue
         if assign and assign.group(2):
@@ -1236,10 +1313,14 @@ def _read_local_assignments(
     return out, unread_used
 
 
-def _self_unread_mint(text_lower: str, opener: str = "") -> bool:
-    """Whether *text_lower* uses a variable bound from a substitution whose words as
-    written do not confirm the protected name the tokens read in it, with a verb word
-    after it. A separate read on its own copy of the tokens, so the tokens every other
+# shortcut: bodies nested deeper than this are left to main's reading, which keeps the
+# read linear; raise it if a deeper shell-in-heredoc chain is ever seen in practice.
+_HEREDOC_BODY_DEPTH = 3
+
+
+def _self_unread_mint(text_lower: str, opener: str = "", _depth: int = 0) -> bool:
+    """Whether *text_lower* uses a variable whose binding to a protected name the
+    tokens read from past its substitution's body, with a verb word after it. A separate read on its own copy of the tokens, so the tokens every other
     check reads are exactly :func:`_self_tokens`'s.
 
     *opener* is the substitution opener the payload walk cut this text after, if any.
@@ -1248,8 +1329,8 @@ def _self_unread_mint(text_lower: str, opener: str = "") -> bool:
     span reader proves in the fresh quoting context bash gives a body. What follows
     that close belongs to the enclosing frame, which is read as well.
 
-    A text holding ``<<`` is read twice, as the walk reads it: as written, and under
-    ``_HEREDOC_RESET``, where a quote in a here-document body does not stay open.
+    A text holding ``<<`` is read under ``_HEREDOC_RESET``, where a quote in a
+    here-document body does not stay open, and then each body is read on its own.
     """
     try:
         if opener:
@@ -1260,16 +1341,28 @@ def _self_unread_mint(text_lower: str, opener: str = "") -> bool:
             )
             if proven:
                 text_lower = text_lower[: end - 1]
-        readings = [_self_command(text_lower)]
-        if "<<" in text_lower:
-            marker = _HEREDOC_RESET.set(True)
-            try:
-                readings.append(_self_command(text_lower))
-            finally:
+        # A text holding ``<<`` is read with its here-document bodies quote-literal
+        # only: read as written, an apostrophe in a body holds a quote open over the
+        # rest. The first reading reads both ways, and this read only adds to it.
+        marker = _HEREDOC_RESET.set(True) if "<<" in text_lower else None
+        try:
+            command = _self_command(text_lower)
+            written = _self_command(text_lower, separate_lines=False)
+        finally:
+            if marker is not None:
                 _HEREDOC_RESET.reset(marker)
+        if _read_local_assignments(normalize_shell_command(command), written)[1]:
+            return True
+        if marker is None or _depth >= _HEREDOC_BODY_DEPTH:
+            return False
+        # The reset reading takes each body out; a body fed to a shell (``bash <<EOF``)
+        # is a command too, so each body the shared reader finds is read on its own.
+        from .shell_commands import _heredocs  # the reader imports this module
+
         return any(
-            _read_local_assignments(normalize_shell_command(command), command)[1]
-            for command in dict.fromkeys(readings)
+            _self_unread_mint(doc.body, _depth=_depth + 1)
+            for doc in _heredocs(text_lower)
+            if not doc.arith_held
         )
     except Exception:
         return False

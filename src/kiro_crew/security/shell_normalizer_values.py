@@ -30,22 +30,32 @@ def _protected_name_in_substitution(tokens: "list[str]", start: int) -> str:
     an UNDER-deny for this rule, not the over-deny a previous audit of this line
     recorded.
     """
+    return _protected_name_scan(tokens, start)[0]
+
+
+def _protected_name_scan(tokens: "list[str]", start: int) -> "tuple[str, bool]":
+    """:func:`_protected_name_in_substitution`'s name, and whether it was found only
+    after an earlier token of the scan left a quote open: on DEQUOTED tokens a lone
+    ``'`` from inside double quotes reads as one, so the name may sit past the
+    substitution's end."""
     depth = 0
     state = 0
     ansi = False
+    opened = False
     for token in tokens[start:]:
         walk = _shell_quote_walk(token, state=state, ansi=ansi)
         depth += walk.paren_delta
-        state, ansi = walk.end_state, walk.end_ansi
         m = _SELF_NAME_RE.search(token)
         if m:
-            return m.group(0)
+            return m.group(0), opened
         for verb in _KILL_BY_NAME_PROGRAMS:
             if verb in token:
-                return verb
+                return verb, opened
+        state, ansi = walk.end_state, walk.end_ansi
+        opened = opened or state != 0
         if depth <= 0 and state == 0 and token is not tokens[start]:
             break
-    return ""
+    return "", opened
 
 
 # ``${VAR:0}`` / ``${VAR^^}`` / ``${VAR/x/y}`` and friends TRANSFORM a variable's own

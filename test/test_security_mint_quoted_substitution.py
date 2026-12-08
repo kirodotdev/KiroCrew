@@ -3,11 +3,13 @@
 ``T=$(: "'"; echo token); kirocrew $T`` runs ``kirocrew token``. On the DEQUOTED tokens
 the lone ``'`` is an open quote, so a scan of them runs on into the next command, finds
 the product there and binds ``T`` to the program instead of the verb. The assignment
-resolver keeps that binding and checks it against the words as written, which keep their
-quotes: a protected name the token scan found, which a scan of the written words does not
-find inside the substitution (or cannot look for, when the two splits do not line up), is
-not confirmed. If a verb word follows as well, the variable is *unread* and a later
-reference to it is refused. The resolved tokens are never changed, so the rule can add a
+resolver keeps that binding and checks it against the text as written, which keeps its
+quotes: each assignment of the name is found on that text and its first substitution's
+body is read with the shared span reader. A body proven closed that does not hold the
+protected name, with the name later in the text, or a close that is not proven, is
+evidence the binding came from past the body. With that evidence and a verb word after
+it, the variable is *unread* and a later reference to it is refused. A text read that
+finds nothing adds no refusal. The resolved tokens are never changed, so the rule can add a
 refusal and cannot remove one.
 
 Every row marked as a mint was run in bash 5 against a print-only stub of the product.
@@ -223,15 +225,150 @@ def test_a_refusal_main_makes_through_the_long_read_is_kept(cmd: str) -> None:
 # verb word or the reference sits. Pinned refused so a change that flips one is visible.
 _KNOWN_OVER_REFUSALS = [
     f'T=$(: "{_Q}"; echo {_V}); echo $T; {_N} status',
-    # no lone quote here: a ``$'...'`` or ``$"..."`` word is decoded in the tokens, so the
-    # written words do not line up with them and the name cannot be confirmed
-    f"OUT=$({_N} status); echo $'a\\tb' $OUT; grep {_V} f",
-    f'OUT=$({_N} status); echo $OUT; echo $"x y"; grep {_V} f',
-    f"IFS=$'\\n'; P=$(which {_N}); $P status; grep -n {_V} x.py",
     f'T=$(echo "it{_Q}s ok"); echo "see dashboard {_V} docs"; {_N} chat -m "$T"',
     f'T=$(git log --format="%an{_Q}s"); git grep {_V}; {_N} chat -m "$T"',
     f'T=$(echo "it{_Q}s ok"); grep {_V} f; {_N} $T',
+    # raised by local review lanes: a reference anywhere and a verb word anywhere later
+    f'for f in logs/*.log; do C=$(grep -c "can{_Q}t" "$f"); echo "$f: $C"; done; '
+    f"grep -l {_V} logs/*.log; {_N} logs -n 20",
+    f'CNT=$(grep -c "{_Q}" src/a.py); echo "quotes: $CNT"; {_N} doctor; grep -n {_V} src/a.py',
+    f'OUT=$(git log --format="%h %an{_Q}s" -3) && echo "$OUT" && rg {_V} src | head && {_N} status',
+    f"X=$(echo it\\{_Q}s); echo $X; {_N} status; grep {_V} f",
+    f'N=$(grep -c "can{_Q}t" build.log); echo "failures: $N"; {_N} status; grep -n {_V} build.log',
+    f'V=$(echo "it{_Q}s"); echo $V; grep {_V} ~/.{_N}/config.json',
+    f'COUNT=$(grep -c "{_Q}" a.py); echo $COUNT; grep -rn {_V} ~/.{_N}/logs | tail',
+    f'H=$(git log -1 --format="%an{_Q}s"); echo $H; killall -0 node; grep {_V} .env.example',
+    f"V=$(awk -F\"{_Q}\" '{{print $2}}' x.cfg); echo $V; {_N} status; grep {_V} y",
+    f'R=$(sed "s/{_Q}//g" f); echo "$R" | grep {_V}; {_N} status',
+    f'R=$(git log -1 --format="%s" | grep -c "won{_Q}t"); echo $R; grep {_V} src/{_N}/x.py',
+    f'X=$(awk -F"{_Q}" "{{print \\$2}}" f); echo $X; {_N} logs | grep -i {_V}',
+    f'MSG=$(echo "don{_Q}t panic"); {_N} chat -m "$MSG" && echo {_V}',
+    f'PORT=$(grep port config.py | cut -d"{_Q}" -f2); pkill -f uvicorn; sleep 1; '
+    f"curl -s localhost:$PORT/health; grep -c {_V} app.log",
+    f'COUNT=$(grep -c "isn{_Q}t" ~/.{_N}/logs/gateway.log); echo "$COUNT {_V} errors"',
+    f'E=$(jq -r ".error" out.json | grep -c "doesn{_Q}t"); {_N} status; echo "$E"; grep {_V} out.json',
 ]
+
+
+# Each runs the mint in bash, with the variable referenced inside its own body, a pipe
+# carrying the value, or the product named inside the body as well.
+_VERB_BEFORE_THE_REFERENCE = [
+    f'T=$(: "{_Q}"; echo $T {_V}); {_N} $T',
+    f'T=x; T=$(: "{_Q}"; echo "$T" {_V}); {_N} $T',
+    f'T=$(: "{_Q}"; X=$T; echo {_V}); {_N} $T',
+    f'T=$(: "{_Q}"; : {_N}; echo {_V}); {_N} $T',
+    f'T=$(: "{_Q}"; echo {_V}); echo $T | xargs {_N}',
+    f'T=$(: "{_Q}"; echo {_V}); env X=$T sh -c "{_N} \\$X"',
+]
+
+
+@pytest.mark.parametrize("cmd", _VERB_BEFORE_THE_REFERENCE)
+def test_a_verb_word_before_the_reference_is_refused(cmd: str) -> None:
+    assert security.is_denied(cmd)
+
+
+# None runs a mint and main allows them all. The name is confirmed on the text as
+# written: the assignment is found there with the shared quote machine, outside ``#``
+# comments and with here-document bodies read quote-literal, and its body is read with
+# the shared span reader. So an apostrophe in a comment, in a here-document body or in a
+# ``$'...'`` word elsewhere in the line does not leave the variable unread.
+_CONFIRMED_ON_THE_TEXT = [
+    f"OUT=$({_N} status); echo $'a\\tb' $OUT; grep {_V} f",
+    f'OUT=$({_N} status); echo $OUT; echo $"x y"; grep {_V} f',
+    f"IFS=$'\\n'; P=$(which {_N}); $P status; grep -n {_V} x.py",
+    f"set -e\n# check the gateway{_Q}s auth log\nLOG=$(ls -t ~/.{_N}/logs/*.log | head -1)\n"
+    f'grep -n "{_V}" "$LOG" | tail',
+    f'VER=$({_N} --version)  # the CLI{_Q}s version\necho "$VER"; grep {_V} f',
+    f"# don{_Q}t\nP=$(which {_N}); $P status; grep {_V} f",
+    f"P=$(which {_N}); $P status # it{_Q}s up\ngrep {_V} f",
+    f"grep x <<'EOF'\nit{_Q}s\nEOF\nP=$(which {_N}); $P status; grep {_V} f",
+    f"P=$(which {_N}); $P status\ngrep {_V} <<'EOF'\nit{_Q}s a {_V}\nEOF",
+    f"OUT=$({_N} status); echo \"$OUT\"; echo $'it\\'s'; grep {_V} f",
+    # a quoted or commented mention of ``NAME=`` is not an assignment on either side
+    f'P=$(which {_N}); echo "P=$P"; $P status; grep {_V} f',
+    f'KC=$(command -v {_N}) && echo "KC=$KC" && $KC doctor && grep -c {_V} log',
+    f'PID=$(pgrep -f {_N}); echo "PID=$PID"; grep {_V} /proc/$PID/environ',
+    f'P=$(which {_N}); $P status; grep {_V} f; echo "P=done"',
+    f"P=$(which {_N})  # P=path\n$P status; grep {_V} f",
+]
+
+
+@pytest.mark.parametrize("cmd", _CONFIRMED_ON_THE_TEXT)
+def test_text_outside_the_assignment_does_not_leave_it_unread(cmd: str) -> None:
+    assert security.is_denied(cmd) is None
+
+
+# The quote sits in a parameter expansion before the substitution in the same value
+# word: bash drops the empty expansion and the variable holds the verb.
+_QUOTE_BEFORE_THE_SUBSTITUTION = [
+    f'T=${{U:+"{_Q}"}}$(echo {_V}); {_N} $T',
+    f'T=${{U:+"{_Q}"}}$(printf {_V}); {_N} ${{T}}',
+    f'T=${{U:+"{_Q}"}}`echo {_V}`; {_N} $T',
+    # a commented or subshell ``T=`` does not shift which assignment is read
+    f'# T=$(date)\nT=$(: "{_Q}"; echo {_V}); ({_N} x); {_N} $T',
+    f'# T=$(date)\nT=$(: "{_Q}"; echo {_V}); (T=$({_N} x)); {_N} $T',
+]
+
+
+# None runs a mint and main allows them all. The text read finds no evidence that the
+# binding came from past the substitution: the product is named in the value itself, the
+# assignment sits in a quoted payload (read as its own frame), or another
+# assignment of the name is not followed by the product. Main's verdict stands.
+_NO_EVIDENCE_STAYS_ALLOWED = [
+    f"LOG=~/.{_N}/logs/$(date +%F).log; grep {_V} $LOG",
+    f'LOG="$HOME/.{_N}/logs/gateway-$(date +%F).log"; grep -n {_V} "$LOG"',
+    f"P=${{KC:-$(which {_N})}}; $P status; grep {_V} f",
+    f'P=$(which {_N}); echo "P=$(date)"; $P status; grep {_V} f',
+    f"P=$(which {_N})  # was P=$(which kc)\n$P status; grep {_V} f",
+    f"bash -c 'P=$(which {_N}); $P status'; gh auth {_V}",
+    f"P=$(which {_N}); $P status; P=$(date +%s); grep {_V} f; echo $P",
+]
+
+
+@pytest.mark.parametrize("cmd", _NO_EVIDENCE_STAYS_ALLOWED)
+def test_no_evidence_against_the_binding_adds_no_refusal(cmd: str) -> None:
+    assert security.is_denied(cmd) is None
+
+
+# The token scan reached the product only through a quote a token left open, so its
+# binding is not read from the substitution, wherever the assignment sits: a quoted
+# ``export`` argument, a ``bash -c`` string, after a ``${U:-...}`` default of the same
+# name, with text glued after the close, or inside a ``${U:-...}`` default.
+_SCAN_LEFT_A_QUOTE_OPEN = [
+    f'export "T=$(: "{_Q}"; echo {_V})"; {_N} $T',
+    f'bash -c "T=\\$(: \\"{_Q}\\"; echo {_V}); {_N} \\$T"',
+    f'T=${{U:-{_N}}}; T=$(: "{_Q}"; echo {_V}); {_N} $T',
+    f'T=$(: "{_Q}"; echo {_V})$E; {_N} $T',
+    f'T="${{U:-$(: "{_Q}"; echo {_V})}}"; {_N} $T',
+    f'case x in x) T="${{U:-$(: "{_Q}"; echo {_V})}}";; esac; {_N} $T',
+]
+
+
+# A here-document body fed to a shell is a command too: each body the shared reader
+# finds is read on its own, with or without a quoted or dash tag.
+_BODY = f'T=$(: "{_Q}"; echo {_V}); {_N} $T'
+_HEREDOC_FED_TO_A_SHELL = [
+    f"bash <<EOF\n{_BODY}\nEOF",
+    f"bash <<'EOF'\n{_BODY}\nEOF",
+    f"bash <<-EOF\n\t{_BODY}\n\tEOF",
+    f"bash -s <<EOF\n{_BODY}\nEOF",
+    f"sh <<'EOF'\n{_BODY}\nEOF",
+]
+
+
+@pytest.mark.parametrize("cmd", _HEREDOC_FED_TO_A_SHELL)
+def test_a_mint_in_a_heredoc_fed_to_a_shell_is_refused(cmd: str) -> None:
+    assert security.is_denied(cmd)
+
+
+@pytest.mark.parametrize("cmd", _SCAN_LEFT_A_QUOTE_OPEN)
+def test_a_binding_the_scan_reads_through_an_open_quote_is_refused(cmd: str) -> None:
+    assert security.is_denied(cmd)
+
+
+@pytest.mark.parametrize("cmd", _QUOTE_BEFORE_THE_SUBSTITUTION)
+def test_a_quote_in_an_expansion_before_the_substitution_is_refused(cmd: str) -> None:
+    assert security.is_denied(cmd)
 
 
 @pytest.mark.parametrize("cmd", _KNOWN_OVER_REFUSALS)
@@ -402,6 +539,30 @@ def test_many_unread_variables_are_checked_without_a_pattern_per_name(
     line = "".join(f'V{i}="$(pgrep -f {_N})"; ' for i in range(200)) + f"grep {_V} f"
     assert security.is_denied(line) is None
     assert not [p for p in compiled if "v199" in p.lower()]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "A=$(" * 200 + f"{_N} x" + ")" * 200 + f"; echo {_V}; {_N} $A",
+        "A=$(B=$(" * 100 + f"{_N} x" + "))" * 100 + f"; echo {_V}; {_N} $A $B",
+    ],
+)
+def test_an_assignment_inside_a_read_body_is_not_read_again(
+    monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    """An assignment nested in a proven body runs in its subshell, so the text read
+    reads each name's outermost value once instead of walking every nested body."""
+    reads: list[int] = []
+    real = sn._first_opener
+
+    def count(text: str, at: int) -> int:
+        reads.append(at)
+        return real(text, at)
+
+    monkeypatch.setattr(sn, "_first_opener", count)
+    sn._self_unread_mint(line)
+    assert 1 <= len(reads) <= 2
 
 
 _STAY_ALLOWED = [
