@@ -205,7 +205,10 @@ export function useTurnCompletion({ dispatch, queryClient, reconnectingRef }: Tu
           data.slot,
           isActive,
         )
-        refreshSessionControlStatusesAfterTurn(queryClient, data.slot, isActive)
+        // A Bot thread's composer on the Bots page shows its chips too, and
+        // that page never moves `chat.activeSlot`: refetch for any slot on
+        // screen, not only the active one, or its chip keeps pre-turn state.
+        refreshSessionControlStatusesAfterTurn(queryClient, data.slot, isActive || isSlotOnScreen(data.slot))
         // Milestones are counted at turn start and when a feature happens, so
         // the end of the turn in view is when a new one can be due (RFC 4.3).
         // Only when something has read them: with no milestones query in the
