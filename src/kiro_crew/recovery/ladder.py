@@ -230,7 +230,10 @@ def _classify_error_object(err: Mapping[str, Any]) -> InfraError | None:
         klass = data.get("class")
         raw = data.get("retry_after_secs")
         if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw >= 0:
-            retry_after = float(raw)
+            try:
+                retry_after = float(raw)
+            except OverflowError:
+                retry_after = float("inf")  # past float range: the backoff cap bounds it
     message = str(err.get("message") or "")
     if klass == CLASS_CAPACITY or (
         code == JSONRPC_CAPACITY_CODE and _STUB_CAPACITY_MESSAGE_RE.search(message)

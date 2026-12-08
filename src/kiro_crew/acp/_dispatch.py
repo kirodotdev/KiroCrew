@@ -573,11 +573,19 @@ def parse_metadata(params: dict[str, Any]) -> tuple[float | None, float]:
     if isinstance(metering, list):
         for entry in metering:
             if isinstance(entry, dict) and entry.get("unit") == "credit":
-                try:
-                    credits += float(entry.get("value", 0) or 0)
-                except (TypeError, ValueError, OverflowError):
-                    pass
+                credits += parse_credit_value(entry.get("value"))
     return pct_val, credits
+
+
+def parse_credit_value(value: object) -> float:
+    """One ``meteringUsage`` credit entry's value, or 0.0 when it is not a finite non-negative number."""
+    if isinstance(value, bool):
+        return 0.0
+    try:
+        credit = float(value or 0)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return credit if math.isfinite(credit) and credit >= 0 else 0.0
 
 
 def classify_notification(msg: JsonRpcMessage) -> str:

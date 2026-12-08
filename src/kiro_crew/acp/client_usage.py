@@ -30,6 +30,7 @@ from kiro_crew.acp import compaction_summary
 from kiro_crew.acp._dispatch import (
     NATIVE_COMPACTION_CANCELLED,
     parse_codex_compaction_update,
+    parse_credit_value,
     parse_native_compaction_update,
     parse_prompt_token_usage,
     parse_refusal,
@@ -168,10 +169,7 @@ def _track_metadata(self: AcpClient, msg: JsonRpcMessage, *, between_turns: bool
     if isinstance(metering, list):
         for entry in metering:
             if isinstance(entry, dict) and entry.get("unit") == "credit":
-                try:
-                    credits += float(entry.get("value", 0) or 0)
-                except (TypeError, ValueError):
-                    pass
+                credits += parse_credit_value(entry.get("value"))
     if between_turns:
         self._between_turn_credits = getattr(self, "_between_turn_credits", 0.0) + credits
     else:
