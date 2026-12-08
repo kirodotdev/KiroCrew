@@ -25,6 +25,7 @@ from kiro_crew.dashboard.handlers import (
 )
 from kiro_crew.security import redact
 from kiro_crew.security.redaction import _PATH_SEGMENT_DISCRIMINATOR_SEP, _path_segment_label
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def _clear_readonly_and_retry(func, path, _exc) -> None:
@@ -144,6 +145,7 @@ def _git(cwd, *args) -> None:
         check=True,
         capture_output=True,
         env=_fixture_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
 
@@ -280,6 +282,7 @@ class TestGitStatus:
             encoding="utf-8",
             check=False,
             env=probe_env,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         branch_probe = subprocess.run(
             ["git", "branch", "--show-current"],
@@ -289,6 +292,7 @@ class TestGitStatus:
             encoding="utf-8",
             check=False,
             env=probe_env,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
 
         assert status_probe.returncode == 0
@@ -322,6 +326,7 @@ class TestGitStatus:
                 "GIT_CONFIG_GLOBAL": os.devnull,
                 "GIT_CONFIG_SYSTEM": os.devnull,
             },
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
 
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
@@ -1174,6 +1179,7 @@ class TestGitLogDiscoveryBoundary:
             encoding="utf-8",
             check=False,
             env={**os.environ, "LC_ALL": "C", "LANGUAGE": "C"},
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         assert probe.returncode != 0
         assert "not a git repository" not in probe.stderr.lower()
