@@ -1203,6 +1203,9 @@ class TerminalCoordinator(ManagerComponent):
                         # default without moving this run's deadline.
                         info.error = f"Reaped after {int(elapsed)}s (exceeded {info.timeout_secs or self._manager._default_timeout}s deadline) [{_timeout_context(info, include_elapsed=False, turn_limit=self._manager._effective_turn_limit(info))}]"
                     info._deadline_ending = True
+                from kiro_crew.subagent_manager.limit_bail import keep_streamed_partial
+
+                keep_streamed_partial(info, self._manager)
                 if kill_failed is not None:
                     # The caller's error text names what the fallback could not
                     # do, next to the reap that asked for it; ``outcome`` still
