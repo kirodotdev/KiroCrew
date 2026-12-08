@@ -361,6 +361,22 @@ def register_mcp_parser(sub: _Commands) -> None:
         "server",
         help="MCP server name, as it appears in mcp.json (its slash-free alias also works)",
     )
+    # mcp serve -- the person's Bots as MCP tools over stdio, for an MCP client
+    # outside Kiro Crew (Kiro CLI, Claude Code) to start from its own config.
+    serve_parser = mcp_sub.add_parser(
+        "serve",
+        help="Serve your Bots over stdio to an MCP client such as Kiro CLI or Claude Code",
+    )
+    serve_parser.add_argument(
+        "--bot",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help=(
+            "A Bot the client may ask; repeat it for each Bot. The owner approves the "
+            "grant with `kirocrew grants approve`"
+        ),
+    )
 
 
 def register_service_parser(sub: _Commands) -> None:

@@ -4535,6 +4535,62 @@ answers `tools/list` from):
   inbound scrub and the channel-agent hold of `POST /rotation/arm`. See
   [app-kit-platform § 30.1](../system-specs/modules/app-kit-platform.md#301-an-apps-agent-tools-are-declared-in-its-manifest-and-served-by-the-app)
 
+### A server for MCP clients outside Kiro Crew
+
+`kirocrew mcp serve --bot NAME` (`mcp_serve.py`, server name `kirocrew`) is the one
+server here that no Kiro Crew session mounts: an MCP client outside Kiro Crew, such
+as Kiro CLI or Claude Code, starts it from its own MCP config, and its tools reach
+the Bots named with `--bot`. `list_bots`, `ask_bot` and `get_reply` are calls to the
+gateway's Crew API (`GET /v1/crew/bots`, `POST /v1/responses` with the Bot's name as
+`model`, `GET /v1/responses/{response_id}`) with a local grant the owner approves
+(`mcp_serve_grant.py`): `bots:chat`, `responses:write` and `conversations:read` for
+those Bots. The first call asks for it on `GET /oauth/authorize` (PKCE S256, a
+loopback `redirect_uri` it never opens) and answers with the
+`kirocrew grants approve` command and the code the owner types; a later call waits
+up to 90 s for that answer. A thread asks again every `interval` seconds, takes the
+code from the redirect's `Location` without following it, and exchanges it on
+`POST /oauth/token`. The tokens stay in memory. The access token is refreshed before
+it ends and once after a `401 invalid_token`, under one lock, because a rotated-out
+refresh token sent again revokes the grant. On stdin EOF, SIGINT or SIGTERM the
+server gives the grant up (`POST /oauth/revoke`): it stops the poller, waits up to
+1 s for a code exchange in flight, and gives back every refresh token it holds or
+that exchange brings. `run_mcp_stdio_loop`'s `signal_cleanup` hook runs that on its
+own daemon thread for at most 3 s, then the shared hard exit runs; a second signal
+in that wait changes nothing. After stdin EOF the loop has put the earlier handlers
+back, so the server ignores SIGINT and SIGTERM until its bounded revoke ends. Every
+request goes over loopback TCP to a peer proven to be this install's gateway
+(`cli_server_peer.gateway_tcp_urlopen`). It adds no route,
+credential kind or listener. A tool approval the turn raises is answered in the dashboard,
+and no tool here answers one. When a call's wait runs out, the answer keeps the
+turn's ids and says: `The Bot is still working, and it may be waiting for an
+approval in the Kiro Crew dashboard. Call get_reply with this response_id to wait
+again.` This server reads no approvals.
+
+It runs through `run_mcp_stdio_loop`, and `ask_bot` and `get_reply` return a
+`DeferredTool`, so a client can ask two Bots at once. An `ask_bot` call sends
+its turn at its first step, which the loop runs only once it has parked the
+call, so a call the loop turns away before that step has sent nothing and its
+retry refusal holds. A call the loop gives up on after that step, as on a
+pruned install's exit, gets its `abandon()` answer instead of a retry: the
+turn's end, or its ids and that a retry would send the message again, so the
+client checks the turn in the dashboard first. Its
+`cancel()` hook stops a turn the gateway has not started yet. The
+process holds a turn only while its stream is open, and `get_reply` reads an
+ended one from `GET /v1/responses/{response_id}`. Each answer puts the turn's
+ids before the reply, because a response over `MAX_RESPONSE_LEN` is cut at the
+tail. Only an error this server reports starts with `Error:`, the prefix
+`error_prefix_is_error` reads as `isError`, so a Bot's reply that starts with that
+word is still an answer.
+The process holds the stream of each turn it starts, because
+`POST /v1/responses` stops a turn whose caller has left. The stream sends nothing while a Bot makes tool calls without
+reply text, so its read deadline is longer than any turn may run
+(`CHAT_TURN_TIMEOUT_MAX`). The statelessness rule below is about a process many sessions
+share; this one serves the one client on its stdio, so the streams it holds are
+that client's. A process a Kiro Crew gateway started (`KIROCREW_SPAWNED`) lists
+no tools: the Kiro global `~/.kiro/settings/mcp.json`, where a Kiro CLI user adds
+this server, is merged into Kiro Crew's own agent too, and a Bot there must not
+ask for a grant or run turns through it.
+
 ### Server instructions travel with the server
 
 A Kiro Crew server can describe its own tools in its MCP `instructions`, the

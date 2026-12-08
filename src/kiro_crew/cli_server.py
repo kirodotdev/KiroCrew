@@ -494,6 +494,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _GatewayPeerRefused,
         _owner_verified_secret_urlopen,
         _recorded_gateway_pid,
+        _tcp_peer_verifier,
+        gateway_tcp_urlopen,
     )
     from kiro_crew.cli_server_requests import (  # noqa: F401
         _GATEWAY_NOT_LISTENING_HINT,
