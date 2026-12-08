@@ -708,6 +708,7 @@ SKILL_POINTERS: dict[str, str] = {
     "item_budget": "your prompt's item-budget rule",
     "bind_before_seed": "bind before you seed, as your prompt's rule says",
     "send_files": "as your prompt's send-files rule says",
+    "name_deliverable": "as your prompt's deliverable rule says",
     "patrol_watch": "exactly as your prompt's patrol rules say",
     "routine_incidents": "your prompt's routine-incidents rule lists them",
     "report_before_park": "report before you park, as your prompt's rule says",

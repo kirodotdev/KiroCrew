@@ -166,6 +166,13 @@ nothing. A bound item with no seed is visible in your own ledger and you can see
 it next cycle; an unbound running worker is neither visible nor recoverable.
 
 """,
+    "name_deliverable": """**Name the deliverable; leave its words to the worker.** When an item produces
+a message, a description, a commit or a change, the seed says what it is, who it
+is for and what must be true when it is done. Never write its text or its
+layout: the worker's own skills for that kind of work decide them. Text
+the person wrote or approved travels quoted, marked as approved, and unchanged.
+
+""",
     "send_files": """**Send the file's path, not a description of it.** When the person gives you a
 file or image a worker needs, put its absolute path in the worker's message and
 tell the worker to open it. Never retell it in words instead.
@@ -482,6 +489,7 @@ call at a time, only to bind an existing session. The order is not a preference:
     ("dispatch_bind", _LEDGER_CONDUCTOR_RULES["dispatch_bind"]),
     ("dispatch_seed", _LEDGER_CONDUCTOR_RULES["dispatch_seed"]),
     ("bind_before_seed", _LEDGER_CONDUCTOR_RULES["bind_before_seed"]),
+    ("name_deliverable", _LEDGER_CONDUCTOR_RULES["name_deliverable"]),
     ("send_files", _LEDGER_CONDUCTOR_RULES["send_files"]),
     ("host_health", _LEDGER_CONDUCTOR_RULES["host_health"]),
     ("item_budget", _LEDGER_CONDUCTOR_RULES["item_budget"]),
