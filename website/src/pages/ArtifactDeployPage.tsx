@@ -465,11 +465,19 @@ export default function ArtifactDeployPage() {
         {showGuide && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12, fontSize: 13 }}>
             <div>
-              <b>{i18nT('pages.artifactDeployPage.1_authenticate_to_aws')}</b> {i18nT('pages.artifactDeployPage.in_your_terminal_kirocrew_never_sees_your_keys_p')}
-              <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <CmdRow text="aws configure sso        # recommended — short-lived, auto-refreshing" />
-                <CmdRow text="aws configure --profile myweb   # or a long-lived named profile" />
-              </div>
+              {/* The command list is part of the message so the "pick one" lead-in never ends a catalog value. */}
+              <Trans
+                i18nKey="pages.artifactDeployPage.authenticate_in_your_terminal"
+                components={{
+                  b: <b />,
+                  options: (
+                    <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <CmdRow text="aws configure sso        # recommended — short-lived, auto-refreshing" />
+                      <CmdRow text="aws configure --profile myweb   # or a long-lived named profile" />
+                    </div>
+                  ),
+                }}
+              />
               <div style={{ marginTop: 8, padding: '8px 10px', borderRadius: 6, border: '1px solid var(--warn-border, #fde68a)', background: 'var(--warn-subtle, #fffbeb)', color: 'var(--warn)', fontSize: 11.5, lineHeight: 1.5 }}>
                 <b>{i18nT('pages.artifactDeployPage.two_things_that_trip_people_up')}</b>
                 <ul style={{ margin: '4px 0 0', paddingLeft: 16 }}>
@@ -478,7 +486,7 @@ export default function ArtifactDeployPage() {
                 </ul>
               </div>
             </div>
-            <div><b>{i18nT('pages.artifactDeployPage.2_enter_the_profile_name_region_below')}</b> {i18nT('pages.artifactDeployPage.and_click')} <b>{i18nT('pages.artifactDeployPage.save')}</b>{i18nT('pages.artifactDeployPage.then')} <b>{i18nT('pages.artifactDeployPage.verify_access')}</b>.</div>
+            <div><Trans i18nKey="pages.artifactDeployPage.enter_profile_then_save_and_verify" components={{ b: <b /> }} /></div>
             <div>
               <b>{i18nT('pages.artifactDeployPage.3_apply_the_iam_policy')}</b>{' '}
               <Trans
@@ -550,7 +558,7 @@ export default function ArtifactDeployPage() {
               />
             </div>
             <div>
-              <b>{i18nT('pages.artifactDeployPage.confirm_gate_audit')}</b> {i18nT('pages.artifactDeployPage.deploy_recall_destroy_each_require_explicit_conf')} <b>{i18nT('pages.artifactDeployPage.recall')}</b> {i18nT('pages.artifactDeployPage.takes_a_site_down_fast_url_404_reversible')} <b>{i18nT('pages.artifactDeployPage.destroy')}</b> {i18nT('pages.artifactDeployPage.tears_down_all_infra_irreversible')}
+              <Trans i18nKey="pages.artifactDeployPage.confirm_gate_audit_detail" components={{ b: <b /> }} />
             </div>
             <span style={{ color: 'var(--accent)', fontSize: 12, cursor: 'default' }}>
               {i18nT('pages.artifactDeployPage.full_setup_security_docs')}
