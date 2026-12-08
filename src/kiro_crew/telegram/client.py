@@ -420,6 +420,9 @@ def _flatten_text_links(text: str, entities: "list[dict[str, Any]]") -> str:
 def _mention_handles(text: str, entities: "list[dict[str, Any]]") -> tuple[str, ...]:
     """The ``@handle``s Telegram ITSELF marked as mentions, lowercased, no ``@``.
 
+    A ``bot_command`` entity that carries a suffix (``/new@Bot``, which a client adds
+    in a group once a command menu is registered) names its bot the same way.
+
     Telegram classifies every span it recognises, and a handle sitting inside a URL
     is a ``url`` (or ``text_link``) entity, never a ``mention``. So this is the
     authoritative answer to "was the bot addressed", and a text scan is not: the
@@ -441,7 +444,8 @@ def _mention_handles(text: str, entities: "list[dict[str, Any]]") -> tuple[str, 
     units = text.encode("utf-16-le")
     found: list[str] = []
     for ent in entities:
-        if not isinstance(ent, dict) or ent.get("type") != "mention":
+        kind = ent.get("type") if isinstance(ent, dict) else None
+        if kind not in ("mention", "bot_command"):
             continue
         offset, length = ent.get("offset"), ent.get("length")
         if not isinstance(offset, int) or not isinstance(length, int):
@@ -450,6 +454,10 @@ def _mention_handles(text: str, entities: "list[dict[str, Any]]") -> tuple[str, 
             span = units[offset * 2 : (offset + length) * 2].decode("utf-16-le")
         except UnicodeDecodeError:
             continue
+        if kind == "bot_command":  # ``/new@Bot`` names its bot; a bare ``/new`` names none
+            if "@" not in span:
+                continue
+            span = span.rpartition("@")[2]
         handle = span.strip().lstrip("@").lower()
         if handle and handle not in found:
             found.append(handle)
