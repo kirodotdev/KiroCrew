@@ -768,8 +768,11 @@ is stdio.
 - **stdio** servers are spawned and driven through an MCP `initialize` handshake
   followed by `tools/list`. One of Kiro Crew's own servers that lists its tools
   before it loads its handlers (`mcp_entry.lists_before_handlers`) is then sent
-  one `ping`: its tool list does not show that it can run a tool, and only its
-  dispatch loop, which runs once the handlers have loaded, answers. Any answer
+  one `ping`: its tool list does not show that it can run a tool, and its
+  dispatch loop, which runs once the handlers have loaded, answers. A server
+  whose list its gateway relayed would answer that `ping` before it boots
+  (below, "The entry answers, then loads"), so the probe drops the session
+  token from the server's environment and the server never relays. Any answer
   passes; a stream that ends first is the error `the server listed its tools and
   then stopped before it could run one`, with the END of the child's stderr,
   which is where a handler import error shows. A failed probe of any stdio
@@ -4647,8 +4650,9 @@ There is one listing path, for every launch mode:
   (`mcp_listing_gateway.session_listing_body`): the server's declared
   `list_tools` behind `within_policy`, and `initialize_result`, run in a worker
   thread under that session as the request-local caller, restored on failure,
-  with nothing kept between requests. The server writes both answers and goes
-  on starting; the handlers load where they always did. The relay imports the
+  with nothing kept between requests. The server writes both answers and then
+  waits for the client's first request before it loads anything more (below,
+  "The entry answers, then loads"). The relay imports the
   standard library and leaf modules only: no configuration loader, no platform,
   no audit log (`test/test_mcp_listing_relay.py` holds that, and that the bytes
   a client reads are the same from either builder, for all four servers and
@@ -4733,6 +4737,16 @@ There is one listing path, for every launch mode:
   waits in the pipe and is answered when they have. A client that stays silent
   after `initialize` holds the handler import back by at most
   `EARLY_FRAME_WAIT_SECS`.
+  A server whose list was relayed runs none of those start-up steps yet. It
+  holds the tree lock and reads on (`mcp_listing_relay.wait_for_a_request`)
+  until a frame needs its handlers: it answers a `ping` itself, as the loop
+  would, and carries each notification for the loop, at most
+  `MAX_CARRIED_BEFORE_BOOT` (64) of them, after which it boots anyway. The
+  first other frame, a malformed one included, is left unanswered last in the
+  frames and the server boots as above, so a session's servers that are never
+  called never load their configuration, platform or handlers. A client that
+  ends its stream before it asks for anything boots nothing: the entry returns
+  `mcp_entry._ended`, which exits cleanly.
 - **A handler that cannot load ends the process, as before.** The import runs
   where it always ran, so a missing dependency still heals and retries
   (`_bootstrap._load_healing`; the retry answers nothing twice), and any other
@@ -4740,10 +4754,21 @@ There is one listing path, for every launch mode:
   is when: the client already holds the tool list, so it sees a server that
   listed its tools and then closed its pipe, which an MCP client reports as a
   server that stopped, the same state as a server that crashed mid-session.
+  A server that booted on a waiting request answers that request first: a
+  final boot failure (a platform that fails closed, a handler that cannot
+  import) answers each waiting request with a `-32603` error naming the server
+  (`mcp_entry._refuse_waiting_requests`). The first missing module is not
+  final: it is left to the console script's heal, and the healed boot hands
+  the same request to the loop, which answers it once
+  (`RelayedFrames.missing_module_seen`; `test/test_mcp_relay_lazy_boot.py`).
+  Known limit: where no heal follows (`python -m kiro_crew`, a wheel install,
+  a heal whose pip run fails), that first missing module ends the process with
+  the request unanswered, not with `-32603`. The client sees the stream end, as
+  it does when the same server fails at start.
   The discovery probe, which `kirocrew doctor` and the dashboard's server list
   run, does not stop at the list for these servers: it asks for one more answer
-  (above, "stdio servers"), so such a server probes as an error with its reason,
-  never as `ok` (`test/test_mcp_probe_past_listing.py`).
+  (above, "stdio servers"), so such a server probes as an error with its
+  reason, never as `ok` (`test/test_mcp_probe_past_listing.py`).
 - **What a listing may import is bounded.** `test/test_mcp_listing_import_budget.py`
   runs each server's real entry in a fresh interpreter, feeds it the two
   requests, and holds the modules loaded at that moment to a named denylist
