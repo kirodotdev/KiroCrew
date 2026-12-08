@@ -473,8 +473,9 @@ async def _settle(
         # never delivered to a stub.
         if "error" in msg:
             logger.warning(
-                "backend pid=%s refused the re-sent initialize: %s %s",
+                "backend pid=%s pool=%s refused the re-sent initialize: %s %s%s",
                 self.pid,
+                self.pool_key.human_readable(),
                 _tool_call_error_text(msg),
                 # Another re-handshake may have minted a newer attempt
                 # since this initialize went out, so name its own.
@@ -484,6 +485,7 @@ async def _settle(
                     generation=self.backend_generation_id,
                     attempt=pending.attempt_id or self.attempt_id,
                 ),
+                lifecycle_log.error_code_field(msg["error"]),
             )
         return
     if pending.t_start_ms:

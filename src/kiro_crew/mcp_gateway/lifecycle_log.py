@@ -61,6 +61,20 @@ def heartbeat_recycle_reason(state: str, returncode: Optional[int]) -> str:
     return "process_exit" if returncode is not None else "transport_closed"
 
 
+def error_code_field(error: object) -> str:
+    """`` error_code=<n>`` for a JSON-RPC ``error`` object carrying an integer code.
+
+    The backend's own code, beside the bounded ``reason``, so a refused
+    ``initialize`` names why without the reader parsing the error text. Any
+    other shape (no code, a non-integer code, an error that is not an object)
+    renders as nothing.
+    """
+    code = error.get("code") if isinstance(error, dict) else None
+    if isinstance(code, int) and not isinstance(code, bool):
+        return f" error_code={code}"
+    return ""
+
+
 def new_lifecycle_id() -> str:
     """A fresh random id for ``backend_generation_id`` or ``attempt_id``."""
     return secrets.token_hex(_ID_BYTES)

@@ -385,3 +385,85 @@ async def test_the_direct_handshake_logs_its_success_with_the_ids(
     [ok] = _lines_with(caplog, "initialize_succeeded")
     assert ok["reason"] == "success"
     assert ok["attempt_id"] == backend.attempt_id
+
+
+def _messages_with(caplog: pytest.LogCaptureFixture, event: str) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == LOGGER and f"event={event}" in r.getMessage()
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "code_field"),
+    [
+        ({"code": -32002, "message": "Server not initialized"}, "error_code=-32002"),
+        ({"message": "no code here"}, None),
+        ("a bare string error", None),
+        ({"code": True, "message": "a bool is no code"}, None),
+        ({"code": "-32002", "message": "a string is no code"}, None),
+    ],
+)
+async def test_an_initialize_error_names_its_pool_and_the_backend_code(
+    caplog: pytest.LogCaptureFixture, error: Any, code_field: Optional[str]
+) -> None:
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    backend = _make_backend()
+    init_fid = await _send_initialize(backend)
+
+    await backend._route_backend_line(_line({"jsonrpc": "2.0", "id": init_fid, "error": error}))
+
+    [message] = _messages_with(caplog, "initialize_failed")
+    assert f"pool={backend.pool_key.human_readable()} " in message
+    assert "reason=unknown" in message
+    if code_field is None:
+        assert "error_code=" not in message
+    else:
+        assert code_field in message.split()
+
+
+@pytest.mark.asyncio
+async def test_an_initialize_deadline_names_its_pool_and_no_code(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    backend = _make_backend()
+    await _send_initialize(backend)
+    backend._cancel_init_deadline()
+
+    await backend._init_deadline(0)
+
+    [message] = _messages_with(caplog, "initialize_timed_out")
+    assert f"pool={backend.pool_key.human_readable()} " in message
+    assert "error_code=" not in message
+
+
+@pytest.mark.asyncio
+async def test_a_refused_resent_initialize_names_its_pool_and_the_backend_code(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    backend = _make_backend()
+    init_fid = await _send_initialize(backend)
+    await backend._route_backend_line(
+        _line({"jsonrpc": "2.0", "id": init_fid, "result": {"capabilities": {}}})
+    )
+    await backend.forward_from_stub(
+        "s1",
+        {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "t"}},
+    )
+    call_fid = _frames(backend)[-1]["id"]
+    await backend._route_backend_line(
+        _line({"jsonrpc": "2.0", "id": call_fid, "error": LOST_SESSION})
+    )
+    resent_init_fid = _frames(backend)[-3]["id"]
+
+    await backend._route_backend_line(
+        _line({"jsonrpc": "2.0", "id": resent_init_fid, "error": LOST_SESSION})
+    )
+
+    [message] = _messages_with(caplog, "initialize_failed")
+    assert f"pool={backend.pool_key.human_readable()} " in message
+    assert f"error_code={LOST_SESSION['code']}" in message.split()

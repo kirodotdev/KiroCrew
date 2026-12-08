@@ -66,7 +66,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_drain_replacement_subscribes": ("function", True, "ae52d10d808b", "backend_leases"),
     "_enqueue_to_stub": ("function", True, "1c7ff33f6400", "backend_stubs"),
     "_fail_claimed_request": ("function", True, "c35a6d7d959b", "backend_routing"),
-    "_fail_init": ("function", True, "98b3eb208330", "backend_handshake"),
+    "_fail_init": ("function", True, "4fe1733b5652", "backend_handshake"),
     "_fail_oversize_request": ("function", True, "b410c0f7cf09", "backend_routing"),
     "_fail_unparseable_response": ("function", True, "3a5d34ab8233", "backend_routing"),
     "_fetch_and_deliver_ui": ("function", True, "7a07cdb6d3e6", "backend_mcp_apps"),
