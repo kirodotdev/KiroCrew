@@ -357,6 +357,7 @@ async def _execute_single_task(
             extract_lesson_fn=self._extract_lesson,
             session_key=session_key,
             require_verification=self._require_verification,
+            stopping=self._stopping,
             **({"taskq": handle} if handle is not None else {}),
         )
     except asyncio.CancelledError:
