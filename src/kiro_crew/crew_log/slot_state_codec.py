@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import zlib
 from typing import Any, Final
 
@@ -31,8 +32,11 @@ STATE_JSON: Final[str] = "state_json"
 STATE_ZLIB: Final[str] = "state_zlib"
 
 #: Encoded state above this many bytes is stored compressed. Half the cap, so the
-#: identity block, the witness and the kernel's own escaping of the string fit beside a
-#: plain state, and a compressed one has the same room.
+#: identity block and the witness fit beside a plain state, and a compressed one has the
+#: same room. Measured as the kernel WRITES the string -- ``json.dumps`` with its default
+#: ``ensure_ascii`` -- not as UTF-8: a two-byte character (Cyrillic, Greek, Hebrew, Arabic,
+#: accented Latin) is six bytes there and every quote two, so a state under half the cap in
+#: UTF-8 can still escape past the whole cap and have no savepoint at all.
 COMPRESS_ABOVE_BYTES: Final[int] = MAX_PAYLOAD_BYTES // 2
 
 #: Most bytes a compressed state may expand to on read. A bound on what one file can make
@@ -43,12 +47,15 @@ MAX_DECODED_BYTES: Final[int] = 32 * MAX_PAYLOAD_BYTES
 
 def encode_state(encoded: str) -> "dict[str, str]":
     """The payload ``state`` mapping for a state already encoded as *encoded* JSON."""
+    # No character escapes to fewer bytes than its UTF-8 form, so the escaped check also
+    # bounds the UTF-8 size. The character count is a cheap lower bound that skips the
+    # escaped copy for a state already too long.
+    if len(encoded) <= COMPRESS_ABOVE_BYTES and len(json.dumps(encoded)) <= COMPRESS_ABOVE_BYTES:
+        return {STATE_JSON: encoded}
     # ``surrogatepass``: the JSON is built with ``ensure_ascii=False``, so a lone
     # surrogate a writer accepted stays in it, and a strict encode would raise out of
     # the savepoint writer. Decoded the same way, so the string round-trips exactly.
     raw = encoded.encode("utf-8", "surrogatepass")
-    if len(raw) <= COMPRESS_ABOVE_BYTES:
-        return {STATE_JSON: encoded}
     return {STATE_ZLIB: base64.b64encode(zlib.compress(raw, 6)).decode("ascii")}
 
 
