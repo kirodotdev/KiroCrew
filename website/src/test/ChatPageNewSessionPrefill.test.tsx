@@ -189,6 +189,24 @@ async function renderAt(route: string, targetTitle?: string, activeSlot?: string
   return store
 }
 
+/** Unmount ChatPage and mount it again at `route` on the same store, as leaving
+ *  the chat page for another dashboard page and coming back does. */
+async function remountAt(store: ReturnType<typeof makeStore>, route: string) {
+  cleanup()
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+  await act(async () => {
+    render(
+      <QueryClientProvider client={qc}>
+        <Provider store={store}>
+          <ThemeProvider>
+            <MemoryRouter initialEntries={[route]}><NavigationProbe /><ChatPage /></MemoryRouter>
+          </ThemeProvider>
+        </Provider>
+      </QueryClientProvider>,
+    )
+  })
+}
+
 const composer = () => screen.getByLabelText('Message input') as HTMLTextAreaElement
 // The cold-link confirm, and the first send after it, ignore a press for a
 // moment after they appear. This holds the clock that delay reads still, so a
@@ -292,18 +310,7 @@ describe('ChatPage — /chat?new=1&prefill= stages a draft to confirm', { timeou
     const store = await renderAt(`/chat?new=1&prefill=${encodeURIComponent(PROMPT)}`)
     await screen.findByTestId('cold-prefill-confirm')
     // Another dashboard page unmounts ChatPage; coming back mounts it on the same chat.
-    cleanup()
-    await act(async () => {
-      render(
-        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })}>
-          <Provider store={store}>
-            <ThemeProvider>
-              <MemoryRouter initialEntries={['/chat']}><NavigationProbe /><ChatPage /></MemoryRouter>
-            </ThemeProvider>
-          </Provider>
-        </QueryClientProvider>,
-      )
-    })
+    await remountAt(store, '/chat')
     expect(store.getState().chat.activeSlot).toBe(NEW_SLOT)
     const confirm = await screen.findByTestId('cold-prefill-confirm')
     expect(composer().value).toBe('')
@@ -311,6 +318,19 @@ describe('ChatPage — /chat?new=1&prefill= stages a draft to confirm', { timeou
     await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Put in message box' })) })
     await waitFor(() => expect(composer().value).toBe(PROMPT))
     expect(sendChat).not.toHaveBeenCalled()
+  })
+
+  it('keeps the first link draft when a second link opens another chat', async () => {
+    const SECOND = 'Summarise the open review threads'
+    const store = await renderAt(`/chat?new=1&prefill=${encodeURIComponent(PROMPT)}`)
+    await screen.findByTestId('cold-prefill-confirm')
+    createChatSlot.mockResolvedValueOnce({ key: 'chat-new-2', title: 'chat-new-2', messages: 0, running: false })
+    await remountAt(store, `/chat?new=1&prefill=${encodeURIComponent(SECOND)}`)
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-new-2'))
+    expect((await screen.findByTestId('cold-prefill-confirm')).textContent).toContain(SECOND)
+    await act(async () => { await store.dispatch(switchSlot(NEW_SLOT)) })
+    await waitFor(() => expect(screen.getByTestId('cold-prefill-confirm').textContent).toContain(PROMPT))
+    expect(composer().value).toBe('')
   })
 
   it('does not move the draft to a chat the operator only switched to', async () => {

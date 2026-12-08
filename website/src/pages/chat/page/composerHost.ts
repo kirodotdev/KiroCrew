@@ -100,15 +100,14 @@ export function useComposerDraftState({
   }
 }
 
-type ColdPrefillDraft = { slotKey: string; prompt: string }
+/** The cold-link drafts (prompt per session the link created) and the send slot,
+ *  held for the tab's lifetime so a ChatPage unmount (another page of the
+ *  dashboard) does not lose them. */
+const coldPrefillHeld: { drafts: Readonly<Record<string, string>>; sendSlot: string | null } = { drafts: {}, sendSlot: null }
 
-/** The cold-link draft and its send slot, held for the tab's lifetime so a
- *  ChatPage unmount (another page of the dashboard) does not lose them. */
-const coldPrefillHeld: { draft: ColdPrefillDraft | null; sendSlot: string | null } = { draft: null, sendSlot: null }
-
-/** Test-only: forget the held cold-link draft between tests. */
+/** Test-only: forget the held cold-link drafts between tests. */
 export function __resetColdPrefillForTests(): void {
-  coldPrefillHeld.draft = null
+  coldPrefillHeld.drafts = {}
   coldPrefillHeld.sendSlot = null
 }
 registerModuleStateReset(__resetColdPrefillForTests)
@@ -127,14 +126,19 @@ export function useComposerIntakeRefs() {
   // page, so its text is shown as a draft to put in the box or discard rather
   // than seeded into the live composer, where a single stray click could send
   // it. Keyed by the session the link created, so it shows only on that session
-  // and never on another chat. An app's own openChat launch and the in-app
+  // and never on another chat, and a second link keeps the first one's draft. An
+  // app's own openChat launch and the in-app
   // `pendingInput` seeders do not go through here.
   // Kept outside the page (`coldPrefillHeld`) so leaving the chat page before a
   // choice, for Settings say, does not drop it; a reload still does.
-  const [coldPrefillDraft, setColdPrefillDraftState] = useState(() => coldPrefillHeld.draft)
-  const setColdPrefillDraft = useCallback((draft: ColdPrefillDraft | null) => {
-    coldPrefillHeld.draft = draft
-    setColdPrefillDraftState(draft)
+  const [coldPrefillDrafts, setColdPrefillDraftsState] = useState(() => coldPrefillHeld.drafts)
+  /** Hold `prompt` for `slotKey`, or drop that session's draft when `prompt` is null. */
+  const setColdPrefillDraft = useCallback((slotKey: string, prompt: string | null) => {
+    const next = { ...coldPrefillHeld.drafts }
+    if (prompt === null) delete next[slotKey]
+    else next[slotKey] = prompt
+    coldPrefillHeld.drafts = next
+    setColdPrefillDraftsState(next)
   }, [])
   // The session whose composer holds a confirmed cold-link prompt not yet sent.
   // Its first send ignores a press briefly after the prompt lands and after the
@@ -187,7 +191,7 @@ export function useComposerIntakeRefs() {
   }, [prefillHint, prefillEdited])
   return {
     prefillHint, setPrefillHint, prefillEdited, setPrefillEdited, raisePrefillHint, autoSendRef, appLaunchSendRef, autoSendTick, setAutoSendTick, newSessionRef, tokenConsumingRef, widgetPrefillRef,
-    consumedPrefillRef, tokenReleaseTick, setTokenReleaseTick, coldPrefillDraft, setColdPrefillDraft, coldPrefillSendSlot, setColdPrefillSendSlot,
+    consumedPrefillRef, tokenReleaseTick, setTokenReleaseTick, coldPrefillDrafts, setColdPrefillDraft, coldPrefillSendSlot, setColdPrefillSendSlot,
   }
 }
 

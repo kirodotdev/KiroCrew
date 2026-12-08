@@ -295,7 +295,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   })
   const {
     prefillHint, setPrefillHint, prefillEdited, setPrefillEdited, raisePrefillHint, autoSendRef, appLaunchSendRef, autoSendTick, setAutoSendTick, newSessionRef, tokenConsumingRef, widgetPrefillRef,
-    consumedPrefillRef, tokenReleaseTick, setTokenReleaseTick, coldPrefillDraft, setColdPrefillDraft, coldPrefillSendSlot, setColdPrefillSendSlot,
+    consumedPrefillRef, tokenReleaseTick, setTokenReleaseTick, coldPrefillDrafts, setColdPrefillDraft, coldPrefillSendSlot, setColdPrefillSendSlot,
   } = useComposerIntakeRefs()
 
   // Error hand-offs ("Ask the agent"): claimed into a FIFO, one fresh session at a time.
@@ -585,7 +585,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     navigate,
     navigationType,
     newSessionRef,
-    onColdUrlPrefill: (slotKey, prompt) => setColdPrefillDraft({ slotKey, prompt }),
+    onColdUrlPrefill: (slotKey, prompt) => setColdPrefillDraft(slotKey, prompt),
     noUrlSync,
     pasteDrafts,
     popout,
@@ -736,25 +736,24 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // prefill hint.
   // A memory-mode switch replaces the session with a new one (`slotSuccession`),
   // so the draft follows to the session that replaced the one it was shown on.
-  const coldPrefillSlot = coldPrefillDraft ? resolveSlotSuccession(coldPrefillDraft.slotKey) : null
-  const coldPrefillPrompt = coldPrefillDraft && coldPrefillSlot === activeSlot ? coldPrefillDraft.prompt : null
+  // The held draft whose session is, or was replaced by, the one on screen.
+  const coldPrefillKey = Object.keys(coldPrefillDrafts).find(key => resolveSlotSuccession(key) === activeSlot) ?? null
+  const coldPrefillPrompt = coldPrefillKey !== null ? coldPrefillDrafts[coldPrefillKey] : null
   const startColdPrefillDraft = useCallback(() => {
-    const draft = coldPrefillDraft
-    const slotKey = draft ? resolveSlotSuccession(draft.slotKey) : null
-    if (!draft || !slotKey || slotKey !== activeSlot) return
-    const merged = mergeIntoDraft(inputRef.current, draft.prompt)
-    setDraft(drafts.current, slotKey, merged)
+    if (coldPrefillKey === null || !activeSlot) return
+    const merged = mergeIntoDraft(inputRef.current, coldPrefillDrafts[coldPrefillKey])
+    setDraft(drafts.current, activeSlot, merged)
     saveDraftsDebounced()
     setInput(merged)
     raisePrefillHint()
-    setColdPrefillDraft(null)
+    setColdPrefillDraft(coldPrefillKey, null)
     if (!isMobile) focusComposer()
-    setColdPrefillSendSlot(slotKey)
-  }, [coldPrefillDraft, activeSlot, drafts, inputRef, saveDraftsDebounced, setInput, raisePrefillHint, setColdPrefillDraft, isMobile, setColdPrefillSendSlot])
+    setColdPrefillSendSlot(activeSlot)
+  }, [coldPrefillKey, coldPrefillDrafts, activeSlot, drafts, inputRef, saveDraftsDebounced, setInput, raisePrefillHint, setColdPrefillDraft, isMobile, setColdPrefillSendSlot])
   const discardColdPrefillDraft = useCallback(() => {
-    setColdPrefillDraft(null)
+    if (coldPrefillKey !== null) setColdPrefillDraft(coldPrefillKey, null)
     if (!isMobile) focusComposer()
-  }, [setColdPrefillDraft, isMobile])
+  }, [coldPrefillKey, setColdPrefillDraft, isMobile])
   // Only the first send after the prompt lands waits; once that composer has
   // shown the prompt and is empty again (sent or cleared) the session's sends
   // behave as usual. The composer can still read blank on the render that sets
