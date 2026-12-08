@@ -388,12 +388,17 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             # they stay allowed while ``os.system(\"... token\")`` does not.  The
             # call names stand bare: a search finds ``subprocess.run(`` from ``run(``
             # anyway, and an optional ``\w+\.`` before them rescans one long word from
-            # every start, quadratic in its length.
+            # every start, quadratic in its length.  For the same reason the tail
+            # after ``spawn``, ``exec`` and ``create_subprocess_`` stops at the next
+            # copy of that name: a word of repeated copies would otherwise read to its
+            # end from every copy.  The last copy before the word's end still matches
+            # whatever the first one did, so no verdict changes.
             "|"
-            "(?:os\\.system|os\\.popen|os\\.exec\\w*|(?:asyncio\\.)?create_subprocess_\\w*"
+            "(?:os\\.system|os\\.popen|os\\.exec\\w*"
+            "|(?:asyncio\\.)?create_subprocess_(?:(?!create_subprocess_)\\w)*"
             "|(?:run|call|check_call|check_output|popen|Popen|getoutput|getstatusoutput)"
             "|commands\\.getoutput|popen\\d?|system|shell_exec|passthru|proc_open"
-            "|child_process\\.exec\\w*|exec\\w*sync|spawn\\w*"
+            "|child_process\\.exec\\w*|exec(?:(?!exec)\\w)*sync|spawn(?:(?!spawn)\\w)*"
             "|kernel\\.system|io\\.popen)"
             "\\s*\\(?\\s*[a-z]{0,2}['\"][^'\"]*\\b(?:kiro[-.]?crew|irocrew)\\b"
             "[^'\"]*\\btoken\\b"
@@ -426,10 +431,12 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
         pattern=(
             "(?:"
             # --- sink-qualified: a shell command handed to a call that EXECUTES it ---
-            "(?:os\\.system|os\\.popen|os\\.exec\\w*|(?:asyncio\\.)?create_subprocess_\\w*"
+            # The call-name tails stop at the next copy of the name, as in the row above.
+            "(?:os\\.system|os\\.popen|os\\.exec\\w*"
+            "|(?:asyncio\\.)?create_subprocess_(?:(?!create_subprocess_)\\w)*"
             "|(?:run|call|check_call|check_output|popen|Popen|getoutput|getstatusoutput)"
             "|commands\\.getoutput|popen\\d?|system|shell_exec|passthru|proc_open"
-            "|child_process\\.exec\\w*|exec\\w*sync|spawn\\w*"
+            "|child_process\\.exec\\w*|exec(?:(?!exec)\\w)*sync|spawn(?:(?!spawn)\\w)*"
             "|kernel\\.system|io\\.popen)"
             "(?:"
             # (a) the command as a single quoted string.

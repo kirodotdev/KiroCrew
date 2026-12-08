@@ -378,7 +378,8 @@ class TestSelfProtectionFlagInterposition:
         ``_resolved_pin_ids`` as pinning nothing) rather than to an id the
         catalog cannot display or toggle, and the alias map is pinned to its EXACT
         contents -- the prior spellings of ``reverse-shell-nc``, of the three
-        ``pipe-to-shell`` rows and of the two interpreter-payload rows -- so it
+        ``pipe-to-shell`` rows and the two prior spellings of each of the two
+        interpreter-payload rows -- so it
         cannot quietly re-acquire an entry for a deleted row (a ratchet may only
         tighten); the row each entry names must also EXIST.
         """
@@ -393,7 +394,12 @@ class TestSelfProtectionFlagInterposition:
             tool, shell = shell_row.split("-")
             prior = tool + " .* \\| " + shell
             assert aliases.pop(prior) == "pipe-to-shell-" + shell_row
-        assert sorted(aliases.values()) == [_RULE_MINT + "-argv", _RULE_KILL + "-interpreter"]
+        # Two prior spellings of each interpreter-payload row: with ``(?:\w+\.)?``
+        # before the call names, then with an open tail after them.
+        assert (
+            sorted(aliases.values())
+            == [_RULE_MINT + "-argv"] * 2 + [_RULE_KILL + "-interpreter"] * 2
+        )
         live_ids = {r.id for r in BUILTIN_DENIED_RULES}
         for legacy, rule_id in security._LEGACY_RULE_ID_BY_PATTERN.items():
             assert rule_id in live_ids, legacy

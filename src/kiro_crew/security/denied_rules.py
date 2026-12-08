@@ -121,6 +121,28 @@ _LEGACY_RULE_ID_BY_PATTERN: dict[str, str] = {
         "[\\s,\\[\\]\\(\\)+*'\"=\\w-]*['\"][^'\"]*(?:kiro[-.]?crew|irocrew))"
         "|(?:os\\.kill(?:pg)?|process\\.kill|\\bkillpg)\\s*\\([^)]*irocrew)"
     ): "self-protection-kill-interpreter",
+    # Prior spellings of the same two rows, with an open ``\w*`` tail after
+    # ``spawn``, ``exec`` and ``create_subprocess_``.
+    (
+        "(?:['\"][\\w.:/\\\\-]*kiro[-.]?crew[\\w.]*['\"]"
+        "[\\s,\\[\\]\\(\\)+*'\"=\\w-]*['\"]token['\"]"
+        "|(?:os\\.system|os\\.popen|os\\.exec\\w*|(?:asyncio\\.)?create_subprocess_\\w*"
+        "|(?:run|call|check_call|check_output|popen|Popen|getoutput|getstatusoutput)"
+        "|commands\\.getoutput|popen\\d?|system|shell_exec|passthru|proc_open"
+        "|child_process\\.exec\\w*|exec\\w*sync|spawn\\w*|kernel\\.system|io\\.popen)"
+        "\\s*\\(?\\s*[a-z]{0,2}['\"][^'\"]*\\b(?:kiro[-.]?crew|irocrew)\\b[^'\"]*\\btoken\\b)"
+    ): "credential-exfil-kirocrew-token-argv",
+    (
+        "(?:(?:os\\.system|os\\.popen|os\\.exec\\w*|(?:asyncio\\.)?create_subprocess_\\w*"
+        "|(?:run|call|check_call|check_output|popen|Popen|getoutput|getstatusoutput)"
+        "|commands\\.getoutput|popen\\d?|system|shell_exec|passthru|proc_open"
+        "|child_process\\.exec\\w*|exec\\w*sync|spawn\\w*|kernel\\.system|io\\.popen)"
+        "(?:\\s*\\(?\\s*[a-z]{0,2}['\"][^'\"]*\\b(?:pkill|killall)\\b"
+        "[^'\"]*\\b(?:kiro[-.]?crew|irocrew)\\b"
+        "|[\\s\\(\\[]*['\"][\\w.:/\\\\-]*(?:pkill|killall)['\"]"
+        "[\\s,\\[\\]\\(\\)+*'\"=\\w-]*['\"][^'\"]*(?:kiro[-.]?crew|irocrew))"
+        "|(?:os\\.kill(?:pg)?|process\\.kill|\\bkillpg)\\s*\\([^)]*irocrew)"
+    ): "self-protection-kill-interpreter",
 }
 
 
