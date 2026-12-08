@@ -1268,15 +1268,21 @@ Scopes the page to a single source. Composes with the existing `type`, `status`,
 
 Orders and bounds the list by the day an item was added (`created_at`).
 
-- `sort=newest|oldest` orders by `created_at`, rowid breaking ties so a page edge
-  is stable. Absent, the list keeps its default order: by source in the list
-  branch, by relevance in the search branch, where a date order re-sorts the
+- `sort=newest|oldest` orders by the instant `created_at` names
+  (in SQL, `julianday` of the stamp without its fraction, then the six fraction
+  digits, since `julianday` rounds to milliseconds; `_added_instant` in the
+  search branch), rowid breaking
+  ties so a page edge is stable. `add_item` stamps local time with its offset,
+  so an item added while the clock repeats an hour still sorts after the earlier
+  one; a stamp with no offset, from an older build, reads as local time in both
+  (SQL's `'utc'` modifier). Absent, the list keeps its
+  default order: by source in the list branch, by relevance in the search branch, where a date order re-sorts the
   matched window stably (items added at the same moment keep their rank). That
   window's size never depends on the page asked for, so every page slices one
   order; it is the search's own result set, not the exhausted ranking, which with
   a vector leg would be the whole embedded library.
 - `added_from` / `added_to` are inclusive `YYYY-MM-DD` days compared with the first
-  ten characters of `created_at` (the gateway's local `datetime.now().isoformat()`):
+  ten characters of `created_at` (the gateway's local time, so the local day):
   a SQL predicate in the list branch, a post-ranking filter in the search branch,
   where they widen the window like `type`/`status`/`namespace`.
 - Any other `sort` value, or a day not spelled `YYYY-MM-DD`, is a 400.
