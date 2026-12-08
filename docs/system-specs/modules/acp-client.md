@@ -6571,10 +6571,9 @@ the escalation is the only thing still owed.  A further cancel arriving while
 that shielded pass is awaited raises at the await and leaves it running
 unawaited — `shield` bounds one cancellation, it does not confer immunity. Any other `OSError` (a denied signal)
 is final: the root is there and may not be signalled, so its group is not
-guessed at. The vouching read runs on Linux (`/proc`) and on macOS (`sysctl
-KERN_PROC_PGRP` and `KERN_PROCARGS2`) when both answer
-(`group_vouching_available`); where it cannot be read the missed reap is kept
-rather than a wrong kill (Windows closes it by handle, below) — and say so: a
+guessed at. The vouching read is Linux-only (the environ read is), so macOS
+keeps the missed reap rather than gain a wrong kill (Windows closes it by handle,
+below) — and say so: a
 teardown that could resolve neither path logs one WARNING naming the root pid,
 the signal and which of the three identity verdicts it got, so the leak is
 visible in the field instead of reading as a teardown that worked. The verdict
@@ -6604,9 +6603,8 @@ whatever that reached, the POSIX kill releases the gateway's write end of the
 root's stdin before it drops the handle (`runtime_tree_kill._release_stdin`). A
 root that died first leaves descendants holding stdout and stderr, so asyncio's
 transport never sees every pipe close and never closes stdin by itself; the
-agent below then reads no EOF and runs for the life of the gateway. Where no
-member can vouch (a host whose group or environment reads are refused, or members
-that do not carry the token), that is the whole teardown of a tree whose root died
+agent below then reads no EOF and runs for the life of the gateway. On macOS,
+where no member can vouch, that is the whole teardown of a tree whose root died
 before any descendant was recorded (a leader killed during the `initialize`
 handshake), and it is the stdin EOF, not a signal, that ends the agent and its
 engine, and with them any MCP server below them. It signals nothing: only
@@ -6617,8 +6615,8 @@ transport's `close`, which kills a root that is still running. Pinned by
 `test/test_acp_runtime_kill.py::test_kill_releases_stdin_so_the_tree_a_dead_root_left_reads_eof`.
 
 **The Windows half of that reaped root is closed, by different evidence.** The
-vouching read above runs on Linux and macOS, and where it cannot be read the
-missed reap is kept rather than a wrong kill. Windows does not reach that ladder at
+vouching read above is Linux-only (the environ read is), so macOS keeps the
+missed reap rather than gain a wrong kill. Windows does not reach that ladder at
 all: it has neither a process group to signal nor an inherited token to vouch
 with, and `taskkill /T` on a reaped root walks nothing — so instead of naming the
 survivors after the fact, it pins them BEFORE the fact. `AcpRuntime._kill_inner`

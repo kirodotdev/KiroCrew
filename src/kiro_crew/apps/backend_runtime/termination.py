@@ -186,8 +186,8 @@ def _drain_exited_root_tree(
     forked (a server whose handler forks a replacement into the same group), so
     the conclusion is read off the final reading -- no live vouched member AND
     ``pgroup_exists`` False -- never off the signalled set or the opening snapshot.
-    Where the vouch cannot be read (``group_vouching_available`` False), nothing
-    is signalled and the decline is logged -- the same trade the reaper makes.
+    Off Linux the vouch cannot be read, nothing is signalled and the decline is
+    logged -- the same trade the reaper makes.
     """
     if platform_compat.IS_WINDOWS:
         if root_start_time is None:

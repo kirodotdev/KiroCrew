@@ -149,10 +149,9 @@ def _release_stdin(process: asyncio.subprocess.Process) -> None:
     transport never sees every pipe close, never finishes, and never closes stdin
     either. The agent below then reads no EOF and outlives the session for as long
     as the gateway runs. Where the leaderless group cannot be vouched
-    (``group_vouching_available`` is False, or no member carries the token), nothing
-    else reaches it unless a descendant was recorded before the root died, so there
-    this is the whole teardown of a tree whose root died during the initialize
-    handshake.
+    (``group_vouching_available`` is Linux-only), nothing else reaches it unless a
+    descendant was recorded before the root died, so on macOS this is the whole
+    teardown of a tree whose root died during the initialize handshake.
 
     Signals nothing: only holders of the pipe's other end see the EOF, and those
     are by construction this spawn's own tree. ``abort`` rather than ``close``,

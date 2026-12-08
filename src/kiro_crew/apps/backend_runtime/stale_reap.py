@@ -48,10 +48,9 @@ def _reap_orphaned_backend_group(
     have reissued it to an unrelated session leader, and ``killpg`` would take a
     stranger's tree. So this hands the number to
     :func:`session_pid.signal_orphaned_spawn_group`, which lists the group's live
-    members, keeps only those whose exec-time environment (``/proc`` on Linux,
-    ``sysctl KERN_PROCARGS2`` on macOS) carries THIS spawn's instance token, and
-    signals each of them pinned to its own pid + start instant. No vouching member
-    means no signal.
+    members, keeps only those whose ``/proc/<pid>/environ`` carries THIS spawn's
+    instance token, and signals each of them pinned to its own pid + start
+    instant. No vouching member means no signal.
 
     Returns ``(vouched, signalled, keep_row)``.
 
@@ -70,9 +69,8 @@ def _reap_orphaned_backend_group(
     pidfile row -- this orphan's only handle -- should survive a start that took no
     census at all: a scan that raised tells us nothing, so the row stays for a later
     attempt, while the two declines detected BEFORE any signal (no instance token,
-    a platform with no vouch reader) are permanent and drop it rather than growing
-    the pidfile forever. On macOS a vouch that cannot be read is a live read a later
-    start may get, so that decline keeps the row. When *vouched* is non-empty the caller
+    a host that cannot read the vouch) are permanent on this host and drop it
+    rather than growing the pidfile forever. When *vouched* is non-empty the caller
     decides retention from that census's liveness instead. Never raises: a failed
     reap must not abort the rest of the startup sweep.
     """
@@ -88,8 +86,7 @@ def _reap_orphaned_backend_group(
         )
         return {}, {}, False
     if not group_vouching_available():
-        # The vouch needs a group listing and each member's environment (/proc on
-        # Linux, sysctl on macOS), which this host cannot read. Say so
+        # The vouch reads /proc/<pid>/environ, which exists on Linux alone. Say so
         # rather than reporting a reap that did not happen. Nothing else picks
         # these up: the periodic orphan sweep's positive-identity paths are an
         # agent runtime, an MCP entrypoint, a gatewayd, a browser daemon and a
@@ -97,16 +94,14 @@ def _reap_orphaned_backend_group(
         # these survivors are neither reaped NOR reported anywhere, and this log
         # line is the only record they exist. A leak we can name beats a signal to
         # a stranger; the operator's recourse is to kill the process holding the
-        # port by hand. Off Linux and macOS the row goes: the platform is the same
-        # on the next start. On macOS the vouch is a live read that a later start
-        # may get, so the row, the only handle to the survivors, is kept.
+        # port by hand. The row goes: the platform is the same on the next start.
         logger.info(
             "Cannot vouch %s's orphaned group (pid %d) on this platform; its members are "
             "left running and are not covered by the periodic orphan sweep",
             app_name,
             pid,
         )
-        return {}, {}, platform_compat.IS_MACOS
+        return {}, {}, False
     try:
         vouched, signalled = signal_orphaned_spawn_group(pid, platform_compat.SIGTERM, instance)
     except Exception as exc:  # noqa: BLE001 — one app's reap must not end the sweep
@@ -155,8 +150,7 @@ def _reap_stale_app_backends() -> int:
     the row is dropped once that final reading finds no live member, kept while it
     finds any (one no signal could reach, or one forked after the first census), and
     a declined reap drops it only when no later start could do better -- no instance
-    token, or a platform with no vouch reader (a macOS read that fails keeps it).
-    That retention is bounded by the
+    token, or a host that cannot read the vouch. That retention is bounded by the
     spawn path: a successful respawn of the same app re-records the row, so the
     handle survives to a later start only while the app stays down. Group members
     are reported separately from leaders in the log and are not counted in the

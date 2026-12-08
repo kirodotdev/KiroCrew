@@ -2295,13 +2295,11 @@ lists the group's live members, keeps only those whose environment carries the
 spawn's own `KIROCREW_SPAWN_INSTANCE` token (minted per spawn and persisted in the
 pidfile row beside `(pid, start_time)`), and signals each one pinned to its own pid
 plus start instant. No vouching member means no signal, and the vouch reads
-each member's exec-time environment (`/proc/<pid>/environ` on Linux, `sysctl
-KERN_PROCARGS2` on macOS), so where neither can be read nothing is signalled at all. Nothing else
+`/proc/<pid>/environ`, so off Linux nothing is signalled at all. Nothing else
 recovers those survivors either: the periodic orphan sweep identifies an agent
 runtime, an MCP entrypoint, a gatewayd, a browser daemon or a **test-runner**
-argv, and an app backend's worker is none of those — so where the vouch cannot be
-read such a group is neither reaped nor reported, and the decline log line is its
-only record. That is
+argv, and an app backend's worker is none of those — so off Linux such a group is
+neither reaped nor reported, and the decline log line is its only record. That is
 the deliberate trade against signalling a stranger's tree, and the operator's
 recourse is to kill the process holding the port by hand. Without
 this the next generation spawns onto a port an orphan still owns and the app's
@@ -2326,9 +2324,8 @@ the final reading AND `pgroup_exists` answering False, which it does on ESRCH al
 never for a group it merely cannot read or signal. Being wrong that way costs one
 retained pidfile row, which the app's next successful spawn replaces; being wrong the
 other way costs a port held forever by a process nothing names. The two declines
-detected before any census (no instance token, a platform with no vouch reader) still
-drop the row, since neither changes between starts. On macOS the vouch is a live
-`sysctl` read that can fail and later succeed, so that decline keeps the row.
+detected before any census (no instance token, a host that cannot read the vouch) still
+drop the row, since neither changes between starts.
 
 That retention is real but **bounded by the spawn path**: `start_enabled_app_backends`
 reaps and then spawns every enabled app, and `_record_app_pid` re-records the row
@@ -2400,7 +2397,7 @@ pinned to their own identity, then an unconditional SIGKILL pass after
 `_REAP_SIGTERM_GRACE` that is also the FINAL census (the opening one cannot
 contain a replacement the SIGTERM handler forked into the group), with the
 conclusion read off that final reading plus `pgroup_exists`, never off an empty
-census; nothing is signalled where the vouch cannot be read. The drain
+census; nothing is signalled off Linux where the vouch cannot be read. The drain
 reports what may be concluded -- gone, a positive survivor, or nothing -- and
 `stop_app_backend` under a withdrawn ceiling (`_retry_if_serving`) refuses and
 restores tracking on a positive survivor, settles an inconclusive drain by the same

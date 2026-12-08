@@ -136,12 +136,12 @@ async def _stop_child(
         await asyncio.to_thread(
             signal_orphaned_spawn_group, process.pid, platform_compat.SIGKILL, instance
         )
-        if not await asyncio.to_thread(group_vouching_available):
-            # No member's group or environment can be read here, so nothing vouched
-            # for a helper the child forked: it is reported, never guessed at.
+        if not group_vouching_available():
+            # This host cannot vouch a group member (Linux only, as on main), so a
+            # helper the child forked is reported here, never guessed at.
             log.warning(
-                "agent-scratch: the stopped child %d's process group could not be read; "
-                "a helper it forked is left to the orphan sweep",
+                "agent-scratch: the stopped child %d's process group cannot be vouched "
+                "on this host; a helper it forked is left to the orphan sweep",
                 process.pid,
             )
     if process.returncode is not None:

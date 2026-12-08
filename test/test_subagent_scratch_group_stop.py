@@ -165,7 +165,7 @@ async def _helper_group_probe_on(tmp_path: Path, fd: int, hold_the_pid: bool) ->
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
 @pytest.mark.skipif(
     not session_pid_provider_kill.group_vouching_available(),
-    reason="the stop vouches the helper by its environment, which this host cannot read",
+    reason="the stop vouches the helper through /proc, which this host cannot read",
 )
 @pytest.mark.xdist_group(name="scratch_group_probe")
 async def test_a_refused_child_whose_root_exited_has_its_helper_group_stopped(

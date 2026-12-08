@@ -372,7 +372,7 @@ async def test_kill_says_so_when_neither_teardown_path_can_run(
     The trade is deliberate - a leak over a signal to a stranger - but returning
     an empty dict without a word made it read in the field as a teardown that
     worked. The tree kill needs the root's identity, which is unreadable here,
-    and the vouched path needs an environ read this host cannot make.
+    and the vouched path needs the Linux-only environ read.
     """
     r = _bare_runtime()
     monkeypatch.setattr(rt, "group_vouching_available", lambda: vouching)
