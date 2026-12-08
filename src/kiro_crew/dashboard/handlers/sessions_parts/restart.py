@@ -55,6 +55,9 @@ async def reset_sessions(state: DashboardState, *, wait: bool = False) -> int:
     Returns the number of sessions reset.
     """
     sessions = state.sessions
+    # Counted before the reload: the reload itself retires every idle session, so a
+    # count read after it names only the busy ones it defers.
+    count = sessions.count
 
     # Reload factory so provider switch takes effect immediately. A session a
     # turn holds (a cron run, a chat reply) is reset when that turn ends, so a
@@ -63,8 +66,7 @@ async def reset_sessions(state: DashboardState, *, wait: bool = False) -> int:
 
     # Pop all active sessions
     providers: list[LLMProvider] = []
-    count = sessions.count
-    if count > 0:
+    if sessions.count > 0:
         providers = await sessions.drain_all_providers(keep_busy=True)
 
     # Drain warm pool — pre-spawned processes have stale MCP config
