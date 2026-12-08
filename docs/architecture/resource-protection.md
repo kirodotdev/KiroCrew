@@ -543,11 +543,15 @@ the gateway under an externally-configured cgroup or container limit.
 The user session half of that gate belongs to the user's login, not to the gateway process.
 On a host without lingering, logind stops the per-user manager and removes `/run/user/<uid>`
 and `user-<uid>.slice` when the last login session ends, while `XDG_RUNTIME_DIR` stays set in
-the gateway's environment. So `_probe_cgroup_scope` requires a bus socket that accepts a
-non-blocking `connect()` (a stale socket file, or a seccomp/LSM policy refusing the connect,
-is unavailable), and its cached answer is keyed on a stat-only fingerprint of the runtime
-directory, the bus sockets and the user slice, re-checked at every spawn, with a 60-second TTL
-behind it for a manager that died without removing its socket. A gateway that started inside
+the gateway's environment. So `_probe_cgroup_scope` requires the user manager's own socket,
+`systemd/private` in `XDG_RUNTIME_DIR` or beside a session bus socket named `bus`, to accept a
+non-blocking `connect()`; one beside that `bus` counts only when the bus answers too, since it is
+`systemd-run`'s only way there. A session bus that answers with no manager behind it (a gateway under
+its own `dbus-run-session` bus after the manager stopped) is unavailable, and so is a stale
+socket file or a seccomp/LSM policy refusing the connect. Its cached answer is keyed on a
+stat-only fingerprint of the runtime directory, those sockets and the user slice,
+re-checked at every spawn, with a 60-second TTL behind it for a manager that died without
+removing its socket. A gateway that started inside
 an SSH session therefore stops prepending `systemd-run` once the manager is gone, instead of
 failing every spawn with `Failed to connect to bus`, and takes the same no-scope path a
 gateway started after the logout takes; it bounds spawns again once the manager returns. Each
