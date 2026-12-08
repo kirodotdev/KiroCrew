@@ -483,6 +483,8 @@ def schedule_eager_spawn(
     the multi-second ACP handshake (spawn + session/new, or session/load for
     a resumable slot) overlaps with the user's think-time instead of being
     paid on the first send. No-op unless ``session.eager_spawn`` is enabled.
+    A stand-down added or removed here or in ``_eager_spawn`` decides the Kiro Workflows
+    launch route's row in the same change (kas-workflows.md, "A launch and the background start").
 
     At most one pending task per slot: a newer signal cancels the older task,
     so the spawn always reflects the slot's settled agent/model/project.

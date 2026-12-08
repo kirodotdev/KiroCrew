@@ -29,8 +29,7 @@ docstring: the module-wide absence of a bare ``question_card`` emitter, the
 bounded steer never re-wrapped at a call site, the clear arm's start-row reset (an
 equivalent mutant), the runner's import boundary, every approval-mark site
 flagging the slot dirty, every runner import read by something the composition
-runs, the turn object's copy and closure rules, and the background start's
-stand-downs, each decided for the Kiro Workflows launch route.
+runs, and the turn object's copy and closure rules.
 """
 
 from __future__ import annotations
@@ -61,7 +60,6 @@ BUDGET: dict[str, int] = {
     "test/test_file_change_snapshots.py": 1,  # the clear arm's start-row reset
     "test/test_native_question_card_lifecycle.py": 1,  # no bare question_card emitter
     "test/test_orphaned_approval_card.py": 1,  # every mark site flags the slot dirty
-    "test/test_kas_workflows_launch_stand_downs.py": 1,  # a stand-down starts nothing
     # The composition's guards: what compose binds is checked against the import
     # statements of the runner's text, and a store of a shared name and its copy onto
     # the turn are one property of the text; no recorded turn can show either.

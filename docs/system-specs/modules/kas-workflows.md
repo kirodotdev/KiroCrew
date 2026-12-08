@@ -741,10 +741,9 @@ state that protects admission or a session environment keeps the no-session refu
 unless the route runs the turn's own step, and the route never starts a session where
 a turn would wait or set something up first. Every kept refusal is checked before the
 claim and only when the chat has no live session; a chat with a live session gets its
-run on that session. `test/test_kas_workflows_launch_stand_downs.py` reads the
-background start's stand-downs from its source and fails when one is added, removed or
-changed to read another predicate, so a new one gets its row here before a launch
-meets it.
+run on that session. Review keeps the two tables below: a change that adds or removes
+a stand-down of the background start decides the route's row in the same change. No
+test pins the set, because a test may not read the turn's source.
 
 #### Before the claim
 
