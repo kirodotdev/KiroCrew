@@ -16,6 +16,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNod
 import { motion, AnimatePresence } from 'framer-motion'
 import { Zap, Wrench } from 'lucide-react'
 import { ToolInputText } from '../../components/ToolInputText'
+import { AppendOnlyText } from '../../components/AppendOnlyText'
+import { isDiffText } from '../../utils/diffUtils'
 import { ROW_RAIL_CLASS } from './rowPill'
 import { PierreCode } from '../../pierre'
 import SegmentedControl from '../../components/SegmentedControl'
@@ -444,7 +446,7 @@ function PayloadView({ text, cut, raw, maxH, tabStop }: { text: string; cut?: To
         <ClampedHalf text={text.slice(0, cut.at)} jsonish={jsonish} raw={raw} />
         <TruncationMarker count={cut.count} />
         {'\n'}
-        <ClampedHalf text={text.slice(cut.at)} jsonish={jsonish} raw={raw} />
+        <ClampedHalf text={text.slice(cut.at)} jsonish={jsonish} raw={raw} start={cut.at - 1 + cut.count} />
       </pre>
     )
   }
@@ -454,7 +456,10 @@ function PayloadView({ text, cut, raw, maxH, tabStop }: { text: string; cut?: To
       return <div {...stop} className={`${base} overflow-x-auto`}><JsonTable data={parsed} /></div>
     }
   }
-  return <pre {...stop} className={`${base} whitespace-pre-wrap break-all`}><ToolInputText text={text} raw={raw} /></pre>
+  // Plain text grows by appending to its one text node (a running shell's
+  // streamed stdout), so a reader's selection in it survives the next frame.
+  const plain = !isJsonish(text) && !isDiffText(text)
+  return <pre {...stop} className={`${base} whitespace-pre-wrap break-all`}>{plain ? <AppendOnlyText text={text} inline /> : <ToolInputText text={text} raw={raw} />}</pre>
 }
 
 /** One side of a clamped payload, rendered as a FRAGMENT of a larger whole.
@@ -470,9 +475,12 @@ function PayloadView({ text, cut, raw, maxH, tabStop }: { text: string; cut?: To
  *  the seam branch's own rule: the head would be drawn as a finished patch and
  *  the tail, which starts mid-line, cannot be parsed at all. Only the lexical
  *  work is safe on a fragment, and only the lexical work is what the toggle
- *  promises. */
-function ClampedHalf({ text, jsonish, raw }: { text: string; jsonish: boolean; raw: boolean }): ReactNode {
+ *  promises. The tail passes `start`, its offset in the whole output: a running
+ *  call's tail slides forward each frame, and the span drops the old prefix and
+ *  appends the new suffix so a reader's selection in it stays put. */
+function ClampedHalf({ text, jsonish, raw, start }: { text: string; jsonish: boolean; raw: boolean; start?: number }): ReactNode {
   if (jsonish) return <ToolInputText text={text} raw={raw} jsonish />
+  if (start !== undefined) return <AppendOnlyText text={text} start={start} inline />
   return <span>{text}</span>
 }
 
