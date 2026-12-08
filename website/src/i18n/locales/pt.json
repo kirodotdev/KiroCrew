@@ -18703,6 +18703,15 @@
           "read_failed": "Não foi possível ler as chaves de segurança.",
           "write_failed": "Não foi possível salvar a alteração, então a chave não mudou."
         },
+        "browserSection": {
+          "section_title": "Navegador",
+          "local_network_label": "Permitir que o navegador do agente alcance sua rede local",
+          "local_network_desc": "Desligue se o agente navegar em sites em que você não confia. Sites internos que carregam dados da sua rede vão parar de carregar.",
+          "local_network_off": "Vale a partir do próximo início do navegador do agente.",
+          "local_network_hint": "Ligado, qualquer página que o agente abrir pode alcançar dispositivos e serviços da sua rede, inclusive serviços deste computador que escutam em um endereço de rede, com os cookies do navegador para eles. Serviços que escutam só no loopback deste computador (como o próprio {{productName}}) e os serviços de metadados da nuvem continuam bloqueados. Seu próprio Chrome ou Edge não muda.",
+          "read_failed": "Não foi possível ler a configuração do navegador.",
+          "write_failed": "Não foi possível salvar a configuração do navegador."
+        },
         "credential_redaction_section": "Ocultação de credenciais",
         "credential_redaction_toggle": "Ocultar credenciais",
         "credential_redaction_toggle_help": "Oculta as chaves, os tokens e as senhas no chat, nos canais de mensagens, no prompt do agente, nos arquivos e nos logs.",

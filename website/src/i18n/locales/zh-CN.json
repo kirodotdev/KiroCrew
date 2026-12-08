@@ -17783,6 +17783,15 @@
           "read_failed": "无法读取安全开关。",
           "write_failed": "无法保存更改，开关保持不变。"
         },
+        "browserSection": {
+          "section_title": "浏览器",
+          "local_network_label": "允许代理浏览器访问你的本地网络",
+          "local_network_desc": "如果代理会浏览你不信任的网站，请关闭此项。关闭后，从你网络加载数据的内部网站将无法加载。",
+          "local_network_off": "下次启动代理浏览器时生效。",
+          "local_network_hint": "开启时，代理所开任何页面都能带着浏览器 Cookie 访问你网络中各种设备和服务，包括这台电脑上监听网络地址的服务。只监听本机回环地址的服务（例如 {{productName}} 本身）和云元数据服务始终被阻止。你平时用 Chrome 或 Edge 不受影响。",
+          "read_failed": "无法读取浏览器设置。",
+          "write_failed": "无法保存浏览器设置。"
+        },
         "credential_redaction_section": "凭证脱敏",
         "credential_redaction_toggle": "脱敏凭证",
         "credential_redaction_toggle_help": "隐藏聊天、消息频道、代理提示、文件和日志中的密钥、令牌和密码。",

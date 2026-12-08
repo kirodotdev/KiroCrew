@@ -420,7 +420,9 @@ async def test_cookies_land_before_the_daemon_and_again_after_a_relaunch(
     sup, events, relays, _argvs = _supervisor_with_fakes(tmp_path, monkeypatch, provider)
     assert sup.status()["credentials"]["state"] == credentials.STATE_PENDING
     handle = await sup.ensure()
-    assert events == ["Storage.setCookies", "daemon"]
+    # The local-network grant (browser.local_network_access, on by default) goes
+    # first, then the cookies, then the daemon.
+    assert events == ["Browser.setPermission", "Storage.setCookies", "daemon"]
     status = sup.status()["credentials"]
     assert status["state"] == credentials.STATE_APPLIED and status["applied"] == 1
     # The browser died: the next ensure() relaunches it and fills it again.
@@ -429,9 +431,11 @@ async def test_cookies_land_before_the_daemon_and_again_after_a_relaunch(
     # The old browser's teardown deletes what was set there first (a delete is a set
     # with a past expires), then the new browser is filled before its daemon.
     assert events == [
+        "Browser.setPermission",
         "Storage.setCookies",
         "daemon",
         "Storage.setCookies",
+        "Browser.setPermission",
         "Storage.setCookies",
         "daemon",
     ]
@@ -455,7 +459,7 @@ async def test_the_person_s_chrome_gets_no_cookies_from_the_supervisor(
 
 
 @pytest.mark.asyncio
-async def test_without_a_provider_the_start_sends_nothing(
+async def test_without_a_provider_the_start_sends_no_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sup, events, _relays, _argvs = _supervisor_with_fakes(
@@ -463,7 +467,8 @@ async def test_without_a_provider_the_start_sends_nothing(
     )
     assert sup.status()["credentials"]["state"] == credentials.STATE_NONE
     await sup.ensure()
-    assert events == ["daemon"]
+    # Only the local-network grant, which needs no provider.
+    assert events == ["Browser.setPermission", "daemon"]
     assert await sup.refresh_credentials_if_source_changed() is False
     assert sup.status()["credentials"]["provider"] is None
 
@@ -569,7 +574,9 @@ async def test_each_injection_writes_one_audit_row_without_a_value(
     provider = FakeProvider()
     sup, _events, _relays, _argvs = _supervisor_with_fakes(tmp_path, monkeypatch, provider)
     await sup.ensure()
-    (row,) = fake.rows
+    # The local-network grant writes its own row first (test_browser_local_network.py).
+    grant, row = fake.rows
+    assert grant["operation"] == "browser_harness.local_network_granted"
     assert row["operation"] == "browser_harness.credentials_injected"
     assert row["resources"] == "provider=Test sign-in reason=start cookies=1 domains=example.com"
     assert SECRET not in json.dumps(fake.rows)
@@ -617,7 +624,8 @@ async def test_a_chat_s_own_context_is_seeded_and_kept_current_with_the_source(
     relay.contexts.append("CTX-a")
     await sup.seed_context(relay, "CTX-a")
     assert [(m, p.get("browserContextId")) for m, p in relay.sent] == [
-        ("Storage.setCookies", "CTX-a")
+        ("Browser.setPermission", "CTX-a"),
+        ("Storage.setCookies", "CTX-a"),
     ]
     assert provider.targets[-1].reason == "context"
     relay.sent.clear()

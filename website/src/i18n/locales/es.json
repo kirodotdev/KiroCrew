@@ -18703,6 +18703,15 @@
           "read_failed": "No se pudieron leer los interruptores de seguridad.",
           "write_failed": "No se pudo guardar el cambio, así que el interruptor no cambió."
         },
+        "browserSection": {
+          "section_title": "Navegador",
+          "local_network_label": "Permitir que el navegador del agente llegue a tu red local",
+          "local_network_desc": "Desactívalo si el agente navega por sitios en los que no confías. Los sitios internos que cargan datos de tu red dejarán de cargar.",
+          "local_network_off": "Se aplica la próxima vez que se inicie el navegador del agente.",
+          "local_network_hint": "Si está activado, cualquier página que abra el agente puede llegar a dispositivos y servicios de tu red, incluidos los servicios de este equipo que escuchan en una dirección de red, con las cookies del navegador para ellos. Los servicios que solo escuchan en el loopback de este equipo (como el propio {{productName}}) y los servicios de metadatos de la nube siguen bloqueados. Tu propio Chrome o Edge no cambia.",
+          "read_failed": "No se pudo leer el ajuste del navegador.",
+          "write_failed": "No se pudo guardar el ajuste del navegador."
+        },
         "credential_redaction_section": "Ocultación de credenciales",
         "credential_redaction_toggle": "Ocultar credenciales",
         "credential_redaction_toggle_help": "Oculta las claves, los tokens y las contraseñas en el chat, los canales de mensajería, el prompt del agente, los archivos y los registros.",

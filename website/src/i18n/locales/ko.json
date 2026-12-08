@@ -17783,6 +17783,15 @@
           "read_failed": "안전 스위치를 읽을 수 없습니다.",
           "write_failed": "변경 사항을 저장하지 못해 스위치가 그대로입니다."
         },
+        "browserSection": {
+          "section_title": "브라우저",
+          "local_network_label": "에이전트 브라우저가 로컬 네트워크에 접근하도록 허용",
+          "local_network_desc": "신뢰하지 않는 사이트를 에이전트가 탐색한다면 끄세요. 끄면 내 네트워크에서 데이터를 불러오는 내부 사이트가 더 이상 열리지 않습니다.",
+          "local_network_off": "다음에 에이전트 브라우저가 시작될 때 적용됩니다.",
+          "local_network_hint": "켜져 있으면 에이전트가 여는 모든 페이지가 이 컴퓨터에서 네트워크 주소로 대기하는 서비스를 포함한 네트워크 기기와 서비스에, 브라우저가 가진 해당 쿠키와 함께 접근할 수 있습니다. 이 컴퓨터의 루프백으로만 대기하는 서비스({{productName}} 자체 등)와 클라우드 메타데이터 서비스는 계속 차단됩니다. 내 Chrome이나 Edge는 바뀌지 않습니다.",
+          "read_failed": "브라우저 설정을 읽을 수 없습니다.",
+          "write_failed": "브라우저 설정을 저장할 수 없습니다."
+        },
         "credential_redaction_section": "자격 증명 마스킹",
         "credential_redaction_toggle": "자격 증명 마스킹",
         "credential_redaction_toggle_help": "채팅, 메시징 채널, 에이전트 프롬프트, 파일, 로그의 키, 토큰, 비밀번호를 가립니다.",
