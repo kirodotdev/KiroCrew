@@ -704,12 +704,13 @@ _FOLDS: Final[dict[str, _Fold]] = {
         _workstreams_render,
         bind_slot=_workstreams_bind_slot,
         affects=WORKSTREAMS_TYPES,
-        # Five past the base: ``charged`` joined the state, then each item's
+        # Six past the base: ``charged`` joined the state, then each item's
         # ``reason`` and ``answered``, then ``asked``, then ``answered`` came to mean
         # answered since the newer of the report and the ``ask``, then the caps let go
-        # of finished work and remember it in ``forgotten``; an older savepoint lacks
+        # of finished work and remember it in ``forgotten``, then a board out of the
+        # fold keeps the tasks it opened in ``refused``; an older savepoint lacks
         # them, reads the old meaning or holds the first tasks seen, so it rebuilds.
-        state_version=_FOLD_STATE_VERSION_BASE + 5,
+        state_version=_FOLD_STATE_VERSION_BASE + 6,
         copy_state=_workstreams_copy,
         count_rows=_workstreams_rows,
     ),

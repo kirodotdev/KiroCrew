@@ -293,3 +293,53 @@ def test_a_board_that_comes_back_drops_a_late_word_on_a_task_its_own_cap_let_go(
     assert [task["title"] for task in resumed["tasks"]] == ["again"]
     assert resumed["tasks_omitted"] == TASKS + 5
     assert value["omitted"] == 1
+
+
+def test_a_sub_boards_own_open_task_bound_to_itself_does_not_cut_its_parent_link() -> None:
+    """The lead's task for the sub-board is closed, and the sub-board has an open
+    task bound to its own slot. A self-bind is no parent, so the lead's task still is."""
+    sub = "chat-s0-conductor"
+    log = _Log()
+    log.add("session/opened", {"slot": CONDUCTOR})
+    log.work("goal", goal="the lead", round=1)
+    log.work("create", item_id="lead_0", title="branch 0", round=1)
+    log.work("bind", item_id="lead_0", worker_session_key=sub)
+    log.work("close", item_id="lead_0", state="accepted")
+    log.work("goal", slot=sub, goal="sub 0", round=1)
+    log.work("create", slot=sub, item_id="it_1", title="its own worker", round=1)
+    log.work("bind", slot=sub, item_id="it_1", worker_session_key=sub)
+    value = _value(log.entries)
+    (child,) = [board for board in value["items"] if board["goal"] == "sub 0"]
+    assert child["parent"] is not None, "the self-bind replaced the lead's task"
+    assert child["parent"]["item_id"] == "lead_0"
+
+
+def test_a_refused_board_that_comes_back_keeps_the_tasks_it_opened_while_out() -> None:
+    """Eleven sub-boards run, so the cap has no finished board to let go and a new
+    awaited sub-board is refused with the tasks it opens. Once a held board finishes,
+    the refused one comes back: the tasks it opened while out show with their titles
+    and state, and a question asked on one still needs the person."""
+    sub = "chat-sx-conductor"
+    held = {"slot": sub, "generation": "gx"}
+    log = _lead_log(BOARDS - 1, still_running=BOARDS - 1)
+    log.work("create", item_id="lead_x", title="branch x", round=1)
+    log.work("bind", item_id="lead_x", worker_session_key=sub)
+    log.work("goal", goal="sub x", round=1, **held)
+    log.work("create", item_id="A", title="task A", event_kind="created", **held)
+    log.work("report", actor="worker", item_id="A", event_kind="report", **held)
+    log.work("create", item_id="C", title="task C", **held)
+    log.work("close", item_id="C", state="accepted", **held)
+    assert "sub x" not in {board["goal"] for board in _value(log.entries)["items"]}
+    log.work("close", slot="chat-s0-conductor", generation="g0", item_id="it_1", state="accepted")
+    log.work("create", item_id="B", title="task B", **held)
+    log.work("report", actor="worker", item_id="A", status="question", reason="which?", **held)
+    log.work("ask", item_id="A", ask={"what": "which one?"}, **held)
+    value = _value(log.entries)
+    (back,) = [board for board in value["items"] if board["goal"] == "sub x"]
+    states = {task["title"]: task["state"] for task in back["tasks"]}
+    assert states == {"task A": "open", "task C": "accepted", "task B": "open"}
+    assert back["open"] == 2
+    assert back["needs_you"] == 1
+    assert back["tasks_omitted"] == 0
+    (task_a,) = [task for task in back["tasks"] if task["title"] == "task A"]
+    assert task_a["events_seen"] == 2, "events while the board was out went uncounted"

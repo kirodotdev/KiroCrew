@@ -367,20 +367,43 @@ def _workstreams_opens(entry: Entry) -> bool:
     return data.get("action") in ("goal", "create") or data.get("baseline") is True
 
 
-def _workstreams_away(kept: Mapping[str, Any], entry: Entry) -> dict[str, Any]:
+def _workstreams_away(
+    state: dict[str, Any], kept: Mapping[str, Any], entry: Entry, board_id: str
+) -> dict[str, Any]:
     """What a board let go or refused is remembered by (*kept*), with *entry*, its
-    work while it is out of the fold, added: the goal it set, and each task it
-    created counted once. A new dict, because a copy of the state shares *kept*."""
+    work while it is out of the fold, added: the goal it set, and the tasks it
+    opens, folded as a held board folds them (``refused``) so they come back as they
+    stand. ``tasks`` are the ids it let go, which stay out. A new dict, because a
+    copy of the state shares *kept*."""
     data = entry.data
-    away: dict[str, Any] = {"goal": "", "round": 0, "tasks_omitted": 0, "tasks": [], **kept}
+    away: dict[str, Any] = {
+        "goal": "",
+        "round": 0,
+        "tasks_omitted": 0,
+        "tasks": [],
+        "refused": {},
+        **kept,
+    }
     if data.get("action") == "goal":
         away["goal"] = _work_text("goal", data.get("goal"))
         away["round"] = max(away["round"], _as_int(data.get("round")))
         return away
     item_id = _as_id(data.get("item_id"))
-    if item_id and item_id not in away["tasks"] and _workstreams_opens(entry):
-        away["tasks"] = [*away["tasks"], item_id][-_WORKSTREAMS_TASKS_FORGOTTEN:]
-        away["tasks_omitted"] += 1
+    if not item_id or not (
+        item_id in away["refused"] or item_id in away["tasks"] or _workstreams_opens(entry)
+    ):
+        return away
+    # Folded into a board the fold does not hold, under the same task cap.
+    out = _workstreams_new_board(board_id, "", "")
+    out["round"] = away["round"]
+    out["items"] = {key: dict(item) for key, item in away["refused"].items()}
+    out["order"] = list(out["items"])
+    out["forgotten"] = dict.fromkeys(away["tasks"], True)
+    _workstreams_fold_item(state, out, entry, held=False)
+    away["round"] = out["round"]
+    away["tasks_omitted"] += out["tasks_omitted"]
+    away["tasks"] = list(out["forgotten"])[-_WORKSTREAMS_TASKS_FORGOTTEN:]
+    away["refused"] = {key: out["items"][key] for key in out["order"]}
     return away
 
 
@@ -415,6 +438,7 @@ def _workstreams_let_go_board(state: dict[str, Any]) -> bool:
         "round": chosen["round"],
         "tasks_omitted": chosen["tasks_omitted"] + len(chosen["items"]),
         "tasks": [*chosen["forgotten"], *chosen["order"]][-_WORKSTREAMS_TASKS_FORGOTTEN:],
+        "refused": {},
     }
     _workstreams_remember(
         state["boards_forgotten"], chosen["id"], _WORKSTREAMS_BOARDS_FORGOTTEN, kept
@@ -472,7 +496,7 @@ def _workstreams_board_of(state: dict[str, Any], entry: Entry) -> dict[str, Any]
             # Moved to the newest end: a board still at work while it is out is the
             # last one the bounded memory forgets.
             del forgotten[board_id]
-            forgotten[board_id] = _workstreams_away(kept, entry)
+            forgotten[board_id] = _workstreams_away(state, kept, entry, board_id)
             return None
         # Out of the map while another board is let go, so that one cannot push it out.
         forgotten.pop(board_id, None)
@@ -486,7 +510,7 @@ def _workstreams_board_of(state: dict[str, Any], entry: Entry) -> dict[str, Any]
                     forgotten,
                     board_id,
                     _WORKSTREAMS_BOARDS_FORGOTTEN,
-                    _workstreams_away(kept or {}, entry),
+                    _workstreams_away(state, kept or {}, entry, board_id),
                 )
                 return None
         board = state["boards"][board_id] = _workstreams_new_board(board_id, slot, generation)
@@ -498,6 +522,14 @@ def _workstreams_board_of(state: dict[str, Any], entry: Entry) -> dict[str, Any]
             board["round"] = kept["round"]
             board["tasks_omitted"] = kept["tasks_omitted"]
             board["forgotten"] = dict.fromkeys(kept["tasks"], True)
+            # The tasks it opened while out come back as they stand. The board they
+            # were folded into kept no chart, so the accepted ones go back on it.
+            refused = kept.get("refused", {})
+            board["items"] = {key: dict(item) for key, item in refused.items()}
+            board["order"] = list(board["items"])
+            for item in board["items"].values():
+                if item["state"] == "accepted" and item["accepted_hour"]:
+                    _workstreams_bump(board["series"], item["accepted_hour"], "accepted", 1)
     if entry.time >= board["last_activity_ms"]:
         board["last_activity_ms"] = entry.time
         board["last_activity_at"] = _work_iso(entry.time)
@@ -628,10 +660,18 @@ def _workstreams_decided_after(decided: object, reported: object) -> bool:
 
 def _workstreams_work(state: dict[str, Any], entry: Entry) -> None:
     """Apply one work record to the board it names."""
-    data = entry.data
     board = _workstreams_board_of(state, entry)
     if board is None:
         return
+    _workstreams_fold_item(state, board, entry)
+
+
+def _workstreams_fold_item(
+    state: dict[str, Any], board: dict[str, Any], entry: Entry, held: bool = True
+) -> None:
+    """Apply one work record to *board*. *held* False is a board out of the fold
+    (:func:`_workstreams_away`): its tasks fold the same way, with no event rows."""
+    data = entry.data
     action = _as_str(data.get("action"))
     hour = _workstreams_hour(entry.time)
     if action == "goal":
@@ -689,7 +729,11 @@ def _workstreams_work(state: dict[str, Any], entry: Entry) -> None:
             # A `decide` clears the record, so one still held was written after it.
             if item["asked"]:
                 item["answered"] = False
-    _workstreams_event(state, board["id"], item, entry)
+    if held:
+        _workstreams_event(state, board["id"], item, entry)
+    elif _as_str(data.get("event_kind")):
+        # Counted, not carried: the count moves whether or not the text is kept.
+        item["events_seen"] = _as_int(item.get("events_seen")) + 1
     # The span's open end, before either party's field copy: it depends on no field
     # and must be set by whichever entry got here first, whoever wrote it.
     _workstreams_span_opened(item, data, entry.time)
@@ -929,8 +973,10 @@ def _workstreams_bound_tasks(state: Mapping[str, Any]) -> dict[str, dict[str, An
     The first open bind wins, else the first bind, in board order then item order,
     so a worker bound to two tasks names one parent and names the same one on every
     read, and a conductor bound again hangs under the task that waits on it -- the
-    one :func:`_workstreams_awaited` let its board back for. Bounded by the board and
-    task caps already applied, so this map adds no limit of its own.
+    one :func:`_workstreams_awaited` let its board back for. A task bound to its own
+    board's slot is skipped: it is no parent, and it must not displace the one that
+    is. Bounded by the board and task caps already applied, so this map adds no limit
+    of its own.
     """
     bound: dict[str, dict[str, Any]] = {}
     opened: set[str] = set()
@@ -944,6 +990,9 @@ def _workstreams_bound_tasks(state: Mapping[str, Any]) -> dict[str, dict[str, An
                 continue
             worker = item["worker_session_key"]
             if not isinstance(worker, str) or not worker or worker in opened:
+                continue
+            if worker == board["slot"]:
+                # A self-bind is no parent, so it never takes the place of one.
                 continue
             if item["state"] == "open":
                 opened.add(worker)
@@ -1253,7 +1302,7 @@ def _workstreams_rows(state: Mapping[str, Any]) -> int:
     if isinstance(forgotten, dict):
         for kept in forgotten.values():
             if isinstance(kept, Mapping):
-                rows += _rows_in(kept.get("tasks"))
+                rows += _rows_in(kept.get("tasks")) + _rows_in(kept.get("refused"))
     spend = state.get("spend")
     rows += _rows_in(spend)
     if isinstance(spend, dict):
