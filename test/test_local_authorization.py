@@ -329,7 +329,13 @@ def test_a_grant_record_does_not_grow_with_rotations(store, clock, tmp_path):
     assert grant["refresh_n"] == 200
     # Only the counter's own digits grow: "1" became "200".
     assert _grant_bytes(path, tokens["grant_id"]) == after_one + 2
-    assert not any(isinstance(value, list) and value != grant["scopes"] for value in grant.values())
+    # The only lists are the ones the owner gave, which no rotation changes.
+    assert grant["entitlements"] == []
+    assert not any(
+        isinstance(value, list) and value != grant["scopes"]
+        for key, value in grant.items()
+        if key != "entitlements"
+    )
 
 
 def test_a_revoked_grant_keeps_only_what_refuses_it(store, clock, tmp_path):
@@ -513,6 +519,7 @@ def test_grants_lists_what_works_now_oldest_first_and_no_secret(store, clock, tm
         "client_name": listed[1]["client_name"],
         "scopes": ["conversations:read"],
         "bots": {"mode": "selected", "ids": []},
+        "entitlements": [],
         "memory": None,
         "chat_titles": None,
         "status": "active",
@@ -988,7 +995,7 @@ async def test_an_app_goes_from_request_to_token_over_http(client, store, clock)
     metadata = await (await client.get("/.well-known/oauth-authorization-server")).json()
     assert metadata["code_challenge_methods_supported"] == ["S256"]
     assert metadata["token_endpoint"].endswith("/oauth/token")
-    assert metadata["scopes_supported"] == list(la.SCOPES)
+    assert metadata["scopes_supported"] == [*la.SCOPES, *la.ENTITLED_SCOPES]
 
     json_only = {"Accept": "application/json"}
     asked = await client.get("/oauth/authorize", params=ASK, headers=json_only)
