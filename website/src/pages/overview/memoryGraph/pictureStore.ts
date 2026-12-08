@@ -16,6 +16,7 @@
  * index entry.
  */
 import { PICTURE_VERSION, checkPicture, pictureBytes, type Picture } from './graphPicture'
+import { registerModuleStateReset } from '../../../lib/moduleStateReset'
 
 const DB_NAME = 'kirocrew-memory-graph'
 const STORE = 'pictures'
@@ -33,6 +34,7 @@ let dbPromise: Promise<IDBDatabase | null> | null = null
 
 /** Tests: open the (fake) database again. */
 export function __resetPictureStoreForTests(): void { dbPromise = null }
+registerModuleStateReset(__resetPictureStoreForTests)
 
 function openDb(): Promise<IDBDatabase | null> {
   if (dbPromise) return dbPromise
