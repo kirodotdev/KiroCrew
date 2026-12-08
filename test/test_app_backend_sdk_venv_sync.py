@@ -5,16 +5,19 @@ forwards to the gateway's own owner (``kiro_crew.dep_sync`` or ``kiro_crew.front
 looked up at call time, with the caller's arguments and nothing added; a signature
 carries only the owner's parameters; and real calls answer what the owner answers. No
 name adds reach: the module path is the owner's own file, the one name that runs
-anything runs the owner's own isolated probe once, and nothing writes a file.
+anything runs the owner's own isolated probe once, and nothing is left written (the
+mapping check creates and removes one probe file to learn whether the venv is writable).
 """
 
 from __future__ import annotations
 
+import errno
 import inspect
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -129,6 +132,28 @@ def test_the_venv_mapping_answers_as_the_owner(tmp_path) -> None:
     assert sdk.venv_not_mapped_to(str(inside), repo) is None
     assert sdk.venv_not_mapped_to(str(other), repo) is not None
     assert sdk.venv_not_mapped_to(None, repo) is not None
+
+
+def test_the_venv_mapping_refuses_a_read_only_venv_up_front(monkeypatch, tmp_path) -> None:
+    """The hook answers the owner's refusal of a venv the sandbox keeps read-only."""
+    repo = tmp_path / "repo"
+    site = repo / ".venv" / "lib" / "python3.12" / "site-packages"
+    site.mkdir(parents=True)
+    (repo / ".venv" / "Lib" / "site-packages").mkdir(parents=True, exist_ok=True)
+    origin = str(repo / "src" / "kiro_crew" / "__init__.py")
+    real_mkstemp = tempfile.mkstemp
+
+    def read_only(*args, dir=None, **kwargs):
+        if dir is not None and Path(dir).is_relative_to(repo / ".venv"):
+            raise OSError(errno.EROFS, os.strerror(errno.EROFS), str(dir))
+        return real_mkstemp(*args, dir=dir, **kwargs)
+
+    monkeypatch.setattr(dep_sync.tempfile, "mkstemp", read_only)
+
+    reason = sdk.venv_not_mapped_to(origin, repo)
+    assert reason is not None
+    assert "read-only to sandboxed steps" in reason
+    assert reason == dep_sync.venv_not_mapped_to(origin, repo)
 
 
 def test_the_locked_script_probe_answers_as_the_owner(tmp_path) -> None:

@@ -7,6 +7,7 @@ fleet payload's build-pending, run-pointer and provision-run fields.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import sys
@@ -20,16 +21,20 @@ from dev_fleet_app_helpers import _reset_make_live_committed_latch  # noqa: F401
 from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
-from dev_fleet_app_helpers import _cleanup_sync_tempdirs, _install_step, _run_sync
+from dev_fleet_app_helpers import _SYNC_REPO, _cleanup_sync_tempdirs, _install_step, _run_sync
 from host_path_text import mentions, split_root_elements, use_split_root
 from redaction_structured_cases import github_classic
 
 import kiro_crew.apps.builtins.dev_fleet.server as mod
+from kiro_crew import dep_sync
 from kiro_crew.apps.builtins.dev_fleet import fleet_state as fleet_state_mod
 from kiro_crew.apps.builtins.dev_fleet import repository as repository_mod
 from kiro_crew.apps.builtins.dev_fleet import runtime as runtime_mod
 from kiro_crew.apps.builtins.dev_fleet import worktree_ops as worktree_ops_mod
 from kiro_crew.testing.wait import async_wait_until
+
+#: Bound at import, before the autouse fixture stubs the guard for unrelated tests.
+_REAL_VENV_NOT_MAPPED_TO = dep_sync.venv_not_mapped_to
 
 
 # --- sync runner emits ::step:: markers ---
@@ -364,6 +369,49 @@ async def test_sync_refuses_a_venv_that_serves_another_checkout(locked):
     # Nothing ran: no fetch, no merge, no install. A refusal after the merge
     # would leave the checkout moved with its dependencies unresolved.
     assert cmd is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "locked",
+    [[], [r"C:\repo\.venv\Scripts\kirocrew.exe"]],
+    ids=["reinstall-branch", "substitute-branch"],
+)
+async def test_sync_refuses_a_read_only_gateway_venv_before_fetch(locked, tmp_path):
+    """A venv the sandbox keeps read-only is refused before fetch, merge or pip runs.
+
+    When the gateway runs from the checkout's own venv, its ``site-packages`` is
+    read-only to every sandboxed child, so the install step could only fail after
+    the merge had moved the checkout. The real guard runs here; only the probe
+    file's creation is refused, as a read-only mount refuses it.
+    """
+    venv = tmp_path / "venv"
+    site = venv / "lib" / "python3.12" / "site-packages"
+    site.mkdir(parents=True)
+    real_mkstemp = tempfile.mkstemp
+
+    def read_only(*args, dir=None, **kwargs):
+        if dir is not None and Path(dir) == site:
+            raise OSError(errno.EROFS, os.strerror(errno.EROFS), str(dir))
+        return real_mkstemp(*args, dir=dir, **kwargs)
+
+    with (
+        patch.object(dep_sync, "venv_not_mapped_to", side_effect=_REAL_VENV_NOT_MAPPED_TO),
+        patch.object(
+            dep_sync,
+            "installed_package_origin",
+            return_value=str(Path(_SYNC_REPO) / "src" / "kiro_crew" / "__init__.py"),
+        ),
+        patch.object(dep_sync, "project_venv_python", return_value=venv / "bin" / "python"),
+        patch.object(dep_sync.tempfile, "mkstemp", side_effect=read_only),
+    ):
+        result, cmd, steps = await _run_sync(mod, locked)
+
+    assert result["ok"] is False
+    assert "read-only to sandboxed steps" in result["error"]
+    assert "your own terminal" in result["error"]
+    assert cmd is None
+    assert steps is None
 
 
 @pytest.mark.asyncio

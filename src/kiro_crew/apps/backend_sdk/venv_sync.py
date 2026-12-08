@@ -66,7 +66,11 @@ def venv_not_mapped_to(origin: str | None, repo: Path) -> str | None:
     when *origin* lies inside *repo* (both resolved and case-folded as the platform
     compares paths), and a sentence otherwise, *origin* ``None`` included. A
     dependency install into a venv that answers a sentence would change a runtime
-    another checkout is served by, so the caller refuses the sync and shows it.
+    another checkout is served by, so the caller refuses the sync and shows it. A
+    sentence is also the answer when this process cannot write that venv's
+    ``site-packages`` (the sandbox keeps the gateway's own venv read-only to
+    sandboxed children), so a sync refuses before its fetch rather than failing at
+    pip after the merge.
     """
     return dep_sync.venv_not_mapped_to(origin, repo)
 

@@ -3271,7 +3271,14 @@ sandboxed step, and when no sandbox backend exists it is skipped, not run unsand
 Editable and from-source installs import their code from a source tree the gateway
 process (never wrapped) keeps writing; their venv's `site-packages` is read-only to
 sandboxed children like any other, so a sandboxed reinstall into that venv is refused
-and the gateway's own updater, which runs unwrapped, does it instead. No install-time pip
+and the gateway's own updater, which runs unwrapped, does it instead. The refusal comes
+before anything runs: `dep_sync.venv_not_mapped_to`, which Dev Fleet Pull + Build and the
+App SDK's `venv_sync` hook ask before their fetch, merge or pip step, also answers a
+sentence when this process cannot create a file in `<repo>/.venv`'s `site-packages`
+(`venv_site_packages_unwritable`, one probe file created and removed), so the sync stops
+with the supported route instead of failing at pip after the merge
+(`test/test_dep_sync_unwritable_venv.py`,
+`test_sync_refuses_a_read_only_gateway_venv_before_fetch`). No install-time pip
 step runs for a Python app on any interpreter: an app whose build would install into the
 gateway's interpreter (`pyproject.toml` / `setup.py`, or a `requirements.txt` with no
 out-of-process consumer) is refused with a reason
