@@ -109,6 +109,30 @@ def _links_a_conjunct(text: str, index: int) -> bool:
     return linked and at >= 0 and _same_block_letter(text[at], block)
 
 
+def _hangul_class(char: str) -> str:
+    """Grapheme_Cluster_Break class of a Hangul character: L, V, T, LV, LVT, or ``""``."""
+    code = ord(char)
+    if 0x1100 <= code <= 0x115F or 0xA960 <= code <= 0xA97C:
+        return "L"
+    if 0x1160 <= code <= 0x11A7 or 0xD7B0 <= code <= 0xD7C6:
+        return "V"
+    if 0x11A8 <= code <= 0x11FF or 0xD7CB <= code <= 0xD7FB:
+        return "T"
+    if 0xAC00 <= code <= 0xD7A3:
+        return "LV" if (code - 0xAC00) % 28 == 0 else "LVT"
+    return ""
+
+
+#: Hangul clusters (UAX #29 GB6-GB8): which class may follow which without a break.
+_HANGUL_JOINS = {
+    "L": frozenset({"L", "V", "LV", "LVT"}),
+    "LV": frozenset({"V", "T"}),
+    "V": frozenset({"V", "T"}),
+    "LVT": frozenset({"T"}),
+    "T": frozenset({"T"}),
+}
+
+
 def joins_previous(text: str, index: int) -> bool:
     """True when cutting at ``index`` would break a grapheme cluster."""
     following = text[index]
@@ -133,6 +157,9 @@ def joins_previous(text: str, index: int) -> bool:
     # A flag is an EVEN-length run of regional indicators. Cutting inside a
     # pair turns one flag into two stray letters, so only an even offset from
     # the run's start is a boundary.
+    after = _hangul_class(following)
+    if after and after in _HANGUL_JOINS.get(_hangul_class(previous), ()):
+        return True
     if code in _REGIONAL_INDICATORS and ord(previous) in _REGIONAL_INDICATORS:
         start = index - 1
         while start > 0 and ord(text[start - 1]) in _REGIONAL_INDICATORS:
