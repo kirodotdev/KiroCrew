@@ -1325,7 +1325,17 @@ to the conversation the next workflow reuse ends.
   `released_sessions.expedite` makes due at once when that transcript is deleted. Two
   other writers schedule a persistent KAS session's delete, whose teardown keeps the
   record (`kas_record_retirement`, #48691): a stateless cron run, owned by its run key;
-  and a persistent cron job's session once the reset after its run ended it, due now. A gateway that exits between the two leaves an entry the next
+  a persistent cron job's session once the reset after its run ended it, due now; and a
+  session that never ran, due now: every session-manager teardown verb ends its provider
+  through `kas_record_retirement.shutdown_retiring_unused` (and `close_all` marks before
+  its flush, retires after its shutdowns). When the handle's `holds_engine_state` is
+  still False (set before a `session/prompt` or a KAS command is written, and by a load
+  that replayed turns), the map's unlanded marker is written and flushed first, so the
+  next start is fresh instead of a `session/load` that KAS would answer with a new empty
+  record, and the delete is scheduled only after a confirmed shutdown, with the flag read
+  again after the kill. An unclaimed warm-pool process takes the same delete when
+  `_discard_pool_provider` ends it (TTL, health, identity or deferral discard) and when
+  `close_all` drains the pool; no session key maps it, so no marker is written. A gateway that exits between the two leaves an entry the next
   gateway's sweep finds, never a record nothing deletes.
 - **Sweep.** The `released_sessions` cleanup hook (`released_sessions.sweep_on_tick`, which
   runs `released_sessions.sweep`) deletes the due records through the shared `_bg`

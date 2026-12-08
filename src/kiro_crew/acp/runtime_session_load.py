@@ -804,6 +804,8 @@ async def load_session(
     # Mirrors create_session: the resumed session's own stub token.
     handle.stub_session_token = stub_token
     handle.kas_memory_mode = sent_kas_memory_mode
+    # A load that replayed turns restored a conversation the engine holds.
+    handle.holds_engine_state = bool(replayed_turn_frames)
     # The restored history predates this handle's batch guard.
     batch_guard.mark_resumed(handle._batch_window)
     handle.member_dispatch_mounted = member_mounted
