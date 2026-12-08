@@ -309,6 +309,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.cron_script import (  # noqa: F401
         resolve_script_path,
     )
+    from kiro_crew.cron_service.removed_runs import (  # noqa: F401
+        end_removed_runs,
+    )
     from kiro_crew.dashboard.urls import (  # noqa: F401
         is_loopback,
     )

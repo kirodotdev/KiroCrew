@@ -172,12 +172,21 @@ class Pins:
 
 
 def configured_mode() -> str:
-    """``memory.pinned_memory`` from the live config; the default when unreadable."""
+    """``memory.pinned_memory`` from the live config; the default when unreadable.
+
+    Every follow-up turn asks, so the value comes from ``config.load_memo`` while the
+    config files are unchanged.
+    """
     try:
+        from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig
         from kiro_crew.config.memory_sections import pinned_memory_mode_from
 
-        return pinned_memory_mode_from(getattr(KiroCrewConfig.load().memory, "pinned_memory", None))
+        return load_memo.memoized(
+            "pinned_memory.mode",
+            KiroCrewConfig.load,
+            lambda config: pinned_memory_mode_from(getattr(config.memory, "pinned_memory", None)),
+        )
     except Exception:
         logger.debug("Could not read memory.pinned_memory; using the default", exc_info=True)
         return MODE_OFF

@@ -46,6 +46,21 @@ The run's own tool gate still receives its explicit `agent`. An agent with no
 profile leaves the surface profile deciding. When live runs share the same key,
 every name must be permitted. The policy ceiling binds in every case.
 
+When the parent is a cron turn (a `cron:` key), its tool gate judges each call
+under the job's agent: the capture's `gate_agent`, or a sequence step's alias.
+While a scheduled turn streams, it notes that agent for its key
+(`cron_turn_agents`), and `_spawning_agents` returns it. So the profile bound
+to that agent decides the turn's `capabilities.spawn` ahead of the `cron`
+surface profile, as it decides the turn's other calls, and it may allow or
+refuse. The note is read by key alone, so every spawn under that key while the
+turn streams is judged this way. The note ends with the turn. A spawn under a
+`cron:` key with no scheduled turn streaming, such as one from a person's turn
+on the job's tab or from the turn that hands a finished child's report back to
+the job's session, is judged by the `cron` surface profile alone. So is a
+re-check that runs after the turn has ended: the one the gate makes when a
+child that waited in the queue drains, and the one at the start of a child
+that inherits its agent.
+
 ## The four archetypes (one composition algebra each)
 
 Every governed control is exactly one of four shapes. The evaluator dispatches
@@ -121,8 +136,15 @@ can reorder strictness or redefine matching):
   A pattern whose first segment is a wildcard (`/**`, `/*`) can also meet a
   local UNC path (`\\host\share\...`), since either separator matches.
   `ScopedRuleset.from_dict` logs one WARNING for each such entry when the
-  policy loads ("Filesystem + egress at the host gate" below). POSIX is
-  unchanged.
+  policy loads ("Filesystem + egress at the host gate" below). A Windows
+  gateway may also run with no `HOME`, since Windows keeps the home in
+  `USERPROFILE`: a **deny** pattern that starts with `$HOME` or `${HOME}` then
+  reads `USERPROFILE`, the twin `env.windows_twin_fills` names
+  (`_match_denied_path`). Only that leading name is respelled, never the
+  environment, the item or the rest of the pattern (a later `$HOME` or a `$$`
+  escape reads as written), and a set `HOME`, even an empty one, still wins. An
+  allow pattern keeps the literal, which meets no local path, so it refuses.
+  POSIX is unchanged.
 
   **Path matcher — lexical-only contract.** The `path` matcher does **not**
   resolve symlinks (no `realpath`): a symlink lexically inside an allow-prefix
@@ -2774,7 +2796,11 @@ read-your-writes should add it deliberately, with its own tests.
   lists only the name refuses it; an unnamed list permits every
   hook, a refused PreToolUse hook still
   blocks the tool, and a listed hook still meets the shell deny list and the
-  sandbox; `hook_event_governance.hook_refusal`); inbound
+  sandbox; `hook_event_governance.hook_refusal`). Whether a KAS sub-agent with
+  `preToolUse` hooks is registered asks the same decision for each of its hooks
+  under its own name through `hook_refusal_without_audit`, which writes no
+  decision row per hook and reads an answer that cannot be had as a refusal in
+  every edition; inbound
   webhook sources in `webhook_sources.source_refusal` (the `webhooks` scope,
   members `agent` for `POST /api/hooks/agent` and, through
   `webhook_sources.app_source_refusal`, the name of each app whose manifest

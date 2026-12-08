@@ -21,10 +21,12 @@ from typing import Any
 
 import pytest
 
+import kiro_crew.apps.hook_load_backoff as backoff
 import kiro_crew.apps.hook_reconcile as hr
 import kiro_crew.apps.hooks_integration as hi
 import kiro_crew.apps.teardown as teardown
 from kiro_crew.cron import CronStoreBusy
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 
@@ -44,6 +46,19 @@ def _isolate_home(tmp_path, monkeypatch):
     hr._inflight_app_tasks.clear()
     hr.pending_reload_cron_rollback.clear()
     hr._stopping = False
+
+
+@pytest.fixture
+def backoff_clock(monkeypatch) -> ManualClock:
+    """The clock the failed-load backoff reads, moved only by the test."""
+    clock = ManualClock(monotonic_start=0.0)
+    clock.install(monkeypatch, backoff)
+    return clock
+
+
+def _past_any_backoff(clock: ManualClock) -> None:
+    """Move past the longest backoff, so the next pass is a due retry of a failed load."""
+    clock.advance(backoff.MAX_RETRY_DELAY_SECS)
 
 
 def _app_info(name: str, *, enabled: bool = True, version: str = "1.0.0", hooks: bool = True):
@@ -895,7 +910,7 @@ def _spy_cron_rollback(monkeypatch, *, fail: bool = False) -> list[str]:
 
 @pytest.mark.asyncio
 async def test_a_reload_whose_enable_raises_removes_the_kept_crons_and_retries(
-    _harness, monkeypatch
+    _harness, monkeypatch, backoff_clock
 ):
     """The reload teardown keeps the manifest crons. When the enable after it
     raises, those crons must not keep running for an app with no healthy hook
@@ -923,6 +938,7 @@ async def test_a_reload_whose_enable_raises_removes_the_kept_crons_and_retries(
     assert rolled_back == ["watchtower"], "the kept crons are removed after the failed enable"
     assert hi.loaded_hook_signature("watchtower") is None, "a retry stays armed"
 
+    _past_any_backoff(backoff_clock)
     await hr.reconcile_once([v2])
     assert calls == [("enable", "watchtower"), ("enable", "watchtower")]
     assert rolled_back == ["watchtower"], "the healthy retry keeps the crons it registered"
@@ -931,7 +947,7 @@ async def test_a_reload_whose_enable_raises_removes_the_kept_crons_and_retries(
 
 @pytest.mark.asyncio
 async def test_a_reload_whose_wiring_comes_up_degraded_removes_the_kept_crons(
-    _harness, monkeypatch
+    _harness, monkeypatch, backoff_clock
 ):
     """A degraded enable does not raise; it leaves the record unset so the next
     tick retries. That is the same unhealthy state, so the kept crons go too.
@@ -949,17 +965,20 @@ async def test_a_reload_whose_wiring_comes_up_degraded_removes_the_kept_crons(
     await hi.record_loaded_hook_signature("watchtower", _app_info("watchtower", version="1.0.0"))
 
     await hr.reconcile_once([v2])
+    _past_any_backoff(backoff_clock)
     await hr.reconcile_once([v2])
     assert calls == [("disable", "watchtower"), ("enable", "watchtower"), ("enable", "watchtower")]
     assert rolled_back == ["watchtower"], "only the reload's failure removes jobs"
 
 
 @pytest.mark.asyncio
-async def test_a_first_load_that_comes_up_degraded_removes_no_crons(_harness, monkeypatch):
+async def test_a_first_load_that_comes_up_degraded_removes_no_crons(
+    _harness, monkeypatch, backoff_clock
+):
     """The rollback belongs to the reload alone. An app
     whose FIRST hook load keeps degrading (a slow or failing on_startup) is
-    retried every tick; deleting and recreating its jobs on each tick would wipe
-    their run history and pause state, the harm this change exists to remove."""
+    retried on its backoff; deleting and recreating its jobs on each retry would
+    wipe their run history and pause state, the harm this change exists to remove."""
     calls, (set_current, _, _) = _harness
     rolled_back = _spy_cron_rollback(monkeypatch)
 
@@ -970,6 +989,7 @@ async def test_a_first_load_that_comes_up_degraded_removes_no_crons(_harness, mo
     v1 = _app_info("watchtower")
     set_current(v1)
     await hr.reconcile_once([v1])
+    _past_any_backoff(backoff_clock)
     await hr.reconcile_once([v1])
     assert calls == [("enable", "watchtower"), ("enable", "watchtower")]
     assert rolled_back == []
@@ -1010,7 +1030,9 @@ async def test_a_busy_store_during_the_rollback_is_logged_and_retried(
 
 
 @pytest.mark.asyncio
-async def test_a_rollback_that_hit_a_busy_store_is_finished_before_the_retry(_harness, monkeypatch):
+async def test_a_rollback_that_hit_a_busy_store_is_finished_before_the_retry(
+    _harness, monkeypatch, backoff_clock
+):
     """A busy store at the rollback leaves the kept jobs live. The next tick has
     no loaded record, so it is not a reload any more; the rollback must still be
     owed and must finish BEFORE the enable retries, or the kept jobs (with their
@@ -1052,11 +1074,13 @@ async def test_a_rollback_that_hit_a_busy_store_is_finished_before_the_retry(_ha
 
     calls.clear()
     busy["on"] = False
+    _past_any_backoff(backoff_clock)
     await hr.reconcile_once([v2])
     assert calls == [("rollback", "watchtower"), ("enable", "watchtower")]
     assert "watchtower" not in hr.pending_reload_cron_rollback
 
     calls.clear()
+    _past_any_backoff(backoff_clock)
     await hr.reconcile_once([v2])
     assert calls == [("enable", "watchtower")], "done once, so a later retry removes nothing"
 

@@ -60,7 +60,7 @@ from kiro_crew.llm_helpers import (
     stream_and_collect_json,
 )
 from kiro_crew.messaging.alternation_echo import drop_echo
-from kiro_crew.messaging.commands import compact_unsupported_backend
+from kiro_crew.messaging.commands import compact_unsupported_backend, start_compaction
 from kiro_crew.messaging.dispatch import (
     consume_reinjection,
     rearm_reinjection,
@@ -1214,6 +1214,9 @@ async def execute_task(
                     if _own_fault
                     else f"The runtime this task shares died {_death_attempts} times — giving up"
                 )
+                # The death that ends the step is sent like the ones before it, so
+                # the run's chat does not last read "Recovering" for a failed step.
+                await on_notify(f"Error: Task {task.index}: process died", task.error, run=run)
                 return False
 
             if partial:
@@ -1257,7 +1260,7 @@ async def execute_task(
                 await sessions.reset(session_key)
             else:
                 try:
-                    await client.compact()
+                    await start_compaction(client)
                     # The manager's budget, the one resolver every caller uses; it
                     # holds in a standalone `kirocrew run`, which arms no
                     # live-config watcher.

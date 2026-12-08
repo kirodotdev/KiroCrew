@@ -911,7 +911,7 @@ async def _read_message(
                 detail = f" — {stderr_tail}" if stderr_tail else ""
                 code = self._process.returncode
                 origin = _exit_origin(code, self._kill_sent)
-                raise AcpError(f"ACP process exited (code={code}{origin}){detail}")
+                raise AcpProcessDied(f"ACP process exited (code={code}{origin}){detail}")
             await asyncio.sleep(0.1)
             return None
 
@@ -1155,7 +1155,9 @@ async def _wait_for_response(
         remaining = min(deadline, hard_deadline) - time.monotonic()
         if remaining <= 0:
             break
-        msg = await self._read_message(timeout=min(remaining, _READ_TIMEOUT))
+        # The cancel flag belongs to a turn that ended before this request, and a
+        # request has its own deadline, so that turn's grace window does not apply.
+        msg = await self._read_message(timeout=min(remaining, _READ_TIMEOUT), check_cancel=False)
         if msg is None:
             continue
         # Activity-based deadline: extend on any received frame, capped by

@@ -5,9 +5,10 @@ must hold whatever the agent's spec auto-approves, and ``upload``, which hands a
 page files from this computer, asks the same way, except on a site the person
 trusted for reading, clicking, typing and uploading: that "act" grant covers
 ``upload`` on its host (:func:`site_grant_host`). A later ruling ("YOLO和trust情况下
-browser 用JS不需要approval") lifts the card from ``js`` alone when the chat trusts
-all tools or YOLO reaches it (:func:`trusts_all_tools`), or when that "act" grant
-covers the current tab's host; ``cdp`` and ``http_get`` still ask every time. The default spec grants the
+browser 用JS不需要approval") lifts the card from ``js`` when that "act" grant covers
+the current tab's host, and the latest ("remove any approval when session is in trust
+or yolo for browser use") lifts it from all four when the chat trusts all tools or
+YOLO reaches it (:func:`trusts_all_tools`). The default spec grants the
 whole ``@kirocrew-core`` server in ``allowedTools``, so the host never raises a
 permission request for a ``browser`` call and no approval surface sees it. This
 check runs in the op route instead (:func:`kiro_crew.dashboard.handlers.browser_ops.run_browser_op`),
@@ -18,10 +19,12 @@ which every call reaches:
   the op route reads the tab's real address once it is bound and refuses
   ``trust_scope_changed`` off that host, and an upload refuses files under the
   strict sandbox's hidden folders. A "read" grant and an app's slot never cover
-  either, and "Trust all tools" never covers ``upload``;
-* a ``js`` on a person's dashboard slot that trusts all tools, or that a live YOLO
-  reaches, runs without a card (:func:`trusts_all_tools`); the own-tab fence still
-  holds it to the caller's tabs;
+  either;
+* any of the four on a person's dashboard slot that trusts all tools, or that a live
+  YOLO reaches, runs without a card (:func:`trusts_all_tools`); the own-tab fences
+  still hold ``js`` and ``cdp`` to the caller's tabs, the navigate gate still holds
+  ``http_get``, and an ``upload`` still sends nothing the strict sandbox hides from
+  the agent (that file goes on the card, ``needs_card``);
 * a call with no answered card opens one on the caller's own dashboard slot, a
   blocking agent ask (``/api/agent-ask/*``) with two choices, Allow and Deny, and
   answers ``needs_approval`` with its ``ask_id``; the ``browser`` tool parks on
@@ -74,10 +77,10 @@ _UPLOAD_FIELD = "browser_upload_groups"
 SHOWN_MAX = 500
 
 NOBODY_TEXT = (
-    "js, cdp, http_get and upload ask the user on a card (js and upload not on a site "
-    "they trusted for reading, clicking, typing and uploading, js not when they trust "
-    "all tools), and this session has no dashboard window that can show one, so the "
-    "step was not run"
+    "js, cdp, http_get and upload ask the user on a card (not when they trust all tools "
+    "or YOLO is on, and js and upload not on a site they trusted for reading, clicking, "
+    "typing and uploading), and this session has no dashboard window that can show one, "
+    "so the step was not run"
 )
 DENIED_TEXT = "the user did not allow this step on its card, so it was not run"
 
@@ -150,30 +153,36 @@ def _entry_kind(entry: Any) -> str:
     )
 
 
-def card_notice(op: str) -> str:
-    """What the step can do, under the card's Allow."""
-    if op == "upload":
-        return (
-            f"This step {OPS[op]}. It asks each time, even if you trust all tools, unless "
-            "you trusted this site for reading, clicking, typing and uploading in the "
-            "Trust menu."
-        )
-    if op == "js":
+#: The Allow notice of an upload put on the card because a file sits in a folder
+#: the sandbox hides: the person's trust or site grant did not cover it.
+HIDDEN_NOTICE = (
+    f"This step {OPS['upload']}. A file in it is in a folder the agent's sandbox hides, "
+    "so it asks even when you trust all tools, YOLO is on, or you trusted this site."
+)
+
+
+def card_notice(op: str, hidden: bool = False) -> str:
+    """What the step can do, under the card's Allow; *hidden* for a strict-hidden upload."""
+    if hidden and op == "upload":
+        return HIDDEN_NOTICE
+    if op in ("upload", "js"):
         return (
             f"This step {OPS[op]}. It asks each time unless you trust all tools, YOLO is "
             "on, or you trusted this site for reading, clicking, typing and uploading in "
             "the Trust menu."
         )
-    return f"This step {OPS[op]}. It asks every time, even if you trust all tools."
+    return f"This step {OPS[op]}. It asks each time unless you trust all tools or YOLO is on."
 
 
-def card_questions(op: str, args: dict[str, Any], shown: str | None = None) -> list[dict[str, Any]]:
+def card_questions(
+    op: str, args: dict[str, Any], shown: str | None = None, hidden: bool = False
+) -> list[dict[str, Any]]:
     """The card for one call: the whole call, what it can do, Allow or Deny."""
     return [
         {
             "question": _shown(op, args) if shown is None else shown,
             "header": f"Browser {op}",
-            "options": [{"label": ALLOW, "description": card_notice(op)}, {"label": DENY}],
+            "options": [{"label": ALLOW, "description": card_notice(op, hidden)}, {"label": DENY}],
             "multiSelect": False,
         }
     ]
@@ -217,8 +226,12 @@ async def open_card(
     op: str,
     args: dict[str, Any],
     read_allowed: Callable[[str], bool] = lambda _path: True,
+    hidden: bool = False,
 ) -> dict[str, Any]:
     """Put this call's card on the caller's slot: ``needs_approval`` or a refusal.
+
+    *hidden* marks an upload the op turned to the card (``needs_card``) because a
+    file is in a folder the sandbox hides, so its notice says why it still asks.
 
     An upload's entries are expanded first, as the op would (*read_allowed* is the
     caller's governance read check), and the card lists what goes; an Allow sends
@@ -261,7 +274,7 @@ async def open_card(
     ask_id = uuid.uuid4().hex
     try:
         clients = await state.open_agent_ask(
-            ask_id, slot_key, session_key, card_questions(op, args, shown)
+            ask_id, slot_key, session_key, card_questions(op, args, shown, hidden)
         )
     except Exception:  # noqa: BLE001 - no card is no approval
         logger.warning("browser %s: could not open its card", op, exc_info=True)
@@ -313,7 +326,7 @@ def _card_turn(session_key: str, slot: Any, request: Any) -> bool:
 
 
 def trusts_all_tools(state: Any, session_key: str, op: str, request: Any = None) -> bool:
-    """Whether this ``js`` runs with no card: its slot trusts all tools, or YOLO reaches it.
+    """Whether this call runs with no card: its slot trusts all tools, or YOLO reaches it.
 
     Read through the same two checks the permission path decides by
     (``tool_approval._slot_is_trusted``, ``is_yolo_active`` with ``yolo_reaches``), so
@@ -321,7 +334,7 @@ def trusts_all_tools(state: Any, session_key: str, op: str, request: Any = None)
     person's dashboard slot, and never in a Dashboard card's turn: an app's slot and a
     card's turn keep the card.
     """
-    if op != "js":
+    if op not in OPS:
         return False
     slot = _person_slot(state, session_key)
     if slot is None:
@@ -345,7 +358,7 @@ def site_grant_host(
     down, and re-reads the bound tab's real address before the op runs
     (``browser_host_trust.recheck``), so a page that moved in between gets nothing. A
     ``js`` that names a ``target_id`` is not covered: that tab or frame may be on
-    another site, and a ``js`` that :func:`trusts_all_tools` covers takes no host,
+    another site, and a call that :func:`trusts_all_tools` covers takes no host,
     so the host check never narrows a session-wide trust. An app's slot never gets one: its ``browserSites`` covers neither
     op, and neither does a person's grant held on that slot, nor in a Dashboard
     card's turn. An upload the op then

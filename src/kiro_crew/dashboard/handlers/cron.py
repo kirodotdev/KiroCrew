@@ -219,6 +219,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         validate_alert_after_failures,
         validate_auto_pause_after_failures,
     )
+    from kiro_crew.cron_service.removed_runs import end_removed_runs  # noqa: F401
     from kiro_crew.dashboard.chat_persistence import (  # noqa: F401
         _restore_dismissed_source_links,
     )
@@ -236,6 +237,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         restore_cron_turn_timeout,
         seed_minted_cron_tab,
         stored_cron_line,
+        take_stored_created_at,
     )
     from kiro_crew.dashboard.cron_note_ack import (  # noqa: F401
         cron_item_already_recorded,

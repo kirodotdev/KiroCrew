@@ -1475,6 +1475,126 @@ components:
             is not online and runs it when it is back. started and queued mean the same as in the App SDK''s wake.'
         usage:
           $ref: '#/components/schemas/BotWakeUsage'
+    ChatSummary:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - object
+      - instance
+      - title
+      - model
+      - parent_id
+      - conductor
+      - created_at
+      - last_turn_at
+      - last_activity_at
+      - status
+      - last_speaker
+      description: 'One of the user''s chats, metadata only: never a message, a preview, an option, a tool''s
+        label or input, a path or a file (amendment, 2026-12-06, proposed).'
+      properties:
+        id:
+          type: string
+          pattern: ^chat_[0-9a-f]{32}$
+          description: Opaque and the same for every caller and every grant, across restarts. It does not reverse
+            to the gateway's own key for the chat, and no route outside the chat list accepts it.
+        object:
+          const: chat
+        instance:
+          type: string
+          description: The Kiro Crew the chat runs on, as GET /v1/crew/info names it, an id from the list's instances.
+        title:
+          type:
+          - string
+          - 'null'
+          maxLength: 80
+          description: Redacted, then cut to 80 characters. Written from the chat's first messages, so it can repeat a
+            path, a name or an identifier from them. Null while the grant's chat_titles is off, and for a chat with
+            no title yet.
+        model:
+          type:
+          - string
+          - 'null'
+          description: The agent or Bot that runs the chat, as an id GET /v1/models lists to the owner; never the
+            LLM. Null when the chat runs an agent that list does not hold.
+        parent_id:
+          type:
+          - string
+          - 'null'
+          description: The id of the listed chat that opened this one; null for a top-level chat or a parent this
+            list does not show.
+        conductor:
+          type: boolean
+          description: True on a Crew Mode conductor.
+        created_at:
+          description: The live slot's creation time, including for a hydrated legacy chat; null when that time
+            is unavailable or invalid.
+          oneOf:
+          - $ref: '#/components/schemas/Timestamp'
+          - type: 'null'
+        last_turn_at:
+          oneOf:
+          - $ref: '#/components/schemas/Timestamp'
+          - type: 'null'
+        last_activity_at:
+          oneOf:
+          - $ref: '#/components/schemas/Timestamp'
+          - type: 'null'
+        status:
+          type: string
+          description: 'An open set; a client reads a value it does not know as idle. needs_approval: a tool call
+            waits for the user''s answer. needs_input: the agent asked a question. needs_choice: the agent''s
+            reply ends with options. running: a turn runs. idle: none of these. When more than one holds, the
+            first in this order.'
+          examples:
+          - needs_approval
+          - needs_input
+          - needs_choice
+          - running
+          - idle
+        last_speaker:
+          enum:
+          - user
+          - agent
+          - null
+          description: Who wrote the newest message of the chat's conversation; null before either did.
+    ChatInstance:
+      type: object
+      required:
+      - id
+      - display_name
+      - state
+      properties:
+        id:
+          type: string
+          description: The Kiro Crew's own id, as GET /v1/crew/info answers it.
+        display_name:
+          type:
+          - string
+          - 'null'
+          description: A name the owner knows the Kiro Crew by. Not served yet; always null.
+        state:
+          type: string
+          description: 'An open set: ok (read), unreachable, not_connected, peer_too_old. Only ok is sent yet.'
+    ChatList:
+      description: The whole filtered list, newest first by default. Paging is not supported in this version;
+        has_more is always false. first_id and last_id name the first and last returned chats, or null for an
+        empty list.
+      allOf:
+      - $ref: '#/components/schemas/ListEnvelope'
+      - type: object
+        required:
+        - instances
+        properties:
+          data:
+            type: array
+            items:
+              $ref: '#/components/schemas/ChatSummary'
+          instances:
+            type: array
+            items:
+              $ref: '#/components/schemas/ChatInstance'
     BotList:
       allOf:
       - $ref: '#/components/schemas/ListEnvelope'
@@ -2430,6 +2550,11 @@ components:
               type: array
               items:
                 type: string
+        chat_titles:
+          type:
+          - boolean
+          - 'null'
+          description: Whether this grant's chat rows carry titles; null without chats:list (amendment, 2026-12-06, proposed).
         status:
           enum:
           - active

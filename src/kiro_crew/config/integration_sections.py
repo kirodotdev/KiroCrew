@@ -763,7 +763,8 @@ class McpGatewayConfig:
             "Ceiling on MCP backend processes the broker is answerable for on this "
             "host -- pooled, private and the per-session exec a stub runs when the "
             "broker cannot serve it, charged identically. 0 (default) derives it "
-            "from available memory at broker start, never below max_backends.",
+            "from this machine's memory (total RAM, or a container's memory limit "
+            "when lower) at about 150 MB per backend, never below max_backends.",
             restart=True,
         ),
     )

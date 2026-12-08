@@ -20,7 +20,7 @@ import { chatSlotDetailPath } from '../../api/chatSlotPaths'
 import { asFrontRead } from '../../api/readGate'
 import type { ChatState } from './state'
 import { fetchSlotDetail, isUnsafeKey, safeKey } from './wire'
-import { deduplicateByMid, finalizePageStreaming, floorForGen, isDurableRow, olderHeadAbovePage, pageAnswersLocalPrompt, pageRegressesSupersededSteer, rowIdentities, preserveSettledMcpOauth, preserveSettledStopState, preserveSettledUpsertRows, queueAfterSupersededDrain, raiseChunkSeq, sameTranscript, serverRowCount, snapshotChunkGen, snapshotChunkSeq, tailNotInPage } from './transcript'
+import { deduplicateByMid, endsInRunningCall, finalizePageStreaming, floorForGen, isDurableRow, olderHeadAbovePage, pageAnswersLocalPrompt, pageRegressesSupersededSteer, rowIdentities, preserveSettledMcpOauth, preserveSettledStopState, preserveSettledUpsertRows, queueAfterSupersededDrain, raiseChunkSeq, sameTranscript, serverRowCount, snapshotChunkGen, snapshotChunkSeq, tailNotInPage } from './transcript'
 import { abortActiveOlderFetch, pagingCursorAfterKeptHead, slotCoverageShortfall, slotSwitchFetchLimit } from './paging'
 import { mergePreservedThinking, reinsertThinkingOrphans, type ThinkingAnchor } from './thinking'
 import { keepPendingCoordinatorApprovals } from './coordinatorApprovals'
@@ -844,7 +844,8 @@ export function addSlotSwitchCases(builder: ActionReducerMapBuilder<ChatState>):
       // nothing.
       const pagePredatesLiveSend = !running && (liveSends.length > 0 || liveRows.length > 0)
       if (!pagePredatesLiveSend) {
-        state.slotState = running ? 'streaming' : 'idle'
+        // The footer's stall watch reads `tool_running` to leave a call alone.
+        state.slotState = !running ? 'idle' : endsInRunningCall(next) ? 'tool_running' : 'streaming'
         if (running && !state.slotRunning) bumpRunEpoch(state, key)
         state.slotRunning = running
         state.slotStopping = action.payload.stopping ?? false

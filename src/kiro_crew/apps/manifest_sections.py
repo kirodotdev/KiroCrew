@@ -82,6 +82,12 @@ class CronEntry:
     # delay (up to 59 minutes on a daily job), for a job whose time the user
     # chose on purpose -- a report wanted ready at 06:50, not near 07:40.
     strict_schedule: bool = False
+    # Consecutive failed runs before the scheduler pauses the job (0..10000).
+    # None = the scheduler default of 5; 0 = never pause, for the one job an
+    # app cannot recover without, such as the job that re-arms its other jobs.
+    # A job that keeps failing past the default still backs off (5 minutes,
+    # doubling to an hour) until a run succeeds.
+    auto_pause_after_failures: int | None = None
     # Schedule-page folder NAME to file the job in (names, not ids: a manifest
     # is portable across installs, and folder ids are minted per-machine by the
     # dashboard). Resolved against existing folders at registration; a name
@@ -143,6 +149,8 @@ class CronEntry:
             d["timeout_secs"] = self.timeout_secs
         if self.strict_schedule:
             d["strict_schedule"] = True
+        if self.auto_pause_after_failures is not None:
+            d["auto_pause_after_failures"] = self.auto_pause_after_failures
         if not self.persistent_session:
             d["persistent_session"] = False
         if self.silent:
@@ -227,6 +235,16 @@ class CronEntry:
                 invalid.append(key)
             return False
 
+        def _int_or_none(key: str, v: Any) -> int | None:
+            # None is "not set", which 0 cannot be here: 0 turns the pause off.
+            # A float is refused rather than truncated, so 0.5 never reads as 0.
+            if v is None:
+                return None
+            if isinstance(v, bool) or not isinstance(v, int):
+                invalid.append(key)
+                return None
+            return v
+
         entry = cls(
             name=_str_or_empty(data.get("name")),
             every=_int_or_zero("every", data.get("every", 0)),
@@ -247,6 +265,9 @@ class CronEntry:
             persistent_session=bool(data.get("persistent_session", True)),
             silent=bool(data.get("silent", False)),
             strict_schedule=_bool_or_false("strict_schedule", data.get("strict_schedule")),
+            auto_pause_after_failures=_int_or_none(
+                "auto_pause_after_failures", data.get("auto_pause_after_failures")
+            ),
             # STRICT boolean: "enabled" gates whether a cron fires at all, so a
             # type slip (the string "false" is truthy) must not silently
             # re-enable a disabled-by-design cron. Non-boolean values are
@@ -561,6 +582,10 @@ class HooksConfig:
     #: Called with ``(ctx, event)`` when a browser tab the app's own agent opened
     #: finishes playing (``dashboard/handlers/browser_media_watch.py``).
     on_browser_media_ended: str = ""  # e.g. "backend.hooks:on_media_ended"
+    #: Called with ``(ctx, event)`` once, with the first automatic title of a session
+    #: one of the app's ``sessionCreateItems`` rows created
+    #: (``dashboard/app_title_notice.py``).
+    on_session_title_ready: str = ""  # e.g. "backend.hooks:on_title_ready"
 
     # Validation pattern: dotted identifiers separated by colon
     _HOOK_PATH_RE = re.compile(
@@ -570,7 +595,13 @@ class HooksConfig:
     def validate(self) -> list[str]:
         """Validate hook path formats. Returns list of errors."""
         errors: list[str] = []
-        for field_name in ("routes", "on_startup", "on_shutdown", "on_browser_media_ended"):
+        for field_name in (
+            "routes",
+            "on_startup",
+            "on_shutdown",
+            "on_browser_media_ended",
+            "on_session_title_ready",
+        ):
             value = getattr(self, field_name)
             if value and not self._HOOK_PATH_RE.match(value):
                 errors.append(
@@ -589,6 +620,8 @@ class HooksConfig:
             d["on_shutdown"] = self.on_shutdown
         if self.on_browser_media_ended:
             d["on_browser_media_ended"] = self.on_browser_media_ended
+        if self.on_session_title_ready:
+            d["on_session_title_ready"] = self.on_session_title_ready
         return d
 
     @classmethod
@@ -598,6 +631,7 @@ class HooksConfig:
             on_startup=str(data.get("on_startup", "")),
             on_shutdown=str(data.get("on_shutdown", "")),
             on_browser_media_ended=str(data.get("on_browser_media_ended", "")),
+            on_session_title_ready=str(data.get("on_session_title_ready", "")),
         )
 
 

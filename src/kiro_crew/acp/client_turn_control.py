@@ -181,7 +181,7 @@ GOOSE_TESTED_RANGE = ((1, 61, 0), (1, 62, 0))
 CODEX_ACP_TESTED_VERSION = "2.12.1"
 CODEX_ACP_TESTED_RANGE = ((2, 0, 0), (3, 0, 0))
 
-#: The pi-acp release the same lane pins (spawning pi 1.6.1), which the live pi captures
+#: The pi-acp release the same lane pins (spawning pi 1.7.0), which the live pi captures
 #: report. It is 0.0.x, where each patch can break, so the range is that release.
 PI_ACP_TESTED_VERSION = "0.0.35"
 PI_ACP_TESTED_RANGE = ((0, 0, 35), (0, 0, 36))

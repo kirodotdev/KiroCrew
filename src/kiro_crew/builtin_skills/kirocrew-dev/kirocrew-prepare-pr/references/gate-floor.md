@@ -155,6 +155,18 @@ vite. A missing install then fails with `Cannot find module` naming the path.
 Run `npm ci` in `website/` before `setup[]`: the Playwright step stops there
 when the install is missing.
 
+## An install older than the lockfile fails as if the branch broke it
+
+A worktree reused across rebases keeps the `website/node_modules` it was installed
+with. Once main adds or bumps a package, every website gate fails on an import that
+install cannot resolve, in files the branch never touched. So the first website gate
+is `scripts/check_website_install.py`. It compares the `node_modules/.package-lock.json`
+npm wrote with `website/package-lock.json`, package by package and version by version,
+and exits 2 naming the difference and `npm ci`. A locked optional package npm skipped
+on this platform is not a difference. `scripts/local-gate.py` runs the same check
+before it plans any frontend run. The check is a gate, not a setup step, so a runner
+that reads only `gates[]` still gets it, and it installs nothing.
+
 ## A diff-scoped gate without its base ref is a no-op that always passes
 
 Worse than a missing gate, because it looks enforced. `check_brand_name.py`

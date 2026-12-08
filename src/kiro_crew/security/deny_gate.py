@@ -680,7 +680,7 @@ def _self_protection_floor_hit(
     # git-publish anti-obfuscation branches.  Gating them on a row lookup was the
     # trap this replaces -- ``.get(rule_id)`` returning None fell through to
     # ``continue``, so deleting the row silently disabled the floor.
-    for rule_id, predicate in (
+    floors = (
         ("self-protection-restart", _argv._is_self_restart),
         ("self-protection-update", _argv._is_self_update),
         ("self-protection-gateway-restart", _argv._is_self_gateway_restart),
@@ -690,9 +690,13 @@ def _self_protection_floor_hit(
         ("self-protection-cloud", _argv._is_self_cloud_destructive),
         ("self-protection-skills-authority-retire", _argv._is_self_skills_authority_retire),
         ("self-protection-cron-remove", _argv._is_self_cron_remove),
-    ):
-        if predicate(lower):
-            return rule_id, None
+    )
+    # A Windows backslash path to the CLI (``.\kirocrew.exe restart``) is judged again with
+    # those backslashes read as ``/``, only once the line as written refused nothing.
+    for text in dict.fromkeys((lower, _argv._with_backslash_path_separators(lower))):
+        for rule_id, predicate in floors:
+            if predicate(text):
+                return rule_id, None
     return None
 
 

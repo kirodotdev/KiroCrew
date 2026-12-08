@@ -198,7 +198,7 @@ class TestApplyTrustFields:
             "trustRepository": "https://evil.example/spoof",
         }
         (out,) = registry._apply_trust_fields([entry])
-        assert out["trustRepository"] == "https://clone.example.test/Owner/App"
+        assert out["trustRepository"] == "https://clone.example.test/Owner/App.git"
 
     def test_clone_target_normalization_strips_userinfo_preserves_port_and_path(self):
         target = "HTTPS://User:SeCrEt@EXAMPLE.COM:08443/Owner/Repo.git/"
@@ -378,7 +378,7 @@ class TestApplyTrustFields:
 
         (out,) = registry._apply_trust_fields([entry])
 
-        assert out["trustRepository"] == "https://clone.example.test/Owner/App"
+        assert out["trustRepository"] == "https://clone.example.test/Owner/App.git"
         assert out["gitUrl"] == "HTTPS://Clone.Example.test/Owner/App.git"
         assert out["repo"] == "https://display.example.test/Owner/App"
         assert secret not in str(out)
@@ -474,7 +474,7 @@ class TestApplyTrustFields:
         )
 
         assert out["trustRepository"] == (
-            "https://clone.example.test/Owner/current-app"
+            "https://clone.example.test/Owner/current-app.git"
         )
 
     def test_local_installed_row_does_not_inherit_same_named_registry_target(self):
@@ -1005,7 +1005,7 @@ class TestCatalogAppsIncludesExternalRegistries:
         assert calls == [], "the seed already answers, so no fetch may be paid"
         assert "seeded-app" in rows
         assert rows["seeded-app"]["trustRepository"] == (
-            "https://clone.example.test/owner/seeded-app"
+            "https://clone.example.test/owner/seeded-app.git"
         )
 
 
@@ -1339,6 +1339,37 @@ class TestMergeManifestProjectsRegistryKeys:
         out = registry._merge_manifest(entry, manifest)
         assert "iconUrl" not in out
         assert "iconUrlDark" not in out
+
+
+class TestCatalogUpdateThatNeedsANewerKiroCrew:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("min_version", "offered"), [("0.16.0", False), ("0.15.0", True)])
+    async def test_the_listing_offers_only_an_update_this_kiro_crew_can_install(
+        self, monkeypatch, min_version, offered
+    ):
+        """The catalog publishes the new version's minimum beside its version, and
+        an update the install would refuse is not offered."""
+        monkeypatch.setattr("kiro_crew.__version__", "0.15.0-rc.6")
+        entry = {**_pinned_catalog_entry("ops-app"), "version": "0.2.5"}
+        entry["minKiroCrewVersion"] = min_version
+        monkeypatch.setattr(registry.official_catalog, "load_official_catalog", lambda: [entry])
+        seed = [{"name": "ops-app", "repo": entry["source"]["url"]}]
+        monkeypatch.setattr(registry, "_load_registry_file", lambda: seed)
+        installed = {"name": "ops-app", "version": "0.1.2", "enabled": True, "lifecycle": "gateway"}
+        monkeypatch.setattr(registry, "list_installed_apps", lambda: [installed])
+
+        async def _no_external():
+            return []
+
+        monkeypatch.setattr(registry, "_load_external_registries", _no_external)
+
+        rows = {r["name"]: r for r in await registry.list_catalog_apps()}
+        assert rows["ops-app"]["installed"] is True
+        assert rows["ops-app"]["updateAvailable"] is offered
+        # The update note reads the same field.
+        from kiro_crew.apps import update_notify
+
+        assert bool(update_notify._pending([rows["ops-app"]])) is offered
 
 
 class TestCatalogFailureNeverBreaksTheStore:

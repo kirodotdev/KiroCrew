@@ -362,17 +362,23 @@ def _settle_context_cap_seed(state: DashboardState, session_key: str) -> None:
 def _take_context_cap_seed(session_key: str) -> bool:
     """Whether the replay this cold start builds is a trim's seed."""
     trim = _CONTEXT_CAP_TRIMS.get(session_key)
-    if trim is None or not trim.seed_pending:
+    if trim is None:
+        return False
+    if not trim.seed_pending:
+        # A cold start after the seed was spent: the session the trim seeded is gone,
+        # and the one this starts is not the trim's, so it is neither damped nor measured.
+        _CONTEXT_CAP_TRIMS.pop(session_key, None)
         return False
     trim.seeded = True
     return True
 
 
 def _drop_context_cap_seed(session_key: str) -> None:
-    """A cold start a reset told to forget spends the trim's seed without building it."""
-    trim = _CONTEXT_CAP_TRIMS.get(session_key)
-    if trim is not None:
-        trim.seed_pending = False
+    """A cold start a reset told to forget spends the trim's seed without building it.
+
+    The session it starts holds no seed, so the trim is forgotten with it.
+    """
+    _CONTEXT_CAP_TRIMS.pop(session_key, None)
 
 
 async def _context_cap_seed_head(session_key: str, conversation_log: Any = None) -> str:

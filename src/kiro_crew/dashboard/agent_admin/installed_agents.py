@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         KiroCrewConfig,
         PendingEditBlocksSave,
         UnknownMemoryStore,
+        _close_member_thread_workers,
         _drained_to_thread,
         _get_config_lock,
         _name_would_be_masked,
@@ -398,6 +399,7 @@ async def _do_agents_sync(request: web.Request) -> web.Response:
                 for outcome, kind, _detail in leftovers:
                     if outcome == "failed":
                         logger.warning("sync: could not remove the %s of %r", kind, gone)
+                await _close_member_thread_workers(request.app.get("state"), gone, captured)
         try:
             _sel().log_api_access(
                 caller=request.get("user", "dashboard"),

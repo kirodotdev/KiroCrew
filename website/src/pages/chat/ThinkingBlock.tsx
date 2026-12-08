@@ -1,16 +1,19 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type WheelEvent } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { ChevronRight, Sparkles } from 'lucide-react'
+import { Check, ChevronRight, Copy, Sparkles, X } from 'lucide-react'
 import { useRowDisclosure, useRowScroll } from './rowDisclosure'
 import { ROW_PILL_BUTTON_CLASS, ROW_PILL_WRAPPER_CLASS, ROW_RAIL_CLASS } from './rowPill'
 import { useStreamIdle } from './ChatFooter'
 import { loadChatConfig } from './ChatSettings'
 import { useSmoothStream } from '../../hooks/useSmoothStream'
+import { AppendOnlyText } from '../../components/AppendOnlyText'
 import { useReasoningStartsExpanded } from '../../hooks/useToolCallsStartExpanded'
 import { followsAfterScroll, isAtTailEnd, tailPosition, type TailPosition } from './tailFollow'
 
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
+import { copyToClipboard } from '../../utils/clipboard'
+import ErrorNotice from '../../components/ErrorNotice'
 
 /** Newest slice of the reasoning kept for the one-line live preview. Bounded so
  *  a long trace does not put tens of kB of nowrap text in the DOM on every
@@ -22,6 +25,14 @@ const LIVE_TAIL_CHARS = 240
  *  there a late hand-off shows a redundant indicator, here a short window makes
  *  the line appear and vanish across the gap between two reasoning bursts. */
 const PREVIEW_IDLE_MS = 1200
+
+/** True while the reader holds a non-collapsed selection whose both ends lie
+ *  inside `el`. */
+function selectionHeldIn(el: HTMLElement): boolean {
+  const sel = window.getSelection()
+  if (!sel || sel.isCollapsed || !sel.anchorNode || !sel.focusNode) return false
+  return el.contains(sel.anchorNode) && el.contains(sel.focusNode)
+}
 
 /** The tail of the trace as a single line: whatever the model just wrote, with
  *  newlines collapsed so a multi-line thought still reads as one line. */
@@ -135,11 +146,14 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
   // as the subagent output pane in ActivityViewer.
   // useEffect is safe despite writing scroll position: the panel mounts inside an
   // AnimatePresence animating height in from 0, so there is no painted frame for
-  // a scrollTop-0 flash to land on.
+  // a scrollTop-0 flash to land on. A selection the reader holds inside the box
+  // pauses the pin so the selected text does not slide under the pointer; the
+  // latch itself is untouched, and the next chunk after the selection collapses
+  // follows again.
   useEffect(() => {
     if (!expanded || !streaming) return
     const el = bodyRef.current
-    if (el && autoScroll.current) {
+    if (el && autoScroll.current && !selectionHeldIn(el)) {
       el.scrollTop = el.scrollHeight
       lastPos.current = tailPosition(el)
       remember(el)
@@ -179,6 +193,30 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
       remember(el)
     }
   }, [remember])
+
+  // The Copy press's outcome, shown on its icon for 1.5s like the chat's other
+  // copy buttons. It copies `content`, the whole raw trace, never `shown`: the
+  // smoothing buffer trails the stream, and a press mid-stream takes what has
+  // arrived so far.
+  const [copyOutcome, setCopyOutcome] = useState<'idle' | 'ok' | 'failed'>('idle')
+  // A refused write is also reported through ErrorNotice under the header, as
+  // the chat's message rows do: the icon flip fades after 1.5s, the notice stays
+  // until dismissed or the next press settles.
+  const [copyFailed, setCopyFailed] = useState(false)
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current) }, [])
+  const copyReasoning = () => {
+    const flash = (ok: boolean) => {
+      setCopyOutcome(ok ? 'ok' : 'failed')
+      setCopyFailed(!ok)
+      if (copyTimer.current) clearTimeout(copyTimer.current)
+      copyTimer.current = setTimeout(() => setCopyOutcome('idle'), 1500)
+    }
+    copyToClipboard(content).then(flash, () => flash(false))
+  }
+  const copyLabel = copyOutcome === 'ok' ? i18nT('pages.chat.userMessage.copied')
+    : copyOutcome === 'failed' ? i18nT('pages.chat.userMessage.copy_failed')
+      : i18nT('pages.chat.userMessage.copy')
 
   if (!content) return null
 
@@ -247,7 +285,28 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
           >{tail}</span>
         )}
       </button>
+      {expanded && (
+        <button
+          type="button"
+          onClick={copyReasoning}
+          className="shrink-0 self-start mt-0.5 p-1 rounded text-muted hover:text-text transition-colors cursor-pointer bg-transparent border-none focus-ring-accent"
+          title={copyLabel}
+          aria-label={copyLabel}
+        >
+          {copyOutcome === 'ok' ? <Check size={14} className="text-ok" />
+            : copyOutcome === 'failed' ? <X size={14} className="text-danger" />
+              : <Copy size={14} />}
+        </button>
+      )}
       </div>
+      {/* No hand-off: ThinkingBlock also renders inside chat hosts (ChatEmbed, the
+          side chat) whose composer draft is unsent text a navigation would
+          discard (same ruling as the message rows). */}
+      <ErrorNotice
+        message={copyFailed ? i18nT('pages.settings.remoteCrewPanel.copy_failed') : null}
+        onDismiss={() => setCopyFailed(false)}
+        className="mt-1"
+      />
       <AnimatePresence initial={false}>
         {expanded && (
           <motion.div
@@ -273,12 +332,11 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
                   area end where the text does; the 12px font rides with it
                   because `ch` is measured in the element's own font. */}
               <div ref={bodyRef} onScroll={onBodyScroll} onWheel={onBodyWheel} data-testid="thinking-body" className="max-h-[360px] max-w-[65ch] overflow-auto text-[12px] leading-5">
-                <div
+                <AppendOnlyText
+                  text={shown}
                   className="py-1 text-muted whitespace-pre-wrap"
                   style={{ wordBreak: 'break-word' }}
-                >
-                  {shown}
-                </div>
+                />
               </div>
             </div>
           </motion.div>

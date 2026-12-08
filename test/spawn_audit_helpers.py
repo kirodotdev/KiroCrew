@@ -85,12 +85,13 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # the reply is one JSON line on stdout. No agent input reaches the spawn.
         "sandbox_pin_scan_child.py::scan_in_child",
         # Slot backfill child: this interpreter, -P, a fixed module; the home, slot and
-        # fold travel on stdin as one JSON object, never as argv. No agent input
+        # folds travel on stdin as one JSON object, never as argv. No agent input
         # reaches the spawn.
-        "crew_log/slot_backfill_child.py::backfill",
-        # Recall pool child: this interpreter, -P, a fixed module; jobs travel on its
-        # pipes as data, never as argv. No agent input reaches the spawn.
-        "recall_pool.py::_spawn",
+        "crew_log/slot_backfill_child.py::backfill_group",
+        # Recall pool child (both pools spawn through it): this interpreter, -P, a
+        # fixed module; jobs travel on its pipes as data, never as argv. No agent input
+        # reaches the spawn.
+        "recall_pool.py::spawn_child",
         # Page-cache read-ahead child: this interpreter, -I -c with a fixed program;
         # argv is a chunk size and the gateway's own database paths. stdio DEVNULL,
         # no shell or cwd. A child so closing its descriptors keeps our SQLite locks.

@@ -118,6 +118,8 @@ def post_compaction_parts(
     _tool_names_part = _tool_names.tool_names_block(provider_type)
     if _tool_names_part:
         parts.append(_tool_names_part)
+    from kiro_crew.config import load_memo
+
     # The reply-style block is session-start context too, and unlike
     # the skills index its loss is invisible: the model simply drifts
     # back to default-length prose. Re-read the CURRENT setting so a
@@ -125,7 +127,8 @@ def post_compaction_parts(
     # (config enum, no user text), so no payload scrub is needed.
     _prefs = (
         _sections._build_response_preferences_section(
-            ctx.KiroCrewConfig.load(), soul_voice=soul_voice
+            load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c),
+            soul_voice=soul_voice,
         )
         if _sections._response_preferences_apply(session_key or "", runtime_source)
         else ""
@@ -156,8 +159,11 @@ def post_compaction_parts(
         session_key=session_key,
     )
     if _inject:
-        _cfg = ctx.KiroCrewConfig.load()
-        lazy_skills = bool(getattr(_cfg.skills, "lazy_load", False))
+        lazy_skills = load_memo.memoized(
+            "context.compaction_lazy_skills",
+            ctx.KiroCrewConfig.load,
+            lambda config: bool(getattr(config.skills, "lazy_load", False)),
+        )
         caps = ctx._resolve_caps(model_window)
         required_skills, skills_ctx = _inclusion.skill_parts(
             builder, globs=_globs, project=project, caps=caps, lazy_skills=lazy_skills
@@ -285,7 +291,13 @@ def lessons_parts(
         exclude_keys=_pinned_keys,
     )
     if _lessons_ctx:
-        per_turn = ctx.KiroCrewConfig.load().memory.inject_lessons_per_turn
+        from kiro_crew.config import load_memo
+
+        per_turn = load_memo.memoized(
+            "context.lessons_per_turn",
+            ctx.KiroCrewConfig.load,
+            lambda config: config.memory.inject_lessons_per_turn,
+        )
         if session_key and per_turn != "off":
             # The block as sent: per-message lessons skip what it holds.
             builder._remember_startup_lessons(
@@ -369,7 +381,12 @@ def _reminders_send(
         return "", frozenset()
     kinds: frozenset[str] = frozenset()
     if not blocks_reads:
-        groups = ctx._config_scoped_groups(context_groups)
+        from kiro_crew.config import load_memo
+
+        groups = ctx._config_scoped_groups(
+            context_groups,
+            load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c),
+        )
         if _inclusion._group_included(groups, _inclusion.CONTEXT_GROUP_LESSONS):
             kinds |= pinned_memory.LESSON_KINDS
         if _inclusion._group_included(groups, _inclusion.CONTEXT_GROUP_MEMORY):
@@ -1006,7 +1023,11 @@ def interactive_guidance(
         # interactive surface.
         if ctx.has_dashboard_surface(session_key or "") and ctx._agent_includes_crew_context(agent):
             if not minimal_context:
-                current_config = ctx.live.snapshot() or ctx.KiroCrewConfig.load()
+                from kiro_crew.config import load_memo
+
+                current_config = ctx.live.snapshot() or load_memo.memoized(
+                    "context.config", ctx.KiroCrewConfig.load, lambda c: c
+                )
                 if current_config.dashboard.dynamic_dashboard_cards:
                     _interactive_guidance.append(
                         "\n\n(Automatic cards: At milestones, failures or human-only "

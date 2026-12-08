@@ -59,6 +59,9 @@ import { isRetractedSteerRow } from '../../../utils/invisibleText'
 import { isHiddenReplyAt } from '../../../app-sdk/turnPolicyBlock'
 import { isSystemNoticeRow } from '../../../lib/systemNotice'
 import { injectOpensTurn } from '../RecoveryCard'
+import { useStopPress } from '../../../chat-core/stop/useStopPress'
+import { sendEmbedStop } from '../../../app-sdk/embedStopTransport'
+import { apiErrorCode } from '../../../api/apiError'
 import { useMessageQuote } from '../../../chat-core/composer/useMessageQuote'
 import { revealComposerIn } from '../composerFocus'
 import type { MessageQuote } from '../../../chat-core/composer/messageQuote'
@@ -74,6 +77,7 @@ interface PeerSlot extends PeerModelFields, PeerAgentModeFields {
   key?: string; title?: string; running?: boolean; interrupted?: boolean; agent?: string; pending_approval_info?: PeerApproval | null
   // The peer's own turn state, drawn by the composer as it draws a local one.
   stopping?: boolean; stop_state?: ChatSlot['stop_state']; stop_declined?: boolean; compacting?: boolean; project?: string
+  turn?: number; turn_gen?: string
 }
 /** The slot detail, with the peer's own context meter reading. */
 interface PeerDetail { title?: string; running?: boolean; messages?: ChatMessage[]; queue?: unknown[]; context_pct?: number; context_used_tokens?: number; context_window_tokens?: number }
@@ -176,16 +180,32 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
       }, REFETCH_THROTTLE_MS)
     }
     const es = new EventSource(crewPeerUrl(instanceId, 'api/stream'))
-    es.onopen = () => setFeedLost(false)
+    // A feed that opens after a loss (any error, even one before its first open, or this
+    // effect re-run by the Retry button) missed frames nobody replays, so it reads the
+    // peer's slot and page again. A first open with no loss reads nothing extra.
+    let lost = feedGen > 0
+    es.onopen = () => {
+      setFeedLost(false)
+      if (lost) {
+        refreshDashboardReads(queryClient, slotKeyQ)
+        refreshDashboardReads(queryClient, detailKeyQ)
+      }
+    }
     // The proxy answers a down tunnel with JSON, which EventSource refuses
     // for good (CLOSED); a transient drop it retries by itself.
-    es.onerror = () => { if (es.readyState === EventSource.CLOSED) setFeedLost(true) }
+    es.onerror = () => {
+      lost = true
+      if (es.readyState === EventSource.CLOSED) setFeedLost(true)
+    }
     es.addEventListener('slots', (e: MessageEvent) => {
       try {
         const rows = JSON.parse(e.data) as PeerSlot[]
         const row = Array.isArray(rows) ? rows.find(s => s.key === key) : undefined
         if (row) {
           queryClient.setQueryData(slotKeyQ, row)
+          // A slot read in flight (a reopen's catch-up) began before this frame and
+          // would land over it, so the helper owes one more read after that one.
+          if (queryClient.isFetching({ queryKey: slotKeyQ, exact: true }) > 0) refreshDashboardReads(queryClient, slotKeyQ)
           refetch()
         }
       } catch { /* a malformed frame changes nothing */ }
@@ -335,9 +355,38 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   // When the crew cannot be reached, its last-known running state is stale:
   // stop the animation so the transcript does not contradict the notice.
   const displayRunning = running && !(action.error && isUnreachable(action.error))
+  // Stop runs the chat pane's and the embed's press protocol: the first press
+  // is the soft stop, held as an optimistic `soft_pending`, so a double-click
+  // inside the arming window stays one press. The peer hard-kills on any
+  // second press and drops its queue. The press goes through the embed's
+  // transport (same peer route, same reply mapping) over this window's action,
+  // so a failed press still lands in `action.error` and draws the notices.
+  const { mutateAsync: runAction } = action
+  // Whether the last stop got a reply: only then is its refusal this window's
+  // own notice to draw. A failed request already shows the action's notice.
+  const [stopReplied, setStopReplied] = useState(false)
+  const sendStop = useCallback((force: boolean) => sendEmbedStop({
+    // The transport names the route from the root; the peer proxy takes it relative.
+    post: <T,>(path: string, body?: unknown) => (runAction({ path: path.replace(/^\//, ''), body: body as object }) as Promise<T>)
+      .then((reply) => { setStopReplied(true); return reply }, (err: unknown) => {
+        setStopReplied(false)
+        // The proxy's "the crew did not answer" may come after the press reached
+        // the crew and armed its cancel: a press with no answer, so `lost`.
+        if (err instanceof ApiError && apiErrorCode(err) === 'proxy_peer_unreachable') throw new Error(err.message)
+        throw err
+      }),
+  }, key, force), [runAction, key])
+  // Scoped to the peer's turn, as the pane scopes it: a slot frame can miss
+  // the end of a stopped turn when the queue drain starts the next one.
+  const peerTurn = slotQ.data?.turn
+  const turnKey = typeof peerTurn === 'number' ? `${slotQ.data?.turn_gen ?? ''}:${peerTurn}` : undefined
+  const { stopState, stopDeclined, onStop, stopError, stopErrorDetail, dismissStopError } = useStopPress({
+    slotKey: crewWindowSlot(instanceId, key), busy: running, serverStopState: slotQ.data?.stop_state, sendStop,
+    turnScoped: true, turnKey, serverStopDeclined: !!slotQ.data?.stop_declined,
+  })
   autoSubmitRef.current = () => {
     const live = running && !rewindTs
-    send(!!busySteerFlag({ slotKey: crewWindowSlot(instanceId, key), busy: live, turnRunning: live, stopState: slotQ.data?.stop_state, jevAutoConsented: false }))
+    send(!!busySteerFlag({ slotKey: crewWindowSlot(instanceId, key), busy: live, turnRunning: live, stopState, jevAutoConsented: false }))
   }
   // Resume, as locally: only on a turn the peer itself calls interrupted,
   // and not while a refused rewind is held (Send retries that first).
@@ -627,7 +676,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
         </ReadOnlyCodeCtx.Provider>
         {/* The footer reads the peer's turn phase from `state` and its stop
             from `stopState`, the same two fields the local chat passes. */}
-        <ChatFooter admissionQueued={!!slotQ.data?.admission_queued} running={displayRunning && !approval?.request_id} stopping={!!slotQ.data?.stopping} state={slotQ.data?.compacting ? 'compacting' : ''} stopState={slotQ.data?.stop_state} lastRole={messages[messages.length - 1]?.role ?? ''} />
+        <ChatFooter admissionQueued={!!slotQ.data?.admission_queued} running={displayRunning && !approval?.request_id} stopping={!!slotQ.data?.stopping} state={slotQ.data?.compacting ? 'compacting' : ''} stopState={stopState} lastRole={messages[messages.length - 1]?.role ?? ''} />
         <div className="px-4 flex flex-col gap-3">
           {nativeApproval && <div className="text-muted mx-auto w-full" style={{ maxWidth: 'var(--mc-content-width, 900px)' }} data-testid="crew-window-approval-hint">{overrideCard ? i18nT('pages.chat.crewWindow.override_hint', { name }) : i18nT('pages.chat.crewWindow.approval_hint')}</div>}
           {approval?.request_id && !nativeApproval && (
@@ -685,6 +734,17 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
               message={errMessage(action.error)}
               onDismiss={() => action.reset()}
               footer={<Btn onClick={() => selectInstance(instanceId)}>{i18nT('pages.chat.crewWindow.open_crew_dashboard', { name })}</Btn>}
+            />
+          )}
+          {/* No hand-off: the composer below may hold an unsent draft. A
+              stop the crew answered with `ok: false` (no HTTP failure, so no
+              `action.error`) says here that nothing was stopped. */}
+          {stopError && stopReplied && (
+            <ErrorNotice
+              testId="crew-window-stop-error"
+              title={stopErrorDetail ? stopError : undefined}
+              message={stopErrorDetail || stopError}
+              onDismiss={dismissStopError}
             />
           )}
           {/* No hand-off: the composer below may hold an unsent draft. */}
@@ -748,7 +808,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
             value={rewindTs ? rewindText : draft}
             onChange={rewindTs ? editRewind : editDraft}
             onSend={() => send()}
-            onStop={() => action.mutate({ path: slotPath + '/stop' })}
+            onStop={onStop}
             isRunning={running}
             // Mid-turn the composer offers steer or queue, as locally.
             canSteer={running}
@@ -758,8 +818,8 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
             // draft would stay stashed and invite a duplicate send.
             promptStash={false}
             isQueued={!!slotQ.data?.stopping}
-            stopState={slotQ.data?.stop_state}
-            stopDeclined={!!slotQ.data?.stop_declined}
+            stopState={stopState}
+            stopDeclined={stopDeclined}
             compacting={!!slotQ.data?.compacting}
             continuable={continuable}
             continueIsRecovery

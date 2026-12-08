@@ -299,6 +299,7 @@ from kiro_crew.subagent_parts.delivery import (  # noqa: F401
     _AgingIdSet,
     _audit_ids,
     _injection_notice_outcome,
+    completion_notes,
     delivery_is_parked,
 )
 from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
@@ -435,6 +436,7 @@ from kiro_crew.subagent_parts.run_record import (  # noqa: F401
     _context_groups_field,
     _context_groups_of,
     _DoneFlag,
+    idle_since_activity,
     wait_done,
 )
 from kiro_crew.subagent_parts.spawn_allowlists import (  # noqa: F401

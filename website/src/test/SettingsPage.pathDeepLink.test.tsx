@@ -25,7 +25,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 // Stub the heavy panels — this test exercises the navigation chain, not panel
 // internals. ChannelsPanel renders REAL: it owns the SubNav under test.
-vi.mock('../pages/settings/OverviewPanel', () => ({ OverviewPanel: () => <div data-testid="overview-panel" /> }))
+// Overview's parts now render inside Usage (`only="usage"`) and About (`only="status"`); one stub per part says which mounted.
+vi.mock('../pages/OverviewPage', () => ({
+  default: ({ only }: { only?: string }) => <div data-testid={`overview-${only ?? 'all'}`} />,
+}))
 vi.mock('../pages/settings/MemoryPanel', () => ({ MemoryPanel: () => <div data-testid="memory-panel" /> }))
 vi.mock('../pages/settings/ChatPanel', () => ({ ChatPanel: () => <div data-testid="chat-panel" /> }))
 vi.mock('../pages/settings/DisplayPanel', () => ({ DisplayPanel: () => <div data-testid="display-panel" /> }))
@@ -71,7 +74,12 @@ vi.mock('../api/client', () => ({
   },
 }))
 
-vi.mock('../store', () => ({ useAppSelector: () => '1.0.0' }))
+// About renders real (an old Overview address lands there), and its gateway
+// update row reads the store at failure time.
+vi.mock('../store', () => ({
+  useAppSelector: () => '1.0.0',
+  useAppStore: () => ({ getState: () => ({ dashboard: { connected: true } }) }),
+}))
 
 // Form-factor control: each test sets these BEFORE render. `mobile` drives
 // SidePanelLayout's branch; `mockWidth` drives the SubNav's two-pane test.
@@ -136,11 +144,11 @@ describe('path deep link /settings/channels/slack — cold open', () => {
     expect(await screen.findByTestId('slack-panel')).toBeInTheDocument()
     expect(screen.getByRole('listbox', { name: 'Chat channels' })).toBeInTheDocument()
 
-    // Rail selection: the Channels tab carries the active tint, Overview
+    // Rail selection: the Channels tab carries the active tint, General
     // does not. (The rail rows are plain buttons; the SubNav's rows are
     // role="option", so the name query cannot cross-match them.)
     expect(screen.getByRole('button', { name: 'Messaging Channels' }).className).toContain('bg-accent-subtle')
-    expect(screen.getByRole('button', { name: 'Overview' }).className).not.toContain('bg-accent-subtle')
+    expect(screen.getByRole('button', { name: 'General' }).className).not.toContain('bg-accent-subtle')
 
     // SubNav selection: the path's segment[1] is the selected option.
     expect(screen.getByRole('option', { name: /Slack/ })).toHaveAttribute('aria-selected', 'true')
@@ -148,41 +156,59 @@ describe('path deep link /settings/channels/slack — cold open', () => {
   })
 })
 
-// An Overview drill-in (Usage, WakaTime) draws its own "‹ Overview" back row
-// and title, so the tab's "Overview" title, its subtitle and the mobile
+// A Usage drill-in (Usage, WakaTime) draws its own "‹ Usage" back row and
+// title, so the tab's "Usage" title, its subtitle and the mobile
 // "‹ Account & Settings" bar must not stack above it.
-describe('Overview drill-in owns the header', () => {
+describe('Usage drill-in owns the header', () => {
   for (const view of ['usage', 'wakatime']) {
-    it(`mobile: ?view=${view} shows no Overview title or second back bar`, async () => {
+    it(`mobile: ?view=${view} shows no Usage title or second back bar`, async () => {
       mobile = true
       mockWidth = 390
-      renderAt(`/settings/overview?view=${view}`)
-      expect(await screen.findByTestId('overview-panel')).toBeInTheDocument()
+      renderAt(`/settings/usage?view=${view}`)
+      expect(await screen.findByTestId('overview-usage')).toBeInTheDocument()
       expect(screen.queryByTestId('mobile-detail-header')).toBeNull()
       expect(screen.queryByRole('button', { name: /Account & Settings/ })).toBeNull()
     })
   }
 
-  it('wide: ?view=usage shows no Overview title above the drill-in', async () => {
+  it('wide: ?view=usage shows no Usage title above the drill-in', async () => {
     mobile = false
     mockWidth = 1000
-    renderAt('/settings/overview?view=usage')
-    expect(await screen.findByTestId('overview-panel')).toBeInTheDocument()
+    renderAt('/settings/usage?view=usage')
+    expect(await screen.findByTestId('overview-usage')).toBeInTheDocument()
     expect(screen.queryByTestId('side-panel-header')).toBeNull()
   })
 
-  it('the Overview root keeps its title', async () => {
+  it('the Usage root keeps its title', async () => {
     mobile = true
     mockWidth = 390
-    renderAt('/settings/overview')
-    expect(await screen.findByTestId('overview-panel')).toBeInTheDocument()
+    renderAt('/settings/usage')
+    expect(await screen.findByTestId('overview-usage')).toBeInTheDocument()
+    expect(screen.queryByTestId('overview-wakatime')).not.toBeInTheDocument()
     expect(screen.getByTestId('mobile-detail-header')).toBeInTheDocument()
+  })
+
+  it('an old Overview drill-in link lands on the Usage drill-in', async () => {
+    mobile = false
+    mockWidth = 1000
+    renderAt('/settings/overview?view=wakatime')
+    expect(await screen.findByTestId('overview-usage')).toBeInTheDocument()
+    expect(screen.getByTestId('where')).toHaveTextContent(/^\/settings\/usage\?view=wakatime$/)
+  })
+
+  it('the old Overview root lands on About, which shows the status', async () => {
+    mobile = false
+    mockWidth = 1000
+    renderAt('/settings/overview')
+    // About is a lazy chunk; its Suspense holds the status until it resolves.
+    expect(await screen.findByTestId('overview-status', {}, { timeout: 5000 })).toBeInTheDocument()
+    expect(screen.getByTestId('where')).toHaveTextContent(/^\/settings\/about$/)
   })
 })
 
 // Memory is its own Settings entry: inside Overview it was too hard to find.
 describe('Settings > Memory', () => {
-  it('is listed in the Settings rail next to Overview', async () => {
+  it('is listed in the Settings rail', async () => {
     mobile = false
     mockWidth = 1000
     renderAt('/settings/memory')
@@ -198,7 +224,7 @@ describe('Settings > Memory', () => {
     expect(await screen.findByTestId('memory-panel')).toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: /Account & Settings/ })).toHaveLength(1)
     expect(screen.getByTestId('mobile-detail-header')).toHaveTextContent('Memory')
-    expect(screen.queryByTestId('overview-panel')).toBeNull()
+    expect(screen.queryByTestId(/^overview-/)).toBeNull()
   })
 
   it('an old Overview link lands on Settings > Memory with the same store, focus and lesson', async () => {
@@ -207,7 +233,7 @@ describe('Settings > Memory', () => {
     renderAt('/settings/overview?view=memory&store=member-reviewer&focus=lessons&lesson=lesson.a1')
     expect(await screen.findByTestId('memory-panel')).toBeInTheDocument()
     expect(screen.getByTestId('where')).toHaveTextContent('/settings/memory?store=member-reviewer&focus=lessons&lesson=lesson.a1')
-    expect(screen.queryByTestId('overview-panel')).toBeNull()
+    expect(screen.queryByTestId(/^overview-/)).toBeNull()
   })
 
   it('the old Developer memory graph link opens the Graph tab', async () => {

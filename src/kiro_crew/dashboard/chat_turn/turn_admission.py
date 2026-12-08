@@ -19,7 +19,7 @@ from kiro_crew.dashboard.chat_utils import (
     slot_history_key,
     tighten_live_slot_memory_mode,
 )
-from kiro_crew.dashboard.crew_api_app_turn import grant_of
+from kiro_crew.dashboard.crew_api_app_turn import grant_of, runs_listed_bot
 from kiro_crew.dashboard.effort_overlay_mark import (
     effort_overlay_clear_kwargs,
     settle_effort_overlay_clear,
@@ -33,7 +33,7 @@ from kiro_crew.dashboard.state import durable_row_count
 from kiro_crew.llm_helpers import _billing_stats
 from kiro_crew.members import DM_SLOT_MODE, is_dispatchable_member_name, member_lifecycle
 from kiro_crew.platform import redact_log_via_context
-from kiro_crew.prompt_segments import SOURCE_USER, segments_of
+from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt, segments_of
 from kiro_crew.quick_prompts import QUICK_PROMPTS, user_quick_prompt
 from kiro_crew.session_context_scope import allocation_kwargs as _context_scope_allocation_kwargs
 
@@ -625,8 +625,11 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         return _Flow.END
     # An app's session never runs as a Bot, whichever route stamped the name and
     # whether or not a record already names it. Refused here, before the store is
-    # attached or a record is written.
-    if _refuse_app_bot_turn(slot, bindings):
+    # attached or a record is written. The one exception: a session of a local grant
+    # that may run this Bot.
+    if _refuse_app_bot_turn(
+        slot, bindings, granted=await runs_listed_bot(slot, bindings, loaded_cfg)
+    ):
         return _Flow.END
     # A local grant's session starts only on an engine that asks for every tool call.
     from kiro_crew.dashboard import crew_api_grant_engine as _grant_engine
@@ -1873,6 +1876,11 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         if _status == "ok":
             prompt_expanded = True
             turn.prompt_expanded = prompt_expanded
+            if isinstance(message, SegmentedPrompt):
+                # A package's prompt body: context, but the typed words.
+                turn._mention_typed_words = "".join(
+                    text for source, text in message.segments if source == SOURCE_USER
+                )
             sel().log_tool_invocation(
                 session_key=session_key,
                 agent=slot.agent or "kirocrew",

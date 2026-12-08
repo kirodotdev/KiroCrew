@@ -202,11 +202,11 @@ export function useArtifactDetailPageComments({
   const addDocComment = useCallback((text: string) => {
     // A DOCUMENT-level comment needs no text selection, so unlike the anchored
     // path it can be left on an empty document -- and it must still count as
-    postCommentMut.mutate({ text, scope: 'private' })
+    return postCommentMut.mutateAsync({ text, scope: 'private' }).then(() => true, () => false)
   }, [postCommentMut])
 
   const replyComment = useCallback((parentId: string, text: string) => {
-    replyCommentMut.mutate({ parentId, text })
+    return replyCommentMut.mutateAsync({ parentId, text }).then(() => true, () => false)
   }, [replyCommentMut])
 
   const resolveComment = useCallback((id: string) => { resolveCommentMut.mutate(id) }, [resolveCommentMut])
@@ -216,7 +216,7 @@ export function useArtifactDetailPageComments({
   const reopenComment = useCallback((id: string) => { reopenCommentMut.mutate(id) }, [reopenCommentMut])
 
   const removeComment = useCallback((id: string) => { removeCommentMut.mutate(id) }, [removeCommentMut])
-  const editComment = useCallback((id: string, text: string) => { editCommentMut.mutate({ id, text }) }, [editCommentMut])
+  const editComment = useCallback((id: string, text: string) => editCommentMut.mutateAsync({ id, text }).then(() => true, () => false), [editCommentMut])
 
   return {
     commentable, resolveSelectionAnchor, invalidateComments, commentActionError, setCommentActionError,

@@ -113,7 +113,13 @@ def _query(raw: Any) -> dict:
     The facet filters are part of the query, not of the list call, so a
     "select all matching" edit reaches exactly the rows the filtered list shows.
     """
-    if not isinstance(raw, dict) or set(raw) - {"q", "kind", "filters"}:
+    if not isinstance(raw, dict) or set(raw) - {"q", "kind", "filters", "meaning"}:
+        raise MemoryEditError("Invalid memory filter.")
+    # A box over a search by meaning (the graph's box): only a copy of the box takes it,
+    # resolved once to the ids the graph lights (memory_copy_source.plan).
+    if "meaning" in raw and (
+        raw["meaning"] is not True or not raw.get("q") or "box" not in (raw.get("filters") or {})
+    ):
         raise MemoryEditError("Invalid memory filter.")
     query, kind = raw.get("q", ""), raw.get("kind", "all")
     if (
@@ -131,17 +137,20 @@ def _query(raw: Any) -> dict:
     except memory_record_facets.FacetError as exc:
         raise MemoryEditError(str(exc)) from None
     result: dict[str, Any] = {"q": query.strip(), "kind": kind}
+    if raw.get("meaning") is True:
+        result["meaning"] = True
     if filters:
         result["filters"] = filters
     return result
 
 
-def _with_box(store: Any, filters: dict, q: str = "") -> dict:
+def _with_box(store: Any, filters: dict, q: str = "", *, meaning: bool = False) -> dict:
     """*filters* with a memory graph ``box`` resolved against *store*'s layout.
 
     With search words *q*, the box takes only the matches the graph lights
     (``memory_graph_selection.lit``), so the graph's count, the list it hands off
-    to and a copy of it name the same rows.
+    to and a copy of it name the same rows. With *meaning*, those are the matches
+    of the same words searched by meaning, as the graph lights them then.
     """
     if "box" not in filters:
         return filters
@@ -152,7 +161,12 @@ def _with_box(store: Any, filters: dict, q: str = "") -> dict:
     kinds = filters.get("box_kinds") or None
     # Read before the layout lock: a reader that holds the store's lock takes this
     # one, so the store's lock is never taken under it.
-    shown = memory_graph_selection.lit(graph, _word_matches(store, q), kinds) if q else None
+    scores = (
+        (matching_scores(store, {"q": q}, meaning=True)[0] if meaning else _word_matches(store, q))
+        if q
+        else None
+    )
+    shown = memory_graph_selection.lit(graph, scores, kinds) if scores is not None else None
     # Adoption and box resolution must use the same build.
     with graph._lock:
         if filters.get("box_layout") != graph.sidecar.revision():
@@ -289,6 +303,9 @@ def _rows(
 ):
     """Yield every record *query* matches, in ``kind, id`` order.
 
+    A query by meaning is not read here: a bulk edit acts on rows, and over a
+    meaning search the page lets a person pick only the rows it shows.
+
     *now* is the clock strength is read on; a caller that also refreshes cached
     summaries passes its own, so the list and its rows agree.
 
@@ -310,6 +327,8 @@ def _rows(
     and with no search term it skips its decoded value too, since nothing but the
     kind decides it. That keeps a page's cost near the page, not the store.
     """
+    if query.get("meaning"):
+        raise MemoryEditError("Invalid memory filter.")
     from kiro_crew.memory_record_metadata import get_record_metadata, record_identity_or_none
 
     # A UNION over the compatibility relations preserves both physical schemas.
@@ -739,31 +758,84 @@ def _cached_summaries(store: Any, base: dict) -> list[dict]:
     return everything
 
 
-def matching_scores(store: Any, query: dict) -> tuple[dict[str, float], bool]:
-    """The list's word-search matches, each fully lit on the memory graph.
+def matching_scores(
+    store: Any, query: dict, *, meaning: bool = False
+) -> tuple[dict[str, float], bool]:
+    """Every row :func:`list_records` lists for *query*, by id, with its score.
 
-    Use the same query, row matcher and filters as :func:`list_records` across
-    all pages. The graph has no meaning-mode control, so it must not add the
-    matches from the list's separate meaning search. Scores describe brightness
-    only; every word match scores 1 and the bool reports that meaning did not run.
-    Reads the cached light summaries, so no full record is built under the lock.
+    The same query, matcher, cut-off and filters as the list, across all pages,
+    so the memory graph lights exactly what the list shows in the same mode.
+    A word match scores 1; with *meaning*, a row scores its meaning ``match``.
+    The bool reports whether meaning ran.
+    Both modes read the cached light summaries, so no full record is built under the lock.
     """
     query = _query(query)
     if not query["q"]:
         raise MemoryEditError("Search needs search words.")
-    filters = _with_box(store, query.get("filters", {}), query["q"])
+    vector = _meaning_vector(store, query["q"]) if meaning else None
+    filters = _with_box(store, query.get("filters", {}), query["q"], meaning=meaning)
     with store._db_lock, _read_snapshot(store):
-        everything = _cached_summaries(store, {"q": query["q"], "kind": "all"})
+        everything = _cached_summaries(store, {"q": "" if meaning else query["q"], "kind": "all"})
         # The strength filter reads today's band, as the list does.
         memory_decay.refresh(everything, datetime.now(timezone.utc))
-        return {
-            summary["id"]: 1.0
-            for summary in everything
-            if (query["kind"] == "all" or summary["kind"] == query["kind"])
-            and memory_record_facets.matches(summary, filters)
-            and isinstance(summary["id"], str)
-            and summary["id"]
-        }, False
+        _strong, listed, _hidden = _listed(store, everything, vector, query, filters, weak=False)
+    ids = [s for s in listed if isinstance(s["id"], str) and s["id"]]
+    if not meaning:
+        return {s["id"]: 1.0 for s in ids}, False
+    return {s["id"]: s["match"] for s in ids}, True
+
+
+def _meaning_vector(store: Any, words: str) -> list[float]:
+    try:
+        # Model inference, outside the store lock.
+        return memory_record_meaning.embed_query(store, words)
+    except memory_record_meaning.MeaningUnavailable:
+        raise MemoryEditError(
+            "Search by meaning needs the embedding model, which is not ready. Search by words instead.",
+            code="meaning_unavailable",
+            status=409,
+        ) from None
+
+
+def _listed(
+    store: Any,
+    everything: list[dict],
+    vector: list[float] | None,
+    query: dict,
+    filters: dict,
+    *,
+    weak: bool,
+) -> tuple[list[dict], list[dict], int]:
+    """``(everything, listed, hidden)``: the rows of *everything* the list shows.
+
+    With a meaning *vector*, *everything* becomes scored copies, cut at
+    ``MEANING_CUTOFF`` unless *weak*, and *hidden* counts the listed kind's rows
+    the cut left out. Called inside the read snapshot.
+    """
+    hidden = 0
+    if vector is not None:
+        # Copies: these match scores answer this question, not the cached pass.
+        everything = [dict(summary) for summary in everything]
+        scores = memory_record_meaning.score_rows(store, vector)
+        for summary in everything:
+            summary["match"] = memory_record_meaning.summary_score(scores, summary)
+        if not weak:
+            strong = [s for s in everything if s["match"] >= memory_record_meaning.MEANING_CUTOFF]
+            hidden = sum(
+                1
+                for s in everything
+                if s["match"] < memory_record_meaning.MEANING_CUTOFF
+                and (query["kind"] == "all" or s["kind"] == query["kind"])
+                and memory_record_facets.matches(s, filters)
+            )
+            everything = strong
+    listed = [
+        summary
+        for summary in everything
+        if (query["kind"] == "all" or summary["kind"] == query["kind"])
+        and memory_record_facets.matches(summary, filters)
+    ]
+    return everything, listed, hidden
 
 
 def list_records(
@@ -802,15 +874,7 @@ def list_records(
     vector = None
     if meaning:
         sort, descending = "match", True
-        try:
-            # Model inference, outside the store lock.
-            vector = memory_record_meaning.embed_query(store, query["q"])
-        except memory_record_meaning.MeaningUnavailable:
-            raise MemoryEditError(
-                "Search by meaning needs the embedding model, which is not ready. Search by words instead.",
-                code="meaning_unavailable",
-                status=409,
-            ) from None
+        vector = _meaning_vector(store, query["q"])
     if sort is None and not facets:
         entries, total = [], 0
         # One snapshot, so a scan that switches to packed reads sees the rows it started on.
@@ -821,7 +885,7 @@ def list_records(
                     entries.append(row)
                 total += 1
         return {"entries": entries, "total": total, "has_more": total > offset + limit}
-    filters = _with_box(store, query.get("filters", {}), query.get("q") or "")
+    filters = _with_box(store, query.get("filters", {}), query.get("q") or "", meaning=meaning)
     with store._db_lock, _read_snapshot(store):
         # One light pass over every search match, then only the page is assembled.
         # Both passes read one snapshot, so a position names the same row in each.
@@ -831,31 +895,7 @@ def list_records(
         # A cached row ages without a write: its strength and band are read for now.
         now = datetime.now(timezone.utc)
         bands = memory_decay.refresh(everything, now)
-        hidden = 0
-        if vector is not None:
-            # Copies: these match scores answer this question, not the cached pass.
-            everything = [dict(summary) for summary in everything]
-            scores = memory_record_meaning.score_rows(store, vector)
-            for summary in everything:
-                summary["match"] = memory_record_meaning.summary_score(scores, summary)
-            if not weak:
-                strong = [
-                    s for s in everything if s["match"] >= memory_record_meaning.MEANING_CUTOFF
-                ]
-                hidden = sum(
-                    1
-                    for s in everything
-                    if s["match"] < memory_record_meaning.MEANING_CUTOFF
-                    and (query["kind"] == "all" or s["kind"] == query["kind"])
-                    and memory_record_facets.matches(s, filters)
-                )
-                everything = strong
-        listed = [
-            summary
-            for summary in everything
-            if (query["kind"] == "all" or summary["kind"] == query["kind"])
-            and memory_record_facets.matches(summary, filters)
-        ]
+        everything, listed, hidden = _listed(store, everything, vector, query, filters, weak=weak)
         if sort is not None:
             memory_record_facets.order(listed, sort, descending)
         window = listed[offset : offset + limit]

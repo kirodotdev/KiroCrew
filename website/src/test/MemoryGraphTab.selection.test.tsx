@@ -290,13 +290,24 @@ describe('the box selection: one clear, one writer', () => {
     expect(screen.queryByText(/99 selected/)).toBeNull()
   })
 
+  it('closes the opened detail on a page event only through its one closer', () => {
+    // A close written past `dropOpened` would skip the keep-while-editing rule and lose a typed draft.
+    const closes = tabSource.split('\n').filter(line => /setOpened\((null|o =>)/.test(line)).map(line => line.trim())
+    expect(closes).toEqual([
+      'setOpened(o => (o && !editingRef.current && drops(o) ? null : o))',
+      'useEscapeLayer(opened !== null, () => setOpened(null))',
+      'onClose={() => { editingRef.current = false; setOpened(null) }} onEditing={open => { editingRef.current = open }}',
+    ])
+  })
+
   it('writes the selection only through its one writer and its one clear', () => {
     // A reply that set the selection elsewhere would skip the generation check.
     const writes = tabSource.split('\n').filter(line => line.includes('setPicked('))
     expect(writes.map(line => line.trim())).toEqual(['setPicked(pick)', 'setSelectPending(false); setPicked(null); setBox(null)'])
-    expect(tabSource).toMatch(/const takeSelection = useCallback\(\(gen: number, pick: GraphBoxPick \| null\) => \{\n    if \(gen !== selectGen.current\) return false\n    setSelectPending\(false\)\n    setPicked\(pick\)/)
-    // The writer is the one place that compares a count's generation.
-    expect(tabSource.match(/[!=]==\s*selectGen\.current|selectGen\.current\s*[!=]==/g)).toHaveLength(1)
+    expect(tabSource).toMatch(/const takeSelection = useCallback\(\(gen: number, pick: GraphBoxPick \| null\) => \{\n    if \(!countIsCurrent\(gen\)\) return false\n    setSelectPending\(false\)\n    setPicked\(pick\)/)
+    // One place compares a count's generation; the writer and the newer-placement wait ask it.
+    expect(tabSource.match(/[!=]==\s*selectGen\.current|selectGen\.current\s*[!=]==/g)).toEqual(['=== selectGen.current'])
+    expect(tabSource).toContain('const countIsCurrent = useCallback((gen: number) => gen === selectGen.current, [])')
     expect(tabSource).toMatch(/const clearSelection = useCallback\(\(\) => \{\n    cancelGesture.current\?\.\(\)\n    selectGen.current\+\+\n    setSelectPending\(false\); setPicked\(null\); setBox\(null\)/)
   })
 })

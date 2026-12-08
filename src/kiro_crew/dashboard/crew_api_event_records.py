@@ -155,7 +155,7 @@ def _checked(raw: Any, conversation_id: str, after: int) -> dict[str, Any]:
 def _number_named(text: bytes) -> int:
     try:
         line = json.loads(text)
-        number = line[_GAP] if _GAP in line else line["seq"]
+        number = _number(line)
     except (ValueError, RecursionError, KeyError, TypeError):
         return 0
     return number if _is_int(number) else 0

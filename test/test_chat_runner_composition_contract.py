@@ -477,6 +477,7 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_attachment_meta",
         "_synthetic_payload",
         "_text_injected",
+        "_typed_beside_mention",
         "_replay",
         "_synthetic_recovery_turn",
         "_replays_completion",

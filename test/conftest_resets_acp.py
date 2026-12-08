@@ -68,6 +68,27 @@ def _isolate_kas_model_catalog_recording():
 
 
 @per_test_guard
+def _isolate_advertised_models_listener():
+    """Start each test with no ``model_registry`` advertised-models listener.
+
+    ``start_dashboard`` binds one to its own dashboard state's ``models_changed``
+    broadcast. Left set, a later test's model capture on the same worker would call
+    a dashboard that test never started. Only a module already imported holds it.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.model_registry")
+        if module is not None:
+            module._advertised_models_changed = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_kas_secret_storage_unknown_kind_warnings():
     """No unknown engine key kind warned about yet: ``kas_secret_storage`` warns once
     per kind per process, so leftover state silences the next test's WARNING."""

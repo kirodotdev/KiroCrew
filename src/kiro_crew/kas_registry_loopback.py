@@ -67,6 +67,22 @@ LOOPBACK_PORT = 5470
 LOOPBACK_HOST = "127.0.0.1"
 PATH_PREFIX = "/mcp/"
 
+#: What tells a registry-governed Kiro profile apart: the KAS start check's own
+#: failure with the mode off (``acp.session_handle_mcp._registry_filtered_message``).
+#: Every line that says how to turn the mode off locally carries it (the KAS chat
+#: notice, the projection's registry-mode warning, ``kirocrew doctor``), so no
+#: surface sends a governed user back to the start that check refuses. It sits
+#: outside the ACP layer so the doctor reads it without crossing the agent-SDK
+#: boundary.
+REGISTRY_GOVERNED_ANSWER = (
+    "Where KAS chats start, a chat started with registry mode off that fails at once, "
+    "naming Crew's servers as filtered by this account's MCP registry, is the host's "
+    "own answer that the profile is registry-governed, whatever the local sign-in "
+    "check says: registry mode belongs on there, and Crew's servers then run only "
+    "once the registry's catalog lists them (the enterprise MCP governance guide has "
+    "the entries)."
+)
+
 #: The request header a web entry carries its session token in. Not a secret on
 #: its own (the token also rides a stdio element's ``env``), so the site checks
 #: the caller's process as well.

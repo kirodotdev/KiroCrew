@@ -574,7 +574,7 @@ describe('CrewChatWindow', () => {
     renderWindow()
     await screen.findByRole('button', { name: 'Approve' })
     fireEvent.click(screen.getByRole('button', { name: 'Stop generation' }))
-    await waitFor(() => expect(posted()).toContainEqual(['api/chat/slots/k1/stop', undefined]))
+    await waitFor(() => expect(posted()).toContainEqual(['api/chat/slots/k1/stop', {}]))
   })
 
   // The header must never leak the internal slot key. An untitled session shows
@@ -1064,7 +1064,7 @@ describe('CrewChatWindow', () => {
     const es = FakeEventSource.all[0]
     act(() => es.emit('slots', [{ ...slotRow, running: true }]))
     fireEvent.click(await screen.findByRole('button', { name: 'Stop generation' }))
-    await waitFor(() => expect(posted()).toContainEqual(['api/chat/slots/k1/stop', undefined]))
+    await waitFor(() => expect(posted()).toContainEqual(['api/chat/slots/k1/stop', {}]))
   })
 
   it('keeps text typed while a send is still in flight', async () => {

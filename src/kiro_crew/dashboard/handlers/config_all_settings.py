@@ -190,9 +190,6 @@ _OWNING_PAGES: dict[str, dict[str, Any]] = {
     "agent.subagent_max_turns": {"tab": "agent"},
     "agent.max_subagents": {"tab": "agent"},
     "agent.subagent_auto_max": {"tab": "agent"},
-    # The Strands setup card, shown when Strands is the harness.
-    "agent.strands_provider": {"tab": "agent"},
-    "agent.strands_model": {"tab": "agent"},
     # Settings -> Developer -> Configuration.
     "agent.approval_mode": {"tab": "developer", "sub": "config"},
     "agent.sandbox": {"tab": "developer", "sub": "config"},
@@ -215,8 +212,8 @@ _OWNING_PAGES: dict[str, dict[str, Any]] = {
     "stt.dictation_panel": {"tab": "voice", "highlight": "voice.dictation-panel"},
     "stt.transcribe_region": {"tab": "voice", "highlight": "voice.aws-region-transcribe"},
     "stt.transcribe_profile": {"tab": "voice", "highlight": "voice.aws-profile-transcribe"},
-    # Settings -> Display, Computer Use, Remote Crew, Browser.
-    "dashboard.recent_tint_count": {"tab": "display"},
+    # Settings -> Chat -> Sessions (Session colors), Computer Use, Remote Crew, Browser.
+    "dashboard.recent_tint_count": {"tab": "chat", "sub": "sessions"},
     "computer_use.max_tree_nodes": {
         "tab": "computer-use",
         "highlight": "computer-use.max-tree-nodes",
@@ -233,7 +230,6 @@ _OWNING_PAGES: dict[str, dict[str, Any]] = {
         "tab": "computer-use",
         "highlight": "computer-use.show-cursor-motion",
     },
-    "instances.warm_set_cap": {"tab": "instances"},
     "instances.default_destination": {"tab": "instances"},
     "browser.credentials.enabled": {"tab": "browser"},
     "browser.credentials.domains": {"tab": "browser"},
@@ -266,29 +262,12 @@ _OWNING_PAGES: dict[str, dict[str, Any]] = {
     # and 0.5 hours. A generic 0 days would prune every past day's history.
     "memory.history_max_days": {"tab": "memory", "params": {"focus": "settings"}},
     "memory.history_idle_hours": {"tab": "memory", "params": {"focus": "settings"}},
-    # Settings -> Memory -> Failures: the repeated-failures card's toggle.
-    "memory.repeated_failures_notice": {"tab": "memory", "params": {"focus": "failures"}},
     # Settings -> Developer -> Logs: the level picker (POST /api/logs/level).
     "agent.log_level": {"tab": "developer", "sub": "logs"},
     # Settings -> Agent Harness, the KAS row's engine choice.
     "agent.kas_bundle": {"tab": "agent", "highlight": "agent.engine"},
     # Settings -> Developer -> Feature Previews.
-    "dashboard.crewmate_threads": {
-        "tab": "developer",
-        "sub": "feature-previews",
-        "highlight": "developer.reply-threads-on-bot-chat-messages",
-    },
     "decisions.bucket": {
-        "tab": "developer",
-        "sub": "feature-previews",
-        "highlight": "developer.decisions",
-    },
-    "decisions.nudge_wake.provider": {
-        "tab": "developer",
-        "sub": "feature-previews",
-        "highlight": "developer.decisions",
-    },
-    "decisions.nudge_wake.llm_model": {
         "tab": "developer",
         "sub": "feature-previews",
         "highlight": "developer.decisions",
@@ -478,7 +457,7 @@ def _dashboard_setting_ids() -> dict[str, str]:
 _THEME_ROUTE_SETTING_IDS = {
     "dashboard.theme_mode": "display.mode",
     "dashboard.translucent_panels": "display.translucent-panels",
-    "dashboard.language": "display.language",
+    "dashboard.language": "general.language",
 }
 
 

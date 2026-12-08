@@ -336,9 +336,52 @@ def _deep_merge(base: dict, override: dict) -> dict:
     return merged
 
 
-def _sel_hook_rejected(event: str, command: str, reason: str) -> None:
-    """Emit a SEL audit event when a user hook entry is rejected."""
+def _sel_hook_rejected(
+    event: str,
+    command: str,
+    reason: str,
+    *,
+    field: str | None = None,
+    value: str = "",
+    name: str = "",
+) -> None:
+    """Emit a SEL audit event when a user hook entry is rejected.
+
+    *field* names the part of a hook document that was refused and *value* what
+    it held, so a refused matcher is not written as ``command=``. With *field*
+    set, *command* and *name* identify the hook and are written only when known.
+    """
     try:
+        # redact-then-truncate on each value, through the context-aware
+        # shim: slicing a value raw could cut a credential at the
+        # boundary, and slicing after baseline-only redaction would still
+        # cut a companion-only token before the companion regexes see it.
+        # Redaction runs over the FULL value first, so no redactor ever
+        # sees a boundary-cut fragment.
+        #
+        # Per value, not over the interpolated field: ``event`` carries an
+        # author-supplied trigger at several call sites, so it needs the
+        # same pass, and one outer call would put the whole field behind a
+        # single substitution — losing the field's shape along with both
+        # values on a host whose policy cannot be composed.
+        #
+        # The non-raising spelling, because this is the argument to the
+        # audit call itself. The egress form re-raises when a policy cannot
+        # be composed, which would lose the whole rejection record — the
+        # one thing this function exists to write. What the log shim
+        # substitutes there is ``LOG_WITHHELD_PLACEHOLDER``, never the raw
+        # value: each withheld value is named as withheld, and the event
+        # type, operation, outcome and ``error`` reason are still written.
+        if field is None:
+            resources = f"event={redact_log(event)} command={redact_log(command)[:200]}"
+        else:
+            parts = [f"event={redact_log(event)}", f"field={field}"]
+            if name:
+                parts.append(f"name={redact_log(name)[:200]}")
+            if command:
+                parts.append(f"command={redact_log(command)[:200]}")
+            parts.append(f"value={redact_log(value)[:200]}")
+            resources = " ".join(parts)
         sel().log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],
@@ -349,27 +392,7 @@ def _sel_hook_rejected(event: str, command: str, reason: str) -> None:
                 source="cli",
                 operation="kiro_hooks_rejected",
                 outcome="rejected",
-                # redact-then-truncate on each value, through the context-aware
-                # shim: slicing ``command`` raw could cut a credential at the
-                # boundary, and slicing after baseline-only redaction would still
-                # cut a companion-only token before the companion regexes see it.
-                # Redaction runs over the FULL value first, so no redactor ever
-                # sees a boundary-cut fragment.
-                #
-                # Per value, not over the interpolated field: ``event`` carries an
-                # author-supplied trigger at several call sites, so it needs the
-                # same pass, and one outer call would put the whole field behind a
-                # single substitution — losing the field's shape along with both
-                # values on a host whose policy cannot be composed.
-                #
-                # The non-raising spelling, because this is the argument to the
-                # audit call itself. The egress form re-raises when a policy cannot
-                # be composed, which would lose the whole rejection record — the
-                # one thing this function exists to write. What the log shim
-                # substitutes there is ``LOG_WITHHELD_PLACEHOLDER``, never the raw
-                # value: each withheld value is named as withheld, and the event
-                # type, operation, outcome and ``error`` reason are still written.
-                resources=(f"event={redact_log(event)} command={redact_log(command)[:200]}"),
+                resources=resources,
                 error=reason,
             )
         )
