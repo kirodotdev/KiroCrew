@@ -18044,6 +18044,8 @@
         "notify_min_turn_description": "Salta la notifica per un turno che finisce prima di questo tempo, così le risposte rapide non ti disturbano. Un turno che si ferma per farti una domanda o che fallisce notifica comunque.",
         "notify_min_turn_every": "Ogni turno",
         "notify_min_turn_longer_than": "Più di {{duration}}",
+        "quiet_worker_chats": "Silenzia le chat aperte da Bot e attività pianificate",
+        "quiet_worker_chats_description": "Le chat aperte da Bot e attività pianificate non emettono suoni e non mostrano notifiche desktop in questo browser. Continuano a comparire nella campanella e nel banner dell’app. Una domanda, un turno non riuscito o un’approvazione di uno strumento da quelle chat ti avvisa comunque. Le notifiche push non cambiano.",
         "transport_unavailable": "non disponibile",
         "unread_only_when_done_or_waiting": "Segna le sessioni come non lette solo quando hanno bisogno di te",
         "unread_only_when_done_or_waiting_description": "Una sessione in background viene segnata come non letta quando il suo agente finisce o aspetta la tua risposta, non a ogni nuovo messaggio.",

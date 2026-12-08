@@ -17598,6 +17598,8 @@
         "notify_min_turn_description": "Überspringt die Benachrichtigung, wenn ein Durchlauf schneller fertig ist, damit kurze Antworten dich nicht stören. Ein Durchlauf, der dir eine Frage stellt oder fehlschlägt, meldet sich trotzdem.",
         "notify_min_turn_every": "Jeder Durchlauf",
         "notify_min_turn_longer_than": "Länger als {{duration}}",
+        "quiet_worker_chats": "Chats von Bots und geplanten Jobs stumm schalten",
+        "quiet_worker_chats_description": "Chats, die Bots und geplante Jobs öffnen, geben in diesem Browser keinen Ton aus und zeigen keine Desktop-Benachrichtigung. In der Glocke und im Banner in der App erscheinen sie weiterhin. Eine Frage, ein fehlgeschlagener Durchlauf oder eine Tool-Freigabe von dort meldet sich trotzdem. Push-Benachrichtigungen sind davon nicht betroffen.",
         "transport_unavailable": "nicht verfügbar",
         "unread_only_when_done_or_waiting": "Sitzungen nur als ungelesen markieren, wenn sie dich brauchen",
         "unread_only_when_done_or_waiting_description": "Eine Sitzung im Hintergrund wird erst als ungelesen markiert, wenn ihr Agent fertig ist oder auf deine Antwort wartet, nicht bei jeder neuen Nachricht.",

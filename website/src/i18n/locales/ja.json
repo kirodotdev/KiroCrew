@@ -17152,6 +17152,8 @@
         "notify_min_turn_description": "この時間より早く終わったターンの通知を省き、短い返信で通知が鳴らないようにします。質問のために止まったターンや失敗したターンは、引き続き通知されます。",
         "notify_min_turn_every": "すべてのターン",
         "notify_min_turn_longer_than": "{{duration}}より長いとき",
+        "quiet_worker_chats": "Bot とスケジュールされたジョブが開いたチャットを静かにする",
+        "quiet_worker_chats_description": "Bot とスケジュールされたジョブが開いたチャットは、このブラウザーで音を鳴らさず、デスクトップ通知も表示しません。ベルとアプリ内のバナーには引き続き表示されます。そのチャットからの質問、失敗したターン、ツールの承認は引き続き知らせます。プッシュ通知には影響しません。",
         "transport_unavailable": "利用不可",
         "unread_only_when_done_or_waiting": "対応が必要なときだけセッションを未読にする",
         "unread_only_when_done_or_waiting_description": "バックグラウンドのセッションは、新しいメッセージのたびではなく、エージェントが完了したときや回答を待っているときだけ未読になります。",

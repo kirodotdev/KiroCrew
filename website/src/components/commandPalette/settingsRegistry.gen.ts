@@ -3866,6 +3866,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "notifications.silence-chats-opened-by-bots-and-scheduled-jobs",
+    "label": "Silence chats opened by Bots and scheduled jobs",
+    "labelKey": "pages.settings.notificationsPanel.quiet_worker_chats",
+    "description": "Chats that Bots and scheduled jobs open make no sound and raise no desktop notification in this browser. They still show in the bell and the in-app banner. A question, a failed turn or a tool approval from one still alerts you. Push notifications are not affected.",
+    "tab": "notifications",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "alerts"
+    }
+  },
+  {
     "id": "notifications.sound-category-skills",
     "params": {
       "sub": "percategory"
