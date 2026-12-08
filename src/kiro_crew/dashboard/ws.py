@@ -355,8 +355,9 @@ def build_subagent_snapshot(a: Any, *, now: float | None = None) -> dict:
 
     It is computed at replay time rather than replaying the original transition
     value: by reconnect the agent has usually been idle longer than it was when
-    flagged, and ``last_activity`` is already the field the reaper itself
-    measures. Clamped at 0 so a clock adjustment cannot produce a negative span.
+    flagged. It reads the reaper's own clock (``idle_since_activity``), so a
+    host sleep is not replayed as silence and the span matches the live event.
+    Clamped at 0 so a clock adjustment cannot produce a negative span.
 
     The key is OMITTED entirely when the agent is not stalled, so a client
     cannot attach an idle span to a healthy row — the reducer pairs the span
@@ -398,7 +399,9 @@ def build_subagent_snapshot(a: Any, *, now: float | None = None) -> dict:
     if isinstance(_bid, str) and _bid:
         data["batch_id"] = _bid
     if a.stalled:
-        data["idle_secs"] = max(0, int(ts - a.last_activity))
+        from kiro_crew.subagent import idle_since_activity
+
+        data["idle_secs"] = max(0, int(idle_since_activity(a, ts, time.monotonic())))
     data["started"] = a.started
     return data
 
