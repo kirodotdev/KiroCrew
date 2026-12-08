@@ -502,7 +502,10 @@ Out-of-band lanes that never gate a PR:
   Contributor-facing half: [CONTRIBUTING.md](../../CONTRIBUTING.md).
 - **Maintenance:** `ship-report.yml` (a scheduled Slack summary),
   `test-durations.yml` (re-measures `.test_durations`, which no sharding lane reads
-  any more, and opens a PR with the update), `issue-triage.yml`
+  any more, and opens a PR with the update), `shard-pin-refresh.yml` (a weekly
+  cron replans the Linux and the Windows shard pin and weights files from recent
+  pull-request runs and opens a PR only when a platform's checked-in pins are
+  past its bar; the rules are `scripts/ci_file_shard_pins_refresh.py`'s), `issue-triage.yml`
   (a model picks `type:` / `area:` / `platform:` labels from the repository's own
   live label set, because keyword rules mislabel often enough to be worse than no
   label), `issue-summary.yml` (a second, deliberately separate lane posts ONE
@@ -558,12 +561,15 @@ Out-of-band lanes that never gate a PR:
   the branch is enough. The push happens first either way, so a refusal is a
   handoff, not a loss: the job stays green and files/updates one issue titled
   "Add Contributor needs a human to open the contributors PR" carrying the compare
-  link. The same limitation applies to every workflow here that opens a PR
-  (`test-durations.yml`, `memory-benchmark.yml`), which carry the same guard in a
-  lighter form: they emit a `::notice::` with the compare link and exit 0 rather
-  than filing an issue, because their branches are regenerated on the next
-  scheduled run and so do not need a durable tracker. Any create failure that is
-  NOT that refusal still fails the job in all three.
+  link. `shard-pin-refresh.yml` does the same with its own issue, "Shard Pin
+  Refresh needs a person to open its pull request": it pushes only when the pins
+  are past its bar, so an unopened branch is drift nobody is told about. The
+  other workflows here that open a PR (`test-durations.yml`,
+  `memory-benchmark.yml`) carry the same guard in a lighter form: they emit a
+  `::notice::` with the compare link and exit 0 rather than filing an issue,
+  because their branches are regenerated on the next scheduled run and so do not
+  need a durable tracker. Any create failure that is NOT that refusal still fails
+  the job in all four.
   `test/test_workflow_pr_create_handoff.py` holds them in step and fails a new
   `gh pr create` step that skips the guard.
 - **Deferred-finding follow-through:** `disposition-deferral-check.yml` runs on
@@ -654,8 +660,9 @@ that names the rate limit as CI infrastructure, not the code under test. It
 retries nothing and reports nothing for the action it guards. A job runs it
 before the action. Where the action can be run again in the same job, the job
 runs it once more after a failed attempt: `waited` means the pool was spent and
-has reset, `ready` means quota remained and the fixed pause applies. Two jobs
-use it, both with a floor of 100 requests and a 30-minute budget:
+has reset, `ready` means quota remained and the fixed pause applies. CodeQL and
+the Dependency License Gate use it with a floor of 100 requests and a 30-minute
+budget, and PR Readiness with a floor of 100 and a 15-minute budget:
 
 - **CodeQL** (`codeql.yml`). Two requests fail this job on a spent pool, and
   each is handled where it is made.
@@ -698,6 +705,17 @@ use it, both with a floor of 100 requests and a 30-minute budget:
   A retry that did read the dependency graph and reported a license it does
   not accept (its `invalid-license-changes` output) is the action's license
   verdict whatever the pool reads by then.
+- **PR Readiness** (`pr-readiness.yml`). It installs the action with
+  `wrap-gh: "false"`, which puts only `gh-rate-limit-wait` on PATH, and a
+  15-minute budget inside its 20-minute timeout, and runs `gh-rate-limit-wait
+  100` once, before its first read. Every page a verdict is built from is then
+  read after the wait, so no status is built from a read older than the wait:
+  one could otherwise land over a newer run's verdict. Nothing later waits. A
+  pool that empties during the run fails that read as before, and a reset past
+  the budget prints the `::error::` and the run goes on to publish the
+  non-terminal "could not be evaluated" verdict. A `workflow_run:
+  in_progress` run skips the wait: its merge-guard hold has to replace a
+  stale `success` while the re-run lane runs.
 
 What this does not cover: a pool that empties between the wait and the action's
 own request still fails that attempt (the CodeQL job then fails as before; the
@@ -883,12 +901,18 @@ Turning selection off on them is safe.
   watcher's main-red issue was open and named its file when the row was
   recorded (`main_red`); the file failed on another branch within three days
   (`shared`); another branch failed the file and passed it on a rerun within 14
-  days (`flake`); or a main-red issue the watcher wrote named the file while the
-  run was created, open or closed since (`from_main`). The last two are decided
-  at report time by `scripts/ci_test_selection_ledger_causes.py`, from the
-  ledger and from `notes.jsonl`, where each pass writes the spans of the
-  main-red issues it listed in its one issues request. A rerun on the failure's
-  own branch is no flake, and notes that do not read as notes label nothing. A
+  days, or, of a Windows failure, the shard retry passed a test of its file on
+  another branch at another head within 14 days (`flake`); or a main-red issue
+  the watcher wrote named the file while the run was created, open or closed
+  since (`from_main`). The last two are decided at report time by
+  `scripts/ci_test_selection_ledger_causes.py`, from the ledger and from
+  `notes.jsonl`, where each pass writes the spans of the main-red issues it
+  listed in its one issues request. Before the pass reads, the night script
+  writes each restored `retries.jsonl` row that passed its retry there as a
+  `retried` note, kept 90 days like a span where the rows are kept seven, so a
+  flake stays one after its record is gone. A rerun or a retry on the failure's
+  own branch, or a retry at its head or on a fork, is no flake, a retry clears
+  no Linux failure, and notes that do not read as notes label nothing. A
   poisoned shard's rows stay in the ledger and are no evidence that their files
   fail elsewhere, and the summary's miss tables and Windows-only failure count
   show the shard as one event. A Windows miss that stays counted, was never
@@ -1115,7 +1139,7 @@ A listed triple passes; an unlisted one fails.
 | `table-row-merge` | Two index rows glued onto one physical line. Both links resolve, so every link-graph check stays green while the table renders one row short and a file loses its entry |
 | `code-coupled-completeness` | A packaged doc named in a string literal under `website/src` and absent from `CODE_COUPLED_DOCS`. An unrecorded coupling can be renamed apart silently |
 | `dead-identifier` | A backticked identifier absent from every first-party code tree. **Report-only** unless `--strict-identifiers`, because the class mixes real rot with names the repo cannot adjudicate |
-| `anchor-exists` | A link written under `docs/` whose `#fragment` names no anchor in its markdown target: no heading slugs to it (GitHub's rule, repeats numbered `-1`, `-2`) and no tag carries it as an `id` or `name`. The file resolves, so the broken-link check stays green while the reader lands at the top of the page. Point the link at the heading's real slug, or put an `<a id>` where it should land |
+| `anchor-exists` | A link in any scanned doc or entry point (`AGENTS.md`, `website/AGENTS.md`, `CONTRIBUTING.md`, ...) whose `#fragment` names no anchor in its markdown target: no heading slugs to it (GitHub's rule, repeats numbered `-1`, `-2`) and no tag carries it as an `id` or `name`. The file resolves, so the broken-link check stays green while the reader lands at the top of the page. Point the link at the heading's real slug, or put an `<a id>` where it should land |
 
 Three checks skip a doc whose genre names things that do not exist yet
 (`docs/request-for-change/`, which carries the plans, and `docs/task-specs/`):
@@ -3989,8 +4013,9 @@ run came from a `code-review.yml` that still hears `edited`, so it counts.
   tuple, and a bare `bool()` on an operator-editable boolean opt-out field
   (`bool("false")` is truthy, which would silently disable every protection).
   Advisory warnings, which never fail: unsanitized `dangerouslySetInnerHTML`,
-  hardcoded Tailwind colors, new CSS `@keyframes`, sub-10px text.
-- **`inclusive-language`** runs a SHA-pinned `woke` (`WOKE_VERSION`, fetched through `get-woke`) over added lines only, failing on `(error)` severity findings; grepping the terms in `.woke.yml` is NOT equivalent to the gate, and an intentional term is exempted with `# wokeignore:rule=<term>` **on the offending line itself** — `woke` matches per line, so a marker on its own line exempts nothing and leaves the gate red (see the markers beside `master_fd` in `dashboard/handlers/terminal.py`). <!-- wokeignore:rule=master --> Legacy violations are burned down separately; this stops
+  hardcoded Tailwind colors, sub-10px text. A new CSS `@keyframes` fails the
+  website suite instead (`website/src/test/cssKeyframesRatchet.test.ts`).
+- **`inclusive-language`** runs a SHA-pinned `woke` (`WOKE_VERSION`, fetched through `get-woke`) over added lines only, read by `.github/scripts/added-text-lines.sh` (a file marked `-diff` or `binary` in `.gitattributes` is still read; only a file whose content is binary is left out), failing on `(error)` severity findings; grepping the terms in `.woke.yml` is NOT equivalent to the gate, and an intentional term is exempted with `# wokeignore:rule=<term>` **on the offending line itself** — `woke` matches per line, so a marker on its own line exempts nothing and leaves the gate red (see the markers beside `master_fd` in `dashboard/handlers/terminal.py`). <!-- wokeignore:rule=master --> Legacy violations are burned down separately; this stops
   new ones.
 - **`sast`** runs a pinned Semgrep (`semgrep==1.78.0`, installed with pip on the
   runner, no job container) on the CodeBuild fleet for eligible same-repo PRs and
@@ -4041,7 +4066,9 @@ ref; see app-kit-platform.md § Former built-in adoption). The same step holds a
 that adds or changes a pin row to a `Wheel-copy base: <name>@<sha>` line per changed
 row, naming the core commit the pinned app-repo commit was ported from, and fails it
 while that app's non-test wheel copy at the base tip differs from the one at the
-base; a row whose app ships no wheel copy at the base tip needs no line. The base tip is the one at the PR's last event: nothing re-runs the check when
+base; a row whose app ships no wheel copy at the base tip needs no line. A non-test
+file the PR adds under a tree whose row carries `deletedCopy` fails whatever the body
+names while the base tip holds no copy in that tree: a deleted copy is never re-added. The base tip is the one at the PR's last event: nothing re-runs the check when
 main moves, so whoever approves a pin PR edits its body (or pushes) right before
 approving, which re-runs it against the current tip. Last, a
   `fix`/`revert` PR is checked for a `## Sibling sweep` section listing the other
@@ -5848,7 +5875,8 @@ Two subtleties:
   record newer than the verdict is always read.
 
   One pending is re-fired without check evidence: a re-check hold (`readiness check(s)
-  changed since evaluation; re-checking <lane>`) on a head whose check-runs the scan
+  changed since evaluation; re-checking <lane>`, from the hold step followed by
+  `; N check(s) still running`) on a head whose check-runs the scan
   counts have all completed, once it is `STALE_MINUTES` old. The hold counts on its lane's
   completion arriving as evidence, and it can miss it: the hold step may run minutes after its
   `in_progress` event, after the lane's check-runs finished but before its workflow run
@@ -5935,8 +5963,12 @@ Two subtleties:
   event. A lane that has since completed gets no hold: its completion is the sweep's
   evidence, and a hold written now would stamp the status newer than that completion and
   push it below the evidence floor with no later event left to lift it. A lane still
-  running gets `pending`, written unconditionally, and the run does nothing else -- three
-  requests in all, no evaluation. Reading the STATUS first would reopen the stale-success
+  running gets `pending`, written unconditionally, and the run does nothing else -- five
+  requests in all, no evaluation. Two of them count the head's running check-runs
+  (`in_progress` and `queued`, one attempt each, 15 s cap), and the hold's text ends
+  `; N check(s) still running`, because it replaces a verdict that may have listed every
+  pending check and stands until the sweep's next recompute. A count it cannot read, or
+  a count of 0, leaves the number out. Reading the STATUS first would reopen the stale-success
   window the publish step's POST comment records three guards failing to close; a pending
   over a pending only moves the stamp, and a pending over a failure blocks the merge just
   the same. An unreadable run holds anyway, stamped `[read-failed]`, so the sweep's

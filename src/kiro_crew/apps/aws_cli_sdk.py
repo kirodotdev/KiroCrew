@@ -39,7 +39,9 @@ install. So this seam (App Kit level 33):
   so a disable or a withdrawal during the probe refuses. An account that moved
   withdraws the grant, as
   ``aws_consent.authorize`` does. The grant itself is written only by the owner-gated
-  consent handler.
+  consent handler. A call whose entry admits ``--expected-bucket-owner`` (and
+  ``--expected-source-bucket-owner``) must pass it as the ticket's account
+  (:data:`BUCKET_OWNER_REQUIRED`), so S3 refuses a bucket name another account holds.
 * hardens a bucket only right after creating it (App Kit level 51, ruling D18 A). The
   four bucket-hardening puts stay off the table; :meth:`AwsCliSDK.harden_bucket` runs
   them, and versioning before them, with parameters the gateway sets itself
@@ -55,8 +57,8 @@ The CLI's stdout and stderr go through the gateway's credential redactor before 
 reads them, but for ``s3 presign``'s stdout, which is the signed share link the app asked
 for. Every refusal raises :class:`AwsCliRefused` (``authorize`` answers ``None``) and
 writes one Security Event Log denial row, and every admitted call (a CLI run, a staging
-directory, a ticket, an identity probe) writes one allowed row naming only the operation
-and the profile, never the arguments, both with the
+directory, a ticket, an identity probe) writes one allowed row naming only the operation,
+the profile and any ``--bucket``, never the other arguments, both with the
 app as the caller (``app:<name>``) and source ``app_context``. Nothing here names an app.
 """
 
@@ -66,6 +68,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 import stat
 import threading
 import time
@@ -114,6 +117,9 @@ CREATE_BUCKET_ENTRY = "s3api create-bucket"
 HARDEN_WINDOW_SECS = 300.0
 #: The longest bucket name S3 creates.
 MAX_BUCKET_CHARS = 63
+#: An S3 bucket name, the only ``--bucket`` an audit row names: an app's own value
+#: never adds a ``key=value`` token of its own to the row.
+BUCKET_NAME_RE = re.compile(r"[a-z0-9][a-z0-9.-]{0,62}")
 #: How the CLI reports ``head-bucket`` on a name no bucket has: a 404, no body.
 BUCKET_ABSENT_MARKS: tuple[str, ...] = ("(404)", "NoSuchBucket")
 
@@ -132,6 +138,11 @@ FILE_VALUE_PREFIXES: tuple[str, ...] = ("file://", "fileb://")
 SHORTHAND_FILE_ASSIGN = "@="
 #: ``create-bucket``'s one configuration, which must name the call's own region.
 LOCATION_CONSTRAINT = "LocationConstraint="
+#: The owner pins a paid call must carry, set to its ticket's account, wherever its
+#: entry admits them.
+OWNER_FLAGS: frozenset[str] = frozenset(
+    {"--expected-bucket-owner", "--expected-source-bucket-owner"}
+)
 
 #: ``refused`` codes, each the ``error`` of its denial row.
 NOT_DECLARED = "not_declared"
@@ -144,6 +155,7 @@ OPERATION_NOT_ALLOWED = "operation_not_allowed"
 OPTION_NOT_ALLOWED = "option_not_allowed"
 FILE_NOT_ALLOWED = "file_not_allowed"
 REGION_MISMATCH = "region_mismatch"
+BUCKET_OWNER_REQUIRED = "bucket_owner_required"
 CONSENT_REQUIRED = "consent_required"
 CONSENT_CHANGED = "consent_changed"
 ACCOUNT_CHANGED = "account_changed"
@@ -473,6 +485,23 @@ def _bucket_of(args: Sequence[str]) -> str:
     return bucket if isinstance(bucket, str) else ""
 
 
+def _owner_bound(args: Sequence[str], account: str) -> str:
+    """:data:`BUCKET_OWNER_REQUIRED` unless every owner pin the entry admits is *account*.
+
+    An entry that admits ``--expected-bucket-owner`` (and ``--expected-source-bucket-owner``
+    on ``copy-object``) must carry it, set to the account the consent ticket verified, so
+    a bucket name that now belongs to another account fails at S3 instead of taking or
+    serving the owner's data.
+    """
+    allowed = OPERATION_FLAGS.get((args[0], args[1]), frozenset())
+    flags, _positionals = _split_argv(args)
+    given = dict(flags)
+    for name in OWNER_FLAGS & allowed:
+        if not account or given.get(name) != account:
+            return BUCKET_OWNER_REQUIRED
+    return ""
+
+
 def _region_bound(args: Sequence[str], region: str) -> str:
     """:data:`REGION_MISMATCH` when ``create-bucket`` names a region other than *region*."""
     if (args[0], args[1]) != ("s3api", "create-bucket"):
@@ -713,6 +742,9 @@ class AwsCliSDK:
         args = _canonical(args)
         entry = entry_of(args)
         resources = f"op={entry} profile={profile}" if isinstance(profile, str) else f"op={entry}"
+        bucket = _bucket_of(args) if entry not in (VERSION_ENTRY, CONFIGURE_ENTRY) else ""
+        if BUCKET_NAME_RE.fullmatch(bucket):
+            resources += f" bucket={bucket}"
         refused = profile_refusal(profile) or region_refusal(region) or _timeout_refusal(timeout)
         if refused:
             raise self._refuse(operation, refused, resources=resources)
@@ -726,8 +758,9 @@ class AwsCliSDK:
         # ``consent`` is the issued ticket here: ``_consent_refusal`` refused anything else.
         call_region = consent.region if service is not None and consent is not None else region
         scoped = entry not in (VERSION_ENTRY, CONFIGURE_ENTRY)
+        account = consent.account if service is not None and consent is not None else ""
         refused = file_refusal(args, staging) or (
-            _region_bound(args, call_region) if scoped else ""
+            (_region_bound(args, call_region) or _owner_bound(args, account)) if scoped else ""
         )
         if refused:
             raise self._refuse(operation, refused, resources=resources)
@@ -891,7 +924,7 @@ class AwsCliSDK:
         operation = aws_cli_harden.OPERATION
         if not isinstance(bucket, str) or not bucket:
             raise self._refuse(operation, INVALID_ARGS)
-        resources = f"bucket={bucket[:MAX_BUCKET_CHARS]}"
+        resources = f"bucket={bucket}" if BUCKET_NAME_RE.fullmatch(bucket) else ""
         with self._lock:
             now = time.monotonic()
             created = self._created.pop(bucket, None)

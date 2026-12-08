@@ -354,9 +354,10 @@ def builtin_app_agents(adopted: frozenset[str] = frozenset()) -> dict[str, str]:
 
     For every first-party manifest (the SAME sources and builtin-owned-install
     narrowing as :func:`builtin_app_names`, plus each app in *adopted*: a former
-    built-in whose adopted record keeps the gate's own-server trust, named by
-    ``builtin_adoption_gate``), read each entry of its ``agents``
-    list and map that agent's declared ``name`` to the app that ships it. Both
+    built-in adopted from its pin whose record keeps the gate's own-server trust or
+    whose wheel copy declares agent tools, named by ``builtin_adoption_gate``), read
+    each entry of its ``agents`` list and map that agent's declared ``name`` to the
+    app that ships it. Both
     the bare name and the ``f"{app}--{agent}"`` link form (the filename
     ``bridges._safe_link_name`` registers it under) are emitted, because a chat
     slot may carry either spelling depending on which surface bound it; both are
@@ -369,7 +370,9 @@ def builtin_app_agents(adopted: frozenset[str] = frozenset()) -> dict[str, str]:
     empty ``_app`` and its calls to its OWN MCP server never satisfy the
     app-own-server auto-approve. Deriving the owner from the agent restores that
     intra-app UX without trusting anything the client sent: the mapping comes
-    only from shipped manifests, exactly like :func:`builtin_app_mcp_servers`.
+    only from shipped manifests, exactly like :func:`builtin_app_mcp_servers`. The
+    gate's ``app-own-tools`` row reads the same map to know an app's own agent
+    (``own_agent_tools.gate_grants``).
 
     An agent name declared by MORE than one app is dropped entirely rather than
     resolved arbitrarily — ambiguous provenance must not grant either app's
@@ -746,9 +749,19 @@ def _repository_grant_denied_for_binding(
     try:
         # Deferred with the resolver above to avoid execution -> registry import
         # recursion during module initialisation.
-        from kiro_crew.apps.registry import _same_git_target
+        from kiro_crew.apps.registry import _has_git_suffix, _same_git_target
 
         matches = bool(actual) and _same_git_target(binding, actual)
+        if (
+            matches
+            and repository is not None
+            and _has_git_suffix(binding) != _has_git_suffix(actual)
+        ):
+            # A clone target about to be used must carry the spelling the grant
+            # recorded. The one exception is the installed app's own recorded
+            # source: the update pin already holds it to that exact URL, so a
+            # grant stored without the suffix keeps covering its updates.
+            matches = _is_installed_source(app_name, actual)
     except Exception:  # noqa: BLE001 - comparison failure must not widen trust
         logger.warning("app trust repository comparison failed")
         matches = False
@@ -762,6 +775,16 @@ def _repository_grant_denied_for_binding(
         "execution trust does not match the current code source; revoke the grant "
         "and review this source before granting it again"
     )
+
+
+def _is_installed_source(app_name: str, repository: str) -> bool:
+    """Whether *repository* is, as text apart from credentials, *app_name*'s install URL."""
+    from kiro_crew.apps.manager import get_app
+    from kiro_crew.apps.registry import _same_git_url_text
+
+    installed = get_app(app_name)
+    source_url = installed.get("sourceUrl") if installed is not None else None
+    return isinstance(source_url, str) and _same_git_url_text(source_url, repository)
 
 
 def repository_bound_grant_denied(app_name: str, *, repository: str | None = None) -> str | None:

@@ -96,9 +96,10 @@ from kiro_crew.discord.renderer_approval import DiscordApprovalDecider, approval
 from kiro_crew.discord.renderer_components import (
     _STYLE_DANGER,
     _STYLE_SUCCESS,
-    build_option_components,
+    build_option_rows,
     build_stop_components,
     register_stop_turn,
+    retire_option_selects,
     retire_stop_turn,
 )
 from kiro_crew.discord.renderer_text import (
@@ -165,7 +166,7 @@ logger = logging.getLogger("kiro_crew.discord.renderer")
 #: Sent in place of a length-rotation part that could not be delivered, so the
 #: parts on either side of the gap do not read as one continuous answer.
 LOST_PART_NOTICE = "Part of this reply may not have been delivered."
-#: The stop classes a steered turn with nothing left to seal ends quietly on.
+#: The stop classes a turn reads as done on; every other class closes as failed.
 _ENDED_WELL = frozenset({STOP_CLASS_SUCCEEDED, STOP_CLASS_CANCELLED})
 
 _UPLOAD_LIMITS = ExtractLimits(
@@ -341,9 +342,7 @@ class DiscordRenderer(Renderer):
         # near-limit answer with over-cap options seals past the transport cap.
         await self._rotate_on_length()
         components = (
-            build_option_components(opts, session_provenance_tag(self._session_key))
-            if opts
-            else None
+            build_option_rows(opts, session_provenance_tag(self._session_key)) if opts else None
         )
         sealed = bool(self._segment_text().strip()) or components is not None
         await self._seal_rotated_part(components=components, extract_uploads=True)
@@ -1365,7 +1364,11 @@ class DiscordRenderer(Renderer):
         # raise or cancellation in the finalization below can skip it.
         retire_stop_turn(self._stop_nonce)
         self._stop_typing()
-        ok = stop_reason != "error"
+        # Only a succeeded or cancelled stop reads as done. Every other class is a
+        # failure: the ``error:`` family the ACP layer synthesises (a tool stall,
+        # a pipe death), a refusal, the limit and timeout stops, and the bare
+        # ``error`` this renderer's own teardown passes.
+        ok = classify_stop_reason(stop_reason).name in _ENDED_WELL
         if self._ladder is not None:
             self._ladder.finalize(error=not ok)
         # Reasoning that arrived without any answer text still belongs to the
@@ -1386,9 +1389,7 @@ class DiscordRenderer(Renderer):
         self._buf = []
         self._delivery_text = body_text
         components = (
-            build_option_components(opts, session_provenance_tag(self._session_key))
-            if opts
-            else None
+            build_option_rows(opts, session_provenance_tag(self._session_key)) if opts else None
         )
         # No-rotation fallback: steers were injected but no marker rotated —
         # prepend one summary chip so they're still shown. The chip is the USER's
@@ -1418,10 +1419,7 @@ class DiscordRenderer(Renderer):
             # such as a tool stall included) is not carried: the live bubble its
             # `🔧 {tool}…` frame opened gets the failure text below.
             carried = self._seal_count > 0 and components is None and not self.empty_turn_notice
-            failed = not ok or (
-                carried and classify_stop_reason(stop_reason).name not in _ENDED_WELL
-            )
-            if carried and not failed:
+            if carried and ok:
                 await self._maybe_send_redaction_notice()
                 return
             # The driver's verdict first: a turn that CLOSED with no text is
@@ -1430,9 +1428,7 @@ class DiscordRenderer(Renderer):
             # reads as a finished reply. The bare ellipsis remains only for a
             # close the driver did not judge (a cancel); a close after an
             # exception keeps the explicit error placeholder.
-            placeholder = self.empty_turn_notice or (
-                "⚠️ Error — please try again" if failed else "…"
-            )
+            placeholder = self.empty_turn_notice or ("…" if ok else "⚠️ Error — please try again")
             if steer_summary:
                 # The chip is the USER's typed words, and this path hands them to
                 # the client directly rather than through `_seal_current`, so the
@@ -1502,8 +1498,13 @@ class DiscordRenderer(Renderer):
 
         Bound by the dispatcher once the session exists; read at turn END, so
         the chip reports the window as the user leaves it, not as it started.
+
+        Bound once the turn holds the session, which is also when this turn
+        supersedes the choice menus the session's last answer offered: a turn
+        that waited for the session retires menus the turn before it posted.
         """
         self._context_source = provider
+        retire_option_selects(session_provenance_tag(self._session_key))
 
     def _limit(self) -> int:
         # Leave headroom below the 2000-char cap for the chip/footer overhead
@@ -1620,23 +1621,39 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.discord.renderer_components import (  # noqa: F401
         _BUTTON_LABEL_CHARS,
         _BUTTONS_PER_ROW,
+        _BUTTONS_WITH_SELECT,
         _FULL_CHOICE_MAX_CHARS,
         _FULL_CHOICES,
         _FULL_CHOICES_LOCK,
         _FULL_CHOICES_MAX,
         _MAX_ACTION_ROWS,
         _MAX_BUTTONS,
+        _OPTION_SELECTS,
+        _OPTION_SELECTS_LOCK,
+        _OPTION_SELECTS_MAX,
+        _SELECT_LABEL_CHARS,
+        _SELECT_OPTIONS_MAX,
         _STOP_TURNS,
         _STOP_TURNS_LOCK,
         _STOP_TURNS_MAX,
         _STYLE_PRIMARY,
         _STYLE_SECONDARY,
+        MAX_OPTION_CHOICES,
+        SELECT_ANSWERED,
+        SELECT_INVALID,
+        SELECT_PREFIX,
+        SELECT_STALE,
         STOP_PREFIX,
         _choice_ref,
+        _OptionSelect,
+        _register_option_select,
         _remember_full_choice,
+        _select_label,
         build_model_components,
+        build_option_components,
         full_choice_text,
         stop_turn_target,
+        take_option_select,
     )
     from kiro_crew.discord.renderer_status import (  # noqa: F401
         _TYPING_REFRESH_S,

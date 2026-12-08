@@ -20,7 +20,7 @@ import { chatSlotDetailPath } from '../../api/chatSlotPaths'
 import { asFrontRead } from '../../api/readGate'
 import type { ChatState } from './state'
 import { fetchSlotDetail, isUnsafeKey, safeKey } from './wire'
-import { deduplicateByMid, finalizePageStreaming, floorForGen, isDurableRow, olderHeadAbovePage, pageAnswersLocalPrompt, pageRegressesSupersededSteer, rowIdentities, preserveSettledMcpOauth, preserveSettledStopState, preserveSettledUpsertRows, queueAfterSupersededDrain, raiseChunkSeq, sameTranscript, serverRowCount, snapshotChunkGen, snapshotChunkSeq, tailNotInPage } from './transcript'
+import { deduplicateByMid, endsInRunningCall, finalizePageStreaming, floorForGen, isDurableRow, olderHeadAbovePage, pageAnswersLocalPrompt, pageRegressesSupersededSteer, rowIdentities, preserveSettledMcpOauth, preserveSettledStopState, preserveSettledUpsertRows, queueAfterSupersededDrain, raiseChunkSeq, sameTranscript, serverRowCount, snapshotChunkGen, snapshotChunkSeq, tailNotInPage } from './transcript'
 import { abortActiveOlderFetch, pagingCursorAfterKeptHead, slotCoverageShortfall, slotSwitchFetchLimit } from './paging'
 import { mergePreservedThinking, reinsertThinkingOrphans, type ThinkingAnchor } from './thinking'
 import { keepPendingCoordinatorApprovals } from './coordinatorApprovals'
@@ -206,8 +206,9 @@ function slotNoticeName(state: RootState, key: string): string | undefined {
   return slot ? sessionDisplayTitle(slot) : undefined
 }
 
-/** Rows that reached the view by a live frame while a switch's page was in flight:
- *  server rows (`meta.mid`) whose identity the view did not hold when the switch
+/** Rows that reached the view by a live frame while a switch's or a refresh's page
+ *  was in flight:
+ *  server rows (`meta.mid`) whose identity the view did not hold when the read
  *  began (`idsAtDispatch`), that the page does not carry, in view order. A page is
  *  read at one instant, so a segment or tool row the gateway pushed after that read
  *  is in the view and not on the page; replacing the view with the page alone drops
@@ -216,7 +217,7 @@ function slotNoticeName(state: RootState, key: string): string | undefined {
  *  along. As in `liveSendsSince`, only rows below the last row that was on screen at
  *  dispatch qualify: a live frame lands at the bottom, and older rows another read
  *  wrote into the view meanwhile sit above that row. */
-function rowsLandedDuringFetch(
+export function rowsLandedDuringFetch(
   view: readonly ChatMessage[], idsAtDispatch: readonly string[] | undefined, page: readonly ChatMessage[],
 ): ChatMessage[] {
   if (!idsAtDispatch) return []
@@ -843,7 +844,8 @@ export function addSlotSwitchCases(builder: ActionReducerMapBuilder<ChatState>):
       // nothing.
       const pagePredatesLiveSend = !running && (liveSends.length > 0 || liveRows.length > 0)
       if (!pagePredatesLiveSend) {
-        state.slotState = running ? 'streaming' : 'idle'
+        // The footer's stall watch reads `tool_running` to leave a call alone.
+        state.slotState = !running ? 'idle' : endsInRunningCall(next) ? 'tool_running' : 'streaming'
         if (running && !state.slotRunning) bumpRunEpoch(state, key)
         state.slotRunning = running
         state.slotStopping = action.payload.stopping ?? false

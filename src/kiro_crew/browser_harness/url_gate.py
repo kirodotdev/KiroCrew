@@ -148,27 +148,59 @@ def target_is_allowed_local(url: str, allowed: frozenset[str], gateway_port: int
     """
     if not allowed:
         return False
+    origin = _origin_as_listed(url)
+    if origin is None or f"{origin[0]}:{origin[1]}" not in allowed:
+        return False
+    if gateway_port is None:
+        return False  # gateway port unknowable -> cannot prove this is not it
+    return origin[1] != gateway_port
+
+
+#: The host spellings a ``dashboard.browser_local_origins`` entry can carry.
+_LISTABLE_HOSTS = frozenset({"localhost", "127.0.0.1", "[::1]"})
+
+
+def _origin_as_listed(url: str) -> tuple[str, int] | None:
+    """``(host, port)`` of *url* in the form a local-origins entry is written, or None.
+
+    The same parser-differential refusals :func:`target_is_allowed_local` relies
+    on: a backslash, space, control character, userinfo or non-http(s) scheme
+    names no origin. The default port is filled in from the scheme.
+    """
     raw = url.strip()
     if "\\" in raw or " " in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
-        return False
+        return None
     parts = urlsplit(raw)
     scheme = parts.scheme.lower()
     if scheme not in ("http", "https") or "@" in parts.netloc:
-        return False
+        return None
     host = (parts.hostname or "").lower()
     if host == "::1":
         host = "[::1]"
     try:
         port = parts.port
     except ValueError:
-        return False
+        return None
     if port is None:
         port = 443 if scheme == "https" else 80
-    if f"{host}:{port}" not in allowed:
-        return False
+    return host, port
+
+
+def local_refusal_reason(url: str, gateway_port: int | None) -> str | None:
+    """Why listing *url* under local origins could not open it, or None when it could.
+
+    ``"gateway_port"``: a loopback spelling an entry can carry, on the gateway's
+    own port, which :func:`target_is_allowed_local` refuses even when listed.
+    ``"port_unknown"``: such a spelling while the gateway port cannot be read,
+    when every local target is refused. Either way, telling the agent to have
+    the origin listed sends the user on a round trip that cannot succeed.
+    """
+    origin = _origin_as_listed(url)
+    if origin is None or origin[0] not in _LISTABLE_HOSTS:
+        return None
     if gateway_port is None:
-        return False  # gateway port unknowable -> cannot prove this is not it
-    return port != gateway_port
+        return "port_unknown"
+    return "gateway_port" if origin[1] == gateway_port else None
 
 
 def _browser_origin(url: str) -> str:

@@ -476,6 +476,14 @@ async def handle_enable_app(request: web.Request) -> web.Response:
         # Invoke Python lifecycle hooks (routes + on_startup) — runs AFTER shell scripts
         try:
             state = request.app.get("state")
+            # An explicit enable starts afresh: a backoff left by an earlier failed
+            # load must neither delay the next attempt (this one, or the reconciler's
+            # next tick for an app that was already on) nor keep its traceback out of
+            # the log. Imported here so the ``kiro_crew.apps.routes`` facade, which
+            # mirrors every module-level name of this owner, does not grow one for it.
+            from kiro_crew.apps.hook_load_backoff import forget as forget_load_backoff
+
+            forget_load_backoff(name)
             hooks_result = (
                 None
                 if was_enabled
@@ -666,10 +674,10 @@ async def handle_disable_app(request: web.Request) -> web.Response:
         _unregister_notification_channels(request, name)
 
         # Run builtin on_disable hook if available. `name` is the manifest name
-        # (hyphenated, e.g. `issue-radar`) while `BUILTIN_NAMES` and the
+        # (hyphenated, e.g. `aws-control`) while `BUILTIN_NAMES` and the
         # package dirs use underscores, so the membership test and the import both
         # need the normalized form — without it this hook is unreachable for every
-        # multi-word builtin, which is all of them but `mochi`.
+        # multi-word builtin.
         module_name = name.replace("-", "_")
         from kiro_crew.apps.builtin_adoption import builtin_package_released
 

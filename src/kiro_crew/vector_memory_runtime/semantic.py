@@ -310,7 +310,7 @@ def validate_key(store: VectorMemoryStore, key: str) -> str | None:
     """Validate key format. Returns error message or None if valid."""
     if not key or len(key) > _MAX_KEY_LEN:
         return f"Key length must be 1-{_MAX_KEY_LEN}, got {len(key)}"
-    if not _KEY_PATTERN.match(key):
+    if not _KEY_PATTERN.fullmatch(key):
         return f"Key must match {_KEY_PATTERN.pattern}"
     if ".." in key:
         return "Key must not contain consecutive dots"
@@ -1376,8 +1376,16 @@ def semantic_candidates_v2(
             evidence = {**evidence, "admitted": True, "reason": "member_preference"}
         row.pop("embedding", None)
         row["retrieval"] = evidence
-        row["score"] = max(0.0, cosine or 0.0) + evidence["query_coverage"]
         selected.append(row)
+    weights = memory_v2.term_weights(
+        query_terms, (row["retrieval"]["matched_terms"] for row in selected)
+    )
+    for row in selected:
+        evidence = row["retrieval"]
+        evidence["weighted_coverage"] = memory_v2.weighted_coverage(
+            weights, evidence["matched_terms"]
+        )
+        row["score"] = max(0.0, evidence["cosine"] or 0.0) + evidence["weighted_coverage"]
     selected.sort(key=lambda row: (-row["score"], row["key"]))
     _index_rows.shadow_compare(found, "semantic", selected, "key")
     return selected

@@ -14,7 +14,7 @@ import {
   AboutPanelGatewayUpdates, AboutPanelUpdateConfirm, offeredGatewayTarget, useAboutPanelGatewayUpdate, useInstalledAndWaiting,
 } from './AboutPanelGatewayUpdate'
 import { DesktopGatewayRestartRow, useDesktopGatewayRestart } from './DesktopGatewayRestartRow'
-import { AppAutoDownloadSwitch, GatewayAutoUpdateSwitch } from './AboutPanelUpdateSwitches'
+import { AppAutoDownloadSwitch, GatewayAutoUpdateSwitch, UpdateRemindersSwitch } from './AboutPanelUpdateSwitches'
 import { AboutPanelUpcomingUpdate } from './AboutPanelUpcomingUpdate'
 import { AboutPanelUpdateChanges } from './AboutPanelUpdateChanges'
 import ReleasesPanel from './ReleasesPanel'
@@ -1466,6 +1466,9 @@ export function AboutPanel() {
                 : undefined}
             />
           )}
+          {/* Last of the update switches, in every desktop window: the
+              reminders exist whichever updater owns the install. */}
+          <UpdateRemindersSwitch />
           {/* Outside the updater branches for the same reason: restarting is
               not updating, so an externally managed or dev build gets it too.
               Where it shows, the gateway-update body above draws no restart of
@@ -1491,7 +1494,7 @@ export function AboutPanel() {
             lastCheckedAt={lastCheckedAt}
             checkIntervalSecs={checkIntervalSecs}
             botName={botName}
-            autoUpdateSwitch={<GatewayAutoUpdateSwitch />}
+            autoUpdateSwitch={<><GatewayAutoUpdateSwitch /><UpdateRemindersSwitch /></>}
           />
         )}
 

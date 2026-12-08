@@ -94,16 +94,16 @@ failed under another `source` within `--window-days` (`shared`, decided over the
 ledger at report time). Those rows stay in the ledger and are reported apart; a
 poisoned shard is one event in the miss tables and the Windows-only failure count.
 
-Two more reasons are decided at report time
-(`scripts/ci_test_selection_ledger_causes.py`). `flake`: another `source`
-failed the file and passed it on a rerun within 14 days. A Windows miss that
-stays caused by the diff, was never rerun and is its file's only failure in
-14 days carries the note `one_off`, which changes no count. `from_main`, with
-`--notes`: a main-red issue the watcher wrote named the file while the run was
-created, whether the issue was still open when the pass ran or not. Each pass
-writes the spans of the issues it listed, and whether it left a listed run
-unread, to the notes file. Without `--notes` an issue that closed before the
-pass ran clears nothing, so its failures count as caused by the diff.
+Two more reasons are decided at report time, in
+`scripts/ci_test_selection_ledger_causes.py`. `flake`: another `source` failed
+the file and passed it on a rerun within 14 days, or, of a Windows failure, a
+`retried` note says the shard retry passed it on another branch and head in 14
+days. A Windows miss that stays caused by the diff, was never rerun and is its
+file's only failure in 14 days carries the note `one_off`, which changes no
+count. `from_main`, with `--notes`: a main-red issue the watcher wrote named the
+file while the run was created, open or closed since. Each pass writes the spans
+of the issues it listed, and whether it left a listed run unread, to the notes
+file. Without `--notes` an issue closed before the pass, or a retry, clears nothing.
 
 Each tier's rate is its diff-caused failing files over the files `select`
 verdicts placed in it, with the upper bound of the two-sided 95% Wilson
@@ -1286,7 +1286,7 @@ def _marked(
         )
         marks = {
             "shared": shared,
-            "flake": causes.flake(row, by_file.get(row["file"], [])),
+            "flake": causes.flake(row, by_file.get(row["file"], []), notes),
             "from_main": causes.from_main(row, notes),
         }
         caused = not (row["rerun_green"] or row["main_red"] or any(marks.values()))

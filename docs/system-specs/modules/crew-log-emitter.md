@@ -33,7 +33,7 @@ the child-origin loss counters or `_child_liveness` belongs in `emit_runtime`, b
 | `crew_log/emit_session.py` | `on_session_opened`, `on_session_adopted`, `on_session_released`, `on_session_spawned`, `on_class_observed` and `on_open_tab_unrestored`; the slot carry that follows a create (`set_session_key_probe`, `_queue_slot_carry` through `_close_superseded`), its stand-down for a slot holding a session-tree or creation record (`_holds_tree_record`) and its keep of an older unit holding an entry no carry holds (`_uncarried_holders`) |
 | `crew_log/emit_turn.py` | a turn's start and end; messages, request configuration, the composed context, steps, tool calls, approvals, the plan, model selection and compaction; `close_open_tool_calls`; `background/completed` |
 | `crew_log/emit_children.py` | `subagent/*` entries on the dispatching session's log, and `dismiss_child` |
-| `crew_log/emit_surfaces.py` | ledger, radar, object, work, panel and dashboard entries, change cards and guides, an app's own guest entries (`on_app_recorded`, `app_entry_fits`), and their `*_entry_fits` checks |
+| `crew_log/emit_surfaces.py` | ledger, object, work, panel and dashboard entries, change cards and guides, an app's own guest entries (`on_app_recorded`, `app_entry_fits`), and their `*_entry_fits` checks |
 | `crew_log/emit_crew.py` | the crew kind: `on_crew_dispatch` and `on_crew_report` |
 
 Both collaborators are built on first use and never at import, for the boot-path rule
@@ -1269,7 +1269,6 @@ the finding: an unnamed site records `user`.
 | `_fire_dashboard_nudge` (`slack/gateway_runtime/nudge_dashboard_fire.py`) | a nudge/monitor wake (`_directive_self_wake`) | `autonudge` |
 | `slack/gateway` sub-agent injection | a sub-agent completion | `subagent` |
 | `chat_runner` synthesis dispatch | the sub-agent synthesis prompt | `subagent` |
-| the `issue_radar` app's `crew_runtime_session` | a crew-composed prompt | `crew` |
 | `handlers/taskrunner` (plan, result) | a task-runner summary | `gateway` |
 | `mate_welcome.dispatch_hidden_turn` | a hidden gateway-composed prompt | `gateway`, or `app` from `app_bot_wake` |
 | `apps/chat_slot_sdk` | an app's own chat-slot turn | `app` |
@@ -1722,8 +1721,7 @@ read off it, and each refusing rather than guessing:
 2. **Fold, off the writer.** The fold reads every unit of the slot, which for a long-lived slot is most
    of its history, so it runs on the maintenance pool (`_submit_carry_fold`, which a test replaces to
    run inline), never on a writer lane where it would hold the new unit's appends behind it. Each
-   carried fold (`projection_catalogue.CARRIED_FOLD_NAMES`: every slot fold but the owner-served
-   `radar` one, the `worktree` tree
+   carried fold (`projection_catalogue.CARRIED_FOLD_NAMES`: every slot fold, the `worktree` tree
    fold for the tree the slot roots, and the `status` session fold a gone row reads over the slot)
    is read over the units its reader folds, in the reader's own order
    (`projection_readers._carried_units`: the slot fold's owner, or `tree_fold_units` for the
@@ -1755,8 +1753,8 @@ read off it, and each refusing rather than guessing:
    this stands it down too (`emit_session._holds_tree_record`). The session tree, the
    created-session roster, revive's ownership check, the restart fence and the workers fold read
    those units, so such a slot keeps every one as before. A record landing after that read moves
-   a tail, which step 3 answers. The units holding an entry no carry holds, one the owner-served
-   fold reads or an app's own guest entry (`store.uncarried_entry_types`), are found the same way
+   a tail, which step 3 answers. The units holding an entry no carry holds, a retired type's or an
+   app's own guest entry (`store.uncarried_entry_types`), are found the same way
    (`_uncarried_holders`) and kept open in step 4. The
    ledger is read over the join its readers make: the units headed with every spelling the slot's
    ledger is reached under, then the slot's own (`session_ledger.ledger_carry_units(slot, newest)`),
@@ -1830,9 +1828,8 @@ read off it, and each refusing rather than guessing:
    after the recorded units before it (`session_ledger_control._succession_placed_units`), so an
    unpublished carried unit still folds after the units it carries, once the slot opens a later
    unit as well. The work tree reads the work board's file, so a carry of either one publishes it.
-   The owner-served `radar` fold is not carried: the Issue Radar crew store keeps that fold's order
-   itself, out of core's reach, and still calls `session_ledger_control._causal_units` by name, so
-   that function keeps its rule (an unrecorded unit first, the slot's newest by succession last).
+   An adopted Issue Radar 0.1.2 still calls `session_ledger_control._causal_units` by name, so that
+   function keeps its rule (an unrecorded unit first, the slot's newest by succession last).
 4. **Close, in each older unit's bucket.** `session/closed {superseded, successor}` goes on each older
    unit unless a live turn or a pinned child of this process still writes it, a child closer is
    still owed to it, its tail differs from the one step 3
@@ -1937,10 +1934,9 @@ the older unit's tail moved and folds again, so it reads the entry. The job publ
 the unit the entry landed in, after the append and only then. A ledger job settles a
 `late_writes.Receipt` with that unit and the entry's seq, which is what the caller's durability
 answer reads; no clock and no sampled seq decides any of it (`session_ledger.record_update`).
-An Issue Radar write (`on_radar_recorded`) names no slot and goes through the plain `_write`: the
-fold it feeds is not carried, so no unit holding one is closed, and the sweep keeps a `superseded`
-unit that gains one after its close. An app's own guest entry (`on_app_recorded`) is appended
-where its caller named too, and nothing carries it, so it is kept on the same terms. The board, panel and dashboard writers wait for their answer
+An app's own guest entry (`on_app_recorded`) is appended where its caller named, and nothing
+carries it, so no unit holding one is closed, and the sweep keeps a `superseded` unit that gains
+one after its close. The board, panel and dashboard writers wait for their answer
 instead, and the feed is told it once through `on_settled`: it is released by the job that
 appended (or found no log to append into) or by the writer's permanent drop of the first job or
 of the follow-on it handed the entry to (a dashboard entry also by a refusal in the unit it was

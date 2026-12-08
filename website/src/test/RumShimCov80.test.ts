@@ -4,9 +4,39 @@
  * exactly that — no throw for any argument shape, and `getRum()` returning
  * null so a call site's `getRum()?.x` guard short-circuits instead of reaching
  * a live client.
+ *
+ * Return values alone cannot show that: a `fetch()` or a loaded client inside
+ * `initRum` still returns undefined. So the last test reads the module's source
+ * and pins that it imports nothing and calls nothing (website/AGENTS.md: rum.ts
+ * is an inert no-op stub that stays one).
  */
 import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import ts from 'typescript'
 import { initRum, recordEvent, recordSessionStart, getRum } from '../rum'
+
+/** Each import, call or construction in *source*, as `line: text`. */
+function activeNodes(source: string): string[] {
+  const file = ts.createSourceFile('rum.ts', source, ts.ScriptTarget.Latest, true)
+  const found: string[] = []
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isImportDeclaration(node) ||
+      ts.isImportEqualsDeclaration(node) ||
+      ts.isCallExpression(node) ||
+      ts.isNewExpression(node) ||
+      ts.isTaggedTemplateExpression(node) ||
+      (ts.isExportDeclaration(node) && node.moduleSpecifier !== undefined)
+    ) {
+      const line = file.getLineAndCharacterOfPosition(node.getStart()).line + 1
+      found.push(`${line}: ${node.getText().split('\n')[0]}`)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(file)
+  return found
+}
 
 describe('rum telemetry shim', () => {
   it('initRum accepts a version and returns undefined', () => {
@@ -38,5 +68,24 @@ describe('rum telemetry shim', () => {
 
   it('getRum returns null so optional-chained call sites short-circuit', () => {
     expect(getRum()).toBeNull()
+  })
+
+  it('rum.ts imports nothing and calls nothing', () => {
+    const source = readFileSync(join(__dirname, '..', 'rum.ts'), 'utf8')
+    expect(activeNodes(source)).toEqual([])
+  })
+
+  it('the source scan reports an import, a call and a re-export', () => {
+    const planted = [
+      "import { x } from './x'",
+      "export * from './y'",
+      'export function initRum(): void { fetch("/t"); new Image() }',
+    ].join('\n')
+    expect(activeNodes(planted)).toEqual([
+      "1: import { x } from './x'",
+      "2: export * from './y'",
+      '3: fetch("/t")',
+      '3: new Image()',
+    ])
   })
 })

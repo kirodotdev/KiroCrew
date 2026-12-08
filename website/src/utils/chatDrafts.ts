@@ -7,6 +7,7 @@
 import { createSlotDraftStore } from './slotDraftStore'
 import { forgetSendRecovery } from './sendRecoveryStore'
 import { DRAFT_MAX_ENTRIES, DRAFT_MAX_STORE_BYTES, DRAFT_TTL_MS, DRAFT_SAVE_DEBOUNCE_MS } from './draftConstants'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export { DRAFT_MAX_ENTRIES, DRAFT_TTL_MS, DRAFT_SAVE_DEBOUNCE_MS }
 export const DRAFTS_KEY = 'mc-chat-drafts'
@@ -231,3 +232,4 @@ export const saveDrafts = store.save
 export const draftStamp = store.stamp
 export const draftsSaveFailed = store.lastSaveFailed
 export const __resetForTests = (): void => { appliedIds.clear(); store.__resetForTests() }
+registerModuleStateReset(__resetForTests)

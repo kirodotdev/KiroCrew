@@ -391,6 +391,7 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
 from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and importers
     _end_skill_projections_a_test_left,
     _forget_acp_plain_caches,
+    _isolate_advertised_models_listener,
     _isolate_kas_approve_for_me,
     _isolate_kas_model_catalog_recording,
     _kas_projection_relays_no_runner_auth_env,
@@ -415,6 +416,7 @@ from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytes
 )
 from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_app_auto_update_state,
+    _forget_hook_load_backoff,
 )
 from conftest_resets_aws_vend import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_aws_vend_state,
@@ -455,6 +457,10 @@ from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest an
     _reset_crewmate_worker_slots,
     _reset_roster_goal_facts,
 )
+from conftest_resets_cron import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_cron_turn_agents,
+)
+from conftest_resets_cron_shell_probe import _forget_cron_shell_probe_state  # noqa: E402,F401
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_dashboard_plain_caches,
     _forget_seen_notifications_file,
@@ -464,9 +470,14 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _reset_crew_workers_cache,
 )
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_decision_model_offers,
     _fresh_decision_provider_error_warnings,
 )
+from conftest_resets_dev_fleet import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_dev_fleet_inflight_begun,
+)
 from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_discord_component_registries,
     _forget_discord_intent_answers,
 )
 from conftest_resets_feature_days import _reset_feature_days  # noqa: E402,F401
@@ -487,6 +498,9 @@ from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for py
 )
 from conftest_resets_host_grants import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_frozen_host_grants_warning,
+)
+from conftest_resets_injection_receipts import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_unreceipted_stamp_pacing,
 )
 from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_resolved_bins,
@@ -510,18 +524,20 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_mcp_sources_read_snapshot,
     _reset_operator_deny_unlisted_servers,
 )
-from conftest_resets_memory_edit import (  # noqa: E402,F401 -- bound for pytest and importers
-    _isolate_memory_edit_caches,
-)
+from conftest_resets_memory_edit import _isolate_memory_edit_caches  # noqa: E402,F401
 from conftest_resets_memory_graph import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_memory_graph_redactions,
     _forget_memory_graphs,
 )
 from conftest_resets_memory_index import _fresh_memory_index_install  # noqa: E402,F401
+from conftest_resets_memory_send import _reset_memory_send_notices  # noqa: E402,F401
 from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pytest and importers
     _path_resolver_pool_keeps_its_import_size,
 )
 from conftest_resets_personal_app_ids import _reset_personal_app_ids  # noqa: E402,F401
+from conftest_resets_pod import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_pod_host_lend_cache,
+)
 from conftest_resets_recall_pool import (  # noqa: E402,F401 -- bound for pytest and importers
     _drop_buffered_recall_uses,
 )
@@ -531,12 +547,18 @@ from conftest_resets_relay_client import (  # noqa: E402,F401 -- bound for pytes
 from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_remote_crew_versions,
 )
+from conftest_resets_required_harness import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_required_harness_session_picks,
+)
 from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_running_build,
     _reset_restart_pending_holds,
 )
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_sandbox_exec_failure,
+)
+from conftest_resets_sandbox_git_control import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_git_config_walks,
 )
 from conftest_resets_sandbox_spawn import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_aws_key_drop_log,
@@ -558,6 +580,9 @@ from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest
 )
 from conftest_resets_slack_shared_marks import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_shared_session_marks,
+)
+from conftest_resets_slack_thread_replies import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_thread_reply_watermarks,
 )
 from conftest_resets_slot_save import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_text_as_written,
@@ -600,6 +625,9 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
 # packages, which never see this conftest, share the one copy. Re-exported so
 # ``from conftest import make_dir_link`` keeps working.
 from kiro_crew.testing.links import make_dir_link  # noqa: E402,F401
+
+# Pinned memory's per-test reset, on its own line apart from the sorted lists above.
+from conftest_resets_pinned_memory import _reset_pinned_memory  # noqa: E402,F401  # isort: skip
 
 # The PEM anchor is ASSEMBLED from fragments and split mid-word, so no source line
 # here carries a whole BEGIN...KEY header for the internal content scan to flag.

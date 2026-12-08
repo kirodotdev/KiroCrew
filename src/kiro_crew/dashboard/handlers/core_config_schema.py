@@ -46,6 +46,7 @@ from kiro_crew.config.loader import (
     _clamp_compact_wait_secs,
     _safe_float,
 )
+from kiro_crew.config.memory_sections import PINNED_MEMORY_MODES
 from kiro_crew.config.sections import (
     BROWSER_CHOICES,
     BROWSER_ISOLATIONS,
@@ -190,7 +191,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # The remote-dispatch preview switch (Settings → Developer → Feature previews,
     # rfc-conductor-remote-dispatch.md). Read on every call, so no restart.
     "work_ledger.remote_dispatch": {"type": "bool"},
-    # Task Runner's switch (Settings > Display > View). Every start reads it, so no restart.
+    # Task Runner's switch (Settings > Display > Sidebar). Every start reads it, so no restart.
     "taskrunner.enabled": {"type": "bool"},
     # Default model for new sessions. Membership can NOT be validated against a
     # fixed list: the real vocabulary is whatever the live kiro-cli advertises
@@ -398,6 +399,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # The auto-title naming style (Settings -> Chat -> Sessions). Free text; ""
     # keeps the built-in style. The gate refuses what the loader would cut.
     "dashboard.title_instructions": {"type": "str", "max_len": TITLE_INSTRUCTIONS_MAX_CHARS},
+    "dashboard.title_refresh_enabled": {"type": "bool"},
     # The sidebar's folder sort mode. A view preference the sidebar menu writes and
     # the kirocrew-dashboard MCP server reads back, so the two draw the tree in
     # the same order; the enum is the loader's own list, spelled once.
@@ -434,6 +436,10 @@ _EDITABLE_CONFIG: dict[str, dict] = {
             },
         },
     },
+    # Whether the dashboard and the desktop app remind about updates (the popup,
+    # the system notification, the top-bar pill). Settings → About writes it; a
+    # required update is shown either way.
+    "dashboard.update_reminders": {"type": "bool"},
     # Default shell for the built-in terminal panel (Settings → Display →
     # Terminal). "" = unset, use $SHELL / the platform default. The executable
     # check lives as an off-loop special case in the PATCH handler (a PATH
@@ -457,14 +463,14 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # next click with no restart. Only a literal `true` turns it on — a
     # hand-edited non-boolean stays off.
     "dashboard.terminal.reuse_current": {"type": "bool"},
-    # The per-row unread dot on sidebar session cards (Settings → Display →
-    # Sidebar). Default on; only a literal `false` hides it.
+    # The per-row unread dot on sidebar session cards (Settings → Chat →
+    # Sessions). Default on; only a literal `false` hides it.
     "dashboard.show_unread_dot": {"type": "bool"},
     # Session cards start with their linked pull requests and issues open
-    # (Settings → Display, Session Cards). Default off; only a literal `true` opens it.
+    # (Settings → Chat → Sessions). Default off; only a literal `true` opens it.
     "dashboard.expand_linked_items": {"type": "bool"},
     # The quick-search shortcut opens the Command Bar launcher (Settings ->
-    # Display -> View). Default on; only a literal `false` opens the search
+    # General -> Controls). Default on; only a literal `false` opens the search
     # palette instead.
     "dashboard.command_bar_enabled": {"type": "bool"},
     # Channels' sidebar row and Search Everywhere result (the former `channels`
@@ -620,6 +626,16 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # Memory → Repeated failures: the opt-in weekly bell note
     # (dashboard/repeated_failures_notice.py). Default OFF in MemoryConfig.
     "memory.repeated_failures_notice": {"type": "bool"},
+    # Pinned memory (``pinned_memory.py``): curated so a setting.change card can
+    # turn it on or off, as the Settings -> Memory switch already can (the
+    # Advanced row links to that switch). ``resettable`` keeps the reset it had as
+    # a schema-derived key (``unset``): it carries no guard a removal could step
+    # around.
+    "memory.pinned_memory": {
+        "type": "enum",
+        "values": list(PINNED_MEMORY_MODES),
+        "resettable": True,
+    },
     # Seconds, or "auto" (600 on a machine with 16 GiB or less, 3600 elsewhere). The
     # field is ``int | str``, which the schema-derived rule cannot edit, so the row
     # keeps its number box here and also takes the one word.
@@ -656,6 +672,10 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "pattern": _MODEL_PIN_PATTERN,
     },
     "knowledge.extraction_effort": {"type": "enum", "values": ["", *EFFORT_LEVELS]},
+    # The extraction pool's own harness, in ``agent.acp_backend``'s stored vocabulary
+    # and allowlist; the pool judges a pick as it judges that key, and the schema
+    # endpoint offers only the harnesses it can run now (``extraction_backend.choices``).
+    "knowledge.extraction_backend": {"type": "enum", "values_fn": _acp_backend_patch_values},
     "knowledge.extraction_pool_size": {
         "type": "int",
         "min": EXTRACTION_POOL_SIZE_MIN,

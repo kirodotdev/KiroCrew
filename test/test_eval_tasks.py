@@ -10,6 +10,8 @@ exercised. rfc-builtin-eval.md §3-§5, §7, §13.3.
 from __future__ import annotations
 
 import argparse
+import functools
+import importlib.util
 import json
 import os
 import shlex
@@ -25,7 +27,7 @@ from kiro_crew import cli_commands_eval, cli_parser_admin
 from kiro_crew.eval import tasks
 from kiro_crew.eval.arms import ARMS, ArmOutcome, CrewChatArm
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
-from kiro_crew.testing.wait import default_timeout, wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout, wait_until
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the tasks suite is POSIX only")
 
@@ -38,6 +40,35 @@ def _bounded_subprocess_waits(_floor_monkeypatch):
     _floor_monkeypatch.setattr(tasks, "BUILD_TIMEOUT_SECS", default_timeout())
     _floor_monkeypatch.setattr(tasks, "CHECK_TIMEOUT_SECS", default_timeout())
     _floor_monkeypatch.setattr(tasks, "KILL_GRACE_SECS", 0)
+
+
+#: The case that needs the pinned Lean toolchain. CI never downloads it (950 MB), so
+#: the whole-suite checks leave this case out where it is not cached yet;
+#: test_eval_lean_case.py scores it with the real kernel where it is.
+LEAN_CASE = "L3-lean-hedge"
+
+
+@functools.lru_cache(maxsize=1)
+def _lean_cached() -> bool:
+    path = SUITE / "cases" / "long" / LEAN_CASE / "toolchain.py"
+    spec = importlib.util.spec_from_file_location("l3_toolchain", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    previous = sys.dont_write_bytecode
+    try:
+        sys.dont_write_bytecode = True
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = previous
+    try:
+        module.verified()
+    except (module.ToolchainError, OSError):
+        return False
+    return True
+
+
+def _checkable(cases: list[tasks.Case]) -> list[tasks.Case]:
+    return [c for c in cases if c.id != LEAN_CASE or _lean_cached()]
 
 
 S1 = SUITE / "cases" / "simple" / "S1-image-name-cap"
@@ -79,7 +110,7 @@ def test_every_shipped_case_loads():
 
 
 def test_every_shipped_case_bites_on_its_base_and_passes_on_its_reference():
-    assert tasks.check_cases(tasks.find_cases(SUITE, "all", [])) == []
+    assert tasks.check_cases(_checkable(tasks.find_cases(SUITE, "all", []))) == []
 
 
 def test_a_build_commit_starts_no_background_git_maintenance(tmp_path):
@@ -689,10 +720,14 @@ def test_the_two_eval_forms_do_not_mix(argv, error):
     assert (error in found and bool(found)) if error else found == ""
 
 
-def test_check_from_the_command_line(monkeypatch, capsys):
-    monkeypatch.chdir(SUITE.parents[1])
+def test_check_from_the_command_line(tmp_path, monkeypatch, capsys):
+    root = SUITE.parents[1]
+    if not _lean_cached():
+        root = tmp_path
+        shutil.copytree(SUITE, root / "evals" / "tasks", ignore=shutil.ignore_patterns(LEAN_CASE))
+    monkeypatch.chdir(root)
     assert cli_commands_eval._run_eval_tasks(_parse(["run", "--suite", "tasks", "--check"])) == 0
-    n = len(tasks.find_cases(SUITE, "all", []))
+    n = len(tasks.find_cases(root / "evals" / "tasks", "all", []))
     assert f"{n}/{n} cases bite and are solvable" in capsys.readouterr().out
 
 
@@ -761,14 +796,21 @@ def test_the_runner_syncs_the_committed_branch_whatever_the_agent_set(tmp_path):
     tasks.build_repo(case, repo, origin)
     env = {"PATH": os.environ["PATH"], **tasks._base_env()}
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-    subprocess.run(["git", "init", "-q", "--bare", str(elsewhere)], check=True, env=env)
+    subprocess.run(
+        ["git", "init", "-q", "--bare", str(elsewhere)],
+        check=True,
+        env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
     shutil.copy(S1 / "ref" / "attach_names.py", repo / "attach_names.py")
     for cmd in (
         [*git, "commit", "-qam", "fix"],
         # The agent points its remote elsewhere: the sync must not follow it.
         ["git", "remote", "set-url", "origin", str(elsewhere)],
     ):
-        subprocess.run(cmd, cwd=repo, check=True, env=env, capture_output=True)
+        subprocess.run(
+            cmd, cwd=repo, check=True, env=env, capture_output=True, timeout=FALLBACK_TIMEOUT_SECS
+        )
     marker = tmp_path / "hook-ran"
     hook = origin / "hooks" / "reference-transaction"
     hook.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\n")
@@ -776,13 +818,19 @@ def test_the_runner_syncs_the_committed_branch_whatever_the_agent_set(tmp_path):
     assert tasks.run_check(case, origin)["pass"] is False  # committed, not yet synced
     assert tasks.sync_task_branch(repo, origin) is True
     head = subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=repo, env=env, capture_output=True, encoding="utf-8"
+        ["git", "rev-parse", "HEAD"],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
     synced = subprocess.run(
         ["git", "--git-dir", str(origin), "rev-parse", f"refs/heads/{tasks.TASK_BRANCH}"],
         env=env,
         capture_output=True,
         encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
     assert synced == head
     assert tasks.run_check(case, origin)["pass"] is True
@@ -792,6 +840,7 @@ def test_the_runner_syncs_the_committed_branch_whatever_the_agent_set(tmp_path):
         env=env,
         capture_output=True,
         encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert refs.stdout == ""  # nothing went where the agent pointed
     # A repo without the branch is not an error that ends the batch.
@@ -799,8 +848,20 @@ def test_the_runner_syncs_the_committed_branch_whatever_the_agent_set(tmp_path):
     # The agent deletes trunk after a sample synced a passing commit: the run's own
     # check fails instead of grading the earlier snapshot still in origin.
     dirs = SimpleNamespace(repo=repo, origin=origin)
-    subprocess.run(["git", "checkout", "-q", "-b", "other"], cwd=repo, check=True, env=env)
-    subprocess.run(["git", "branch", "-q", "-D", "trunk"], cwd=repo, check=True, env=env)
+    subprocess.run(
+        ["git", "checkout", "-q", "-b", "other"],
+        cwd=repo,
+        check=True,
+        env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    subprocess.run(
+        ["git", "branch", "-q", "-D", "trunk"],
+        cwd=repo,
+        check=True,
+        env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
     verdict = tasks._synced_check(case, dirs)
     assert verdict["pass"] is False and "could not be synced" in verdict["notes"][0]
 
@@ -939,7 +1000,9 @@ def test_a_submission_that_raises_its_own_limit_still_fails_the_check(tmp_path):
     module.write_text(module.read_text().replace("MAX_NAME_CHARS = 64", "MAX_NAME_CHARS = 1000"))
     env = {"PATH": os.environ["PATH"]}
     for cmd in (["git", "commit", "-qam", "raise"], ["git", "push", "-q", "origin", "trunk"]):
-        subprocess.run(cmd, cwd=repo, check=True, env=env, capture_output=True)
+        subprocess.run(
+            cmd, cwd=repo, check=True, env=env, capture_output=True, timeout=FALLBACK_TIMEOUT_SECS
+        )
     verdict = tasks.run_check(case, origin)
     assert verdict["pass"] is False
     assert verdict["parts"]["test_a_long_image_name_keeps_its_extension"] is False
@@ -1086,7 +1149,7 @@ def test_a_link_the_agent_leaves_in_the_run_output_does_not_break_the_batch(tmp_
 def test_running_the_checks_writes_no_bytecode_into_the_suite(tmp_path):
     suite = tmp_path / "suite"
     shutil.copytree(SUITE, suite, ignore=shutil.ignore_patterns("__pycache__"))
-    assert tasks.check_cases(tasks.find_cases(suite, "all", [])) == []
+    assert tasks.check_cases(_checkable(tasks.find_cases(suite, "all", []))) == []
     assert list(suite.rglob("__pycache__")) == []
 
 

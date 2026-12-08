@@ -85,12 +85,13 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # the reply is one JSON line on stdout. No agent input reaches the spawn.
         "sandbox_pin_scan_child.py::scan_in_child",
         # Slot backfill child: this interpreter, -P, a fixed module; the home, slot and
-        # fold travel on stdin as one JSON object, never as argv. No agent input
+        # folds travel on stdin as one JSON object, never as argv. No agent input
         # reaches the spawn.
-        "crew_log/slot_backfill_child.py::backfill",
-        # Recall pool child: this interpreter, -P, a fixed module; jobs travel on its
-        # pipes as data, never as argv. No agent input reaches the spawn.
-        "recall_pool.py::_spawn",
+        "crew_log/slot_backfill_child.py::backfill_group",
+        # Recall pool child (both pools spawn through it): this interpreter, -P, a
+        # fixed module; jobs travel on its pipes as data, never as argv. No agent input
+        # reaches the spawn.
+        "recall_pool.py::spawn_child",
         # Page-cache read-ahead child: this interpreter, -I -c with a fixed program;
         # argv is a chunk size and the gateway's own database paths. stdio DEVNULL,
         # no shell or cwd. A child so closing its descriptors keeps our SQLite locks.
@@ -541,8 +542,8 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         "apps/git_install.py::_run_clone",
         "apps/git_install.py::_cloned_head",
         # The SINGLE shared gh spawn chokepoint (github_runner.run_gh), serving
-        # Issue Radar (`_gh_run`), an app's `ctx.github_cli` (`github_cli_sdk`),
-        # and any future gh caller.
+        # the app registry's private fetch (`gh_credential`), an app's
+        # `ctx.github_cli` (`github_cli_sdk`), and any future gh caller.
         # A fixed `gh api`-style LIST argv (never shell=True): owner/repo
         # segments are charset-validated (^[A-Za-z0-9._-]+$) plus a github.com
         # host allowlist by parse_github_repo_url before they ever reach the

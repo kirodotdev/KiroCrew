@@ -36,6 +36,7 @@ from kiro_crew.whatsapp.transport_dispatch import (
     REACTION_WORKING,
     WhatsAppDispatcher,
 )
+from kiro_crew.whatsapp.turn_renderer import WhatsAppRenderer
 
 
 # ── fakes ─────────────────────────────────────────────────────────────────────
@@ -556,7 +557,54 @@ def test_busy_session_folds_into_current_reply_when_steerable():
     d, _client, _sessions, transport = _make(provider=provider, busy=True)
     asyncio.run(d.handle_message(_msg("more context")))
     assert provider.steered == ["more context"]
-    assert any("folded" in t.lower() for _, t in transport.sent)
+    assert [t for _, t in transport.sent] == ["Got it, adding that to this reply."]
+
+
+@pytest.mark.parametrize("folded", [True, False], ids=["folded", "refused"])
+def test_only_a_fold_tells_the_running_turn_before_its_receipt(folded):
+    """The answer must land below the follow-up and its receipt, not in the bubble."""
+
+    class Steering(FakeProvider):
+        supports_steer = True
+
+        def has_active_turn(self):
+            return True
+
+        async def steer(self, text, *, origin: str = "user"):
+            return folded
+
+    d, _client, _sessions, transport = _make(provider=Steering(), busy=True)
+
+    class Running:
+        def __init__(self):
+            self.noted_after: list[int] = []
+
+        def note_message_below(self):
+            self.noted_after.append(len(transport.sent))
+
+    running = Running()
+    d._running_renderers[d._session_key(_DM, is_operator=True)] = running  # type: ignore[assignment]
+    asyncio.run(d.handle_message(_msg("more context")))
+    assert len(transport.sent) == 1
+    # Before the receipt: an answer flushing while it posts must not edit the bubble.
+    assert running.noted_after == ([0] if folded else [])
+
+
+def test_a_turn_publishes_its_renderer_only_while_it_holds_the_session():
+    seen: list[object] = []
+    d, _client, sessions, _transport = _make()
+    key = d._session_key(_DM, is_operator=True)
+
+    class Watching(FakeProvider):
+        async def stream(self, message: str):
+            seen.append(d._running_renderers.get(key))
+            async for event in super().stream(message):
+                yield event
+
+    sessions.provider = Watching()
+    asyncio.run(d.handle_message(_msg("hi")))
+    assert len(seen) == 1 and isinstance(seen[0], WhatsAppRenderer)
+    assert d._running_renderers == {}
 
 
 @pytest.mark.parametrize("voice", [False, True], ids=["photo", "voice-note"])
@@ -595,7 +643,7 @@ def test_a_busy_message_whose_text_names_its_media_is_not_steered(tmp_path, voic
     asyncio.run(d.handle_message(inbound))
     assert provider.steered == ([text] if voice else [])
     assert [t for _, t in transport.sent] == (
-        ["Folded into the current reply."] if voice else [BUSY_NOTE]
+        ["Got it, adding that to this reply."] if voice else [BUSY_NOTE]
     )
 
 

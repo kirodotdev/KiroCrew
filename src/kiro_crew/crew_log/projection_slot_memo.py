@@ -703,8 +703,9 @@ def _remember_slot_fold(key: "tuple[str, str, str]", memo: _SlotMemo) -> None:
     stating as one. The count ceiling's case was that each cell is a bounded record, so
     the thing needing a limit is how many are retained -- and that holds exactly as long
     as the cells are comparable. They are not. A ``panel`` cell is a few hundred KiB and a
-    ``radar`` cell at its declared caps is 2.4 GiB, so one ceiling of 64 cells priced a
-    resident total across four orders of magnitude with no number in the code moving.
+    ``work`` board holding its full parked set is about 1 GiB, so one ceiling of 64 cells
+    priced a resident total across four orders of magnitude with no number in the code
+    moving.
     Eager folding is what makes the high end reachable rather than theoretical: the worker
     stores a cell for every board this process WRITES, so which 64 cells are held stopped
     being a function of what a reader asked for.
@@ -718,13 +719,14 @@ def _remember_slot_fold(key: "tuple[str, str, str]", memo: _SlotMemo) -> None:
     POINT -- one 2 GiB cell should lose to four hundred small ones -- rather than a side
     effect, because what is being bounded is resident bytes and not cell count.
 
-    A CELL THAT CANNOT FIT THE WHOLE CEILING IS NOT STORED. ``radar`` at its caps is
-    charged more than any sane ceiling, and the two alternatives are both worse: parking
-    it would hold 2.4 GiB resident until the next store, and evicting everything else
-    first would empty the table to make room for one cell that still does not fit. So it
-    is refused, the read still answers correctly, and that slot folds cold next time --
-    which costs time and never an answer. The first refusal of a cell is logged at
-    WARNING and later ones at DEBUG; the operator's answer is a higher ceiling.
+    A CELL THAT CANNOT FIT THE WHOLE CEILING IS NOT STORED. A ``work`` board holding its
+    full parked set is charged more than the default ceiling, and the two alternatives are
+    both worse: parking it would hold about 1 GiB resident until the next store, and
+    evicting everything else first would empty the table to make room for one cell that
+    still does not fit. So it is refused, the read still answers correctly, and that slot
+    folds cold next time -- which costs time and never an answer. The first refusal of a
+    cell is logged at WARNING and later ones at DEBUG; the operator's answer is a higher
+    ceiling.
 
     Eviction order is least recently stored or advanced, which is not the same as least
     recently read: a read that finds the cell already at the file's position returns it
@@ -788,6 +790,14 @@ _oversize_slot_cells: "OrderedDict[tuple[str, str, str], int]" = OrderedDict()
 #: large fleet holds few; past this the oldest is forgotten and costs one retry.
 OVERSIZE_SLOT_CELL_LIMIT: Final[int] = 256
 
+#: How many units before the newest a resume looks beside for a savepoint, newest first.
+#: Every unit keeps its own, so a slot that ran under a hundred sessions holds a hundred
+#: per fold, and when none admits (a fold whose stored shape changed refuses them all)
+#: reading every one of them added seconds to a cold read. A rollover leaves the one it
+#: needs beside the unit just before the newest. shortcut: a slot whose last eight units' savepoints are
+#: all refused folds cold even if an older one would admit; raise this if that shows up.
+OLDER_SAVEPOINT_PROBES: Final[int] = 8
+
 
 def slot_fold_over_ceiling(slot: str, name: str) -> bool:
     """Whether *slot*'s *name* cell was last refused as too big for the CURRENT ceiling.
@@ -799,6 +809,13 @@ def slot_fold_over_ceiling(slot: str, name: str) -> bool:
     with _slot_memo_guard:
         weight = _oversize_slot_cells.get(key)
     return weight is not None and weight > slot_fold_cache_bytes()
+
+
+def slot_fold_held(slot: str, name: str) -> bool:
+    """Whether this process holds a warm cell for *slot*'s *name*, which needs no fold."""
+    key = (str(data_home()), slot, name)
+    with _slot_memo_guard:
+        return key in _slot_memos
 
 
 def _minted_revision() -> int:
@@ -1676,9 +1693,10 @@ def _resume_older_slot_fold(
     :func:`_extended` and :func:`_folded_prefix_holds` checks. So the value is the one a
     cold fold over *units* reaches, and anything either step refuses folds cold.
 
-    The newest unit with a savepoint wins; ``None`` when no older unit has one.
+    The newest unit with a savepoint wins; ``None`` when no older unit has one among the
+    :data:`OLDER_SAVEPOINT_PROBES` units before the newest.
     """
-    for count in range(len(units) - 1, 0, -1):
+    for count in range(len(units) - 1, max(len(units) - 1 - OLDER_SAVEPOINT_PROBES, 0), -1):
         held = _resume_slot_fold(name, units[:count], marks[:count], slot=slot, lead=lead)
         if held is None:
             continue
@@ -1781,11 +1799,11 @@ def _persist_slot_fold(
         # its cap is :data:`~kiro_crew.crew_log.checkpoint.MAX_CHECKPOINT_BYTES`, two
         # orders of magnitude under this ceiling. The refusal is not the reason to skip --
         # the store swallows it and the read is unaffected -- the MEMORY is: the store
-        # decides by serializing first, so attempting a ``radar`` cell at its declared
-        # caps would build a 2.4 GiB string to measure it and throw it away. And such a
-        # cell is not kept warm (:func:`_remember_slot_fold`), so every read of it would
-        # arrive here again. The charge is an upper bound that overestimates by a small
-        # factor, so this cannot skip a cell whose payload would really have fit.
+        # decides by serializing first, so attempting a ``work`` board holding its full
+        # parked set would build a string of about 1 GiB to measure it and throw it away.
+        # And such a cell is not kept warm (:func:`_remember_slot_fold`), so every read of
+        # it would arrive here again. The charge is an upper bound that overestimates by a
+        # small factor, so this cannot skip a cell whose payload would really have fit.
         return memo
     cell = _slot_cell(name, memo)
     if cell is None:

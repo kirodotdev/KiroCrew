@@ -665,11 +665,19 @@ export default function SteeringTab() {
     return Object.keys(out).length ? out : undefined
   }
 
+  const editorDirty = editing && (draft !== draftSeedRef.current || changedDeclaration() !== undefined)
+  // A reload or a tab close destroys the same edit; beforeunload is all the platform offers.
+  useEffect(() => {
+    if (!editorDirty) return
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [editorDirty])
+
   /** Run `leave` at once when the editor holds nothing new; otherwise ask
    *  first, and keep the edit when the user says no. */
   const leaveEditor = (leave: () => void) => {
-    const dirty = editing && (draft !== draftSeedRef.current || changedDeclaration() !== undefined)
-    if (!dirty) { leave(); return }
+    if (!editorDirty) { leave(); return }
     void confirm({
       title: i18nT('pages.overview.promptsTab.discard_unsaved_changes'),
       confirmLabel: i18nT('pages.overview.mcpTab.discard'),

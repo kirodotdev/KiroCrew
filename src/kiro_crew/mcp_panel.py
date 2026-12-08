@@ -631,9 +631,6 @@ def _render_types(payload: dict[str, Any]) -> str:
         seq = row.get("folded_through")
         if isinstance(seq, int):
             lines.append(f"    folded through seq {seq}")
-        elif row.get("owner_served"):
-            unread = True
-            lines.append("    folded through: not read -- owner-served, see the note below")
         else:
             unread = True
             lines.append("    folded through: not read -- see the note below")
@@ -651,17 +648,10 @@ def _render_types(payload: dict[str, Any]) -> str:
         # answers a composing agent must not merge -- one is a fold it cannot see, the
         # other a fold that has consumed nothing -- and repeating the distinction on
         # every unread row would spend a screenful of the agent's context on one fact.
-        owner = str(payload.get("owner_served") or "")
         lines.append(
             "A type marked 'not read' has a position this call did not fetch, which is "
             "NOT the same as 0: 0 means that fold has consumed nothing, 'not read' "
             "means nobody looked. You may still bind to it."
-            + (
-                f" The `{owner}` fold is always this way here: only its own owner "
-                "serves it, so a generic read is refused by design."
-                if owner
-                else ""
-            )
         )
     lines.append(
         f"A path typed `{unknown}` is one this catalog could not type: the fold renders "

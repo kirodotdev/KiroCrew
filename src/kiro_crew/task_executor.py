@@ -60,7 +60,7 @@ from kiro_crew.llm_helpers import (
     stream_and_collect_json,
 )
 from kiro_crew.messaging.alternation_echo import drop_echo
-from kiro_crew.messaging.commands import compact_unsupported_backend
+from kiro_crew.messaging.commands import compact_unsupported_backend, start_compaction
 from kiro_crew.messaging.dispatch import (
     consume_reinjection,
     rearm_reinjection,
@@ -70,6 +70,7 @@ from kiro_crew.messaging.driver import strip_steering_markers
 from kiro_crew.messaging.link import telemetry_channel_of
 from kiro_crew.messaging.renderer import split_options_trailer
 from kiro_crew.parent_turns import note_turn_landed
+from kiro_crew.platform import redact_log_via_context
 from kiro_crew.providers.base import (
     EVENT_AGENT_SWITCHED,
     EVENT_COMPLETE,
@@ -511,6 +512,7 @@ async def execute_single_task(
     )
     run.last_task_time = _time.time()
 
+    review_unverified = False
     if success:
         committed = commit_failed = False
         if run.branch_name:
@@ -532,6 +534,7 @@ async def execute_single_task(
             # push or CR the step made and pass without a review.
             task.status = TaskStatus.FAILED
             success = False
+            review_unverified = True
             await on_notify(
                 f"Error: Task {task.index}/{len(run.tasks)} failed",
                 f"{task.title}\n{task.error}",
@@ -564,17 +567,19 @@ async def execute_single_task(
                 except Exception:
                     pass
 
-        if success:
-            task.status = TaskStatus.PASSED
-            log_task_fn(history_key, run, task)
-            result_preview = (task.result or "")[:500]
-            await on_notify(
-                f"Done: Task {task.index}/{len(run.tasks)}",
-                f"{task.title}\n\n{result_preview}" if result_preview else task.title,
-                run=run,
-            )
-    elif task.status != TaskStatus.PENDING:
-        # PENDING: an [OPTIONS:] ask paused the run (_pause_on_options); nothing failed.
+    if success:
+        task.status = TaskStatus.PASSED
+        log_task_fn(history_key, run, task)
+        result_preview = (task.result or "")[:500]
+        await on_notify(
+            f"Done: Task {task.index}/{len(run.tasks)}",
+            f"{task.title}\n\n{result_preview}" if result_preview else task.title,
+            run=run,
+        )
+    elif task.status != TaskStatus.PENDING and not review_unverified:
+        # A first run or a review's re-run that failed. PENDING: an [OPTIONS:] ask
+        # paused the run (_pause_on_options); nothing failed. An unverified review
+        # sent its own notice above and teaches no lesson.
         await on_notify(
             f"Error: Task {task.index}/{len(run.tasks)} failed",
             f"{task.title}\n{task.error}",
@@ -843,8 +848,14 @@ async def execute_task(
     # the ceiling is too.
     # Counted across attempts: a retry after an abandoned turn may skip the refused call.
     unattended_refusals = 0
+    # The error this attempt's prompt renders: a death or a dependency wait
+    # re-runs the same attempt, which is still the retry of that error.
+    retry_error, retry_error_attempt = "", 0
     while attempt < MAX_RETRIES + stop_recoveries:
         attempt += 1
+        if attempt != retry_error_attempt:
+            retry_error, retry_error_attempt = (task.error if attempt > 1 else ""), attempt
+        result_text = ""  # this attempt's own text; a death before the stream has none
 
         if shutdown_event.is_set():
             task.status = TaskStatus.FAILED
@@ -1183,7 +1194,9 @@ async def execute_task(
                     task.index,
                     runtime_death.shared_deaths(session_key),
                 )
-            partial = task.result or ""
+            # Not ``task.result``: refreshed every 50 chunks, it can still hold
+            # the previous attempt's reply.
+            partial = redact_log_via_context(result_text) if result_text else ""
             task.error = f"Process died (recovery {_death_attempts}/{MAX_RECOVERIES})"
             logger.warning(
                 "Task %d: process died (recovery %d/%d), partial: %.200s",
@@ -1214,6 +1227,9 @@ async def execute_task(
                     if _own_fault
                     else f"The runtime this task shares died {_death_attempts} times — giving up"
                 )
+                # The death that ends the step is sent like the ones before it, so
+                # the run's chat does not last read "Recovering" for a failed step.
+                await on_notify(f"Error: Task {task.index}: process died", task.error, run=run)
                 return False
 
             if partial:
@@ -1221,6 +1237,8 @@ async def execute_task(
                     f"Process crashed. Partial output before crash:\n"
                     f"{partial[:500]}\n\nContinue from where you left off."
                 )
+            if retry_error:
+                task.error = f"{retry_error}\n\n{task.error}"
             await on_notify(
                 f"Error: Task {task.index}: process died",
                 f"Recovering ({_death_attempts}/{MAX_RECOVERIES})…",
@@ -1257,7 +1275,7 @@ async def execute_task(
                 await sessions.reset(session_key)
             else:
                 try:
-                    await client.compact()
+                    await start_compaction(client)
                     # The manager's budget, the one resolver every caller uses; it
                     # holds in a standalone `kirocrew run`, which arms no
                     # live-config watcher.
@@ -1466,6 +1484,8 @@ async def execute_task(
                 # wait returns True -- a wake that re-claimed it wrote the mark,
                 # and a wait that never persisted left the row running.
                 run.last_task_time = _time.time()
+                # The wait was not this attempt's failure.
+                task.error = retry_error or task.error
                 attempt -= 1
                 continue
             # Reset session between retries to avoid StreamReader corruption
@@ -1633,7 +1653,10 @@ async def build_task_prompt(run: Project, task: Task, attempt: int, work_dir: Pa
 
     # Full execution plan with grouping
     completed_indices = {t.index for t in run.tasks if t.status == TaskStatus.PASSED}
-    groups = group_parallel_tasks(run.tasks, completed_indices)
+    # A step a revised plan replaced (Task.superseded) never runs again, so it is
+    # not listed as work to do.
+    live_tasks = [t for t in run.tasks if not t.superseded]
+    groups = group_parallel_tasks(live_tasks, completed_indices)
     parts.append("## Full Execution Plan (follow strictly)\n")
     parts.append(
         "Execute ONLY what the current task describes. Do not skip ahead or combine tasks.\n"

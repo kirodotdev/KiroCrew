@@ -110,7 +110,7 @@ export function __resetCatalogCache(): void {
  *  keeps its label untouched: highlighting matches the RENDERED text via
  *  `data-setting-label`, and only a labelKey entry re-resolves the
  *  un-suffixed catalog string at highlight time (useSettingHighlight). */
-type PanelTargetSingle = string | { tab: string; params: Record<string, string>; labelSuffix?: string }
+type PanelTargetSingle = string | { tab: string; params?: Record<string, string>; labelSuffix?: string }
 type PanelTarget = PanelTargetSingle | PanelTargetSingle[]
 
 /** The Settings > Developer page the opt-in switches render on. */
@@ -125,18 +125,22 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'ChatPanel.tsx': 'chat',
   'VoicePanel.tsx': 'voice',
   'DisplayPanel.tsx': 'display',
-  // The Theme page's per-part Experience toggles, mounted by DisplayPanel.
-  'ThemeExperienceSettings.tsx': { tab: 'display', params: { sub: 'theme' } },
-  // Scheduled mode's method choice and location, mounted by DisplayPanel's Theme page.
-  'ThemeScheduleMethodSetting.tsx': { tab: 'display', params: { sub: 'theme' } },
-  // Task Runner's switch, mounted by DisplayPanel's View page.
-  'TaskRunnerSetting.tsx': { tab: 'display', params: { sub: 'view' } },
-  // Channels' switch, mounted by DisplayPanel's View page. Drawn only while Channels
+  // The theme's per-part Experience toggles, mounted by DisplayPanel's Appearance page.
+  'ThemeExperienceSettings.tsx': { tab: 'display', params: { sub: 'appearance' } },
+  // Scheduled mode's method choice and location, mounted by DisplayPanel's Appearance page.
+  'ThemeScheduleMethodSetting.tsx': { tab: 'display', params: { sub: 'appearance' } },
+  // Task Runner's switch, mounted by DisplayPanel's Sidebar page.
+  'TaskRunnerSetting.tsx': { tab: 'display', params: { sub: 'dock' } },
+  // Channels' switch, mounted by DisplayPanel's Sidebar page. Drawn only while Channels
   // is on, so a search offers it only then (`settingEntryOffered`).
-  'ChannelsSetting.tsx': { tab: 'display', params: { sub: 'view' } },
-  // The Touch screen layout choice, mounted by DisplayPanel's View page. Drawn only on a
+  'ChannelsSetting.tsx': { tab: 'display', params: { sub: 'dock' } },
+  // Settings > General: language, the top bar, the command bar, the desktop window.
+  'GeneralSettings.tsx': 'general',
+  // The Touch screen layout choice, mounted by GeneralSettings. Drawn only on a
   // touch-first device, so a search offers it only there (`settingEntryOffered`).
-  'TouchLayoutSetting.tsx': { tab: 'display', params: { sub: 'view' } },
+  'TouchLayoutSetting.tsx': 'general',
+  // Session colors and session cards, mounted at the foot of Chat > Sessions.
+  'SessionColorsSettings.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   'BrowserPanel.tsx': 'browser',
   // The Browser tab's sections (RFC browser-live-harness section 8), each mounted
   // by BrowserPanel: the live-view and Advanced controls, and the Preview tab's
@@ -306,7 +310,18 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // It has no extractable primitive; mapped so its hand-written search entry
   // (`kiro-account.kiro-sign-in` in settingsManual.ts) stays anchored to its source.
   'KiroSignInCard.tsx': 'kiro-account',
+  // The Memory page Settings > Memory mounts from pages/overview. Its Pinned memory
+  // switch is a bare Toggle, so it has no extractable primitive; mapped so its
+  // hand-written search entry (`memory.pinned-memory`) stays anchored to its source.
+  'MemoryTab.tsx': 'memory',
+  // The weekly repeated-failures note switch, which MemoryFailuresCard mounts on the
+  // Memory page's Failures tab; `focus` opens that tab.
+  'RepeatedFailuresNoticeToggle.tsx': { tab: 'memory', params: { focus: 'failures' } },
   'OrchestratorMemoryToggle.tsx': 'agent',
+  // The Strands setup card, which the Agent tab's Strands row mounts from
+  // pages/developer. Its Provider and Model labels read as generic words in a
+  // search list, so the suffix names the harness.
+  'StrandsSetupCard.tsx': { tab: 'agent', labelSuffix: 'Strands' },
   // The conductor remote-dispatch card FeaturePreviewsSection mounts: its
   // `work_ledger.remote_dispatch` switch is a Developer-tab row.
   'RemoteDispatchCard.tsx': DEVELOPER_PREVIEWS,
@@ -342,6 +357,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // each runtime-fetched channel row; mapped so a static control added to it lands
   // on the Sources deep link.
   'NotificationsBridgeRoute.tsx': { tab: 'notifications', params: { sub: 'sources' } },
+  // The Bot status mark choice, mounted by DisplayPanel's Appearance page.
+  'CrewIndicatorSetting.tsx': { tab: 'display', params: { sub: 'appearance' } },
 }
 
 /** Panels whose controls sit in `case '<sub>':` pages of a SettingsSubNav;
@@ -488,6 +505,14 @@ function extractJsxProps(source: string, start: number): string | 'ceiling' | 'u
       }
       continue
     }
+    // A block comment (a JSX `{/* ... */}` note in a prop) is prose: an
+    // apostrophe or brace in it opens nothing. Line comments are not skipped,
+    // since `//` also appears in JSX text inside a prop (a URL).
+    if (ch === '/' && source[i + 1] === '*') {
+      const end = source.indexOf('*/', i + 2)
+      i = end === -1 ? max : end + 1
+      continue
+    }
     // Not inside a string — check for string openers
     if (ch === '"' || ch === "'" || ch === '`') {
       inString = ch
@@ -604,9 +629,15 @@ export function panelRoots(srcDir: string): ExtractRoot[] {
   return [
     { dir: path.join(srcDir, 'pages', 'settings') },
     { dir: path.join(srcDir, 'pages', 'overview'), file: 'PortabilityTab.tsx' },
+    { dir: path.join(srcDir, 'pages', 'overview'), file: 'MemoryTab.tsx' },
+    { dir: path.join(srcDir, 'pages', 'overview'), file: 'RepeatedFailuresNoticeToggle.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'KasBundleCard.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'KiroSignInCard.tsx' },
     { dir: path.join(srcDir, 'pages', 'developer'), file: 'OrchestratorMemoryToggle.tsx' },
+    { dir: path.join(srcDir, 'pages', 'developer'), file: 'StrandsSetupCard.tsx' },
+    // Not a root: DebugToolsTab.tsx, which DeveloperPanel mounts as Developer >
+    // Debug tools. Its two switches are on-device debug instruments kept out of
+    // search on purpose (see that file).
     { dir: path.join(srcDir, 'pages', 'chat', 'command-center'), file: 'AutomaticCardSetting.tsx' },
     // A Connections card's OAuth app part, opened in place on Settings → Connections.
     { dir: path.join(srcDir, 'pages', 'connections'), file: 'OAuthAppPanel.tsx' },

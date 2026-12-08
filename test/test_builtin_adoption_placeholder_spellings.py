@@ -71,9 +71,7 @@ def _row(spellings: object = None) -> dict:
     return pin_row("a" * 40, "b" * 64, "c" * 64, deletedCopy=frozen)
 
 
-# --------------------------------------------------------------------------- #
 # The row shape
-# --------------------------------------------------------------------------- #
 
 
 def test_the_restated_host_set_is_the_host_set():
@@ -131,9 +129,7 @@ def test_any_other_spelling_drops_the_row(spellings):
     assert pins_mod.parse_adoption_pins({"schemaVersion": 1, "pins": [_row(spellings)]}) == {}
 
 
-# --------------------------------------------------------------------------- #
 # The freeze: the module's table, read from the source
-# --------------------------------------------------------------------------- #
 
 
 def _copy(tmp_path: Path, module: str | None) -> Path:
@@ -190,9 +186,7 @@ def test_a_spelling_renders_with_this_hosts_separators():
     assert baseline.render_spelling("{APP_ROOT}/prompts", host) is None
 
 
-# --------------------------------------------------------------------------- #
 # The reader: an adopted record's agents, with the copy gone
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture

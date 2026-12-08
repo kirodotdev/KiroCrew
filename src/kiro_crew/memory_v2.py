@@ -18,6 +18,12 @@ from collections import OrderedDict
 from collections.abc import Iterable
 from typing import Final
 
+from kiro_crew.sentence_marks import (
+    SPACED_FULL_STOPS,
+    SPACED_QUESTION_MARKS,
+    SPACELESS_SENTENCE_ENDS,
+)
+
 ALGORITHM_VERSION: Final = "member-v2"
 SHORT_COSINE_FLOOR: Final = 0.62
 LONG_COSINE_FLOOR: Final = 0.57
@@ -130,6 +136,36 @@ def lexical_evidence(query_terms: Iterable[str], text: str) -> tuple[list[str], 
     return matched, coverage, enough
 
 
+def term_weights(
+    query_terms: Iterable[str], matched_per_row: Iterable[Iterable[str]]
+) -> dict[str, float]:
+    """BM25's inverse document frequency of each query term over the rows being ranked.
+
+    A term most of those rows hold (``bug`` in a store of bug reports) weighs little,
+    and one few hold (a person's handle, a ticket id) weighs a lot, so the word that
+    says which row is meant decides the lexical rank. Counted over the admitted rows
+    only, so an index that names exactly those rows ranks them as the full scan does.
+    """
+    from kiro_crew.history_search import inverse_document_frequency
+
+    wanted = frozenset(query_terms)
+    rows = [frozenset(matched) for matched in matched_per_row]
+    total = len(rows)
+    weights = {}
+    for term in wanted:
+        held = sum(1 for matched in rows if term in matched)
+        weights[term] = inverse_document_frequency(held, total)
+    return weights
+
+
+def weighted_coverage(weights: dict[str, float], matched: Iterable[str]) -> float:
+    """The share of the query's :func:`term_weights` that a row's matched terms hold."""
+    whole = sum(weights.values())
+    if whole <= 0:
+        return 0.0
+    return round(sum(weights.get(term, 0.0) for term in set(matched)) / whole, 4)
+
+
 def cosine_floor(text: str, *, instructed: bool = False) -> float:
     if instructed:
         long_text = len(text) > LONG_TEXT_CHARS
@@ -211,7 +247,7 @@ def rank_score(
     ``1 + recency_boost`` times higher.
     """
     cosine = max(0.0, evidence["cosine"] or 0.0)
-    lexical = evidence["query_coverage"]
+    lexical = evidence.get("weighted_coverage", evidence["query_coverage"])
     # A row awaiting embedding still competes through the lexical channel, but
     # it cannot claim the semantic channel it has not been measured on. Applying
     # the same weights to both populations prevents missing-vector state alone
@@ -228,6 +264,56 @@ def rank_score(
     if same_session and session_affinity > 0:
         base += min(session_affinity, SESSION_AFFINITY_BOOST)
     return round(base, 4)
+
+
+#: Where a supersession clause ends: a ! or ? (and the Arabic ؟) with or without a
+#: space, a semicolon, a line break, a spaceless sentence end, or a . (and the danda
+#: and Urdu full stop) before whitespace.
+_CLAUSE_END = re.compile(
+    rf"[!?{SPACED_QUESTION_MARKS};\n" rf"{SPACELESS_SENTENCE_ENDS}；]|[.{SPACED_FULL_STOPS}]\s+"
+)
+
+#: Each quotation mark that opens a quotation, and the mark that closes it.
+_QUOTE_PAIRS: Final = {'"': '"', "“": "”", "「": "」", "『": "』"}
+_QUOTE_OPENERS: Final = {close: opener for opener, close in _QUOTE_PAIRS.items()}
+
+
+def _quotation_spans(text: str) -> list[tuple[int, int]]:
+    """``(open, close)`` indexes of each closed quotation in *text*.
+
+    An opener with no closer after it is not a quotation, so a stray quote leaves the
+    rest of the text as it is. shortcut: straight quotes pair in order, so two inch
+    marks read as one quotation and keep the text between them whole, which can only
+    keep a row; track the quote's context if that ever retains too much.
+    """
+    spans = []
+    open_at: dict[str, list[int]] = {opener: [] for opener in _QUOTE_PAIRS}
+    for index, char in enumerate(text):
+        if char == '"' and open_at['"']:
+            spans.append((open_at['"'].pop(), index))
+        elif char in _QUOTE_PAIRS:
+            open_at[char].append(index)
+        elif char in _QUOTE_OPENERS and open_at[_QUOTE_OPENERS[char]]:
+            spans.append((open_at[_QUOTE_OPENERS[char]].pop(), index))
+    return spans
+
+
+def _clauses(text: str) -> list[str]:
+    """*text* split at each clause end that is not inside a quotation.
+
+    A quoted example is someone else's words, so a sentence inside it does not start
+    a clause the writer asserts.
+    """
+    spans = _quotation_spans(text)
+    clauses = []
+    start = 0
+    for end in _CLAUSE_END.finditer(text):
+        if any(opened < end.start() < closed for opened, closed in spans):
+            continue
+        clauses.append(text[start : end.start()])
+        start = end.end()
+    clauses.append(text[start:])
+    return clauses
 
 
 def superseded_value_is_asserted(text: str, key: str, old_value: str) -> bool:
@@ -257,9 +343,7 @@ def superseded_value_is_asserted(text: str, key: str, old_value: str) -> bool:
         + r"(?![\w]|[.\-]\w)"
     )
     # A dot within pref.color is part of the subject, not a sentence boundary.
-    for clause in re.split(
-        r"[!?;\n。！？；]|\.\s+", unicodedata.normalize("NFKC", text).casefold()
-    ):
+    for clause in _clauses(unicodedata.normalize("NFKC", text).casefold()):
         if re.search(r"\b(?:not|never|previously|formerly|old|historical|used to)\b", clause):
             continue
         if re.search(assignment, clause):

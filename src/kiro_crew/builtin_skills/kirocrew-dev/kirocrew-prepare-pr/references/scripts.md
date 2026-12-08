@@ -31,6 +31,23 @@ reads `main`, `origin/main` and `refs/remotes/origin/main` alike as origin's `ma
 | `prove.py [--base B] [--per-hunk]` | any | do the tests catch the bug? reverts production hunks in a throwaway worktree and re-runs the changed tests; prints the `Proof:` line and records it | **0 PROVEN · 20 NOT_PROVEN · 21 INCONCLUSIVE · 10 nothing · 11 frontend tests · 30 baseline red · 2 env** |
 | `enable_automerge.py [pr#] [method]` | 4 | `gh pr merge --auto` (default `squash`); idempotent | 0 enabled · 20 could-not-enable · 2 env |
 
+A `push_guard.py` check that exits 0 (the plain check, or `--require-single-on-base`)
+also writes a SAFE record for HEAD in git's common directory
+(`push_guard-safe/<sha>.json`: worktree, origin's fetch and push URLs, branch, commit
+and time). It writes none when HEAD, its branch or origin changed during the checks, or
+when origin pushes anywhere but the URL it fetches from (`remote.origin.pushurl`,
+`pushInsteadOf`), since the checks then describe another repository.
+`push_guard.py --verify-safe <branch>` exits 0 only when that record names the commit
+`<branch>` points at, on that branch and in the same worktree, with origin's resolved
+fetch and push URLs unchanged, written after the commit and at most 30 minutes ago;
+otherwise 40. On 0 its last line is `SAFE SHA: <sha>`. A host that pushes through a
+wrapper script runs it just before the push and pushes that exact commit to the remote
+it names, `origin` (`<sha>:refs/heads/<branch>`), so a push the guard did not pass for
+that commit is refused and a branch moved after the check changes nothing. The record
+stops a push the caller never checked; it is not an authentication. Like the guard's
+build record, it lives in the git directory, so a process that can write there can
+write one.
+
 `pr_status.py` and `pr_findings.py` need the sibling `_review_contract.py`, and
 CI loads `pr_status.py` too: copy the whole `kirocrew-prepare-pr/` directory, never one
 entry point. `local_review.py` needs the siblings `_review_base_files.py`,
@@ -51,4 +68,6 @@ run's PID, and the next run clears the worktree of a run that was killed. Naming
 needs git 2.33 and, on Linux, a readable `/proc/self/ns/pid`; without either, the lock
 carries only git's own reason. Clearing asks `kiro_crew.platform_compat` whether the
 PID is gone, so a run under a `python3` that cannot import `kiro_crew` clears nothing.
-A leftover no run clears waits for `git worktree unlock`.
+A leftover no run clears waits for `git worktree unlock`. `push_guard.py --squash` runs
+the message hooks with `git hook run` from git 2.36 and starts them itself below that,
+except on Windows, where it refuses when such a hook exists.

@@ -35,10 +35,10 @@ CASES = [
         json={"metadata": {"k": 1}},
     ),
     Case(
-        "an app is refused while the route serves the owner alone",
+        "an app makes a conversation of its own",
         APP,
-        403,
-        "owner_only",
-        json={},
+        200,
+        json={"metadata": {"doc_id": "d42"}},
+        check=_is_new,
     ),
 ]

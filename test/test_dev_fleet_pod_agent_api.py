@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 from aiohttp import web
+from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
 
 from kiro_crew.apps.builtins.dev_fleet import agent_pod_api, agent_tools
 from kiro_crew.apps.manifest import AppManifest

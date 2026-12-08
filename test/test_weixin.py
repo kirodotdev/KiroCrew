@@ -795,6 +795,112 @@ def test_a_bounded_close_does_not_cut_the_poll_cleanup_short(tmp_path):
     asyncio.run(scenario())
 
 
+def _text_envelope(user: str, msg_id: str, text: str) -> dict:
+    return {
+        "from_user_id": user,
+        "msg_id": msg_id,
+        "item_list": [{"type": ITEM_TEXT, "text_item": {"text": text}}],
+    }
+
+
+def test_a_running_turn_does_not_hold_the_next_poll(tmp_path):
+    """A turn runs on its own task, so the next getupdates still goes out: the
+    sender's /stop and another sender's message reach the dispatcher while the
+    first turn is live, and cancelling the poll cancels that turn and waits for
+    its cleanup."""
+
+    async def scenario() -> None:
+        first_started = asyncio.Event()
+        first_cleaned_up = asyncio.Event()
+        later: list[str] = []
+        both_later = asyncio.Event()
+
+        async def dispatch(msg: InboundMessage) -> None:
+            if msg.text == "long job":
+                first_started.set()
+                try:
+                    # Never set: only the poll's cancellation ends this turn.
+                    await await_until(asyncio.Event(), what="the poll's cancel of the long turn")
+                finally:
+                    first_cleaned_up.set()
+            later.append(f"{msg.user_id}:{msg.text}")
+            if len(later) == 2:
+                both_later.set()
+
+        batches = [
+            {"msgs": [_text_envelope("userA", "m1", "long job")], "get_updates_buf": "c1"},
+            {
+                "msgs": [
+                    _text_envelope("userA", "m2", "/stop"),
+                    _text_envelope("userB", "m3", "hello"),
+                ],
+                "get_updates_buf": "c2",
+            },
+        ]
+
+        async def poll(_buf):
+            if batches:
+                if len(batches) == 1:
+                    await await_until(first_started, what="the first turn to start")
+                return batches.pop(0)
+            await await_until(asyncio.Event(), what="the test to cancel the idle poll")
+
+        client = FakeClient()
+        client._handler_tasks = set()  # type: ignore[attr-defined]
+        client.get_updates = poll  # type: ignore[attr-defined]
+        t = WeixinTransport(
+            client,
+            account_id="acct1",
+            ctx_store=ContextTokenStore(str(tmp_path)),
+            dm_policy="open",
+            dispatch=dispatch,
+        )
+        t._running = True
+        poll_task = asyncio.create_task(t._poll_loop())
+        try:
+            await await_until(both_later, what="the mid-turn messages to dispatch")
+            # The two run on concurrent tasks, so their order is not defined.
+            assert sorted(later) == ["userA:/stop", "userB:hello"]
+            assert not first_cleaned_up.is_set()
+            # The live turn is registered where the restart census looks.
+            assert t._dispatch_tasks
+            assert t._dispatch_tasks <= client._handler_tasks  # type: ignore[attr-defined]
+        finally:
+            poll_task.cancel()
+            await await_until(
+                asyncio.ensure_future(asyncio.gather(poll_task, return_exceptions=True)),
+                what="the poll to stop",
+            )
+        assert first_cleaned_up.is_set()
+        assert t._dispatch_tasks == set()
+
+    asyncio.run(scenario())
+
+
+def test_a_failing_turn_is_logged_and_a_stopped_loop_lets_turns_finish(tmp_path, caplog):
+    got: list[str] = []
+
+    async def dispatch(msg: InboundMessage) -> None:
+        if msg.text == "boom":
+            raise RuntimeError("simulated turn failure")
+        got.append(msg.text)
+
+    t, client, _ = _make(tmp_path)
+    t._dispatch = dispatch
+    client._handler_tasks = set()  # type: ignore[attr-defined]
+
+    async def poll(_buf):
+        t._running = False  # one batch, then the loop stops on its own
+        return {"msgs": [_text_envelope("u1", "m1", "boom"), _text_envelope("u2", "m2", "ok")]}
+
+    client.get_updates = poll  # type: ignore[attr-defined]
+    t._running = True
+    with caplog.at_level("WARNING", logger="kiro_crew.weixin.transport"):
+        asyncio.run(t._poll_loop())
+    assert got == ["ok"]
+    assert any("failed to process" in r.message for r in caplog.records)
+
+
 def test_outbound_message_shape_marks_bot_and_finished():
     # Guards the iLink contract the send path depends on.
     assert MSG_TYPE_BOT == 2

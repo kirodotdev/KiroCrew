@@ -319,8 +319,9 @@ export function buildUpdateMap(
  * Whether Update All / the Updates sub-page would touch this Library row: a
  * pending update AND a gateway-managed lifecycle (`app`- and `locked`-
  * lifecycle apps manage their own updates, so the store cannot update them).
+ * The sidebar row's update mark and Update item use the same rule.
  */
-function isUpdatable(
+export function isUpdatable(
   app: Pick<InstalledApp, 'name' | 'lifecycle'>,
   updateMap: ReadonlyMap<string, string>,
 ): boolean {

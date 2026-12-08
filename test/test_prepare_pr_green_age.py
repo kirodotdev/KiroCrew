@@ -28,6 +28,8 @@ import pytest
 import source_corpus
 from skill_script_helpers import load_skill_script, skill_text
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 ROOT = Path(__file__).resolve().parents[1]
 _SKILL_DIR = ROOT / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
 SCRIPT = _SKILL_DIR / "scripts" / "green_age.py"
@@ -48,6 +50,7 @@ def _git(cwd: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         errors="replace",
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert proc.returncode == 0, f"git {' '.join(args)} failed: {proc.stderr}"
     return proc.stdout.strip()

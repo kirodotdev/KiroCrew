@@ -201,6 +201,8 @@ describe('create-button caret menu', () => {
     expect(screen.queryByRole('menuitem', { name: /New off session/ })).toBeNull()
     fireEvent.click(row)
     await waitFor(() => expect(mocks.createChatSlot.mock.calls.at(-1)?.[14]).toBe('/mnt/ws'))
+    // The row it was dispatched from rides last, so the server can name the app's title notice.
+    expect(mocks.createChatSlot.mock.calls.at(-1)?.[16]).toEqual({ app: 'ws', id: 'new-workspace' })
     expect(mocks.chatSlotProject).not.toHaveBeenCalled()
     expect(mocks.prepareAppSession).toHaveBeenCalledWith(expect.objectContaining({ app: 'ws', endpoint: '/api/apps/ws/create' }))
   })
@@ -270,6 +272,8 @@ describe('create-button caret menu', () => {
     await waitFor(() => expect(mocks.createChatSlot).toHaveBeenCalled())
     // `mode` is the FOURTH positional argument of createChatSlot.
     expect(mocks.createChatSlot.mock.calls.at(-1)?.[3]).toBe('')
+    // No Sessions New row was picked, so none is named.
+    expect(mocks.createChatSlot.mock.calls.at(-1)?.[16]).toBeUndefined()
   })
 
   // The Mates door is gone from this menu: every row here creates something and

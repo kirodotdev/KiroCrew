@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 from builtin_adoption_helpers import NAME, pin_row
+from crew_log_retired_entries import earlier_build_owning_retired_types
 from crew_log_type_helpers import minimal_data
 from pin_table_helpers import install_pins
 
@@ -37,7 +38,7 @@ KEY = f"{APP}-crew-1"
 UNIT = "acp-legacy-1"
 LATER_UNIT = "acp-legacy-2"
 LEGACY = "radar/recorded"
-#: The smallest payload the ``radar/recorded`` declaration accepts.
+#: A crew-ledger update as the built-in's own writer appended one.
 RADAR = {
     "crew_id": "c1",
     "owner": "o",
@@ -126,11 +127,16 @@ def _run(coro: Any) -> Any:
 
 
 def _unit(unit: str = UNIT, *, slot: str = KEY, entries: tuple[tuple[str, str, dict], ...] = ()):
-    """Create one session crew log headed by *slot*, append *entries*, release its lease."""
+    """Create one session crew log headed by *slot*, append *entries*, release its lease.
+
+    A legacy entry is planted as the earlier build that still owned its domain wrote it:
+    this one retired the type (``RETIRED_SESSION_ENTRY_TYPES``) and refuses its append.
+    """
     handle = CrewLog.create(lg.KIND_SESSION, unit, owner="owner", agent="kirocrew", slot=slot)
     try:
-        for entry_type, src, data in entries:
-            handle.append(entry_type, data, src=src, ignorable=src.startswith("app:"))
+        with earlier_build_owning_retired_types():
+            for entry_type, src, data in entries:
+                handle.append(entry_type, data, src=src, ignorable=src.startswith("app:"))
     finally:
         handle.release_ownership()
 

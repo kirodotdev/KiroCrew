@@ -60,9 +60,7 @@ def _build(mod, home: pathlib.Path, work: pathlib.Path, select):
     return mod.build_bundle(crew, spec, cands, plan, work / "bundle")
 
 
-# ---------------------------------------------------------------------------
 # R1
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_linked_parent_is_refused_through_the_real_build(tmp_path: pathlib.Path) -> None:
     """Driven end to end, because the previous version passed a UNIT test and did nothing.
@@ -133,9 +131,7 @@ def test_an_ordinary_nested_prompt_still_inlines(tmp_path: pathlib.Path) -> None
     assert result.spec["prompt"] == "a nested persona\n"
 
 
-# ---------------------------------------------------------------------------
 # R2
-# ---------------------------------------------------------------------------
 def test_encoded_credentials_are_found_without_the_canonical_redactor() -> None:
     """Standalone mode must not silently stop looking."""
     mod = load_build(mutate=_NO_REDACTOR)
@@ -204,9 +200,7 @@ def test_the_bare_secret_detector_does_not_flag_benign_40_char_shapes() -> None:
         assert not any(leak.kind == "bare-secret" for leak in mod.scan_text(benign, "t")), benign
 
 
-# ---------------------------------------------------------------------------
 # R3
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_the_empty_directory_guard_names_the_directory(tmp_path: pathlib.Path) -> None:
     """Rebuilding over a bundle with an extra empty directory refuses and says which."""
@@ -244,9 +238,7 @@ def test_the_builders_own_empty_skills_directory_is_accepted(tmp_path: pathlib.P
     _build(mod, home, work, {"skills": set()})
 
 
-# ---------------------------------------------------------------------------
 # R4
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_symlinked_output_root_is_refused(tmp_path: pathlib.Path) -> None:
     """``is_dir()`` follows the link, so the entry has to be judged first.
@@ -304,9 +296,7 @@ def test_a_symlinked_root_is_refused_even_without_the_outer_redirect_guard(
     ) == [], "the target behind the link is untouched"
 
 
-# ---------------------------------------------------------------------------
 # R6
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_plan_that_is_not_utf8_is_refused_cleanly(tmp_path: pathlib.Path) -> None:
     """A non-UTF-8 plan is refused cleanly rather than escaping as a traceback.
@@ -333,11 +323,9 @@ def test_a_plan_that_is_valid_utf8_but_bad_json_is_still_refused(tmp_path: pathl
         mod.read_plan(bad)
 
 
-# ---------------------------------------------------------------------------
 # Round-22 GPT family: a non-string sha256 pin or entry id in the plan must be
 # refused, not str()-coerced. A coerced pin is a fabricated integrity claim in a
 # signed plan; a coerced id fabricates what the plan selects.
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_non_string_sha256_pin_is_refused_not_coerced(tmp_path: pathlib.Path) -> None:
     mod = load_build()
@@ -372,10 +360,8 @@ def test_a_non_string_entry_id_is_refused_not_coerced(tmp_path: pathlib.Path) ->
     assert "id" in str(caught.value) and "list" in str(caught.value)
 
 
-# ---------------------------------------------------------------------------
 # Round-24 GPT: plan provenance fields (crew/reviewed_by/reviewed_at) feed the
 # signed-plan guard, so a non-string is refused, not str()-coerced.
-# ---------------------------------------------------------------------------
 @_posix_only
 @pytest.mark.parametrize("field", ["crew", "reviewed_by", "reviewed_at"])
 def test_a_non_string_plan_provenance_field_is_refused_not_coerced(
@@ -392,7 +378,6 @@ def test_a_non_string_plan_provenance_field_is_refused_not_coerced(
     assert field in str(caught.value) and "dict" in str(caught.value)
 
 
-# ---------------------------------------------------------------------------
 # The ownership gate reads ``curation-plan.json`` and ``manifest.json`` to decide
 # whether ``--out`` is a prior bundle it may recursively replace. A symlink planted
 # at either name must not be FOLLOWED into a foreign file whose contents satisfy the
@@ -401,7 +386,6 @@ def test_a_non_string_plan_provenance_field_is_refused_not_coerced(
 # ``_is_shape_this_build_never_writes`` refuses any reparse point, so the reads are
 # unreachable through a redirect. These pin that a planted symlink is refused with the
 # foreign target intact, and the mutation pins the shape scan as what refuses it.
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_symlinked_plan_only_ownership_read_is_refused(tmp_path: pathlib.Path) -> None:
     """A symlink at ``curation-plan.json`` pointing at a satisfying plan is refused.

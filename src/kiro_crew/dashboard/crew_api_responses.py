@@ -1,4 +1,5 @@
-"""``POST /v1/responses``: run one turn for the machine owner, answered as JSON or a stream.
+"""``POST /v1/responses``: run one turn for the machine owner, or for an app with a Bot
+of its grant, answered as JSON or a stream.
 
 The Crew API's Responses subset (``docs/request-for-change/rfc-crew-api.md``, section
 3.3). Each request runs on a session of its own, through the engine entry every turn
@@ -8,8 +9,15 @@ end on that same object.
 
 What this route serves:
 
-* The machine owner alone. A Shared Crew teammate, an app credential and an internal
-  caller get ``403 owner_only``.
+* The machine owner, and an app credential of local authorization that holds
+  ``responses:write`` and ``bots:chat``, with a Bot of its grant as ``model``
+  (``crew_api_grant_turn``). A Bot outside the grant is ``404 model_not_found``, as
+  a name nobody has. The app's turn runs on a session that belongs to its grant
+  (``crew_api_app_turn``): every tool call waits for the owner's answer, the Bot's
+  memory is used as the grant's memory setting says, and the turn's conversation is
+  the grant's own, which no other Crew API caller reads; the owner's dashboard
+  still shows the session. A Shared Crew teammate, an installed
+  app's token and an internal caller get ``403 owner_only``.
 * A turn in a conversation (``crew_api_conversations``). ``conversation`` names one;
   ``previous_response_id`` names the one that turn ran in; with neither, the turn
   starts a new one. The session is still the request's own: a turn in a conversation
@@ -48,7 +56,10 @@ from aiohttp import web
 
 from kiro_crew.agent_sdk import TURN_STOP_REASON_CANCELLED
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED
+from kiro_crew.dashboard import crew_api_grant_turn
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
+from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY, EXPANSIONS_OFF_META_KEY
 from kiro_crew.dashboard.chat_handlers import (
     _retract_failed_newborn,
     stop_slot_turn,
@@ -57,6 +68,7 @@ from kiro_crew.dashboard.chat_handlers import (
 from kiro_crew.dashboard.chat_regenerate import PERSON_REQUEST_META_KEY
 from kiro_crew.dashboard.chat_runner import _run_chat
 from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY, _sync_dashboard_slots
+from kiro_crew.dashboard.crew_api_app_turn import GRANT_SLOT_PREFIX, session_memory_mode
 from kiro_crew.dashboard.crew_api_approvals import (
     ApprovalIndex,
     gateway_approval_index,
@@ -66,7 +78,9 @@ from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_conversations import (
     CONVERSATIONS_KEY,
     OWNER,
+    Caller,
     ConversationStore,
+    busy_is_callers,
     metadata_refusal,
 )
 from kiro_crew.dashboard.crew_api_errors import (
@@ -85,6 +99,7 @@ from kiro_crew.dashboard.crew_api_event_records import (
     EventLog,
 )
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
+from kiro_crew.dashboard.crew_api_grant_turn import GrantTurn
 from kiro_crew.dashboard.crew_api_models import usable_models_off_loop
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_reads import replay_turn
@@ -94,11 +109,13 @@ from kiro_crew.dashboard.crew_api_response_records import (
     STORE_KEY,
     RecordNotDurable,
     ResponseStore,
+    belongs_to,
     is_conversation_id,
     is_response_id,
     request_bytes,
 )
 from kiro_crew.dashboard.crew_api_response_stream import Events, encode
+from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 from kiro_crew.dashboard.kiro_readiness import (
     KAS_TURN_REFUSED_CODE,
     reject_if_kiro_unverified,
@@ -656,7 +673,7 @@ async def _engine_refusal(request: web.Request, state: DashboardState, slot: Any
         return None
     harness_turn, turn_session = turn_gate_target(state, slot.key)
     blocked = await reject_if_kiro_unverified(
-        request, harness_turn=harness_turn, session_key=turn_session
+        request, harness_turn=harness_turn, session_key=turn_session, rewrites_history=False
     )
     if blocked is None:
         return None
@@ -672,8 +689,17 @@ async def _engine_refusal(request: web.Request, state: DashboardState, slot: Any
     return Refusal(503, "instance_unavailable", message)
 
 
-async def _audit(request: web.Request, response_id: str, slot_key: str, model: str) -> None:
+async def _audit(
+    request: web.Request, response_id: str, slot_key: str, model: str, grant: GrantTurn | None
+) -> None:
+    """The row that says a turn was let in: who asked, the turn, its session and its
+    ``model``; for a grant's turn also the grant, its app and the Bot's member id.
+    Never the request's text."""
     caller = str(request.get("user") or "unknown")
+    resources = f"response={response_id} slot={slot_key} model={model}"
+    if grant is not None:
+        # The app's client_id is in the credential's own row (``crew_api_auth``).
+        resources += f" grant={grant.grant_id} member={grant.member_id}"
 
     def write() -> None:
         sel().log_api_access(
@@ -681,7 +707,7 @@ async def _audit(request: web.Request, response_id: str, slot_key: str, model: s
             operation=OPERATION,
             outcome="allowed",
             source="crew_api",
-            resources=f"response={response_id} slot={slot_key} model={model}",
+            resources=resources,
         )
 
     try:
@@ -696,6 +722,7 @@ async def _record(
     response: dict[str, Any],
     items: list[dict[str, Any]],
     stream: dict[str, Any] | None,
+    caller: Caller,
 ) -> bool:
     """Keep the turn that ended as *response*, so it can be read back; whether a
     read finds it.
@@ -709,9 +736,8 @@ async def _record(
         "response": response,
         "input": items,
         "stream": stream,
-        # The owner's turn: no grant made it. Nothing reads these two yet; they are
-        # written so that a record can be told from another caller's later.
-        "created_by_grant": None,
+        # kept_turn uses this owner to decide which caller may read the turn.
+        "created_by_grant": caller.grant,
         "namespace": NAMESPACE,
     }
     try:
@@ -745,9 +771,9 @@ def _records_unreadable() -> Refusal:
 
 
 async def _conversation_of(
-    store: ResponseStore, conversations: ConversationStore, response_id: str
+    store: ResponseStore, conversations: ConversationStore, response_id: str, caller: Caller
 ) -> str:
-    """The conversation the turn *response_id* ran in, or the :class:`Refusal`.
+    """The conversation the turn *response_id* of *caller* ran in, or the :class:`Refusal`.
 
     A kept turn is one its conversation lists: a record the conversation does not
     list cannot be named, as it cannot be read back.
@@ -757,8 +783,11 @@ async def _conversation_of(
         raise missing
     # Read before the disk is, as a read of the turn does (``crew_api_response_reads``).
     running = store.live.get(response_id)
+    if running is not None and not belongs_to(running, caller.grant):
+        # Another caller's running turn reads as absent, as its record does.
+        running = None
     try:
-        kept = await asyncio.to_thread(conversations.kept_turn, store, response_id, OWNER)
+        kept = await asyncio.to_thread(conversations.kept_turn, store, response_id, caller)
     except OSError:
         raise _records_unreadable() from None
     found = kept if kept is not None else running
@@ -772,7 +801,7 @@ async def _conversation_of(
 
 
 async def _named_conversation(
-    parsed: ParsedRequest, store: ResponseStore, conversations: ConversationStore
+    parsed: ParsedRequest, store: ResponseStore, conversations: ConversationStore, caller: Caller
 ) -> str | None:
     """The id of the conversation the request asks to continue; ``None`` when it
     names none. The id has this gateway's shape and is not known to exist yet."""
@@ -781,7 +810,7 @@ async def _named_conversation(
         raise _no_conversation()
     if parsed.previous_response_id is None:
         return named
-    via = await _conversation_of(store, conversations, parsed.previous_response_id)
+    via = await _conversation_of(store, conversations, parsed.previous_response_id, caller)
     if named is not None and named != via:
         raise _invalid("conversation and previous_response_id name different conversations")
     return via
@@ -820,6 +849,7 @@ def _continued(
     conversation_id: str,
     conversations: ConversationStore,
     store: ResponseStore,
+    caller: Caller,
 ) -> str:
     """The prompt of a turn that continues *conversation_id*: its earlier turns as
     context, then the request's own input. Blocks: it reads the records.
@@ -830,7 +860,7 @@ def _continued(
     whose record is gone is a damaged or removed file: the turn is refused, never
     run with part of what came before.
     """
-    record = conversations.turn_started(conversation_id, OWNER, keep_turns=store.keep_with)
+    record = conversations.turn_started(conversation_id, caller, keep_turns=store.keep_with)
     if record is None:
         raise _no_conversation()
     messages: list[dict[str, str]] = []
@@ -1056,6 +1086,7 @@ async def _note_turn(
     conversation_id: str,
     response: dict[str, Any],
     kept: bool,
+    caller: Caller,
 ) -> bool:
     """Tell the conversation its turn ended, and keep its turns as long as it is
     kept; whether the conversation's record now holds the turn.
@@ -1068,7 +1099,7 @@ async def _note_turn(
         # turns' records first, so none of them goes before the conversation does.
         record = conversations.turn_ended(
             conversation_id,
-            OWNER,
+            caller,
             model=response["model"],
             kept=response["id"] if kept else None,
             keep_turns=store.keep_with,
@@ -1123,20 +1154,32 @@ async def _respond(request: web.Request) -> web.StreamResponse:
     except ValueError:
         raise _invalid("the body must be JSON") from None
     parsed = parse_request(body)
+    credential = request.get(CREDENTIAL_KEY)
+    grant: GrantTurn | None = None
     # Judged for every turn: no turn is allowed by what an earlier one was.
-    if parsed.model not in {row["id"] for row in await usable_models_off_loop()}:
+    if credential is not None:
+        try:
+            # Off the loop: it reads the Bot roster and the grant record.
+            grant = await asyncio.to_thread(crew_api_grant_turn.admit, credential, parsed.model)
+        except crew_api_grant_turn.TurnRefused as refused:
+            raise Refusal(refused.status, refused.code, refused.message) from None
+    elif parsed.model not in {row["id"] for row in await usable_models_off_loop()}:
         raise Refusal(404, "model_not_found", "no agent or Bot has that name")
-    # After the checks above, so they answer a retry as they answer any request.
+    # After the checks above, so they answer a retry as they answer any request. An
+    # app's keys are its grant's (``crew_api_idempotency._caller``).
     return await idempotency.run_once(
         request,
         body,
-        lambda: _respond_parsed(request, parsed),
+        lambda: _respond_parsed(request, parsed, grant),
         result=idempotency.TURN,
         replay=replay_turn,
     )
 
 
-async def _respond_parsed(request: web.Request, parsed: ParsedRequest) -> web.StreamResponse:
+async def _respond_parsed(
+    request: web.Request, parsed: ParsedRequest, grant: GrantTurn | None
+) -> web.StreamResponse:
+    caller = OWNER if grant is None else Caller(grant.grant_id)
     store: ResponseStore = request.app[STORE_KEY]
     conversations: ConversationStore = request.app[CONVERSATIONS_KEY]
     # What the record will keep of the request. A request too large to keep is run
@@ -1146,27 +1189,47 @@ async def _respond_parsed(request: web.Request, parsed: ParsedRequest) -> web.St
     sent = [text for _role, text in parsed.items]
     if request_bytes(sent, parsed.ignored) <= MAX_REQUEST_BYTES:
         items = await asyncio.to_thread(_input_items, parsed)
-    conversation_id = await _named_conversation(parsed, store, conversations)
+    if grant is not None and items is None:
+        # A turn that is not kept is not among the running turns a revoked grant's
+        # are stopped from (``crew_api_response_cancel``), so a grant runs none.
+        raise Refusal(413, "payload_too_large", "the input is too large")
+    conversation_id = await _named_conversation(parsed, store, conversations, caller)
     if conversation_id is None:
         # A new conversation: ``_run`` makes it once the turn is let in.
-        return await _run(request, parsed, parsed.prompt, items, None)
+        return await _run(request, parsed, parsed.prompt, items, None, caller, grant)
     if items is None:
         # Run and not kept, it would be missing from every later turn.
         raise Refusal(413, "payload_too_large", "the input is too large for a conversation")
     if not conversations.claim(conversation_id):
+        try:
+            mine = await busy_is_callers(conversations, conversation_id, caller)
+        except OSError:
+            raise _records_unreadable() from None
+        if not mine:
+            raise _no_conversation()
         raise Refusal(409, "response_in_progress", "the conversation already has a turn running")
     try:
         try:
             prompt = await asyncio.to_thread(
-                _continued, parsed, conversation_id, conversations, store
+                _continued, parsed, conversation_id, conversations, store, caller
             )
         except OSError:
             raise _records_unreadable() from None
-        return await _run(request, parsed, prompt, items, conversation_id)
+        return await _run(request, parsed, prompt, items, conversation_id, caller, grant)
     finally:
         # Every way out, a refusal, a failure and a cancelled handler included: a
         # conversation left taken would answer 409 until the gateway restarts.
         conversations.release(conversation_id)
+
+
+#: What a local grant's prompt row carries: every limit of its first run that
+#: ``chat_regenerate`` reads back from a row.
+_GRANT_ROW_MARKS: Final = (
+    TEXT_INJECTED_META_KEY,
+    CARD_ORIGIN_META_KEY,
+    COMMANDS_OFF_META_KEY,
+    EXPANSIONS_OFF_META_KEY,
+)
 
 
 async def _run(
@@ -1175,8 +1238,14 @@ async def _run(
     prompt: str,
     items: list[dict[str, Any]] | None,
     conversation_id: str | None,
+    caller: Caller,
+    grant: GrantTurn | None,
 ) -> web.StreamResponse:
     """Run the one turn of a request on a session of its own, and answer it.
+
+    *grant* is what a local grant's turn runs under, ``None`` for the owner's. Its
+    session belongs to the grant (``crew_api_app_turn.grant_of``) and runs in the
+    memory mode the grant's memory setting names.
 
     *conversation_id* is the conversation the caller holds for this turn; ``None``
     for a turn that starts one. That one is made here, after the session ceiling,
@@ -1192,7 +1261,14 @@ async def _run(
             429, "concurrency_limit", "too many sessions are live", extra={"limit": "turns"}
         )
     response_id = "resp_" + uuid.uuid4().hex
-    slot = state.get_or_create_slot("resp-" + response_id.removeprefix("resp_"))
+    if grant is None:
+        slot = state.get_or_create_slot("resp-" + response_id.removeprefix("resp_"))
+    else:
+        slot = state.get_or_create_slot(
+            GRANT_SLOT_PREFIX + response_id.removeprefix("resp_"),
+            app=grant.claim,
+            memory_mode=session_memory_mode(grant.memory),
+        )
     # One request's session, removed when it returns: nobody views its card.
     slot._dashboard_card_exempt = True
     slot.agent = parsed.model
@@ -1205,7 +1281,7 @@ async def _run(
         if refusal is not None:
             _retract_failed_newborn(state, slot)
             raise refusal
-        await _audit(request, response_id, slot.key, parsed.model)
+        await _audit(request, response_id, slot.key, parsed.model, grant)
         # A request too large to keep starts no conversation: the conversation would
         # not hold the turn, and a later turn would run without it.
         if conversation_id is None and items is not None:
@@ -1215,7 +1291,7 @@ async def _run(
                 if not conversations.claim(new_id):
                     raise ValueError("the conversation is already claimed")
                 started = new_id
-                await asyncio.to_thread(conversations.create, {}, OWNER, conversation_id=new_id)
+                await asyncio.to_thread(conversations.create, {}, caller, conversation_id=new_id)
             except Exception as exc:  # the record must never change the turn's answer
                 if started is not None:
                     conversations.release(started)
@@ -1232,18 +1308,18 @@ async def _run(
             raise Refusal(500, "internal_error", "the turn could not be run")
         # History lists this session once the request returns, and its answer can be
         # regenerated from there. A row that holds the earlier conversation is marked,
-        # so that regenerate sends its text as context, and keeps the person's
-        # authority over session directives the turn below runs with.
-        slot.append(
-            "user",
-            prompt,
-            "msg msg-u",
-            meta=(
-                {TEXT_INJECTED_META_KEY: True, PERSON_REQUEST_META_KEY: True}
-                if isinstance(prompt, SegmentedPrompt)
-                else None
-            ),
-        )
+        # so that regenerate sends its text as context. The owner's row also keeps the
+        # person's authority over session directives the turn below runs with. An app
+        # wrote a grant's, so it is always marked injected and a card's (no
+        # auto-approval), with commands and mentions off, and never the person's: the
+        # row is what a session reopened from History keeps, without the grant's owner.
+        if grant is not None:
+            meta: dict[str, Any] | None = dict.fromkeys(_GRANT_ROW_MARKS, True)
+        elif isinstance(prompt, SegmentedPrompt):
+            meta = {TEXT_INJECTED_META_KEY: True, PERSON_REQUEST_META_KEY: True}
+        else:
+            meta = None
+        slot.append("user", prompt, "msg msg-u", meta=meta)
         with slot.pending_consumer():
             # The turn is charged to its caller: fair admission judges it inside
             # ``_run_chat``, and an unnamed person's turn would go to a shared budget.
@@ -1255,7 +1331,7 @@ async def _run(
                         state,
                         slot,
                         prompt,
-                        _directive_user_origin=True,
+                        _directive_user_origin=grant is None,
                         # The prompt is composed from the request's items, not typed.
                         _message_is_typed=False,
                     ),
@@ -1273,9 +1349,11 @@ async def _run(
                         response_id,
                     )
                 else:
-                    kept = await _record(store, response, items, stream)
+                    kept = await _record(store, response, items, stream, caller)
                 if conversation_id is not None:
-                    noted = await _note_turn(conversations, store, conversation_id, response, kept)
+                    noted = await _note_turn(
+                        conversations, store, conversation_id, response, kept, caller
+                    )
                     if kept and not noted:
                         await _unkeep(store, response_id)
                     # After the records: an event names only what can be read.
@@ -1339,9 +1417,11 @@ async def _run(
 
 
 async def _create_response(request: web.Request) -> web.StreamResponse:
-    denied = await _host_owner_refusal(request, OPERATION)
-    if denied is not None:
-        return denied
+    if request.get(CREDENTIAL_KEY) is None:
+        # Not a verified app credential: only the machine owner runs a turn.
+        denied = await _host_owner_refusal(request, OPERATION)
+        if denied is not None:
+            return denied
     try:
         return await _respond(request)
     except Refusal as refusal:
@@ -1354,5 +1434,7 @@ async def _create_response(request: web.Request) -> web.StreamResponse:
         )
 
 
-#: POST /v1/responses. Served by the owner gate, then by the machine-owner check above.
-api_responses = owner_route(_create_response, OPERATION)
+#: POST /v1/responses serves a verified app credential that holds ``responses:write``
+#: with a Bot of its grant (``crew_api_grant_turn``). Every other caller passes the
+#: owner gate, then the machine-owner check above.
+api_responses = owner_route(_create_response, OPERATION, app_route=ROUTE_KEY)

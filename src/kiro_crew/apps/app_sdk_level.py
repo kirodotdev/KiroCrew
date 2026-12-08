@@ -347,6 +347,47 @@ both routing directions until that write lands; every turn mirrored into the thr
 the app's grant and governance again. It adds no backend SDK name: a refusal is
 ``AppSlackRefused`` with the new codes ``not_own_slot``, ``thread_linked``,
 ``channel_agent_mismatch`` and ``link_limit``.
+
+Level 59 adds the manifest's ``ownerCeilings``: an app names the data-home file that
+holds a setting only the owner may change, and the fields it holds, and the owner edits
+them on the app's page in core through the owner-only
+``/api/apps/<name>/owner-ceilings`` routes. The app reads its own file and gets no way to
+write it; core serves only a first-party app's file that is already on core's floor over
+the agent, and every save and every refusal leaves a Security Event Log row. It adds no
+backend SDK name and no context seam.
+
+Level 60 adds two backend SDK names by reference, neither gated: ``is_sensitive_write_path``,
+the write-side sensitive-path gate the agent's file-edit tool asks, answered as a bool; and
+``aws_executable``, the ``aws`` CLI the gateway's own spawns of it run, answered as an
+absolute path or ``None``. Both only answer.
+
+Level 61 adds backend SDK names, one batch, each the gateway's own class by reference:
+``AWSError``, what ``ctx.aws_cli`` raises for a failed call; and ``ArtifactNotFoundError``
+and ``ArtifactValidationError``, what ``ctx.artifact_library.read`` raises. An app catches
+them in code that runs before a hook has handed it a context. They grant nothing.
+
+Level 62 adds one backend SDK name by reference, not gated: ``copy_file_nofollow``, the
+gateway's descriptor-pinned copy of a file into a new owner-only file in a directory the
+app names, refused for a sensitive real target, a hardlinked or non-regular source, or a
+link swapped in after the check. It copies only what ``read_bytes_nofollow`` would read,
+without holding it in memory.
+
+Level 63 adds ``agent`` on ``ctx.members.create``: an app makes a Bot on one of its own
+agents. The Bot is made as every Bot is, on its own file, and then given that agent's
+abilities as the Bot editor's Add abilities gives them (its servers, skills, resources and
+directions on the Bot's file, its hooks, permissions and tool settings on the Bot's worker
+only); an agent that is not the app's own, an add the worker cannot carry exactly and an
+add that would grant anything (an approval, or a setting that lets a tool run without a
+prompt) are refused, and the Bot made for the add is not kept. It adds no backend SDK name
+and no context seam.
+
+Level 64 adds ``require=`` on ``ctx.spawn.run`` and ``ctx.spawn.can_require``: a run that
+names a harness guarantee (``tools_allowlist``, granted through the manifest's
+``permissions.harnessRequirements``) starts only on a harness that enforces it, is never
+moved to one that does not, and is re-checked at every cold start and continue. A refusal
+starts nothing and raises ``SpawnError`` whose ``code`` is ``unknown_requirement``,
+``requirement_not_enabled``, ``spec_not_bounded`` or ``no_enforcing_harness``. It adds no
+backend SDK name.
 """
 
-APP_SDK_LEVEL = 58
+APP_SDK_LEVEL = 64

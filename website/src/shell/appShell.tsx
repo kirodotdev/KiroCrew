@@ -72,6 +72,7 @@ import AppIcon from '../components/AppIcon'
 import AppNavStateIcon from './nav/AppNavStateIcon'
 import { useUpdateFlow } from './updates/updateFlow'
 import { useUpdateSubscription, usePolicyGovernedNotification } from '../hooks/useUpdateSubscription'
+import { useUpdateRemindersMirror, useUpdateRemindersShown } from '../hooks/useUpdateReminders'
 import { useBottomTerminalOpen, useTerminalPosition } from '../hooks/useBottomTerminal'
 import { useTerminalRestoreProbe } from './boot/terminalRestore'
 import { useTerminalPoppedOut } from '../utils/terminalPopout'
@@ -958,7 +959,7 @@ export function useAppShell() {
     }
   }, [connected, refreshAppNav])
 
-  const { appBadges, discoverBadges, railAppBadges, railAppRunStates, railAppPermissionsWaiting } = useRailBadges(approvalCount)
+  const { appBadges, discoverBadges, railAppBadges, railAppRunStates, railAppPermissionsWaiting, railAppStatus } = useRailBadges(approvalCount)
   // Settings > Display > View > "Show Discover in the sidebar": off puts
   // Discover's nav id in this browser's sidebar hidden set. While it is off the
   // rails draw no Discover row and its updates badge rides the Library row.
@@ -989,7 +990,16 @@ export function useAppShell() {
   const [topbarSearchSetting] = usePersistedBool('mc-topbar-search', true)
   const paletteChordLive = usePaletteShortcutsEnabled()
   const topbarSearch = topbarSearchSetting || !paletteChordLive
-  const metrics = useMetricsReadout(isMobile, updateAvailable, topbarLevels.right)
+  // "Remind me about updates" (Settings > About). Both readers sit below the
+  // shell's own switch reads, so they join that `['kirocrewConfig']` request
+  // and the boot order keeps its place for it.
+  // Whether the top bar draws the update pill, and so makes room for it: an
+  // update exists and the switch has not hidden it. The nav dot and the update
+  // dialogs keep reading `updateAvailable`.
+  const updatePillShown = useUpdateRemindersShown() && updateAvailable
+  // Hand the desktop shell the switch, so its system notification follows it.
+  useUpdateRemindersMirror()
+  const metrics = useMetricsReadout(isMobile, updatePillShown, topbarLevels.right)
   const { capsuleCollapsed, setCapsuleCollapsed, capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef } = metrics
 
   // Guide facts the shell knows: the gate a guide pauses on (it never flips
@@ -1152,7 +1162,7 @@ export function useAppShell() {
 
   return {
     tabTitle,
-    isEmbed, isPopout, initialPopoutPath, appPopoutRoute, dispatch, connected, gatewayConnecting, updateAvailable, settingsDotLabel, authRequired, terminalEnabled,
+    isEmbed, isPopout, initialPopoutPath, appPopoutRoute, dispatch, connected, gatewayConnecting, updateAvailable, updatePillShown, settingsDotLabel, authRequired, terminalEnabled,
     gatewayStatusMsg, gatewayStatusAnnounce, relayCrewWindow, relayCrewPane, relayPaneHeader, relayRetrying, offlineCoverKind,
     focusModeChord, focusModeExitMsg, focusModeExitMsgVisible, focusChromeInert,
     terminalPoppedOut, bottomTerminalOpen, mobileConnect, mobileConnectOpen, setMobileConnectOpen,
@@ -1164,7 +1174,7 @@ export function useAppShell() {
     shellEntered, setShellEntered, mobileNavMounted, mobileNavX, mobileNavPanelRef, mobileNavScrimRef, shellRef,
     mobileNavScrim, closeMobileNavDrawer, setMembersBar, advertisedNavItems, sortedAppGroup, activeAppDragId,
     appDndSensors, handleAppDragStart, handleAppDragEnd, handleAppDragCancel, APPS_NAV_LIMIT, appsExpanded,
-    toggleAppsExpanded, slotOwners, commandBarOn, quickSearchLauncher, appBadges, discoverBadges, discoverInRail, railAppBadges, railAppRunStates, railAppPermissionsWaiting, shortcutsOpen,
+    toggleAppsExpanded, slotOwners, commandBarOn, quickSearchLauncher, appBadges, discoverBadges, discoverInRail, railAppBadges, railAppRunStates, railAppPermissionsWaiting, railAppStatus, shortcutsOpen,
     setShortcutsOpen, toggleShortcutsModal, commandPalette, agentSwitchNotice, kiroUsageOpen, setKiroUsageOpen,
     kiroUsageState, usageSegmentHidden, kiroSignInPrompt, openKiroSignIn, metrics, capsuleCollapsed, setCapsuleCollapsed,
     capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef,

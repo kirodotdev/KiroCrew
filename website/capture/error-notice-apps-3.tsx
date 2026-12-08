@@ -1,14 +1,11 @@
 /**
  * Isolated capture entry for the apps-3 batch of the error-state sweep
- * (ops-mission-control, workflows, mochi, TrustAppModal,
- * Library page).
+ * (workflows, mochi, TrustAppModal, Library page).
  *
  * WHY ISOLATED: these failure states only appear once a request against a
  * provider or the gateway fails; booting the full SPA for that needs the app
  * shell, a gateway and per-app backends. `WorkflowRunTree` is prop-driven, so
- * its failed state renders directly with the value the app would hand it; the
- * hook-driven view (ops-mission-control board) is shown as the exact
- * `ErrorNotice` call this branch makes at each site.
+ * its failed state renders directly with the value the app would hand it.
  *
  * Two columns per frame:
  *   BEFORE — the hand-written surfaces reconstructed verbatim from origin/main
@@ -27,7 +24,6 @@ import { XCircle } from 'lucide-react'
 // `../src/i18n/all` registers every language catalog (plain `../src/i18n` is
 // English-only), as the shared entry contract requires of every capture.
 import { initI18n } from '../src/i18n/all'
-import ErrorNotice from '../src/components/ErrorNotice'
 import WorkflowRunTree from '../src/components/workflows/WorkflowRunTree'
 import '../src/index.css'
 
@@ -35,8 +31,6 @@ const params = new URLSearchParams(location.search)
 const theme = params.get('theme') || 'dark'
 document.documentElement.setAttribute('data-theme', theme === 'light' ? 'kiro-light' : 'kiro-dark')
 
-const DISPATCH_ERROR = 'HTTP 502: provider poll timed out after 30s'
-const CLAIM_ERROR = 'HTTP 409: INV-42 is already claimed by another instance'
 const RUN_ERROR = 'Agent "researcher" exceeded its token budget'
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -61,12 +55,6 @@ function Column({ label, children }: { label: string; children: ReactNode }) {
 function Before() {
   return (
     <Column label="Before (origin/main)">
-      <Section title="OpsMissionControlPage — dispatch failure, bare text-danger p">
-        <p className="text-[13px] text-danger mb-4">{DISPATCH_ERROR}</p>
-      </Section>
-      <Section title="SignalsPanel — claim failure, bare text-danger p">
-        <p className="text-[12px] text-danger mt-2">{CLAIM_ERROR}</p>
-      </Section>
       <Section title="WorkflowRunTree — red-bordered failure panel">
         <div className="text-[12px] rounded p-2 border border-red-500/30 text-red-500">
           <div className="font-medium mb-1 flex items-center gap-1.5">
@@ -82,12 +70,6 @@ function Before() {
 function After() {
   return (
     <Column label="After (this branch)">
-      <Section title="OpsMissionControlPage — ErrorNotice askAgent (dispatch inputs are persisted)">
-        <ErrorNotice message={DISPATCH_ERROR} askAgent />
-      </Section>
-      <Section title="SignalsPanel — ErrorNotice askAgent (status panel, no draft)">
-        <ErrorNotice message={CLAIM_ERROR} askAgent />
-      </Section>
       <Section title="WorkflowRunTree — real component, failed run through ErrorNotice askAgent">
         <WorkflowRunTree events={[]} status="failed" error={RUN_ERROR} />
       </Section>

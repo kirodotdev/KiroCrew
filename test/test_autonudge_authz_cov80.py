@@ -121,9 +121,7 @@ def broken_sel(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(autonudge_authz, "sel", _raise)
 
 
-# --------------------------------------------------------------------------- #
 # authorize_and_update_nudge
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -502,9 +500,7 @@ async def test_clear_monitor_maps_closed_admission_to_503(
     assert audits[-1]["outcome"] == "denied"
 
 
-# --------------------------------------------------------------------------- #
 # authorize_and_add_nudge — guard clauses
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio

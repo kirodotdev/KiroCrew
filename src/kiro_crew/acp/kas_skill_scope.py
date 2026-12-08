@@ -350,8 +350,8 @@ def _census(work_dir: str | Path | None) -> frozenset[str]:
         if _lists_no_kiro_dir(work_dir):
             return frozenset()
         raise WorkspaceSkillCensusIncomplete(_NO_SAFE_WALK)
-    # The cwd exactly as ACP sends it: ``skill_trust.canonical_key`` trims and
-    # expands, which can name a different checkout than the one KAS reads.
+    # The cwd exactly as ACP sends it: ``skill_trust.canonical_key`` expands ``~``,
+    # which can name a different checkout than the one KAS reads.
     raw_dir = os.fspath(work_dir)
     try:
         key = os.path.realpath(raw_dir) if os.path.isabs(raw_dir) else ""

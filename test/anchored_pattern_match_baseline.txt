@@ -11,26 +11,10 @@
  2 acp/node_compile_cache.py
  1 agent_capabilities.py
  5 agent_materialization/kiro_hooks.py
- 5 agent_panel.py
  1 appearance_packs/transfer.py
  4 apps/builtins/auto_improvement/backend/clone_setup.py
  1 apps/builtins/auto_improvement/profiles/github_repo/pr_recipe.py
  2 apps/builtins/dev_fleet/fleet_state.py
- 1 apps/builtins/issue_radar/backend/agent_tools.py
- 3 apps/builtins/issue_radar/backend/azure_client_pr_actions.py
- 2 apps/builtins/issue_radar/backend/azure_client_pulls.py
- 1 apps/builtins/issue_radar/backend/azure_normalization.py
- 1 apps/builtins/issue_radar/backend/azure_transport.py
- 1 apps/builtins/issue_radar/backend/comment_batch.py
- 2 apps/builtins/issue_radar/backend/crew_store_records.py
- 3 apps/builtins/issue_radar/backend/github_client_ci.py
- 1 apps/builtins/issue_radar/backend/github_client_pulls.py
- 3 apps/builtins/issue_radar/backend/github_client_writes.py
- 1 apps/builtins/issue_radar/backend/github_normalization.py
- 1 apps/builtins/issue_radar/backend/github_queries.py
- 5 apps/builtins/issue_radar/backend/gitlab_client.py
- 2 apps/builtins/issue_radar/backend/http_routes/pr_actions.py
- 1 apps/builtins/ops_mission_control/backend/providers/cloudwatch.py
  1 apps/manager_builtins.py
  2 apps/manifest.py
  3 apps/manifest_memory_providers.py
@@ -121,12 +105,9 @@
  1 discord/intent_probe.py
  1 doc_blocks.py
  1 eval/bench/adapters/locomo.py
- 4 eval/bench/own_memory.py
- 5 eval/bench/provider_run.py
  1 eval/bench/suites/mab.py
  6 feature_videos_manifest.py
  1 frontmatter.py
-15 guide_catalog.py
  1 history_consolidation_skills.py
  2 imessage/plaintext.py
  1 knowledge/readers.py
@@ -135,9 +116,8 @@
  1 lts_signin_gateway.py
  1 mcp_gateway/resolve_once.py
  1 member_essential_context.py
- 7 member_goals.py
  1 member_memory_auth.py
- 2 memory_kind_routing.py
+ 1 memory_kind_routing.py
  1 memory_provider/contract.py
  4 memory_provider/migration.py
  2 messaging/driver.py
@@ -189,7 +169,6 @@
  1 transcribe_ffmpeg.py
  1 transcribe_local.py
  1 validation_parts/artifact_schemas.py
- 1 vector_memory_runtime/semantic.py
  2 voice_reply.py
  1 whatsapp/renderer.py
  5 widget_parse.py

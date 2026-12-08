@@ -372,3 +372,21 @@ def _wire_slack_code_capability_probe(
     listeners = getattr(orch._socket_client, "message_listeners", None)
     if isinstance(listeners, list):
         listeners.append(_on_message)
+
+
+def _past_own_mention(text: str, is_mention: bool) -> str:
+    """*text* of a plain ``message`` copy past a leading mention of this bot alone.
+
+    Slack delivers a message that mentions the bot twice, as ``app_mention`` and
+    as a plain ``message``, and the route admits whichever copy arrives first. The
+    plain copy still opens with ``<@BOTID>``, so the ``!stop`` and ``!restart``
+    intercepts read it through this to see the same command from either copy. An
+    ``app_mention`` copy, already past its first mention, is left as it is, and so
+    is a plain copy whose leading mentions name anyone else or whose bot id is
+    unknown.
+    """
+    leading = None if is_mention else _LEADING_MENTIONS_RE.match(text)
+    # An unknown id (``""``) never equals a matched one, so it strips nothing.
+    if leading and _USER_MENTION_RE.findall(leading.group(0)) == [validated_self_user_id()]:
+        return text[leading.end() :]
+    return text

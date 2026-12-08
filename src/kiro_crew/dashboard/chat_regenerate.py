@@ -9,7 +9,12 @@ import logging
 from aiohttp import web
 
 from kiro_crew.dashboard.body_numbers import body_int
-from kiro_crew.dashboard.chat_delivery import is_retracted_steer_row, queued_text_for_display
+from kiro_crew.dashboard.chat_delivery import (
+    COMMANDS_OFF_META_KEY,
+    EXPANSIONS_OFF_META_KEY,
+    is_retracted_steer_row,
+    queued_text_for_display,
+)
 from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
 from kiro_crew.dashboard.chat_runner import (
     RegenerateTarget,
@@ -27,6 +32,7 @@ from kiro_crew.dashboard.chat_utils import (
     slot_history_key,
     variant_from_row,
 )
+from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
 from kiro_crew.dashboard.kiro_readiness import (
     refuse_rerun_after_signed_out_turn,
     reject_if_kiro_unverified,
@@ -34,6 +40,7 @@ from kiro_crew.dashboard.kiro_readiness import (
     turn_gate_target,
 )
 from kiro_crew.dashboard.relay_archive import relay_archive_refusal
+from kiro_crew.dashboard.responsive_chat import withdraw_put_backs
 from kiro_crew.dashboard.slot_buffers import flush_restored_hold
 from kiro_crew.dashboard.slot_ownership import (
     checkpoint_slot_replaced,
@@ -297,6 +304,10 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 status=400,
             )
 
+        refusal = app_row_replay_refusal(slot, msgs[u_idx])
+        if refusal is not None:
+            return refusal
+
         user_msg = msgs[u_idx].get("content", "")
         if not user_msg:
             return web.json_response(
@@ -372,6 +383,14 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
             (msgs[u_idx].get("meta") or {}).get(key) is True
             for key in (HUMAN_TURN_META_KEY, PERSON_REQUEST_META_KEY)
         )
+        # A row whose first run had commands or mentions off reruns the same way: the
+        # mark is what a session reopened from History still holds (a local grant's).
+        for _off, _kwarg in (
+            (COMMANDS_OFF_META_KEY, "_commands_off"),
+            (EXPANSIONS_OFF_META_KEY, "_expansions_off"),
+        ):
+            if (msgs[u_idx].get("meta") or {}).get(_off) is True:
+                _regen_kwargs[_kwarg] = True
         # A hold a restart restored into this idle slot is owed to this turn.
         # Regenerate writes no row of its own, so the notes land after the reply it
         # replaces, above the new one, and stay when the swap retires that reply:
@@ -757,6 +776,9 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
         # notes from the live hold for rows a refused edit then throws away. A
         # refused edit leaves the notes delivered here, as the next seam would.
         edited_row = msgs[index]
+        refusal = app_row_replay_refusal(slot, edited_row)
+        if refusal is not None:
+            return refusal
         pre_flush_rows = list(slot.messages)
         pre_flush_ids = {id(row) for row in pre_flush_rows}
         flush_restored_hold(slot, logger=logger)
@@ -769,6 +791,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                 status=400,
             )
         index = edited_at
+        gone = {id(row) for row in slot.messages[index:]}
 
         # Capture routing state BEFORE any live mutation, exactly like rewind:
         # the truncation is a real conversation boundary, so the native ACP
@@ -1201,6 +1224,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                     if slot._question_pending.pop(question_id, None) is not None
                 ]
                 slot.messages = prospective_slot.messages + arrived_rows
+                withdraw_put_backs(state, slot, gone)
                 delivered_pending_ids = pre_await_pending_ids - {id(row) for row in slot._pending}
                 slot._pending[:] = [
                     row

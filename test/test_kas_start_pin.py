@@ -221,9 +221,7 @@ async def test_an_error_answer_keeps_the_mapping_and_its_code() -> None:
         await _stop_reader(reader_task)
 
 
-# --------------------------------------------------------------------------- #
 # create_session sends the caller's early writes before its MCP wait.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -318,9 +316,7 @@ async def test_a_write_the_mcp_wait_sends_itself_keeps_its_own_bound(monkeypatch
     assert len(own_write) == 1
 
 
-# --------------------------------------------------------------------------- #
 # The provider's early pin: model first, then the effort the model's answer offers.
-# --------------------------------------------------------------------------- #
 
 
 def _pin_module():

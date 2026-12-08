@@ -85,6 +85,13 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
   `--filter foo/*` and `--filter=foo/*` do not name a folder. Explicit relative
   roots and folder placeholders still win. Values with whitespace, positional
   arguments, other flags' values and all env values keep the usual path rule.
+  One shell script is read as the launch it runs: `sh` or `dash` with exactly
+  `-c` and a script that is `exec` and one path starting `/`, `~/`, `$HOME/` or
+  `${HOME}/`, either the whole rest in double quotes (no `~/`, no space inside the
+  quotes) or unquoted and followed by plain words, using only letters, digits,
+  spaces and `. _ / + - =`, with no `HOME`, `ENV` or `BASH_ENV` in the server's env.
+  Each word keeps the path rule. Any other script, and `bash` or `zsh` (which can
+  read startup files), keep the usual rule.
   An answer of
   `uses_cwd`, or a roots request, still keeps it per chat, and one that names the
   folder is asked as before. So the question is asked only where Kiro Crew's own
@@ -442,7 +449,7 @@ An entry that cannot say whether the pre-flight `ran` is dropped on read: treati
 
 **Entry key** is the execution identity, NUL-joined: `server_name`, `command_args_hash`, `env_hash`, `binary_version`, `SCHEMA`. Reusing the hashes `PoolKey` is built from means "the MCP was upgraded" or "its env changed" invalidates the measurement for free, and — because `hash_effective_env` drops secret keys — a credential rotation does NOT look like a different server here either. A name-keyed cache would keep serving a conclusion about a binary that no longer exists. `SCHEMA` is part of the key rather than a file-level version so a smarter pre-flight re-derives instead of inheriting, and a mixed-version rollout degrades to re-evaluation instead of a wipe. A row whose stored identity carries a different `SCHEMA` is DROPPED when the file is read, not merely refused on lookup: the dashboard row builder reads rows by name without checking either validity input, so a surviving row would render as a verdict, its server would count as measured, and the action offering to measure it would be disabled -- on exactly the installs a schema bump exists to re-derive. Dropping is unconditional here because `SCHEMA` is this build's own constant and cannot differ for a transient reason, unlike a binary fingerprint.
 
-`binary_version` is the pool's own fingerprint (`stub.binary_fingerprint`), not a placeholder, and that matters for the **in-place upgrade**: same path, same args, new bytes. Without it the key hits, the pre-flight never re-runs, and a binary that BECAME caller-sensitive hands its first caller's `initialize` result to every co-tenant. For a launch that **runs this install's own code** (`hashing.runs_install_code`: the gateway's own interpreter, which `command_args_hash` deliberately encodes by alias so an approval survives a versioned upgrade, with `-m kiro_crew...` or the `deps_boot` shim in argv) the fingerprint also carries `code_fingerprint()`, because there neither the path nor the argv (`-P -m kiro_crew ...` names no file) can see the release that replaced the server's code; a third-party command, including one that merely runs on that interpreter (`python3 server.py`), keeps the binary and file hashes alone. Deferring that case to the hazard ledger is not equivalent — the ledger only fires after a session has already lost its tools, which is the outcome this feature exists to prevent.
+`binary_version` is the pool's own fingerprint (`stub.binary_fingerprint`), not a placeholder, and that matters for the **in-place upgrade**: same path, same args, new bytes. Without it the key hits, the pre-flight never re-runs, and a binary that BECAME caller-sensitive hands its first caller's `initialize` result to every co-tenant. The token covers the command and the content of each argument that names a script file (`stub_register._pool_binary_identity`, a suffix in `_SCRIPT_SUFFIXES` such as `.py`, `.js` or `.jar`, with a relative argument read in the backend's `work_dir`), so an edited `server.py` is a different key and a new chat starts a process on the new code instead of attaching to one still running the old. That is narrower than `evaluate._launch_fingerprint`, which hashes every file argument: a data file the server writes (`--db-path data.db`) would re-key the pool on every write, split the chats onto new backends and drop the hazard retreat recorded for the old key. A launch naming no script, or a script with another suffix, keeps the command's own token. For a launch that **runs this install's own code** (`hashing.runs_install_code`: the gateway's own interpreter, which `command_args_hash` deliberately encodes by alias so an approval survives a versioned upgrade, with `-m kiro_crew...` or the `deps_boot` shim in argv) the fingerprint also carries `code_fingerprint()`, because there neither the path nor the argv (`-P -m kiro_crew ...` names no file) can see the release that replaced the server's code; a third-party command, including one that merely runs on that interpreter (`python3 server.py`), keeps the binary and script hashes alone. Deferring that case to the hazard ledger is not equivalent — the ledger only fires after a session has already lost its tools, which is the outcome this feature exists to prevent.
 
 One row per configured server, keyed by NAME, with the execution identity stored as a field inside the row. Reading compares that field against the server's current identity and treats a mismatch as no measurement, so an upgraded binary or an edited command still forces a re-measurement. Keying by identity instead would make one server add a NEW row on every command edit and every binary upgrade, so the file would grow with config churn and need a size cap, an eviction policy, and a newest-wins rule for readers who only know a name; overwriting one row removes all three, and the row count follows the config rather than the history.
 
@@ -553,7 +560,12 @@ review dialog or folder question for such a server.
   (`auto_share.refresh_agent_specs`), since nothing else rebuilds them from such an
   edit on every platform. When the declared stdio launches change (a server added, removed, or
   its command, args or env edited by hand), it re-runs the pass and applies it
-  through `_apply_mcp_stub`. It forces a broker restart (`launch_approved=True`,
+  through `_apply_mcp_stub`. A new value of a per-launch env nonce
+  (`agent_spec_format.volatile_env_keys()`) is not such an edit: the launch
+  digest the watch compares (`folder_use._launch_digest`) leaves that value out,
+  as the MCP source-file digest does, so a launcher that re-stamps it into the
+  agent specs on every launch changes no launch. The key itself and every other
+  env value still count. It forces a broker restart (`launch_approved=True`,
   which also resets open chats so they pick the change up) only when the pass
   changed the shared set or the launch of a server the broker routes moved
   (`auto_share.changed_launch_names`); an edit to a per-chat server, or sharing

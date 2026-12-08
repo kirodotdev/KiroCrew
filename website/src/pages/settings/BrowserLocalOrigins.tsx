@@ -66,24 +66,23 @@ export function BrowserLocalOrigins({ origins, disabled, onChange }: {
         configKey="dashboard.browser_local_origins"
         controlId={inputId}
       >
-        <ul className="list-none m-0 p-0 flex flex-wrap items-center gap-1.5" aria-label={i18nT('pages.settings.browserPanel.origins_label')}>
-          {origins.map(o => (
-            <li key={o} className="inline-flex items-center gap-1 rounded-md border border-border bg-bg-elevated pl-2 pr-1 py-0.5 font-mono text-[12px] text-text">
-              <span>{o}</span>
-              <Btn
-                onClick={() => remove(o)}
-                disabled={disabled}
-                aria-label={i18nT('pages.settings.browserPanel.remove_origin', { origin: o })}
-                className="!px-1 !py-0.5"
-              >
-                <X size={12} className="lucide-inline" aria-hidden />
-              </Btn>
-            </li>
-          ))}
-          {origins.length === 0 && (
-            <li className="text-[12px] text-muted">{i18nT('pages.settings.browserPanel.origins_empty')}</li>
-          )}
-        </ul>
+        {origins.length > 0 && (
+          <ul className="list-none m-0 p-0 flex flex-wrap items-center gap-1.5" aria-label={i18nT('pages.settings.browserPanel.origins_label')}>
+            {origins.map(o => (
+              <li key={o} className="inline-flex items-center gap-1 rounded-md border border-border bg-bg-elevated pl-2 pr-1 py-0.5 font-mono text-[12px] text-text">
+                <span>{o}</span>
+                <Btn
+                  onClick={() => remove(o)}
+                  disabled={disabled}
+                  aria-label={i18nT('pages.settings.browserPanel.remove_origin', { origin: o })}
+                  className="!px-1 !py-0.5"
+                >
+                  <X size={12} className="lucide-inline" aria-hidden />
+                </Btn>
+              </li>
+            ))}
+          </ul>
+        )}
         <form
           className="flex items-center gap-2 pt-1"
           onSubmit={e => { e.preventDefault(); add() }}

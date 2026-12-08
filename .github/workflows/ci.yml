@@ -253,6 +253,8 @@ jobs:
               - 'website/electron/bundle-location.js'
               # Loaded by the update lanes and gateway-stop.js to resolve the data home.
               - 'website/electron/home-dir.js'
+              # Loaded by the feed lane: shell-quotes the manual install command.
+              - 'website/electron/sandbox-profile.js'
               - 'packaging/build-desktop.sh'
               # Sourced by build-desktop.sh; its coverage gate runs on Linux too.
               - 'packaging/desktop-bytecode.sh'
@@ -552,8 +554,10 @@ jobs:
             if [ "$FULL_RUN" = "true" ]; then reason="ci-full-run"
             elif [ "$LABELLED" = "true" ]; then reason="label"
             elif [ "$PATHS_HIT" = "true" ]; then reason="paths"
+            # --text: a `-diff` or `binary` attribute would leave a *.py change
+            # with no lines to read.
             elif [ -z "${BASE_SHA:-}" ] \
-                || ! diff="$(git diff -U0 --no-color "${BASE_SHA}...HEAD" -- '*.py')"; then
+                || ! diff="$(git diff -U0 --no-color --text --no-textconv --no-ext-diff "${BASE_SHA}...HEAD" -- '*.py')"; then
               # An unreadable diff fails toward running the suite.
               reason="unreadable-diff"
             else
@@ -1188,7 +1192,7 @@ jobs:
           # clone already has what the gates need.
           if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
             git fetch --no-tags --quiet --depth=50 origin "$BASE_BRANCH"
-            if ! git merge-base --is-ancestor HEAD^1 "origin/$BASE_BRANCH" 2>/dev/null; then
+            if ! git merge-base --is-ancestor HEAD^1 "refs/remotes/origin/$BASE_BRANCH" 2>/dev/null; then
               echo "::notice::the base moved past the 50-commit window; unshallowing so the gates stay diff-scoped."
               git fetch --no-tags --quiet --unshallow origin "$BASE_BRANCH"
             fi
@@ -3491,6 +3495,7 @@ jobs:
             test/test_cron_script_execution.py \
             test/test_cron_script_hardening.py \
             test/test_snapshot_read_only_real_view.py \
+            test/test_cron_store_sandbox_seal.py \
             test/test_pinned_order_real_sandbox.py \
             test/test_md_notebook_real_sandbox.py \
             test/test_app_backend_secret_files_real_sandbox.py \
@@ -3503,12 +3508,11 @@ jobs:
             test/test_stand_in_stage_real_sandbox.py \
             test/test_sandbox_readonly_layer_real_sandbox.py \
             test/test_session_masks_real_sandbox.py \
+            test/test_sandbox_pod_host_secret_mask.py \
             test/test_connected_computers_real_sandbox.py \
             test/test_sandbox_git_control_real_sandbox.py \
             test/test_scratch_root_seal_real_sandbox.py \
             test/test_scratch_root_seal_locked_flags_real_sandbox.py \
-            src/kiro_crew/apps/builtins/ops_mission_control/tests/test_ledger_sync_git.py \
-            src/kiro_crew/apps/builtins/ops_mission_control/tests/test_schedule_file.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_clone.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_commit.py \

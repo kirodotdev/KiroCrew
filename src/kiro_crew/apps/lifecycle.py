@@ -12,6 +12,7 @@ import logging
 from functools import partial
 from typing import Any, Callable
 
+from kiro_crew.apps import hook_load_backoff
 from kiro_crew.apps.context import AppContext, build_app_context, manifest_declares_routes
 from kiro_crew.apps.execution import shipped_builtin_app_root
 from kiro_crew.apps.job_sdk import get_sdk
@@ -693,10 +694,21 @@ class LifecycleDispatcher:
                 resources=hook_path,
             )
             return True
-        except Exception:
-            logger.exception(
-                "Lifecycle hook %s failed for app %s during %s", hook_path, app_name, phase
-            )
+        except Exception as exc:
+            # A startup that fails the same way as this app's last failed load was
+            # logged with its traceback then; the hook reconciler retries it on a
+            # backoff and logs one line per attempt, so the repeat stays quiet.
+            if phase == "startup" and hook_load_backoff.repeats_last_error(app_name, exc):
+                logger.debug(
+                    "Lifecycle hook %s failed again for app %s during startup: %r",
+                    hook_path,
+                    app_name,
+                    exc,
+                )
+            else:
+                logger.exception(
+                    "Lifecycle hook %s failed for app %s during %s", hook_path, app_name, phase
+                )
             ctx.health.mark_degraded(f"Lifecycle hook failed: {hook_path}")
             sel().log_api_access(
                 caller=f"app:{app_name}",

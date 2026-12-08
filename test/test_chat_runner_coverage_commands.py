@@ -202,6 +202,7 @@ class TestRunChatLocalCommands:
             acp_backend,
             backend_override=None,
             crew_backend=None,
+            required_pick=None,
         )
 
         notices = [
@@ -633,6 +634,7 @@ class TestRunChatLocalCommands:
                 "",
                 backend_override=None,
                 crew_backend=None,
+                required_pick=None,
             )
 
     @pytest.mark.asyncio

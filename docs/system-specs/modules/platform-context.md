@@ -89,6 +89,7 @@ omit the policy.
 | `browser_credentials` | adapter | `DefaultBrowserCredentialProvider` (`name()` → `None`; nothing else is called) | session cookies for Kiro's own Chromium on the edition's own domains; applied by the gateway's browser supervisor at every start and when the source or the settings changed before a navigation, never to the person's own Chrome; optional `sign_in_hosts` and `sign_in_for_origin` sign one site in when its page is sent to the edition's sign-in host ([browser](browser.md) § Credentials) |
 | `speech` | adapter | `DefaultSpeechProviderRegistry` (no STT or TTS providers, `default_stt()` / `default_tts()` → `None`) | edition-registered speech-to-text and text-to-speech providers and the edition's default choice. **ADD-only**: a registered name joins the built-in `stt.provider` / `voice_reply.provider` sets and can never shadow a built-in, a retired STT name or `off` (boot raises `PlatformCompositionError`). The edition default applies only to an absent key; a stored value always wins. Validation, defaults, STT/TTS dispatch, live dictation and the capability lists route through it (pluggable speech providers RFC, [#22982](https://github.com/kirodotdev/KiroCrew/issues/22982)) |
 | `acceptance_checks` | adapter | `DefaultAcceptanceCheckProvider` (`run_acceptance_check()` → exit 2, no report) | the edition's checks behind `kirocrew acceptance-check`, the goal conductor's `edition_check` ([Acceptance check command](#acceptance-check-command-edition_check)) |
+| `decision_models` | adapter | `DefaultDecisionModelRegistry` (`entries()` → `()`) | decision models the edition adds to the Decision model list in Settings. **ADD-only**: an entry's id can never be a built-in model's, `none`, `custom`, `clef` or a duplicate (boot raises `PlatformCompositionError`). Config can select a registered entry by the address the owner-only provider route builds and cannot load code ([decisions § 17](decisions.md#17-decision-models-an-edition-adds-platformcontextdecision_models)) |
 | `feature_apps` | tuple | **RESERVED** — `()`; apps register via `apps_loader` (provenance record only) | — (slot inert) |
 
 > `remote_provisioners` note — this seam lets the Set-up tab under Settings →
@@ -185,7 +186,7 @@ the accessor cannot check it and this paragraph cannot enforce it. Every call si
 `context.PEEK_CALLERS` with that reason, and `test_platform_cpp_seam_coverage.py`
 fails the build on an undeclared peek AND on an entry whose call site is gone.
 Its entries include the exempt-host lookup (below), `redact_log_via_context`, the
-speech-provider and `edition_locks.py` policy reads, the Slack worker-stop
+speech-provider, decision-model and `edition_locks.py` policy reads, the Slack worker-stop
 admission checks, and `governance_parts/carriers.py::active_policy_distribution`. The gate is a review forcing
 function, not a proof — it cannot verify that a written justification is true,
 only that one was written where a reviewer will read it.
@@ -1959,7 +1960,36 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   `device_check_failed`, `signer_missing`, `signer_timeout`, `refused`, `other`).
   The agent, the live card and the SEL see the host, the outcome and the code,
   never a URL or value ([browser](browser.md) § Credentials, "Signing one origin
-  in"). v1 addition, no `CONTRACT_VERSION` bump. No other sign-in seam exists.
+  in"). v1 addition, no `CONTRACT_VERSION` bump.
+- `BrowserCredentialProvider.sign_in_hop(hop_url) -> Optional[str]` — OPTIONAL,
+  read with `getattr`, used only beside the two above; the Default has none. WIRED:
+  `browser_harness.sign_in_guard` + `sign_in_hop`. Asked, in a worker thread
+  bounded at 15 s, for a tab's main-frame `GET` to a sign-in host the signer did not
+  sign: one a sign-in host's own server 3xx named, or a move the site made itself
+  (never a posted form, a held tab or the agent's own `navigate`), after the caller's
+  chat, the ceiling and the switch pass. It answers the callback URL that step would
+  redirect to, or `None`. The tab gets a `302` to it only when it is `https`,
+  printable ASCII with no space, has no user name, is at most 16384 characters, is on
+  one of the step's hosts (for a step a sign-in host named: a sign-in host, one the
+  tab's own redirect chain came through, the page it showed or a host its op asked
+  for; for a move the site made: only that site), and passes the caller's URL gate,
+  read again after the answer; anything else lets the step go on as before. At most
+  `HOPS_MAX` (6) steps per tab per 30 s; past it, one `not_signed` row with
+  `reason=rate_cap`. SEL and the op's block get `via=hop` and the
+  step's host, never the callback ([browser](browser.md) § Credentials, "A step at
+  the sign-in service"). v1 addition, no `CONTRACT_VERSION` bump.
+- `BrowserCredentialProvider.sign_in_fetch(url, origin) -> Optional[str]` —
+  OPTIONAL, read with `getattr`, used only beside `sign_in_hop`; the Default has
+  none. WIRED: `browser_harness.sign_in_guard` + `sign_in_hop`. Asked, bounded at
+  15 s, for a page's own `fetch` or XHR `GET` to a sign-in host whose `Origin` is the
+  page the tab shows and whose URL carries one `https` `redirect_uri` on that page's
+  own host, when the caller's URL gate allows that page and the person does not hold
+  the tab. It answers the body the sign-in host would have given that page, issued to
+  that host only, or `None`; the request is then answered `200`, readable by that
+  origin only, at most `FETCHES_MAX` (12) per page load and `FETCHES_WINDOW_MAX`
+  (72) per tab per 30 s. SEL gets `via=hop_fetch`
+  and the page's host, never the body. v1
+  addition, no `CONTRACT_VERSION` bump. No other sign-in seam exists.
 
 **`McpToolingProvider` is intentionally scoped to MCP tooling only** —
 `extra_mcp_servers()`, `extra_skills()`, and `extra_mcp_scopes()`. Agent

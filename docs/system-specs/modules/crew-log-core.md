@@ -209,7 +209,7 @@ than its `TYPES`.
 | `crew_log/entry_types_lifecycle.py` | `session/`, `turn/`, `write/` |
 | `crew_log/entry_types_exchange.py` | `message/`, `request/`, `context/`, `step/`, `tool/`, `approval/`, `model/`, `compaction/`, `plan/` |
 | `crew_log/entry_types_delegated.py` | `subagent/`, `background/` |
-| `crew_log/entry_types_ledgers.py` | `ledger/`, `object/`, `radar/`, `work/` |
+| `crew_log/entry_types_ledgers.py` | `ledger/`, `object/`, `work/` |
 | `crew_log/entry_types_surfaces.py` | `panel/`, `dashboard/`, `card/`, `guide/` |
 
 A new session type is declared in the owner of its prefix; a new prefix goes to the owner
@@ -504,7 +504,7 @@ with the first fold that actually performs it rather than shipped ahead of any c
 
 Every refusal is a `CrewLogError` carrying a stable `code`; the codes are API surface and are additive-only.
 
-**Ownership** answers whether a kind of unit has such events at all. `schema.TYPE_OWNERSHIP` maps kind to owned `type` domains -- crew: `member` `activity` `slot` `patrol` `message` `crew` `item` `memory`; member: `member` `activity` `slot` `patrol`; session: `session` `turn` `step` `tool` `approval` `model` `compaction` `plan` `ledger` `object` `message` `request` `context` `background` `subagent` `write` `radar` `work` `panel` `dashboard` `card` `guide` -- and anything else is `event_type_not_owned`. It is prefix-based, so a new action under an owned domain needs no change: `crew/dispatch` and `crew/report` are owned by the `crew` domain the registry already lists. `message` appears in the crew and session registries, which is what ownership means: a crew forwards messages and a session records its own bodies, so both kinds have such events and neither name is a collision.
+**Ownership** answers whether a kind of unit has such events at all. `schema.TYPE_OWNERSHIP` maps kind to owned `type` domains -- crew: `member` `activity` `slot` `patrol` `message` `crew` `item` `memory`; member: `member` `activity` `slot` `patrol`; session: `session` `turn` `step` `tool` `approval` `model` `compaction` `plan` `ledger` `object` `message` `request` `context` `background` `subagent` `write` `work` `panel` `dashboard` `card` `guide` -- and anything else is `event_type_not_owned`. It is prefix-based, so a new action under an owned domain needs no change: `crew/dispatch` and `crew/report` are owned by the `crew` domain the registry already lists. `message` appears in the crew and session registries, which is what ownership means: a crew forwards messages and a session records its own bodies, so both kinds have such events and neither name is a collision.
 
 **Namespacing** answers whether an emitter may write it, and it is a rule about `src`. Two halves:
 
@@ -773,13 +773,12 @@ Seven things are skipped regardless of age, and each is a refusal rather than an
   slot moved past it, not that every reader did; see "A joined spelling with carries of its own"
   below. This can only keep a unit.
 - **A `superseded` unit that holds an entry no carry holds** (`store_retention.uncarried_entry_types`):
-  one the owner-served fold reads (`radar/recorded`, read off
-  `_FOLDS[OWNER_SERVED_SLOT_PROJECTION].affects`), or an app's own guest entry,
-  `app:<name>/<action>`, whichever app wrote it, recognized by the schema's guest namespace
-  (`schema.GuestAwareTypes`, `is_guest_type`) and never by a spelled prefix or an app id. The
-  owner-served fold is not carried, no fold reads an app's entry, and the app reads its entries
-  back over every unit of its slot (`apps/chat_slot_crew_log.py`), so such an entry has no other
-  record. The emitter never closes a unit holding one; this catches one its writer, which files
+  a retired type's (`entry_types.RETIRED_SESSION_ENTRY_TYPES`, today `radar/recorded`), which
+  no writer appends now and the legacy read hands back to the app that owned it, or an app's own
+  guest entry, `app:<name>/<action>`, whichever app wrote it, recognized by the schema's guest
+  namespace (`schema.GuestAwareTypes`, `is_guest_type`) and never by a spelled prefix or an app
+  id. No fold reads either, and the app reads its entries back over every unit of its slot
+  (`apps/chat_slot_crew_log.py`), so such an entry has no other record. The emitter never closes a unit holding one; this catches one its writer, which files
   it where it named, appended after the close. The removal's own guard (`_still_expired`, under
   the lease) reads the tail window first, then every segment to the first such entry
   (`store_retention.holds_uncarried_entry`), and keeps a unit it cannot read.
@@ -804,11 +803,10 @@ its tab (`closed`) from one lost with its process (`lost`). An older unit's open
 makes that row read `lost`, and collecting the unit without a carry would turn it `closed`, the answer
 that tells a conductor to stop looking for the worker
 (`projection_catalogue.CARRIED_SESSION_FOLD_NAMES`). Those are the carried folds,
-`projection_catalogue.CARRIED_FOLD_NAMES`. The owner-served `radar` fold (an Issue Radar crew's
-record) is a slot fold too, but its owner reads its units in an order of its own that core cannot
-read, so it is not carried and a unit holding one of its entries is never closed `superseded`. Nor
-is a unit holding an app's own guest entry, which no fold reads and the app reads back itself over
-its slot's units (app-kit-platform.md §41, "Crew log"). So the
+`projection_catalogue.CARRIED_FOLD_NAMES`. A unit holding a retired type's entry, which a log an
+earlier build wrote still holds and the legacy read hands back to the app that owned it, is never
+closed `superseded`. Nor is a unit holding an app's own guest entry, which no fold reads and the
+app reads back itself over its slot's units (app-kit-platform.md §41, "Crew log"). So the
 emitter first carries the slot forward and only then marks what it replaced (crew-log-emitter.md,
 "The slot carry"). A slot whose older units hold a session-tree or creation record -- a
 `session/spawned`, a `session/adopted`, a `session/released`, or a `session/opened` that names a
@@ -854,8 +852,8 @@ reader lists it under any slot, `omit_disproved`) stops no carry:
 3. Then each older unit of the slot gets `session/closed {superseded, successor}`, in its own bucket,
    unless a live turn of this process, or a child still pinned to it or whose closer is still owed
    there, still writes it, it gained an entry after the carry read it
-   (its tail is not the one the commit checked), it holds an entry no carry holds (the owner-served
-   fold's, or an app's own guest entry) or cannot be read for that, its header names another slot,
+   (its tail is not the one the commit checked), it holds an entry no carry holds (a retired
+   type's, or an app's own guest entry) or cannot be read for that, its header names another slot,
    it is already
    closed for good (`store.closed_for_good`), or `find_key_by_sid` finds a key that maps its id or the
    map cannot be read. That map read is the one `destroy` makes: it can only WITHHOLD the close. A unit

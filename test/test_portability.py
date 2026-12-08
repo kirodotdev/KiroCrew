@@ -21,6 +21,7 @@ import pytest
 
 from conftest import make_dir_link, requires_o_nofollow
 from kiro_crew import platform_compat, portability
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.jsonl_util import UnreadableRecord
 from kiro_crew.portability import (
     EXPORT_EXCLUDE,
@@ -1149,7 +1150,7 @@ class TestImportMerge:
             # memory.db should be copied
             assert (target / "memory.db").is_file()
             # crons.json should be copied
-            assert (target / "crons.json").is_file()
+            assert (target / _CRONS_FILE).is_file()
         finally:
             os.unlink(str(zip_path))
 
@@ -1164,7 +1165,7 @@ class TestImportMerge:
                     apply_import_zip(zip_path, mode="merge")
                     # Import again — should not duplicate
                     apply_import_zip(zip_path, mode="merge")
-            crons = json.loads((target / "crons.json").read_text(encoding="utf-8"))
+            crons = json.loads((target / _CRONS_FILE).read_text(encoding="utf-8"))
             job_names = [j["name"] for j in crons["jobs"]]
             assert job_names.count("daily-check") == 1
         finally:

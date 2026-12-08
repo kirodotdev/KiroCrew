@@ -189,6 +189,8 @@ interface AppManifest {
   permissions?: AppPermissions
   /** The manifest `agentTools` block, as written: the install card lists its tools. */
   agentTools?: unknown
+  /** The manifest `ownerCeilings` block: the settings only the owner changes, on this page. */
+  ownerCeilings?: unknown
   minKiroCrewVersion?: string
 }
 

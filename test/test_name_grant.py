@@ -15,13 +15,13 @@ from __future__ import annotations
 import asyncio
 import os
 import shlex
-import time
 
 import pytest
 from test_gate_tiers import gate_world  # noqa: F401
 
 from kiro_crew import name_grant, platform_compat
 from kiro_crew.hooks import TOOL_AUTO_APPROVE, HookManager, HooksConfig
+from kiro_crew.testing.wait import wait_until
 
 pytestmark = pytest.mark.skipif(
     platform_compat.IS_WINDOWS,
@@ -846,11 +846,14 @@ class TestIdentityPin:
         name_grant.pin_human_approval("gh pr view 1")
         errors: list[BaseException] = []
         stop = threading.Event()
+        checks: list[int] = []
+        pins: list[int] = []
 
         def check() -> None:
             try:
                 while not stop.is_set():
                     name_grant.name_grant_refusal("gh pr view 1")
+                    checks.append(1)
             except BaseException as exc:  # noqa: BLE001 - the point is to catch any
                 errors.append(exc)
 
@@ -859,6 +862,7 @@ class TestIdentityPin:
                 index = 0
                 while not stop.is_set():
                     name_grant.pin_human_approval(f"filler{index}")
+                    pins.append(1)
                     index += 1
             except BaseException as exc:  # noqa: BLE001
                 errors.append(exc)
@@ -870,11 +874,15 @@ class TestIdentityPin:
         try:
             for thread in threads:
                 thread.start()
-            time.sleep(0.4)
+            # Run until both sides have done real work side by side, or one failed.
+            wait_until(
+                lambda: errors or (len(checks) >= 50 and len(pins) >= 50),
+                describe=lambda: f"checks={len(checks)} pins={len(pins)}",
+            )
+        finally:
             stop.set()
             for thread in threads:
                 thread.join(timeout=5)
-        finally:
             name_grant._PIN_LIMIT = original_limit
         assert not errors, errors
 

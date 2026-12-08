@@ -677,7 +677,7 @@ class TestCallerSuppliedDestination:
             rendered = " ".join(ast.unparse(a) for a in node.args) + " " + " ".join(passed.values())
             announces_a_refusal = any(m in rendered for m in exempt_markers)
             sites.append((node.lineno, passed.get("destination", ""), announces_a_refusal))
-        assert len(sites) == 9, f"call-site count changed: {sites}"
+        assert len(sites) == 11, f"call-site count changed: {sites}"
         exempt = [ln for ln, _dest, is_refusal in sites if is_refusal]
         assert len(exempt) == 2, f"expected exactly 2 refusal notices, found {exempt}"
         # Each exempt site must also be ephemeral: that is what makes ungating it safe.

@@ -15,6 +15,7 @@ import pytest
 
 from kiro_crew.eval import arms
 from kiro_crew.eval.arms import ARMS, Caps
+from kiro_crew.testing.wait import wait_until
 
 CAPS = Caps(
     timeout_s=1200, credits=30, usd=3
@@ -280,7 +281,6 @@ def test_under_operator_credentials_a_claude_shim_is_kept_as_found(monkeypatch, 
 @pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX here")
 def test_a_probe_that_hangs_is_killed_with_everything_it_started(monkeypatch, tmp_path):
     import os
-    import time
 
     pid_file = tmp_path / "child.pid"
     wrapper = tmp_path / "claude"
@@ -305,10 +305,7 @@ def test_a_probe_that_hangs_is_killed_with_everything_it_started(monkeypatch, tm
         except OSError:
             return not os.path.isdir("/proc")  # no /proc (macOS): kill(0) is the answer
 
-    deadline = time.monotonic() + 5  # flake-ok: bounded wait for the kill to land
-    while running(child) and time.monotonic() < deadline:
-        time.sleep(0.05)  # flake-ok: polls a pid until it stops, bounded above
-    assert not running(child), "the forked child outlived the probe"
+    wait_until(lambda: not running(child), describe=lambda: "the forked child outlived the probe")
 
 
 # ---------- a case's later rounds ----------

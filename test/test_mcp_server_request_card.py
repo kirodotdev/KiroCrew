@@ -30,7 +30,7 @@ from mcp_launch_approval_helpers import (  # noqa: F401 - fixture registered by 
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew import sandbox_leaves, sandbox_precreate
 from kiro_crew.config import write_provenance
-from kiro_crew.dashboard.change_cards import CardStore
+from kiro_crew.dashboard.change_cards import STATUS_APPLIED, CardStore
 from kiro_crew.dashboard.handlers import change_cards as routes
 from kiro_crew.dashboard.handlers import mcp as mcp_mod
 from kiro_crew.dashboard.handlers import mcp_custom, mcp_project_file, request_server_page
@@ -722,6 +722,49 @@ def test_only_a_filter_flag_exempts_a_glob(args, uses_folder):
     from kiro_crew.change_card_mcp_server import detects_chat_folder
 
     assert detects_chat_folder("files", {"command": "java", "args": args}) is uses_folder
+
+
+@pytest.mark.parametrize(
+    "entry,uses_folder",
+    [
+        pytest.param({"args": ["-c", 'exec "$HOME/bin/x"']}, False, id="quoted-home"),
+        pytest.param({"args": ["-c", 'exec "${HOME}/bin/x"']}, False, id="quoted-braced-home"),
+        pytest.param({"args": ["-c", "exec ~/bin/x --port=3000"]}, False, id="tilde-and-flag"),
+        pytest.param(
+            {"command": "/bin/dash", "args": ["-c", "exec /opt/x/server"]}, False, id="dash"
+        ),
+        pytest.param({"args": ["-c", "exec $HOME/bin/x data/db"]}, True, id="relative-word"),
+        pytest.param({"args": ["-c", 'exec "$HOME/bin/x" ./data']}, True, id="quoted-then-word"),
+        pytest.param({"args": ["-c", "exec / data/x"]}, True, id="word-after-root"),
+        pytest.param({"args": ["-c", "cd src && exec ./x"]}, True, id="cd-first"),
+        pytest.param({"args": ["-c", "exec $(cat ./cfg)"]}, True, id="substitution"),
+        pytest.param({"args": ["-c", "exec /usr/bin/node $'./server.js'"]}, True, id="ansi-quote"),
+        pytest.param({"args": ["-c", 'exec "~/bin/x"']}, True, id="quoted-tilde"),
+        pytest.param({"args": ["-c", "exec '$HOME/bin/x'"]}, True, id="single-quoted-home"),
+        pytest.param({"args": ["-c", 'exec "$HOME/bin/x']}, True, id="unclosed-quote"),
+        pytest.param({"args": ["-c", "exec /opt/x/server *"]}, True, id="glob"),
+        pytest.param({"args": ["-c", "exec /opt/x/server ~+"]}, True, id="tilde-plus"),
+        pytest.param({"args": ["-c", "exec /opt/x ${PWD:-.}"]}, True, id="pwd-default"),
+        pytest.param({"args": ["-c", "exec /${PWD#/}/x"]}, True, id="pwd-in-path"),
+        pytest.param({"args": ["-c", "exec /opt/x/server > log/out"]}, True, id="redirect"),
+        pytest.param({"args": ["-c", "exec $HOME/bin/x/y", "z"]}, True, id="positional"),
+        pytest.param(
+            {"args": ["-c", "exec $HOME/bin/x/y"], "env": {"HOME": "proj"}}, True, id="env-home"
+        ),
+        pytest.param(
+            {"args": ["-c", "exec /opt/x"], "env": {"ROOT": "./data"}}, True, id="env-relative"
+        ),
+        pytest.param({"args": ["-c", "exec /opt/x"], "env": {"ENV": "rc.sh"}}, True, id="env-rc"),
+        pytest.param({"args": ["-c", "\rexec /opt/x"]}, True, id="leading-carriage-return"),
+        pytest.param({"command": "zsh", "args": ["-c", "exec /opt/x/y"]}, True, id="zsh"),
+        pytest.param({"command": "bash", "args": ["-c", "exec /opt/x/y"]}, True, id="bash"),
+        pytest.param({"command": "python3", "args": ["-c", "exec /opt/x/y"]}, True, id="python"),
+    ],
+)
+def test_sh_exec_of_a_fixed_path_is_read_as_that_launch(entry, uses_folder):
+    from kiro_crew.change_card_mcp_server import detects_chat_folder
+
+    assert detects_chat_folder("x", {"command": "sh", **entry}) is uses_folder
 
 
 def test_the_bracket_class_search_never_scans_a_run_of_open_brackets(monkeypatch):
@@ -1669,3 +1712,33 @@ def test_a_typed_mcp_add_raises_the_same_card_and_apply_writes_both_files(env, t
     assert _stored(env)["weather"] == ENTRY
     kiro_file = tmp_path / "kiro.mcp.json"
     assert json.loads(kiro_file.read_text(encoding="utf-8"))["mcpServers"]["weather"] == ENTRY
+
+
+@pytest.mark.parametrize(
+    "how, steps",
+    [
+        ("change", ["PUT", "POST"]),
+        ("add_shared", ["POST", "GET", "POST", "POST"]),
+        ("add_shared_gateway_off", ["POST", "POST", "GET", "POST", "POST"]),
+    ],
+)
+def test_every_step_is_recorded_so_the_card_ends_applied(env, tmp_path, how, steps):
+    # A step on a route the card hook does not see would still write, but leave
+    # the card pending or applying forever.
+    if how == "change":
+        _write_store(env, {"weather": {"command": "npx", "args": ["old"]}})
+    env["sharing"]["sharing_on"] = how != "add_shared_gateway_off"
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        if how == "change":
+            card = (await _ask(c, {"action": "change", "server": "weather", "entry": ENTRY}))[1]
+        else:
+            card = (await _ask_shared(c, ADD))[1]
+        return card, await _apply(c, card)
+
+    card, statuses = _run(store, env, go)
+    assert [s["method"] for s in card["plan"]["apply"]] == steps
+    assert all(s == 200 for s in statuses), statuses
+    rec = store.get(card["id"])
+    assert rec["status"] == STATUS_APPLIED, rec["status"]

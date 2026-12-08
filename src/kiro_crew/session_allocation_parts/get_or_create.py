@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING, Any, cast
 from kiro_crew import agent_scratch, agent_scratch_trees, model_scope
 from kiro_crew.agent_sdk import kas_approve_for_me
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_CLAUDE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKENDS_CWD_BOUND_SESSIONS,
     ACP_BACKENDS_MODEL_AT_LAUNCH,
@@ -67,6 +68,7 @@ from kiro_crew.metrics.sessions import (
     record_session_ended,
     record_session_started,
 )
+from kiro_crew.required_harness import recheck_replayed_pick, session_start_mark
 from kiro_crew.runtime_ownership import (
     acquire_session_lease,
     is_shared_chat_runtime,
@@ -1125,9 +1127,13 @@ async def _get_or_create_impl(
         # Crew-owned Connection on it kept the vendor's own element instead of
         # the gateway bridge. Cold-starting projects the bridge for this key.
         pool_decision = "bypass_crew_oauth_bridge"
-    elif key.startswith("subagent:") and owner._cfg.agent.acp_backend == ACP_BACKEND_OPENCODE:
-        # A pooled opencode child's inline config was built with no session key, so it
-        # switches none of opencode's own servers off. Cold-starting builds it for this run.
+    elif key.startswith("subagent:") and owner._cfg.agent.acp_backend in (
+        ACP_BACKEND_OPENCODE,
+        ACP_BACKEND_CLAUDE,
+    ):
+        # A pooled opencode child's inline config, and a pooled claude child's session/new,
+        # were built with no session key, so neither keeps out the harness's own servers.
+        # Cold-starting builds them for this run.
         pool_decision = "bypass_subagent_mcp"
     elif key.startswith("subagent:") and await asyncio.to_thread(
         _held_to_parent_denies, owner, key, agent
@@ -1366,6 +1372,8 @@ async def _get_or_create_impl(
             from kiro_crew.crewmate_harness import refresh_session_verdict
 
             await refresh_session_verdict(key)
+        # A required run's pick is checked again on every start, a replacement's included.
+        required_pick = await recheck_replayed_pick(extra_factory_kwargs)
 
         def build_provider() -> LLMProvider:
             candidate = factory(
@@ -1600,7 +1608,9 @@ async def _get_or_create_impl(
                             getattr(owner, "spawn_identity_reader", None),
                         )
                     try:
-                        await provider.start()
+                        # Held by this provider: the KAS harness checks each projection.
+                        with session_start_mark(key, required_pick, provider):
+                            await provider.start()
                     except agent_scratch.SharedScratchJoinError:
                         if attempt or recorded_scratch is None:
                             raise
@@ -1772,6 +1782,7 @@ async def _get_or_create_impl(
                 # what keeps the id sent and the id read identical.
                 session.requested_model = model or ""
                 session.backend_override = extra_factory_kwargs.get("backend_override")
+                session.required_pick = extra_factory_kwargs.get("required_pick")
                 session.app_launch_agent = app_launch_agent
                 session.include_memory = extra_factory_kwargs.get("include_memory") is not False
                 session.extra_env = dict(caller_env) if caller_env else None

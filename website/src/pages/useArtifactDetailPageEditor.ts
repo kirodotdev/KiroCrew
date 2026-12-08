@@ -56,10 +56,10 @@ export function useArtifactDetailPageEditor({
     setSaveError, editGenerationRef, editBaseTokenRef, overwriteTokenRef, tokenWriteInFlightRef,
     setSaveConflict, setAddingTag, setNewTag,
   } = stateRead
-  const { isCurrent, artifact, editable, dirty } = documentRead
+  const { isCurrent, artifact, editable, renamable, tagsEditable, dirty } = documentRead
   // ── Tag editing handlers ────────────────────────────
   const updateTagsMut = useCallback(async (newTags: string[]) => {
-    if (!artifact) return
+    if (!artifact || !tagsEditable) return
     // Same in-flight window as commitRename / handleSave: the record still reads
     setSaveError(null)
     try {
@@ -70,7 +70,7 @@ export function useArtifactDetailPageEditor({
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : String(err))
     }
-  }, [artifact, queryClient, slug, setSaveError])
+  }, [artifact, tagsEditable, queryClient, slug, setSaveError])
 
   const [reprobing, setReprobing] = useState(false)
   const [reprobeError, setReprobeError] = useState<string | null>(null)
@@ -172,10 +172,10 @@ export function useArtifactDetailPageEditor({
   // ── Inline title rename ────────────────────────────────────────────────────
   const titleButtonRef = useRef<HTMLButtonElement | null>(null)
   const startRenaming = useCallback(() => {
-    if (!artifact) return
+    if (!artifact || !renamable) return
     setNameDraft(artifact.name)
     setRenaming(true)
-  }, [artifact, setNameDraft, setRenaming])
+  }, [artifact, renamable, setNameDraft, setRenaming])
 
   // The input is about to unmount, which would drop keyboard focus to the body
   // and lose the user's place. A keyboard close (Enter/Escape) hands it back to
@@ -568,10 +568,10 @@ export function useArtifactDetailPageEditor({
   // palette, a popout's forwarded navigation, browser Back) swap the route
   // without unloading the document, so `beforeunload` never sees them. They
   // ask the shell's leave registry, which needs a synchronous answer, so a
-  // dirty buffer refuses the exit and opens the app's own discard dialog; after
-  // a discard the user repeats the navigation. The refused navigation cannot be
-  // resumed from here: the registry does not pass its target.
-  useRegisterNavigationLeaveGuard(() => {
+  // dirty buffer refuses the exit and opens the app's own discard dialog; a
+  // confirmed discard then resumes the refused navigation when the exit passed
+  // one, so the click the user made still lands where they asked.
+  useRegisterNavigationLeaveGuard(resume => {
     if (!dirty) return true
     // A second refusal while the dialog is up replaces it: `useConfirm`
     // answers the pending ask "no" and shows one dialog.
@@ -582,7 +582,9 @@ export function useArtifactDetailPageEditor({
       // endEditing, as Cancel does: it advances the edit generation, so a save
       // still on the wire cannot re-arm a failure or conflict notice for the
       // buffer the user just discarded.
-      if (ok) endEditing()
+      if (!ok) return
+      endEditing()
+      resume?.()
     })
     return false
   })

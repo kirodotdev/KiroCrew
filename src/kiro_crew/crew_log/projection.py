@@ -69,7 +69,6 @@ citation to follow.
 #   ``projection_subagents`` -- the ``subagents`` fold
 #   ``projection_ledger`` -- the ``ledger`` slot fold (a session's work ledger)
 #   ``projection_internal`` -- the ``class`` and ``outline`` folds, which no panel draws
-#   ``projection_radar`` -- the ``radar`` slot fold (the Issue Radar crew ledger)
 #   ``projection_dashboard`` -- the ``panel``, ``agentic`` and ``mistakes`` slot folds
 #   ``projection_work`` -- the ``work`` slot fold and the units a board spans
 #   ``projection_workstreams`` -- the ``workstreams`` slot fold and its board closure
@@ -105,7 +104,6 @@ _OWNERS = (
     "kiro_crew.crew_log.projection_subagents",
     "kiro_crew.crew_log.projection_ledger",
     "kiro_crew.crew_log.projection_internal",
-    "kiro_crew.crew_log.projection_radar",
     "kiro_crew.crew_log.projection_dashboard",
     "kiro_crew.crew_log.projection_crewmate",
     "kiro_crew.crew_log.projection_work",
@@ -152,7 +150,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         INTERNAL_PROJECTION_NAMES,
         INTERNAL_SLOT_PROJECTION_NAMES,
         KNOWN_TYPES,
-        OWNER_SERVED_SLOT_PROJECTION,
         PROJECTION_NAMES,
         SESSION_FOLD_NAMES,
         SLOT_PROJECTION_NAMES,
@@ -293,28 +290,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _otel_usage_start,
         _otel_usage_step,
     )
-    from kiro_crew.crew_log.projection_radar import (  # noqa: F401
-        RADAR_EVENT_LIMIT,
-        RADAR_ITEM_LIMIT,
-        RADAR_PHASE_LINE_LIMIT,
-        RADAR_SCHEMA_VERSION,
-        RADAR_SKIP_LIMIT,
-        RADAR_TEXT_LIMIT,
-        RADAR_TRIED_LIMIT,
-        _radar_bound_items,
-        _radar_event_id,
-        _radar_int,
-        _radar_iso,
-        _radar_new_item,
-        _radar_number,
-        _radar_payload_digest,
-        _radar_record_skip,
-        _radar_render,
-        _radar_start,
-        _radar_step,
-        _radar_text,
-        radar_ci_state,
-    )
     from kiro_crew.crew_log.projection_readers import (  # noqa: F401
         _NEWEST_UNITS,
         _NEWEST_UNITS_LIMIT,
@@ -372,8 +347,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _mistakes_copy,
         _panel_copy,
         _panel_rows,
-        _radar_copy,
-        _radar_rows,
         _subagents_copy,
         _timeline_copy,
         _tools_copy,
@@ -456,6 +429,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PRIMING_POLL_SECONDS,
         _UNCUT,
         _UNPROVEN,
+        OLDER_SAVEPOINT_PROBES,
         OVERSIZE_SLOT_CELL_LIMIT,
         SAVE_DURING_FOLD_ENTRIES,
         SlotFoldNotReady,
@@ -523,6 +497,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         fold_slot_warm_revised,
         forget_slot_folds,
         seal_slot_fold,
+        slot_fold_held,
         slot_fold_over_ceiling,
     )
     from kiro_crew.crew_log.projection_slot_share import (  # noqa: F401
@@ -841,19 +816,7 @@ if TYPE_CHECKING:  # names it serves from outside the fold family, from their ho
         PANEL_OWNER_LIMIT,
         PANEL_TEMPLATE_LIMIT,
         PANEL_TITLE_LIMIT,
-        RADAR_CI_BOUNDS,
-        RADAR_CI_KEYS,
-        RADAR_CLEARABLE_FIELDS,
-        RADAR_CREW_LEVEL_EVENT_KIND,
-        RADAR_DEFAULT_SKIP_SCOPE,
-        RADAR_EDITING_PHASES,
-        RADAR_ENTRY_TYPE,
-        RADAR_EVENT_KINDS,
-        RADAR_LABELS_LIMIT,
-        RADAR_NUMBER_BOUNDS,
-        RADAR_PHASES,
-        RADAR_SKIP_SCOPES,
-        RADAR_TERMINAL_PHASES,
+        RETIRED_SESSION_ENTRY_TYPES,
         SESSION_ENTRY_TYPES,
         SLOT_CARRY_ENTRY_TYPE,
         WAITING_ENTRY_TYPE,
@@ -945,4 +908,5 @@ if TYPE_CHECKING:  # names it serves from outside the fold family, from their ho
         coerce_ask,
         coerce_discussion,
         coerce_retired_bindings,
+        verdict_after_report,
     )

@@ -291,9 +291,9 @@ describe('BrowserPanel - main card', () => {
   it('the explanation is an info tip on the title, not a line on the card', async () => {
     renderWithProviders(<BrowserPanel />)
     const card = await screen.findByTestId('browser-status-card')
-    expect(within(card).queryByText(/Kiro only works in tabs it opened itself/)).toBeNull()
+    expect(within(card).queryByText(/Kiro works only in tabs it opened/)).toBeNull()
     const tip = within(card).getByRole('button', { name: 'More information' })
-    expect(tip.getAttribute('title')).toMatch(/Kiro only works in tabs it opened itself/)
+    expect(tip.getAttribute('title')).toMatch(/Kiro works only in tabs it opened/)
     fireEvent.focus(tip)
     const bubble = await screen.findByRole('tooltip')
     expect(tip.getAttribute('aria-describedby')).toBe(bubble.id)
