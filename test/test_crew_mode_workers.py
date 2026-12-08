@@ -706,6 +706,7 @@ def test_a_remote_item_is_keyed_by_its_item_not_the_peer_slot(monkeypatch):
             summary="",
             status="question",
             is_terminal=False,
+            decided_at=None,
         ),
     ]
     monkeypatch.setattr(work_ledger_board, "task_records", lambda key: (None, items))
