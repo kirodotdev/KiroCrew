@@ -290,8 +290,11 @@ async def _check_console_script(self: GatewayOrchestrator) -> None:
     # kernel resource ceiling. ``mode="strict"`` hides the credential dirs
     # AND ``.ssh`` while the untrusted interpreter runs -- the tightest
     # tier, chosen because the child executes bytes we do not trust. It
-    # still leaves the project and its venv writable (pip must rewrite the
-    # entry point) and the network open (pip must reach the index);
+    # leaves the project writable and the network open (pip must reach the
+    # index). The venv is writable only when the gateway does not run from
+    # it: the gateway's own site-packages is read-only to every sandboxed
+    # child, so there pip fails at its first write, this reports a failed
+    # reinstall and the operator runs the manual update instead;
     # ``scrub_env`` is mode-independent, so ``PIP_INDEX_URL`` / proxy / SSL
     # vars survive. ``strip_python_env`` stops an inherited PYTHONPATH from
     # satisfying the child's import probe from outside the venv. No

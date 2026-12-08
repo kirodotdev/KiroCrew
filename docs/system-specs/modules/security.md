@@ -3270,9 +3270,13 @@ from is the gateway. "Provisioning runs sandboxed" still holds: the download is 
 sandboxed step, and when no sandbox backend exists it is skipped, not run unsandboxed.
 Editable and from-source installs import their code from a source tree the gateway
 process (never wrapped) keeps writing; their venv's `site-packages` is read-only to
-sandboxed children like any other, so a sandboxed reinstall into that venv is refused
-and the gateway's own updater, which runs unwrapped, does it instead. The refusal comes
-before anything runs: `dep_sync.venv_not_mapped_to`, which Dev Fleet Pull + Build and the
+sandboxed children like any other, so a sandboxed reinstall into that venv is refused.
+An update has the gateway's own updater, which runs unwrapped, do it instead. The
+start-up repair of a missing console script (`install_repair._check_console_script`) has
+no such fallback: it runs `dep_sync --repair-missing-package` at `strict`, so on a gateway
+that runs from the checkout's own venv the reinstall fails at pip's first write, and on
+each start the gateway reports a failed reinstall and asks for a manual update. For Dev
+Fleet and the `venv_sync` hook the refusal comes before anything runs: `dep_sync.venv_not_mapped_to`, which Dev Fleet Pull + Build and the
 App SDK's `venv_sync` hook ask before their fetch, merge or pip step, also answers a
 sentence when this process could not create a file in `<repo>/.venv`'s `site-packages`
 (`venv_site_packages_unwritable`, one probe file created and removed, run inside
