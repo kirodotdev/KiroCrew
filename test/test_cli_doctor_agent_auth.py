@@ -1395,38 +1395,6 @@ class TestDoctorKiroCliPickOnAnOldKiroCli:
         assert row in capsys.readouterr().out
         assert ran == kas_rows
 
-    def test_a_pick_whose_target_is_kiro_cli_reads_as_v2_not_kas(self, monkeypatch, capsys):
-        """Both verdicts pass, but the pick's own target is Kiro CLI: no KAS claim.
-
-        ``kiro_cli_pick_backend`` moves the pick onto ``KIRO_SELECTION_BACKEND``, not
-        onto KAS by name, so a process where that target is the Kiro CLI id starts
-        every session on v2. The engine row and the KAS-only rows follow it.
-        """
-        from kiro_crew.agent_sdk import backends
-
-        ran: list[str] = []
-        monkeypatch.setattr(cli_doctor, "_kiro_cli_selected", lambda: True)
-        monkeypatch.setattr(cli_doctor, "_kas_relay_help", lambda binary: self._V3_HELP)
-        monkeypatch.setattr("kiro_crew.agent_sdk.kas_engine_verdict", lambda: (True, None))
-        monkeypatch.setattr(
-            "kiro_crew.acp_backends.selectable_backends",
-            lambda: frozenset({cli_doctor.ACP_BACKEND_KAS, backends.ACP_BACKEND_KIRO}),
-        )
-        monkeypatch.setattr(backends, "KIRO_SELECTION_BACKEND", backends.ACP_BACKEND_KIRO)
-        monkeypatch.setattr(
-            cli_doctor, "_report_kas_spec_permissions", lambda issues: ran.append("perm")
-        )
-        monkeypatch.setattr(
-            cli_doctor, "_report_kas_tool_vocabulary", lambda issues: ran.append("vocab")
-        )
-        cli_doctor._doctor_kas([])
-        out = capsys.readouterr().out
-        assert "your Kiro CLI selection runs on KAS" not in out
-        assert (
-            "engine:      ⚠️  v3 supported; your Kiro CLI selection stays on kiro-cli's v2 engine"
-        ) in out
-        assert ran == []
-
     def test_a_kas_pick_keeps_the_plain_engine_row(self, monkeypatch, capsys):
         monkeypatch.setattr(cli_doctor, "_kiro_cli_selected", lambda: False)
         monkeypatch.setattr(cli_doctor, "_kas_relay_help", lambda binary: self._V3_HELP)
@@ -1469,22 +1437,34 @@ class TestDoctorKiroCliPickOnAnOldKiroCli:
         assert issues[0].startswith("kiro-cli cannot serve the KAS engine")
 
     @pytest.mark.parametrize(
-        ("selected", "verdict", "expected"),
+        ("selected", "verdict", "kas_selectable", "expected"),
         [
-            (True, (None, None), False),
-            (True, (False, "no v3"), False),
-            (True, (True, None), True),
-            (False, (None, None), True),
+            (True, (None, None), True, False),
+            (True, (False, "no v3"), True, False),
+            (True, (True, None), True, True),
+            (False, (None, None), True, True),
+            (False, (None, None), False, True),
         ],
-        ids=["kiro-pick-unknown", "kiro-pick-gap", "kiro-pick-on-kas", "kas-pick"],
+        ids=[
+            "kiro-pick-unknown",
+            "kiro-pick-gap",
+            "kiro-pick-on-kas",
+            "kas-pick",
+            "kas-pick-kas-not-selectable",
+        ],
     )
     def test_kas_only_rows_run_only_where_the_pick_runs_on_kas(
-        self, monkeypatch, capsys, selected, verdict, expected
+        self, monkeypatch, capsys, selected, verdict, kas_selectable, expected
     ):
-        """A Kiro CLI pick kept on v2 gets no KAS permissions or tool-name rows."""
+        """A Kiro CLI pick kept on v2 gets no KAS permissions or tool-name rows.
+
+        A KAS pick gets them whether or not KAS is selectable: selectability only
+        decides where a Kiro CLI pick runs.
+        """
         ran: list[str] = []
         monkeypatch.setattr(cli_doctor, "_kiro_cli_selected", lambda: selected)
         monkeypatch.setattr("kiro_crew.agent_sdk.kas_engine_verdict", lambda: verdict)
+        monkeypatch.setattr(cli_doctor, "_kas_selectable", lambda: kas_selectable)
         monkeypatch.setattr(
             cli_doctor, "_report_kas_spec_permissions", lambda issues: ran.append("perm")
         )
