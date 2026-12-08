@@ -6,8 +6,9 @@ transcript of oversized records drives the runtime past
 ``session.watchdog_rss_max_mb`` long before either criterion fires. The RSS
 sweep in ``session_cleanup`` skips persistent keys and the background key is
 one, so ``recycle_background`` is the only place that reading is taken. These
-cases pin it: the threshold, the ``0`` disable, and an unreadable tree falling
-through to the other two criteria.
+cases pin it: a runtime that grows over the ceiling is recycled, one that
+starts over it is held at its own footprint, the ``0`` disable, and an
+unreadable tree falling through to the other two criteria.
 """
 
 from __future__ import annotations
@@ -19,9 +20,13 @@ import pytest
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.session import _BG_BLIND_RECYCLE_PROMPTS, BACKGROUND_KEY, SessionManager
 from kiro_crew.session_background import BACKGROUND_RSS_FALLBACK_MB
+from kiro_crew.session_cleanup import SessionCleanup
+from kiro_crew.session_rss_rebound import RSS_FOOTPRINT_SETTLE_TICKS, RSS_SETTLE_SECS
 
 _CEILING_MB = 1536
 _BG_PID = 4242
+#: A claude background runtime with about twenty MCP servers, right after spawn.
+_MCP_TREE_MB = 3700
 
 
 @pytest.fixture
@@ -68,52 +73,152 @@ async def _started_manager(cfg):
     return mgr
 
 
-class TestTreeRssRecyclesTheBackgroundSession:
-    """The tree reading is compared against ``session.watchdog_rss_max_mb``."""
+async def _reading(mgr, rss):
+    """One background turn ends with the tree at *rss* MiB."""
+    with patch("kiro_crew.session.get_session_rss_mb", return_value=rss):
+        await mgr.recycle_background()
+
+
+def _age_first_reading(mgr, secs, pid=_BG_PID):
+    """Move the runtime's first reading *secs* into the past."""
+    footprints = mgr._background_runtime.state.rss_footprints
+    footprints[pid] = footprints[pid]._replace(seen_at=footprints[pid].seen_at - secs)
+
+
+async def _settled_at(mgr, rss):
+    """Two readings at *rss* MiB, far enough apart that the second is the footprint."""
+    await _reading(mgr, rss)
+    _age_first_reading(mgr, RSS_SETTLE_SECS)
+    await _reading(mgr, rss)
+
+
+class TestARuntimeThatGrowsOverTheCeilingIsRecycled:
+    """A runtime read under ``session.watchdog_rss_max_mb`` is recycled once over it."""
 
     @pytest.mark.asyncio
-    async def test_tree_at_the_ceiling_recycles_and_names_the_rss_reason(self, cfg, caplog):
-        """At the ceiling, not only above it: 1536 of a 1536 budget is spent."""
-        mgr = await _started_manager(cfg)
-        provider = mgr._sessions[BACKGROUND_KEY].provider
-
-        with patch("kiro_crew.session.get_session_rss_mb", return_value=_CEILING_MB) as measure:
-            with caplog.at_level("INFO", logger="kiro_crew.session"):
-                await mgr.recycle_background()
-
-        measure.assert_called_once_with(_BG_PID)
-        provider.shutdown.assert_awaited_once()
-        assert mgr._sessions[BACKGROUND_KEY].provider is not provider
-        assert mgr._sessions[BACKGROUND_KEY].prompt_count == 0
-        assert f"tree rss={_CEILING_MB}MB exceeds {_CEILING_MB}MB" in caplog.text
-        await mgr.close_all()
-
-    @pytest.mark.asyncio
-    async def test_a_tree_far_over_the_ceiling_recycles(self, cfg, caplog):
+    async def test_a_tree_that_grew_over_the_ceiling_recycles_and_names_the_rss_reason(
+        self, cfg, caplog
+    ):
         """The 1.9 GB reading from the report, against a 1536 MB ceiling."""
         mgr = await _started_manager(cfg)
         provider = mgr._sessions[BACKGROUND_KEY].provider
+        await _settled_at(mgr, 700)
+        provider.shutdown.assert_not_awaited()
 
-        with patch("kiro_crew.session.get_session_rss_mb", return_value=1890):
-            with caplog.at_level("INFO", logger="kiro_crew.session"):
-                await mgr.recycle_background()
+        with caplog.at_level("INFO", logger="kiro_crew.session"):
+            await _reading(mgr, 1890)
 
         provider.shutdown.assert_awaited_once()
+        assert mgr._sessions[BACKGROUND_KEY].provider is not provider
+        assert mgr._sessions[BACKGROUND_KEY].prompt_count == 0
         assert f"tree rss=1890MB exceeds {_CEILING_MB}MB" in caplog.text
         await mgr.close_all()
 
     @pytest.mark.asyncio
-    async def test_a_tree_below_the_ceiling_keeps_the_session(self, cfg):
-        """Control: a healthy runtime under every criterion is left alone."""
+    async def test_a_tree_at_the_ceiling_keeps_the_session(self, cfg):
+        """Over the ceiling recycles, as for a chat session; at it does not."""
         mgr = await _started_manager(cfg)
         provider = mgr._sessions[BACKGROUND_KEY].provider
+        await _settled_at(mgr, 700)
 
-        with patch("kiro_crew.session.get_session_rss_mb", return_value=_CEILING_MB - 1):
-            await mgr.recycle_background()
+        await _reading(mgr, _CEILING_MB)
 
         provider.shutdown.assert_not_awaited()
         assert mgr._sessions[BACKGROUND_KEY].provider is provider
-        assert mgr._sessions[BACKGROUND_KEY].prompt_count == 1
+        assert mgr._sessions[BACKGROUND_KEY].prompt_count == 3
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
+    async def test_a_crossing_long_after_a_first_reading_under_the_ceiling_recycles(self, cfg):
+        """Read under the ceiling, then over it past the start-up window: growth."""
+        mgr = await _started_manager(cfg)
+        provider = mgr._sessions[BACKGROUND_KEY].provider
+        await _reading(mgr, 700)
+        _age_first_reading(
+            mgr, RSS_FOOTPRINT_SETTLE_TICKS * SessionCleanup.MAX_TICK_INTERVAL_SECS + 1
+        )
+
+        await _reading(mgr, 1890)
+
+        provider.shutdown.assert_awaited_once()
+        await mgr.close_all()
+
+
+class TestARuntimeThatStartsOverTheCeilingIsHeld:
+    """A harness that launches the user's MCP servers starts over the ceiling.
+
+    Recycling it buys the same tree with a cold conversation, which is how the
+    background runtime came to be recycled after every turn.
+    """
+
+    @pytest.mark.asyncio
+    async def test_it_survives_turn_after_turn_at_its_own_size(self, cfg, caplog):
+        mgr = await _started_manager(cfg)
+        provider = mgr._sessions[BACKGROUND_KEY].provider
+
+        with caplog.at_level("WARNING", logger="kiro_crew.session"):
+            await _settled_at(mgr, _MCP_TREE_MB)
+            for _ in range(5):
+                await _reading(mgr, _MCP_TREE_MB + 150)
+
+        provider.shutdown.assert_not_awaited()
+        assert mgr._sessions[BACKGROUND_KEY].provider is provider
+        assert mgr._sessions[BACKGROUND_KEY].prompt_count == 7
+        assert f"settled above {_CEILING_MB}MB" in caplog.text
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
+    async def test_readings_while_its_servers_start_take_no_footprint(self, cfg):
+        """Turns seconds apart: a footprint taken at 1.6 GB would recycle the
+        runtime at 3.2 GB, on its way to its real size."""
+        mgr = await _started_manager(cfg)
+        provider = mgr._sessions[BACKGROUND_KEY].provider
+        footprints = mgr._background_runtime.state.rss_footprints
+
+        await _reading(mgr, 1600)
+        await _reading(mgr, 2400)
+        assert not footprints[_BG_PID].settled
+        _age_first_reading(mgr, RSS_SETTLE_SECS)
+        await _reading(mgr, _MCP_TREE_MB)
+
+        assert footprints[_BG_PID].held_mb == _MCP_TREE_MB
+        provider.shutdown.assert_not_awaited()
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
+    async def test_it_is_recycled_once_it_passes_twice_its_footprint(self, cfg, caplog):
+        mgr = await _started_manager(cfg)
+        provider = mgr._sessions[BACKGROUND_KEY].provider
+        await _settled_at(mgr, _MCP_TREE_MB)
+
+        await _reading(mgr, 2 * _MCP_TREE_MB)
+        provider.shutdown.assert_not_awaited()
+        with caplog.at_level("INFO", logger="kiro_crew.session"):
+            await _reading(mgr, 2 * _MCP_TREE_MB + 1)
+
+        provider.shutdown.assert_awaited_once()
+        assert f"tree rss={2 * _MCP_TREE_MB + 1}MB exceeds {_CEILING_MB}MB" in caplog.text
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
+    async def test_its_replacement_takes_its_own_footprint(self, cfg):
+        """The replacement is a new process: it is not judged as a rebound."""
+        mgr = await _started_manager(cfg)
+        await _settled_at(mgr, _MCP_TREE_MB)
+        await _reading(mgr, 2 * _MCP_TREE_MB + 1)
+        replacement = mgr._sessions[BACKGROUND_KEY].provider
+        replacement.client._pid = _BG_PID + 1
+        state = mgr._background_runtime.state
+
+        await _reading(mgr, _MCP_TREE_MB)
+        _age_first_reading(mgr, RSS_SETTLE_SECS, pid=_BG_PID + 1)
+        for _ in range(3):
+            await _reading(mgr, _MCP_TREE_MB)
+
+        assert list(state.rss_footprints) == [_BG_PID + 1]
+        assert state.rss_footprints[_BG_PID + 1].held_mb == _MCP_TREE_MB
+        assert state.rss_recycled == {}
+        replacement.shutdown.assert_not_awaited()
         await mgr.close_all()
 
 
@@ -122,14 +227,14 @@ class TestZeroFallsBackToTheBackgroundCeiling:
     the background runtime keeps ``BACKGROUND_RSS_FALLBACK_MB``."""
 
     @pytest.mark.asyncio
-    async def test_zero_still_recycles_a_tree_over_the_fallback(self, cfg, caplog):
+    async def test_zero_still_recycles_a_tree_that_grew_over_the_fallback(self, cfg, caplog):
         cfg.session.watchdog_rss_max_mb = 0
         mgr = await _started_manager(cfg)
         provider = mgr._sessions[BACKGROUND_KEY].provider
+        await _settled_at(mgr, 700)
 
-        with patch("kiro_crew.session.get_session_rss_mb", return_value=1890):
-            with caplog.at_level("INFO", logger="kiro_crew.session"):
-                await mgr.recycle_background()
+        with caplog.at_level("INFO", logger="kiro_crew.session"):
+            await _reading(mgr, 1890)
 
         provider.shutdown.assert_awaited_once()
         assert f"tree rss=1890MB exceeds {BACKGROUND_RSS_FALLBACK_MB}MB" in caplog.text
@@ -140,12 +245,9 @@ class TestZeroFallsBackToTheBackgroundCeiling:
         cfg.session.watchdog_rss_max_mb = 0
         mgr = await _started_manager(cfg)
         provider = mgr._sessions[BACKGROUND_KEY].provider
+        await _settled_at(mgr, 700)
 
-        with patch(
-            "kiro_crew.session.get_session_rss_mb",
-            return_value=BACKGROUND_RSS_FALLBACK_MB - 1,
-        ):
-            await mgr.recycle_background()
+        await _reading(mgr, BACKGROUND_RSS_FALLBACK_MB - 1)
 
         provider.shutdown.assert_not_awaited()
         assert mgr._sessions[BACKGROUND_KEY].provider is provider
@@ -160,10 +262,10 @@ class TestZeroFallsBackToTheBackgroundCeiling:
         assert cfg.session.watchdog_rss_max_mb > BACKGROUND_RSS_FALLBACK_MB
         mgr = await _started_manager(cfg)
         provider = mgr._sessions[BACKGROUND_KEY].provider
+        await _settled_at(mgr, 700)
 
-        with patch("kiro_crew.session.get_session_rss_mb", return_value=1890):
-            with caplog.at_level("INFO", logger="kiro_crew.session"):
-                await mgr.recycle_background()
+        with caplog.at_level("INFO", logger="kiro_crew.session"):
+            await _reading(mgr, 1890)
 
         provider.shutdown.assert_awaited_once()
         assert f"tree rss=1890MB exceeds {BACKGROUND_RSS_FALLBACK_MB}MB" in caplog.text
@@ -174,15 +276,17 @@ class TestAnUnreadableTreeFallsThrough:
     """No reading is not a reading of zero, and it is not an error either."""
 
     @pytest.mark.asyncio
-    async def test_none_leaves_the_session_alone_without_raising(self, cfg):
+    @pytest.mark.parametrize("unreadable", [None, 0])
+    async def test_no_reading_leaves_the_session_alone_and_notes_nothing(self, cfg, unreadable):
+        """``0`` is what a host that cannot measure the tree reports."""
         mgr = await _started_manager(cfg)
         provider = mgr._sessions[BACKGROUND_KEY].provider
 
-        with patch("kiro_crew.session.get_session_rss_mb", return_value=None):
-            await mgr.recycle_background()
+        await _reading(mgr, unreadable)
 
         provider.shutdown.assert_not_awaited()
         assert mgr._sessions[BACKGROUND_KEY].provider is provider
+        assert mgr._background_runtime.state.rss_footprints == {}
         await mgr.close_all()
 
     @pytest.mark.asyncio
@@ -192,9 +296,8 @@ class TestAnUnreadableTreeFallsThrough:
         provider = mgr._sessions[BACKGROUND_KEY].provider
         mgr._sessions[BACKGROUND_KEY].prompt_count = _BG_BLIND_RECYCLE_PROMPTS - 1
 
-        with patch("kiro_crew.session.get_session_rss_mb", return_value=None):
-            with caplog.at_level("INFO", logger="kiro_crew.session"):
-                await mgr.recycle_background()
+        with caplog.at_level("INFO", logger="kiro_crew.session"):
+            await _reading(mgr, None)
 
         provider.shutdown.assert_awaited_once()
         assert f"blind ({_BG_BLIND_RECYCLE_PROMPTS} prompts" in caplog.text
@@ -238,6 +341,7 @@ async def test_a_teardown_while_the_recycle_holds_the_permit_does_not_over_relea
     ``ValueError: BoundedSemaphore released too many times``."""
     mgr = await _started_manager(cfg)
     popped = mgr._sessions[BACKGROUND_KEY]
+    await _settled_at(mgr, 700)
     base_factory = mgr._provider_factory
 
     def factory(*args, **kwargs):
@@ -252,8 +356,7 @@ async def test_a_teardown_while_the_recycle_holds_the_permit_does_not_over_relea
 
     mgr._provider_factory = factory
     try:
-        with patch("kiro_crew.session.get_session_rss_mb", return_value=_CEILING_MB):
-            await mgr.recycle_background()
+        await _reading(mgr, 1890)
         assert BACKGROUND_KEY not in mgr._sessions
         assert not popped.semaphore.locked()
     finally:

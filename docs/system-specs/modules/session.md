@@ -1069,10 +1069,19 @@ if needed — no compaction, since background tasks are stateless:
   `recycle_background()` counts the turn itself (`check_context_usage` is a
   chat-turn hook and never advances `_bg`), and the log names the backstop rather
   than the percentage that did not trigger it.
-- Process-tree RSS at or over `session.watchdog_rss_max_mb` → recycle. When
+- Process-tree RSS grown over `session.watchdog_rss_max_mb` → recycle. When
   that knob is 0 (which turns the chat-session sweep off) or above
   `BACKGROUND_RSS_FALLBACK_MB` (1536 MiB, below the 4096 default), the ceiling
-  is that fallback, so this runtime keeps its own lower bound either way.
+  is that fallback, so this runtime keeps its own lower bound either way. The
+  reading is judged by the rule the chat-session sweep uses
+  (`session_rss_rebound.judge_rss_reading`, with footprints kept in
+  `BackgroundRuntimeState`): a runtime first read over the ceiling, as a
+  harness that launches the user's MCP servers is, is held at the footprint
+  its second reading takes and recycled only past twice that; one read under
+  the ceiling is recycled at its next crossing. The readings come as each turn
+  ends, so the second one is taken no sooner than `RSS_SETTLE_SECS` after the
+  first. A replacement is a new process and takes its own footprint; no
+  recycle record is kept, so the rebound rule never applies here.
 - Below thresholds → no-op (session stays warm)
 
 Callers: heartbeat callback, taskrunner lesson extraction, `background_turn()`,
