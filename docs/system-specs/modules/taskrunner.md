@@ -442,7 +442,7 @@ class Task:
     result: str = ""  # updated during streaming (partial results visible)
     verification: str = ""  # VerificationStatus value; "" until a verdict exists (see Test verification)
     resume_hint: str = ""  # "resume, do not restart" after a death that may have run the prompt
-    superseded: bool = False  # a revised plan replaced it; execute_plan never resets it
+    superseded: bool = False  # a revised plan replaced it; execute_plan and retry_from_task never reset it
     requires_approval: bool = False
     force_approval: bool = False  # blocks even in YOLO mode
     status_file: str = ""  # where the step reports its own outcome (see Declared step status)

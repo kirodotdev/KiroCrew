@@ -622,7 +622,8 @@ class TaskRunner:
             previous_tasks = [
                 (task, task.status, task.error, task.result, task.verification, task.attempts)
                 for task in run.tasks
-                if task.index >= from_task
+                # A step a revised plan replaced is never run again, as in execute_plan.
+                if task.index >= from_task and not task.superseded
             ]
             try:
                 for task, *_ in previous_tasks:
