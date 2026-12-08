@@ -279,7 +279,7 @@ class TestCallSitesAreWired:
         "ARTIFACTS_CREATED": "artifacts_writes.py",
         "WORKFLOW_RUNS": "workflows/runner.py",
         "CONTEXT_COMPACTIONS": "session_compaction.py",
-        "MCP_RECONNECTS": "mcp_gateway/stub_link.py",
+        "MCP_RECONNECTS": "mcp_gateway/daemon/diagnostics.py",
         "APPROVAL_DECISIONS": "hook_runtime/hook_types.py",
         "ADAPTIVE_DECISIONS": "adaptive/controller.py",
         "SUBAGENT_DEPENDENCY_WAITS": "subagent_manager/run_yields.py",

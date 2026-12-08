@@ -50,6 +50,7 @@ from kiro_crew.mcp_gateway.daemon.control_plane import CONTROL_PLANE_BACKENDS, _
 from kiro_crew.mcp_gateway.daemon.diagnostics import (
     _emit_backend_acquire_metric,
     _emit_lazy_load_metrics,
+    _emit_reconnect_metric,
 )
 from kiro_crew.mcp_gateway.daemon.identity import (
     _apply_recaller,
@@ -111,12 +112,18 @@ else:
 #                    first and collapses every co-tenant onto one namespace in the
 #                    second. Same reachability as ``poolable_ack``: a daemon that
 #                    outlived a package upgrade is adopted and serves new stubs.
+#   reconnect_count — a ``{"type": "reconnected"}`` frame is counted here as
+#                    ``kirocrew.mcp.reconnects`` and never forwarded. A stub sends
+#                    it once its replayed handshake is delivered, and only to a
+#                    daemon advertising this: an older one would forward the frame
+#                    to the MCP server.
 REGISTERED_CAPABILITIES: tuple[str, ...] = (
     "ensure_backend",
     "bridge_ping",
     "poolable_ack",
     "spawn_queue",
     "tenant_nonce",
+    "reconnect_count",
 )
 
 #: The request that opens a stateless-era MCP connection instead of ``initialize``.
@@ -820,6 +827,12 @@ async def _handle_connection(
                     await _write_json_line(writer, {"type": "pong"})
                 except (OSError, ConnectionError):
                     return
+                continue
+
+            # A reconnect whose replayed handshake the stub delivered
+            # (``reconnect_count``). Counted here so the stub builds no recorder.
+            if msg.get("type") == "reconnected":
+                _emit_reconnect_metric(pool=not exclusive_stub_uuid)
                 continue
 
             # B1 pre-flight: the stub sends ``ensure_backend``
