@@ -32,6 +32,7 @@ from kiro_crew.config.sections_agent_fields import (
     KAS_REFUSE_PLAIN_HTTP_MCP_HEADERS_HELP,
     OPTIMIZER_INSTRUCTIONS_HELP,
     YOLO_UNTIL_SHUTDOWN,
+    _chat_runtime_sharing_harness_defaults,
     coerce_model_context_tokens,
     coerce_optimizer_instructions,
     coerce_refusal_fallback_model,
@@ -84,17 +85,6 @@ def coerce_fallback_model(raw: object) -> str:
 #: ``crew_mode.DEFAULT_CREW_MODE_AGENT`` (a test pins it); defined here so this owner
 #: binds no name the sections facade does not.
 _CREW_MODE_AGENT_DEFAULT = "kirocrew-conductor"
-
-
-def _chat_runtime_sharing_harness_defaults() -> dict:
-    """``{harness: default}`` for ``agent.chat_runtime_sharing_harnesses``.
-
-    Imported here rather than at module level so this owner binds no new imported
-    name the sections facade would have to bind too.
-    """
-    from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES
-
-    return dict(CHAT_RUNTIME_SHARING_HARNESSES)
 
 
 @dataclass
