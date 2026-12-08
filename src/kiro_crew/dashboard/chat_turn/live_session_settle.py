@@ -6,7 +6,9 @@ another harness or on another agent gets the session reset, a model pick deferre
 from a running turn lands, the owed reset is consumed, a session on a previous Kiro
 account is retired, a goal conductor's chat over its mark is trimmed, and a session
 whose agent batch auto-approves what a PreToolUse hook now covers is reset. The turn
-(``_turn_admit``) runs it under the chat's switch lock, before its claim.
+(``_turn_admit``) runs it under the chat's switch lock, before its claim, and so does
+the Kiro Workflows launch route on an idle chat, so a run starts on the session the
+chat's next turn keeps.
 """
 
 from __future__ import annotations

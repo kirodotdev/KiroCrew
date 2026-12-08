@@ -175,7 +175,9 @@ from kiro_crew.dashboard.chat_turn.decisions_hooks import _JEV_ROUTE_AUTO_MODELS
 from kiro_crew.dashboard.chat_turn.deny_chokepoints import _steer_policy_notice
 from kiro_crew.dashboard.chat_turn.eager_spawn import (  # noqa: F401
     _keep_claimed_session,
+    _resolve_slot_bindings,
     _runs_on_a_session_environment,
+    _slot_binding,
     _slot_claim,
     _slot_session_start,
     schedule_eager_spawn,
@@ -196,6 +198,7 @@ from kiro_crew.dashboard.chat_turn.kas_step_mode import (  # noqa: F401
     _kas_step_mode_reader,
     _kas_turn_channel_reader,
 )
+from kiro_crew.dashboard.chat_turn.live_session_settle import _settle_live_session  # noqa: F401
 from kiro_crew.dashboard.chat_turn.mcp_session import (  # noqa: F401
     _on_mcp_oauth_request,
     _on_mcp_server_init_failure,
