@@ -396,6 +396,11 @@ def dequeue_waiting_run(slot: Any) -> tuple[str, list[dict]] | None:
     if len(run) < 2:
         return None
     del slot._queue[: len(run)]
+    # An untaken steer goes back to the head of the queue, ahead of a send that
+    # waited before it; the rows keep the order the person sent them in.
+    positions = [item.get("_responsive_row_pos") for item in run]
+    if all(isinstance(pos, int) and not isinstance(pos, bool) for pos in positions):
+        run.sort(key=lambda item: item["_responsive_row_pos"])
     merged = "\n\n".join(item["content"] for item in run)
     return f"[{len(run)} queued messages merged]\n\n{merged}", run
 
