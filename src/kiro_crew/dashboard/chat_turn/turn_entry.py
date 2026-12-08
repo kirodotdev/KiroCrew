@@ -160,6 +160,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         if turn._sound_automation is not None
         else _crew_log_actor in TURN_SOUND_AUTOMATION_ACTORS
     )
+    turn._turn_is_automation = _turn_is_automation
     slot._run_automation_started = (
         getattr(slot, "_run_automation_started", True) and _turn_is_automation
     )
