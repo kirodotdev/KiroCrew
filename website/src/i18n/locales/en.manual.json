@@ -8856,9 +8856,9 @@
         "update_check_image_release_notes": "Release notes",
         "not_checked_yet": "Not checked yet",
         "auto_update_notify_only_on_this_install": "This install cannot apply updates itself, so it only notifies.",
-        "auto_update_notify_manual_apply": "Updates are not installed automatically here. When one is available, use Update to install it.",
+        "auto_update_notify_manual_apply": "Not installed automatically here. Use Update when one is ready.",
         "install_app_updates_automatically": "Install app updates automatically",
-        "install_app_updates_automatically_hint": "Downloads new versions in the background and installs them the next time you quit the app.",
+        "install_app_updates_automatically_hint": "Downloads in the background and installs when you quit the app.",
         "remind_me_about_updates": "Remind me about updates",
         "remind_me_about_updates_hint": "Shows the update popup, the system notification and the update button in the top bar. When off, they stay hidden and updates wait in Settings → About. A required update is always shown.",
         "update_reminders_setting_unavailable": "Couldn't load the update reminders setting. Until it loads, the switch shows the default: on.",
@@ -8866,7 +8866,7 @@
         "automatic_updates": "Update the gateway automatically",
         "gateway_auto_update_unknown_hint": "Whether this switch applies here is known after the first update check, shortly after startup.",
         "gateway_auto_update_mandatory_note": "A policy requires a newer version than this one; when one is available it is prepared whatever this switch says, and starts the next time you restart the gateway.",
-        "gateway_auto_update_description": "Updates are downloaded automatically and take effect the next time you restart {{productName}}. Nothing restarts by itself. When off, it stays on its current version.",
+        "gateway_auto_update_description": "Downloads updates. They take effect when you restart {{productName}}.",
         "gateway_updates_heading": "Gateway updates",
         "gateway_auto_update_desktop_context": "Your agents and chats run in a background program called the gateway, installed separately from {{productName}}. This switch keeps the gateway up to date, not this app. The gateway never restarts by itself.",
         "nightly": "Nightly",
@@ -8878,8 +8878,9 @@
         "restart_failed": "Restart failed",
         "restart_after_installer_note": "Already ran it? Restart to load the new version — active sessions briefly disconnect.",
         "restart_confirm": "Click again to restart",
-        "restart_row_note": "Restart the gateway without updating. On macOS and Linux it starts fresh in the same process, so its process ID stays the same. Active sessions briefly disconnect.",
-        "desktop_restart_row_note": "Restart the gateway this app runs on this computer, without updating. Replies in progress stop, and the app reconnects when the gateway is back.",
+        "restart_row_note": "Restarts without updating. Sessions briefly disconnect. On macOS and Linux the process ID stays the same.",
+        "restart_row_consequence": "Restarts without updating. Sessions briefly disconnect.",
+        "desktop_restart_row_note": "Restarts this app's gateway without updating. Replies in progress stop.",
         "desktop_restart_unavailable": "The app can't restart its gateway right now. Wait for it to finish connecting, then try again.",
         "upcoming_update_title": "Upcoming update",
         "upcoming_update_announced": "Announced",
@@ -8911,7 +8912,7 @@
         "auto_download_refresh_failed": "Couldn't refresh the automatic download setting, so this shows the last value read.",
         "auto_download_unreadable": "Couldn't read whether app updates download automatically.",
         "auto_update_save_failed": "Couldn't save the automatic updates setting.",
-        "auto_update_pinned_user": "config.local.json sets auto_update, which overrides this switch. To change it here, remove that entry, then apply the edit in Settings → Security if it asks you to.",
+        "auto_update_pinned_user": "Set by auto_update in config.local.json. To change this, remove that entry, then apply the edit in Settings → Security if it asks you to.",
         "auto_update_pinned_policy": "{{label}} decides this setting on this install, so it cannot be changed here. {{detail}}",
         "copy_failed_select_the_command_and_copy_it_manually": "Copy failed. Select the command and copy it manually.",
         "update_info_unavailable": "Couldn't read this build's version and update channel from the app.",
@@ -10603,7 +10604,7 @@
       },
       "reportProblemCard": {
         "support": "Support",
-        "blurb": "Something not working? Send us a diagnostics report — logs are scrubbed of secrets first.",
+        "blurb": "Sends a diagnostics report. Secrets are removed from logs first.",
         "report_a_problem": "Report a Problem"
       },
       "browserPanel": {
@@ -10764,7 +10765,7 @@
       "appUpdates": {
         "title": "Installed app updates",
         "mode_label": "Update apps automatically",
-        "mode_hint": "Checks every 6 hours and installs new versions once the app is idle. Updates that ask for new permissions wait for you.",
+        "mode_hint": "Checks every 6 hours and updates idle apps. Updates that need new permissions wait for you.",
         "save_failed": "Couldn't save the app update setting.",
         "load_failed": "Couldn't load the app update settings."
       },
@@ -11276,7 +11277,6 @@
     "kiroTelemetryTitle": "Kiro telemetry",
     "kiroTelemetryBody": "Only while Record metrics is on: a reviewed list of product usage metrics, tagged with a one-way hash of the installation ID. No account, email or user ID is sent.",
     "payloadFields": "Random installation ID · app version · Python minor version · install channel · first-run flag",
-    "settingsDescription": "Telemetry, local data, and privacy controls",
     "settingsLabel": "Privacy",
     "shellMacOSLinuxLabel": "macOS / Linux",
     "shellPowerShellLabel": "Windows PowerShell",
@@ -11399,77 +11399,59 @@
         "label": "About"
       },
       "agent": {
-        "description": "Which agent new sessions start",
         "label": "Agent Harness"
       },
       "browser": {
-        "description": "Which browser Kiro drives, how it connects, and the live view in chat",
         "label": "Browser"
       },
       "channels": {
-        "description": "Chat platforms the agent can send and receive on",
         "label": "Messaging Channels"
       },
       "chat": {
-        "description": "Message behavior, history, timestamps, and context",
         "label": "Chat"
       },
       "computerUse": {
-        "description": "Let the agent read and drive desktop app windows through accessibility",
         "label": "Computer Use"
       },
       "developer": {
-        "description": "Feature previews, logs, system metrics, and diagnostics",
         "label": "Developer"
       },
       "display": {
-        "description": "Zoom, font, and color theme preferences",
         "label": "Display"
       },
       "kiroAccount": {
-        "description": "Sign in to Kiro, switch account or sign out",
         "go_to": "Go to Kiro account",
         "label": "Kiro account"
       },
       "instances": {
-        "description": "Manage remote crews over SSH or AWS Session Manager; switch between them from the top header",
         "label": "Remote Crew"
       },
       "memory": {
-        "description": "Global memory and each bot's memory: facts, lessons and experiences",
         "label": "Memory"
       },
       "notifications": {
-        "description": "Sound effects and per-source alert preferences",
         "label": "Notifications"
       },
       "usage": {
-        "label": "Usage",
-        "description": "Sessions, messages and coding time"
+        "label": "Usage"
       },
       "general": {
-        "label": "General",
-        "description": "Language, shortcuts, import and export"
+        "label": "General"
       },
       "security": {
-        "description": "Security posture, defense layers, and certifications",
         "label": "Security"
       },
       "shortcuts": {
-        "description": "Keyboard shortcuts reference and preferences",
         "label": "Shortcuts"
       },
       "skills": {
-        "description": "Automatic skill generation from sessions and the approval gate",
         "label": "Skills"
       },
       "voice": {
-        "description": "Text-to-speech and speech-to-text (dictation) settings",
         "label": "Voice"
       },
       "connections": {
-        "label": "Connections",
-        "description": "Connect official services and set up their OAuth apps"
+        "label": "Connections"
       }
     }
   },
@@ -12152,7 +12134,6 @@
     "coderSetup2": "Prepare a Linux template with the Kiro runtime and development tools. Verify workspace creation and CLI access outside Crew.",
     "coderSetup3": "Save the deployment URL, template and working folder below. Do not enter credentials. File persistence depends on the template.",
     "managementHint": "Archiving a chat stops its workspace and deletes it 7 days later.",
-    "settingsDescription": "Run chats on remote Coder workspaces",
     "globalDefaults": "Global defaults",
     "defaultEnabled": "Start new chats on a profile",
     "defaultEnabledHint": "On: new dashboard chats start on the profile chosen below. Off: they run on this machine.",

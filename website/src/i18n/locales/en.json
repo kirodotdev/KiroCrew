@@ -7918,10 +7918,8 @@
         "autonomous_agent_management_runs_locally_open_so": "Autonomous agent management · runs locally · open source",
         "browse_this_branch_on_github": "Browse this branch on GitHub",
         "check_for_updates": "Check for updates",
+        "last_checked_ago": "Last checked {{ago}}",
         "checking_for_updates": "Checking for updates...",
-        "checks_for_updates_automatically_you_can_also_ch": "checks for updates automatically. You can also check now.",
-        "checks_for_updates_with_timing": "{{name}} checks for updates automatically. {{timing}} You can also check now.",
-        "last_checked_ago_next_check_in": "Last checked {{ago}}, next automatic check {{next}}.",
         "close": "Close",
         "couldn_t_check_for_updates_reason": "Couldn't check for updates: {{reason}}",
         "couldn_t_check_for_updates_2": "Couldn't check for updates.",
@@ -8601,7 +8599,6 @@
       },
       "releases": {
         "badge_unreleased": "Unreleased",
-        "detail_no_date": "Date unknown",
         "detail_on_prerelease": "You are on the prerelease {{version}}",
         "empty_in_progress": "Release notes for this version have not been written yet.",
         "empty_released": "This version shipped without release notes.",
@@ -9732,8 +9729,7 @@
   "settings": {
     "tabs": {
       "webhooks": {
-        "label": "Webhooks",
-        "description": "Let an outside system start one agent turn"
+        "label": "Webhooks"
       },
       "secrets": {
         "label": "Secrets",
@@ -9870,7 +9866,6 @@
     "send_race_send_now": "Send after {{name}}'s message",
     "sent_by_an_app": "Sent by an app",
     "session_state_failed": "Could not load this session's sharing details.",
-    "settings_tab_description": "Who uses this Crew",
     "settings_tab_label": "People",
     "setup_guide_link": "Read the {{name}} guide",
     "setup_kiro_login": "Kiro Login",

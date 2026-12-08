@@ -16189,9 +16189,9 @@
         "a_newer_version_is_available": "Eine neuere Version ist verfügbar.",
         "apache_2_0": "Apache 2.0",
         "auto_update_notify_only_on_this_install": "Diese Installation kann Aktualisierungen nicht selbst anwenden und benachrichtigt nur.",
-        "auto_update_notify_manual_apply": "Aktualisierungen werden hier nicht automatisch installiert. Wenn eine verfügbar ist, installiere sie mit „Aktualisieren“.",
+        "auto_update_notify_manual_apply": "Hier wird nicht automatisch installiert. Nutze Aktualisieren, sobald ein Update da ist.",
         "install_app_updates_automatically": "App-Aktualisierungen automatisch installieren",
-        "install_app_updates_automatically_hint": "Lädt neue Versionen im Hintergrund herunter und installiert sie, wenn du die App das nächste Mal beendest.",
+        "install_app_updates_automatically_hint": "Lädt im Hintergrund herunter und installiert beim Beenden der App.",
         "remind_me_about_updates": "An Updates erinnern",
         "remind_me_about_updates_hint": "Zeigt das Update-Fenster, die Systembenachrichtigung und die Update-Schaltfläche in der oberen Leiste. Wenn deaktiviert, bleiben sie ausgeblendet und Updates warten unter Einstellungen → Über. Ein erforderliches Update wird immer angezeigt.",
         "update_reminders_setting_unavailable": "Die Einstellung für Update-Erinnerungen konnte nicht geladen werden. Bis sie geladen ist, zeigt der Schalter den Standardwert: ein.",
@@ -16199,7 +16199,7 @@
         "automatic_updates": "Gateway automatisch aktualisieren",
         "gateway_auto_update_unknown_hint": "Ob dieser Schalter hier wirkt, zeigt sich nach der ersten Aktualisierungsprüfung kurz nach dem Start.",
         "gateway_auto_update_mandatory_note": "Eine Richtlinie verlangt eine neuere Version als diese; sobald eine verfügbar ist, wird sie unabhängig von diesem Schalter vorbereitet und startet beim nächsten Neustart des Gateways.",
-        "gateway_auto_update_description": "Updates werden automatisch heruntergeladen und gelten beim nächsten Neustart von {{productName}}. Nichts startet von selbst neu. Wenn deaktiviert, bleibt es bei der aktuellen Version.",
+        "gateway_auto_update_description": "Lädt Updates herunter. Sie gelten nach dem nächsten Neustart von {{productName}}.",
         "gateway_updates_heading": "Gateway-Updates",
         "gateway_auto_update_desktop_context": "Deine Agenten und Chats laufen in einem Hintergrundprogramm namens Gateway, das unabhängig von {{productName}} installiert ist. Dieser Schalter hält das Gateway aktuell, nicht die App. Das Gateway startet nie von selbst neu.",
         "automatic_updates_are_unavailable_in_this_build": "Automatische Aktualisierungen sind in diesem Build nicht verfügbar",
@@ -16223,8 +16223,8 @@
         "channel_help_show_all": "▸ Was unterscheidet Stable, Insider und Nightly?",
         "channel_switch_failed": "Kanal konnte nicht gewechselt werden",
         "check_for_updates": "Nach Aktualisierungen suchen",
+        "last_checked_ago": "Zuletzt geprüft {{ago}}",
         "checking_for_updates": "Suche nach Aktualisierungen…",
-        "checks_for_updates_automatically_you_can_also_ch": "sucht automatisch nach Aktualisierungen. Du kannst auch jetzt suchen.",
         "close": "Schließen",
         "copied": "Kopiert",
         "copy_command": "Befehl kopieren",
@@ -16250,8 +16250,9 @@
         "restart_confirm": "Zum Neustarten erneut klicken",
         "restart_failed": "Neustart fehlgeschlagen",
         "restart_gateway": "Gateway neu starten",
-        "restart_row_note": "Startet das Gateway neu, ohne zu aktualisieren. Unter macOS und Linux startet es frisch im selben Prozess, daher bleibt seine Prozess-ID gleich. Aktive Sitzungen trennen sich kurz.",
-        "desktop_restart_row_note": "Startet das Gateway, das diese App auf diesem Computer ausführt, neu, ohne zu aktualisieren. Laufende Antworten brechen ab, und die App verbindet sich wieder, sobald das Gateway zurück ist.",
+        "restart_row_note": "Startet ohne Update neu. Sitzungen trennen sich kurz. Unter macOS und Linux bleibt die Prozess-ID gleich.",
+        "restart_row_consequence": "Startet ohne Update neu. Sitzungen trennen sich kurz.",
+        "desktop_restart_row_note": "Startet das Gateway dieser App ohne Update neu. Laufende Antworten stoppen.",
         "desktop_restart_unavailable": "Die App kann ihr Gateway gerade nicht neu starten. Warte, bis die Verbindung steht, und versuch es dann noch einmal.",
         "upcoming_update_title": "Kommendes Update",
         "upcoming_update_announced": "Angekündigt",
@@ -16299,8 +16300,6 @@
         "what_s_new": "Neuigkeiten",
         "you_are_on_the_latest_version": "Du verwendest die neueste Version.",
         "you_re_on_the_latest_version": "Du verwendest die neueste Version.",
-        "checks_for_updates_with_timing": "{{name}} sucht automatisch nach Updates. {{timing}} Du kannst auch jetzt suchen.",
-        "last_checked_ago_next_check_in": "Zuletzt geprüft {{ago}}, nächste automatische Prüfung {{next}}.",
         "arm_no_longer_offered": "Dieses Update wird nicht mehr angeboten – du verwendest bereits die neueste Version.",
         "arm_offer_withdrawn": "Dieses Update wird nicht mehr angeboten – dein Kanal bietet jetzt eine andere Version an, die gleich hier erscheint.",
         "arm_check_failed": "Die neueste Version konnte nicht geprüft werden, deshalb wurde das Update nicht vorbereitet. Drück „{{label}}“, um es noch einmal zu versuchen.",
@@ -16323,7 +16322,7 @@
         "auto_download_refresh_failed": "Die Einstellung für automatische Downloads konnte nicht aktualisiert werden, daher wird der zuletzt gelesene Wert angezeigt.",
         "auto_download_unreadable": "Es konnte nicht gelesen werden, ob App-Aktualisierungen automatisch heruntergeladen werden.",
         "auto_update_save_failed": "Die Einstellung für automatische Aktualisierungen konnte nicht gespeichert werden.",
-        "auto_update_pinned_user": "config.local.json legt auto_update fest und hat Vorrang vor diesem Schalter. Um es hier zu ändern, entferne diesen Eintrag und übernimm die Änderung danach unter Einstellungen → Sicherheit, falls sie dort angeboten wird.",
+        "auto_update_pinned_user": "Durch auto_update in config.local.json festgelegt. Um das zu ändern, entferne diesen Eintrag und übernimm die Änderung dann unter Einstellungen → Sicherheit, falls danach gefragt wird.",
         "auto_update_pinned_policy": "{{label}} legt diese Einstellung auf dieser Installation fest, deshalb kann sie hier nicht geändert werden. {{detail}}",
         "copy_failed_select_the_command_and_copy_it_manually": "Kopieren fehlgeschlagen. Markiere den Befehl und kopiere ihn manuell.",
         "update_info_unavailable": "Version und Update-Kanal dieses Builds konnten nicht aus der App gelesen werden.",
@@ -17791,7 +17790,6 @@
       },
       "releases": {
         "badge_unreleased": "Unveröffentlicht",
-        "detail_no_date": "Datum unbekannt",
         "detail_on_prerelease": "Du verwendest die Vorabversion {{version}}",
         "empty_in_progress": "Für diese Version wurden noch keine Versionshinweise geschrieben.",
         "empty_released": "Diese Version wurde ohne Versionshinweise veröffentlicht.",
@@ -17817,7 +17815,7 @@
         "lts_note": "Diese Installation gehört zur LTS-Linie. LTS hat eigene Versionsnummern und wird nur über den LTS-Kanal aktualisiert. Open-Source-Releases mit höheren Nummern sind eine eigene Linie und keine Updates dafür. Dieser Build enthält keine Versionshinweise zu LTS-Versionen."
       },
       "reportProblemCard": {
-        "blurb": "Etwas funktioniert nicht? Sende uns einen Diagnosebericht — Protokolle werden zuvor von Geheimnissen befreit.",
+        "blurb": "Sendet einen Diagnosebericht. Geheimnisse werden vorher aus den Logs entfernt.",
         "report_a_problem": "Problem melden",
         "support": "Support"
       },
@@ -19524,7 +19522,7 @@
       "appUpdates": {
         "title": "Updates installierter Apps",
         "mode_label": "Apps automatisch aktualisieren",
-        "mode_hint": "Prüft alle 6 Stunden und installiert neue Versionen, sobald die App untätig ist. Updates, die neue Berechtigungen verlangen, warten auf dich.",
+        "mode_hint": "Prüft alle 6 Stunden und aktualisiert inaktive Apps. Updates mit neuen Berechtigungen warten auf dich.",
         "save_failed": "Die App-Update-Einstellung konnte nicht gespeichert werden.",
         "load_failed": "Die App-Update-Einstellungen konnten nicht geladen werden."
       }
@@ -20686,7 +20684,6 @@
     "notSendingUnreadableHome": "Es wird kein Signal gesendet: Das Datenverzeichnis konnte nicht gelesen werden.",
     "overlayOverrideNote": "Ein Eintrag telemetry.beacon_enabled in config.local.json überschreibt diese Einstellung. Entferne ihn dort, um die Telemetrie hier zu verwalten.",
     "payloadFields": "Zufällige Installations-ID · App-Version · Python-Nebenversion · Installationskanal · Erstausführungskennzeichen",
-    "settingsDescription": "Telemetrie, lokale Daten und Datenschutzeinstellungen",
     "settingsLabel": "Datenschutz",
     "shellMacOSLinuxLabel": "macOS / Linux",
     "shellPowerShellLabel": "Windows PowerShell",
@@ -20774,83 +20771,64 @@
         "label": "Über"
       },
       "agent": {
-        "description": "Welchen Agenten neue Sitzungen starten",
         "label": "Agent-Harness"
       },
       "browser": {
-        "description": "Welchen Browser Kiro steuert, wie er sich verbindet und die Live-Ansicht im Chat",
         "label": "Browser"
       },
       "channels": {
-        "description": "Chat-Plattformen, über die der Agent senden und empfangen kann",
         "label": "Chat-Plattformen"
       },
       "chat": {
-        "description": "Nachrichtenverhalten, Verlauf, Zeitstempel und Kontext",
         "label": "Chat"
       },
       "computerUse": {
-        "description": "Dem Agenten erlauben, Desktop-App-Fenster über die Barrierefreiheit zu lesen und zu steuern",
         "label": "Computer-Nutzung"
       },
       "developer": {
-        "description": "Funktionsvorschauen, Protokolle, Systemmetriken und Diagnose",
         "label": "Entwickler"
       },
       "display": {
-        "description": "Einstellungen für Zoom, Schrift und Farb-Theme",
         "label": "Anzeige"
       },
       "general": {
-        "description": "Sprache, Tastenkürzel, Import und Export",
         "label": "Allgemein"
       },
       "instances": {
-        "description": "Remote-Crews über SSH oder AWS Session Manager verwalten; über die obere Kopfzeile zwischen ihnen wechseln",
         "label": "Remote-Crew"
       },
       "memory": {
-        "description": "Globaler Speicher und der Speicher jedes Bots: Fakten, Lektionen und Erfahrungen",
         "label": "Erinnerung"
       },
       "notifications": {
-        "description": "Klangeffekte und Warnpräferenzen pro Quelle",
         "label": "Benachrichtigungen"
       },
       "security": {
-        "description": "Sicherheitslage, Verteidigungsschichten und Zertifizierungen",
         "label": "Sicherheit"
       },
       "shortcuts": {
-        "description": "Übersicht und Einstellungen für Tastenkürzel",
         "label": "Tastenkürzel"
       },
       "skills": {
-        "description": "Automatische Skill-Erzeugung aus Sitzungen und das Genehmigungs-Gate",
         "label": "Skills"
       },
       "usage": {
-        "description": "Sitzungen, Nachrichten und Programmierzeit",
         "label": "Verbrauch"
       },
       "voice": {
-        "description": "Einstellungen für Text-zu-Sprache und Sprache-zu-Text (Diktat)",
         "label": "Sprache"
       },
       "webhooks": {
-        "label": "Webhooks",
-        "description": "Externes System einen Agentendurchlauf starten lassen"
+        "label": "Webhooks"
       },
       "secrets": {
         "label": "Secrets",
         "description": "API-Schlüssel und Anmeldedaten sicher speichern"
       },
       "connections": {
-        "label": "Verbindungen",
-        "description": "Offizielle Dienste verbinden und ihre OAuth-Apps einrichten"
+        "label": "Verbindungen"
       },
       "kiroAccount": {
-        "description": "Bei Kiro anmelden, Konto wechseln oder abmelden",
         "go_to": "Zum Kiro-Konto",
         "label": "Kiro-Konto"
       }
@@ -21526,7 +21504,6 @@
     "coderSetup2": "Bereite eine Linux-Vorlage mit der Kiro-Laufzeit und Entwicklungswerkzeugen vor. Prüfe das Erstellen von Workspaces und den CLI-Zugriff außerhalb von Crew.",
     "coderSetup3": "Speichere unten Bereitstellungs-URL, Vorlage und Arbeitsordner. Gib keine Zugangsdaten ein. Die Dateibeständigkeit hängt von der Vorlage ab.",
     "managementHint": "Beim Archivieren eines Chats wird sein Workspace angehalten und 7 Tage später gelöscht.",
-    "settingsDescription": "Chats auf entfernten Coder-Workspaces ausführen",
     "globalDefaults": "Globale Standards",
     "defaultEnabled": "Neue Chats mit einem Profil starten",
     "defaultEnabledHint": "An: Neue Dashboard-Chats starten mit dem unten gewählten Profil. Aus: Sie laufen auf diesem Rechner.",
@@ -22013,7 +21990,6 @@
     "setup_status_not_in_build": "In diesem Build nicht verfügbar",
     "queued_crew": "Wartet auf das Crew-Limit",
     "queued_crew_counts": "Crew-Limit: {{n}} von {{limit}} laufen",
-    "settings_tab_description": "Wer diese Crew nutzt",
     "send_race_dismiss": "Schließen",
     "setup_status_not_set_up": "Nicht eingerichtet",
     "refused_crew_active": "Die Crew hat ihr Limit erreicht. Dein Entwurf bleibt erhalten. Versuche es bald erneut.",

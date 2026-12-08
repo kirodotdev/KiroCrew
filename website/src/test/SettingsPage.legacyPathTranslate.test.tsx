@@ -118,10 +118,10 @@ describe('SettingsPage legacy query URL → path translation', () => {
     // legacy tab there: a synchronous query straight after render() observes
     // the pre-effect frame. Rendering the default tab here is the regression
     // the i18n render gate caught (default-tab text attributed to the linked
-    // surface). Tab DESCRIPTIONS are the markers — labels all sit in the rail
-    // regardless of which pane is active.
+    // surface). The pane's own heading is the marker — labels all sit in the
+    // rail regardless of which pane is active.
     const { container } = renderAt(['/settings?tab=chat'])
-    expect(container.textContent).toContain('Message behavior, history, timestamps, and context')
+    expect(container.querySelector('h2')?.textContent).toBe('Chat')
     // The first tab (Kiro account) draws its own header, so the rail's
     // current row is the marker that the default tab did not paint.
     expect(container.querySelector('[aria-current="page"]')?.textContent).toContain('Chat')
@@ -133,7 +133,7 @@ describe('SettingsPage legacy query URL → path translation', () => {
     // (The slack PANE's content is data-gated and asserted in the panel's own
     // suite; this pins the shell-level first frame.)
     const { container } = renderAt(['/settings?tab=channels&channel=slack'])
-    expect(container.textContent).toContain('Chat platforms the agent can send and receive on')
+    expect(container.querySelector('h2')?.textContent).toBe('Messaging Channels')
     expect(container.querySelector('[aria-current="page"]')?.textContent).toContain('Messaging Channels')
   })
 
