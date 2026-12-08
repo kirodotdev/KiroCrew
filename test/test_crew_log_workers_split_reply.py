@@ -15,6 +15,7 @@ real ``worker`` fold over a real crew log.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -31,6 +32,7 @@ from kiro_crew.crew_log import CrewLog
 from kiro_crew.crew_log import projection as crew_log
 from kiro_crew.crew_log import projection_workers as pw
 from kiro_crew.crew_log import schema as lg
+from kiro_crew.crew_log.projection_values import TEXT_LIMIT
 
 MATE = "member-dm:tide"
 
@@ -146,6 +148,73 @@ def test_a_turn_run_again_does_not_join_the_earlier_reply(_home: None) -> None:
         ("message/sent", {"turn": 1, "step": 1, "text": "Regenerated answer."}),
     ]
     assert _last_said(_start() + said) == "Regenerated answer."
+
+
+#: Free text past every clamp the ``worker`` fold applies, in the widest UTF-8 character
+#: (4 bytes): the fold clamps by CHARACTERS, so this is the width its byte cost is
+#: measured at, as ``_SLOT_FOLD_ROW_BYTES`` says.
+_WIDE = "\U0001f600" * 2_000
+_OWNER = {"owner": "raymond", "resumed": False}
+
+
+def _widest_cell(text: str) -> tuple[dict[str, Any], int]:
+    """A ``worker`` cell with every text cell and the reply tail at its clamp in
+    *text*, and what it weighs the way ``_SLOT_FOLD_ROW_BYTES`` is measured."""
+    slot = _WIDE[:TEXT_LIMIT]
+    entries: list[tuple[str, dict[str, Any]]] = [
+        # A later opener of the same slot renames its agent, so it lands at its clamp too.
+        ("session/opened", {"agent": text, "slot": slot, "model": "", "cwd": "/tmp", **_OWNER}),
+        ("message/received", {"turn": 1, "role": "user", "source": "crew", "text": text}),
+        ("turn/started", {"turn": 1, "actor": "crew", "depth": 1}),
+        ("message/sent", {"turn": 1, "step": 1, "text": text}),
+        (
+            "work/recorded",
+            {
+                "slot": slot,
+                "actor": "worker",
+                "by": slot,
+                "action": "report",
+                "item_id": "it-0",
+                "status": "progress",
+                "summary": text,
+            },
+        ),
+        ("turn/completed", {"turn": 1, "stop_reason": text}),
+        ("session/closed", {"reason": text}),
+    ]
+    worker = _unit(slot, entries, parent=_WIDE)
+    state = crew_log.fold_slot_warm("worker", (worker,), slot=slot).state
+    assert len(state["said_tail"]) == pw.WORKERS_TEXT_LIMIT * 8, "the tail is not at its clamp"
+    # The opener's parent slot is read at TEXT_LIMIT before the row clamp applies.
+    assert len(state["parent"]) == TEXT_LIMIT, "the parent is not at its clamp"
+    assert state["row"]["closed_reason"] and state["row"]["report"], "a text cell stayed empty"
+    return state, len(json.dumps(state, ensure_ascii=False).encode("utf-8"))
+
+
+def test_the_worker_cells_charge_covers_its_widest_row(_home: None) -> None:
+    """MUTATION-SENSITIVE: the ``worker`` row cost is its cell at every clamp.
+
+    The one cell holds one row and the reply tail a split reply joins onto, so a
+    one-line reply leaves that tail at its clamp. The recorded figure must be at least
+    the measured cell and within 10% of it, so a tail or clamp widened or dropped
+    without re-measuring fails here.
+    """
+    state, measured = _widest_cell(_WIDE)
+    recorded = crew_log.slot_fold_row_bytes("worker")
+    assert measured <= recorded <= 1.1 * measured, (
+        f"a worker cell at every clamp weighs {measured:,} bytes against the recorded "
+        f"{recorded:,}; re-measure and update _SLOT_FOLD_ROW_BYTES"
+    )
+    assert measured <= crew_log.slot_fold_cell_bytes("worker", state)
+
+
+def test_a_worker_cell_of_escaped_characters_stays_under_its_charge(_home: None) -> None:
+    """A control character survives the fold's clamps and serializes as a 6-byte
+    escape, wider than the 4-byte character the row cost is measured in. The cell's
+    charge, its row plus the header row, still covers it."""
+    state, measured = _widest_cell("\x01" * 2_000)
+    assert measured > crew_log.slot_fold_row_bytes("worker"), "this text is not the wider one"
+    assert measured <= crew_log.slot_fold_cell_bytes("worker", state)
 
 
 def test_a_part_of_an_unreadable_call_does_not_stand_for_it(_home: None) -> None:

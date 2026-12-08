@@ -70,9 +70,12 @@ _SLOT_FOLD_ROW_BYTES: Final[dict[str, int]] = {
     # WORKERS_TEXT_LIMIT -- serializes to 2,034 bytes; a one-unit fixture can only
     # drive the crewmate's own creates, so the figure is set from that widest row
     "workers": 2_100,
-    # one worker's row: the same widest row ``workers`` is measured from, and the
-    # parent slot it was opened under at TEXT_LIMIT
-    "worker": 2_400,
+    # one worker's cell: its row with every text cell at its clamp, the parent slot it
+    # was opened under, and the reply tail a split reply joins onto at its
+    # WORKERS_TEXT_LIMIT * 8 clamp, all in 4-byte characters (16,880 measured). The
+    # same cell in control characters, each a 6-byte JSON escape, weighs about 25,100,
+    # still under its charge of this row plus the header row
+    "worker": 17_000,
 }
 
 #: Default ceiling on the bytes EVERY warm slot cell may hold together, across every

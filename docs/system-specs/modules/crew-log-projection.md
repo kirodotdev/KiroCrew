@@ -1215,7 +1215,8 @@ non-ASCII character in more bytes than the state does.
 The other slot folds carry measured row costs in the same table
 (`_SLOT_FOLD_ROW_BYTES`, `crew_log/projection_budget.py`): `agentic` 8,400, `mistakes`
 1,100, `workstreams` 1,150, `goal` 1,700, `waiting` 11,000, `objects` 9,200, `custom`
-8,900, `workers` 2,100 and `worker` 2,400 bytes per row. A fold with no figure is charged
+8,900, `workers` 2,100 and `worker` 17,000 bytes per row (its one row and the reply tail
+a split reply joins onto, at `WORKERS_TEXT_LIMIT * 8` characters). A fold with no figure is charged
 `_UNMEASURED_ROW_BYTES` (64 KiB, `MAX_ENTRY_BYTES`) a row, and the tree fold's figure
 lives apart in `_TREE_FOLD_ROW_BYTES` because it has no warm cell.
 
