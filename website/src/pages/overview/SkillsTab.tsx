@@ -704,7 +704,7 @@ export default function SkillsTab() {
           {/* The rows scroll in an inner box: a mask clips everything outside
               the masked element, so on the pane it would also fade the border. */}
           {showList && <div className={`${isMobile ? 'w-full' : 'w-[240px]'} shrink-0 flex flex-col border border-border rounded-md`}>
-            <div ref={attachList} className={`flex-1 min-h-0 overflow-y-auto p-2 ${listEdges.bottom ? MORE_BELOW_MASK : ''}`} role="listbox" aria-label={i18nT('pages.overview.skillsTab.skills')}>
+            <div ref={attachList} className={`flex-1 min-h-0 overflow-y-auto p-2 ${listEdges.bottom ? MORE_BELOW_MASK : ''}`} role="group" aria-label={i18nT('pages.overview.skillsTab.skills')}>
               {localSkills.map(renderRow)}
               {packageSkills.length > 0 && (
                 <div className="mt-2">
