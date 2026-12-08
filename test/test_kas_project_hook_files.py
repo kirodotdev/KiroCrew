@@ -303,7 +303,7 @@ def test_a_cron_session_projected_for_a_schedule_runs_none(layout):
 
 
 def test_aidlc_hook_files_that_the_converter_keeps(layout):
-    """AI-DLC's kiro-ide files run once on, the regex-matcher guard included (#46900)."""
+    """AI-DLC's kiro-ide files run once on, the regex-matcher guard included."""
     _home, checkout = layout
     for name, trigger in (
         ("aidlc-session-start.json", "SessionStart"),

@@ -1,9 +1,9 @@
-"""Regex tool matchers in hook files (#46900).
+"""Regex tool matchers in hook files.
 
 Kiro reads a hook file's ``matcher`` as a regular expression. AWS AI-DLC's guard
 is ``^(?!(?:read|fs_read|...)$)`` ("every tool but the reads") and its sub-agent
 log hook is ``^(?!subagent_response$)(subagent_.+|invoke_sub_agent|orchestrate_subagent)$``.
-Crew used to drop both, so neither ran in a dashboard chat. These tests pin that
+Crew runs both in a dashboard chat. These tests pin that
 such a hook is kept in regex mode, matches the calls Kiro would match, treats a
 pattern it cannot evaluate in time as no match, and gates auto-approval.
 """
@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import tempfile
+from collections import OrderedDict
 from pathlib import Path
 
 import pytest
@@ -42,9 +43,9 @@ def _regex_matches(pattern: str, names: tuple[str, ...]) -> bool:
 
 
 @pytest.fixture(autouse=True)
-def _passthrough_sandbox(monkeypatch):
-    monkeypatch.setattr(sandbox, "wrap_argv", lambda argv, **_k: (list(argv), None))
-    monkeypatch.setattr(sandbox, "cgroup_scope_argv", lambda argv: list(argv))
+def _passthrough_sandbox(_floor_monkeypatch):
+    _floor_monkeypatch.setattr(sandbox, "wrap_argv", lambda argv, **_k: (list(argv), None))
+    _floor_monkeypatch.setattr(sandbox, "cgroup_scope_argv", lambda argv: list(argv))
 
 
 def _doc(trigger: str, matcher: str, command: str = "true") -> dict:
@@ -154,3 +155,56 @@ def test_the_fire_path_runs_the_hook_for_a_write_and_not_for_a_read():
             return ran
 
     assert asyncio.run(run()) == {"fs_write": True, "read_file": False}
+
+
+def _count_children(monkeypatch, *, timeout: bool = False) -> list[int]:
+    """Count the regex children started; with *timeout*, each one times out."""
+    import subprocess
+
+    started: list[int] = []
+    real_run = subprocess.run
+
+    def run(argv, *a, **k):
+        if argv[-1] == hooks_mod._TOOL_REGEX_CHILD_SRC:
+            started.append(1)
+            if timeout:
+                raise subprocess.TimeoutExpired(argv, k.get("timeout", 0))
+        return real_run(argv, *a, **k)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(hooks_mod, "_tool_regex_cache", OrderedDict())
+    return started
+
+
+def test_a_repeated_pattern_and_names_start_one_child(monkeypatch):
+    started = _count_children(monkeypatch)
+    for _ in range(3):
+        assert _regex_matches(GUARD, ("fs_write",))
+        assert not _regex_matches(GUARD, ("read_file",))
+    assert len(started) == 2
+
+
+def test_a_timeout_is_not_cached(monkeypatch):
+    started = _count_children(monkeypatch, timeout=True)
+    assert not _regex_matches(GUARD, ("fs_write",))
+    assert not _regex_matches(GUARD, ("fs_write",))
+    assert len(started) == 2
+    assert hooks_mod._tool_regex_cache == {}
+
+
+def test_an_edited_pattern_is_matched_again(monkeypatch):
+    started = _count_children(monkeypatch)
+    assert _regex_matches(GUARD, ("fs_write",))
+    assert not _regex_matches("^(?!fs_write$)", ("fs_write",))
+    assert len(started) == 2
+
+
+def test_the_cache_keeps_the_most_recent_entries(monkeypatch):
+    _count_children(monkeypatch)
+    monkeypatch.setattr(hooks_mod, "_TOOL_REGEX_CACHE_MAX", 2)
+    for name in ("tool_a", "tool_b", "tool_c"):
+        assert _regex_matches(GUARD, (name,))
+    assert list(hooks_mod._tool_regex_cache) == [
+        (GUARD, ("tool_b",)),
+        (GUARD, ("tool_c",)),
+    ]

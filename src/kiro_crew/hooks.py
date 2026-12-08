@@ -28,6 +28,7 @@ import tempfile  # noqa: F401 - read by the owners
 import threading  # noqa: F401 - read by the owners
 import time  # noqa: F401 - read by the owners
 import uuid
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence  # noqa: F401
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -241,12 +242,6 @@ from kiro_crew.hook_runtime.tool_identity import (  # noqa: F401
     _hook_matcher_alternatives,
     _hook_tool_matches,
     _hook_tool_regex_matches,
-    _regex_tool_match_names,
-    _TOOL_REGEX_CHILD_SRC,
-    _TOOL_REGEX_MAX_LEN,
-    _TOOL_REGEX_MAX_NAMES,
-    _TOOL_REGEX_NAME_MAX_LEN,
-    _TOOL_REGEX_TIMEOUT_SECS,
     _host_builtin_alias,
     _is_declared_builtin_mcp_server,
     _is_deepseek_read_only_builtin,
@@ -259,6 +254,8 @@ from kiro_crew.hook_runtime.tool_identity import (  # noqa: F401
     _normalize_tool_name,
     _note_title_only_grant_pattern,
     _plain_str,
+    _regex_tool_match_names,
+    _run_tool_regex_child,
     _search_root_anchored,
     _tool_matches,
     event_is_spawn_run,
@@ -854,6 +851,39 @@ _SEARCH_HOME_VARS: tuple[str, ...] = ("HOME", "USERPROFILE")
 #: bounded so a misconfigured pattern over a long session cannot grow it without limit.
 _TITLE_ONLY_GRANT_NOTED: set[tuple[str, str]] = set()
 _TITLE_ONLY_GRANT_NOTED_CAP = 512
+
+
+#: Bounds for a regex tool matcher (``matcher_mode == "regex"`` on a PreToolUse /
+#: PostToolUse hook). The pattern comes from a hook file in a checkout the owner
+#: turned on, so it is treated as untrusted: it is length-capped, and the match
+#: runs in a short-lived child that is killed at the deadline, the way
+#: :func:`_context_matches` bounds a message regex.
+_TOOL_REGEX_MAX_LEN = 512
+_TOOL_REGEX_MAX_NAMES = 32
+_TOOL_REGEX_NAME_MAX_LEN = 512
+_TOOL_REGEX_TIMEOUT_SECS = 2.0
+
+#: Results the child produced, keyed by ``(pattern, candidate names)``. The answer
+#: for a pair never changes, and AI-DLC's guard matches every tool but the reads,
+#: so without this each such call would start a child. Only a completed match or
+#: no-match is kept: a timeout or a child that could not run may be load, not the
+#: pattern, and caching it would keep the hook off until a restart. An edited hook
+#: file brings a new pattern and so a new key. Least recently used goes first.
+_TOOL_REGEX_CACHE_MAX = 1024
+_tool_regex_cache: OrderedDict[tuple[str, tuple[str, ...]], bool] = OrderedDict()
+_tool_regex_cache_lock = threading.Lock()
+
+#: Child source: exit 0 when the pattern finds a match in any name, 1 when it
+#: finds none, 3 for an invalid pattern.
+_TOOL_REGEX_CHILD_SRC = (
+    "import json,re,sys\n"
+    "d=json.load(sys.stdin)\n"
+    "try:\n"
+    "    p=re.compile(d['p'])\n"
+    "except re.error:\n"
+    "    sys.exit(3)\n"
+    "sys.exit(0 if any(p.search(n) for n in d['n']) else 1)\n"
+)
 
 
 _unc_data_home_root_cache: tuple[tuple[object, ...], Path | None] | None = None

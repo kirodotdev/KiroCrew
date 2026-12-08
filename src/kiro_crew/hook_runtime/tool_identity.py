@@ -29,6 +29,12 @@ if TYPE_CHECKING:
         _TITLE_ONLY_GRANT_NOTED,
         _TITLE_ONLY_GRANT_NOTED_CAP,
         _TITLE_TRUNCATION_MARKER,
+        _TOOL_REGEX_CACHE_MAX,
+        _TOOL_REGEX_CHILD_SRC,
+        _TOOL_REGEX_MAX_LEN,
+        _TOOL_REGEX_MAX_NAMES,
+        _TOOL_REGEX_NAME_MAX_LEN,
+        _TOOL_REGEX_TIMEOUT_SECS,
         _TOOL_TITLE_PREFIXES,
         CORE_MCP_SERVER,
         CU_CLASS_OBSERVE,
@@ -40,6 +46,8 @@ if TYPE_CHECKING:
         ToolHookResult,
         _bounded_pattern_search,
         _every_operation_names_a_path,
+        _tool_regex_cache,
+        _tool_regex_cache_lock,
         as_parent_limits,
         as_spec_denied_grant,
         computer_use_action_classes,
@@ -1253,29 +1261,6 @@ def _hook_tool_matches(matcher: str, tool_name: str) -> bool:
     return any(_tool_matches(alt, tool_name) for alt in _hook_matcher_alternatives(matcher))
 
 
-#: Bounds for a regex tool matcher (``matcher_mode == "regex"`` on a PreToolUse /
-#: PostToolUse hook). The pattern comes from a hook file in a checkout the owner
-#: turned on, so it is treated as untrusted: it is length-capped, and the match
-#: runs in a short-lived child that is killed at the deadline, the way
-#: :func:`_context_matches` bounds a message regex.
-_TOOL_REGEX_MAX_LEN = 512
-_TOOL_REGEX_MAX_NAMES = 32
-_TOOL_REGEX_NAME_MAX_LEN = 512
-_TOOL_REGEX_TIMEOUT_SECS = 2.0
-
-#: Child source: exit 0 when the pattern finds a match in any name, 1 when it
-#: finds none, 3 for an invalid pattern.
-_TOOL_REGEX_CHILD_SRC = (
-    "import json,re,sys\n"
-    "d=json.load(sys.stdin)\n"
-    "try:\n"
-    "    p=re.compile(d['p'])\n"
-    "except re.error:\n"
-    "    sys.exit(3)\n"
-    "sys.exit(0 if any(p.search(n) for n in d['n']) else 1)\n"
-)
-
-
 def _regex_tool_match_names(names: Iterable[str]) -> list[str]:
     """The names a regex tool matcher is tried against.
 
@@ -1301,7 +1286,8 @@ def _hook_tool_regex_matches(pattern: str, names: Iterable[str]) -> bool:
     ``re.search`` semantics, case-sensitive, as a JavaScript ``RegExp.test`` reads a
     Kiro hook file's matcher. Fails closed (``False``, the hook does not run) when
     the pattern is too long or invalid, the names are too many, or the match does
-    not finish in time; each of those is logged.
+    not finish in time; each of those is logged. A completed answer is kept in
+    ``_tool_regex_cache``, so a repeated ``(pattern, names)`` pair starts no child.
     """
     candidates = _regex_tool_match_names(names)
     if not candidates:
@@ -1310,6 +1296,24 @@ def _hook_tool_regex_matches(pattern: str, names: Iterable[str]) -> bool:
         logger.warning("Hook regex tool matcher skipped: pattern or name list too long")
         return False
     candidates = [n[:_TOOL_REGEX_NAME_MAX_LEN] for n in candidates]
+    key = (pattern, tuple(candidates))
+    with _tool_regex_cache_lock:
+        cached = _tool_regex_cache.get(key)
+        if cached is not None:
+            _tool_regex_cache.move_to_end(key)
+            return cached
+    result = _run_tool_regex_child(pattern, candidates)
+    if result is not None:
+        with _tool_regex_cache_lock:
+            _tool_regex_cache[key] = result
+            _tool_regex_cache.move_to_end(key)
+            while len(_tool_regex_cache) > _TOOL_REGEX_CACHE_MAX:
+                _tool_regex_cache.popitem(last=False)
+    return bool(result)
+
+
+def _run_tool_regex_child(pattern: str, candidates: list[str]) -> bool | None:
+    """Match in a bounded child: ``True`` / ``False`` when it completed, else ``None``."""
     import json as _json
     import subprocess as _subprocess
     import sys as _sys
@@ -1323,16 +1327,16 @@ def _hook_tool_regex_matches(pattern: str, names: Iterable[str]) -> bool:
         )
     except _subprocess.TimeoutExpired:
         logger.warning("Hook regex tool matcher timed out: %s", pattern[:80])
-        return False
+        return None
     except (OSError, _subprocess.SubprocessError):
         logger.warning("Hook regex tool matcher could not run: %s", pattern[:80], exc_info=True)
-        return False
+        return None
     if proc.returncode == 0:
         return True
     if proc.returncode == 1:
         return False
     logger.warning("Hook regex tool matcher is invalid: %s", pattern[:80])
-    return False
+    return None
 
 
 def _has_global_inline_flags(pattern: str) -> bool:
