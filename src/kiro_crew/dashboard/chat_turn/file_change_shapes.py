@@ -11,7 +11,9 @@ no file-change chip. The shapes read here are the live ones:
 * claude ``Write`` ``{file_path, content}``, ``Edit``
   ``{file_path, old_string, new_string, replace_all}`` and ``MultiEdit``
   ``{file_path, edits}``; deepseek's ``write`` sends claude's ``Write`` shape;
-* Copilot CLI ``apply_patch``, whose ``rawInput`` is the patch text itself.
+* Copilot CLI ``apply_patch``, whose ``rawInput`` is the patch text itself, and
+  OpenCode's ``apply_patch`` ``{patchText}`` (MiMo Code's ``{patch_text}``), the
+  same envelope inside an object.
 
 Each of these frames arrives before the call's permission request, so the write
 has not run and the before is read from disk (``_disk_before_snapshot``). A path
@@ -48,6 +50,10 @@ _HARNESS_WRITE_SHAPES: tuple[tuple[str, frozenset[str]], ...] = (
     ("file_path", frozenset({"file_path", "edits"})),
 )
 
+#: The one argument OpenCode's ``apply_patch`` sends, and MiMo Code's spelling of it
+#: (``acp/harness_tool_names.HARNESS_PARAM_ALIASES``): the patch envelope as a string.
+_PATCH_TEXT_KEYS = ("patchText", "patch_text")
+
 _PATCH_FILE_HEADERS = ("*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: ")
 
 
@@ -58,6 +64,15 @@ def _harness_write_path(raw_params: dict) -> str | None:
         if path_key in keys and len(keys) > 1 and keys <= shape:
             path = raw_params[path_key]
             return path if isinstance(path, str) else None
+    return None
+
+
+def _patch_text_param(raw_params: dict) -> str | None:
+    """The envelope of an ``apply_patch`` call whose arguments are only its patch text."""
+    keys = [key for key in raw_params if not (isinstance(key, str) and key.startswith("__"))]
+    if len(keys) == 1 and keys[0] in _PATCH_TEXT_KEYS:
+        patch = raw_params[keys[0]]
+        return patch if isinstance(patch, str) else None
     return None
 
 
@@ -129,7 +144,8 @@ def _snapshot_tool_writes(event: Any, cwd: str = "") -> list[dict[str, Any]]:
         return []
     if isinstance(raw_params, dict):
         named = _harness_write_path(raw_params)
-        paths = [named] if named else []
+        patch = None if named else _patch_text_param(raw_params)
+        paths = [named] if named else _patch_file_paths(patch) if patch else []
     elif (
         raw_params is None
         and getattr(event, "tool_kind", "") == "edit"
