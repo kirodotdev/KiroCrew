@@ -1130,7 +1130,7 @@ Notifications with a run are prefixed with `[run.name]`, falling back to the spe
 | Task error | Error: Task error | Exception message |
 | Stall warning | Warning: Task may be stalled | Minutes since last activity |
 | Session reset | Watchdog: cancelling stalled task | Minutes + resetting |
-| Process died | Error: Task N: process died | Recovery count |
+| Process died | Error: Task N: process died | Recovery count; for the death that fails the step, the give-up reason |
 | Resumed after a restart | Resumed after a gateway restart | The run continues from its checkpoint |
 | Lesson learned | Lesson learned | Rule text |
 | Replan started | Re-planning (attempt N/2) | Failed step title + error |
