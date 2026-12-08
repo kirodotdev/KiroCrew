@@ -593,7 +593,9 @@ export function createTranscriptRenderers(
       // It is a `user` row, so a crewmate's chat draws its time line as the
       // `user` entry below does. That line's look-back counts every `user` row
       // as one that drew it, so there an observe row still draws its line,
-      // alone, and the reply after it reads in its group.
+      // alone, and the reply after it reads in its group. Its node is an empty
+      // fragment, not null, so the unread divider, which the list draws only
+      // above a node, still shows when the unseen messages start at it.
       id: 'kas_turn_marker',
       roles: ['user'],
       match: m => parseKasTurnMarker(m) !== null,
