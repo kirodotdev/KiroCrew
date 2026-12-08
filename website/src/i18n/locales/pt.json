@@ -3197,6 +3197,8 @@
       "harness_mark": "Executa no {{harness}}",
       "model_switch_applies_next_turn": "Sua próxima mensagem usará o modelo que você escolher. Esta resposta termina com o modelo com que começou.",
       "terminal_attachments": "Remova os anexos antes de executar um comando de terminal.",
+      "paste_files_refused_on_crew": "Não é possível anexar arquivos nesta janela. Para compartilhar o arquivo, cole-o no painel da própria equipe.",
+      "paste_files_refused": "Não é possível anexar arquivos neste chat, então o arquivo colado não foi adicionado.",
       "terminal_folder_attachments": "Remova as pastas anexadas antes de executar o comando. Ao remover uma pasta, a referência {{folderRef}} dela também é removida do comando.",
       "terminal_default_directory": "Diretório inicial do terminal",
       "terminal_empty": "Digite um comando após !. Você vai revisá-lo antes de ele ser executado.",

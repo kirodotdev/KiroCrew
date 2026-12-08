@@ -3073,6 +3073,8 @@
       "harness_mark": "运行于 {{harness}}",
       "model_switch_applies_next_turn": "你下一条消息会用你选的模型。这条回复会用开始时的模型完成。",
       "terminal_attachments": "运行终端命令前，请移除附件。",
+      "paste_files_refused_on_crew": "此窗口无法附加文件。要分享该文件，请将其粘贴到该团队自己的控制台中。",
+      "paste_files_refused": "此聊天无法附加文件，因此未添加粘贴的文件。",
       "terminal_folder_attachments": "运行前先移除文件夹附件。移除文件夹也会移除命令中对应的 {{folderRef}} 引用。",
       "terminal_default_directory": "终端启动目录",
       "terminal_empty": "请在 ! 后输入命令。运行前你会先确认它。",

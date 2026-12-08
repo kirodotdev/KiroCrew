@@ -3073,6 +3073,8 @@
       "harness_mark": "{{harness}}에서 실행",
       "model_switch_applies_next_turn": "다음 메시지는 선택한 모델로 실행됩니다. 이 답변은 시작할 때의 모델로 마무리됩니다.",
       "terminal_attachments": "터미널 명령을 실행하기 전에 첨부 파일을 제거하세요.",
+      "paste_files_refused_on_crew": "이 창에서는 파일을 첨부할 수 없습니다. 파일을 공유하려면 크루의 자체 대시보드에 붙여넣으세요.",
+      "paste_files_refused": "이 채팅에서는 파일을 첨부할 수 없어 붙여넣은 파일이 추가되지 않았습니다.",
       "terminal_folder_attachments": "실행하기 전에 첨부된 폴더를 제거하세요. 폴더를 제거하면 명령에서도 해당 {{folderRef}} 참조가 제거됩니다.",
       "terminal_default_directory": "터미널 시작 디렉터리",
       "terminal_empty": "! 뒤에 명령을 입력하세요. 실행하기 전에 검토할 수 있습니다.",
