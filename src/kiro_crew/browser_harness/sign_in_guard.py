@@ -32,8 +32,10 @@ only a URL, so it could never send the form's body), the agent's own ``navigate`
 sign-in host, a hop from a sign-in host's own page, any request while the person holds
 the tab, and any bounce of a host the signer was asked about in that browser context
 within :data:`RETRY_WINDOW_S` for the same tab and op, or for :data:`SIGNS_PER_WINDOW`
-tabs and ops (a site that bounces again goes to the browser's own sign-in, never to a
-loop of signs; the agent's next ``navigate`` of the site is asked again). A main-frame
+tabs and ops, or of a tab whose page the guard re-opened after a renewal
+:data:`RENEWAL_REOPENS_MAX` times with no op that can move it since (a site that bounces again goes
+to the browser's own sign-in, never to a loop of signs; the agent's next ``navigate`` of
+the site is asked again). A main-frame
 ``fetch`` or XHR to a sign-in host goes
 on too, and may sign the origin it names (below).
 
@@ -161,6 +163,12 @@ RETRY_WINDOW_S = 30.0
 #: :data:`RETRY_WINDOW_S`: an agent that opens a site again, or one sign-in host
 #: serving several sites in turn, is asked again, but never without bound.
 SIGNS_PER_WINDOW = 3
+#: How many times the guard re-opens one tab's page after renewals, with no op that can
+#: move it started there since, after which that tab's bounces are not put to the
+#: signer (the most one ``navigate`` makes, ``sign_in.REOPENS_MAX``): a site that keeps
+#: bouncing the re-opened page, however late, then goes to the browser's own sign-in,
+#: and the tab's next op that can move it is asked again.
+RENEWAL_REOPENS_MAX = 3
 #: The statuses a browser follows as a redirect: with a ``Location`` header, CDP's
 #: ``Fetch.requestPaused`` marks a redirect response by one of these.
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
@@ -334,6 +342,9 @@ class SignInGuard:
     _gated: dict[str, set[str]] = field(default_factory=dict)
     #: Tab -> how many ops have started on it: a renewal re-opens only if none did since.
     _ops: dict[str, int] = field(default_factory=dict)
+    #: Tab -> the :attr:`_ops` count its last renewal re-open was in, and how many re-opens
+    #: that count has had (a read-only op never starts a new one).
+    _reopens: dict[str, tuple[int, int]] = field(default_factory=dict)
     _new_tabs: list[str] = field(default_factory=list)
     #: When the signer was last asked for each (context, host), signed or not.
     _asked: dict[tuple[str, str], float] = field(default_factory=dict)
@@ -964,6 +975,10 @@ class SignInGuard:
             try:
                 if not url:
                     raise LookupError("no page the caller may open")
+                # Counted before the send: the page's next bounce may come before it returns.
+                last, count = self._reopens.get(target_id, (-1, 0))
+                count = count + 1 if last == signed.ops_at else 1
+                self._reopens[target_id] = (signed.ops_at, count)
                 went = await self.relay.send("Page.navigate", {"url": url}, session_id)
                 if isinstance(went, Mapping) and went.get("errorText"):
                     raise RuntimeError("the page did not load")  # as ``ops.navigate_to``
@@ -976,15 +991,18 @@ class SignInGuard:
 
     def _recently_asked(self, key: tuple[str, str], target_id: str) -> bool:
         """The signer was asked for *key* by *target_id*'s current op within the
-        window, or by :data:`SIGNS_PER_WINDOW` tabs' ops. A site that bounces again
-        in the same op (a second sign-in of its own after the first landed) goes on;
-        the agent's next ``navigate`` of it, or another tab, is asked again."""
+        window, or by :data:`SIGNS_PER_WINDOW` tabs' ops, or the tab already had
+        :data:`RENEWAL_REOPENS_MAX` renewal re-opens in that op. A site that bounces again in the
+        same op (a second sign-in of its own after the first landed) goes on; the
+        agent's next ``navigate`` of it, or another tab, is asked again."""
         now = time.monotonic()
         seen = {
             op: at for op, at in self._asked_ops.get(key, {}).items() if now - at < RETRY_WINDOW_S
         }
         self._asked_ops[key] = seen
-        return self._op_of(target_id) in seen or len(seen) >= SIGNS_PER_WINDOW
+        last, count = self._reopens.get(target_id, (-1, 0))
+        reopened = last == self._ops.get(target_id, 0) and count >= RENEWAL_REOPENS_MAX
+        return reopened or self._op_of(target_id) in seen or len(seen) >= SIGNS_PER_WINDOW
 
     def _landing_for(self, target_id: str, origin: str, landing: str) -> str | None:
         """The provider's *landing* when *target_id*'s caller may open it, ``""`` when
