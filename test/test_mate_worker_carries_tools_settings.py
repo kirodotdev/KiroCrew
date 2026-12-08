@@ -58,18 +58,26 @@ WORKER_BASE = {
     "mcpServers": {},
 }
 
-#: A reported agent's ``deniedCommands``, as written. The three ``rm`` entries use a
-#: Unicode property class, which the projection cannot split into a deny glob and
-#: the gate cannot read, so a Bot's worker holds them. The final three entries are
-#: checked per command because they use ASCII classes and groups the gate reads.
+#: A reported agent's ``deniedCommands``, as written. The three ``rm`` entries are
+#: top-level alternations: the gate cannot read one as wide as kiro-cli, and KAS
+#: gets no glob for a branch holding ``\s``, so neither can judge them. The final
+#: three entries are checked per command because they use ASCII classes.
 MIXED_DENIED = [
-    ".*rm\\s+-r(f)?\\s+/\\p{L}.*",
-    ".*rm\\s+-r(f)?\\s+~\\p{L}.*",
-    ".*rm\\s+-r(f)?\\s+\\./\\p{L}.*",
+    ".*rm\\s+-r(f)?\\s+/\\s.*|.*rm\\s+-r(f)?\\s+/$",
+    ".*rm\\s+-r(f)?\\s+~\\s.*|.*rm\\s+-r(f)?\\s+~$",
+    ".*rm\\s+-r(f)?\\s+\\.\\s.*|.*rm\\s+-r(f)?\\s+\\.$",
     ".*mkfs.*",
     ".*dd\\s+if=.*",
     ".*git\\s+push.*",
     ".*git\\s+clean\\s+-[^n]*[dxf].*",
+]
+
+#: The same three ``rm`` denies with the ``|`` inside a group, which reads alike in
+#: Rust and here: the gate judges each per command, like the last three above.
+GROUPED_DENIED = [
+    ".*rm\\s+-r(f)?\\s+/([^/\\s]+)?/?(\\s|$).*",
+    ".*rm\\s+-r(f)?\\s+~($|\\s|/).*",
+    ".*rm\\s+-r(f)?\\s+\\.($|\\s).*",
 ]
 
 #: The fields the session handle stamps on its own agent's KAS request.
@@ -217,6 +225,8 @@ def test_a_deny_list_with_unjudged_entries_is_carried_and_they_are_named() -> No
     assert mate_spec_policy.unjudged_denies(spec) == MIXED_DENIED[:3]
     judged = {"toolsSettings": {"shell": {"deniedCommands": MIXED_DENIED[3:]}}}
     assert mate_spec_policy.unjudged_denies(judged) == []
+    grouped = {"toolsSettings": {"shell": {"deniedCommands": GROUPED_DENIED}}}
+    assert mate_spec_policy.unjudged_denies(grouped) == []
 
 
 # ── 4. the gate reads the worker's merged spec ───────────────────────────────
@@ -361,6 +371,29 @@ def test_unjudged_denies_refuse_a_command_that_is_not_read_only(bot, work, tmp_p
     assert "Kiro Crew cannot check some of its deniedCommands" in rm.reason
     ls = _judge(_own_request(_shell(f"ls {work}"), batch, work))
     assert ls.action == TOOL_AUTO_APPROVE
+
+
+def test_a_grouped_alternation_deny_is_judged_per_command(bot, work, tmp_path) -> None:
+    """A ``|`` inside a group reads alike in Rust and here, so these entries are
+    checked per command like any other gate-only deny: the worker's shell is not
+    held for them, what they name is refused, and the rest runs under Trust."""
+    settings = {"shell": {"deniedCommands": GROUPED_DENIED}}
+    bot(settings)
+    batch = _worker_batch(tmp_path)
+    record = batch[0][CREW_UNJUDGED_DENIES_KEY]
+    assert [item["entry"] for item in record] == GROUPED_DENIED
+    assert all(item["conditional"] for item in record)
+    trusted = HookManager(HooksConfig(auto_approve_tools=["*"]))
+    for command, expected in (
+        ("rm -r /opt", (TOOL_DENY, "spec-denies")),
+        ("rm -r ~", (TOOL_DENY, "spec-denies")),
+        ("rm -r .", (TOOL_DENY, "spec-denies")),
+        ("rm -rf /tmp/x", (TOOL_AUTO_APPROVE, "operator-grants")),
+        ("mkdir folder", (TOOL_AUTO_APPROVE, "operator-grants")),
+    ):
+        event = _own_request(_shell(command), batch, work)
+        verdict = trusted.on_tool_call(event.title, **hook_gate_kwargs(event))
+        assert (verdict.action, verdict.tier) == expected, command
 
 
 def test_removing_the_shell_settings_lifts_the_hold_on_the_next_session(
@@ -625,7 +658,8 @@ def test_authored_notice_text_never_classifies_a_deny(bot, work, tmp_path, alias
 def test_notice_renders_structured_denies_without_reclassifying_authored_text():
     from kiro_crew.agent_sdk.spec_hooks import spec_keys_notice
 
-    raw = r"(touch.*|mkdir.*)+\p{L}" + GATE_JUDGED_MARK
+    # A top-level alternation with a class: neither KAS nor the gate judges it.
+    raw = "touch.*|mkdir [a-z].*" + GATE_JUDGED_MARK
     lost = kas_agents.spec_keys_without_carrier(
         {"toolsSettings": {"shell": {"deniedCommands": [raw]}}},
         translates_tools_settings=True,
