@@ -1,4 +1,4 @@
-import { useRef, useEffect, useState, useCallback, useMemo, type MutableRefObject } from 'react'
+import { useRef, useEffect, useState, useCallback, useMemo, useSyncExternalStore, type MutableRefObject } from 'react'
 import { useAppSelector, useAppStore, type AppDispatch } from '../../../store'
 import { settingsPath } from '../../../components/settingsPath'
 import { stageToMainComposer } from '../../../store/chatSlice'
@@ -104,6 +104,17 @@ export function useComposerDraftState({
  *  held for the tab's lifetime so a ChatPage unmount (another page of the
  *  dashboard) does not lose them. */
 const coldPrefillHeld: { drafts: Readonly<Record<string, string>>; sendSlot: string | null } = { drafts: {}, sendSlot: null }
+/** Every mounted page reads the holder through this, so a create that resolves
+ *  after its page unmounted still reaches the page mounted now. */
+const coldPrefillListeners = new Set<() => void>()
+function subscribeColdPrefill(listener: () => void): () => void {
+  coldPrefillListeners.add(listener)
+  return () => { coldPrefillListeners.delete(listener) }
+}
+function publishColdPrefill(change: Partial<typeof coldPrefillHeld>): void {
+  Object.assign(coldPrefillHeld, change)
+  for (const listener of [...coldPrefillListeners]) listener()
+}
 
 /** Test-only: forget the held cold-link drafts between tests. */
 export function __resetColdPrefillForTests(): void {
@@ -131,23 +142,19 @@ export function useComposerIntakeRefs() {
   // `pendingInput` seeders do not go through here.
   // Kept outside the page (`coldPrefillHeld`) so leaving the chat page before a
   // choice, for Settings say, does not drop it; a reload still does.
-  const [coldPrefillDrafts, setColdPrefillDraftsState] = useState(() => coldPrefillHeld.drafts)
+  const coldPrefillDrafts = useSyncExternalStore(subscribeColdPrefill, () => coldPrefillHeld.drafts)
   /** Hold `prompt` for `slotKey`, or drop that session's draft when `prompt` is null. */
   const setColdPrefillDraft = useCallback((slotKey: string, prompt: string | null) => {
     const next = { ...coldPrefillHeld.drafts }
     if (prompt === null) delete next[slotKey]
     else next[slotKey] = prompt
-    coldPrefillHeld.drafts = next
-    setColdPrefillDraftsState(next)
+    publishColdPrefill({ drafts: next })
   }, [])
   // The session whose composer holds a confirmed cold-link prompt not yet sent.
   // Its first send ignores a press briefly after the prompt lands and after the
   // window gains focus; cleared once that composer is empty (sent or cleared).
-  const [coldPrefillSendSlot, setColdPrefillSendSlotState] = useState(() => coldPrefillHeld.sendSlot)
-  const setColdPrefillSendSlot = useCallback((slot: string | null) => {
-    coldPrefillHeld.sendSlot = slot
-    setColdPrefillSendSlotState(slot)
-  }, [])
+  const coldPrefillSendSlot = useSyncExternalStore(subscribeColdPrefill, () => coldPrefillHeld.sendSlot)
+  const setColdPrefillSendSlot = useCallback((slot: string | null) => { publishColdPrefill({ sendSlot: slot }) }, [])
   // Whether the user has edited the seeded composer. The hint's expiry is armed
   // by that first edit, not by the seed's arrival: a hand-off's error report is
   // a dozen lines the user reads before touching anything, and a clock started

@@ -739,8 +739,10 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // The held draft whose session is, or was replaced by, the one on screen.
   const coldPrefillKey = Object.keys(coldPrefillDrafts).find(key => resolveSlotSuccession(key) === activeSlot) ?? null
   const coldPrefillPrompt = coldPrefillKey !== null ? coldPrefillDrafts[coldPrefillKey] : null
+  // Both choices wait out a memory-mode switch: the composer is locked meanwhile,
+  // and the switch may still keep the original chat instead of its replacement.
   const startColdPrefillDraft = useCallback(() => {
-    if (coldPrefillKey === null || !activeSlot) return
+    if (coldPrefillKey === null || !activeSlot || memorySwitchingRef.current) return
     const merged = mergeIntoDraft(inputRef.current, coldPrefillDrafts[coldPrefillKey])
     setDraft(drafts.current, activeSlot, merged)
     saveDraftsDebounced()
@@ -751,6 +753,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     setColdPrefillSendSlot(activeSlot)
   }, [coldPrefillKey, coldPrefillDrafts, activeSlot, drafts, inputRef, saveDraftsDebounced, setInput, raisePrefillHint, setColdPrefillDraft, isMobile, setColdPrefillSendSlot])
   const discardColdPrefillDraft = useCallback(() => {
+    if (memorySwitchingRef.current) return
     if (coldPrefillKey !== null) setColdPrefillDraft(coldPrefillKey, null)
     if (!isMobile) focusComposer()
   }, [coldPrefillKey, setColdPrefillDraft, isMobile])

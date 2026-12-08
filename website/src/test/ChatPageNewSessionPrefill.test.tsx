@@ -333,6 +333,45 @@ describe('ChatPage — /chat?new=1&prefill= stages a draft to confirm', { timeou
     expect(composer().value).toBe('')
   })
 
+  it('shows the draft on a chat whose create resolves after the page was left and reopened', async () => {
+    let resolveCreate: (slot: unknown) => void = () => {}
+    createChatSlot.mockImplementationOnce(() => new Promise(r => { resolveCreate = r }))
+    const store = await renderAt(`/chat?new=1&prefill=${encodeURIComponent(PROMPT)}`)
+    await waitFor(() => expect(createChatSlot).toHaveBeenCalledTimes(1))
+    await remountAt(store, '/chat')
+    await act(async () => { resolveCreate({ key: NEW_SLOT, title: NEW_SLOT, messages: 0, running: false }) })
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW_SLOT))
+    expect(await screen.findByTestId('cold-prefill-confirm')).toBeTruthy()
+    expect(composer().value).toBe('')
+  })
+
+  it('ignores a choice on the draft while a memory-mode switch is still running', async () => {
+    const clock = holdInputDelayClock()
+    const store = await renderAt(`/chat?new=1&prefill=${encodeURIComponent(PROMPT)}`)
+    await screen.findByTestId('cold-prefill-confirm')
+    createChatSlot.mockResolvedValueOnce({ key: 'chat-inc', title: 'chat-inc', messages: 0, running: false, memory_mode: 'incognito' })
+    // Hold the replacement's transcript fetch so the switch stays in flight.
+    let releaseDetail: () => void = () => {}
+    chatSlotDetail.mockImplementationOnce(() => new Promise(r => {
+      releaseDetail = () => r({ messages: [], running: false, has_more: false, total: 0 })
+    }))
+    fireEvent.click(screen.getByText('Choose memory mode').closest('button')!)
+    fireEvent.click(screen.getByText('Incognito').closest('button')!)
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('chat-inc'))
+    clock.stepPastDelay()
+    const confirm = await screen.findByTestId('cold-prefill-confirm')
+    await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Put in message box' })) })
+    await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Discard' })) })
+    expect(screen.getByTestId('cold-prefill-confirm')).toBeTruthy()
+    expect(composer().value).toBe('')
+    await act(async () => { releaseDetail() })
+    // The hand-over is done once the replaced chat is deleted.
+    await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith(NEW_SLOT, undefined))
+    clock.stepPastDelay()
+    await act(async () => { fireEvent.click(within(screen.getByTestId('cold-prefill-confirm')).getByRole('button', { name: 'Put in message box' })) })
+    await waitFor(() => expect(composer().value).toBe(PROMPT))
+  })
+
   it('does not move the draft to a chat the operator only switched to', async () => {
     const store = await renderAt(`/chat?new=1&prefill=${encodeURIComponent(PROMPT)}`)
     await screen.findByTestId('cold-prefill-confirm')
