@@ -1510,9 +1510,11 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
         landed=turn._turn_landed and not (turn._slim_resume_pending and turn.is_slash),
     )
     rollback_skill_bodies(state.context_builder, session_key, landed=turn._turn_landed)
+    # An observe turn sent no prompt, so the interrupted work stays for the next one.
     if (
         turn._turn_landed
         and not _stop_pressed(turn)
+        and not turn._kas_observe
         and _responsive_turn.recovery is _responsive_recovery
     ):
         _responsive_turn.recovery = []

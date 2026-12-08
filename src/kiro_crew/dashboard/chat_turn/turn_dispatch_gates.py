@@ -157,7 +157,9 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
     # starts a turn of its own, and a card never carries a secret value. A card
     # still open now may be pressed while this turn runs, which neither this
     # block nor the model the turn starts on can show, so the block says so.
-    if _sends_prompt and not is_slash and _prompt_depth < 1:
+    # An observe turn sends no prompt either (see _turn_build_prompt), so these
+    # three blocks wait for the chat's next prompt.
+    if _sends_prompt and not is_slash and not turn._kas_observe and _prompt_depth < 1:
         try:
             from kiro_crew.context_blocks import render_change_card_results
             from kiro_crew.dashboard.change_cards import card_store_for

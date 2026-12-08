@@ -195,7 +195,9 @@ Every run has a visible parent, the chat it belongs to:
   afresh: the launch route starts a run on a chat's session without its first claim, so
   the observe turn reads that session, and as a turn that sends no prompt it leaves
   the session-start context (the history replay, the member's reinjection) to the
-  chat's next turn.
+  chat's next turn. Every observe turn leaves that turn what a turn tells the model
+  once, too: how a change card ended, an Undo of a Bot's change to itself, the
+  memories sent into a Bot, and the work a person's message interrupted.
 - **Rows in the chat.** Each run end and each step note to the parent writes one
   `notice` row in the chat (`DashboardHooks.append_marker`), and each held ask
   posts one critical bell note (`DashboardHooks.notify`) that is marked read once
