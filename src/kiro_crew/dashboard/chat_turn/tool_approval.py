@@ -731,7 +731,6 @@ async def _pre_tool_hooks_refused(
 
 async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CONTINUE] | None:
     """Decide a permission request the turn can answer itself: hooks, trust reads, grants and auto-approve."""
-    _deferred_cut_text = turn._deferred_cut_text
     _native_tracker = turn._native_tracker
     _refusal_notices = turn._refusal_notices
     _refusal_reasons = turn._refusal_reasons
@@ -806,8 +805,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # made.
     _open_construct = open_construct_at_end(turn.assistant_text)
     if turn.assistant_text and _open_construct:
-        _deferred_cut_text = turn.assistant_text
-        turn._deferred_cut_text = _deferred_cut_text
+        turn._deferred_cut_text = turn.assistant_text
         logger.debug(
             "segment cut deferred on %s — %s still open",
             slot.key,

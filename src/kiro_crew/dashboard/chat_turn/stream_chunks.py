@@ -52,8 +52,7 @@ async def _on_text_chunk(
     if in_tool_group:
         _open_construct = open_construct_at_end(turn.assistant_text)
         if turn.assistant_text and _open_construct:
-            _deferred_cut_text = turn.assistant_text
-            turn._deferred_cut_text = _deferred_cut_text
+            turn._deferred_cut_text = turn.assistant_text
             logger.debug(
                 "segment cut deferred on %s — %s still open",
                 slot.key,
