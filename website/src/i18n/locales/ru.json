@@ -10887,6 +10887,7 @@
       "thinkingBlock": {
         "collapse_model_reasoning": "Свернуть рассуждения модели",
         "expand_model_reasoning": "Развернуть рассуждения модели",
+        "copy_reasoning": "Копировать рассуждения",
         "hide_reasoning": "Скрыть рассуждения",
         "show_reasoning": "Показать рассуждения",
         "thinking": "Размышление",

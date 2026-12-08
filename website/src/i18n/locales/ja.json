@@ -10191,6 +10191,7 @@
       "thinkingBlock": {
         "collapse_model_reasoning": "モデルの推論を折りたたむ",
         "expand_model_reasoning": "モデルの推論を展開",
+        "copy_reasoning": "推論をコピー",
         "hide_reasoning": "推論を非表示",
         "show_reasoning": "推論を表示",
         "thinking": "考え中",
