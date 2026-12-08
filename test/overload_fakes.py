@@ -249,6 +249,9 @@ class ManagerHarness:
 
         async def _run(_self, info: SubagentInfo) -> None:
             harness.started.append(info.id)
+            # As the real run does (``_run_inner``): the run goes on only once the
+            # spawn's folder write, which runs on a worker thread, has landed.
+            await _self._await_spawn_record(info)
             _self._admission.taskq_mark(info, "running")
             fut = harness.finish.setdefault(info.id, asyncio.get_event_loop().create_future())
             outcome = await fut
@@ -320,6 +323,19 @@ class ManagerHarness:
     async def settle(self, rounds: int = 25) -> None:
         for _ in range(rounds):
             await asyncio.sleep(0)
+        # A spawn's folder write runs on a worker thread, and what the start
+        # records (the ``spawned`` log line, the audit row) follows it on the
+        # loop: a count of loop steps does not cover a thread. Wait on the
+        # signal itself, then let the steps it released run.
+        pending = [
+            info._spawn_record
+            for info in list(self.mgr._agents.values())
+            if info._spawn_record is not None and not info._spawn_record.done()
+        ]
+        if pending:
+            await finished(asyncio.gather(*pending), "the spawn records")
+            for _ in range(rounds):
+                await asyncio.sleep(0)
 
     def state(self, info: SubagentInfo) -> str | None:
         return self.store.state_of(info.id)
