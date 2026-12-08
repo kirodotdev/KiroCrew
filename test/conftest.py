@@ -560,6 +560,7 @@ from conftest_resets_sandbox_spawn import (  # noqa: E402,F401 -- bound for pyte
     _fresh_aws_key_drop_log,
 )
 from conftest_resets_search import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_bedrock_kb_credential_resolutions,
     _reset_chat_search_cache_stores,
     _reset_search_shown_text_memo,
 )

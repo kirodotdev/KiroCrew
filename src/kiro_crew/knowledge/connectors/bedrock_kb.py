@@ -208,7 +208,9 @@ _BOUNDED_ROW_SELECT = (
 
 # One shared worker pool for bounded remote searches. Two workers so a search
 # stuck on a dead endpoint (still bounded by the search budget and the boto
-# timeouts) does not serialize the next search behind it. Module-level state
+# timeouts) does not serialize the next search behind it. A credential helper
+# has no timeout, so ``_frozen_credentials`` lets one stalled profile hold only
+# one of the two. Module-level state
 # carries no per-caller data, so it is safe in the long-lived MCP server process.
 _search_pool: Any = None
 _search_pool_lock = threading.Lock()
@@ -285,6 +287,64 @@ def _consent_allows(profile: str, region: str, timeout: float | None = None) -> 
         return False
 
 
+# Profiles whose credentials a worker is resolving right now. Resolution runs
+# the profile's ``credential_process`` helper with no time limit and before
+# any boto timeout exists, so a stalled helper holds its pool thread until it
+# exits. A second resolution for the same profile waits for the first while it
+# is younger than the grace below (a healthy helper answers well inside it),
+# and is refused at once after that instead of pinning the other worker: one
+# stalled profile holds at most one thread.
+_CREDENTIAL_GRACE_SECS = 2.0
+_resolving_profiles: dict[str, tuple[float, threading.Event]] = {}
+_resolving_profiles_lock = threading.Lock()
+
+
+def _stalled_resolution(profile: str) -> RuntimeError:
+    msg = (
+        f"AWS credential resolution for profile {profile or '(default)'} is still running "
+        "(a stalled credential_process helper?); remote search skipped"
+    )
+    logger.warning("bedrock_kb: %s", msg)
+    return RuntimeError(msg)
+
+
+def _refuse_overdue_resolution(profile: str) -> None:
+    """Raise when a resolution of ``profile`` has already run past the grace.
+
+    The consent probe runs the same helper, so a search checks this before it.
+    """
+    with _resolving_profiles_lock:
+        running = _resolving_profiles.get(profile)
+    if running is not None and time.monotonic() - running[0] >= _CREDENTIAL_GRACE_SECS:
+        raise _stalled_resolution(profile)
+
+
+def _frozen_credentials(session: Any, profile: str) -> Any:
+    """The session's credentials, frozen; at most one resolution per profile."""
+    shown = profile or "(default)"
+    while True:
+        with _resolving_profiles_lock:
+            running = _resolving_profiles.get(profile)
+            if running is None:
+                done = threading.Event()
+                _resolving_profiles[profile] = (time.monotonic(), done)
+                break
+        started, other_done = running
+        wait = started + _CREDENTIAL_GRACE_SECS - time.monotonic()
+        if wait <= 0 or not other_done.wait(wait):
+            raise _stalled_resolution(profile)
+    try:
+        creds = session.get_credentials()
+        if creds is None:
+            raise RuntimeError(f"no AWS credentials resolve for profile {shown}")
+        return creds.get_frozen_credentials()
+    finally:
+        with _resolving_profiles_lock:
+            if _resolving_profiles.get(profile, (0.0, None))[1] is done:
+                del _resolving_profiles[profile]
+        done.set()
+
+
 def _get_client(region: str, profile: str) -> tuple[Any, Any]:
     """A fresh (client, verified_grant) pair for (region, profile).
 
@@ -304,10 +364,7 @@ def _get_client(region: str, profile: str) -> tuple[Any, Any]:
     if boto3 is None or _BotoConfig is None:
         raise RuntimeError(_MISSING_BOTO3_MSG)
     session = boto3.session.Session(profile_name=profile or None)
-    creds = session.get_credentials()
-    if creds is None:
-        raise RuntimeError(f"no AWS credentials resolve for profile {profile or '(default)'}")
-    frozen = creds.get_frozen_credentials()
+    frozen = _frozen_credentials(session, profile)
     static = {
         "aws_access_key_id": frozen.access_key,
         "aws_secret_access_key": frozen.secret_key,
@@ -789,6 +846,7 @@ class BedrockKBConnector(BaseConnector):
             if probe_timeout <= 0:
                 logger.warning("bedrock_kb: budget spent before consent for %s", _CLIPPED_ID)
                 return _BUDGET_SPENT
+        _refuse_overdue_resolution(profile)
         # Consent precedes retrieval: a source whose grant was revoked (or
         # whose profile now resolves to an unconfirmed account) contributes
         # nothing, logged by the consent layer, instead of billing that account.
@@ -1216,7 +1274,10 @@ def search_remote_sources_bounded(
     its next budget check (before each enumerated row, before the consent
     probe, whose subprocess gets only the remaining budget, before client
     setup and before each request); a boto request in flight is bounded by
-    its connect/read timeouts. The worker releases its slot in its
+    its connect/read timeouts. Credential resolution has no timeout: a
+    stalled ``credential_process`` helper keeps its worker until it exits,
+    and once it has run past a short grace every other search for that
+    profile fails open at once (:func:`_frozen_credentials`). The worker releases its slot in its
     ``finally``.
     """
     try:
