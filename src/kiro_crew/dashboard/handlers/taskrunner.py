@@ -1047,10 +1047,11 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
     # The agent acts on this prompt, and the repository's checkout is not on the
     # run's branch: say where the work is so it is not edited in that tree.
     repo_arg = shell_quoted(folder or "")
+    branch_arg = shell_quoted(run.branch_name or "")
     on_branch = (
         f"The run's work is on branch `{run.branch_name}` in `{folder}`; that branch "
         "is not checked out there. Work in a separate worktree of that branch "
-        f"(`git -C {repo_arg} worktree add <new folder> {run.branch_name}`), and never "
+        f"(`git -C {repo_arg} worktree add <new folder> {branch_arg}`), and never "
         "check out the branch in, or edit files of, that checkout. When done, remove "
         f"that worktree (`git -C {repo_arg} worktree remove <new folder>`) so the run "
         "can be retried."

@@ -59,8 +59,8 @@ async def _review_summary(tmp_path: Path, run: TaskRun) -> str:
     return state.get_or_create_slot.return_value.append.call_args.args[1]
 
 
-async def _repo(root: Path) -> Path:
-    repo = root / "shop"
+async def _repo(root: Path, name: str = "shop") -> Path:
+    repo = root / name
     repo.mkdir()
     await git_coord._git(str(repo), "init", "-b", "main")
     await git_coord._git(str(repo), "config", "user.email", "runner@example.invalid")
@@ -71,10 +71,12 @@ async def _repo(root: Path) -> Path:
     return repo
 
 
-async def _finished_git_run(repo: Path, status: str, last_step: StepStatus) -> TaskRun:
+async def _finished_git_run(
+    repo: Path, status: str, last_step: StepStatus, task_id: str = ""
+) -> TaskRun:
     """A run that worked in its own worktree, committed one step and was finalized."""
     run = TaskRun(
-        task_id=f"t-{status}",
+        task_id=task_id or f"t-{status}",
         spec_path="/specs/cart.md",
         spec_content="add a cart",
         work_dir=str(repo),
@@ -114,10 +116,11 @@ async def _assert_prompt_points_at_the_branch(summary: str, run: TaskRun) -> Non
     # agent there.
     assert "make the changes directly" not in prompt
     assert "Review the changes in" not in prompt
-    assert f"worktree add <new folder> {run.branch_name}" in prompt
+    repo_arg = shell_quoted(where.group(2))
+    assert f"git -C {repo_arg} worktree add <new folder> {shell_quoted(run.branch_name)}" in prompt
     # A retry re-adds the run's own worktree on its branch, which git refuses while
     # another worktree holds it.
-    assert f"git -C {shell_quoted(where.group(2))} worktree remove <new folder>" in prompt
+    assert f"git -C {repo_arg} worktree remove <new folder>" in prompt
 
 
 @requires_git
@@ -149,6 +152,22 @@ async def test_a_cancelled_git_runs_review_names_the_repository(tmp_path: Path) 
     assert "Review this task run." in summary
     await _assert_holds_branch(_work_dir_line(summary), run)
     await _assert_prompt_points_at_the_branch(summary, run)
+
+
+@requires_git
+@pytest.mark.asyncio
+async def test_the_suggested_git_commands_quote_a_folder_and_branch_a_shell_splits(
+    tmp_path: Path,
+) -> None:
+    # A spec named ``feature(v2).md`` gives the task id, and so the branch, a ``(``.
+    repo = await _repo(tmp_path, "my shop (copy)")
+    run = await _finished_git_run(repo, "completed", StepStatus.PASSED, "t-feature(v2)")
+    summary = await _review_summary(tmp_path, run)
+    await _assert_prompt_points_at_the_branch(summary, run)
+    # Windows quotes only whitespace, so its form of the branch is the branch itself.
+    if shell_quoted(run.branch_name) != run.branch_name:
+        assert f"<new folder> {run.branch_name}`" not in summary
+    assert f"git -C {repo} " not in summary
 
 
 @requires_git
