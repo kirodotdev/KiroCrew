@@ -548,6 +548,43 @@ its own memory;
 files in `~/.kiro/agents/`, not against your roster, so it picks a **template**.
 A Bot whose name has no spec file of its own comes back as `Unknown agent`.
 
+### From Kiro CLI, Claude Code or another MCP client
+
+`kirocrew mcp serve` gives an MCP client outside Kiro Crew three tools for your
+Bots. For Kiro CLI, add it to `~/.kiro/settings/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "kirocrew": {
+      "command": "kirocrew",
+      "args": ["mcp", "serve"]
+    }
+  }
+}
+```
+
+For Claude Code, run `claude mcp add --scope user --transport stdio kirocrew -- kirocrew mcp serve`.
+
+| Tool | What it does |
+|---|---|
+| `list_bots` | Lists your Bots: name, what each is for, busy or idle. It lists up to 1,000 and says when there are more. |
+| `ask_bot` | Sends one Bot a message and waits up to 90 seconds for its reply. Pass the `conversation` id of an earlier reply to continue that conversation. |
+| `get_reply` | Waits again for a Bot that needed more than 90 seconds, by the `response_id` it was given. |
+
+Kiro Crew must be running on the same computer. Each message runs as you, on the
+Bot's memory and workspace, like a chat opened from the agent picker (see above).
+The chat shows in the dashboard's **Sessions** list while the Bot works, and under
+**Older Sessions** once it is done, titled by your message. When the Bot asks to
+use a tool, you approve it in the dashboard: the client is told the Bot is
+waiting, and it cannot approve it. A reply the client never waited for stays in
+the dashboard. Quitting the client stops a Bot that is still working.
+
+Kiro Crew merges `~/.kiro/settings/mcp.json` into its own agent too. The server
+lists no tools when Kiro Crew itself starts it, so your Bots do not get it. For a
+Kiro Crew on another port or data home, add an `env` object to the entry that
+sets `KIROCREW_PORT` or `KIROCREW_HOME`.
+
 ## Routing work to a Bot
 
 This section is for an agent deciding where a task belongs. Two tools read the

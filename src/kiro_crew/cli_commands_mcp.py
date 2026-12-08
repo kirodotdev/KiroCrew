@@ -1,4 +1,4 @@
-"""``kirocrew mcp`` -- operate the MCP gateway daemon's pooled servers.
+"""``kirocrew mcp`` -- operate the MCP gateway daemon's pooled servers, or serve Bots.
 
 ``kirocrew mcp reload <server>`` retires one server's pooled backends through
 the daemon's ``recycle-server`` control frame
@@ -7,6 +7,9 @@ session to attach starts a fresh process. The daemon and every other server
 keep running. Adding, editing or removing a server in ``mcp.json`` already
 applies without this; it exists for a boot-time input the pool key cannot see,
 such as a token the server reads from a file only when it starts.
+
+``kirocrew mcp serve`` is the stdio MCP server of :mod:`kiro_crew.mcp_serve`, which
+an MCP client outside Kiro Crew starts to reach the person's Bots.
 """
 
 from __future__ import annotations
@@ -58,7 +61,13 @@ def _reload(server: str) -> int:
 
 def mcp_cmd(args: argparse.Namespace) -> int:
     """Dispatch ``kirocrew mcp <action>``; returns the process exit code."""
-    if getattr(args, "mcp_action", None) == "reload":
+    action = getattr(args, "mcp_action", None)
+    if action == "reload":
         return _reload(args.server)
-    print("usage: kirocrew mcp reload <server>", file=sys.stderr)
+    if action == "serve":
+        from kiro_crew.mcp_serve import run_mcp_server
+
+        run_mcp_server()
+        return 0
+    print("usage: kirocrew mcp reload <server> | kirocrew mcp serve", file=sys.stderr)
     return 2

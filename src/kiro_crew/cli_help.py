@@ -44,7 +44,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("resume", "Resume the chats the last stop cut, named sessions, or --all"),
             ("stop", "Stop a running gateway"),
             ("gateway-pid", "Print the PID holding this home's gateway lock (JSON)"),
-            ("mcp", "Reload one MCP server's running processes without a restart"),
+            ("mcp", "Reload one MCP server's processes, or serve your Bots to an MCP client"),
             ("logs", "Show gateway logs"),
             ("token", "Print a dashboard access URL with auth token"),
             ("grants", "Answer an app's request to use this Kiro Crew, from a terminal"),
