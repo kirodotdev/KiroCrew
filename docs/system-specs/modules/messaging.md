@@ -7564,7 +7564,10 @@ The success test is `delivered and not failed`, never `delivered` alone: a faile
 turn still SENDS something, the apology notice, so `delivered` is True there too
 and reading it by itself stamps a failure with the success tick. Only the renderer
 sees the stop reason, so it records `failed` in `on_done`; the dispatcher cannot
-re-derive it from what reached the chat. `_react` is the single chokepoint and
+re-derive it from what reached the chat. Any stop that `classify_stop_reason`
+does not class as succeeded or cancelled, the `error:` family (a tool stall, a
+pipe death) included, records `failed` the way a bare `error` does, so the
+message ends on the warning sign. `_react` is the single chokepoint and
 carries both suppressions: an unprompted group turn (a reaction is still a visible
 mark in a conversation the agent was not addressed in) and a muted conversation
 (`SilentRenderer` means these flags describe nothing that was sent, and a mute the

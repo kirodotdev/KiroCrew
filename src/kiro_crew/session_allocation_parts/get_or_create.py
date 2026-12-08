@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING, Any, cast
 from kiro_crew import agent_scratch, agent_scratch_trees, model_scope
 from kiro_crew.agent_sdk import kas_approve_for_me
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_CLAUDE,
     ACP_BACKEND_OPENCODE,
     ACP_BACKENDS_MODEL_AT_LAUNCH,
 )
@@ -1083,9 +1084,13 @@ async def _get_or_create_impl(
         # Crew-owned Connection on it kept the vendor's own element instead of
         # the gateway bridge. Cold-starting projects the bridge for this key.
         pool_decision = "bypass_crew_oauth_bridge"
-    elif key.startswith("subagent:") and owner._cfg.agent.acp_backend == ACP_BACKEND_OPENCODE:
-        # A pooled opencode child's inline config was built with no session key, so it
-        # switches none of opencode's own servers off. Cold-starting builds it for this run.
+    elif key.startswith("subagent:") and owner._cfg.agent.acp_backend in (
+        ACP_BACKEND_OPENCODE,
+        ACP_BACKEND_CLAUDE,
+    ):
+        # A pooled opencode child's inline config, and a pooled claude child's session/new,
+        # were built with no session key, so neither keeps out the harness's own servers.
+        # Cold-starting builds them for this run.
         pool_decision = "bypass_subagent_mcp"
     elif key.startswith("subagent:") and await asyncio.to_thread(
         _held_to_parent_denies, owner, key, agent

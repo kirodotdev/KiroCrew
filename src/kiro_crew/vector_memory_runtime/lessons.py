@@ -1765,7 +1765,8 @@ def _shared_lesson_stems(
             # CJK-heavy stores show up in the ranking profile.
             sizes.append(len(set(re.findall(r"\w+", normalized_text)) | parts))
         else:
-            # No parts: ``tokens`` is the memo's own entry, which carries the count.
+            # No parts: ``tokens`` is the row tokenizer's own result, which carries
+            # the count whether or not the scan fits the memo.
             sizes.append(_text_scoring._row_distinct_words(tokens, normalized_text))
         for token in shared:
             document_frequency[token] = document_frequency.get(token, 0) + 1

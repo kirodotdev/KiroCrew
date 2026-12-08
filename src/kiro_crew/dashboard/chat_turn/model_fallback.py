@@ -1563,6 +1563,9 @@ async def _on_acp_model_access(turn: _ChatTurn, exc, _rejected_id, _access_fb_ca
                         # is: no recovery record, so nothing cancels it
                         # before it runs (it runs on the swapped model).
                         _requeue_owed_completion(turn)
+                        # The queued replay runs on the substitute: the restore
+                        # probe skips the next prompt turn (``_turn_dispatch_gates``).
+                        slot._model_access_swap_unserved = True
                     elif (
                         not _should_suppress_requeue(slot)
                         and not _stop_pressed(turn)
@@ -1620,3 +1623,4 @@ async def _on_acp_model_access(turn: _ChatTurn, exc, _rejected_id, _access_fb_ca
                             stop_gen=_ma_stop_gen,
                             session_stop_gen=_ma_session_stop_gen,
                         )
+                        slot._model_access_swap_unserved = True

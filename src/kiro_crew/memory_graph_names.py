@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from collections import defaultdict
 from pathlib import Path
 from typing import AbstractSet, Callable, Iterable, Mapping, Sequence
@@ -37,20 +38,31 @@ PHRASE_SHARE = 0.15
 HANDLE_WEIGHT = 0.1
 #: Words in a title taken from a memory.
 TITLE_WORDS = 3
+#: Characters kept of a title word in a script written with no space between
+#: its words, where one run of letters can hold a whole sentence.
+TITLE_CHARS = 10
 
 _WORD = re.compile(r"[A-Za-z][A-Za-z0-9'_-]*[A-Za-z0-9]|[A-Za-z]")
 _MENTION = re.compile(r"(?<![\w.])@([A-Za-z][\w.-]{1,30})")
 _DIGIT = re.compile(r"\d")
 _VOWEL = re.compile(r"[aeiouy]", re.IGNORECASE)
 #: A clause ends at a sentence mark, a colon or semicolon before whitespace, at a
-#: spaceless mark whatever follows, at a spaced dash or at a comma.
+#: spaceless mark whatever follows, at a spaced dash or at a comma (a CJK one
+#: needs no space after it).
 _CLAUSE = re.compile(
     rf"(?<=[.;:!?{SPACED_SENTENCE_ENDS}])\s+|(?<=[{SPACELESS_SENTENCE_ENDS}])\s*(?=\S)"
-    r"|\s[\u2014\u2013-]\s|,\s"
+    r"|\s[\u2014\u2013-]\s|,\s|[\u3001\uff0c]\s*"
 )
 _LEADING_STAMP = re.compile(
     r"^(?:\d[\d\-/:.,T ]*(?:\s?(?:[AP]M|UTC|GMT|Z|[A-Z][DS]T))?\s*[:\u2014\u2013-]?\s+)+"
 )
+#: Scripts written with no space between words: Thai, Lao, Myanmar, Khmer, the
+#: kana with the iteration mark, and Han.
+_SPACELESS = (
+    "\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3005\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff"
+    "\uf900-\ufaff\uff66-\uff9f\U00020000-\U0003134f"
+)
+_SPACELESS_LETTER = re.compile(f"[{_SPACELESS}]")
 
 #: Words too common in memories to name a topic.
 STOPWORDS = frozenset("""
@@ -171,23 +183,74 @@ def mentions(texts: Iterable[str]) -> set[str]:
     return out
 
 
+def _is_letter(ch: str) -> bool:
+    return unicodedata.category(ch).startswith("L")
+
+
+def _has_words(clause: str) -> bool:
+    """True for a clause long enough to title a memory: three letters of any
+    script, or two of a spaceless one ("完了"). A bare "OK." is not."""
+    letters = [ch for ch in clause if _is_letter(ch)]
+    return len(letters) >= 3 or len(_SPACELESS_LETTER.findall("".join(letters))) >= 2
+
+
+def _title_words(clause: str) -> list[str]:
+    """The words of *clause* in any script: runs of letters with the marks
+    that sit on them (a Devanagari vowel sign), a spaceless script's run kept
+    apart from the letters beside it. A mark with no letter under it (the
+    keycap marks of a keycap emoji) belongs to no word."""
+    words: list[str] = []
+    run, run_spaceless = "", False
+    for ch in clause:
+        if _is_letter(ch):
+            spaceless = bool(_SPACELESS_LETTER.match(ch))
+            if run and spaceless != run_spaceless:
+                words.append(run)
+                run = ""
+            run, run_spaceless = run + ch, spaceless
+        elif run and unicodedata.category(ch).startswith("M"):
+            run += ch
+        elif run:
+            words.append(run)
+            run = ""
+    return words + [run] if run else words
+
+
+def _carries_meaning(word: str, names: AbstractSet[str]) -> bool:
+    """True for a title word that is no stop word, handle, id or name. The
+    stop words and handle shapes are English ones, so a word in another script
+    only needs two letters, and a spaceless script's run one."""
+    if not word.isascii():
+        return len(word) >= 2 or bool(_SPACELESS_LETTER.match(word))
+    low = word.lower()
+    return (
+        low not in STOPWORDS
+        and low not in DANGLING
+        and len(word) >= 3
+        and not looks_like_handle(word, names)
+    )
+
+
+def _cut(word: str) -> str:
+    """*word* cut to :data:`TITLE_CHARS` when it is a spaceless script's run,
+    which can hold a whole sentence; a mark stays with the letter it sits on."""
+    if not _SPACELESS_LETTER.match(word) or len(word) <= TITLE_CHARS:
+        return word
+    end = TITLE_CHARS
+    while end < len(word) and unicodedata.category(word[end]).startswith("M"):
+        end += 1
+    return word[:end]
+
+
 def memory_title(text: str, names: AbstractSet[str] = frozenset()) -> str:
     """A short title from a memory's text: the first :data:`TITLE_WORDS` words
     of its first clause that carry meaning (no stop words, handles, ids or
-    names), a leading date or time skipped."""
+    names), in any script, a leading date or time skipped. A first clause too
+    short to title it (:func:`_has_words`) gives way to the next."""
     flat = re.sub(r"\s+", " ", text or "").strip()
     body = _LEADING_STAMP.sub("", flat) or flat
-    clause = next(
-        (p.strip() for p in _CLAUSE.split(body) if len(re.findall(r"[A-Za-z]", p)) >= 3), body
-    )
-    words = [
-        w
-        for w in _TEXT_WORD.findall(clause)
-        if w.lower() not in STOPWORDS
-        and w.lower() not in DANGLING
-        and len(w) >= 3
-        and not looks_like_handle(w, names)
-    ]
+    clause = next((p.strip() for p in _CLAUSE.split(body) if _has_words(p)), body)
+    words = [_cut(w) for w in _title_words(clause) if _carries_meaning(w, names)]
     title = clean_term(" ".join(words[:TITLE_WORDS])) or ""
     # One past-tense verb ("Opened") names an act, not a subject.
     return "" if " " not in title and title.lower().endswith("ed") else title

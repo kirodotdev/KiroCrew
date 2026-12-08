@@ -708,6 +708,9 @@ def _write_item_action(
                 _write_binding(checked_worker, slot_key, checked_id)
                 try:
                     item.worker_session_key = checked_worker
+                    # The new worker has not reported; a wake_at here was left by a
+                    # released worker (apply_local_release keeps it).
+                    item.wake_at = None
                     event = _commit_item_locked(slot_key, item, "bind", _store_name(checked_worker))
                 except BaseException:
                     _restore_binding_text(checked_worker, prior_binding)

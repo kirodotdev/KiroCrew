@@ -442,6 +442,20 @@ def pick_served_default(current: str, advertised: object) -> str:
     return _impl(current, advertised)  # type: ignore[arg-type]
 
 
+def new_runtime(**kwargs: Any) -> Any:
+    """A new, unspawned ``AcpRuntime`` built from *kwargs*, for a caller that owns its process.
+
+    Thin delegation to :class:`kiro_crew.acp.runtime.AcpRuntime`, so the Knowledge
+    extraction pool's own KAS runtime (``knowledge/llm_pool_runtime.py``) is built
+    through the SDK surface instead of importing the ACP layer (the
+    agent-sdk-boundary gate refuses a new edge). Function-local import for the
+    same reason as :func:`resolve_pin_spelling`.
+    """
+    from kiro_crew.acp.runtime import AcpRuntime
+
+    return AcpRuntime(**kwargs)
+
+
 def model_is_unusable(model_id: str, advertised: object) -> bool:
     """Whether *advertised* is known and excludes *model_id*.
 

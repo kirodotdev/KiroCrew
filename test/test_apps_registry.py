@@ -70,6 +70,25 @@ class TestMinimalEnvHonorsWindowsCaseInsensitivity:
         assert registry.minimal_env().get("PROGRAMDATA") == r"C:\ProgramData"
         assert registry.anonymous_git_env().get("PROGRAMDATA") == r"C:\ProgramData"
 
+    def test_git_for_windows_home_hints_reach_the_owner_clone_env(self, monkeypatch) -> None:
+        """With `HOME` unset, Git for Windows finds its home through `HOMEDRIVE` plus
+        `HOMEPATH` before `USERPROFILE`; dropping them points an owner clone at another
+        folder's global config and `~/.ssh` than the operator's own git reads."""
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(
+            registry.os,
+            "environ",
+            {
+                "HOMEDRIVE": "H:",
+                "HOMEPATH": "\\",
+                "USERPROFILE": r"C:\Users\me",
+                "HTTPS_PROXY": "http://proxy.example:8080",
+            },
+        )
+        env = registry.minimal_env()
+        assert (env.get("HOMEDRIVE"), env.get("HOMEPATH")) == ("H:", "\\")
+        assert "HTTPS_PROXY" not in env
+
     def test_folding_did_not_admit_secrets(self, monkeypatch) -> None:
         """The fold widens CASE, never the key set."""
         monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
@@ -198,7 +217,7 @@ class TestApplyTrustFields:
             "trustRepository": "https://evil.example/spoof",
         }
         (out,) = registry._apply_trust_fields([entry])
-        assert out["trustRepository"] == "https://clone.example.test/Owner/App"
+        assert out["trustRepository"] == "https://clone.example.test/Owner/App.git"
 
     def test_clone_target_normalization_strips_userinfo_preserves_port_and_path(self):
         target = "HTTPS://User:SeCrEt@EXAMPLE.COM:08443/Owner/Repo.git/"
@@ -378,7 +397,7 @@ class TestApplyTrustFields:
 
         (out,) = registry._apply_trust_fields([entry])
 
-        assert out["trustRepository"] == "https://clone.example.test/Owner/App"
+        assert out["trustRepository"] == "https://clone.example.test/Owner/App.git"
         assert out["gitUrl"] == "HTTPS://Clone.Example.test/Owner/App.git"
         assert out["repo"] == "https://display.example.test/Owner/App"
         assert secret not in str(out)
@@ -474,7 +493,7 @@ class TestApplyTrustFields:
         )
 
         assert out["trustRepository"] == (
-            "https://clone.example.test/Owner/current-app"
+            "https://clone.example.test/Owner/current-app.git"
         )
 
     def test_local_installed_row_does_not_inherit_same_named_registry_target(self):
@@ -1005,7 +1024,7 @@ class TestCatalogAppsIncludesExternalRegistries:
         assert calls == [], "the seed already answers, so no fetch may be paid"
         assert "seeded-app" in rows
         assert rows["seeded-app"]["trustRepository"] == (
-            "https://clone.example.test/owner/seeded-app"
+            "https://clone.example.test/owner/seeded-app.git"
         )
 
 

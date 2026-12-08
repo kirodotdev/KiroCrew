@@ -144,16 +144,17 @@ async function sessionsShot(name, rows, { title, lastMessage }) {
   await page.addInitScript(() => localStorage.setItem('mc-lang', 'en'))
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(1500)
-  // Expand the tool rows so the frame shows what each one carries.
-  // Expand the LAST tool pill (the directive's row) so the frame shows the
-  // declared title and the applied quiet line it carries; the shell row stays
-  // folded so the frame reads as a transcript, not a dump.
+  // A finished turn's tool rows render folded inside its "Worked through N
+  // steps" group, so open the group first. Then expand the LAST tool pill (the
+  // directive's row) so the frame shows the declared title and the applied
+  // quiet line it carries; the shell row stays folded so the frame reads as a
+  // transcript, not a dump.
+  await page.getByText(/Worked through/).first().click()
   const pills = page.locator('[data-testid="tool-pill-label"]')
+  await pills.first().waitFor({ timeout: 10000 })
   const n = await pills.count()
-  if (n) {
-    await pills.nth(n - 1).evaluate(el => { el.scrollIntoView({ block: 'center' }); el.click() })
-    await page.waitForTimeout(700)
-  }
+  await pills.nth(n - 1).evaluate(el => { el.scrollIntoView({ block: 'center' }); el.click() })
+  await page.waitForTimeout(700)
   await page.mouse.move(0, 0)
   await page.waitForTimeout(500)
   const text = await page.locator('body').innerText()

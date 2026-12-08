@@ -1900,10 +1900,13 @@ against sweep completeness, and are torn down at `close_all`.
   a segment that opens like `(No assistant response was recorded` is held off
   the wire and the window while it could still be that text. It is dropped
   when the segment ends (a tool call, the turn's end) as the whole placeholder,
-  and any words after it in the same segment are kept. A segment that stops
-  matching is replayed in order. A turn is judged as if the dropped
-  placeholder never came: one whose only text was the placeholder gets the
-  usual empty-reply handling, the same as a turn with no text at all. A row an
+  and any words after it in the same segment are kept. Every placeholder right
+  after the first is dropped too (a filler held for a person's steer, then the
+  reply to that steer opening with it), and the words left go through the hold
+  again. A segment that stops matching is replayed in order. A turn is judged
+  as if the dropped placeholder never came: one whose only text was the
+  placeholder gets the usual empty-reply handling, the same as a turn with no
+  text at all. A row an
   older build stored with only that text (`is_stored_echo_row`: an assistant
   row, no `variants`, no `meta.file_changes`) keeps its place on disk and is
   sent by `_prepare_messages` with the content U+200B, the say-nothing reply

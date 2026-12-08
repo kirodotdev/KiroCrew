@@ -271,6 +271,11 @@ class Gateway:
             body=json.dumps({"model": self.granted_bot, "input": "hello"}).encode(),
         )
 
+    def bot_app_kept_response(self) -> str:
+        """The id of a turn the app with Bots ran, which the gateway keeps to be read back."""
+        ran = self._must(self.bot_app_asks("read-back"), 200, "POST /v1/responses as the app")
+        return str(json.loads(ran.body)["id"])
+
     def bot_app_grant(self) -> str:
         """The id of the grant the app with Bots holds."""
         assert self._app_with_bots

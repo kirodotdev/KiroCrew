@@ -173,8 +173,6 @@ async def knowledge_document_refusal(request: Any) -> web.Response | None:
     grant_id = grant_of_request(request)
     if not grant_id:
         return None
-    import asyncio
-
     from kiro_crew.dashboard import local_authorization as la
 
     try:

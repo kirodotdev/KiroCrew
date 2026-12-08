@@ -105,6 +105,15 @@ def session_projects_folder_hooks(session_key: str) -> bool:
     return not session_key.startswith(CRON_SESSION_KEY_PREFIX) or PERSON_TURN.get()
 
 
+def folder_hook_checkout(folder: str | Path | None, session_key: str) -> str | None:
+    """*folder* as the checkout whose ``.kiro/hooks`` files a batch accounts for, or
+    ``None`` when the batch projects no folder hooks
+    (:func:`session_projects_folder_hooks`)."""
+    if not folder or not session_projects_folder_hooks(session_key):
+        return None
+    return str(folder)
+
+
 def resolve_projected_spec(
     agents_dir: Path,
     agent: str,

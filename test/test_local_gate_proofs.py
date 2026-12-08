@@ -27,6 +27,8 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT = _REPO_ROOT / "scripts" / "local-gate.py"
 _CMD = ["/venv/bin/python", "-m", "pytest", "-q", "--", "test/test_a.py"]
@@ -351,6 +353,7 @@ def _git(repo: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         errors="replace",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout
 
 

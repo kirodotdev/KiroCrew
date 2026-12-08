@@ -1342,6 +1342,15 @@ class TestClientSeam:
         assert options.get("strictMcpConfig", False) is strict
         assert killed == []
 
+    @pytest.mark.parametrize("key, bypassed", [("subagent:c1", True), ("dashboard:c1", False)])
+    def test_a_kept_sub_agent_run_on_claude_never_takes_a_pooled_session(self, key, bypassed):
+        """A pooled claude child sent its session/new with no session key, so it runs
+        without ``strictMcpConfig``; a kept sub-agent run cold-starts instead."""
+        from test_kas_parent_limits import _pool_decision
+
+        decisions = asyncio.run(_pool_decision(key, "kirocrew", ACP_BACKEND_CLAUDE))
+        assert ("bypass_subagent_mcp" in decisions) is bypassed, decisions
+
     @pytest.mark.parametrize(
         ("agent", "strict"),
         [
@@ -1351,17 +1360,19 @@ class TestClientSeam:
             ("kirocrew", False),
         ],
     )
+    @pytest.mark.parametrize("session_key", ["dashboard_chat-bot-1", None], ids=["chat", "pooled"])
     def test_a_bots_own_chat_and_a_conductor_keep_the_harness_own_servers_out(
-        self, tmp_path, agent, strict
+        self, tmp_path, agent, strict, session_key
     ):
         """A Bot's own chat and a conductor run only Crew's servers, which the wire array
-        carries, so the user's own, the project's and plugins' servers stay out. Another
-        chat with a session key keeps the adapter's default."""
+        carries, so the user's own, the project's and plugins' servers stay out, also on a
+        warm-pool child, which starts with no session key. Another chat keeps the
+        adapter's default."""
         client = ClaudeAcpClient(
             work_dir=tmp_path,
             agent=agent,
             acp_backend=ACP_BACKEND_CLAUDE,
-            session_key="dashboard_chat-bot-1",
+            session_key=session_key,
         )
         options = client._claude_session_meta()["claudeCode"]["options"]
         assert options.get("strictMcpConfig", False) is strict
