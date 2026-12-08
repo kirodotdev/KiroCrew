@@ -173,7 +173,8 @@ async def _gate_auto_approve(
 
     Per-run trust is a human-at-the-dashboard decision, so it is honored ONLY for a
     dashboard-context request — ``request["app"] == ""`` (set by
-    ``token_auth_middleware`` for the dashboard itself), which blocks an
+    ``token_auth_middleware`` for the dashboard itself) and not admitted through
+    the internal secret (``request["internal_auth"]``), which blocks an
     app/proxy-embedded caller from minting trust even while claiming
     ``source: "dashboard"``. When a caller declares a ``source`` (the start
     endpoint), it must be the literal ``"dashboard"`` (checked on the raw claimed
@@ -188,8 +189,12 @@ async def _gate_auto_approve(
     """
     request_app = request.get("app", "")
     granted = requested
+    # A caller admitted by ``X-Internal-Secret`` carries no ``app`` claim, so it
+    # would read as the dashboard; it is a machine caller and never grants trust.
     if requested and (
-        request_app != "" or (claimed_source is not None and claimed_source != "dashboard")
+        request_app != ""
+        or request.get("internal_auth") is True
+        or (claimed_source is not None and claimed_source != "dashboard")
     ):
         granted = False
     if requested:
