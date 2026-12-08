@@ -166,13 +166,16 @@ async def _step_refusal(
         return f"input screen: {reason}", False, event
     slot_key = self.slot_of(owner[0]) or ""
     step_session = (params or {}).get("sessionId")
+    # Judged under the key the chat's own turn is judged under, not the slot name
+    # the router's maps are keyed by.
+    chat = _chat_identity(self, slot_key)
     try:
         verdict = await self._gate(
             event,
-            slot_key,
+            chat[2] if chat else "",
             provider=self._slot_provider.get(slot_key),
             agent=self.mirror.step_agent(*owner) or "",
-            chat=_chat_identity(self, slot_key),
+            chat=chat[:2] if chat else None,
             step_session=step_session if isinstance(step_session, str) else "",
             fire_hooks=fire_hooks,
         )
@@ -348,17 +351,23 @@ def _note_first_sight(self: KasWorkflowRouter, workflow_id: str) -> None:
     _note_run_origin(self, workflow_id, from_channel=from_channel)
 
 
-def _chat_identity(self: KasWorkflowRouter, slot_key: str) -> tuple[str, str] | None:
-    """The chat's ``(agent, app)`` now; None with no reader, or one that raised or misanswered."""
+def _chat_identity(self: KasWorkflowRouter, slot_key: str) -> tuple[str, str, str] | None:
+    """The chat's ``(agent, app, session key)`` now.
+
+    None with no reader, or one that raised or misanswered; a session key that is
+    not a non-empty string misanswers.
+    """
     reader = self._slot_identity.get(slot_key) if slot_key else None
     if reader is None:
         return None
     try:
-        agent, app = reader()
+        agent, app, session_key = reader()
     except Exception:  # noqa: BLE001 -- an identity that cannot be read refuses
         logger.warning("workflow step's chat identity could not be read", exc_info=True)
         return None
-    return (agent, app) if isinstance(agent, str) and isinstance(app, str) else None
+    if not all(isinstance(value, str) for value in (agent, app, session_key)):
+        return None
+    return (agent, app, session_key) if session_key else None
 
 
 def _record_step_grant(self: KasWorkflowRouter, session_id: str, grant_key: str) -> None:

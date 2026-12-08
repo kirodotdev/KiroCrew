@@ -56,7 +56,10 @@ async def _router_with_step(mode: list[str]):
     router = make_router(audit=lambda **_k: None)
     name_chat_session(router)
     router.note_chat_session(
-        "chat-1", None, mode=lambda _: (mode[0], mode[0]), identity=lambda: ("", "")
+        "chat-1",
+        None,
+        mode=lambda _: (mode[0], mode[0]),
+        identity=lambda: ("", "", "dashboard:chat-1"),
     )
     rt = FakeRuntime()
     sink = router.sink_for(rt)

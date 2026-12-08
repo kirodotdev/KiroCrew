@@ -81,7 +81,7 @@ def _router(state, slot):
         "chat-1",
         None,
         _kas_step_mode_reader(state, slot),
-        identity=lambda: ("", ""),
+        identity=lambda: ("", "", "dashboard:chat-1"),
         turn_channel=_kas_turn_channel_reader(slot),
     )
     return router

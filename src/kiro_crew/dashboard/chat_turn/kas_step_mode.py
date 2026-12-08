@@ -1,4 +1,4 @@
-"""How a Kiro Workflows step reads its parent chat's approval mode, agent and app."""
+"""How a Kiro Workflows step reads its parent chat's approval mode, agent, app and session key."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from kiro_crew.dashboard.chat_runner import effective_session_key
     from kiro_crew.dashboard.chat_turn.tool_approval import (
         _auto_approve_reason,
         _slot_is_trusted,
@@ -61,16 +62,18 @@ def _kas_turn_channel_reader(slot: Any) -> Callable[[], bool]:
     return read
 
 
-def _kas_step_identity_reader(slot: Any) -> Callable[[], tuple[str, str]]:
-    """How a KAS workflow step reads its parent chat's ``(agent, app)``, when it asks.
+def _kas_step_identity_reader(slot: Any) -> Callable[[], tuple[str, str, str]]:
+    """How a KAS workflow step reads its parent chat's ``(agent, app, session key)``, when it asks.
 
-    The pair this chat's own tool calls hand the tool gate (``tool_approval``'s
-    ``on_tool_call``): ``slot.agent`` and ``slot._app``, each ``""`` when unset.
-    Read at request time, not captured, so a chat moved to another agent or app
-    after its turn has its next step judged where it is then.
+    What this chat's own tool calls hand the tool gate (``tool_approval``'s
+    ``on_tool_call``), its held rules and its PreToolUse hooks: ``slot.agent`` and
+    ``slot._app``, each ``""`` when unset, and the key its turns run on
+    (``effective_session_key``: ``dashboard:<slot>``, or a linked channel's own key).
+    Read at request time, not captured, so a chat moved to another agent, app or
+    channel after its turn has its next step judged where it is then.
     """
 
-    def read() -> tuple[str, str]:
-        return slot.agent or "", slot._app or ""
+    def read() -> tuple[str, str, str]:
+        return slot.agent or "", slot._app or "", effective_session_key(slot)
 
     return read

@@ -388,9 +388,10 @@ ModeReader = Callable[[bool], tuple[str, str]]
 #: NOW, True when no turn runs; read when a run is first seen (``note_chat_session``).
 TurnChannelReader = Callable[[], bool]
 
-#: ``() -> (agent, app)``: the owning chat's agent alias and app NOW, as its turn
-#: passes them to the tool gate (``policy.step_gate``).
-IdentityReader = Callable[[], tuple[str, str]]
+#: ``() -> (agent, app, session_key)``: the owning chat's agent alias, app and the
+#: session key its turns run on NOW, as its turn passes them to the tool gate, the
+#: held rules and the PreToolUse hooks (``policy.step_gate``).
+IdentityReader = Callable[[], tuple[str, str, str]]
 
 
 def _allow_once(options: tuple[Mapping[str, str], ...]) -> str | None:

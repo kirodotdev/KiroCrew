@@ -273,7 +273,8 @@ async def step_gate(
     """The tool gate a chat turn runs before any approval path, over a step's event.
 
     The same checks, in the chat turn's order, on the identity event under the
-    owning chat's *session_key*: ``HookManager.on_tool_call`` (governance ceiling,
+    owning chat's *session_key*, the key its turns run on (``dashboard:<slot>``, or
+    a linked channel's own key): ``HookManager.on_tool_call`` (governance ceiling,
     the operator's ``auto_deny_tools`` and deny rules, every deny tier) through
     :func:`kiro_crew.permission_floor.refusal_for`, any ``TOOL_DENY`` refusing;
     then, with *fire_hooks*, the PreToolUse hooks a Kiro Agent turn of the step's

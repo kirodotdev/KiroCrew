@@ -97,7 +97,9 @@ async def _started(tmp_path, router=None):
     }
     sink = router.sink_for(chat_rt)
     # The launch route names the chat's session before it starts the run.
-    router.note_chat_session("chat-1", _Provider(chat_rt), identity=lambda: ("", ""))
+    router.note_chat_session(
+        "chat-1", _Provider(chat_rt), identity=lambda: ("", "", "dashboard:chat-1")
+    )
     launch = router.launch_request(str(tmp_path), "bundled://investigate", {"q": "why"})
     row = await router.start_in_session(chat_rt, "acp-parent", launch)
     sink.on_notification(
@@ -170,7 +172,10 @@ async def test_sink_claims_only_its_own_step_sessions(tmp_path):
     # A step is claimed only while its chat has a mode reader to answer under.
     assert not sink.claims_step_request("step-1", PERM), "no chat reads this run yet"
     router.note_chat_session(
-        "chat-1", None, mode=lambda _: ("normal", "normal"), identity=lambda: ("", "")
+        "chat-1",
+        None,
+        mode=lambda _: ("normal", "normal"),
+        identity=lambda: ("", "", "dashboard:chat-1"),
     )
     assert sink.claims_step_request("step-1", PERM)
     assert not other_sink.claims_step_request("step-1", PERM), "another process's step"
@@ -197,7 +202,9 @@ async def test_a_run_a_noted_chats_model_started_belongs_to_that_chat(tmp_path):
     router, _ = _router()
     rt = FakeRuntime()
     sink = router.sink_for(rt)
-    router.note_chat_session("chat-7", _Provider(rt, "acp-chat-7"), identity=lambda: ("", ""))
+    router.note_chat_session(
+        "chat-7", _Provider(rt, "acp-chat-7"), identity=lambda: ("", "", "dashboard:chat-7")
+    )
     sink.on_notification(
         wire.NOTIFY_RUN_START,
         {"workflowId": "w3", "workflowName": "x", "parentSessionId": "acp-chat-7"},
@@ -205,7 +212,9 @@ async def test_a_run_a_noted_chats_model_started_belongs_to_that_chat(tmp_path):
     assert router.slot_of("w3") == "chat-7"
     assert router.run("w3")["slotKey"] == "chat-7"
     # A later frame naming another chat's session as the parent does not move it.
-    router.note_chat_session("chat-8", _Provider(rt, "acp-chat-8"), identity=lambda: ("", ""))
+    router.note_chat_session(
+        "chat-8", _Provider(rt, "acp-chat-8"), identity=lambda: ("", "", "dashboard:chat-8")
+    )
     sink.on_notification(
         wire.NOTIFY_NODE_START,
         {"workflowId": "w3", "nodeId": "a", "sessionId": "s", "parentSessionId": "acp-chat-8"},
@@ -309,12 +318,16 @@ def test_note_chat_session_ignores_a_non_kas_provider_and_stays_bounded(monkeypa
     class _Kiro(FakeRuntime):
         acp_backend = ""
 
-    router.note_chat_session("chat-1", _Provider(_Kiro(), "acp-x"), identity=lambda: ("", ""))
+    router.note_chat_session(
+        "chat-1", _Provider(_Kiro(), "acp-x"), identity=lambda: ("", "", "dashboard:chat-1")
+    )
     assert router._parent_slot == {}
     monkeypatch.setattr(router_mod, "MAX_PARENT_SESSIONS", 2)
     rt = FakeRuntime()
     for n in range(3):
-        router.note_chat_session(f"chat-{n}", _Provider(rt, f"acp-{n}"), identity=lambda: ("", ""))
+        router.note_chat_session(
+            f"chat-{n}", _Provider(rt, f"acp-{n}"), identity=lambda: ("", "", "dashboard:chat-1")
+        )
     assert list(router._parent_slot) == ["acp-1", "acp-2"]
 
 
@@ -375,7 +388,9 @@ def _moded(mode: str, *, name_grant=_no_refusal, audit=None, **kwargs):
 async def _moded_start(tmp_path, mode: str, **kwargs):
     router, audited, reader = _moded(mode, **kwargs)
     router, chat_rt, sink, _ = await _started(tmp_path, router)
-    router.note_chat_session("chat-1", _Provider(chat_rt), reader, identity=lambda: ("", ""))
+    router.note_chat_session(
+        "chat-1", _Provider(chat_rt), reader, identity=lambda: ("", "", "dashboard:chat-1")
+    )
     return router, chat_rt, sink, audited
 
 
@@ -440,7 +455,10 @@ async def test_a_held_git_step_stays_held_when_the_chat_switches_to_trust_reads(
     router, chat_rt, sink, _ = await _started(tmp_path, router)
     mode = ["normal"]
     router.note_chat_session(
-        "chat-1", _Provider(chat_rt), lambda _: (mode[0], mode[0]), identity=lambda: ("", "")
+        "chat-1",
+        _Provider(chat_rt),
+        lambda _: (mode[0], mode[0]),
+        identity=lambda: ("", "", "dashboard:chat-1"),
     )
     sink.on_step_request(28, "step-1", PERM, _perm("git status"))
     await async_wait_until(lambda: router.approvals())
@@ -474,7 +492,10 @@ async def test_the_mode_is_read_when_the_step_asks(tmp_path):
     router, chat_rt, sink, _ = await _started(tmp_path, router)
     mode = ["normal"]
     router.note_chat_session(
-        "chat-1", _Provider(chat_rt), lambda _: (mode[0], mode[0]), identity=lambda: ("", "")
+        "chat-1",
+        _Provider(chat_rt),
+        lambda _: (mode[0], mode[0]),
+        identity=lambda: ("", "", "dashboard:chat-1"),
     )
     sink.on_step_request(27, "step-1", PERM, _perm("npm test"))
     await async_wait_until(lambda: router.approvals())
@@ -527,7 +548,10 @@ async def test_a_held_step_follows_its_chat_switching_to_trust(tmp_path):
     router, chat_rt, sink, _ = await _started(tmp_path, router)
     mode = ["normal"]
     router.note_chat_session(
-        "chat-1", _Provider(chat_rt), lambda _: (mode[0], mode[0]), identity=lambda: ("", "")
+        "chat-1",
+        _Provider(chat_rt),
+        lambda _: (mode[0], mode[0]),
+        identity=lambda: ("", "", "dashboard:chat-1"),
     )
     sink.on_step_request(40, "step-1", PERM, _perm("npm test"))
     await async_wait_until(lambda: router.approvals())
@@ -1121,7 +1145,9 @@ def _observing_router(**kwargs):
     router.set_turn_starter(starter)
     rt = FakeRuntime()
     sink = router.sink_for(rt)
-    router.note_chat_session("chat-5", _Provider(rt, "acp-chat-5"), identity=lambda: ("", ""))
+    router.note_chat_session(
+        "chat-5", _Provider(rt, "acp-chat-5"), identity=lambda: ("", "", "dashboard:chat-5")
+    )
     return router, rt, sink, started
 
 
@@ -1286,7 +1312,9 @@ async def test_a_declined_or_failing_starter_leaves_no_live_token():
     router, _ = _router()
     rt = FakeRuntime()
     sink = router.sink_for(rt)
-    router.note_chat_session("chat-5", _Provider(rt, "acp-chat-5"), identity=lambda: ("", ""))
+    router.note_chat_session(
+        "chat-5", _Provider(rt, "acp-chat-5"), identity=lambda: ("", "", "dashboard:chat-5")
+    )
     messages: list[str] = []
 
     def declining(slot_key: str, message: str) -> bool:
@@ -1313,7 +1341,9 @@ async def test_without_a_starter_a_runs_end_observes_nothing():
     router, _ = _router()
     rt = FakeRuntime()
     sink = router.sink_for(rt)
-    router.note_chat_session("chat-5", _Provider(rt, "acp-chat-5"), identity=lambda: ("", ""))
+    router.note_chat_session(
+        "chat-5", _Provider(rt, "acp-chat-5"), identity=lambda: ("", "", "dashboard:chat-5")
+    )
     sink.on_notification(wire.NOTIFY_RUN_COMPLETE, _complete("w13"))
     await _settle()
     assert router._observes == {}

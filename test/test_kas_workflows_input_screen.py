@@ -56,7 +56,10 @@ async def _router(mode: str = "trust", **kwargs: Any):
     name_chat_session(router)
     current = [mode]
     router.note_chat_session(
-        "chat-1", None, mode=lambda _: (current[0], current[0]), identity=lambda: ("", "")
+        "chat-1",
+        None,
+        mode=lambda _: (current[0], current[0]),
+        identity=lambda: ("", "", "dashboard:chat-1"),
     )
     rt = FakeRuntime()
     sink = router.sink_for(rt)

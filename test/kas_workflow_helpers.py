@@ -110,11 +110,11 @@ def name_chat_session(
     """What a turn of *slot_key* tells the router: *session_id* is that chat's KAS session.
 
     A run whose ``parentSessionId`` is *session_id* then belongs to *slot_key*, and
-    its steps are judged as the chat's, with no agent and no app unless a test's own
-    ``note_chat_session`` gave a reader.
+    its steps are judged as the chat's, with no agent and no app under the chat's
+    ``dashboard:`` key unless a test's own ``note_chat_session`` gave a reader.
     """
     router._parent_slot[session_id] = slot_key
-    router._slot_identity.setdefault(slot_key, lambda: ("", ""))
+    router._slot_identity.setdefault(slot_key, lambda: ("", "", f"dashboard:{slot_key}"))
 
 
 def listed_run(

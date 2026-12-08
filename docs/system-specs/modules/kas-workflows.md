@@ -153,9 +153,9 @@ nobody watches.
 `router.get_router()` creates the one router on first use, which is when the first
 Kiro Agent runtime is constructed. It holds the mirror and, in memory, which process
 drives each run and each step session, which chat each parent ACP session belongs
-to, each chat's approval-mode reader, `(agent, app)` reader, turn reader, session
+to, each chat's approval-mode reader, `(agent, app, session key)` reader, turn reader, session
 binding and session provider (all from `note_chat_session`, which every caller must
-give the `(agent, app)` reader), whether channel content started each run (step 8
+give the `(agent, app, session key)` reader), whether channel content started each run (step 8
 of "A step's request"), the held approvals and questions, and two counters every
 surface reads as its change key: `revision` (moved on every change a surface would
 render; each move calls `DashboardHooks.changed`, which must return at once) and
@@ -237,7 +237,8 @@ The router answers a claimed step request in this order:
    tool-input screen (`llm_helpers_parts.tool_approval.tool_input_screen`, which
    `policy.step_input_denial` shares with the chat path), the tool gate
    (`HookManager.on_tool_call`), the PreToolUse hooks and a moved Bot's held rules
-   (`policy.step_gate`). The tool gate and the held rules judge the call as the
+   (`policy.step_gate`), all under the session key the chat's turns run on
+   (`dashboard:<slot>`, or a linked channel's own key). The tool gate and the held rules judge the call as the
    chat's turn would and, when a profile is bound to the step's agent, again as
    that agent ("The step gate's inputs", below). The PreToolUse hooks are the ones a Kiro Agent turn of the
    step's agent fires on the chat's session, built and fired by one function,
@@ -325,12 +326,12 @@ overrode) and one `mate_held_rules.held_for` call, all in
 | Input | Chat turn | Step gate |
 |---|---|---|
 | The gate call | on the tool-gate pool; a full queue refuses unjudged (`hook_gate_busy`) | `permission_floor.refusal_for` on its own thread, with a gate built from the same config; one that cannot be built or consulted refuses |
-| Title, `hook_gate_kwargs(event)`, `session_key` | the call's, under the turn's key | the same, under the chat's key |
+| Title, `hook_gate_kwargs(event)`, `session_key` | the call's, under the turn's key (`effective_session_key(slot)`: `dashboard:<slot>`, or a linked channel's own key) | the same, under the same key, from the reader the chat's turn gave `note_chat_session`, read when the step asks; the slot name keys only the router's own maps |
 | `agent`, `app` | the chat's agent alias and app (`slot.agent`, `slot._app`) | the same, from the reader the chat's turn gave `note_chat_session`; then, only when a profile is bound to the step's agent itself, that agent with no app |
 | `resolved_agent`, `trust_reads`, `pre_tool_hooks_fire` | the agent that served the turn, the chat's Reads mode, true | none: each only lets the gate grant (the owner app of a first-party MCP grant, the read-only tier, a grant a hook held) and never refuses; a step is auto-approved only by the router's own Trust and Trust reads rungs |
 | `deny_waivers` | the keys of a deny a person overrode | none: a step is never offered that override |
 | `unattended_turn` | only on a monitor wake | always: a governance check that cannot be evaluated refuses |
-| `held_for` | the turn's key and `agent=slot.agent` | the chat's key with the chat's agent, then, only when a profile is bound to the step's agent, with that agent; held when either holds |
+| `held_for` | the turn's key and `agent=slot.agent` | the chat's session key with the chat's agent, then, only when a profile is bound to the step's agent, with that agent; held when either holds |
 | `_operator_confirms_call` | read by the own-child verbs rung and approve-for-me only | not read: a step has neither rung, and the gate's own confirm match only withholds grants |
 
 The gate judges first with the chat's agent and app, exactly as its turn passes
@@ -360,10 +361,10 @@ at a chat turn's call. Whichever judgement refuses, the router writes one
 chat's agent always, the step's agent only when a profile is bound to it, although
 `held_for` finds a moved Bot's rules by the Bot's name, not by a profile bind.
 
-A step whose chat the router holds no `(agent, app)` reader for, or whose reader
-raises, is refused: its governance check cannot be evaluated. A request is claimed
-only while its chat has a mode reader, and the call that gives one gives the
-`(agent, app)` reader too, so this happens only when the reader was dropped at its
+A step whose chat the router holds no `(agent, app, session key)` reader for, or whose
+reader raises or answers no session key, is refused: its governance check cannot be
+evaluated. A request is claimed only while its chat has a mode reader, and the call
+that gives one gives the identity reader too, so this happens only when the reader was dropped at its
 bound (1,024 chats) before the request or a held one's re-check was judged.
 `test/test_kas_workflows_step_identity.py` fails when a call in this table passes a
 keyword the table has no row for, or a positional argument past the title or the
@@ -654,8 +655,8 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   Pause all is read once more after that, since bringing a cold chat's session up
   takes seconds: a chat held by then gets the same 409 `crew_paused`. Then come
   `launch_request`,
-  `note_chat_session` with the chat's approval-mode and `(agent, app)` readers, and
-  `start_in_session`.
+  `note_chat_session` with the chat's approval-mode and `(agent, app, session key)`
+  readers, and `start_in_session`.
   A refusal on the way is a 409 `kas_workflow_error` with the router's text: no
   session came up ("The workflow could not start: this chat has no running
   session. Send a message first, then start it again.", which names no command
@@ -685,9 +686,10 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   never merged with another queued message, whatever
   `dashboard.merge_queued_messages` says.
 - Turn admission names each Kiro Agent chat turn's session to the router
-  (`note_chat_session`, with the chat's approval-mode reader and its `(agent, app)`
-  reader, `_kas_step_identity_reader`: `slot.agent` and `slot._app` as the turn's
-  tool gate call passes them, both read when a step asks, and its turn reader,
+  (`note_chat_session`, with the chat's approval-mode reader and its `(agent, app,
+  session key)` reader, `_kas_step_identity_reader`: `slot.agent` and `slot._app` as
+  the turn's tool gate call passes them and `effective_session_key(slot)`, the key the
+  turn's gate, held rules and hooks are judged under, all read when a step asks, and its turn reader,
   `_kas_turn_channel_reader`, read when a run is first seen) before the turn can
   start a run, so a run the model starts finds its chat (the launch route names
   the session itself, with the same three readers). The reconnect marker is answered by `reconnect_from_turn` and the

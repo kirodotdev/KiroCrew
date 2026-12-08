@@ -271,7 +271,7 @@ class KasWorkflowRouter:
         self._parent_slot: dict[str, str] = {}
         #: Each chat's approval-mode reader, from its turns (note_chat_session).
         self._slot_mode: dict[str, ModeReader] = {}
-        #: Each chat's ``(agent, app)`` reader, from every note_chat_session call:
+        #: Each chat's ``(agent, app, session key)`` reader, from every note_chat_session call:
         #: its steps' tool gate judges them as its turn would (``policy.step_gate``).
         self._slot_identity: dict[str, IdentityReader] = {}
         #: Each chat's reader of its running turn's channel content (note_chat_session).
@@ -1211,9 +1211,9 @@ class KasWorkflowRouter:
         A session the chat held before stays the chat's, so a run started under
         it still finds its chat. *mode* reads the chat's approval mode at the
         moment a step asks, so a mode change in the picker reaches the next step
-        without another turn. *identity* reads the chat's ``(agent, app)`` the
-        same way, as its turn passes them to the tool gate; every step of its
-        runs is judged under them. *turn_channel* is read once per run, when its
+        without another turn. *identity* reads the chat's ``(agent, app, session
+        key)`` the same way, as its turn passes them to the tool gate; every step
+        of its runs is judged under them. *turn_channel* is read once per run, when its
         first notification arrives, and its answer stays with the run; a chat
         that gave none counts every run its model starts as channel content's.
         Cheap and synchronous: dict writes, or nothing off Kiro Agent.

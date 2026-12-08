@@ -23,7 +23,8 @@ from test_kas_workflows_step_gate import _EDIT_FRAME, _EDIT_REQ, PERM, _sent, _s
 from kiro_crew.kas_workflows import policy, wire
 from kiro_crew.testing.wait import async_wait_until
 
-KEY = "chat-1"
+#: The chat's slot, and the session key its turns run on (``effective_session_key``).
+SLOT, KEY = "chat-1", "dashboard:chat-1"
 CHAT_AGENT, CHAT_APP, STEP_AGENT = "crew-dev", "deploy-web", "wf-coder"
 _ROOT = Path(__file__).resolve().parent.parent
 _WHERE = 'docs/system-specs/modules/kas-workflows.md, "The step gate\'s inputs"'
@@ -165,7 +166,7 @@ async def test_a_bots_held_rule_holds_the_step_on_the_chats_agent_or_a_bound_ste
 
 def _started(router) -> tuple[FakeRuntime, Any]:
     # The run's chat, with the reader its own note_chat_session gave, if any.
-    router._parent_slot["acp-parent"] = KEY
+    router._parent_slot["acp-parent"] = SLOT
     rt = FakeRuntime()
     sink = router.sink_for(rt)
     tree = [{"type": "step", "id": "a", "label": "Do"}]
@@ -176,17 +177,19 @@ def _started(router) -> tuple[FakeRuntime, Any]:
     return rt, sink
 
 
-def _unreadable() -> tuple[str, str]:
+def _unreadable() -> tuple[str, str, str]:
     raise RuntimeError("the chat is gone")
 
 
-@pytest.mark.parametrize("reader", [None, _unreadable])
+@pytest.mark.parametrize(
+    "reader", [None, _unreadable, lambda: (CHAT_AGENT, "", "")], ids=["none", "raises", "no-key"]
+)
 @pytest.mark.asyncio
 async def test_a_step_whose_chats_agent_and_app_cannot_be_read_is_refused(reader):
     audits: list[dict[str, Any]] = []
     router = make_router(audit=lambda **kw: audits.append(kw))
     if reader is not None:
-        router.note_chat_session(KEY, None, mode=lambda _: ("trust", "trust"), identity=reader)
+        router.note_chat_session(SLOT, None, mode=lambda _: ("trust", "trust"), identity=reader)
     rt, sink = _started(router)
     sink.on_step_request(1, "s0", PERM, _shell())
     await async_wait_until(lambda: router.approvals() or rt.responses)
@@ -195,23 +198,24 @@ async def test_a_step_whose_chats_agent_and_app_cannot_be_read_is_refused(reader
 
 
 @pytest.mark.asyncio
-async def test_the_chats_agent_and_app_are_read_when_its_step_asks():
+async def test_the_chats_agent_app_and_session_key_are_read_when_its_step_asks():
     seen: list[Any] = []
 
-    async def _gate(_event, _key, **kwargs):
-        seen.append(kwargs["chat"])
+    async def _gate(_event, key, **kwargs):
+        seen.append((kwargs["chat"], key))
         return policy.StepGate()
 
     router = make_router(gate=_gate)
-    now = [CHAT_AGENT, ""]
+    now = [CHAT_AGENT, "", KEY]
     router.note_chat_session(
-        KEY, None, mode=lambda _: ("normal", "normal"), identity=lambda: (now[0], now[1])
+        SLOT, None, mode=lambda _: ("normal", "normal"), identity=lambda: (now[0], now[1], now[2])
     )
     rt, sink = _started(router)
     now[1] = CHAT_APP  # the chat moved into an app after its turn
+    now[2] = "discord:crew-dev:thread-1"  # and was linked to a channel
     sink.on_step_request(1, "s0", PERM, _shell())
     await async_wait_until(lambda: router.approvals() or rt.responses)
-    assert seen == [(CHAT_AGENT, CHAT_APP)]
+    assert seen == [((CHAT_AGENT, CHAT_APP), "discord:crew-dev:thread-1")]
 
 
 def _calls(path: Path, name: str) -> list[tuple[int, set[str]]]:
