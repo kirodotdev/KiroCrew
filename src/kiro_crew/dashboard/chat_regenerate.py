@@ -178,6 +178,23 @@ def _turn_opening_inject_kind(row: dict) -> str | None:
     return kind if kind in TURN_OPENING_INJECT_KINDS else None
 
 
+#: Row roles a turn-opening automated message is written as besides ``inject``: a
+#: monitor or AutoNudge wake (``session_deliver.origin_row``) and a sub-agent
+#: completion drained on its own turn (``chat_turn.queue_drain``).
+_AUTOMATED_TURN_ROLES = frozenset({"nudge", "subagent"})
+
+
+def _opens_automated_turn(row: dict) -> bool:
+    """Whether *row* is a wake or sub-agent result that opened a turn of its own.
+
+    A wake steered into a running turn keeps ``meta.steer`` (``chat_delivery``)
+    and opens no turn, as ``context_assembly.replay._is_steer_row`` reads it.
+    """
+    meta = row.get("meta")
+    steered = isinstance(meta, dict) and meta.get("steer") is True
+    return row.get("role") in _AUTOMATED_TURN_ROLES and not steered
+
+
 async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
     """POST /api/chat/slots/{slot}/regenerate — regenerate the last assistant reply.
 
@@ -283,7 +300,13 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         # automation notice) would re-run without the delivery context its turn
         # first ran with, so nothing re-runs and nothing is removed.
         opener_kind = _turn_opening_inject_kind(msgs[u_idx])
-        if opener_kind and opener_kind not in _RERUN_INJECT_KINDS:
+        # A monitor or AutoNudge wake (a ``nudge`` row) and a sub-agent completion
+        # (a ``subagent`` row) open a turn too, with no user row of their own.
+        # Re-running the request above one would retire that row and every reply
+        # after it, including a wake row that follows the target reply.
+        if (opener_kind and opener_kind not in _RERUN_INJECT_KINDS) or any(
+            _opens_automated_turn(m) for m in msgs[u_idx + 1 :]
+        ):
             return web.json_response(
                 {
                     "error": "a reply to an automated message cannot be regenerated",

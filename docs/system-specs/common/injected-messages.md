@@ -161,6 +161,9 @@ Usage: <credits> credits · <elapsed>
 - `SUBAGENT_COMPLETION_PREFIX = '[Subagent completion event]'` is defined in
   `constants.py` and included in `injected_turns.py`'s `SUBAGENT_COMPLETION_PREFIXES`
   aggregate.
+- Drained as its own turn it is a `subagent` row, and Regenerate on the answer to
+  it refuses (`automated_turn_reply`), as for a cron notification: re-running the
+  request above it would remove the result row and spawn the sub-agent again.
 - The task preview is the redacted task cut to 100 characters by
   `preview_text.clip_preview` (80 on a wave digest line), and it ends in ` …` when
   cut. The cut never splits a link, so it cannot shorten one into a link that
@@ -859,6 +862,11 @@ next turn into the same slot:
 - The slot entry uses role `nudge` with a structured `nudge` meta block (`cycle`,
   `loop_id`), so the dashboard shows a compact cycle chip. The body is deliberately
   not duplicated into meta: a multi-KB payload is stored and broadcast once.
+- A `nudge` row opens the cycle's turn, so Regenerate refuses
+  (`automated_turn_reply`), as for a cron notification, when one lies after the
+  person's request above the reply: re-running that request would remove every
+  cycle since. Nothing re-runs and no row is removed. A wake steered into a
+  running turn keeps `meta.steer`, opens no turn, and leaves Regenerate as it is.
 - **The visible row and the model's prompt are separate strings, and only an opt-in
   `banner` makes them differ.** With no banner the two carry the same body, so an
   existing loop's transcript is unchanged and `content` is what the model reads. With
