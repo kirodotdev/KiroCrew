@@ -163,7 +163,7 @@ def load_cron_folders(self: DashboardState) -> None:
 
     A present file that cannot be read or parsed, or a non-list root, clears
     ``_cron_folders_authoritative``: the folder set is unknown, not empty, so
-    the next create, rename or delete re-reads the file first. A leading
+    the next list, create, rename or delete re-reads the file first. A leading
     UTF-8 BOM is accepted.
     """
     try:
@@ -207,11 +207,12 @@ def _apply_cron_folders_file(self: DashboardState) -> None:
 
 
 def _reload_cron_folders_if_unknown(self: DashboardState) -> None:
-    """Re-read ``cron_folders.json`` before a mutation when the last load failed.
+    """Re-read ``cron_folders.json`` before a list or a mutation when the last load failed.
 
     A successful read replaces the in-memory folders and marks the store
-    known. A failed one raises ``OSError``, so the mutation stops before it
-    builds a list from the empty in-memory state and the file stays as it is.
+    known. A failed one raises ``OSError``, so a mutation stops before it
+    builds a list from the empty in-memory state and the file stays as it is,
+    and the list route serves the empty in-memory list.
     """
     if getattr(self, "_cron_folders_authoritative", True):
         return

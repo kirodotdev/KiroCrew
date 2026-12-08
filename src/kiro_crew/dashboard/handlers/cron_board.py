@@ -379,6 +379,14 @@ def _get_cron_folders_lock() -> LoopBoundLock:
 async def api_cron_folders(request: web.Request) -> web.Response:
     """GET /api/cron-folders — list all cron folders."""
     state: DashboardState = request.app["state"]
+    # A failed boot load (a Windows sharing violation) leaves the folder set
+    # unknown and the in-memory list empty. The list re-reads the file under
+    # the same lock the writes hold, as each write does before it changes the
+    # set; a file that still cannot be read is served as the empty list.
+    if not getattr(state, "_cron_folders_authoritative", True):
+        async with _get_cron_folders_lock():
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(state._reload_cron_folders_if_unknown)
     # Serialize a shallow snapshot, not the live list: rename_cron_folder
     # mutates a folder dict's "name" in place, so encoding state._cron_folders
     # by reference could interleave with a concurrent rename and surface a torn
