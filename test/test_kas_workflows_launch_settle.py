@@ -2,12 +2,12 @@
 
 A chat turn runs a fixed set of steps on the chat's live session before its claim
 (``chat_turn.live_session_settle``): a model pick the chat owes is committed or
-landed, a session left on what the chat no longer names is reset, an owed reset
-lands, a session on a previous Kiro account is retired, and a session whose agent
-batch auto-approves what a PreToolUse hook now covers is re-projected. The launch
-route runs the same function on an idle chat, so a run starts on the session the
-chat's next turn keeps, under the hooks that turn meets. While a turn holds the
-chat, a model pick that turn's end lands counts as an owed teardown.
+landed, a session on another model, harness or agent than the chat names is reset,
+an owed reset lands, a session on a previous Kiro account is retired, and a session
+whose agent batch auto-approves what a PreToolUse hook now covers is re-projected.
+The launch route runs the same function on an idle chat, so a run starts on the
+session the chat's next turn keeps, under the hooks that turn meets. While a turn
+holds the chat, a model pick that turn's end lands counts as an owed teardown.
 """
 
 from __future__ import annotations

@@ -792,7 +792,7 @@ that claim starts or resumes a process whose agent batch is projected fresh.
 |---|---|---|
 | 1 | Reads, for a chat that pins no model, the default it inherits (`_inherited_default_model`) | The same function on an idle chat |
 | 2 | Commits a pending session-control model pick and saves it (`apply_pending_model_pick`, `save_slot_off_loop`), arming the session reset when the model changed | The same function on an idle chat. While a turn holds the chat, a pending pick is an owed teardown (`_owed_teardown_stops_session`) |
-| 3 | Arms the reset for a session started on a model the chat no longer inherits (the allocation stamp against the inherited model) | The same function on an idle chat |
+| 3 | Arms the reset for a session started on another model than the one the chat inherits (the allocation stamp against the inherited model) | The same function on an idle chat |
 | 4 | Arms the reset for a session on another harness or another agent than the chat names (`_live_session_off_slot_backend`, `_live_session_off_slot_agent`) | The same function on an idle chat |
 | 5 | Lands a model pick deferred from a running turn, live or by arming the reset (`apply_deferred_model_switch`) | The same function on an idle chat. While a turn holds the chat, the deferred pick lands at that turn's end, so it is an owed teardown and the launch gets the no-session refusal |
 | 6 | Consumes the owed reset (`_consume_pending_reset`) | The same function on an idle chat. While a turn holds the chat it is not consumed, and an owed one is the refusal of `_owed_teardown_stops_launch` |

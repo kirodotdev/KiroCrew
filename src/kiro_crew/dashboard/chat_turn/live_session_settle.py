@@ -1,10 +1,10 @@
 """What a dashboard turn does to its chat's live session before its claim.
 
 :func:`_settle_live_session` holds those steps in the turn's order: a model pick the
-chat owes is committed, a session started on a model the chat no longer inherits, on
-another harness or on another agent gets the session reset, a model pick deferred
-from a running turn lands, the owed reset is consumed, a session on a previous Kiro
-account is retired, a goal conductor's chat over its mark is trimmed, and a session
+chat owes is committed, a session started on another model than the one the chat
+inherits, on another harness or on another agent gets the session reset, a model
+pick deferred from a running turn lands, the owed reset is consumed, a session on a
+previous Kiro account is retired, a goal conductor's chat over its mark is trimmed, and a session
 whose agent batch auto-approves what a PreToolUse hook now covers is reset. The turn
 (``_turn_admit``) runs it under the chat's switch lock, before its claim, and so does
 the Kiro Workflows launch route on an idle chat, so a run starts on the session the
