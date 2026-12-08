@@ -404,7 +404,7 @@ describe('the memory graph reads its store only for a refresh', () => {
       expect(classes('memory-graph-age')).toEqual(expect.arrayContaining(['min-w-0', 'max-w-full']))
       expect(classes('memory-graph-age-text')).toContain('min-w-0')
       expect(screen.getByTestId('memory-graph-age-text').parentElement!.className.split(' ')).toContain('min-w-0')
-      expect(classes('memory-graph-age-stage')).toContain('truncate')
+      expect(classes('memory-graph-age-stage')).toEqual(expect.arrayContaining(['min-w-0', 'truncate']))
       expect(classes('memory-graph-age-count')).toContain('shrink-0')
       expect(classes('memory-graph-refresh')).toContain('shrink-0')
       // The build is in and the tiles are read: the slot names that one stage, the bar stays.
@@ -1439,6 +1439,14 @@ describe('the one new-picture path: a dropped picture, or one of another build, 
     vi.mocked(api.memoryGraphSearch).mockReturnValue(new Promise(() => {}) as never)
     const asks = vi.mocked(api.memoryGraphSearch).mock.calls.length
     await PATHS[path as keyof typeof PATHS]()
+    // The server answers the fresh picture's own check: it stays, and the search is
+    // asked against it. A server that again cannot answer would drop it too, ending in
+    // the load error, and the search would be asked only if a render fell in between.
+    check = () => Promise.resolve({ ...overview(), revision: 'R1', gone_at: 'G1', gone: [] })
+    if (path === 'a rebuild') {
+      vi.mocked(api.memoryGraphOverview).mockImplementation(((_s: string, o?: { goneSince?: string }) =>
+        Promise.resolve({ ...overview(), layout: 'L2', revision: 'R2', gone_at: 'G2', ...(o?.goneSince ? { gone: [] } : {}) })) as never)
+    }
     await waitFor(() => expect(screen.queryByText(found(1))).toBeNull(), LAZY_INIT)
     await waitFor(() => expect(vi.mocked(api.memoryGraphSearch).mock.calls.length).toBeGreaterThan(asks), LAZY_INIT)
   })

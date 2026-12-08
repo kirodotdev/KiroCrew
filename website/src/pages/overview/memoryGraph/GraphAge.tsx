@@ -48,10 +48,10 @@ export function GraphAge({ savedAt, refreshing, bar, steps, onRefresh, held = fa
     <span className="relative inline-flex min-w-0 items-center self-stretch">
       <span id={id} data-testid="memory-graph-age-text" className={held ? 'flex min-w-0 items-center text-muted invisible' : 'flex min-w-0 items-center text-muted'}>
         {!reading
-          ? <span className="truncate">{i18nT('pages.overview.memoryGraphTab.updated_ago', { ago: fmtRelative(Math.min(savedAt, now), { now, style: 'short' }) })}</span>
+          ? <span className="min-w-0 truncate">{i18nT('pages.overview.memoryGraphTab.updated_ago', { ago: fmtRelative(Math.min(savedAt, now), { now, style: 'short' }) })}</span>
           : stage
-            ? <><span data-testid="memory-graph-age-stage" className="truncate">{stage.label}</span>{stage.count && <> <span data-testid="memory-graph-age-count" className="ml-1 shrink-0 tabular-nums">{stage.count}</span></>}</>
-            : <span className="truncate">{i18nT('pages.overview.memoryGraphTab.loading_graph_data')}</span>}
+            ? <><span data-testid="memory-graph-age-stage" className="min-w-0 truncate">{stage.label}</span>{stage.count && <> <span data-testid="memory-graph-age-count" className="ml-1 shrink-0 tabular-nums">{stage.count}</span></>}</>
+            : <span className="min-w-0 truncate">{i18nT('pages.overview.memoryGraphTab.loading_graph_data')}</span>}
       </span>
       {reading && <GraphBar progress={bar} labelledBy={id} className="absolute inset-x-0 bottom-0 [&_[role=progressbar]]:h-0.5" />}
     </span>
