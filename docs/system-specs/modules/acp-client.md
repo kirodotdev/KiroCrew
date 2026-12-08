@@ -3524,9 +3524,13 @@ settings stamp, when a global, Kiro home or workspace `mcp.json` names it (the
 stamp's `fileServers`: a session-level element would outrank that entry, where
 the block entry does not), when another agent of the batch declares it, when the
 active agent does not reach it whole (its `tools` is not `"*"` and names neither
-`"*"` nor `@<server>`, or an `excludedTools` entry could cover one of its tools:
-`@<server>`, `@<server>/<tool>` as a `disabledTools` entry lands, `@mcp`, `@powers`
-or any glob), when its entry has a key outside
+`"*"` nor `@<server>`, or an `excludedTools` entry may match one of its tools:
+`@<server>`, `@<server>/<tool>` as a `disabledTools` entry lands, `@mcp`, a tool id
+`mcp_<server>_<tool>` (any `mcp_` id, as the engine rewrites the name in it), or a
+glob whose text before its first `*` or `?` can begin one of those, so `*delete*`,
+`mcp_*` and `@mc?` count and `shell*`, `delete_*`, `@other/delete_*` and `@powers`
+do not: KAS matches an entry against a tool's id and its tags `@<server>/<tool>`,
+`@<server>` and `@mcp`, never a bare tool name), when its entry has a key outside
 `command`, `args`, `env`, `type`, `timeout`, `timeoutMs`, `versionNegotiation`,
 `waitForReady` (a no-op `disabled: false` or `disabledTools: []` aside), a
 `versionNegotiation` KAS does not know or a `waitForReady` that is not a bool, or
