@@ -5,8 +5,9 @@ selectors, ZWJ sequences and keycaps, glued or spaced.
 1. A sentence holding a word of a non-Latin script gets a title.
 2. A title holds only characters of its text (and the spaces between words),
    and each of its words opens with a letter.
-3. On ASCII text the title is the one ``main`` gave before titles read other
-   scripts; that title picker is copied below as it was.
+3. On ASCII text with no line break the title is the one ``main`` gave before
+   titles read other scripts; that title picker is copied below as it was. A line
+   break ends the first clause (``test_sentence_marks_cases.py``).
 """
 
 from __future__ import annotations
@@ -95,7 +96,7 @@ _one_sentence = st.lists(
 _ascii_text = st.lists(
     st.tuples(
         st.sampled_from(_ASCII_WORDS + ["finished", "Opened", "merged", "42", "2026-08-13"]),
-        st.sampled_from(["", " ", ". ", "! ", ": ", "; ", ", ", " - ", "'", "\n"]),
+        st.sampled_from(["", " ", ". ", "! ", ": ", "; ", ", ", " - ", "'", "\t"]),
     ),
     max_size=12,
 ).map(lambda parts: "".join(atom + gap for atom, gap in parts))
