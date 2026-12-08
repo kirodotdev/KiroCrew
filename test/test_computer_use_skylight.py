@@ -1,12 +1,12 @@
 """``sky_click`` — the quarantined PRIVATE SkyLight path (``macos_skylight``).
 
-This is the one module in the package built on undocumented Apple ABI, so the tests
-are shaped differently from the rest of the suite: they pin the BYTES and the ORDER,
-because those are the parts a future edit can change without any type checker or
+This is the one module in the package built on the private SkyLight framework, so the
+tests are shaped differently from the rest of the suite: they pin the BYTES and the
+ORDER, because those are the parts a future edit can change without any type checker or
 linter noticing, and the failure mode is not an exception — it is a click delivered
 to the wrong window.
 
-Three properties matter:
+Four properties matter:
 
 * **the activation record's byte layout**, offset by offset. A shifted field means
   the window server focuses a different window (or nothing) and the click lands on
@@ -16,7 +16,10 @@ Three properties matter:
   Dropping it is a silent mis-delivery, so its presence is asserted directly;
 * **fail-closed degradation.** Every entry point must refuse in prose that names
   ``app_post`` when a symbol is missing, so a future macOS that drops
-  ``SLEventPostToPid`` costs the model one clear refusal rather than a crash.
+  ``SLEventPostToPid`` costs the model one clear refusal rather than a crash;
+* **one file per private symbol.** Every private Apple symbol the computer-use
+  package binds is pinned to the one file allowed to bind it, so the review boundary
+  for a macOS release that breaks one is a single file.
 
 Nothing here touches the real window server: the SPI is faked, so these run on
 Linux CI identically.
@@ -24,11 +27,19 @@ Linux CI identically.
 
 from __future__ import annotations
 
+import ast
+import importlib
+import importlib.util
+import tempfile
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from typing import Iterator
 from unittest.mock import patch
 
 import pytest
 from named_cases_helpers import named_cases
 
+from kiro_crew.computer_use import macos_ffi
 from kiro_crew.computer_use import macos_skylight as sky
 from kiro_crew.computer_use import policy
 from kiro_crew.computer_use.types import (
@@ -130,7 +141,9 @@ class TestFailClosedWhenTheSPIIsAbsent:
         assert "SLEventPostToPid" in cap.reason
 
     def test_a_load_failure_is_reported_separately_from_a_missing_symbol(self):
-        cap = sky.SkyLightCapability(load_error="the private SkyLight framework could not be loaded")
+        cap = sky.SkyLightCapability(
+            load_error="the private SkyLight framework could not be loaded"
+        )
         assert cap.is_available is False
         assert "SkyLight" in cap.reason
 
@@ -245,36 +258,567 @@ class TestTheMethodIsShippedButNeverImplicit:
         alone. If it ever joins this set, the Settings copy becomes false."""
         assert CLICK_METHOD_SKY_CLICK not in POINTER_MOVING_METHODS
 
-    def test_the_private_ABI_lives_in_exactly_ONE_module(self):
-        """Quarantine, asserted structurally.
 
-        ``macos_ffi`` keeps its "public frameworks only" property — that is what
-        makes it reviewable against Apple's documentation — so a future author must
-        not scatter SkyLight symbols into it.
-        """
-        import pathlib
+_SKYLIGHT_FILE = "macos_skylight.py"
+_BIND_FILE = "macos_ffi_bind.py"
+#: The directory every private Apple framework loads from. It is not a symbol, but a
+#: string that holds it loads a private framework, so it is pinned the same way.
+_PRIVATE_FRAMEWORK_DIR = "PrivateFrameworks"
 
-        # The PRIVATE SYMBOLS, not the word "SkyLight": naming the framework in a
-        # comment is how the trade-off gets explained where a reader needs it, and a
-        # test that banned the word would push that explanation out of the code.
-        # What must stay in one file is the ability to CALL the private ABI.
-        private_symbols = (
-            "SLEventPostToPid",
-            "SLEventSetIntegerValueField",
-            "SLPSPostEventRecordTo",
-            "CGEventSetWindowLocation",
-            "PrivateFrameworks",
+#: Each private Apple symbol the computer-use package binds, and the one file (relative
+#: to the package) allowed to spell it in code. The SkyLight symbols are bound by the
+#: quarantined ``macos_skylight._SkyLightSPI``. A private-but-stable lookup that has a
+#: documented fallback is an optional row of ``macos_ffi_bind._OPTIONAL_FN_SPECS``, and
+#: its caller reads the bound function through an accessor in that same file.
+PRIVATE_SYMBOL_FILES: dict[str, str] = {
+    _PRIVATE_FRAMEWORK_DIR: _SKYLIGHT_FILE,
+    "CGEventSetWindowLocation": _SKYLIGHT_FILE,
+    "SLEventPostToPid": _SKYLIGHT_FILE,
+    "SLEventSetIntegerValueField": _SKYLIGHT_FILE,
+    "SLPSPostEventRecordTo": _SKYLIGHT_FILE,
+    "_AXUIElementGetWindow": _BIND_FILE,
+}
+
+#: Apple framework prefixes. Behind leading underscores they mark a private export of
+#: that framework (``_AXUIElementGetWindow``, ``__CFRunLoopRun``).
+_APPLE_PREFIXES = ("AX", "CF", "CG", "HI", "IO", "LS", "NS", "SL")
+#: The private window-server frameworks, CoreGraphics Services and SkyLight. Their
+#: exports carry the prefix with no underscore (``CGSMainConnectionID``,
+#: ``SLEventPostToPid``), and the capital after it tells them from ``CGSize``.
+_PRIVATE_FRAMEWORK_PREFIXES = ("CGS", "SL")
+_FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+_ASSIGNMENT_NODES = (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)
+_DOCUMENTED_NODES = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+_CONTAINER_TYPES = (tuple, list, set, frozenset)
+
+
+def _is_c_word(word: str) -> bool:
+    """Whether *word* is one CamelCase word, the shape of a C export.
+
+    Python's constants, functions and attributes carry an underscore (``_FN_SPECS``,
+    ``__init__``) or are one case throughout (``_lock``), so they never match. A Python
+    class name is CamelCase too, so a private class whose name starts with an Apple
+    prefix (``_CGEventTap``) has the shape :func:`_looks_private` reports: rename the
+    class rather than add it to the map.
+    """
+    return word.isidentifier() and "_" not in word and word not in (word.lower(), word.upper())
+
+
+def _is_selector(word: str) -> bool:
+    """Whether *word* has an Objective-C selector's shape.
+
+    The runtime spells one ``setLevel:`` or ``initWithFrame:styleMask:``, pyobjc spells it
+    ``setLevel_``, and a selector with no argument is one camel-case word
+    (``windowNumber``). The last two need a capital, which keeps ctypes' ``_fields_`` and
+    Python's ``_lock`` out.
+    """
+    if word.endswith(":"):
+        parts = word[:-1].split(":")
+    elif word.endswith("_") and word.lower() != word:
+        parts = word[:-1].split("_")
+    else:
+        return word[:1].islower() and _is_c_word(word)
+    return parts[0][:1].islower() and all(part.isidentifier() for part in parts)
+
+
+def _looks_private(token: str) -> bool:
+    """Whether *token*, a string literal or a name, has a private export's shape."""
+    if _PRIVATE_FRAMEWORK_DIR in token:
+        return True
+    word = token.lstrip("_")
+    if word != token:
+        # Leading underscores mark a private C export of an Apple framework, or a
+        # private selector such as one sent through the overlay's ``ObjCRuntime.sel``.
+        return _is_selector(word) or (_is_c_word(word) and word.startswith(_APPLE_PREFIXES))
+    return _is_c_word(word) and any(
+        word.startswith(prefix) and word[len(prefix) :][:1].isupper()
+        for prefix in _PRIVATE_FRAMEWORK_PREFIXES
+    )
+
+
+def _decoded(value: "str | bytes | bytearray") -> str:
+    return value if isinstance(value, str) else bytes(value).decode("latin-1")
+
+
+def _is_type_checking_block(node: ast.AST) -> bool:
+    """Whether *node* is ``if TYPE_CHECKING:``, whose body never runs."""
+    if not isinstance(node, ast.If):
+        return False
+    test = node.test
+    return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
+        isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+    )
+
+
+def _code_nodes(tree: ast.Module) -> Iterator[ast.AST]:
+    """Every node of *tree* that runs as code.
+
+    A docstring is prose, and the body of ``if TYPE_CHECKING:`` never runs. The
+    ``macos_ffi`` facade lists its owners' names there for type checkers, which binds
+    nothing; a module that reads such a name at run time reads it outside the block.
+    """
+    stack: list[ast.AST] = [tree]
+    while stack:
+        node = stack.pop()
+        yield node
+        children = node.orelse if _is_type_checking_block(node) else ast.iter_child_nodes(node)
+        docstring = (
+            node.body[0]
+            if isinstance(node, _DOCUMENTED_NODES) and ast.get_docstring(node, clean=False)
+            else None
         )
-        package = pathlib.Path(sky.__file__).parent
-        offenders = {}
-        for path in sorted(package.glob("*.py")):
-            if path.name == "macos_skylight.py":
+        stack.extend(child for child in children if child is not docstring)
+
+
+def _code_tokens(tree: ast.Module) -> tuple[set[str], set[str]]:
+    """The string literals, and the names read or imported, in *tree*'s code.
+
+    Comments never reach the tree, and :func:`_code_nodes` skips docstrings, so prose may
+    name a private symbol to explain a trade-off where a reader needs it. ctypes binds a
+    symbol by its name as a string (``getattr(lib, "...")``, a spec row) or as an
+    attribute (``lib.SymbolName``), and a module reaches another module's constant as an
+    import or an attribute, so names cover all three.
+    """
+    strings: set[str] = set()
+    names: set[str] = set()
+    for node in _code_nodes(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+            strings.add(_decoded(node.value))
+        elif isinstance(node, ast.Attribute):
+            names.add(node.attr)
+        elif isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.alias):
+            names.update(node.name.split("."))
+            if node.asname:
+                names.add(node.asname)
+    return strings, names
+
+
+def _package_files() -> Iterator[tuple[str, ast.Module]]:
+    """``(file, tree)`` for every module of the computer-use package.
+
+    Every file is parsed, none skipped by a text filter: a scan of string VALUES cannot
+    be narrowed by the source text, because adjacent literals or an escape spell a value
+    the text does not hold. The package is a few dozen files, so the parse is cheap.
+    """
+    package = Path(sky.__file__).parent
+    for path in sorted(package.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        yield path.relative_to(package).as_posix(), tree
+
+
+def _package_code() -> Iterator[tuple[str, set[str], set[str]]]:
+    """``(file, strings, names)`` for every module of the computer-use package."""
+    for name, tree in _package_files():
+        strings, names = _code_tokens(tree)
+        yield name, strings, names
+
+
+def _outside_functions(tree: ast.Module) -> Iterator[ast.AST]:
+    """Every node of *tree* that is not inside a function, whose locals no module reads."""
+    stack: list[ast.AST] = [tree]
+    while stack:
+        node = stack.pop()
+        yield node
+        stack.extend(c for c in ast.iter_child_nodes(node) if not isinstance(c, _FUNCTION_NODES))
+
+
+def _grown_in_place(node: ast.AST) -> "tuple[ast.Name, list[ast.expr]] | None":
+    """``(table, arguments)`` when *node* grows a table through a method of it.
+
+    A statement that calls a method of a name and discards the result
+    (``_ROWS.append(...)``, ``_TABLE.update(...)``, ``_TABLE["k"].add(...)``) can put
+    its arguments into that name's value, so it counts as binding them there.
+    """
+    if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)):
+        return None
+    call = node.value
+    if not isinstance(call.func, ast.Attribute):
+        return None
+    table = call.func.value
+    while isinstance(table, (ast.Attribute, ast.Subscript)):
+        table = table.value
+    if not isinstance(table, ast.Name):
+        return None
+    return table, [*call.args, *(keyword.value for keyword in call.keywords)]
+
+
+def _code_holders(tree: ast.Module, symbols: set[str]) -> dict[str, set[str]]:
+    """The module- and class-level names in *tree*'s code whose value holds one of *symbols*.
+
+    Found to a fixed point, so a table or a name built from such a name holds its
+    symbols too. Every assignment form binds one (``=``, an annotated ``=``, ``+=`` and
+    ``:=``), and so does a statement that grows a table through a method of it. Every
+    branch is read, so this also sees what the import skips on this platform, which
+    :func:`_value_holders` cannot.
+    """
+    flows: list[tuple[list[ast.expr], list[ast.expr]]] = []
+    for node in _outside_functions(tree):
+        if isinstance(node, _ASSIGNMENT_NODES) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            flows.append(([node.value], list(targets)))
+        elif (growth := _grown_in_place(node)) is not None:
+            table, arguments = growth
+            flows.append((arguments, [table]))
+    holders: dict[str, set[str]] = {}
+    changed = True
+    while changed:
+        changed = False
+        for sources, targets in flows:
+            held: set[str] = set()
+            for node in (inner for source in sources for inner in ast.walk(source)):
+                if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+                    held.update(s for s in symbols if s in _decoded(node.value))
+                elif isinstance(node, ast.Name):
+                    held.update(holders.get(node.id, ()))
+            for target in targets:
+                for node in ast.walk(target):
+                    if isinstance(node, ast.Name) and not held <= holders.get(node.id, set()):
+                        holders.setdefault(node.id, set()).update(held)
+                        changed = True
+    return holders
+
+
+def _held_by(value: object, symbols: set[str], seen: set[int]) -> set[str]:
+    """The *symbols* in *value*: a string, or a string anywhere inside a container."""
+    if isinstance(value, (str, bytes, bytearray)):
+        return {symbol for symbol in symbols if symbol in _decoded(value)}
+    if isinstance(value, dict):
+        items = [*value.keys(), *value.values()]
+    elif isinstance(value, _CONTAINER_TYPES):
+        items = list(value)
+    else:
+        return set()
+    if id(value) in seen:
+        return set()
+    seen.add(id(value))
+    return {symbol for item in items for symbol in _held_by(item, symbols, seen)}
+
+
+def _value_holders(module: ModuleType, symbols: set[str]) -> dict[str, set[str]]:
+    """The module- and class-level names of *module* whose value holds one of *symbols*.
+
+    Read from the values the module holds once its import ran, so however a value was
+    built is one rule: a table grown in place, a name a loop binds, a ``global`` set by a
+    function the import calls. A class the module defines is read the same way. A dunder
+    is the interpreter's (``__doc__`` is prose), and a function's locals are gone.
+    """
+    holders: dict[str, set[str]] = {}
+    scopes: list[object] = [module]
+    read: set[int] = set()
+    while scopes:
+        scope = scopes.pop()
+        if id(scope) in read:
+            continue
+        read.add(id(scope))
+        for name, value in vars(scope).items():
+            if name.startswith("__") and name.endswith("__"):
                 continue
-            body = path.read_text(encoding="utf-8")
-            hits = {sym for sym in private_symbols if sym in body}
-            if hits:
-                offenders[path.name] = hits
-        assert not offenders, offenders
+            if isinstance(value, type):
+                if value.__module__ == module.__name__:
+                    scopes.append(value)
+            elif held := _held_by(value, symbols, set()):
+                holders.setdefault(name, set()).update(held)
+    return holders
+
+
+def _owners() -> Iterator[tuple[ModuleType, ast.Module, set[str]]]:
+    """``(module, tree, owned)`` for each owner file and the symbols it owns."""
+    package = Path(sky.__file__).parent
+    for owner in sorted(set(PRIVATE_SYMBOL_FILES.values())):
+        owned = {symbol for symbol, file in PRIVATE_SYMBOL_FILES.items() if file == owner}
+        module = importlib.import_module(
+            f"{sky.__package__}.{owner.removesuffix('.py').replace('/', '.')}"
+        )
+        tree = ast.parse((package / owner).read_text(encoding="utf-8"))
+        yield module, tree, owned
+
+
+def _owner_holders() -> dict[str, set[str]]:
+    """Every name in an owner file that holds one of the symbols that file owns.
+
+    A module that reads such a name binds the symbol without spelling it, so the scan
+    counts a read of one as a spelling. Both collectors feed it, so a name either sees
+    counts.
+    """
+    holders: dict[str, set[str]] = {}
+    for module, tree, owned in _owners():
+        for found in (_code_holders(tree, owned), _value_holders(module, owned)):
+            for name, held in found.items():
+                holders.setdefault(name, set()).update(held)
+    return holders
+
+
+def _loaded(source: str) -> ModuleType:
+    """*source* imported from a temporary file, for the value collector's own tests."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "owner.py"
+        path.write_text(source, encoding="utf-8")
+        spec = importlib.util.spec_from_file_location("owner", path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module
+
+
+def _collected(collect: str, source: str, symbols: set[str]) -> dict[str, set[str]]:
+    """The holders one collector, ``"code"`` or ``"value"``, finds in *source*."""
+    if collect == "code":
+        return _code_holders(ast.parse(source), symbols)
+    return _value_holders(_loaded(source), symbols)
+
+
+class TestEachPrivateSymbolHasOneFile:
+    """Each private Apple symbol may be bound in one named file only.
+
+    One file per symbol is the review boundary: when a macOS release moves an offset or
+    drops a symbol, the change and its fallback live in that file, and the public
+    bindings stay reviewable against Apple's documentation. A symbol is spelled in a
+    file when its code holds the symbol as a string or a name, or reads a name of the
+    owner that holds it (``_SYM_POST_TO_PID``, a spec table). Three seams find a symbol
+    the map does not hold yet: the shape of a private export anywhere in the package,
+    every symbol the SkyLight quarantine loads from a private framework, and every
+    optional row of the bind table, which exists for the private-but-stable lookups.
+    """
+
+    def test_each_private_symbol_is_spelled_in_code_in_its_one_file(self):
+        holders = _owner_holders()
+        spellings = {
+            symbol: {symbol} | {name for name, held in holders.items() if symbol in held}
+            for symbol in PRIVATE_SYMBOL_FILES
+        }
+        spelled_in: dict[str, set[str]] = {symbol: set() for symbol in PRIVATE_SYMBOL_FILES}
+        for name, strings, names in _package_code():
+            for symbol, words in spellings.items():
+                if words & names or any(word in text for word in words for text in strings):
+                    spelled_in[symbol].add(name)
+        # Equal, not a subset: a second file fails, and so does a row whose file does
+        # not bind its symbol, so the map cannot go stale.
+        assert spelled_in == {symbol: {owner} for symbol, owner in PRIVATE_SYMBOL_FILES.items()}
+
+    def test_both_collectors_find_the_same_holders_in_each_owner(self):
+        """The scan above counts a read of a holder as a spelling, so a collector that
+        went blind would pass a second file reading ``_SYM_POST_TO_PID``.
+
+        The two collectors read an owner two ways, its code and its values, so each is
+        held to the other, owner by owner, and neither may come back empty. A collector
+        that goes blind to a name differs from the other one, and one that goes blind
+        to them all finds nothing. An owner name only one of them sees, such as an
+        attribute of an object or a table filled in a branch for another platform,
+        fails here until it is bound in one plain statement.
+        """
+        for module, tree, owned in _owners():
+            by_code = _code_holders(tree, owned)
+            assert by_code, module.__name__
+            assert by_code == _value_holders(module, owned), module.__name__
+
+    def test_every_private_looking_name_in_the_package_is_in_the_map(self):
+        found = set()
+        for _name, strings, names in _package_code():
+            for token in strings | names:
+                if _looks_private(token):
+                    # A path that holds the private-framework directory is pinned by
+                    # the directory itself.
+                    found.add(_PRIVATE_FRAMEWORK_DIR if _PRIVATE_FRAMEWORK_DIR in token else token)
+        # Equal, so the scan also proves it still finds every mapped symbol that has
+        # the shape: a detector that went blind would pass a bare "nothing unmapped".
+        assert found == {symbol for symbol in PRIVATE_SYMBOL_FILES if _looks_private(symbol)}
+
+    @pytest.mark.parametrize(
+        "token,expected",
+        [
+            ("_AXUIElementGetWindow", True),
+            ("__CFRunLoopRun", True),
+            ("CGSMainConnectionID", True),
+            ("SLSMainConnectionID", True),
+            ("SLEventPostToPid", True),
+            ("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", True),
+            ("_setPreventsActivation:", True),
+            ("_setPreventsActivation_", True),
+            ("_performSelector:withObject:", True),
+            ("__close:", True),
+            ("_windowNumber", True),
+            ("CGSize", False),
+            ("CGSessionCopyCurrentDictionary", False),
+            ("CGEventPostToPid", False),
+            ("AXUIElementCopyAttributeValue", False),
+            ("setLevel:", False),
+            ("initWithContentRect:styleMask:backing:defer:", False),
+            ("_FN_SPECS", False),
+            ("_SkyLightSPI", False),
+            # A private Python class with an Apple prefix has a private export's shape
+            # too, so it is renamed rather than mapped.
+            ("_CGEventTap", True),
+            ("_fields_", False),
+            ("_lock", False),
+            ("__init__", False),
+            ("__all__", False),
+            ("SLEEP", False),
+        ],
+    )
+    def test_the_shape_tells_a_private_export_from_a_public_or_python_name(self, token, expected):
+        assert _looks_private(token) is expected
+
+    def test_a_type_checking_block_and_a_docstring_spell_nothing(self):
+        """The facade's ``TYPE_CHECKING`` manifest names every owner name, the bind
+        table included, and never runs. Code after the block still counts."""
+        tree = ast.parse(
+            '"""Reads _OPTIONAL_FN_SPECS."""\n'
+            "if TYPE_CHECKING:\n"
+            "    from owner import _OPTIONAL_FN_SPECS\n"
+            "else:\n"
+            "    from owner import _SKYLIGHT_PATH\n"
+            "def f():\n"
+            '    """Calls SLEventPostToPid."""\n'
+            "    return lib.SLPSPostEventRecordTo\n"
+        )
+        strings, names = _code_tokens(tree)
+        assert "_OPTIONAL_FN_SPECS" not in names
+        assert not any("SLEventPostToPid" in text for text in strings)
+        assert {"_SKYLIGHT_PATH", "SLPSPostEventRecordTo"} <= names
+
+    @pytest.mark.parametrize("collect", ["code", "value"])
+    def test_a_function_local_is_not_a_holder(self, collect):
+        """Another module cannot read a local, and a local named ``fn`` or ``post`` would
+        otherwise make every module that uses the same word a second file."""
+        source = (
+            '_SYM = "SLEventPostToPid"\n'
+            "_ROWS = ((_SYM, 1),)\n"
+            "class Spec:\n"
+            "    ROW = _ROWS[0]\n"
+            "def bind():\n"
+            "    post = _SYM\n"
+        )
+        assert _collected(collect, source, {"SLEventPostToPid"}) == {
+            "_SYM": {"SLEventPostToPid"},
+            "_ROWS": {"SLEventPostToPid"},
+            "ROW": {"SLEventPostToPid"},
+        }
+
+    @pytest.mark.parametrize("collect", ["code", "value"])
+    def test_every_assignment_form_builds_a_holder(self, collect):
+        """A table grown with ``+=`` or a name bound with ``:=`` hands the symbol to a
+        module that reads it as surely as ``=`` does."""
+        source = (
+            '_SYM = "SLEventPostToPid"\n'
+            "_ROWS: tuple = ()\n"
+            "_ROWS += ((_SYM, 1),)\n"
+            '_PAIR = (_NAME := "SLPSPostEventRecordTo", 2)\n'
+        )
+        assert _collected(collect, source, {"SLEventPostToPid", "SLPSPostEventRecordTo"}) == {
+            "_SYM": {"SLEventPostToPid"},
+            "_ROWS": {"SLEventPostToPid"},
+            "_NAME": {"SLPSPostEventRecordTo"},
+            "_PAIR": {"SLPSPostEventRecordTo"},
+        }
+
+    @pytest.mark.parametrize("collect", ["code", "value"])
+    def test_a_table_grown_in_place_is_a_holder(self, collect):
+        """A method that grows a table hands the symbol to a module that reads the table
+        as surely as ``=`` does, whatever the method and wherever the symbol lands."""
+        source = (
+            '_SYM = "SLEventPostToPid"\n'
+            "_ROWS: list = []\n"
+            "_ROWS.append(_SYM)\n"
+            "_TABLE: dict = {}\n"
+            "_TABLE.update(post=_SYM)\n"
+            "_KEYS: dict = {}\n"
+            "_KEYS.setdefault(_SYM, 1)\n"
+            '_NESTED: dict = {"rows": set()}\n'
+            '_NESTED["rows"].add((_SYM,))\n'
+            "class Spec:\n"
+            "    ROWS: list = []\n"
+            "    ROWS.extend([_SYM])\n"
+        )
+        assert _collected(collect, source, {"SLEventPostToPid"}) == {
+            name: {"SLEventPostToPid"}
+            for name in ("_SYM", "_ROWS", "_TABLE", "_KEYS", "_NESTED", "ROWS")
+        }
+
+    def test_the_value_collector_reads_whatever_the_import_built(self):
+        """A loop, a ``global`` set by a function the import calls, and a symbol deep in
+        a dict key are one rule when the values are read after the import."""
+        module = _loaded(
+            '_SYM = "SLEventPostToPid"\n'
+            'for _NAME in ("SLPSPostEventRecordTo",):\n'
+            "    pass\n"
+            "def _bind():\n"
+            "    global _BOUND\n"
+            "    _BOUND = {frozenset({(1, _SYM)}): None}\n"
+            "_bind()\n"
+            "_SELF: list = []\n"
+            "_SELF.append(_SELF)\n"
+        )
+        assert _value_holders(module, {"SLEventPostToPid", "SLPSPostEventRecordTo"}) == {
+            "_SYM": {"SLEventPostToPid"},
+            "_NAME": {"SLPSPostEventRecordTo"},
+            "_BOUND": {"SLEventPostToPid"},
+        }
+
+    def test_the_code_collector_reads_a_branch_the_import_skips(self):
+        """The import runs one platform's branch, so the values alone would miss a table
+        filled only on another; the code is read for every branch."""
+        source = (
+            '_SYM = "SLEventPostToPid"\n'
+            "_OTHER_PLATFORM = False\n"
+            "_ROWS: list = []\n"
+            "if _OTHER_PLATFORM:\n"
+            "    _ROWS.append(_SYM)\n"
+        )
+        symbols = {"SLEventPostToPid"}
+        assert _collected("code", source, symbols) == {
+            "_SYM": symbols,
+            "_ROWS": symbols,
+        }
+        assert _collected("value", source, symbols) == {"_SYM": symbols}
+
+    def test_every_symbol_loaded_from_a_private_framework_is_in_the_map(self, monkeypatch):
+        """Recorded from the real bind pass over fake libraries, so a symbol with no
+        private shape (``CGEventSetWindowLocation`` lives in SkyLight despite its
+        public prefix) still has to be mapped before it can be bound."""
+        bound: dict[str, list[str]] = {}
+
+        class _Library:
+            def __init__(self, path: str) -> None:
+                self._path = path
+
+            def __getattr__(self, symbol: str) -> SimpleNamespace:
+                bound.setdefault(self._path, []).append(symbol)
+                return SimpleNamespace()
+
+        monkeypatch.setattr(sky, "platform_compat", SimpleNamespace(IS_MACOS=True))
+        monkeypatch.setattr(sky, "_dlopen", _Library)
+        assert sky._SkyLightSPI().capability.is_available
+        private = {
+            symbol
+            for path, symbols in bound.items()
+            if _PRIVATE_FRAMEWORK_DIR in path
+            for symbol in symbols
+        }
+        skylight_rows = {s for s, owner in PRIVATE_SYMBOL_FILES.items() if owner == _SKYLIGHT_FILE}
+        assert private == skylight_rows - {_PRIVATE_FRAMEWORK_DIR}
+
+    def test_every_optional_row_of_the_bind_table_is_in_the_map(self):
+        """The optional rows are where a private-but-stable lookup lives, so a new one
+        is mapped before it lands. A mapped symbol moved to the REQUIRED table, where a
+        macOS without it would break the whole driver, fails here too."""
+        optional = {row[1] for row in macos_ffi._OPTIONAL_FN_SPECS}
+        assert optional == {s for s, owner in PRIVATE_SYMBOL_FILES.items() if owner == _BIND_FILE}
+
+    @pytest.mark.parametrize("present", [True, False])
+    def test_the_accessor_hands_over_the_bound_lookup_or_the_fallback(self, monkeypatch, present):
+        """``ax_window_id`` reaches the optional symbol only through the bind file's
+        accessor, so a macOS without the symbol reads as "no id", never a raise."""
+
+        def get_window(_window, out):
+            out._obj.value = 42
+            return macos_ffi.AX_ERR_SUCCESS
+
+        ax = SimpleNamespace(_AXUIElementGetWindow=get_window) if present else SimpleNamespace()
+        monkeypatch.setattr(macos_ffi, "_frameworks", lambda: SimpleNamespace(ax=ax))
+        assert (macos_ffi.ax_get_window_function() is get_window) is present
+        assert macos_ffi.ax_window_id(object()) == (42 if present else 0)
 
 
 class TestSkyClickIsLeftButtonOnly:

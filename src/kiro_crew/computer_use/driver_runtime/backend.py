@@ -672,7 +672,11 @@ class CuaBackend(ComputerUseBackend):
         refuse_launched: "Callable[[AppRef], str | None] | None" = None,
     ) -> DriverResult:
         def run() -> DriverResult:
-            refusal = floors.check_launch_query(query)
+            # ``service.launch_app`` has refused a path, a flag and a URL. The downloaded
+            # driver's own launch accepts a command line (see ``linux_apps``), so a query
+            # holding shell syntax is refused here too, although the launch below
+            # resolves through the in-tree catalog and never calls the driver's.
+            refusal = floors.check_launch_query(query, shell_syntax=True)
             if refusal:
                 return DriverResult(ok=False, text=refusal)
             fns = self._launch_functions()
@@ -822,6 +826,9 @@ class CuaBackend(ComputerUseBackend):
     # ── actions ──
 
     def _token(self, app: AppRef, rec: ElementRec) -> str:
+        # The element verbs take the model's walk ``budget`` and leave it unused: an
+        # index resolves to the token the shown walk minted, never through a re-walk
+        # that a different budget could number differently.
         with self._lock:
             entry = self._tokens.get((app.pid, app.window_id))
         if entry is None or entry[0] != self.supervisor.generation or rec.index not in entry[1]:
@@ -904,7 +911,14 @@ class CuaBackend(ComputerUseBackend):
         x, y, _w, _h, scale = frame
         return {"x": round((point[0] - x) * scale, 2), "y": round((point[1] - y) * scale, 2)}
 
-    def click(self, app: AppRef, rec: "ElementRec | None", req: ClickRequest) -> DriverResult:
+    def click(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        req: ClickRequest,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         def run() -> DriverResult:
             if req.method == CLICK_METHOD_SKY_CLICK:
                 return DriverResult(ok=False, text=ERR_SKY_CLICK)
@@ -960,7 +974,14 @@ class CuaBackend(ComputerUseBackend):
 
         return self._guard("drag", run)
 
-    def type_text(self, app: AppRef, rec: "ElementRec | None", text: str) -> DriverResult:
+    def type_text(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        text: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         def run() -> DriverResult:
             # ``tools._ELEMENT_REQUIRED_TOOLS`` refuses an indexless call first.
             assert rec is not None
@@ -988,7 +1009,14 @@ class CuaBackend(ComputerUseBackend):
             args["modifiers"] = mods
         return args
 
-    def press_key(self, app: AppRef, rec: "ElementRec | None", key: str) -> DriverResult:
+    def press_key(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        key: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         def run() -> DriverResult:
             assert rec is not None  # refused in ``tools`` first, as for type_text
             args = {"pid": app.pid, "element_token": self._token(app, rec), **self._key_args(key)}
@@ -996,14 +1024,29 @@ class CuaBackend(ComputerUseBackend):
 
         return self._guard("press_key", run)
 
-    def set_value(self, app: AppRef, rec: ElementRec, value: str) -> DriverResult:
+    def set_value(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        value: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         def run() -> DriverResult:
             args = {"pid": app.pid, "element_token": self._token(app, rec), "value": value}
             return self._act("value change", "set_value", args, element=True)
 
         return self._guard("set_value", run)
 
-    def scroll(self, app: AppRef, rec: ElementRec, direction: str, pages: float) -> DriverResult:
+    def scroll(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        direction: str,
+        pages: float,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         def run() -> DriverResult:
             args = {
                 "pid": app.pid,
@@ -1016,7 +1059,14 @@ class CuaBackend(ComputerUseBackend):
 
         return self._guard("scroll", run)
 
-    def perform_action(self, app: AppRef, rec: ElementRec, action: str) -> DriverResult:
+    def perform_action(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        action: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> DriverResult:
         def run() -> DriverResult:
             name = action.strip().lower()
             if name in _PRESS_ACTIONS:
