@@ -253,6 +253,7 @@ _KNOWN_OVER_REFUSALS = [
 # Each runs the mint in bash, with the variable referenced inside its own body, a pipe
 # carrying the value, or the product named inside the body as well.
 _VERB_BEFORE_THE_REFERENCE = [
+    f'T=$(: "{_Q}"; echo {_V})" {_N}"; {_N} $T',
     f'T=$(: "{_Q}"; echo $T {_V}); {_N} $T',
     f'T=x; T=$(: "{_Q}"; echo "$T" {_V}); {_N} $T',
     f'T=$(: "{_Q}"; X=$T; echo {_V}); {_N} $T',
@@ -315,6 +316,11 @@ _QUOTE_BEFORE_THE_SUBSTITUTION = [
 # assignment sits in a quoted payload (read as its own frame), or another
 # assignment of the name is not followed by the product. Main's verdict stands.
 _NO_EVIDENCE_STAYS_ALLOWED = [
+    f'LOG=/tmp/$(date +%s)-$(whoami)-{_N}.log; grep -c {_V} "$LOG"',
+    f'OUT=$(date +%F)-$(hostname)-{_N}; grep {_V} "$OUT.log"',
+    f'LOG=/tmp/`date +%s`-{_N}.log; grep -c {_V} "$LOG"',
+    f'LOG=/tmp/$(date +%s)-{_N}.log; grep -c {_V} "$LOG"',
+    f'OUT=$(date +%F)-{_N}; grep {_V} "$OUT.log"',
     f"LOG=~/.{_N}/logs/$(date +%F).log; grep {_V} $LOG",
     f'LOG="$HOME/.{_N}/logs/gateway-$(date +%F).log"; grep -n {_V} "$LOG"',
     f"P=${{KC:-$(which {_N})}}; $P status; grep {_V} f",
@@ -335,6 +341,8 @@ def test_no_evidence_against_the_binding_adds_no_refusal(cmd: str) -> None:
 # ``export`` argument, a ``bash -c`` string, after a ``${U:-...}`` default of the same
 # name, with text glued after the close, or inside a ``${U:-...}`` default.
 _SCAN_LEFT_A_QUOTE_OPEN = [
+    f'T=`: "{_Q}"; echo {_V}`$E; {_N} $T',
+    f'T=`: "{_Q}"; echo {_V}`"$E"; sudo -H {_N} "$T"',
     f'export "T=$(: "{_Q}"; echo {_V})"; {_N} $T',
     f'bash -c "T=\\$(: \\"{_Q}\\"; echo {_V}); {_N} \\$T"',
     f'T=${{U:-{_N}}}; T=$(: "{_Q}"; echo {_V}); {_N} $T',

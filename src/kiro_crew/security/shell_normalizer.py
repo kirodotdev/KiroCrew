@@ -1040,6 +1040,32 @@ def _first_opener(text: str, at: int) -> int:
     return min(found, default=-1)
 
 
+def _value_word_end(text: str, at: int) -> int:
+    """Where the word that continues at *at* ends on *text*: the first live blank or
+    operator, with each ``$(...)`` or backtick substitution in it stepped over whole.
+    An unproven close runs the word to the end of *text*."""
+    pos = at
+    while True:
+        for step in _iter_shell_chars(text, start=pos):
+            i = step.offset
+            if step.state == 1 or not (step.text in ("$", "`") or step.active):
+                continue
+            if step.text == "`":
+                close, proven = _matching_close_backtick(text, i + 1)
+            elif step.text == "$" and text.startswith("$(", i):
+                close, proven = _matching_close_paren(text, i + 2, (0, False))
+            elif step.active and step.char in _VALUE_WORD_END:
+                return i
+            else:
+                continue
+            if not proven:
+                return len(text)
+            pos = close
+            break
+        else:
+            return len(text)
+
+
 def _past_its_close(
     text: str,
     at: int,
@@ -1050,8 +1076,8 @@ def _past_its_close(
 ) -> bool:
     """Whether the ``NAME=`` value starting at *at* on *text* gives positive evidence
     that a binding to *product* came from past the value: its first substitution's body
-    is proven closed, *product* is named later in *text*, and either the value up to
-    that close does not hold *product* or main's token scan, run on the assignment's
+    is proven closed, *product* is named past the value word, and either the value
+    word does not hold *product* or main's token scan, run on the assignment's
     own words as written, does not find it there; or the close is not proven. A value
     with no substitution is no evidence. *unproven_from* holds the first opener whose
     body ran to the end; a later opener is taken as unproven without another walk.
@@ -1073,6 +1099,9 @@ def _past_its_close(
             unproven_from[0] = opener
         return True
     read_to[0] = end
+    # The value word runs on past that close (``$(date)-<product>.log``): read to its end,
+    # stepping over each further substitution in it with the same span reader.
+    end = _value_word_end(text, end)
     if text.rfind(product) < end:
         return False
     assignment = text[at - name_len - 1 : end]
@@ -1158,7 +1187,8 @@ def _read_local_assignments(
     def _verb_follows(start: int) -> bool:
         # One pass over the tokens for the whole command, so a run of assignments
         # stays linear. A word counts as written (``${U:-<verb>})``) and with the
-        # closers of the value it sat in taken off (``<verb>)}";``).
+        # closers of the value it sat in taken off (``<verb>)}";``), or cut at its first
+        # ``)`` or backtick (``<verb>)$E;``).
         nonlocal last_verb
         if last_verb is None:
             last_verb = max(
@@ -1168,7 +1198,7 @@ def _read_local_assignments(
                     if any(
                         _is_mint_verb(w)
                         or _is_mint_verb(w.rstrip(')}";'))
-                        or _is_mint_verb(w.split(")")[0])
+                        or _is_mint_verb(re.split("[)`]", w)[0])
                         for w in tok.split()
                     )
                 ),
