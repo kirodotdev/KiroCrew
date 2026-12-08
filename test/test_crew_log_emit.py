@@ -1111,7 +1111,8 @@ def test_every_slot_allocation_site_latches_the_predecessor_first():
     claim_call = re.compile(r"(?<!def )\b_slot_claim\(")
     allocations = [i for i, line in enumerate(lines) if "get_or_create(" in line]
     assert len(allocations) == 3, (
-        "chat_runner now allocates a slot's session at a different number of sites; "
+        "a slot's session is allocated at a number of sites other than the three (the "
+        "turn's claim, the background start's and the Kiro Workflows launch route's); "
         f"each one must latch the predecessor first: lines {[i + 1 for i in allocations]}"
     )
     window = 30

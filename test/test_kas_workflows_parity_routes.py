@@ -509,6 +509,7 @@ class _Sessions:
         self.claims: list[dict] = []
         self.released = 0
         self.removed: list[str] = []
+        self.forgot_unused_start: list[bool] = []
 
     async def get_or_create(self, key, **kwargs):
         """A claim answered as the session manager answers a speculative one.
@@ -534,6 +535,7 @@ class _Sessions:
 
     async def remove(self, key, *, forget_unused_start=False) -> None:
         self.removed.append(key)
+        self.forgot_unused_start.append(forget_unused_start)
         self.provider = None
 
     def allocation_requested_model(self, _key) -> str:
@@ -1379,10 +1381,10 @@ async def test_a_launch_into_a_chat_closed_while_its_session_starts_keeps_no_ses
         body = await resp.json()
 
     # Then: the launch is refused as naming no open chat, the session the claim
-    # registered was removed instead of given back, and no run started
+    # registered was removed with its resume pointer, not given back, and no run started
     assert resp.status == 400 and body["code"] == "invalid_slot"
     assert sessions.removed == ["dashboard:chat-1"] and sessions.released == 0
-    assert sessions.provider is None
+    assert sessions.provider is None and sessions.forgot_unused_start == [True]
     assert rt.calls == [] and chat.rows == [] and kas.audits == []
 
 
@@ -1412,14 +1414,14 @@ async def test_a_launch_whose_chat_changes_model_while_its_session_starts_keeps_
         body = await resp.json()
 
     # Then: the no-session refusal, the session the claim registered was removed
-    # instead of given back, and no run started
+    # with its resume pointer, not given back, and no run started
     assert (resp.status, body.get("code")) == (409, "kas_workflow_error"), body
     assert body["error"] == (
         "The workflow could not start: this chat has no running session. Send a message "
         "first, then start it again."
     )
     assert sessions.removed == ["dashboard:chat-1"] and sessions.released == 0
-    assert sessions.provider is None
+    assert sessions.provider is None and sessions.forgot_unused_start == [True]
     assert rt.calls == [] and chat.rows == [] and kas.audits == []
 
 
