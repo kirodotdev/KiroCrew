@@ -687,9 +687,12 @@ def _build_title_prompt(
     omits the language directive entirely (the default auto-language prompt). The
     directive is placed OUTSIDE the delimited transcript, so a message that
     quotes it cannot restate it as data. ``instructions`` say how the title
-    should read (see ``_title_call_settings``).
+    should read (see ``_title_call_settings``). The FIRST ``_TITLE_PROMPT_WINDOW``
+    conversational messages are read, filtered before the slice like the refresh
+    window, so a first turn's tool rows cannot push its answer out of the prompt.
     """
-    lines, truncated = _prompt_lines(messages[:_TITLE_PROMPT_WINDOW])
+    convo = [m for m in messages if m.get("role") in _TITLE_PROMPT_ROLES]
+    lines, truncated = _prompt_lines(convo[:_TITLE_PROMPT_WINDOW])
     if not lines:
         return None
     return first_title_prompt(
@@ -709,13 +712,16 @@ def _build_refresh_prompt(
 ) -> str | None:
     """Build the title REFRESH prompt (see ``maybe_refresh_title``).
 
-    Windows the LAST ``_TITLE_PROMPT_WINDOW`` messages where the initial
-    prompt takes the first window: a refresh exists to catch the topic the
-    session has drifted TO, and the recent tail is where that lives. Same
+    Windows the LAST ``_TITLE_PROMPT_WINDOW`` conversational messages where the
+    initial prompt takes the first window: a refresh exists to catch the topic
+    the session has drifted TO, and the recent tail is where that lives. The
+    roles are filtered BEFORE the slice, as "Regenerate title" does, so the
+    tool rows of a tool-heavy turn cannot window the conversation out. Same
     per-line bounds as the initial prompt, so a refresh call costs the same
     as an initial titling call.
     """
-    lines, truncated = _prompt_lines(messages[-_TITLE_PROMPT_WINDOW:])
+    convo = [m for m in messages if m.get("role") in _TITLE_PROMPT_ROLES]
+    lines, truncated = _prompt_lines(convo[-_TITLE_PROMPT_WINDOW:])
     if not lines:
         return None
     return refresh_prompt(
