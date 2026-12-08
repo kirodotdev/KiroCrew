@@ -2177,7 +2177,11 @@ than independent: a reload reconstructs it as `not user_paused and not
 auto_paused`. A job left disabled with `auto_paused` already cleared is stopped
 in memory but enabled on disk, so it would stay stopped until the next restart
 silently resumed it. A pause the user set is untouched — `user_paused` is never
-mutated by execution, and lifting it is the user's action.
+mutated by execution, and lifting it is the user's action. The result merge
+lands the lift the same way (`_apply_to_current_schedule`): when another writer
+saved the store during the run, the merge applies the record to the reloaded
+copy, which the pause still disables, so a recurring job whose pause the record
+lifted, and that no person paused, is re-enabled there too.
 
 A resume issued while a run of the job is in flight sticks. Each run records the
 `auto_paused` it started from (`CronJob.auto_paused_at_start`, runtime-only,

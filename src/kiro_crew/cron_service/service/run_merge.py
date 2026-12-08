@@ -128,10 +128,17 @@ def _apply_to_current_schedule(target: CronJob, record: CronJob) -> None:
     flush/merge race cannot lose or double it.
     """
     enabled, user_paused = target.enabled, target.user_paused
+    was_auto_paused = target.auto_paused
     apply_run_record(target, record)
     if target.schedule != record.schedule:
         target.user_paused = user_paused
         target.enabled = enabled and not target.auto_paused
+    lifted = was_auto_paused and not (target.auto_paused or target.user_paused)
+    if lifted and target.schedule.kind != "at":
+        # The run lifted the pause on its own object (``record_success``), but
+        # ``target`` can be a reloaded copy the pause still disables. Re-enable
+        # it as a reload derives it, or the job stays paused in memory only.
+        target.enabled = True
     # After the restore, so a pause the stored limit lifts re-enables the job.
     pause_at_current_limit(target, record)
 
