@@ -54,7 +54,6 @@
  1 connections/mint.py
  2 connections/warm_runtime/spec_body.py
  1 context_assembly/output_contract.py
- 3 cron_script_grants.py
  1 cron_service/run_residue.py
  1 cron_service/schedule.py
  1 dashboard/agent_admin/capabilities.py
