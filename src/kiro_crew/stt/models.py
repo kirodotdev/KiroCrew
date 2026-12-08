@@ -861,6 +861,20 @@ def _download_blocking(
             logger.debug("Could not remove staging file %s", staging, exc_info=True)
 
 
+class _Attempt:
+    """One download attempt's token, which a retry that joins the transfer renews.
+
+    Mutable because the transfer's callbacks outlive the caller that made them: a
+    retry that takes the transfer over gives it the newest token, so its progress
+    and result report again while any other orphaned transfer stays fenced out.
+    """
+
+    __slots__ = ("token",)
+
+    def __init__(self, token: int) -> None:
+        self.token = token
+
+
 class ModelStore:
     """Serialises model downloads and exposes their progress.
 
@@ -900,7 +914,7 @@ class ModelStore:
         #: caller's cancel and dropped when its thread ends. The thread outlives the
         #: cancelled caller and ``_lock`` does not, so a retry waits on this (see
         #: :meth:`_join_running_transfer`) instead of starting a second transfer.
-        self._transfers: dict[str, tuple[int, asyncio.Future[Path]]] = {}
+        self._transfers: dict[str, tuple[_Attempt, asyncio.Future[Path]]] = {}
         #: Each model's own last status, so a check that could not be shown is still
         #: readable by the caller that ran it (see :meth:`status_for`).
         self._by_model: dict[str, dict[str, object]] = {}
@@ -992,7 +1006,7 @@ class ModelStore:
             # wins the race with cancellation.
             with self._status_lock:
                 self._download_token += 1
-                token = self._download_token
+                attempt = _Attempt(self._download_token)
                 self._downloading = model.name
                 self._set_locked(step="downloading", model=model.name, total=model.size_bytes)
             # Set in the worker thread the instant the verified file lands, read by
@@ -1008,9 +1022,9 @@ class ModelStore:
                     # from the un-cancellable worker must not write "downloading"
                     # back over the end state the cancel set.
                     if (
-                        token == self._download_token
+                        attempt.token == self._download_token
                         and not completed
-                        and self._abandoned_token != token
+                        and self._abandoned_token != attempt.token
                     ):
                         self._set_locked(
                             step="downloading", model=model.name, done=done, total=total
@@ -1027,13 +1041,16 @@ class ModelStore:
                 nonlocal completed
                 with self._status_lock:
                     completed = True
-                    if token == self._download_token and self._abandoned_token == token:
+                    if (
+                        attempt.token == self._download_token
+                        and self._abandoned_token == attempt.token
+                    ):
                         self._set_locked(step="ready", model=model.name, total=model.size_bytes)
 
             transfer = asyncio.ensure_future(
                 asyncio.to_thread(_download_blocking, model, _progress, on_complete=_completed)
             )
-            self._transfers[model.name] = (token, transfer)
+            self._transfers[model.name] = (attempt, transfer)
 
             def _forget(done: asyncio.Future[Path]) -> None:
                 if self._transfers.get(model.name, (0, None))[1] is done:
@@ -1041,11 +1058,17 @@ class ModelStore:
                 # Retrieved here, since a cancelled caller does not await it.
                 if done.cancelled() or done.exception() is not None:
                     return
+                # Started here, where every landing passes, because the file can
+                # land after its caller was cancelled and before any retry joins.
+                self._start_decoder_autofetch()
                 # A caller that joined this transfer and was cancelled after
                 # ``_completed`` ran, but before this future was done, wrote
                 # "failed" over a landed model; this is the last word on it.
                 with self._status_lock:
-                    if token == self._download_token and self._abandoned_token == token:
+                    if (
+                        attempt.token == self._download_token
+                        and self._abandoned_token == attempt.token
+                    ):
                         self._set_locked(step="ready", model=model.name, total=model.size_bytes)
 
             transfer.add_done_callback(_forget)
@@ -1061,10 +1084,10 @@ class ModelStore:
                 # if it already completed, report "ready" (the file is installed);
                 # otherwise mark the attempt abandoned so a later _completed flips it.
                 with self._status_lock:
-                    if token != self._download_token:
+                    if attempt.token != self._download_token:
                         # A newer attempt already owns the display; leave it alone.
                         raise
-                    self._abandoned_token = token
+                    self._abandoned_token = attempt.token
                     if completed:
                         self._set_locked(step="ready", model=model.name, total=model.size_bytes)
                     else:
@@ -1075,40 +1098,42 @@ class ModelStore:
             except Exception as exc:
                 logger.warning("Whisper model %s download failed: %s", model.name, exc)
                 with self._status_lock:
-                    if token == self._download_token:
+                    if attempt.token == self._download_token:
                         self._set_locked(step="failed", model=model.name, error=str(exc))
                 return None
             finally:
                 with self._status_lock:
                     self._downloading = ""
             with self._status_lock:
-                if token == self._download_token:
+                if attempt.token == self._download_token:
                     self._set_locked(step="ready", model=model.name, total=model.size_bytes)
-            self._start_decoder_autofetch()
             return path
 
     async def _join_running_transfer(self, model: WhisperModel) -> None:
         """Wait for *model*'s transfer that a cancelled caller left running, if any.
 
-        While it waits, this caller stands in for the cancelled one: when that
-        attempt is still the latest, its progress reaches ``status`` again and the
-        settings page sees "downloading", not the cancel's "failed". The file it
+        While it waits, this caller takes the transfer over as the newest attempt:
+        its progress reaches ``status`` again and the settings page sees
+        "downloading", not the cancel's "failed", even when a later status write had
+        fenced the transfer out. Any other orphaned transfer keeps its old token and
+        stays fenced. The file it
         lands is then accepted by the re-check in :meth:`ensure`. Cancelled in turn,
         this hands the attempt back as abandoned, so its landing still reports.
         """
         entry = self._transfers.get(model.name)
         if entry is None:
             return
-        token, transfer = entry
+        attempt, transfer = entry
         if transfer.done() or transfer.get_loop() is not asyncio.get_running_loop():
             # A future of another event loop can never be awaited from this one.
             return
         with self._status_lock:
-            joined = token == self._download_token == self._abandoned_token
-            if joined:
-                self._abandoned_token = 0
-                self._downloading = model.name
-                self._set_locked(step="downloading", model=model.name, total=model.size_bytes)
+            # Only a cancelled caller leaves a transfer running past ``_lock``.
+            self._download_token += 1
+            attempt.token = token = self._download_token
+            self._abandoned_token = 0
+            self._downloading = model.name
+            self._set_locked(step="downloading", model=model.name, total=model.size_bytes)
         cancelled = False
         try:
             await asyncio.wait([transfer])
@@ -1116,24 +1141,19 @@ class ModelStore:
             cancelled = True
             raise
         finally:
-            if joined:
-                with self._status_lock:
-                    self._downloading = ""
-                    if token == self._download_token:
-                        # Written here, not left to the re-check: a cancel during
-                        # its hash of the landed file would leave "downloading".
-                        landed = (
-                            transfer.done()
-                            and not transfer.cancelled()
-                            and transfer.exception() is None
+            landed = transfer.done() and not transfer.cancelled() and transfer.exception() is None
+            with self._status_lock:
+                self._downloading = ""
+                if token == self._download_token:
+                    # Written here, not left to the re-check: a cancel during
+                    # its hash of the landed file would leave "downloading".
+                    if landed:
+                        self._set_locked(step="ready", model=model.name, total=model.size_bytes)
+                    elif cancelled:
+                        self._abandoned_token = token
+                        self._set_locked(
+                            step="failed", model=model.name, error="download cancelled"
                         )
-                        if landed:
-                            self._set_locked(step="ready", model=model.name, total=model.size_bytes)
-                        elif cancelled:
-                            self._abandoned_token = token
-                            self._set_locked(
-                                step="failed", model=model.name, error="download cancelled"
-                            )
 
     async def _accept_existing_or_refuse(self, model: WhisperModel) -> tuple[Path | None, bool]:
         """:meth:`_accept_existing`, with a load-time refusal reported instead of raised.

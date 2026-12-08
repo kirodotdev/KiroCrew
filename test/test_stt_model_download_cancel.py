@@ -318,6 +318,7 @@ def _gated_store(monkeypatch, loop):
         landed=False,
         fail=False,
         calls=0,
+        decoder_fetches=0,
         tick_status=None,
         transfer=None,
         retry=None,
@@ -356,7 +357,11 @@ def _gated_store(monkeypatch, loop):
         store._set(step="ready", model="base", total=100)  # as _accept_existing does
         return _PATH, False
 
+    def _decoder_fetch() -> None:
+        gate.decoder_fetches += 1
+
     monkeypatch.setattr(store, "_accept_existing_or_refuse", _on_disk)
+    monkeypatch.setattr(store, "_start_decoder_autofetch", _decoder_fetch)
     monkeypatch.setattr(models, "_download_blocking", _blocking_download)
     return store, gate
 
@@ -366,11 +371,12 @@ def _running_transfer(store):
     return getattr(store, "_transfers", {}).get("base", (0, None))[1]
 
 
-async def _cancel_then_park_a_retry(store, gate):
+async def _cancel_then_park_a_retry(store, gate, between=None):
     """Cancel the first caller, then start a retry and keep it once it has decided.
 
-    The retry runs from its first existence check to its first real suspension
-    before this wakes, so by then it has started a transfer or joined the first.
+    *between*, if given, runs after the cancel and before the retry. The retry runs
+    from its first existence check to its first real suspension before this wakes,
+    so by then it has started a transfer or joined the first.
     """
     model = SimpleNamespace(name="base", size_bytes=100)
     first = asyncio.create_task(store.ensure(model))
@@ -379,6 +385,8 @@ async def _cancel_then_park_a_retry(store, gate):
     first.cancel()
     with pytest.raises(asyncio.CancelledError):
         await first
+    if between is not None:
+        between()
     gate.retrying = True
     gate.retry = asyncio.create_task(store.ensure(model))
     await asyncio.wait_for(gate.checked.wait(), 30)
@@ -412,6 +420,34 @@ async def test_a_retry_after_a_cancel_joins_the_running_transfer(monkeypatch) ->
     assert gate.tick_status["step"] == "downloading"
     assert gate.tick_status["downloaded_bytes"] == 50
     assert store.status["step"] == "ready"
+    assert gate.decoder_fetches == 1
+
+
+@pytest.mark.asyncio
+async def test_a_retry_joins_a_transfer_that_a_later_status_write_fenced_out(
+    monkeypatch,
+) -> None:
+    store, gate = _gated_store(monkeypatch, asyncio.get_running_loop())
+
+    def _other_model_on_disk() -> None:
+        store._set(step="ready", model="small", total=200)
+
+    try:
+        await _cancel_then_park_a_retry(store, gate, between=_other_model_on_disk)
+        assert store.status["step"] == "downloading"
+        assert store.status["model"] == "base"
+        gate.release.set()
+        path = await asyncio.wait_for(gate.retry, 30)
+    finally:
+        await _settle(gate)
+    assert gate.calls == 1
+    assert path == _PATH
+    assert gate.tick_status["step"] == "downloading"
+    assert gate.tick_status["model"] == "base"
+    assert gate.tick_status["downloaded_bytes"] == 50
+    assert store.status["step"] == "ready"
+    assert store.status["model"] == "base"
+    assert gate.decoder_fetches == 1
 
 
 @pytest.mark.asyncio
@@ -427,6 +463,7 @@ async def test_a_retry_after_a_cancelled_transfer_fails_starts_a_new_one(monkeyp
     assert gate.calls == 2
     assert path == _PATH
     assert store.status["step"] == "ready"
+    assert gate.decoder_fetches == 1
 
 
 @pytest.mark.asyncio
@@ -443,6 +480,7 @@ async def test_a_cancelled_retry_hands_the_transfer_back(monkeypatch) -> None:
         await _settle(gate)
     assert gate.calls == 1
     assert store.status["step"] == "ready"
+    assert gate.decoder_fetches == 1
 
 
 @pytest.mark.asyncio
@@ -461,6 +499,7 @@ async def test_a_retry_cancelled_between_landing_and_return_reports_ready(monkey
     assert gate.calls == 1
     assert store.status["step"] == "ready"
     assert _running_transfer(store) is None
+    assert gate.decoder_fetches == 1
 
 
 @pytest.mark.asyncio
@@ -480,3 +519,23 @@ async def test_a_retry_cancelled_while_checking_the_landed_file_reports_ready(
         await _settle(gate)
     assert gate.calls == 1
     assert store.status["step"] == "ready"
+    assert gate.decoder_fetches == 1
+
+
+@pytest.mark.asyncio
+async def test_an_orphaned_transfer_that_lands_with_no_retry_starts_the_decoder_fetch(
+    monkeypatch,
+) -> None:
+    store, gate = _gated_store(monkeypatch, asyncio.get_running_loop())
+    first = asyncio.create_task(store.ensure(SimpleNamespace(name="base", size_bytes=100)))
+    try:
+        await asyncio.wait_for(gate.started.wait(), 30)
+        gate.transfer = _running_transfer(store)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert gate.decoder_fetches == 0
+    finally:
+        await _settle(gate)
+    assert store.status["step"] == "ready"
+    assert gate.decoder_fetches == 1
