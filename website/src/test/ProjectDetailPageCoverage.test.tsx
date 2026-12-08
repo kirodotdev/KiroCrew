@@ -345,6 +345,7 @@ describe('ProjectDetailPage approve and reject', () => {
     const onRefresh = vi.fn()
     renderWithProviders(<ProjectDetailPage run={runningRun()} onRefresh={onRefresh} />)
     await waitFor(() => expect(dag()).toHaveAttribute('data-approvals', '1'), { timeout: 5_000 })
+    expect(document.body.textContent).toContain('Approval required: Task 1 "Setup" is waiting for your decision')
     fireEvent.click(screen.getByRole('button', { name: 'dag-ok-1' }))
     await waitFor(() => expect(api.decideApproval).toHaveBeenCalledWith({ origin: 'coordinator', id: gateId(1), slot: '', instance: 'inst-1' }, 'approve'), { timeout: 5_000 })
     await waitFor(() => expect(onRefresh).toHaveBeenCalled(), { timeout: 5_000 })
@@ -416,7 +417,7 @@ describe('ProjectDetailPage approve and reject', () => {
     renderWithProviders(<ProjectDetailPage run={runningRun()} />)
     // The DAG draws Approve/Reject only for a node in this map.
     await waitFor(() => expect(dag()).toHaveAttribute('data-approvals', '2'), { timeout: 5_000 })
-    expect(screen.queryByText(i18nT('pages.projectDetailPage.task_is_waiting_for_your_decision', { index: 1, title: 'Setup' }))).toBeNull()
+    expect(document.body.textContent).not.toContain('Task 1 "Setup" is waiting for your decision')
     fireEvent.click(screen.getByRole('button', { name: 'pick-1' }))
     await screen.findByTestId('task-panel', undefined, { timeout: 5_000 })
     expect(screen.queryByRole('button', { name: 'panel-approve' })).toBeNull()

@@ -16,6 +16,19 @@ import { i18next } from '../i18n/all'
 const SRC = path.resolve(__dirname, '..')
 const LANGS = ['de', 'es', 'fr', 'it', 'pt', 'ru', 'ja', 'ko', 'zh-CN', 'hi', 'bn']
 
+/** Artifact and project page sentences once glued around their bold text (#48987). */
+const BOLD_SENTENCES: Array<[string, string, string[]]> = [
+  ['pages.artifactDeployPage.authenticate_to_aws_in_your_terminal', 'pages/ArtifactDeployPage.tsx', ['<b>', '</b>']],
+  ['pages.artifactDeployPage.enter_profile_then_save_and_verify', 'pages/ArtifactDeployPage.tsx', ['<b>', '</b>']],
+  ['pages.artifactDeployPage.confirm_gate_audit_detail', 'pages/ArtifactDeployPage.tsx', ['<b>', '</b>', '<recall/>', '<destroy/>']],
+  ['pages.artifactDetailPage.forked_from_owner_artifact', 'pages/ArtifactDetailPage.tsx', ['<owner/>']],
+  ['pages.artifactDetailPage.forked_from_owner_artifact_on', 'pages/ArtifactDetailPage.tsx', ['<owner/>', '<date/>']],
+  ['pages.artifactDetailPage.cron_regenerates_this_artifact', 'pages/ArtifactDetailPageBody.tsx', ['<strong>', '</strong>']],
+  ['pages.artifactDetailPage.tip_anchor_or_use_comments_panel', 'pages/ArtifactDetailPageBody.tsx', ['<strong>', '</strong>']],
+  ['pages.artifactDetailPage.tip_use_comments_panel_or_agent_chat', 'pages/ArtifactDetailPageBody.tsx', ['<strong>', '</strong>']],
+  ['pages.projectDetailPage.approval_required_task_waiting', 'pages/ProjectDetailPage.tsx', ['<strong>', '</strong>', '<taskTitle/>']],
+]
+
 /** Each new message, its source file, and the elements it must carry. */
 const MESSAGES: Array<[string, string, string[]]> = [
   ['components.mcpCustomServerModal.paste_config_hint', 'components/McpCustomServerModal.tsx', ['<servers/>', '<map/>', '<command/>', '<args/>', '<env/>', '<url/>', '<headers/>']],
@@ -27,6 +40,7 @@ const MESSAGES: Array<[string, string, string[]]> = [
   ['pages.artifactDeployPage.bucket_created_private', 'pages/ArtifactDeployPage.tsx', ['<ownership/>', '<b>', '</b>', '<arn/>']],
   ['pages.artifactDeployPage.content_scanned_before_upload', 'pages/ArtifactDeployPage.tsx', ['<aws/>', '<ssh/>']],
   ['pages.artifactDeployPage.writes_only_region_via_command', 'pages/ArtifactDeployPage.tsx', ['<cmd/>']],
+  ...BOLD_SENTENCES,
   ['pages.projectsPage.yaml_workflows_hard_dag', 'pages/ProjectsPage.tsx', ['<field/>']],
   ['pages.overview.promptsTab.invoke_prompts_in_chat', 'pages/overview/PromptsTab.tsx', ['<sop/>', '<get/>']],
   ['pages.settings.instancesPanel.disabled_restart_to_tear_down_tunnels', 'pages/settings/RemoteCrewPanel.tsx', ['<cmd/>']],
@@ -93,6 +107,13 @@ describe('sentences around inline code are whole messages', () => {
     for (const [piece, file] of [
       ['refusal_fallback_same_model_note', 'pages/settings/ChatPanel.tsx'],
       ['share_risk', 'pages/settings/McpManagement.tsx'],
+      ['in_your_terminal_kirocrew_never_sees_your_keys_p', 'pages/ArtifactDeployPage.tsx'],
+      ['deploy_recall_destroy_each_require_explicit_conf', 'pages/ArtifactDeployPage.tsx'],
+      ['artifactDetailPage.s_artifact', 'pages/ArtifactDetailPage.tsx'],
+      ['this_artifact_is_regenerated_by_a_cron_job_your', 'pages/ArtifactDetailPageBody.tsx'],
+      ['panel_to_add_one', 'pages/ArtifactDetailPageBody.tsx'],
+      ['to_chat_with_the_agent', 'pages/ArtifactDetailPageBody.tsx'],
+      ['task_is_waiting_for_your_decision', 'pages/ProjectDetailPage.tsx'],
       ['requires_a_public_https_url', 'pages/settings/TeamsPanel.tsx'],
       ['to_fully_tear_down_any_tunnels_still_running_fro', 'pages/settings/InstancesPanel.tsx'],
       ['is_installed_somewhere_non_standard_on_the_remot', 'pages/settings/InstanceFormFields.tsx'],
@@ -105,6 +126,14 @@ describe('sentences around inline code are whole messages', () => {
     for (const [key, file] of MESSAGES) {
       const src = fs.readFileSync(path.join(SRC, file), 'utf8')
       expect(src, `${file} ${key}`).toContain(`i18nKey="${key}"`)
+    }
+  })
+
+  it('puts no ASCII space between full-width text around the bold parts (#48987)', () => {
+    // A tag between two full-width runs still renders them side by side.
+    const spaced = /[^\x00-\x7f](<[^>]+>)*\s+(<[^>]+>)*[^\x00-\x7f]/
+    for (const [key] of BOLD_SENTENCES) {
+      for (const lng of ['ja', 'zh-CN']) expect(t(lng, key), `${lng} ${key}`).not.toMatch(spaced)
     }
   })
 })

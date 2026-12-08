@@ -28,6 +28,7 @@ import { filterCommentsForForward } from '../lib/commentFilter'
 import { writePrefill } from '../utils/navIntent'
 import type { Artifact, ArtifactComment, CommentAnchor } from '../types'
 
+import { Trans } from 'react-i18next'
 import { i18nT } from '../i18n/t'
 import { fmtDate, toDate } from '../i18n/format'
 import { errMessage } from '../utils/thunkError'
@@ -670,6 +671,7 @@ function UpstreamSyncBanner({ artifact, busy = false, onPulled, onBeforeMutate, 
   // rendering a clickable link so a malicious provider can't smuggle a
   // javascript:/file: URL into "View remote".
   const upstreamUrl = safeHttpUrl(fm?.upstream_url || pub?.view_url || '')
+  const forkOwner = <strong>{fm?.upstream_owner || i18nT('pages.artifactDetailPage.unknown_fork_owner')}</strong>
   return (
     <div className={`mb-3 flex items-center gap-2 px-3 py-2 rounded-md border text-[13px] ${tone.wrap}`}>
       {fm ? (
@@ -679,10 +681,14 @@ function UpstreamSyncBanner({ artifact, busy = false, onPulled, onBeforeMutate, 
       )}
       <span className="flex-1">
         {fm ? (
-          <>
-            {i18nT('pages.artifactDetailPage.forked_from')} <strong>{fm.upstream_owner || 'someone'}</strong>{i18nT('pages.artifactDetailPage.s_artifact')}
-            {fm.forked_at ? ` on ${fm.forked_at.slice(0, 10)}` : ''}
-          </>
+          fm.forked_at ? (
+            <Trans
+              i18nKey="pages.artifactDetailPage.forked_from_owner_artifact_on"
+              components={{ owner: forkOwner, date: <>{fm.forked_at.slice(0, 10)}</> }}
+            />
+          ) : (
+            <Trans i18nKey="pages.artifactDetailPage.forked_from_owner_artifact" components={{ owner: forkOwner }} />
+          )
         ) : (
           <>{i18nT('pages.artifactDetailPage.published_artifact')}</>
         )}

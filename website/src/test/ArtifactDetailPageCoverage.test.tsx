@@ -1714,8 +1714,9 @@ describe('ArtifactDetailPage — upstream sync banner', () => {
     await mount(mkArtifact({ fork_metadata: forkMetadata }))
     const link = await screen.findByRole('link', { name: /View remote/i })
     expect(link).toHaveAttribute('href', forkMetadata.upstream_url)
-    expect(within(screen.getByText(/Forked from/).closest('span') as HTMLElement)
-      .getByText('someone')).toBeInTheDocument()
+    const banner = screen.getByText(/Forked from/).closest('span') as HTMLElement
+    expect(within(banner).getByText('someone')).toBeInTheDocument()
+    expect(banner.textContent).toContain("Forked from someone's artifact on 2026-06-01")
   })
 })
 

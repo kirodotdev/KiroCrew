@@ -23,6 +23,7 @@ import { coordinatorTarget } from '../types/approvalTarget';
 import { useConfirm } from '../components/ConfirmDialog';
 import { useGuardedLeave, usePublishNavigationStake, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard';
 
+import { Trans } from 'react-i18next';
 import { i18nT } from '../i18n/t'
 type Tab = 'idea' | 'tasks';
 type ViewMode = 'dag' | 'phased';
@@ -361,7 +362,7 @@ export default function ProjectDetailPage({ run, onRetry, onRefresh, onDirtyChan
           return (
             <div className="mx-4 mt-2 px-4 py-2.5 bg-[#eab308]/10 border border-[#eab308]/40 rounded-md flex items-center gap-3 text-[13px] shrink-0">
               <span className="text-[#eab308]"><AlertTriangle size={16} /></span>
-              <span className="text-[#eab308]/90 flex-1"><strong>{i18nT('pages.projectDetailPage.approval_required')}</strong> {i18nT('pages.projectDetailPage.task_is_waiting_for_your_decision', { index: t.index, title: t.title })}</span>
+              <span className="text-[#eab308]/90 flex-1"><Trans i18nKey="pages.projectDetailPage.approval_required_task_waiting" values={{ index: t.index }} components={{ strong: <strong />, taskTitle: <>{t.title}</> }} /></span>
               <button onClick={() => setSelectedTask(t.index)} className="px-3 py-1 bg-[#eab308] hover:bg-[#ca8a04] text-black text-[13px] rounded font-medium cursor-pointer border-none transition-all">{i18nT('pages.projectDetailPage.go_to_task')}</button>
             </div>
           );
