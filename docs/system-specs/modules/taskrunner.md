@@ -442,7 +442,7 @@ class Task:
     result: str = ""  # updated during streaming (partial results visible)
     verification: str = ""  # VerificationStatus value; "" until a verdict exists (see Test verification)
     resume_hint: str = ""  # "resume, do not restart" after a death that may have run the prompt
-    superseded: bool = False  # a revised plan replaced it; execute_plan never resets it
+    superseded: bool = False  # a revised plan replaced it; execute_plan and retry_from_task never reset it
     requires_approval: bool = False
     force_approval: bool = False  # blocks even in YOLO mode
     status_file: str = ""  # where the step reports its own outcome (see Declared step status)
@@ -505,7 +505,7 @@ one that ended on a tool result: each prompt of the step streams through
 - `_tasks` cleaned in `finally` block (no leaks)
 - `start_background()` and `execute_plan()` enforce `_MAX_CONCURRENT_TASKS` before changing run state, so rejected admission cannot leave a partially started run. With a task admission attached (below) the guard is skipped: the lane meters the steps, so an over-limit run queues instead of being refused.
 - Replanned steps also reset sessions after execution (no leaks in `_try_replan`)
-- Installing a revised plan marks every failed step (a parallel group can fail more than the one handed to `_try_replan`) and the original plan's steps that never started `superseded` (the latter also `PENDING` → `SKIPPED`); `execute_plan` never resets a superseded step, so a later resume runs only the revised plan. The failed step keeps `FAILED` and its error; `superseded` is persisted in `runs.json`
+- Installing a revised plan marks every failed step (a parallel group can fail more than the one handed to `_try_replan`) and the original plan's steps that never started `superseded` (the latter also `PENDING` → `SKIPPED`); `execute_plan` never resets a superseded step, so a later resume runs only the revised plan. The failed step keeps `FAILED` and its error, and the review chat (`to-chat`) still lists it but reads the run's outcome only from the steps that were not superseded; `superseded` is persisted in `runs.json`
 
 ## Durable task queue (`taskq.adapters.runner`)
 

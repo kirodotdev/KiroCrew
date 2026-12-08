@@ -83,8 +83,19 @@ def _swap(token, **part):
         lambda t: _swap(t, process="other"),
         lambda t: _swap(t, exempt="00000000"),
         lambda t: _swap(t, removals=str(int(t.rsplit(".", 3)[1]) + 5)),
+        lambda t: _swap(t, removals="\u00b2"),
+        lambda t: _swap(t, removals="9" * 5000),
     ],
-    ids=["empty", "malformed", "build", "process", "exemptions", "ahead"],
+    ids=[
+        "empty",
+        "malformed",
+        "build",
+        "process",
+        "exemptions",
+        "ahead",
+        "non-ascii-digit",
+        "too-long",
+    ],
 )
 @pytest.mark.asyncio
 async def test_a_token_the_route_cannot_answer_gets_null(env, spoil):

@@ -3074,7 +3074,13 @@ selection composer, the comments sidebar's own boxes (add, reply, in-place
 edit), which report through `CommentsSidebar`'s `onDraftDirtyChange`, and the
 floating thread popover's reply and edit boxes, which report the same way through
 `CommentThreadPopover`'s; a confirmed discard closes the popover, and answering the
-prompt is not an outside click that dismisses it. A
+prompt is not an outside click that dismisses it. These boxes close only once
+the write lands: the host's add, reply and edit callbacks return a promise of
+whether it did, and a refused write keeps the typed text in its box beside the
+failure notice. Each box has one write on the wire at a time and holds its text
+read-only until that write answers, its send button spinning and marked busy
+at full strength rather than dimmed, and a write that lands after its box was
+cancelled never closes a box opened since. A
 confirmed discard takes effect at once: the sidebar's boxes reset (its
 `discardSignal`) and the selection toolbar remounts, closing its box. So after a
 new session is created, any draft still present was typed since, and the

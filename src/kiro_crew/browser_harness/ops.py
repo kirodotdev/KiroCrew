@@ -281,6 +281,12 @@ class OpContext:
     #: the card). Such an upload sends nothing under the strict sandbox's hidden
     #: folders and re-reads the tab's host right before the files go.
     upload_grant_host: str = ""
+    #: Whether this ``upload`` runs with no card for any reason (an act site grant,
+    #: or a chat that trusts all tools or that YOLO reaches): it then sends nothing
+    #: under the strict sandbox's hidden folders and answers ``needs_card`` instead.
+    #: The one flag the op reads for that; ``upload_grant_host`` only names the host
+    #: to re-check.
+    upload_strict: bool = False
     #: The files an ``upload`` card expanded its entries to and the person allowed
     #: (``upload.preview``'s groups and skip count), or ``None``. When set, the op
     #: sends exactly these and never expands the entries again, so a file added to a

@@ -482,8 +482,8 @@ def _mounts_whole(descriptor: Mapping[str, Any], name: str) -> bool:
     """Whether projected *descriptor* reaches server *name* with none of its tools held back.
 
     Its ``tools`` is ``"*"``, holds ``"*"`` or ``@<name>``, and no ``excludedTools``
-    entry could cover a tool of it: ``@<name>``, ``@<name>/<tool>`` (a
-    ``disabledTools`` entry lands there), ``@mcp``, ``@powers`` or any glob.
+    entry may match a tool of it (:func:`_may_cover`); a ``disabledTools`` entry
+    lands there as ``@<name>/<tool>``.
     """
     tools = descriptor.get("tools")
     named = tools == "*" or (isinstance(tools, list) and ("*" in tools or f"@{name}" in tools))
@@ -494,12 +494,21 @@ def _mounts_whole(descriptor: Mapping[str, Any], name: str) -> bool:
 
 
 def _may_cover(ref: Any, name: str) -> bool:
-    """Whether ``excludedTools`` entry *ref* may exclude a tool of server *name*."""
+    """Whether ``excludedTools`` entry *ref* may exclude a tool of server *name*.
+
+    The engine matches it, with ``*`` and ``?`` as the only wildcards, against a
+    tool's id ``mcp_<server>_<tool>`` and its tags ``@<name>/<tool>``, ``@<name>``
+    and ``@mcp``. Any ``mcp_`` id counts, as the engine rewrites the name in it:
+    ``shell*`` and ``@powers`` match none of them, ``mcp_*`` and ``*delete*`` may.
+    """
     if not isinstance(ref, str):
         return False
-    if "*" in ref or "?" in ref:
-        return True
-    return ref.startswith("@") and ref[1:].split("/", 1)[0] in (name, "mcp", "powers")
+    head = ref.split("*", 1)[0].split("?", 1)[0]
+    if head == ref:
+        return ref in (f"@{name}", "@mcp") or ref.startswith((f"@{name}/", "mcp_"))
+    return "@mcp".startswith(head) or any(
+        form.startswith(head) or head.startswith(form) for form in (f"@{name}/", "mcp_")
+    )
 
 
 def is_moved_user_element(element: Any) -> bool:

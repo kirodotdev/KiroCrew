@@ -574,7 +574,8 @@ TEMPLATE_CHECK = ROOT / ".github" / "scripts" / "pr-description-check.sh"
 TEMPLATE_BODY = (
     "## Problem / Motivation\n\n**Goal:** send once.\n\n## Why it matters\n\nx\n\n"
     "## Not a goal\n\nx\n\n## What changed\n\nchat/send.py sends once. security.py "
-    "allows it. .github is weakened.\n\n## Tests\n\nx\n"
+    "allows it. .github is weakened.\n\n## Tests\n\nx\n\n"
+    "## Real-machine verification\n\nN/A -- the diff runs nothing.\n"
 )
 
 

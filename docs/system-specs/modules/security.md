@@ -2520,15 +2520,16 @@ Security properties:
   The owner opened them
   (`docs/decisions/2026-11-19-the-browser-tool-runs-harness-js-cdp-and-http-get.md`;
   see [browser](browser.md), "The tool" and Security). They are acting ops, approved
-  on a card every call (the owner's ruling "改成这三个每次都弹卡"), except `js` on a
-  person's chat that trusts all tools or that YOLO reaches, or in the current tab of
-  a site that chat holds an `act` grant for, never in a Dashboard card's turn (`docs/decisions/2026-11-25-browser-js-runs-with-no-card-under-yolo-trust-or-site-trust.md`). The op route opens
+  on a card every call (the owner's ruling "改成这三个每次都弹卡"), except on a
+  person's chat that trusts all tools or that YOLO reaches (`docs/decisions/2026-12-07-browser-steps-need-no-card-under-yolo-or-trust-all-tools.md`), and
+  `js` also in the current tab of a site that chat holds an `act` grant for, never
+  in a Dashboard card's turn (`docs/decisions/2026-11-25-browser-js-runs-with-no-card-under-yolo-trust-or-site-trust.md`). The op route opens
   that card itself, an Allow / Deny agent ask bound to the call's digest and spent
   by one run (`dashboard/handlers/browser_card_ask.py`), because the default spec's
   `@kirocrew-core` grant in `allowedTools` means the host raises no permission
-  request for a `browser` call. For `cdp` and `http_get` no site grant, "Trust all
-  tools", trust-reads, YOLO, trusted pattern or app `browserSites` grant answers it,
-  and for `js` only those exceptions do, since every call
+  request for a `browser` call. For `cdp` and `http_get` no site grant, trust-reads,
+  trusted pattern or app `browserSites` grant answers it, and only those exceptions
+  do, since every call
   reaches that route whatever let the tool call through; the card shows the whole
   call, and a session with nobody to ask refuses it.
   Behind `capabilities.browse`; a
