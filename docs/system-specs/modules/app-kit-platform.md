@@ -16478,15 +16478,26 @@ uninstalling it or an update that drops the tool stops the next call. A Disconne
 which takes every app's `<slug>/...` entries out of its approved set, so a later Connect
 asks the owner again. It tries every app and raises `ApprovalWithdrawalFailed` naming the
 apps whose set could not be rewritten; any failure there refuses the Disconnect with 502
-`app_approvals_not_withdrawn` before anything is removed. Phase 1 has no control to
+`app_approvals_not_withdrawn` before anything is removed. More generally an approval lives
+only as long as the grant it was given for: `crew_oauth.end_grant(slug)` runs that same
+withdrawal first in every `TokenStore` method that deletes or replaces a grant (`replace`,
+`delete`, `delete_if`), so an expired grant that cannot be renewed, a client the vendor
+dropped (`invalid_client`) and a new sign-in over a held one end the approvals too, and a
+withdrawal that cannot be confirmed leaves the grant unchanged
+(`CrewOAuthError("app_approvals_not_withdrawn")`). A refresh that rotates the same grant
+(`commit`) is not an end. A new sign-in to the same account also asks again (a stated
+limit). `test_connection_grant_ends.py` fails when any other code writes or deletes a grant
+entry. Phase 1 has no control to
 withdraw one tool alone: `connection_call_grants.app_connection_calls(app)` is the one reader, read fresh per call,
 empty unless the app is enabled, `third_party_ceiling_closed` admits it and the live
 manifest still declares the entry.
 
-**Callers.** The two the Kiro call route admits (`apps/app_call_callers.app_call_caller`):
-an app token whose verified claim is exactly `{name}` and that did not come through the
-internal secret, or the host owner's own dashboard session; anything else is 403
-`forbidden`.
+**Callers.** One: an app token whose verified claim is exactly `{name}` and that did not
+come through the internal secret (`apps/app_call_callers.app_call_caller` answering
+`backend`). The host owner's own dashboard session is refused too, narrowing the RFC's
+"the app's token or the dashboard owner": an app's page runs in that session, so admitting
+it would let one app's page call another app's approved tools under that app's name.
+Anything else is 403 `forbidden`.
 
 - `POST /api/apps/{name}/connections/{slug}/call` (`apps/connection_call_routes.py`):
   `{"tool": "<name>", "arguments": {...}}` in, the tool's `CallToolResult` (`content`,
@@ -16519,12 +16530,22 @@ JSON-RPC 502 `connection_bad_reply`. A tool's own `isError: true` is a 200. Vend
 annotations are never an authorization input.
 
 **The token stays in the gateway.** It is in no answer, error body, log line or audit row.
-The token the call sent is replaced in a vendor message, the credential redactor runs over
-the whole text, then it is cut to 300 characters (a registered redaction sink). One log line
-per call names app, connection, tool, status, duration and byte counts; one SEL row
-(`connection_call`, `connection_calls.audit_connection_call`) names the caller kind, app,
-connection, tool and grant entry; a refused caller and a refused approval write `denied`
-rows, and a value that is not a valid name is recorded as `<invalid>`. Not built here (RFC
+`call_connection_tool` is the single exit for the route and `ctx.connection_call`: every
+value leaving it (the result, the error message, the vendor's `upstream` text) passes one
+redaction, `_redact_sent`, which replaces every token the call sent (the first and a renewed
+one) in every string of the value; vendor error text also passes the credential redactor
+before it is cut to 300 characters (a registered redaction sink). The error is raised outside
+the handlers, so the original error, whose frames hold the token, is not attached; an
+unexpected error leaves as 500 `connection_call_internal_error` naming only its type. A hook
+runs in the gateway process (SEC-012), so `ctx.connection_call` is a convenience, not a
+boundary: the boundary is the backend route. Every way out of a call writes exactly one SEL
+row (`connection_call`, `connection_calls.audit_connection_call`): `success`; `denied` for a
+refusal before the session; `error` with the code for a `ConnectionCallError`, a timeout
+marked "outcome unknown"; `cancelled`, "outcome unknown"; `error` with the type name for
+anything else. A row that cannot be written is logged at error level. One log line per call
+names app, connection, tool, status, duration and byte counts; a refused caller and a
+refused approval write `denied` rows, and a value that is not a valid name is recorded as
+`<invalid>`. Not built here (RFC
 Phases 2 and 3): the status call and SDK helpers, and an App Kit example.
 
 Writers: `apps/connection_call_grants.py`, `apps/connection_calls.py`,

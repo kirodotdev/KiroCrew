@@ -1025,7 +1025,7 @@ export default function TrustAppModal({
               </div>
               <div className="flex flex-wrap gap-1">
                 {connectionCalls.map(e => (
-                  <code key={e} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{connectionCallLabel(e)}</code>
+                  <code key={e} className="max-w-full break-words bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{connectionCallLabel(e)}</code>
                 ))}
               </div>
               <p className="text-text leading-relaxed">{i18nT('components.appstore.trustAppModal.connection_calls_note_standing')}</p>

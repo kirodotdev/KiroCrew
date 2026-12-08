@@ -346,7 +346,8 @@ Name each tool on each Connection in the manifest:
 Installing approves none of them: the trust prompt lists each `<connection>/<tool>` entry,
 and the owner approves them on the app's detail page. An approval is standing: an approved
 tool runs without a prompt, a tool that changes data included, until the app is turned
-off or uninstalled, or the owner disconnects the Connection, which withdraws the approval.
+off or uninstalled, or the Connection's sign-in ends (a Disconnect, an expired sign-in that
+cannot be renewed, or a new sign-in), which withdraws the approval.
 An update that adds a tool holds it there; the approved ones keep working.
 
 From your backend, with your app token (no `permissions.api` entry is needed):
@@ -366,13 +367,14 @@ result = await ctx.connection_call("atlassian", "getJiraIssue", {"issueIdOrKey":
 ```
 
 It raises `ConnectionCallError` with the same `code`, `message` and `status` as the route.
+Only your backend's own app token may call the route.
 The gateway checks the arguments against the tool's own `inputSchema` before it sends
 anything, and treats a vendor result as untrusted data: mark it so if you hand it to an
 agent.
 
 | `code` | Status | When |
 |---|---|---|
-| `forbidden` | 403 | Not your app's own token and not the owner |
+| `forbidden` | 403 | Not your app's own token (the owner's dashboard session is refused too) |
 | `app_disabled` | 403 | The app is off |
 | `unknown_connection_call` | 404 | Your manifest does not declare the entry |
 | `connection_call_not_approved` | 403 | Declared, not approved yet |

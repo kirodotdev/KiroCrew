@@ -338,8 +338,8 @@ export function ConnectionCallsBox({ grant }: { grant?: { approved: string[]; st
           <span>{i18nT('pages.appDetailPage.connection_calls_card_heading')}</span>
           <div className="flex flex-wrap gap-1">
             {entries.map(e => (
-              <code key={e} data-testid={`connection-call-${e}`} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">
-                {connectionCallLabel(e)}{grant?.staged.includes(e) && <span className="ml-1 text-warn">· {i18nT('pages.appDetailPage.grant_not_approved')}</span>}
+              <code key={e} data-testid={`connection-call-${e}`} className="max-w-full break-words bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">
+                {connectionCallLabel(e)}{grant?.staged.includes(e) && <span className="block text-warn">{i18nT('pages.appDetailPage.grant_not_approved')}</span>}
               </code>
             ))}
           </div>

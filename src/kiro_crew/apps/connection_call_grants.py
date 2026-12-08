@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -319,6 +320,10 @@ def revoke_connection(slug: str) -> list[str]:
             failed.append(name)
     if failed:
         raise ApprovalWithdrawalFailed(failed)
+    # The tool list read with the ended grant is not reused with the next one.
+    calls = sys.modules.get("kiro_crew.apps.connection_calls")
+    if calls is not None:
+        calls._tools_cache.pop(slug, None)
     return revoked
 
 

@@ -240,7 +240,7 @@ def test_a_disconnect_withdraws_only_that_connections_entries(tmp_path: Path) ->
 def test_a_withdrawal_that_fails_for_one_app_raises_after_withdrawing_the_rest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from kiro_crew.apps import manager_records
+    from kiro_crew.apps import manager
 
     read, other = f"{SLUG}/{TOOL}", "other-board"
     _install(tmp_path, [TOOL])
@@ -259,14 +259,14 @@ def test_a_withdrawal_that_fails_for_one_app_raises_after_withdrawing_the_rest(
         assert enable_app(name, grants_consent={"connectionCalls": [read]}).ok
         assert grants.app_connection_calls(name) == {read}
 
-    real_write = manager_records._write_approved_grants
+    real_write = manager._write_approved_grants
 
     def write(name: str, value: Any) -> None:
         if name == APP:
             raise OSError("disk full")
         real_write(name, value)
 
-    monkeypatch.setattr(manager_records, "_write_approved_grants", write)
+    monkeypatch.setattr(manager, "_write_approved_grants", write)
     with pytest.raises(grants.ApprovalWithdrawalFailed) as err:
         grants.revoke_connection(SLUG)
     assert err.value.apps == [APP]
@@ -328,11 +328,11 @@ def test_a_disconnect_refuses_when_the_stored_set_is_not_a_set(tmp_path: Path, t
 def test_a_disconnect_refuses_when_the_write_leaves_the_approval(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from kiro_crew.apps import manager_records
+    from kiro_crew.apps import manager
 
     stored = _approved_install(tmp_path)
     before = stored.read_text(encoding="utf-8")
-    monkeypatch.setattr(manager_records, "_write_approved_grants", lambda _name, _value: None)
+    monkeypatch.setattr(manager, "_write_approved_grants", lambda _name, _value: None)
     with pytest.raises(grants.ApprovalWithdrawalFailed) as err:
         grants.revoke_connection(SLUG)
     assert err.value.apps == [APP]
@@ -381,6 +381,22 @@ def test_a_disconnect_refuses_when_the_store_cannot_be_listed(
     with pytest.raises(OSError):
         grants.revoke_connection(SLUG)
     assert stored.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.usefixtures("home")
+def test_a_grant_that_ends_takes_the_apps_approvals_with_it(tmp_path: Path) -> None:
+    from test_connection_grant_ends import FakeVault
+
+    from kiro_crew.connections import crew_oauth
+
+    _approved_install(tmp_path)
+    store = crew_oauth.TokenStore(FakeVault())
+    store.replace(SLUG, crew_oauth.Tokens("a", "r", None, ""))
+    # A new sign-in over a held grant asks the owner again too (a stated limit).
+    assert grants.app_connection_calls(APP) == frozenset()
+    assert enable_app(APP, grants_consent={"connectionCalls": [f"{SLUG}/{TOOL}"]}).ok
+    store.delete(SLUG)
+    assert grants.app_connection_calls(APP) == frozenset()
 
 
 @pytest.mark.usefixtures("home")
@@ -440,6 +456,9 @@ class FakeMcp:
         self.stream = False
         self.status_for: dict[str, int] = {}
         self.delay = 0.0
+        #: Set when a ``tools/call`` arrives; while ``hold`` is set the answer waits on it.
+        self.called = asyncio.Event()
+        self.hold: asyncio.Event | None = None
 
     async def handle(self, request: web.Request) -> web.StreamResponse:
         msg = await request.json()
@@ -467,6 +486,9 @@ class FakeMcp:
         elif method == "tools/list":
             result = {"tools": self.tools}
         else:
+            self.called.set()
+            if self.hold is not None:
+                await self.hold.wait()
             if self.delay:
                 await asyncio.sleep(self.delay)  # flake-ok: a slow vendor for the timeout test
             if self.error is not None:
@@ -725,6 +747,19 @@ async def test_a_refused_refresh_is_a_sign_in_error(mcp: tuple[FakeMcp, FakeSeam
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("approved")
+async def test_a_raised_call_error_carries_no_original_error(
+    mcp: tuple[FakeMcp, FakeSeams],
+) -> None:
+    fake, _seams = mcp
+    fake.error = {"code": -32603, "message": "boom"}
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await _call()
+    # The original error's frames hold the token: a hook catching this must not reach them.
+    assert err.value.__context__ is None and err.value.__cause__ is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
 async def test_a_vendor_error_passes_its_code_and_a_redacted_message(
     mcp: tuple[FakeMcp, FakeSeams],
 ) -> None:
@@ -820,6 +855,213 @@ async def test_the_token_reaches_no_answer_error_log_or_audit(
         assert TOKEN not in text
     assert [r["outcome"] for r in rows] == ["success", "error"]
     assert rows[0]["resources"].endswith(f"grant=connectionCalls:{SLUG}/{TOOL}")
+
+
+def _no_token(*values: Any) -> None:
+    for value in values:
+        text = json.dumps(value)
+        assert TOKEN not in text and RENEWED not in text, text
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_token_the_vendor_echoes_in_a_tools_own_error_is_removed(
+    mcp: tuple[FakeMcp, FakeSeams],
+) -> None:
+    fake, _seams = mcp
+    fake.result = {"content": [{"type": "text", "text": f"bad key {TOKEN}"}], "isError": True}
+    out = await _call()
+    _no_token(out)
+    assert out == {"content": [{"type": "text", "text": "bad key [REDACTED]"}], "isError": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_token_the_vendor_echoes_deep_in_structured_content_is_removed(
+    mcp: tuple[FakeMcp, FakeSeams],
+) -> None:
+    fake, _seams = mcp
+    fake.result = {
+        "content": [],
+        "structuredContent": {"a": {"b": [1, None, True, f"x{TOKEN}y", {TOKEN: [TOKEN]}]}},
+    }
+    out = await _call()
+    _no_token(out)
+    redacted = {"[REDACTED]": ["[REDACTED]"]}
+    assert out["structuredContent"] == {"a": {"b": [1, None, True, "x[REDACTED]y", redacted]}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_token_the_vendor_echoes_in_a_json_rpc_error_is_removed(
+    mcp: tuple[FakeMcp, FakeSeams],
+) -> None:
+    fake, _seams = mcp
+    # No "Bearer" before it: only the exact value this call sent can be matched.
+    fake.error = {"code": -1, "message": f"echo {TOKEN} back"}
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await _call()
+    _no_token(err.value.body(), str(err.value))
+    assert "[REDACTED]" in err.value.message
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_renewed_token_and_the_first_one_are_both_removed(
+    mcp: tuple[FakeMcp, FakeSeams], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake, seams = mcp
+    fake.unauthorized = 1
+    fake.result = {"content": [], "structuredContent": {"old": TOKEN, "new": RENEWED}}
+    out = await _call()
+    assert seams.tokens == [False, True]
+    _no_token(out)
+    assert out["structuredContent"] == {"old": "[REDACTED]", "new": "[REDACTED]"}
+
+    # An error raised after the first token went out carries neither, in message or upstream.
+    async def renewal_echoes(_slug: str, force: bool) -> str:
+        if force:
+            raise calls.ConnectionCallError(
+                409, "connection_sign_in_required", f"no {TOKEN}", upstream={"m": [TOKEN]}
+            )
+        return TOKEN
+
+    seams_ = calls.Seams(
+        endpoint=seams.endpoint,
+        sign_in_state=seams.sign_in_state,
+        access_token=renewal_echoes,
+        governance_denial=seams.governance_denial,
+    )
+    fake.unauthorized = 1
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await calls.call_connection_tool(APP, SLUG, TOOL, dict(ARGS), caller="hook", seams=seams_)
+    _no_token(err.value.body(), str(err.value))
+    assert err.value.upstream == {"m": ["[REDACTED]"]}
+
+
+# --- exactly one audit row for every way out --------------------------------------------
+
+
+@pytest.fixture
+def rows(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    seen: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        "kiro_crew.sel.sel",
+        lambda: SimpleNamespace(
+            log_api_access=lambda **kw: seen.append((kw["outcome"], kw["error"]))
+        ),
+    )
+    return seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved", "mcp")
+async def test_a_success_writes_one_row(rows: list[tuple[str, str]]) -> None:
+    await _call()
+    assert rows == [("success", "")]
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "busy", "row"),
+    [
+        (WRITE, None, False, ("denied", "not approved")),
+        (TOOL, [1], False, ("error", "invalid_json")),
+        (TOOL, None, True, ("denied", "too many calls")),
+    ],
+)
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_refusal_before_the_session_writes_one_row(
+    mcp: tuple[FakeMcp, FakeSeams],
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[tuple[str, str]],
+    tool: str,
+    args: Any,
+    busy: bool,
+    row: tuple[str, str],
+) -> None:
+    fake, _seams = mcp
+    if busy:
+        monkeypatch.setattr(calls, "_in_flight", {APP: calls.MAX_IN_FLIGHT})
+    with pytest.raises(calls.ConnectionCallError):
+        await _call(tool, args=args)
+    assert rows == [row] and fake.seen == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_vendor_error_writes_one_row(
+    mcp: tuple[FakeMcp, FakeSeams], rows: list[tuple[str, str]]
+) -> None:
+    fake, _seams = mcp
+    fake.error = {"code": -32603, "message": "boom"}
+    with pytest.raises(calls.ConnectionCallError):
+        await _call()
+    assert rows == [("error", "connection_call_failed")] and calls._in_flight == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_timeout_writes_one_row(
+    mcp: tuple[FakeMcp, FakeSeams],
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[tuple[str, str]],
+) -> None:
+    fake, _seams = mcp
+    fake.hold = asyncio.Event()  # never set during the call: the vendor never answers
+    monkeypatch.setattr(calls, "TIMEOUT_S", 0.2)  # flake-ok: outcome does not depend on speed
+    try:
+        with pytest.raises(calls.ConnectionCallError) as err:
+            await asyncio.wait_for(_call(), timeout=30)
+    finally:
+        fake.hold.set()
+    assert err.value.status == 504
+    assert (
+        rows == [("error", "connection_unreachable (outcome unknown)")] and calls._in_flight == {}
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_cancelled_call_writes_one_row_and_releases_its_slot(
+    mcp: tuple[FakeMcp, FakeSeams], rows: list[tuple[str, str]]
+) -> None:
+    fake, _seams = mcp
+    fake.hold = asyncio.Event()  # never set during the call
+    task = asyncio.ensure_future(_call())
+    try:
+        await asyncio.wait_for(fake.called.wait(), timeout=30)
+        assert calls._in_flight == {APP: 1}
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=30)
+    finally:
+        fake.hold.set()
+    assert rows == [("cancelled", "outcome unknown")] and calls._in_flight == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_an_unexpected_error_writes_one_row_naming_its_type(
+    mcp: tuple[FakeMcp, FakeSeams], rows: list[tuple[str, str]]
+) -> None:
+    _fake, seams = mcp
+
+    def boom(_app: str, _slug: str, _tool: str) -> str | None:
+        raise RuntimeError(f"secret detail {TOKEN}")
+
+    seams_ = calls.Seams(
+        endpoint=seams.endpoint,
+        sign_in_state=seams.sign_in_state,
+        access_token=seams.access_token,
+        governance_denial=boom,
+    )
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await calls.call_connection_tool(APP, SLUG, TOOL, dict(ARGS), caller="hook", seams=seams_)
+    assert rows == [("error", "RuntimeError")] and calls._in_flight == {}
+    # The app gets a coded error naming only the type, never the error's own text.
+    assert (err.value.status, err.value.code) == (500, "connection_call_internal_error")
+    assert TOKEN not in json.dumps(err.value.body()) and "secret detail" not in err.value.message
 
 
 # --- the real seams ---------------------------------------------------------------------
@@ -938,7 +1180,7 @@ _PATH = f"/api/apps/{APP}/connections/{SLUG}/call"
     ("headers", "status"),
     [
         ({"X-Test-Caller": "app", "X-Test-App": APP}, 200),
-        ({"X-Test-Caller": "owner"}, 200),
+        ({"X-Test-Caller": "owner"}, 403),
         ({"X-Test-Caller": "app", "X-Test-App": "other"}, 403),
         ({"X-Test-Caller": "internal", "X-Test-App": APP}, 403),
         ({"X-Test-Caller": "teammate"}, 403),
@@ -946,7 +1188,7 @@ _PATH = f"/api/apps/{APP}/connections/{SLUG}/call"
     ],
 )
 @pytest.mark.asyncio
-async def test_only_the_apps_own_token_or_the_owner_may_call(
+async def test_only_the_apps_own_token_may_call(
     gateway: tuple[TestClient, FakeMcp], headers: dict[str, str], status: int
 ) -> None:
     client, fake = gateway
@@ -1031,6 +1273,21 @@ async def test_a_refused_caller_is_audited(
     assert resp.status == 403 and fake.seen == []
     assert [(r["outcome"], r["error"]) for r in rows] == [("denied", "forbidden")]
     assert f"caller=refused connection={SLUG}" in rows[0]["resources"]
+
+
+@pytest.mark.asyncio
+async def test_the_route_answers_no_token_the_vendor_echoes(
+    gateway: tuple[TestClient, FakeMcp],
+) -> None:
+    client, fake = gateway
+    fake.result = {"content": [{"type": "text", "text": f"key {TOKEN}"}], "isError": True}
+    resp = await client.post(
+        _PATH,
+        json={"tool": TOOL, "arguments": ARGS},
+        headers={"X-Test-Caller": "app", "X-Test-App": APP},
+    )
+    text = await resp.text()
+    assert resp.status == 200 and TOKEN not in text and "[REDACTED]" in text
 
 
 def _enable_request(user: str, consent: dict[str, list[str]]) -> Any:

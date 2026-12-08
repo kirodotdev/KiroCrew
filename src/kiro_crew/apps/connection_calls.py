@@ -233,18 +233,33 @@ def parse_call_body(raw: bytes) -> tuple[str, dict[str, Any]]:
     return payload["tool"], check_arguments(arguments)
 
 
+def _redact_sent(value: Any, sent: list[str] | tuple[str, ...]) -> Any:
+    """*value* with every exact token in *sent* replaced by ``[REDACTED]``.
+
+    Every string inside dicts and lists is rewritten, keys included; any other value
+    is returned unchanged. A bare token matches no secret pattern, so the exact
+    values this call sent are what is removed.
+    """
+    if isinstance(value, str):
+        # The longest first, so a token that holds another is removed whole.
+        for token in sorted({t for t in sent if t}, key=len, reverse=True):
+            value = value.replace(token, "[REDACTED]")
+        return value
+    if isinstance(value, dict):
+        return {_redact_sent(k, sent): _redact_sent(v, sent) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_sent(v, sent) for v in value]
+    return value
+
+
 def _short(text: Any, sent: tuple[str, ...]) -> str:
     """Vendor text cut short, with every token this call sent and any known secret removed."""
     from kiro_crew.security.text_redaction import redact_and_truncate  # noqa: PLC0415
 
     if not isinstance(text, str):
         return ""
-    # The exact values sent are removed first: a bare token matches no secret pattern.
-    for value in sent:
-        if value:
-            text = text.replace(value, "[REDACTED]")
     # Redacted before the cut, so a secret the cut would split is still recognized.
-    return redact_and_truncate(text, MAX_ERROR_MESSAGE)
+    return redact_and_truncate(_redact_sent(text, sent), MAX_ERROR_MESSAGE)
 
 
 # ---------------------------------------------------------------------------
@@ -436,13 +451,14 @@ def _result(reply: Any, token: str) -> dict[str, Any]:
     if isinstance(error, dict):
         message = _short(error.get("message"), (token,))
         code = error.get("code")
+        kind = _short(str(code), (token,))[:64] if code is not None else ""
         raise ConnectionCallError(
             502,
             "connection_call_failed",
             message or "The Connection answered an error.",
             upstream={
                 "status": 200,
-                "type": str(code) if code is not None else "",
+                "type": kind,
                 "message": message,
             },
         )
@@ -489,8 +505,9 @@ def audit_connection_call(
             ),
             error=error,
         )
-    except Exception:  # noqa: BLE001 - the audit never changes the outcome
-        logger.debug("connection call audit failed", exc_info=True)
+    except Exception as exc:  # noqa: BLE001 - the audit never changes the outcome
+        # Loud: a call with no row is a gap in the trail the operator must see.
+        logger.error("connection call audit row was not written (%s)", type(exc).__name__)
 
 
 async def _refuse_unapproved(app: str, slug: str, tool: str) -> ConnectionCallError:
@@ -539,15 +556,18 @@ async def _session_call(
 
 
 async def _run(
-    slug: str, tool: str, arguments: dict[str, Any], seams: Seams
+    slug: str, tool: str, arguments: dict[str, Any], seams: Seams, sent: list[str]
 ) -> tuple[dict[str, Any], int | str]:
+    """The MCP session, renewed once on a 401. Every token it uses is appended to *sent*."""
     url = seams.endpoint(slug)
     token = await seams.access_token(slug, False)
+    sent.append(token)
     try:
         return await _session_call(url, token, slug, tool, arguments)
     except _Unauthorized:
         _tools_cache.pop(slug, None)
     token = await seams.access_token(slug, True)
+    sent.append(token)
     try:
         return await _session_call(url, token, slug, tool, arguments)
     except _Unauthorized:
@@ -556,6 +576,15 @@ async def _run(
             "connection_sign_in_required",
             f"The provider refused the renewed sign-in. {SIGN_IN_HINT}",
         ) from None
+
+
+class _Refused(Exception):
+    """A refusal before the session: audited as ``denied`` with *reason*, raised as *error*."""
+
+    def __init__(self, error: ConnectionCallError, reason: str) -> None:
+        super().__init__(reason)
+        self.error = error
+        self.reason = reason
 
 
 async def call_connection_tool(
@@ -572,17 +601,74 @@ async def call_connection_tool(
     *caller* names who asked (``backend``, ``owner`` or ``hook``) for the audit row.
     Raises :class:`ConnectionCallError`; nothing reaches the vendor unless every check
     before the session passed. A tool's own ``isError: true`` is a result, not an error.
+
+    This is the single exit of every call: each way out writes exactly one audit row
+    here, and every token the call sent is removed from the answer and the error.
     """
-    seams = seams or DEFAULT_SEAMS
+    sent: list[str] = []
+    failure: ConnectionCallError | None = None
+    try:
+        result = await _call(app, slug, tool, arguments, seams or DEFAULT_SEAMS, sent)
+    except _Refused as refused:
+        audit_connection_call(app, slug, tool, caller, "denied", refused.reason)
+        failure = _redacted_error(refused.error, sent)
+    except ConnectionCallError as exc:
+        # A timeout after the request went out may have run the tool at the vendor.
+        detail = f"{exc.code} (outcome unknown)" if exc.status == 504 else exc.code
+        audit_connection_call(app, slug, tool, caller, "error", detail)
+        failure = _redacted_error(exc, sent)
+    except asyncio.CancelledError:
+        audit_connection_call(app, slug, tool, caller, "cancelled", "outcome unknown")
+        sent.clear()
+        raise
+    except Exception as exc:
+        # The type only, in the row and in the error: an unexpected error's message is
+        # neither ours to record nor safe to hand the app, which gets a coded error.
+        audit_connection_call(app, slug, tool, caller, "error", type(exc).__name__)
+        failure = ConnectionCallError(
+            500,
+            "connection_call_internal_error",
+            f"The Connection call failed inside Kiro Crew ({type(exc).__name__}).",
+        )
+    if failure is not None:
+        # Raised here, outside the handlers, so the original error (whose frames hold
+        # the token) is not attached as its context.
+        sent.clear()
+        raise failure
+    audit_connection_call(app, slug, tool, caller, "success")
+    redacted: dict[str, Any] = _redact_sent(result, sent)
+    sent.clear()
+    return redacted
+
+
+def _redacted_error(exc: ConnectionCallError, sent: list[str]) -> ConnectionCallError:
+    return ConnectionCallError(
+        exc.status,
+        exc.code,
+        _redact_sent(exc.message, sent),
+        upstream=_redact_sent(exc.upstream, sent),
+    )
+
+
+async def _call(
+    app: str,
+    slug: str,
+    tool: str,
+    arguments: Any,
+    seams: Seams,
+    sent: list[str],
+) -> dict[str, Any]:
+    """The checks and the session. Writes no audit row: :func:`call_connection_tool` does."""
     approved = await asyncio.to_thread(app_connection_calls, app)
     if not (is_connection_slug(slug) and is_tool_name(tool)) or entry(slug, tool) not in approved:
-        audit_connection_call(app, slug, tool, caller, "denied", "not approved")
-        raise await _refuse_unapproved(app, slug, tool)
+        raise _Refused(await _refuse_unapproved(app, slug, tool), "not approved")
     arguments = check_arguments(arguments)
     if _in_flight.get(app, 0) >= MAX_IN_FLIGHT:
-        audit_connection_call(app, slug, tool, caller, "denied", "too many calls")
-        raise ConnectionCallError(
-            429, "too_many_calls", "Too many Connection calls are running for this app."
+        raise _Refused(
+            ConnectionCallError(
+                429, "too_many_calls", "Too many Connection calls are running for this app."
+            ),
+            "too many calls",
         )
     _in_flight[app] = _in_flight.get(app, 0) + 1
     started = time.monotonic()
@@ -606,16 +692,13 @@ async def call_connection_tool(
             raise ConnectionCallError(403, "connection_governance_denied", denial)
         try:
             result, status = await asyncio.wait_for(
-                _run(slug, tool, arguments, seams), timeout=TIMEOUT_S
+                _run(slug, tool, arguments, seams, sent), timeout=TIMEOUT_S
             )
         except asyncio.TimeoutError:
             raise ConnectionCallError(
                 504, "connection_unreachable", "The Connection did not answer in time."
             ) from None
         size_out = len(json.dumps(result))
-    except ConnectionCallError as exc:
-        audit_connection_call(app, slug, tool, caller, "error", exc.code)
-        raise
     finally:
         left = _in_flight.get(app, 1) - 1
         if left > 0:
@@ -632,7 +715,6 @@ async def call_connection_tool(
             size_in,
             size_out,
         )
-    audit_connection_call(app, slug, tool, caller, "success")
     return result
 
 

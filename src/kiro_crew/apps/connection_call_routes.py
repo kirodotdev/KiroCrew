@@ -1,10 +1,11 @@
 """``POST /api/apps/{name}/connections/{slug}/call``: an app's call to an approved Connection tool.
 
 ``{"tool": "<name>", "arguments": {...}}`` in, the tool's ``CallToolResult`` out as
-JSON (``apps/connection_calls.py``). The callers are the ones the Kiro call route
-admits (``apps/app_call_callers.py``): the app's backend with an app token whose
-verified claim is exactly ``{name}``, or the host owner's own dashboard session. A
-Shared Crew teammate is not admitted: the call spends the host owner's sign-in.
+JSON (``apps/connection_calls.py``). One caller is admitted: the app's backend with an
+app token whose verified claim is exactly ``{name}`` (``apps/app_call_callers.py``),
+not through the internal secret. The host owner's dashboard session is not admitted
+either: an app's own page runs in that session, so admitting it would let one app's
+page call another app's approved tools under that app's name.
 
 Every other caller gets 403 ``forbidden`` and nothing is sent. The path sits in the
 app's own namespace (``token_auth_app_scope._app_owns_path``), so the app declares no
@@ -81,13 +82,11 @@ async def handle_connection_call(request: web.Request) -> web.Response:
     name = request.match_info["name"]
     slug = request.match_info["slug"]
     caller = app_call_caller(request, name)
-    if caller is None:
-        audit_connection_call(name, slug, "", "refused", "denied", "forbidden")
+    if caller != "backend":
+        audit_connection_call(name, slug, "", caller or "refused", "denied", "forbidden")
         return _error(
             ConnectionCallError(
-                403,
-                "forbidden",
-                "Only this app's own token or the owner may call its Connection tools.",
+                403, "forbidden", "Only this app's own token may call its Connection tools."
             )
         )
     if request.content_length is not None and request.content_length > MAX_REQUEST_BYTES:

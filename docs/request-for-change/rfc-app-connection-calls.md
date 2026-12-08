@@ -18,8 +18,10 @@ superseded-by: []
 > merged #47197 and decided open question 1 on it (standing approval, no "ask each time").
 > Phase 1 is on main: `permissions.connectionCalls`, the owner-approved `connectionCalls`
 > family, `POST /api/apps/{name}/connections/{slug}/call` and `ctx.connection_call`
-> (`apps/connection_calls.py`, App Kit seam level 64). A Disconnect withdraws every app's
-> approval of that Connection's tools. Not built yet: a control on the app's page that
+> (`apps/connection_calls.py`, App Kit seam level 64). Built narrower than appendix C: only
+> the app's own token may call the route (the dashboard owner's session is refused), and an
+> approval ends with the grant it was given for (Disconnect, an unrenewable or dropped grant,
+> a new sign-in). Not built yet: a control on the app's page that
 > unticks one tool (the app's approvals end today by turning it off, uninstalling it or a
 > Disconnect), and Phases 2 and 3.
 > It answers [#26266](https://github.com/kirodotdev/KiroCrew/issues/26266).

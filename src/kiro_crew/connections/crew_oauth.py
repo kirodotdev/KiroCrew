@@ -656,8 +656,36 @@ def _id_token_subject(id_token: Any) -> str | None:
     return sub if isinstance(sub, str) and sub else None
 
 
+def end_grant(slug: str) -> None:
+    """Withdraw every app's approval of *slug*'s tools before its grant ends. Blocking.
+
+    The one step every deletion or replacement of a Crew-held grant takes first
+    (:class:`TokenStore`'s ``replace``, ``delete`` and ``delete_if``): an app's
+    approval of a Connection's tools lives only as long as the grant it was given
+    for, so a Disconnect, an expired grant that cannot be renewed, a client the
+    vendor dropped and a new sign-in over a held one all ask the owner again. A
+    refresh that rotates the same grant (``commit``) is not an end. Raises
+    ``CrewOAuthError("app_approvals_not_withdrawn")`` when the withdrawal cannot be
+    confirmed, and the grant is then left as it was.
+
+    shortcut: a new sign-in to the same account withdraws the approvals too; keep them
+    when the account is stored with each approval and compared here.
+    """
+    from kiro_crew.apps.connection_call_grants import revoke_connection
+
+    try:
+        revoke_connection(slug)
+    except Exception as exc:  # noqa: BLE001 -- fail closed: the grant stays unchanged
+        _audit("connections_crew_oauth_end_grant", "error", slug, type(exc).__name__)
+        raise CrewOAuthError("app_approvals_not_withdrawn") from None
+
+
 class TokenStore:
-    """One vault entry per connection; every field commits in one atomic replace."""
+    """One vault entry per connection; every field commits in one atomic replace.
+
+    ``replace``, ``delete`` and ``delete_if`` end a grant, so each first withdraws the
+    apps' approvals of it (:func:`end_grant`); ``commit`` only rotates one.
+    """
 
     def __init__(self, vault: Any | None = None) -> None:
         if vault is None:
@@ -683,14 +711,18 @@ class TokenStore:
         return self._vault.set_if_revision_sync(token_entry_name(slug), tokens.to_json(), expected)
 
     def replace(self, slug: str, tokens: Tokens) -> None:
-        """A fresh sign-in replaces whatever was stored."""
+        """A fresh sign-in replaces whatever was stored. Blocking."""
+        end_grant(slug)
         self._vault.set_sync(token_entry_name(slug), tokens.to_json())
 
     def delete(self, slug: str) -> None:
+        """Delete the stored pair. Blocking."""
+        end_grant(slug)
         self._vault.delete_sync(token_entry_name(slug))
 
     async def delete_if(self, slug: str, revision: str) -> bool:
         """Delete only while the stored entry still has *revision*."""
+        await asyncio.to_thread(end_grant, slug)
         return bool(await self._vault.delete_if_revision(token_entry_name(slug), revision))
 
 

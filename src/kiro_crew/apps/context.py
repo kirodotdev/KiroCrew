@@ -361,10 +361,12 @@ class AppContext:
         ``<slug>/<tool>`` entry must be declared in ``permissions.connectionCalls`` and
         approved by the owner. Returns the tool's ``CallToolResult`` (``content``,
         ``structuredContent``, ``isError``). Raises ``ConnectionCallError`` with the
-        route's ``code``, ``message`` and ``status``. The token never reaches the app.
+        route's ``code``, ``message`` and ``status``, and never hands back the token.
 
-        Not gated by a permission here: the grant is checked on every call. The
-        import is lazy so this module keeps its aiohttp-free import.
+        A hook runs inside the gateway process (SEC-012), so this is a convenience for
+        hooks, not a boundary: the boundary that keeps the token from an app is the
+        backend route. Not gated by a permission here: the grant is checked on every
+        call. The import is lazy so this module keeps its aiohttp-free import.
         """
         from kiro_crew.apps.connection_calls import call_connection_tool
 

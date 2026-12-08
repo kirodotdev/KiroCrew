@@ -61,7 +61,7 @@ describe('Connection tools at the trust gate', () => {
     const dialog = renderModal({ ...BASE, ...trustGrants({ connectionCalls: { atlassian: ['getJiraIssue', 'createJiraIssue'] } }) })
     const box = within(dialog.getByTestId('trust-connection-calls'))
     expect(box.getByText(`${K}.connection_calls_heading`)).toBeTruthy()
-    expect(box.getByText('Atlassian · getJiraIssue').className).toContain('break-all')
+    expect(box.getByText('Atlassian · getJiraIssue').className).toContain('break-words')
     expect(box.getByText('Atlassian · createJiraIssue')).toBeTruthy()
     // The standing-approval sentence comes first, in the normal text colour.
     const standing = box.getByText(`${K}.connection_calls_note_standing`)
@@ -83,6 +83,11 @@ describe('Connection tools in the permissions card', () => {
     const box = within(screen.getByTestId('connection-calls'))
     expect(box.getByTestId(`connection-call-${READ}`).textContent).toBe('Atlassian · getJiraIssue')
     expect(box.getByTestId(`connection-call-${WRITE}`).textContent).toContain('pages.appDetailPage.grant_not_approved')
+    // On a narrow screen the entry may break at the separator, never mid-name, and the
+    // status sits on its own line.
+    expect(box.getByTestId(`connection-call-${READ}`).className).toContain('break-words')
+    expect(box.getByTestId(`connection-call-${READ}`).className).not.toContain('break-all')
+    expect(box.getByText('pages.appDetailPage.grant_not_approved').className).toContain('block')
     expect(box.getByText('connectionCalls')).toBeTruthy()
   })
 
