@@ -2840,8 +2840,10 @@ one coalescing worker. No store is added: the board's pointers (`board_ts`,
   wake gate's own resolvers (`ledger_wake.worker_running` / `worker_closed`), the
   session-status verb's pending-approval answer and the slot's queue, and reduced
   to a word. The projection is bounded: every open item becomes a row, but of the
-  settled ones (accepted, rejected, abandoned) only the newest 100 by the ledger's
-  own `created_at` (ties by `item_id`) do; older ones are only counted
+  settled ones (accepted, rejected, abandoned) only the newest 100 in the ledger
+  listing's own order (the instant of `created_at`, ties by `item_id`) do; the
+  board never re-sorts by the stamp's text, which an offset change reorders; older
+  ones are only counted
   (`BoardSnapshot.dropped_done` / `dropped_closed`), and every total, the summary
   line and `work_aggregate` include them.
 - **Published set (`board/model.py`).** Exactly: the conductor's goal (first line, at
