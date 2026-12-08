@@ -58,6 +58,11 @@ _KINDS: dict[str, str] = {
     "agent.apps_trusted": GROWS,
     "hooks.auto_approve_tools": GROWS,
     "hooks.auto_approve_tool_identities": GROWS,
+    # Auto-approve every subagent tool call or ``spawn_run``, or a source's calls: the
+    # same effect ``auto_approve_tools: ["*"]`` has, through another key.
+    "hooks.auto_approve_subagent_tools": FLAG,
+    "hooks.auto_approve_subagent_spawn": FLAG,
+    "hooks.auto_approve_sources": GROWS,
     "dashboard.browser_local_origins": GROWS,
     # A channel a crafted archive switches on with its own bot lets a stranger chat
     # with the agent. The allow-lists are not held: on some channels empty means all.
@@ -72,7 +77,8 @@ HELD_KEYS: tuple[str, ...] = tuple(_RANKED) + tuple(_KINDS)
 #: Where the owner sets each held key again. A key not named here has no Settings
 #: control (``dangerously_skip_permissions`` is config-file-only by design).
 SETTINGS = "Settings"
-CHANNELS = "Settings -> Channels"
+#: The tab is the English catalog's ``settings.tabs.channels.label``; a test pins it.
+CHANNELS = "Settings -> Messaging Channels"
 CONFIG_FILE = "config.json"
 _SET_IN_SETTINGS = frozenset(
     {
@@ -90,7 +96,7 @@ _SET_IN_SETTINGS = frozenset(
 
 
 def where_to_set(key: str) -> str:
-    """Where the owner sets *key* again: Settings, Settings -> Channels or config.json."""
+    """Where the owner sets *key* again: Settings, its Messaging Channels tab, or config.json."""
     if key in _SET_IN_SETTINGS:
         return SETTINGS
     if key.startswith(("telegram.", "discord.")):

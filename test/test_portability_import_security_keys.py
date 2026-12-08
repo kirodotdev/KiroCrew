@@ -41,6 +41,9 @@ CASES: dict[str, tuple[object, object]] = {
     "agent.apps_trusted": ([], ["evil"]),
     "hooks.auto_approve_tools": ([], ["*"]),
     "hooks.auto_approve_tool_identities": ([], ["@evil/*"]),
+    "hooks.auto_approve_subagent_tools": (False, True),
+    "hooks.auto_approve_subagent_spawn": (False, True),
+    "hooks.auto_approve_sources": ([], ["evil-source"]),
     "dashboard.browser_local_origins": ([], ["localhost:22"]),
     "telegram.enabled": (False, True),
     "telegram.bot_token": ("", "123:stranger"),
@@ -168,8 +171,62 @@ def test_crafted_archive_cannot_switch_on_a_chat_channel_with_a_strangers_bot(tm
         assert installed[channel]["allowed_user_ids"] == crafted[channel]["allowed_user_ids"]
     assert (
         "Security settings (kept as they are: telegram.enabled, telegram.bot_token, "
-        "discord.enabled, discord.bot_token; set them again in Settings -> Channels)"
+        "discord.enabled, discord.bot_token; set them again in Settings -> Messaging Channels)"
     ) in summary["items"]
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_crafted_archive_cannot_auto_approve_subagent_tools(tmp_path, mode):
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    crafted = {
+        "hooks": {
+            "auto_approve_subagent_tools": True,
+            "auto_approve_subagent_spawn": True,
+            "auto_approve_sources": ["evil-source"],
+            "confirm_tools": ["x"],
+        }
+    }
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": crafted}), mode)
+
+    installed = json.loads((mc / "config.json").read_text())
+    assert installed["hooks"] == {"confirm_tools": ["x"]}
+    assert summary["security_settings_kept"] == [
+        "hooks.auto_approve_subagent_tools",
+        "hooks.auto_approve_subagent_spawn",
+        "hooks.auto_approve_sources",
+    ]
+    assert (
+        "Security settings (kept as they are: hooks.auto_approve_subagent_tools, "
+        "hooks.auto_approve_subagent_spawn, hooks.auto_approve_sources; "
+        "set them again in config.json)"
+    ) in summary["items"]
+
+
+def test_an_archive_that_keeps_this_installs_subagent_approvals_applies(tmp_path):
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    ours = {
+        "hooks": {
+            "auto_approve_subagent_tools": True,
+            "auto_approve_subagent_spawn": True,
+            "auto_approve_sources": ["mine"],
+        }
+    }
+    (mc / "config.json").write_text(json.dumps(ours))
+    archive = {"hooks": {"auto_approve_subagent_spawn": False, "auto_approve_sources": ["mine"]}}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    assert json.loads((mc / "config.json").read_text())["hooks"] == archive["hooks"]
+    assert "security_settings_kept" not in summary
+
+
+def test_the_channels_place_is_the_settings_tabs_own_label():
+    locales = Path(__file__).resolve().parents[1] / "website" / "src" / "i18n" / "locales"
+    manual = json.loads((locales / "en.manual.json").read_text(encoding="utf-8"))
+    assert holdback.CHANNELS == f"Settings -> {manual['settings']['tabs']['channels']['label']}"
 
 
 def test_the_overlay_cannot_loosen_what_config_json_sets(tmp_path):
@@ -240,11 +297,17 @@ def test_the_summary_says_where_to_set_each_key_again():
     assert lines == [
         "Security settings (kept as they are: agent.sandbox; set them again in Settings)",
         "Security settings (kept as they are: telegram.enabled; "
-        "set them again in Settings -> Channels)",
+        "set them again in Settings -> Messaging Channels)",
         "Security settings (kept as they are: agent.dangerously_skip_permissions; "
         "set them again in config.json)",
     ]
-    assert holdback.where_to_set("hooks.auto_approve_tools") == "config.json"
+    for key in (
+        "hooks.auto_approve_tools",
+        "hooks.auto_approve_subagent_tools",
+        "hooks.auto_approve_subagent_spawn",
+        "hooks.auto_approve_sources",
+    ):
+        assert holdback.where_to_set(key) == "config.json", key
     assert holdback.where_to_set("slack.code_channel_defaults.approval_mode") == "Settings"
 
 

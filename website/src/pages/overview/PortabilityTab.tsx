@@ -239,11 +239,11 @@ export function keptSettingsFiles(raw: unknown): string[] {
 /**
  * The summary's `security_settings_kept`: the config keys the import held at this
  * install's value because the archive's would loosen them
- * (`archive_security_holdback.HELD_KEYS`, 20 keys). The cap keeps a malformed
+ * (`archive_security_holdback.HELD_KEYS`, 23 keys). The cap keeps a malformed
  * response from growing the line.
  */
 export function keptSecuritySettings(raw: unknown): string[] {
-  return distinctNames(raw).slice(0, 20)
+  return distinctNames(raw).slice(0, 23)
 }
 
 /**
@@ -558,7 +558,10 @@ export default function PortabilityTab() {
         }
         const keptSecurity = keptSecuritySettings(summary.security_settings_kept)
         if (keptSecurity.length) {
-          warnings.push(i18nT('pages.overview.portabilityTab.import_security_settings_kept', { keys: fmtList(keptSecurity) }))
+          warnings.push(i18nT('pages.overview.portabilityTab.import_security_settings_kept', {
+            keys: fmtList(keptSecurity),
+            channels: i18nT('settings.tabs.channels.label'),
+          }))
         }
         const msg = i18nT('pages.overview.portabilityTab.import_complete_restart_gateway', { count: importedItemCount(summary.items) })
         const chats = [...templateLines, ...chatImportLines(summary)]

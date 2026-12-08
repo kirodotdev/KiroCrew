@@ -1980,8 +1980,8 @@ field is dropped and counted).
 A vetted `config.json` or `config.local.json` never loosens a short list of security
 settings (`portability._hold_back_security_settings`, table in
 `archive_security_holdback.HELD_KEYS`): permission skipping, the sandbox and its
-opt-outs, approval modes (Slack code channels too), app trust, auto-approved tools,
-preview origins, Tailscale sign-in, and each Telegram and Discord bot's `enabled` and
+opt-outs, approval modes (Slack code channels too), app trust, auto-approved tools
+(subagent tools, `spawn_run` and sources too), preview origins, Tailscale sign-in, and each Telegram and Discord bot's `enabled` and
 `bot_token`. Listed only when the key widens what an outsider can do AND the owner sets
 it back in one step; the rest of the document imports as it is. Ranked keys take their
 tight-to-loose order from `change_card_catalog_kinds._SETTING_ORDER` where it ranks
@@ -1990,8 +1990,9 @@ them. Each key is judged on the EFFECTIVE documents (`config.json` deep-merged w
 install's effective value, and held in whichever installed file sets it; a same or
 tighter value applies. The import names the keys in `security_settings_kept` and one
 summary item per place to set them again
-(`Security settings (kept as they are: <keys>; set them again in <Settings | Settings -> Channels | config.json>)`),
-and the dashboard shows one warning line (`import_security_settings_kept`). Channel
+(`Security settings (kept as they are: <keys>; set them again in <Settings | Settings -> Messaging Channels | config.json>)`),
+and the dashboard shows one warning line (`import_security_settings_kept`). Both name
+the channels tab by its own label (`settings.tabs.channels.label`). Channel
 allow-lists are not held. `kirocrew restore` is not affected.
 
 The import's **Merge** (the dashboard default) never overwrites, like every
