@@ -1516,7 +1516,8 @@ task entry carries its `resume_hint` (see Step Prompt Context) and its declared
 `status_file` (see Declared step status), restored on load so they survive a
 gateway restart; the `/api/taskrunner` status payload does not expose them. Each
 task entry also carries its `verification` verdict (see Test verification), which
-the status payload does return. There is
+the status payload does return, and its `created_at`, `started_at` and
+`finished_at` step times (a row written before them loads as never stamped). There is
 no private sidecar, hidden directory or separate public projection. Incognito and
 Temporary runs are omitted according to their captured mode; cron runs are also
 excluded from this registry. Restored records reuse their captured identity,
