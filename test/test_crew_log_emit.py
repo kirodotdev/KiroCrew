@@ -1085,23 +1085,41 @@ def test_every_slot_allocation_site_latches_the_predecessor_first():
 
     A new site that skips the latch leaves the store it supersedes cited by nobody.
     The window is bounded (a far-off latch is no evidence), and the site count is
-    exact so a new site cannot hide below an unrelated latch.
+    exact so a new site cannot hide below an unrelated latch. A call of
+    ``_slot_claim``, which latches before it hands back the claim's arguments, counts
+    as the latch, so its own body must latch. The Kiro Workflows launch route claims a
+    chat's session too, outside the runner, so its file is read as well.
     """
     runner = Path(__file__).parent.parent / "src" / "kiro_crew" / "dashboard" / "chat_runner.py"
+    launch_route = runner.with_name("handlers") / "kas_workflows.py"
     lines = "\n".join(
         turn_file.read_text(encoding="utf-8")
-        for turn_file in [*sorted(runner.with_name("chat_turn").glob("*.py")), runner]
+        for turn_file in [*sorted(runner.with_name("chat_turn").glob("*.py")), runner, launch_route]
         if turn_file.name != "__init__.py"
     ).splitlines()
+    claim_defs = [i for i, line in enumerate(lines) if line.startswith("async def _slot_claim(")]
+    assert len(claim_defs) == 1, "_slot_claim moved or was renamed; say what latches its callers"
+    claim_body = []
+    for line in lines[claim_defs[0] + 1 :]:
+        if line and (line[0].isalpha() or line[0] in "#@"):
+            break
+        claim_body.append(line)
+    assert any("latch_crew_log_previous(" in line for line in claim_body), (
+        "_slot_claim does not latch the store its claim supersedes, so every allocation "
+        "that calls it publishes a session id for the slot without the latch"
+    )
+    claim_call = re.compile(r"(?<!def )\b_slot_claim\(")
     allocations = [i for i, line in enumerate(lines) if "get_or_create(" in line]
-    assert len(allocations) == 2, (
+    assert len(allocations) == 3, (
         "chat_runner now allocates a slot's session at a different number of sites; "
         f"each one must latch the predecessor first: lines {[i + 1 for i in allocations]}"
     )
     window = 30
     for index in allocations:
         preceding = lines[max(0, index - window) : index]
-        assert any("latch_crew_log_previous(" in line for line in preceding), (
+        assert any(
+            "latch_crew_log_previous(" in line or claim_call.search(line) for line in preceding
+        ), (
             f"the allocation at line {index + 1} publishes a session id for the slot "
             "without latching the store it supersedes, so that store is left cited "
             "by nobody and a chain walker steps over it"
