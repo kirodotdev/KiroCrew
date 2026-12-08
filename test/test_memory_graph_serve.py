@@ -306,7 +306,7 @@ async def test_a_read_during_the_pass_waits_for_one_batch_at_most(env, monkeypat
     assert held.locked()
     assert not answered.is_set()
     release.set()
-    assert answered.wait(10)
+    assert answered.wait(WAIT)
     assert graph._worker is not None or len(graph.sidecar.ids_in_box(BOX)) == 35
     # The overview, a box of nodes and a box count answer as the pass goes on.
     for handler, query in (
@@ -314,7 +314,7 @@ async def test_a_read_during_the_pass_waits_for_one_batch_at_most(env, monkeypat
         (api.api_memory_graph_nodes, {"bbox": EVERYWHERE}),
         (api.api_memory_graph_select, {"body": {"boxes": [[0, *BOX]]}}),
     ):
-        text = await asyncio.wait_for(_send(env, handler, **query), timeout=10)
+        text = await asyncio.wait_for(_send(env, handler, **query), timeout=WAIT)
         assert json.loads(text)["status"] == "ready"
     await settle(tier._db_path)
     assert writes[0] >= 5
