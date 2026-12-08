@@ -607,6 +607,11 @@ def _run_session_stop(args: dict[str, Any], ctx: ToolContext) -> str:
         return f"Error: could not stop that session: {refused.error}"
     target = resp.get("target", args["target"])
     info = resp.get("info")
+    if resp.get("compacting"):
+        # The target's own compaction declined the stop and its turn goes on:
+        # "nothing to stop" would read as an idle target. Worded as
+        # ``session_run_queued`` words the same decline.
+        return f"\u2139\ufe0f `{target}` is compacting its context, so nothing was stopped."
     if info:
         # Two different facts share this reply and must not read alike. A
         # target that was never running has nothing to stop; one whose
