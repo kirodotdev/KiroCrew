@@ -1531,6 +1531,7 @@
       "environment_load_failed": "Couldn't load the session environment picker",
       "compacting_context_stop_unavailable": "Compacting context — Stop is unavailable until it finishes",
       "click_again_to_force_stop_resets_session": "Click again to force stop (restarts the session; your messages stay, the agent keeps a recent excerpt)",
+      "stop_generation_key": "Stop generation ({{keys}})",
       "reset_to_global": "Reset to global ({{pct}}%)",
       "following_global": "Following global ({{pct}}%)",
       "reset_to_agent_default": "Reset to the <agent/> agent's default ({{pct}}%)",
@@ -4801,6 +4802,7 @@
       "toggle_side_terminal": "Toggle side-panel terminal",
       "previous_terminal": "Previous terminal",
       "next_terminal": "Next terminal",
+      "stop_reply": "Stop the reply",
       "clear_terminal": "Clear terminal",
       "toggle_dictation_mute": "Mute or unmute dictation"
     },

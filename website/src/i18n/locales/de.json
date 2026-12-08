@@ -3128,6 +3128,7 @@
       "agent_cycle_hint_mac": "Nächster Agent: ⌥⇧A · Vorheriger: ⌥⇧Z",
       "compacting_context_stop_unavailable": "Kontext wird komprimiert — Stoppen ist erst nach Abschluss möglich",
       "click_again_to_force_stop_resets_session": "Erneut klicken, um den Stopp zu erzwingen (startet die Sitzung neu; deine Nachrichten bleiben, der Agent behält einen aktuellen Auszug)",
+      "stop_generation_key": "Erzeugung stoppen ({{keys}})",
       "model_inherited_default": "Diese Sitzung läuft auf dem Standardmodell ({{name}}). Sie hat kein eigenes Modell, ändert sich also, wenn sich der Standard ändert. Klicken, um eines festzulegen.",
       "model_set_by_agent": "Diese Sitzung läuft auf dem Modell, das ihr Agent festlegt ({{name}}), nicht auf dem Standardmodell. Klicken, um eines für diesen Chat zu wählen.",
       "model_set_by_agent_mark": "Agent",
@@ -8454,6 +8455,7 @@
       "toggle_side_terminal": "Seitenpanel-Terminal umschalten",
       "previous_terminal": "Vorheriges Terminal",
       "next_terminal": "Nächstes Terminal",
+      "stop_reply": "Antwort stoppen",
       "clear_terminal": "Terminal leeren",
       "toggle_dictation_mute": "Diktat stummschalten oder fortsetzen"
     },
