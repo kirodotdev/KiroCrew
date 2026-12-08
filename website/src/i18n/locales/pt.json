@@ -17432,7 +17432,10 @@
         "on_windows_keystrokes_take_your_keyboard_focus": "No Windows, as teclas pegam o foco do seu teclado e os cliques por coordenadas movem seu cursor real.",
         "the_app_lists_in_computer_use_json_could_not_be": "Não foi possível ler as listas de apps em computer_use.json, então elas aparecem vazias aqui. O agente recusa toda ação que dependa delas até o arquivo ser um JSON válido.",
         "your_chat_sessions_were_restarted_so_this_takes": "Suas sessões de chat foram reiniciadas para que isso valha agora. Suas mensagens continuam lá.",
-        "your_chat_sessions_were_restarted": "Suas sessões de chat foram reiniciadas. Suas mensagens continuam lá."
+        "your_chat_sessions_were_restarted": "Suas sessões de chat foram reiniciadas. Suas mensagens continuam lá.",
+        "keep_the_screen_awake_while_computer_use_runs": "Manter a tela ativa enquanto o Computer Use é executado",
+        "keeps_the_display_on_while_the_agent_drives_your": "Mantém a tela ligada enquanto o agente controla sua área de trabalho e por até cinco minutos após a última ação.",
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "Também impede que o protetor de tela e o bloqueio de tela sejam iniciados, incluindo um definido pela sua organização em um Mac."
       },
       "computerUseSetup": {
         "dialog_title": "Configurar o Computer Use",

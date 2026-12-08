@@ -17432,7 +17432,10 @@
         "on_windows_keystrokes_take_your_keyboard_focus": "Sous Windows, les frappes prennent le focus de ton clavier et les clics par coordonnées déplacent ton vrai curseur.",
         "the_app_lists_in_computer_use_json_could_not_be": "Les listes d’apps de computer_use.json n’ont pas pu être lues, elles apparaissent donc vides ici. L’agent refuse toute action qui en dépend tant que le fichier n’est pas un JSON valide.",
         "your_chat_sessions_were_restarted_so_this_takes": "Tes sessions de chat ont été redémarrées pour que cela s’applique tout de suite. Tes messages sont toujours là.",
-        "your_chat_sessions_were_restarted": "Tes sessions de chat ont été redémarrées. Tes messages sont toujours là."
+        "your_chat_sessions_were_restarted": "Tes sessions de chat ont été redémarrées. Tes messages sont toujours là.",
+        "keep_the_screen_awake_while_computer_use_runs": "Garder l'écran allumé pendant l'exécution de Computer Use",
+        "keeps_the_display_on_while_the_agent_drives_your": "Garde l'écran allumé pendant que l'agent pilote ton bureau, et jusqu'à cinq minutes après sa dernière action.",
+        "keeps_the_display_on_while_the_agent_drives_your_summary": "Empêche aussi l'économiseur d'écran et le verrouillage de l'écran de démarrer, y compris un verrouillage défini par ton organisation sur un Mac."
       },
       "computerUseSetup": {
         "dialog_title": "Configurer Computer Use",

@@ -138,8 +138,8 @@ reading the endorsed copy until the dashboard owner applies or discards the chan
 Settings > Security (owner-gated, CSRF-guarded, never an agent or MCP tool), so writing
 `enabled: true` from a sandbox never enables computer use on its own. Apply runs the PUT's
 own field validation (`keystone_patch`: `enabled` a boolean and not locked by policy,
-`allowed_apps` / `extra_denied_apps` pattern lists within the PUT's caps, lowercased as the PUT
-stores them) on the keys the edit changed; a refused value answers `409 write_refused` with the
+`keep_screen_awake` a boolean, `allowed_apps` / `extra_denied_apps` pattern lists within the
+PUT's caps, lowercased as the PUT stores them) on the keys the edit changed; a refused value answers `409 write_refused` with the
 PUT's message and the keystone stays pending. This applies only where the Linux namespace sandbox
 actually seals the keystone (`loosening_provenance.enforcement_active`: a Linux host that
 can build the namespace sandbox, probed once per process); off Linux, and on a Linux host
@@ -587,7 +587,7 @@ Mechanics:
 - `is_enabled()` is strict identity against `True`: a hand-edited
   `"enabled": "false"` (a truthy string) or `"enabled": 1` does not enable
   desktop control.
-- The opt-in is ANDed with the one on/off governance key `capabilities.computer_use`
+- The opt-in is ANDed with the on/off governance key `capabilities.computer_use`
   ([rfc-crew-lts-edition](../../request-for-change/rfc-crew-lts-edition.md)
   appendix row "Desktop control"; `enable_state.locked_by_policy`, policy layer
   only, fail-closed). When the policy keeps it off, `is_enabled()` answers `False`,
@@ -661,8 +661,8 @@ inject arbitrary frames into every owner window's live view. See
 
 **`GET /api/computer-use/config`** returns `{enabled, supported, platform, reason,
 max_tree_nodes, max_tree_depth, text_limit, attach_screenshot, screenshot_max_px,
-screenshot_jpeg_quality, cursor_motion, cursor_motion_supported, allowed_apps,
-extra_denied_apps, policy_error, permissions{accessibility,
+screenshot_jpeg_quality, cursor_motion, cursor_motion_supported, keep_screen_awake,
+keep_screen_awake_locked_by_policy, allowed_apps, extra_denied_apps, policy_error, permissions{accessibility,
 screen_recording, responsible_hint}, limits{field: [min, max]}}`.
 
 - `permissions` comes from a short-lived child,
@@ -684,8 +684,8 @@ screen_recording, responsible_hint}, limits{field: [min, max]}}`.
 - `limits` publishes the server's own ceilings so the panel's number inputs bound
   themselves rather than re-spelling them in TypeScript.
 
-**`PUT /api/computer-use/config`** accepts any subset of `{enabled, allowed_apps,
-extra_denied_apps}` (→ keystone) and the seven display/budget fields (the five
+**`PUT /api/computer-use/config`** accepts any subset of `{enabled, keep_screen_awake,
+allowed_apps, extra_denied_apps}` (→ keystone) and the seven display/budget fields (the five
 `_INT_LIMITS` knobs plus `attach_screenshot` and `cursor_motion` → `config.json`), and
 returns the refreshed GET payload. Everything is validated before anything is
 written.
@@ -4009,6 +4009,64 @@ computer use.
 
 ---
 
+## Keeping the display on during a run
+
+Most of the agent's actions (accessibility presses, value sets, background posts)
+are not user input, so they do not reset the idle timer, and a display that sleeps
+mid-run takes the apps it drives out of reach. When the owner turns on **Keep the
+screen awake while Computer Use runs** (the keystone's `keep_screen_awake`, default
+off), `tools._run` takes a lease on `display_awake.DisplayAwakeHold` for the
+calling session on every authorized call except `computer_end_turn`, and
+`computer_end_turn` releases that session's lease. With it off, no call takes a
+lease. Turning it off mid-run lets a live lease run out on its own. A call refused
+before `_run` (Computer Use off, an unknown tool, bad arguments, a denied running app, a stale index) holds nothing. A call refused
+inside `_run` (a launch the target policy denies, a password-field or
+sensitive-text refusal, a drift refusal) still takes its session's lease, like any
+other call of a live run. While any lease is live, one
+thread holds `power.SleepInhibitor(keep_display_on=True)`: `caffeinate -d -i -w
+<gateway pid>` on macOS, `ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED`
+on Windows (from that thread, because the request is thread-scoped), and the
+`systemd-inhibit --what=idle:sleep` pid watch on Linux, where whether the screen
+blanker honours the idle lock is up to the desktop environment. All three also
+block idle system sleep. For as long as the hold lasts it also keeps the screen
+saver from starting, and with it the lock that follows it. On macOS that includes
+a device-management idle time. On Windows `ES_DISPLAY_REQUIRED` holds off a
+password-protected screen saver too, although the `SetThreadExecutionState`
+reference says the call does not stop the screen saver; whether the "Interactive
+logon: Machine inactivity limit" policy's own lock still fires is not established.
+On Linux it is up to the desktop environment.
+
+The hold cannot outlive its run:
+
+- a run that ends without `computer_end_turn` (it failed, its turn was cancelled)
+  lets its lease expire `display_awake.LEASE_SECS` (300 s) after its last call;
+- a gateway that dies takes the helper with it (`-w`, the pid watch, the process
+  exit on Windows);
+- `driver_runtime/lifecycle.py`'s stop, run on cleanup and before an in-place
+  restart's exec, calls `display_awake.stop_shared()`, which releases and refuses
+  every later lease, because the exec keeps the pid the helper follows. It runs
+  before the driver stop, which can wait out a desktop call in flight past the
+  pre-exec budget.
+
+`kirocrew computer call` and `kirocrew computer apps` run `_run` in the CLI's own
+process, so there the helper follows the CLI's pid and ends with it.
+
+The switch lives in the keystone `computer_use.json`, not in `config.json`,
+because holding off the screen lock is the owner's call and every config writer
+(the config PATCH, `kirocrew config set`) reaches `config.json` without an owner
+gate. `keystone_patch` validates it as a boolean, and only a
+JSON `true` turns it on (`enable_state.keep_screen_awake`). A policy that pins
+`capabilities.keep_screen_awake` off keeps it off whatever the keystone says: the GET
+reports `keep_screen_awake_locked_by_policy: true` and `keep_screen_awake: false`, the
+Settings toggle is shown locked, and the PUT refuses `keep_screen_awake: true` with `409
+locked_by_policy` (turning it off stays allowed). The LTS baseline keeps the key off. The hold lasts only
+while Computer Use acts and at most `LEASE_SECS` after its last call. The suite
+gives every test a hold over
+`testing.fake_computer_use.FakeSleepInhibitor`, so a fake call never holds a
+runner's display.
+
+---
+
 ## Files
 
 | File | Purpose |
@@ -4058,6 +4116,7 @@ computer use.
 | `computer_use/driver_runtime/session.py` | Desktop session detection (X11, Wayland compositors, Windows Session 0, macOS console) and honest capabilities |
 | `computer_use/driver_runtime/linux_apps.py` | The Linux launch catalog: root-owned system desktop entries only |
 | `computer_use/driver_runtime/lifecycle.py` | Stops the driver child on gateway cleanup and before an in-place restart |
+| `computer_use/display_awake.py` | `DisplayAwakeHold`: per-session leases that keep the display on while Computer Use acts |
 | `computer_use/macos_skylight.py` | The quarantined private SkyLight ABI behind `click_method: "sky_click"` (a click on a window behind others, without raising it or moving the pointer); the only module allowed to load a private framework, never reached from `auto`, and reported unavailable (`available()`) when a symbol is missing |
 | `computer_use/macos_ffi.py` | The in-gateway macOS ctypes surface's import path and patch surface (a `_facade_mirror` facade over the four owners below), and key/scroll/mouse event synthesis |
 | `computer_use/macos_ffi_bind.py` | ABI constants, structs, `_FN_SPECS` and the one bind pass, `_OPTIONAL_FN_SPECS` and `ax_get_window_function()` (the only home of an optional private-but-stable lookup, `_AXUIElementGetWindow`), the cached framework handles, type ids and private event source |

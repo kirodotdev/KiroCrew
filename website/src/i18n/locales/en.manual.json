@@ -9055,7 +9055,8 @@
         "on_windows_keystrokes_take_your_keyboard_focus": "On Windows, keystrokes take your keyboard focus and coordinate clicks move your real cursor.",
         "the_app_lists_in_computer_use_json_could_not_be": "The app lists in computer_use.json could not be read, so they show empty here. The agent refuses every action that needs them until the file is valid JSON.",
         "your_chat_sessions_were_restarted_so_this_takes": "Your chat sessions were restarted so this takes effect now. Your messages are still there.",
-        "your_chat_sessions_were_restarted": "Your chat sessions were restarted. Your messages are still there."
+        "your_chat_sessions_were_restarted": "Your chat sessions were restarted. Your messages are still there.",
+        "keeps_the_display_on_while_the_agent_drives_your": "Keeps the display on while the agent drives your desktop, and for up to five minutes after its last action."
       },
       "postureDisclosure": {
         "filter": "Filter {{label}}",

@@ -1743,6 +1743,15 @@
       "guidable": false
     },
     {
+      "id": "computer-use.keep-the-screen-awake-while-computer-use-runs",
+      "label": "Keep the screen awake while Computer Use runs",
+      "tab": "computer-use",
+      "route": "/settings/computer-use?highlight=computer-use.keep-the-screen-awake-while-computer-use-runs",
+      "description": "Also stops the screen saver and screen lock from starting, including one your organization sets on a Mac.",
+      "hint": "Keeps the display on while the agent drives your desktop, and for up to five minutes after its last action.",
+      "guidable": false
+    },
+    {
       "id": "computer-use.max-tree-nodes",
       "label": "Max tree nodes",
       "tab": "computer-use",

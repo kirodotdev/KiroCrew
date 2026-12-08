@@ -4438,7 +4438,8 @@ lifted.
 **There is no `allow_pointer_move` key, and writing one has no effect.** There is no
 second consent switch for `click_method: "global"` (the one path that warps the real
 mouse pointer) and no `capabilities.computer_use_pointer` governance row: there are no `computer_use.*` governance scopes at all, and
-the state file's only other keys read are `allowed_apps` and `extra_denied_apps`, so a hand-written
+the state file's only other keys read are `allowed_apps`, `extra_denied_apps` and
+`keep_screen_awake` (the screen hold, which grants nothing), so a hand-written
 `{"enabled": true, "allow_pointer_move": false}` silently grants the pointer path —
 the operator would believe they had withheld consent. What actually contains that
 path is that the model must NAME the method (`auto` never resolves onto it) and every

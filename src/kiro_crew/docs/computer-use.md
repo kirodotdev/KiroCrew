@@ -174,6 +174,22 @@ the open-source driver there. It also needs the accessibility (AT-SPI) bus.
 If the driver cannot be used at all, every computer-use tool returns a "not
 supported on this platform" refusal that says why.
 
+## Keep the screen awake while it drives
+
+Turn on **Keep the screen awake while Computer Use runs** in Settings > Computer Use >
+**More**,
+and while the agent drives your desktop Kiro Crew keeps the computer and its display
+awake, since most of the agent's actions do not count as you being at the computer.
+It is off by default, and it does not depend on **Prevent sleep while running**.
+Only you can turn it on; an agent cannot. A hold that is already running when you
+turn it off ends within five minutes. Things go back to normal
+when the agent says it is done, five minutes after its last action if it stops
+without saying so, or when Kiro Crew stops. On a Mac or a
+Windows PC this also keeps the screen saver, and the screen lock that comes with it,
+from starting until then; on a Mac that includes a lock your organization sets. On
+Windows a lock your organization enforces after a set idle time may still apply. On
+Linux the desktop environment decides whether it honours the request.
+
 ## Troubleshooting
 
 **I turned the permission on, but the Mac card still says it is missing.**

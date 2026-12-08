@@ -103,6 +103,7 @@ from typing import Any, Mapping, Sequence
 
 from kiro_crew.computer_use import (
     app_identity,
+    display_awake,
     enable_state,
     gate,
     keymap,
@@ -468,6 +469,9 @@ def _dispatch(
     # One identity check for every ``check_app`` this call makes, so a program file is
     # judged once per call and never from an earlier call's answer.
     verify_anchor = svc.anchor_verifier()
+    keep_screen_awake = enable_state.keep_screen_awake(
+        state, audit_tool="computer_use_keep_screen_awake"
+    )
 
     # (2) OS IDENTITY RESOLUTION — window list only, no tree walk, no pixels.
     target: "AppRef | None" = None
@@ -593,7 +597,18 @@ def _dispatch(
             app_label="" if target is None else target.label,
         )
     return _run(
-        tool_name, clean, svc, target, rec, cfg, session_key, agent, app, request, verify_anchor
+        tool_name,
+        clean,
+        svc,
+        target,
+        rec,
+        cfg,
+        session_key,
+        agent,
+        app,
+        request,
+        verify_anchor,
+        keep_screen_awake=keep_screen_awake,
     )
 
 
@@ -609,13 +624,20 @@ def _run(
     app: str,
     request: "ClickRequest | DragRequest | None" = None,
     verify_anchor: "app_identity.AnchorVerifier | None" = None,
+    *,
+    keep_screen_awake: bool = False,
 ) -> str:
     """Execute an authorized tool. Never reached before the gate has said yes."""
     if tool_name == TOOL_END_TURN:
         # Scoped to the calling session: a model ending ITS turn must not drop
         # another surface's live element indices.
         svc.end_turn(session_key=session_key)
+        display_awake.get_shared().release(session_key)
         return END_TURN_TEXT.format(tool=TOOL_GET_STATE)
+
+    if keep_screen_awake:
+        # The owner asked for the screen to stay on while the agent drives it.
+        display_awake.get_shared().hold(session_key)
 
     if tool_name == TOOL_LAUNCH_APP:
         # (5) THE FULL TARGET POLICY, before the process is created — ``policy.check_app``
