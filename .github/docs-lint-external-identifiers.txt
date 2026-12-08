@@ -300,7 +300,6 @@ ActionBar
 collectFiles
 
 # Kiro CLI (Node) model methods (agent-host-contract.md)
-listModels
 restartModel
 
 # mimocode ACP `_meta` field, seen only in captured frames under
