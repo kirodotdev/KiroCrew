@@ -349,6 +349,7 @@ def _project_mcp_servers(
             name=name,
             logger=logger,
             prereg_out=(prereg_out if engine.MCP_OAUTH_CLIENT_SECRET in engine_features else None),
+            features=engine_features,
         )
         discarded = [k for k in _KAS_DISCARDED_ENTRY_KEYS if projected.get(k)]
         if discarded:

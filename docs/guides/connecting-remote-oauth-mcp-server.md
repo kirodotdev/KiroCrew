@@ -223,6 +223,18 @@ not admitted Kiro yet (Figma, Canva, Dropbox and Square, which the Connections p
 hides) reads **Sign-in unavailable** on Kiro Agent too, with a line naming the
 vendor, unless its `oauth` block names a `clientId` of your own.
 
+On Kiro Agent, an `oauth` block may also set `mode` (`"browser"`, `"enterprise"`,
+`"auto"` or `"client-credentials"`) and `issuer`, and the engine uses them when
+its version takes them: `enterprise` and `auto` from engine 0.66.109,
+`client-credentials` and `issuer` from 0.66.149. An older engine gets the block
+without them and signs in as before. A `client-credentials` server needs
+`clientId` and `issuer`, and its client secret in `clientSecret`, which reaches an
+engine that takes client secrets. When the engine reports that the server has no
+secret, a chat says so. An `enterprise` or
+`auto` server waits for your organization's sign-in, which a Kiro Crew chat
+cannot start yet; the chat says so, and removing `mode` signs in to the server
+directly.
+
 ## Complete the browser flow and select a team/tenant
 
 Follow the **Authorize** link into a browser and complete the provider's consent
