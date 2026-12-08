@@ -1364,6 +1364,9 @@ export function useChatPageSessionController({
   // The popout's own chat once the server confirmed it was closed or deleted
   // somewhere else. The empty state shows the closed-session notice for it.
   const [ownChatClosedElsewhere, setOwnChatClosedElsewhere] = useState<string | null>(null)
+  // The value last asked for, queued or not, so a same-value set is skipped: one
+  // right after the page's own render still costs it a second, on every row write.
+  const ownChatClosedElsewhereRef = useRef<string | null>(null)
   // Only this window's own `deleteSlot` holds a key in `closingSlots`. A close
   // started here gets no notice.
   const closingSlots = useAppSelector(s => s.dashboard.closingSlots)
@@ -1414,6 +1417,11 @@ export function useChatPageSessionController({
     return () => { clearTimeout(lease); setOpenWaitLapsed(false) }
   }, [waitingForOpen])
   useEffect(() => {
+    const setClosedElsewhere = (key: string | null) => {
+      if (ownChatClosedElsewhereRef.current === key) return
+      ownChatClosedElsewhereRef.current = key
+      setOwnChatClosedElsewhere(key)
+    }
     if (activeSlot) {
       hadActiveSlotRef.current = true
       lastShownSlotRef.current = activeSlot
@@ -1421,7 +1429,7 @@ export function useChatPageSessionController({
       if (shown) lastShownLineageRef.current = slotLineage(shown)
       slotHintRef.current = null
       closedHereRef.current = null
-      setOwnChatClosedElsewhere(null)
+      setClosedElsewhere(null)
       return
     }
     // The user asked for a new chat and it is on its way. Opening another
@@ -1446,7 +1454,7 @@ export function useChatPageSessionController({
         // and a later frame must not relabel this window's own close.
         if (closingSlotsRef.current?.[bound]) closedHereRef.current = bound
         const confirmed = closedHereRef.current !== bound && !!durablyRemoved?.[bound]
-        setOwnChatClosedElsewhere(confirmed ? bound : null)
+        setClosedElsewhere(confirmed ? bound : null)
       }
       return
     }
@@ -1456,7 +1464,7 @@ export function useChatPageSessionController({
     // included), keep the usual landing.
     if (!popout && hadActiveSlotRef.current && sharedCrewInUse(queryClient)
       && closedOutsideHere(lastShownSlotRef.current, listed, closingSlotsRef.current, closedHereRef, durablyRemoved, lastShownLineageRef.current)) {
-      setOwnChatClosedElsewhere(lastShownSlotRef.current)
+      setClosedElsewhere(lastShownSlotRef.current)
       return
     }
     if (!bound && (searchParams.get('slot') || searchParams.get('sid') || initialSidRef.current)) return

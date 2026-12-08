@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { safeSetItem } from '../utils/safeStorage'
 import { resolveSlotSuccession } from '../utils/slotSuccession'
+import { useStableKeySet } from './useStableKeySet'
 import {
   closeSessionTab,
   loadPinnedSessionTabs,
@@ -119,7 +120,10 @@ export function useSessionTabs(
     })
   }, [enabled, tabs])
 
-  const liveKeys = useMemo(() => new Set(liveSlots.map(s => s.key)), [liveSlots])
+  // Kept while the same sessions are listed: a row write (running, a new last
+  // message) rebuilds `liveSlots`, and a new Set here would re-run the prune
+  // below, whose same-value setTabs still costs the page a second render.
+  const liveKeys = useStableKeySet(useMemo(() => liveSlots.map(s => s.key), [liveSlots]))
 
   // A pinned tab handed to the session that succeeds it (a memory-mode switch,
   // below) stays provisional until the switch settles. The old session being

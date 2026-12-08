@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createContext, useCallback, useContext, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 import { isPeerRow } from './rowIdentity'
 import type { Slot } from './types'
 
@@ -157,15 +157,7 @@ export function useActiveRowAmong(rows: readonly Slot[]): Slot | null {
   return useRowStatusSelect(select)
 }
 
-/** `keys` as a set that keeps its identity while its members do not change, so a
- *  new array with the same keys (the caller recomputes it on every chat switch)
- *  does not reach the rows as a change. */
-export function useStableKeySet(keys: readonly string[]): ReadonlySet<string> {
-  const ref = useRef<ReadonlySet<string>>(NO_UNREAD)
-  const prev = ref.current
-  if (keys.some(k => !prev.has(k)) || new Set(keys).size !== prev.size) ref.current = new Set(keys)
-  return ref.current
-}
+export { useStableKeySet } from '../../hooks/useStableKeySet'
 
 /** This row's answers from the nearest store. `next` is the row drawn below it
  *  when a divider may separate the two, else null. */
