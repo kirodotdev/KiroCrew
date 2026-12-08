@@ -6,6 +6,7 @@ import { ROW_PILL_BUTTON_CLASS, ROW_PILL_WRAPPER_CLASS, ROW_RAIL_CLASS } from '.
 import { useStreamIdle } from './ChatFooter'
 import { loadChatConfig } from './ChatSettings'
 import { useSmoothStream } from '../../hooks/useSmoothStream'
+import { AppendOnlyText } from '../../components/AppendOnlyText'
 import { useReasoningStartsExpanded } from '../../hooks/useToolCallsStartExpanded'
 import { followsAfterScroll, isAtTailEnd, tailPosition, type TailPosition } from './tailFollow'
 
@@ -22,6 +23,14 @@ const LIVE_TAIL_CHARS = 240
  *  there a late hand-off shows a redundant indicator, here a short window makes
  *  the line appear and vanish across the gap between two reasoning bursts. */
 const PREVIEW_IDLE_MS = 1200
+
+/** True while the reader holds a non-collapsed selection whose both ends lie
+ *  inside `el`. */
+function selectionHeldIn(el: HTMLElement): boolean {
+  const sel = window.getSelection()
+  if (!sel || sel.isCollapsed || !sel.anchorNode || !sel.focusNode) return false
+  return el.contains(sel.anchorNode) && el.contains(sel.focusNode)
+}
 
 /** The tail of the trace as a single line: whatever the model just wrote, with
  *  newlines collapsed so a multi-line thought still reads as one line. */
@@ -135,11 +144,14 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
   // as the subagent output pane in ActivityViewer.
   // useEffect is safe despite writing scroll position: the panel mounts inside an
   // AnimatePresence animating height in from 0, so there is no painted frame for
-  // a scrollTop-0 flash to land on.
+  // a scrollTop-0 flash to land on. A selection the reader holds inside the box
+  // pauses the pin so the selected text does not slide under the pointer; the
+  // latch itself is untouched, and the next chunk after the selection collapses
+  // follows again.
   useEffect(() => {
     if (!expanded || !streaming) return
     const el = bodyRef.current
-    if (el && autoScroll.current) {
+    if (el && autoScroll.current && !selectionHeldIn(el)) {
       el.scrollTop = el.scrollHeight
       lastPos.current = tailPosition(el)
       remember(el)
@@ -273,12 +285,11 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
                   area end where the text does; the 12px font rides with it
                   because `ch` is measured in the element's own font. */}
               <div ref={bodyRef} onScroll={onBodyScroll} onWheel={onBodyWheel} data-testid="thinking-body" className="max-h-[360px] max-w-[65ch] overflow-auto text-[12px] leading-5">
-                <div
+                <AppendOnlyText
+                  text={shown}
                   className="py-1 text-muted whitespace-pre-wrap"
                   style={{ wordBreak: 'break-word' }}
-                >
-                  {shown}
-                </div>
+                />
               </div>
             </div>
           </motion.div>
