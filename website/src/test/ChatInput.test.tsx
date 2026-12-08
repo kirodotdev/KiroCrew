@@ -5,7 +5,7 @@
 // in ChatInputTestUtils.tsx.
 import React from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, screen, fireEvent, within } from '@testing-library/react'
+import { act, screen, fireEvent, within, waitFor } from '@testing-library/react'
 import { registerComposerUpload, reportComposerUploadProgress, unregisterComposerUpload } from '../utils/composerSendHolds'
 import { renderWithProviders } from './helpers'
 import ChatInput from '../components/ChatInput'
@@ -1487,17 +1487,21 @@ describe('ChatInput', () => {
         const onOptimizeResult = vi.fn()
         const { rerender } = renderInSlot('slot-A', { value: 'fix bug', onChange, onOptimizeResult })
         clickOptimize()
-        // Let the mutation start so variables.slotId is captured as 'slot-A'.
-        await new Promise(r => setTimeout(r, 10))
+        // The request is out and the overlay is up, so variables.slotId is 'slot-A'.
+        await waitFor(() => {
+          expect(fetchSpy.mock.calls.some(c => String(c[0]).includes('optimize'))).toBe(true)
+          expect(screen.getByText(/Optimizing prompt/)).toBeInTheDocument()
+        })
         // Switch to slot B (new slotId + that session's draft as value).
         rerenderInSlot(rerender, 'slot-B', { value: 'review CR-123', onChange, onOptimizeResult })
-        await new Promise(r => setTimeout(r, 10))
         execSpy.mockClear()
         resolveFetch!(new Response(
           JSON.stringify({ optimized: 'OPTIMIZED FIX BUG WITH MORE DETAIL', changed: true }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         ))
-        await new Promise(r => setTimeout(r, 50))
+        // onSuccess picks the hand-back or the in-place write, so once the
+        // hand-back is in, no in-place write can follow.
+        await waitFor(() => expect(onOptimizeResult).toHaveBeenCalledWith('slot-A', 'OPTIMIZED FIX BUG WITH MORE DETAIL'))
         // No in-place write on the now-displayed slot B.
         const insertCalls = execSpy.mock.calls.filter(c => c[0] === 'insertText')
         expect(insertCalls).toEqual([])
@@ -1526,12 +1530,14 @@ describe('ChatInput', () => {
         const onOptimizeResult = vi.fn()
         const { rerender } = renderInSlot('slot-A', { value: 'fix bug', onChange, onOptimizeResult })
         clickOptimize()
-        await new Promise(r => setTimeout(r, 10))
+        await waitFor(() => {
+          expect(fetchSpy.mock.calls.some(c => String(c[0]).includes('optimize'))).toBe(true)
+          expect(screen.getByText(/Optimizing prompt/)).toBeInTheDocument()
+        })
         rerenderInSlot(rerender, 'slot-B', { value: 'review CR-123', onChange, onOptimizeResult })
-        await new Promise(r => setTimeout(r, 10))
         execSpy.mockClear()
         rejectFetch!(new Error('network'))
-        await new Promise(r => setTimeout(r, 50))
+        await waitFor(() => expect(onOptimizeResult).toHaveBeenCalledWith('slot-A', 'fix bug'))
         const insertCalls = execSpy.mock.calls.filter(c => c[0] === 'insertText')
         expect(insertCalls).toEqual([])
         expect(onOptimizeResult).toHaveBeenCalledWith('slot-A', 'fix bug')
@@ -1556,13 +1562,16 @@ describe('ChatInput', () => {
         const onOptimizeResult = vi.fn()
         renderInSlot('slot-A', { value: 'fix bug', onChange, onOptimizeResult })
         clickOptimize()
-        await new Promise(r => setTimeout(r, 10))
+        await waitFor(() => {
+          expect(fetchSpy.mock.calls.some(c => String(c[0]).includes('optimize'))).toBe(true)
+          expect(screen.getByText(/Optimizing prompt/)).toBeInTheDocument()
+        })
         execSpy.mockClear()
         resolveFetch!(new Response(
           JSON.stringify({ optimized: 'OPTIMIZED FIX BUG', changed: true }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         ))
-        await new Promise(r => setTimeout(r, 50))
+        await waitFor(() => expect(execSpy.mock.calls.filter(c => c[0] === 'insertText')).toHaveLength(1))
         const insertCalls = execSpy.mock.calls.filter(c => c[0] === 'insertText')
         expect(insertCalls.length).toBe(1)
         expect(insertCalls[0][2]).toBe('OPTIMIZED FIX BUG')
@@ -1585,16 +1594,18 @@ describe('ChatInput', () => {
         const onChange = vi.fn()
         const { rerender } = renderInSlot('slot-A', { value: 'fix bug', onChange })
         clickOptimize()
-        await new Promise(r => setTimeout(r, 10))
+        await waitFor(() => {
+          expect(fetchSpy.mock.calls.some(c => String(c[0]).includes('optimize'))).toBe(true)
+          expect(screen.getByText(/Optimizing prompt/)).toBeInTheDocument()
+        })
         // Overlay present on the originating session.
         expect(screen.getByText(/Optimizing prompt/)).toBeInTheDocument()
         // Switch away → overlay gone even though the request is still pending.
+        // The overlay follows the bound slot, which each rerender sets.
         rerenderInSlot(rerender, 'slot-B', { value: 'review CR-123', onChange })
-        await new Promise(r => setTimeout(r, 10))
         expect(screen.queryByText(/Optimizing prompt/)).not.toBeInTheDocument()
         // Switch back → overlay returns (request still in flight).
         rerenderInSlot(rerender, 'slot-A', { value: 'fix bug', onChange })
-        await new Promise(r => setTimeout(r, 10))
         expect(screen.getByText(/Optimizing prompt/)).toBeInTheDocument()
       } finally {
         fetchSpy.mockRestore()
@@ -1614,10 +1625,12 @@ describe('ChatInput', () => {
         const onChange = vi.fn()
         const { rerender } = renderInSlot('slot-A', { value: 'fix bug', onChange })
         clickOptimize()
-        await new Promise(r => setTimeout(r, 10))
+        await waitFor(() => {
+          expect(fetchSpy.mock.calls.some(c => String(c[0]).includes('optimize'))).toBe(true)
+          expect(screen.getByText(/Optimizing prompt/)).toBeInTheDocument()
+        })
         // Navigate to slot B — its own draft, its own value, request still pending.
         rerenderInSlot(rerender, 'slot-B', { value: 'review CR-123', onChange })
-        await new Promise(r => setTimeout(r, 10))
         // The row is present under a busy-aware label and is disabled.
         const btn = optimizeRow()
         expect(btn).toHaveTextContent(/busy optimizing another chat/i)
@@ -1643,7 +1656,11 @@ describe('ChatInput', () => {
           <ChatInput {...defaultProps} value="fix bug" onChange={onChange} />,
         )
         clickOptimize()
-        await new Promise(r => setTimeout(r, 10)) // mutation starts → optimizing = true
+        // The overlay is up once the mutation starts (optimizing = true).
+        await waitFor(() => {
+          expect(fetchSpy.mock.calls.some(c => String(c[0]).includes('optimize'))).toBe(true)
+          expect(screen.getByText(/Optimizing prompt/)).toBeInTheDocument()
+        })
         // Two streamed chunks arrive as prop updates while optimizing. Each must
         // be skipped by the recording effect (not recorded as its own boundary).
         rerender(<ChatInput {...defaultProps} value="fix bug WITH" onChange={onChange} />)
@@ -1656,7 +1673,9 @@ describe('ChatInput', () => {
           JSON.stringify({ optimized: 'IGNORED', changed: true }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         ))
-        await new Promise(r => setTimeout(r, 50))
+        // The overlay leaves when the request settles, in the same commit
+        // whose effect records the completion boundary.
+        await waitFor(() => expect(screen.queryByText(/Optimizing prompt/)).not.toBeInTheDocument())
         fireEvent.keyDown(screen.getByLabelText('Message input'), { key: 'z', ctrlKey: true })
         // One undo lands on the pre-optimize text, not an intermediate chunk —
         // proving the streamed writes collapsed into a single boundary.
