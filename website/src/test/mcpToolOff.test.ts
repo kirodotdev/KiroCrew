@@ -53,6 +53,16 @@ describe('toolIsTurnedOff', () => {
   it('a brace without a wildcard is only an exact name', () => {
     expect(toolIsTurnedOff('anything', ['{a,b}'])).toBe(false)
   })
+
+  // A server-sent name of any length must not freeze the dashboard: a regex
+  // built from this glob backtracks for seconds on this name.
+  it('matches a very long tool name against a many-`*` glob quickly', () => {
+    const longName = 'read'.repeat(40000)
+    const start = performance.now()
+    expect(toolIsTurnedOff(longName, ['*read*file*'])).toBe(false)
+    expect(toolIsTurnedOff(`${longName}file`, ['*read*file*'])).toBe(true)
+    expect(performance.now() - start).toBeLessThan(1000)
+  })
 })
 
 describe('offToolCount', () => {

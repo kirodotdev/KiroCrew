@@ -8,64 +8,102 @@
  *   `fnmatch.fnmatchcase` (`*`, `?` and `[...]` classes, case-sensitive).
  * - A glob holding `{`, `}` or `\`, whose meaning `fnmatch` does not share,
  *   turns every tool off.
+ *
+ * The glob is matched without a regex: a tool name comes from the MCP server,
+ * and a regex built from a glob with several `*` can backtrack for a long time
+ * on a long name. The matcher below takes at most (name length × glob length)
+ * steps.
  */
 
-// Regex fragments, written as regex literals (not strings) so the i18n lint
-// does not read them as user-visible text.
-const ANY_RUN = /[\s\S]*/.source
-const ANY_CHAR = /[\s\S]/.source
-const NO_CHAR = /(?!)/.source
+// One glob part: `null` is a `*` (any run of characters); a function tests
+// one character (given as a code point) for `?`, a `[...]` class or a literal.
+type GlobPart = ((cp: number) => boolean) | null
 
-// One character escaped for use inside a JS regex character class.
-const escapeInClass = (c: string) => c.replace(/[\\\]\[^-]/g, '\\$&')
-
-// The body of a `[...]` glob class (between the brackets) as a JS regex, the way
+// The body of a `[...]` glob class (between the brackets) as a test, the way
 // Python's `fnmatch` reads it: a leading `!` negates, `a-z` is a range, a range
 // whose ends are reversed (`z-a`) matches nothing, a `-` at either end is literal.
-function classToRegExp(body: string): string {
-  const negate = body.startsWith('!')
-  const chars = negate ? body.slice(1) : body
-  let parts = ''
+function classTest(body: string[]): (cp: number) => boolean {
+  const negate = body[0] === '!'
+  const rest = negate ? body.slice(1) : body
+  const chars = rest.map(c => c.codePointAt(0) as number)
+  const ranges: Array<[number, number]> = []
   let k = 0
   while (k < chars.length) {
-    if (k + 2 < chars.length && chars[k + 1] === '-') {
-      const [lo, hi] = [chars[k], chars[k + 2]]
-      if (lo <= hi) parts += `${escapeInClass(lo)}-${escapeInClass(hi)}`
+    if (k + 2 < chars.length && rest[k + 1] === '-') {
+      // `lo-hi`; a reversed range adds nothing.
+      if (chars[k] <= chars[k + 2]) ranges.push([chars[k], chars[k + 2]])
       k += 3
     } else {
-      parts += escapeInClass(chars[k])
+      ranges.push([chars[k], chars[k]])
       k += 1
     }
   }
-  // Nothing left (only reversed ranges): no character, or any one when negated.
-  if (parts === '') return negate ? ANY_CHAR : NO_CHAR
-  return `[${negate ? '^' : ''}${parts}]`
+  return cp => ranges.some(([lo, hi]) => lo <= cp && cp <= hi) !== negate
 }
 
-// Python's `fnmatch` translation: `*` any run, `?` one character, `[...]` a
-// class, every other character literal. A `[` with no closing `]` is literal.
-function globToRegExp(glob: string): RegExp {
-  let out = ''
+// Python's `fnmatch` reading of a glob: `*` any run, `?` one character, `[...]`
+// a class, every other character literal. A `[` with no closing `]` is literal.
+function parseGlob(glob: string[]): GlobPart[] {
+  const parts: GlobPart[] = []
   let i = 0
   while (i < glob.length) {
     const c = glob[i++]
-    if (c === '*') out += ANY_RUN
-    else if (c === '?') out += ANY_CHAR
-    else if (c === '[') {
+    if (c === '*') {
+      // Several `*` in a row mean the same as one.
+      if (parts[parts.length - 1] !== null) parts.push(null)
+    } else if (c === '?') {
+      parts.push(() => true)
+    } else if (c === '[') {
       // The class ends at the next `]`; a `]` right after `[` or `[!` is part of it.
       let j = i
       if (glob[j] === '!') j++
       if (glob[j] === ']') j++
       while (j < glob.length && glob[j] !== ']') j++
       if (j >= glob.length) {
-        out += '\\['
+        const open = c.codePointAt(0)
+        parts.push(cp => cp === open)
       } else {
-        out += classToRegExp(glob.slice(i, j))
+        parts.push(classTest(glob.slice(i, j)))
         i = j + 1
       }
-    } else out += c.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&')
+    } else {
+      const literal = c.codePointAt(0)
+      parts.push(cp => cp === literal)
+    }
   }
-  return new RegExp(`^${out}$`)
+  return parts
+}
+
+// Whether the whole name matches the glob parts. On a mismatch it goes back
+// only to the last `*` seen and lets it take one more character, so it never
+// backtracks further than that.
+function matchesGlob(name: number[], parts: GlobPart[]): boolean {
+  let n = 0
+  let p = 0
+  let starPart = -1
+  let starName = 0
+  while (n < name.length) {
+    const part = parts[p]
+    if (p < parts.length && part === null) {
+      // Remember this `*`; first try it as an empty run.
+      starPart = p
+      starName = n
+      p++
+    } else if (p < parts.length && part !== null && part(name[n])) {
+      n++
+      p++
+    } else if (starPart >= 0) {
+      // Let the last `*` take one more character and try again after it.
+      starName++
+      n = starName
+      p = starPart + 1
+    } else {
+      return false
+    }
+  }
+  // Only `*` parts may be left once the name is used up.
+  while (p < parts.length && parts[p] === null) p++
+  return p === parts.length
 }
 
 /** `entries` is read as saved: an entry that is not a string turns nothing off. */
@@ -74,7 +112,10 @@ export function toolIsTurnedOff(tool: string, entries: readonly unknown[]): bool
     if (typeof entry !== 'string') continue
     if (entry === tool) return true
     if (entry.includes('*') || entry.includes('?')) {
-      if (/[{}\\]/.test(entry) || globToRegExp(entry).test(tool)) return true
+      if (/[{}\\]/.test(entry)) return true
+      // Read both by code point, as Python does.
+      const name = Array.from(tool, c => c.codePointAt(0) as number)
+      if (matchesGlob(name, parseGlob(Array.from(entry)))) return true
     }
   }
   return false
