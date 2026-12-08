@@ -249,6 +249,8 @@
     "discord_community": "Community Discord",
     "disk_unavailable": "Disco: non disponibile",
     "dismiss": "Ignora",
+    "do_not_disturb_unknown": "Non disturbare: lettura non riuscita",
+    "do_not_disturb_until": "Non disturbare fino alle {{time}}",
     "dsk": "DSK",
     "expand_sidebar": "Espandi la barra laterale",
     "gateway_connected": "Gateway connesso",
@@ -381,7 +383,9 @@
     "relay_remote_control_off": "L'accesso remoto a questa Crew è disattivato",
     "relay_remote_control_off_detail": "Il proprietario della Crew ha disattivato l'accesso remoto. Solo lui può riattivarlo, dal computer della Crew.",
     "relay_remote_control_off_waits": "Questa pagina si ricollega da sola appena viene riattivato.",
-    "terminal_owner_only": "Solo il proprietario della Crew può usare il terminale."
+    "terminal_owner_only": "Solo il proprietario della Crew può usare il terminale.",
+    "do_not_disturb_manual": "Non disturbare è attivo finché non lo disattivi",
+    "do_not_disturb_until_off_short": "Fino allo spegnimento"
   },
   "appSdk": {
     "chatSession": {
@@ -18026,6 +18030,13 @@
         "deliver_to": "Invia a",
         "deliver_to_group": "Invia le notifiche di {{name}} a",
         "desktop_alerts": "Avvisi desktop",
+        "dnd_load_failed": "Impossibile leggere Non disturbare, quindi il suo stato attuale non è noto.",
+        "dnd_on_until": "Attivo fino alle {{time}}",
+        "dnd_save_failed": "Impossibile modificare Non disturbare. Riprova.",
+        "dnd_state_unknown": "Sconosciuto",
+        "do_not_disturb": "Non disturbare",
+        "do_not_disturb_description": "Trattiene badge, banner, suoni, notifiche push e messaggi delle app di chat su tutti i dispositivi, per tutti su questa installazione. Le notifiche trattenute aspettano nella campanella, sotto «Mostra silenziate».",
+        "do_not_disturb_exceptions": "Le notifiche critiche, le approvazioni e una chat che ti chiede qualcosa o che fallisce passano comunque.",
         "no_channels": "Nessuna sorgente di notifica per il momento.",
         "notify_when_a_background_chat_finishes": "Avvisa quando una chat in background termina",
         "notify_when_a_background_chat_finishes_description": "Mostra una notifica di sistema con il nome della chat terminata, ma solo mentre questa finestra è ridotta a icona o dietro un’altra app.",
@@ -18188,7 +18199,9 @@
         "channel_tip_terminal": "Quando la shell di una scheda del terminale esce con un errore o viene terminata forzatamente. La scheda si chiude, quindi il codice di uscita viene conservato qui.",
         "channel_memory": "Errori ripetuti",
         "channel_tip_memory": "Una volta a settimana, quando un errore di uno strumento dell’agente ha continuato a ripetersi. Solo se hai attivato l’avviso settimanale in Memoria.",
-        "channel_tip_relay": "Una volta per crew, quando una Crew condivisa che puoi aprire tramite il relay compare per la prima volta nel tuo elenco."
+        "channel_tip_relay": "Una volta per crew, quando una Crew condivisa che puoi aprire tramite il relay compare per la prima volta nel tuo elenco.",
+        "dnd_until_off": "Finché non lo disattivo",
+        "dnd_on_manual": "Attivo finché non lo disattivi"
       },
       "privacyPanel": {
         "recordMetricsLabel": "Registra le metriche",

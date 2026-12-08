@@ -229,6 +229,8 @@
     "discord_community": "Discord 커뮤니티",
     "disk_unavailable": "디스크: 사용 불가",
     "dismiss": "닫기",
+    "do_not_disturb_unknown": "방해 금지: 읽기 실패",
+    "do_not_disturb_until": "{{time}}까지 방해 금지",
     "dsk": "DSK",
     "expand_sidebar": "사이드바 펼치기",
     "gateway_connected": "게이트웨이 연결됨",
@@ -347,7 +349,9 @@
     "relay_remote_control_off": "이 Crew의 원격 액세스가 꺼져 있습니다",
     "relay_remote_control_off_detail": "Crew 소유자가 원격 액세스를 껐습니다. 소유자만 Crew의 컴퓨터에서 다시 켤 수 있습니다.",
     "relay_remote_control_off_waits": "다시 켜지면 이 페이지가 자동으로 다시 연결됩니다.",
-    "terminal_owner_only": "터미널은 Crew 소유자만 사용할 수 있습니다."
+    "terminal_owner_only": "터미널은 Crew 소유자만 사용할 수 있습니다.",
+    "do_not_disturb_manual": "방해 금지가 직접 끌 때까지 켜져 있습니다",
+    "do_not_disturb_until_off_short": "끌 때까지"
   },
   "appSdk": {
     "chatSession": {
@@ -17161,6 +17165,13 @@
         "deliver_to": "보낼 곳",
         "deliver_to_group": "{{name}} 알림을 보낼 곳",
         "desktop_alerts": "데스크톱 알림",
+        "dnd_load_failed": "방해 금지를 읽지 못해 현재 상태를 알 수 없습니다.",
+        "dnd_on_until": "{{time}}까지 켜짐",
+        "dnd_save_failed": "방해 금지를 변경하지 못했습니다. 다시 시도하세요.",
+        "dnd_state_unknown": "알 수 없음",
+        "do_not_disturb": "방해 금지",
+        "do_not_disturb_description": "모든 기기에서, 이 설치의 모든 사용자에게 배지, 배너, 소리, 푸시, 채팅 앱 메시지를 보류합니다. 보류된 알림은 종 아이콘의 ‘음소거 표시’ 아래에서 기다립니다.",
+        "do_not_disturb_exceptions": "중요 알림, 승인 요청, 그리고 무언가를 묻거나 실패한 채팅은 계속 전달됩니다.",
         "no_channels": "아직 알림 소스가 없습니다.",
         "notify_when_a_background_chat_finishes": "백그라운드 채팅이 완료되면 알림",
         "notify_when_a_background_chat_finishes_description": "완료된 채팅의 이름이 담긴 시스템 알림을 표시합니다. 단, 이 창이 최소화되어 있거나 다른 앱 뒤에 있을 때만 표시됩니다.",
@@ -17323,7 +17334,9 @@
         "channel_tip_terminal": "터미널 탭의 셸이 오류로 종료되거나 강제 종료되면 알립니다. 탭이 닫히므로 종료 코드는 여기에 남습니다.",
         "channel_memory": "반복된 실패",
         "channel_tip_memory": "에이전트의 도구 실패가 계속 반복되었을 때 일주일에 한 번. 메모리에서 주 1회 알림을 켠 경우에만.",
-        "channel_tip_relay": "릴레이로 열 수 있는 공유 Crew가 목록에 처음 나타날 때, 크루마다 한 번."
+        "channel_tip_relay": "릴레이로 열 수 있는 공유 Crew가 목록에 처음 나타날 때, 크루마다 한 번.",
+        "dnd_until_off": "직접 끌 때까지",
+        "dnd_on_manual": "끌 때까지 켜짐"
       },
       "postureDisclosure": {
         "filter": "{{label}} 필터",

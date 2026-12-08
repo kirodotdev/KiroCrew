@@ -3736,6 +3736,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Fallback sound when no category-specific override is set"
   },
   {
+    "id": "notifications.do-not-disturb",
+    "label": "Do not disturb",
+    "labelKey": "pages.settings.notificationsPanel.do_not_disturb",
+    "description": "Critical notifications, approvals, and a chat that asks you something or fails still come through.",
+    "hint": "Holds badges, banners, sounds, push and chat app messages on every device, for everyone on this install. Held notifications wait in the bell, under Show muted.",
+    "tab": "notifications",
+    "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "alerts"
+    }
+  },
+  {
     "id": "notifications.sound-category-heartbeat",
     "params": {
       "sub": "percategory"

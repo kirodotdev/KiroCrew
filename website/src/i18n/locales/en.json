@@ -9,6 +9,8 @@
     "credits": "credits",
     "discord_community": "Discord community",
     "dismiss": "Dismiss",
+    "do_not_disturb_unknown": "Do not disturb: couldn't read",
+    "do_not_disturb_until": "Do not disturb until {{time}}",
     "dsk": "DSK",
     "k_search_for_anything": "{{shortcut}} — Search for anything…",
     "kiro_credit_usage_checking": "Kiro account & credits — checking…",
@@ -58,7 +60,9 @@
     "v": "v",
     "what_s_new": "What's new",
     "you_re_on_the_latest_version": "You're on the latest version",
-    "terminal_owner_only": "Only the Crew's owner can use the Terminal."
+    "terminal_owner_only": "Only the Crew's owner can use the Terminal.",
+    "do_not_disturb_manual": "Do not disturb is on until you turn it off",
+    "do_not_disturb_until_off_short": "Until off"
   },
   "appSdk": {
     "chatSession": {
@@ -8540,6 +8544,13 @@
         "channel_member": "Bot messages",
         "channel_apps": "App updates",
         "channel_turn": "Chat errors",
+        "dnd_load_failed": "Couldn't read Do not disturb, so its current state is unknown.",
+        "dnd_on_until": "On until {{time}}",
+        "dnd_save_failed": "Couldn't change Do not disturb. Try again.",
+        "dnd_state_unknown": "Unknown",
+        "do_not_disturb": "Do not disturb",
+        "do_not_disturb_description": "Holds badges, banners, sounds, push and chat app messages on every device, for everyone on this install. Held notifications wait in the bell, under Show muted.",
+        "do_not_disturb_exceptions": "Critical notifications, approvals, and a chat that asks you something or fails still come through.",
         "mute_for_1h": "For 1 hour",
         "mute_for_2h": "For 2 hours",
         "mute_notification_sources_or_override_their_prio": "Mute notification sources or override their priority. Muted notifications stay in history but never badge, sound, or banner.",
@@ -8578,7 +8589,9 @@
         "push_error_unsubscribe": "Couldn't turn off notifications for this device. Try again, or reload the page.",
         "priority_critical": "Critical",
         "priority_default": "Default",
-        "priority_passive": "Passive"
+        "priority_passive": "Passive",
+        "dnd_until_off": "Until I turn it off",
+        "dnd_on_manual": "On until you turn it off"
       },
       "postureDisclosure": {
         "unavailable": "unavailable",
