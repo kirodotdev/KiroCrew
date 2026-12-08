@@ -18,6 +18,8 @@ export interface DisclosedPermissions {
   desktopCapabilities?: string[]
   browser?: string[]
   kiroOperations?: string[]
+  /** The manifest's object of Connection to tool names, or the catalog's `<connection>/<tool>` list. */
+  connectionCalls?: unknown
   browserRecipes?: unknown[]
   webhookSource?: boolean
   mcpInventory?: boolean
@@ -33,8 +35,19 @@ export interface DisclosedPermissions {
 
 type TrustGrants = Pick<
   TrustAppTarget,
-  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'githubCli' | 'awsCli' | 'workflows' | 'members' | 'unattended' | 'slack' | 'hostData'
+  'sessionApproval' | 'memberThreads' | 'workerAutoApprove' | 'chatSlots' | 'hiddenSessions' | 'chatLaunch' | 'reachableByUserSessions' | 'desktopCapabilities' | 'browser' | 'kiroOperations' | 'connectionCalls' | 'browserRecipes' | 'api' | 'webhookSource' | 'mcpInventory' | 'sandboxedChildren' | 'agentTools' | 'githubCli' | 'awsCli' | 'workflows' | 'members' | 'unattended' | 'slack' | 'hostData'
 >
+
+/**
+ * `permissions.connectionCalls` as `<connection>/<tool>` entries. A manifest writes an
+ * object of Connection to tool names; the catalog already sends the entry list.
+ */
+export function connectionCallEntries(value: unknown): string[] {
+  if (Array.isArray(value)) return value.filter((e): e is string => typeof e === 'string')
+  if (!value || typeof value !== 'object') return []
+  return Object.entries(value as Record<string, unknown>).flatMap(([slug, tools]) =>
+    Array.isArray(tools) ? tools.filter((t): t is string => typeof t === 'string').map(t => `${slug}/${t}`) : [])
+}
 
 /**
  * The declared grants a trust prompt shows, read off an app's manifest
@@ -56,6 +69,7 @@ export function trustGrants(permissions: DisclosedPermissions | undefined, agent
     desktopCapabilities: permissions?.desktopCapabilities,
     browser: permissions?.browser,
     kiroOperations: permissions?.kiroOperations,
+    connectionCalls: permissions?.connectionCalls === undefined ? undefined : connectionCallEntries(permissions.connectionCalls),
     browserRecipes: permissions?.browserRecipes,
     api: permissions?.api,
     webhookSource: permissions?.webhookSource === true,

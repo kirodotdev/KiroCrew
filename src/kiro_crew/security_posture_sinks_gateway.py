@@ -1115,6 +1115,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "credential scanner then runs over the text, cut to 300 characters.",
     ),
     (
+        "App Connection call error bodies",
+        "apps/connection_calls.py",
+        "A Connection's own MCP error message, passed back to the app that made the call "
+        "in `error` and `upstream.message`. The vendor can echo request headers, so the "
+        "token the call sent is replaced first (a bare token matches no secret pattern) "
+        "and the credential scanner then runs over the text, cut to 300 characters.",
+    ),
+    (
         "Managed-environment service error text",
         "managed_env/client.py",
         "The managed-environment service's own error message, kept on the client's "

@@ -3616,7 +3616,7 @@ the one-time import first, so the import's lock is the only lock needed.
   and "WebSocket events" (the Permissions card's labels) with a plain-words line
   for each group, and tags them "not approved" on the Permissions card. When
   only the families an install leaves to the owner wait (Bot scopes, `browserSites`,
-  `browser`, `kiroOperations`, `browserRecipes`, `agentTools`) and none of the entries
+  `browser`, `kiroOperations`, `connectionCalls`, `browserRecipes`, `agentTools`) and none of the entries
   they declare is approved, the page words it as a first approval (`stagedGrantsOf`'s
   `firstApproval`; the agent tools an install card listed, approved at install, count
   only while another tool waits): "asks for these permissions" and "Approve these
@@ -9069,7 +9069,8 @@ level 61 adds the backend SDK's `AWSError`, `ArtifactNotFoundError` and
 (§40, §51, §55);
 level 62 adds the backend SDK's `copy_file_nofollow` (§40);
 level 63 adds `agent` on `ctx.members.create`, a Bot made on one of the app's own agents
-through the Bot editor's Add abilities (§54).
+through the Bot editor's Add abilities (§54);
+level 64 adds `permissions.connectionCalls`, its route and `ctx.connection_call` (§60).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61, and levels 48 and 62 have one name each, so an app that needs one
@@ -16179,7 +16180,7 @@ It runs inside `update_consent.refusing_permission_widening`, a ContextVar that
 `update_consent.widened_permissions` names every permission the new manifest grants
 beyond the installed one: an added `api`, `events`, `mcpTools`, `exposeToApps`,
 `reachableByUserSessions`, `desktopCapabilities`, `browserSites`, `browser`, `bots`,
-`kiroOperations`, `githubCli`, `awsCli`, `workflows` or `hostData` entry, a `browserRecipes` recipe added or changed in any step (its grant
+`kiroOperations`, `connectionCalls`, `githubCli`, `awsCli`, `workflows` or `hostData` entry, a `browserRecipes` recipe added or changed in any step (its grant
 entry is its whole definition), an `mcpTools` list emptied (an empty list means unrestricted), a boolean grant
 turned on (`memberThreads`, the scope of `sessionApproval` that reaches Bot threads,
 `agentTurns`, `workerAutoApprove`, `chatSlots`, `hiddenSessions`, `webhookSource`,
@@ -16443,6 +16444,101 @@ Writers: `apps/owner_ceiling_shape.py`, `apps/owner_ceilings.py`,
 `website/src/pages/AppDetailOwnerCeilings.tsx`,
 `website/src/pages/appDetailOwnerCeilingFields.tsx`. Tests: `test/test_app_owner_ceilings.py`,
 `website/src/pages/AppDetailOwnerCeilings.test.tsx`.
+
+## 60. An app calls the Connection tools the owner approved, with Crew's sign-in (seam level 64)
+
+A Connection (Settings → Connections) is an external account whose vendor MCP server
+offers named tools. With `crew_oauth` on, the gateway holds that sign-in, and before this
+seam only chat could spend it (`connections/crew_oauth_proxy.handle`, gated per call). An
+app that needed Jira data had to ask for a second API token or run an agent turn. Design:
+RFC `rfc-app-connection-calls.md` (#47197), Phase 1. Open question 1 is decided: the owner's
+approval of a tool is standing, write tools included; there is no per-call prompt.
+
+**The declaration.** `permissions.connectionCalls` is an object of Connection slug to the
+exact MCP tool names the app needs on that Connection's server:
+`{"atlassian": ["getJiraIssue"]}`. A slug must be in `crew_oauth.SUPPORTED_SLUGS`; at most 8
+slugs and 32 tools each; a tool name is 1 to 128 of `A-Z a-z 0-9 _ - .`, checked one
+character at a time (`apps/connection_call_grants.is_tool_name`), case-sensitive, with no
+wildcard. The field is kept raw on `Permissions` (`bad_connection_calls` records a
+non-object) and `AppManifest.validate` reports each bad shape (`Permissions.list_errors`);
+the readers keep only valid `<slug>/<tool>` entries, each once.
+
+**The grant.** Each `<slug>/<tool>` is an entry of the `connectionCalls` family, registered
+explicit-only in `point_grants` and listed in `manager_records._OWNER_APPROVED_FAMILIES`:
+an install approves none. The trust prompt lists the entries (`trust-connection-calls`;
+the catalog discloses them as the entry list before install), an update that adds a tool
+holds it while the approved ones keep working, an automatic update refuses one
+(`update_consent.widened_permissions`), and only the host owner approves, on the app's
+page (`connection_call_routes.connection_call_consent_refusal`, called from
+`POST /api/apps/{name}/enable`: 403 `owner_only`), since every call spends the host
+owner's sign-in. The page reads `connectionCallsGrant` on the app row
+(`connection-calls` card, `staged-connection-calls` list). Turning the app off,
+uninstalling it or an update that drops the tool stops the next call. A Disconnect
+(`api_connections_disconnect`) calls `connection_call_grants.revoke_connection(slug)`,
+which takes every app's `<slug>/...` entries out of its approved set, so a later Connect
+asks the owner again. Phase 1 has no control to withdraw one tool alone:
+`connection_call_grants.app_connection_calls(app)` is the one reader, read fresh per call,
+empty unless the app is enabled, `third_party_ceiling_closed` admits it and the live
+manifest still declares the entry.
+
+**Callers.** The two the Kiro call route admits (`apps/app_call_callers.app_call_caller`):
+an app token whose verified claim is exactly `{name}` and that did not come through the
+internal secret, or the host owner's own dashboard session; anything else is 403
+`forbidden`.
+
+- `POST /api/apps/{name}/connections/{slug}/call` (`apps/connection_call_routes.py`):
+  `{"tool": "<name>", "arguments": {...}}` in, the tool's `CallToolResult` (`content`,
+  `structuredContent`, `isError`) out. In the app's own namespace; `connections` is in
+  `CORE_APP_ROUTE_SEGMENTS`.
+- `await ctx.connection_call(slug, tool, arguments)` (`AppContext.connection_call`), raising
+  `ConnectionCallError`.
+
+**The call** (`apps/connection_calls.call_connection_tool`), in a fixed order; a refusal at
+any step sends nothing to the vendor: exact membership (403 `app_disabled`, 403
+`connection_call_not_approved`, 404 `unknown_connection_call`); the arguments are a JSON
+object of at most 1 MiB and 32 levels (413 `body_too_large`, 400 `invalid_json`); at most 8
+calls of one app in flight (429 `too_many_calls`, `Retry-After: 1`); Crew holds the sign-in
+(`crew_oauth.custody_on` and `holds_grant`: otherwise 409 `connection_unavailable`, or 409
+`connection_sign_in_required` with "Connect it in Settings → Connections."); the
+governance ceiling this process composed at boot, with the profile bound to the app, admits
+`@<slug>/<tool>` in the `mcp` scope (403 `connection_governance_denied`; an evaluation error
+denies). Then one MCP session to the slug's registry `mcp_url`, HTTPS only, no redirect
+followed, the system proxy honoured: `initialize`, `notifications/initialized`, `tools/list`
+(cached per slug for 5 minutes; the tool must be listed, 404 `connection_tool_missing`; the
+arguments must satisfy its `inputSchema` through `validate_mcp_tool_arguments`, 400
+`connection_invalid_arguments`), `tools/call`, relaying `Mcp-Session-Id` and
+`MCP-Protocol-Version`. A JSON or an event-stream reply is read up to the answer with the
+request's id, at most 8 MiB. The whole call is bounded at 60 seconds (504
+`connection_unreachable`). A vendor 401 refreshes the sign-in once with `force=True` and
+runs the session once more; a second 401 or an HTTP 403 is 409
+`connection_sign_in_required`. A vendor JSON-RPC error or other HTTP error is 502
+`connection_call_failed` with `upstream: {status, type, message}`; a reply too large or not
+JSON-RPC 502 `connection_bad_reply`. A tool's own `isError: true` is a 200. Vendor tool
+annotations are never an authorization input.
+
+**The token stays in the gateway.** It is in no answer, error body, log line or audit row.
+The token the call sent is replaced in a vendor message, the credential redactor runs over
+the whole text, then it is cut to 300 characters (a registered redaction sink). One log line
+per call names app, connection, tool, status, duration and byte counts; one SEL row
+(`connection_call`, `connection_calls.audit_connection_call`) names the caller kind, app,
+connection, tool and grant entry; a refused caller and a refused approval write `denied`
+rows, and a value that is not a valid name is recorded as `<invalid>`. Not built here (RFC
+Phases 2 and 3): the status call and SDK helpers, and an App Kit example.
+
+Writers: `apps/connection_call_grants.py`, `apps/connection_calls.py`,
+`apps/connection_call_routes.py`, `apps/app_call_callers.py`, `apps/routes_kiro.py`,
+`apps/context.py`, `apps/manifest_sections.py`, `apps/permission_list_errors.py`,
+`apps/manifest.py`, `apps/point_grants.py`, `apps/manager_records.py`,
+`apps/manager_lookup.py`, `apps/official_catalog.py`, `apps/update_consent.py`,
+`apps/routes.py`, `apps/routes_enable.py`, `apps/app_sdk_level.py`,
+`security_posture_sinks_gateway.py`, `dashboard/handlers/connections.py`,
+`website/src/apps/coreAppRoutes.ts`,
+`website/src/components/appstore/TrustAppModal.tsx`,
+`website/src/components/appstore/trustGrants.ts`,
+`website/src/components/appstore/stagedGrants.ts`, `website/src/pages/AppDetailPage.tsx`,
+`website/src/pages/AppDetailGrantBoxes.tsx`, `website/src/pages/AppDetailContent.tsx`.
+Tests: `test/test_app_connection_calls.py`, `test/test_connections_disconnect_crew_oauth.py`,
+`website/src/test/TrustAppModalConnectionCalls.test.tsx`.
 
 ## Windows stale-backend cleanup capacity
 

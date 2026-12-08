@@ -92,6 +92,8 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   browser?: string[]
   /** The `permissions.kiroOperations` names: the Kiro operations the gateway calls for it as you. */
   kiroOperations?: string[]
+  /** The `permissions.connectionCalls` entries as `<connection>/<tool>`: the Connection tools the gateway calls for it with your sign-in. */
+  connectionCalls?: string[]
   /** The `permissions.browserRecipes`: the fixed clicks Crew makes on its agent's browser tab. Install approves none. */
   browserRecipes?: unknown[]
   /** The tools its manifest `agentTools` block gives agents. Installing approves them. */
@@ -721,6 +723,7 @@ export default function TrustAppModal({
   const desktopCaps = knownDesktopCapabilities(app?.desktopCapabilities)
   const browserVerbs = knownBrowserVerbs(app?.browser)
   const kiroOperations = Array.isArray(app?.kiroOperations) ? app.kiroOperations.filter(op => typeof op === 'string') : []
+  const connectionCalls = Array.isArray(app?.connectionCalls) ? app.connectionCalls.filter(e => typeof e === 'string') : []
   const githubCli = Array.isArray(app?.githubCli) ? app.githubCli.filter(cmd => typeof cmd === 'string') : []
   const awsCli = Array.isArray(app?.awsCli) ? app.awsCli.filter(op => typeof op === 'string') : []
   const workflows = Array.isArray(app?.workflows) ? app.workflows.filter(id => typeof id === 'string') : []
@@ -1010,6 +1013,21 @@ export default function TrustAppModal({
                 ))}
               </div>
               <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.kiro_operations_note')}</p>
+            </div>
+          )}
+          {/* `permissions.connectionCalls`: listed so the owner knows which Connection tools the app will ask for. Installing approves none of them; the app's page does. */}
+          {connectionCalls.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-connection-calls">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Plug size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.connection_calls_heading')}</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {connectionCalls.map(e => (
+                  <code key={e} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{e}</code>
+                ))}
+              </div>
+              <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.connection_calls_note')}</p>
             </div>
           )}
           {/* `permissions.githubCli`: every gh command the gateway will run for the app, as written. The app gets only the redacted output. */}

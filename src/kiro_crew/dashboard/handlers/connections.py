@@ -1010,6 +1010,14 @@ async def api_connections_disconnect(request: web.Request) -> web.Response:
             from kiro_crew.connections import crew_oauth_proxy
 
             crew_oauth_proxy.drop_slug(slug)
+    # A Disconnect also withdraws every app's approval of this Connection's tools
+    # (``permissions.connectionCalls``), so a later Connect asks the owner again.
+    from kiro_crew.apps.connection_call_grants import revoke_connection
+
+    try:
+        await asyncio.to_thread(revoke_connection, slug)
+    except Exception as exc:  # noqa: BLE001 -- the Disconnect itself has landed
+        logger.warning("app approvals of %s were not withdrawn (%s)", slug, type(exc).__name__)
     removed = scope.grant_removed
     # Asked rather than inferred from ``removed``: a survivor is what decides
     # whether this Disconnect actually held. Read outside the lock on purpose --

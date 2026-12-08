@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from aiohttp import web
 
+from kiro_crew.apps.app_call_callers import app_call_caller, is_host_owner
 from kiro_crew.apps.kiro_calls import (
     MAX_REQUEST_BYTES,
     KiroCallError,
@@ -32,22 +33,9 @@ from kiro_crew.apps.kiro_operations import MAX_KIRO_OPERATIONS
 
 _KIRO_READ_CHUNK = 64 * 1024
 
-
-def kiro_caller(request: web.Request, name: str) -> str | None:
-    """``"backend"`` or ``"owner"`` when *request* may call *name*'s operations; else None."""
-    if request.get("internal_auth") is True:
-        return None
-    if request.get("app") == name and bool(request.get("auth_token")):
-        return "backend"
-    return "owner" if _is_host_owner(request) else None
-
-
-def _is_host_owner(request: web.Request) -> bool:
-    from kiro_crew.dashboard.handlers.source_providers import (  # noqa: PLC0415
-        is_host_owner_dashboard_request,
-    )
-
-    return is_host_owner_dashboard_request(request)
+#: The callers this route admits, shared with the Connection call route.
+kiro_caller = app_call_caller
+_is_host_owner = is_host_owner
 
 
 def kiro_consent_refusal(

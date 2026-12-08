@@ -102,6 +102,42 @@ async def test_disconnect_always_revokes_the_crew_grant(
     assert called == ["disconnect"], "Crew's grant was not revoked, or bridges were cut"
 
 
+@pytest.mark.asyncio
+async def test_disconnect_withdraws_every_apps_approval_of_the_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An app approved to call this Connection's tools loses that approval on Disconnect."""
+    from kiro_crew.apps import connection_call_grants
+    from kiro_crew.connections import crew_oauth
+
+    _wire(
+        monkeypatch,
+        removed=[],
+        surviving=[],
+        inventory=[_entry(_SLUG, _provider_url())],
+        purged=[],
+        revoked=[],
+    )
+    withdrawn: list[str] = []
+
+    async def _disconnect(slug: str) -> dict:
+        return {"removed": True, "revoked": True}
+
+    monkeypatch.setattr(crew_oauth, "manages", lambda _slug: True)
+    monkeypatch.setattr(crew_oauth, "configured_entry_routed", lambda _slug: None)
+    monkeypatch.setattr(crew_oauth, "disconnect", _disconnect)
+    monkeypatch.setattr(
+        connection_call_grants, "revoke_connection", lambda slug: withdrawn.append(slug) or []
+    )
+    client = await _client()
+    try:
+        resp = await client.post("/api/connections/disconnect", json={"slug": _SLUG})
+    finally:
+        await client.close()
+    assert resp.status == 200
+    assert withdrawn == [_SLUG]
+
+
 class _UnreadableVault:
     def __init__(self, *_a: object) -> None:
         pass

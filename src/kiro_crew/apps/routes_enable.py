@@ -342,6 +342,12 @@ async def handle_enable_app(request: web.Request) -> web.Response:
         denied = kiro_consent_refusal(request, grants_consent)
         if denied is not None:
             return denied
+        # Connection tools spend the host owner's own sign-in: the host owner only.
+        from kiro_crew.apps.connection_call_routes import connection_call_consent_refusal
+
+        denied = connection_call_consent_refusal(request, grants_consent)
+        if denied is not None:
+            return denied
 
     resources = info.get("resources", "gateway")
     manifest = info.get("manifest", {})
