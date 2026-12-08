@@ -4,8 +4,8 @@ The ``workspace_dir`` gate (canonicalised, sensitive locations refused, both out
 SEL-audited), the spec read gate that every spec read shares (``_read_spec_text``,
 ``_read_spec_prefix``), the audited YAML decomposer and which sources may not fall back from
 it, and the live ``taskrunner.*`` config each run entry adopts (``_refresh_from_config``,
-the host-safe parallel cap). A new check on what a run may read, or where it may run, goes
-here.
+the host-safe parallel cap and ``_live_config_with_cap``, which sizes it off the event
+loop). A new check on what a run may read, or where it may run, goes here.
 
 Instance fields written: ``_max_parallel_steps``, ``_work_dir``, ``_workspace_dir``.
 
@@ -15,6 +15,7 @@ Instance fields read: ``_config_baseline``, ``_ctor_max_parallel_steps``,
 
 from __future__ import annotations
 
+import asyncio
 import codecs
 import logging
 import os
@@ -93,6 +94,21 @@ def _resolve_workspace_dir(raw: str) -> str:
     except Exception:
         logger.debug("SEL audit for workspace_dir acceptance failed", exc_info=True)
     return resolved
+
+
+async def start_folder(session_key: str, picked: str) -> str | None:
+    """The folder a new run keeps for its folder-scoped hooks, read once at its start.
+
+    The chat that started it decides (:func:`kiro_crew.hook_scope.start_folder`; a run
+    started from a task step gets that task's folder). A start with no chat behind it,
+    such as the Projects page, keeps *picked*: the folder the person chose, as the caller
+    already resolved it (:func:`_resolve_workspace_dir`), so nothing is resolved twice.
+    """
+    if session_key:
+        from kiro_crew.hook_scope import start_folder as chat_start_folder
+
+        return await asyncio.to_thread(chat_start_folder, session_key)
+    return picked or None
 
 
 def _read_spec_text(path: str, max_chars: int | None) -> str | None:
@@ -251,21 +267,67 @@ def _decompose_yaml_with_audit(
         raise
 
 
-def _clamp_parallel_steps(requested: int | None, cfg: KiroCrewConfig | None) -> int:
-    """Bound *requested* by the host-safe ceiling; ``0``/``None`` means the ceiling."""
+def _host_safe_parallel_cap(cfg: KiroCrewConfig | None) -> int:
+    """The host-safe ceiling for *cfg*, at least 1.
+
+    Sizing it reads the host's available memory and the sub-agent cost log, so a caller
+    on the event loop runs it on a worker thread (``_live_config_with_cap``).
+    """
     try:
         auto_cap = (
             compute_memory_sized_parallel_cap(cfg) if cfg is not None else _MAX_PARALLEL_TASKS
         )
     except Exception:
         auto_cap = _MAX_PARALLEL_TASKS
-    auto_cap = max(1, auto_cap)
+    return max(1, auto_cap)
+
+
+def _clamp_parallel_steps(
+    requested: int | None, cfg: KiroCrewConfig | None, auto_cap: int | None = None
+) -> int:
+    """Bound *requested* by the host-safe ceiling; ``0``/``None`` means the ceiling.
+
+    *auto_cap* is that ceiling when the caller already sized it for *cfg*; handed none,
+    the clamp sizes it here, on the calling thread.
+    """
+    if auto_cap is None:
+        auto_cap = _host_safe_parallel_cap(cfg)
     if requested and requested >= 1:
         return min(int(requested), auto_cap)
     return auto_cap
 
 
-def _refresh_from_config(self: TaskRunner) -> None:
+async def _live_config_with_cap(self: TaskRunner) -> tuple[KiroCrewConfig, int] | None:
+    """The live config and its host-safe ceiling, for an async run entry's refresh.
+
+    The ceiling's file reads run on a worker thread: on a host whose reads are slow (an
+    on-access scanner, a saturated disk) they would otherwise hold the event loop the
+    entry runs on. The pair returned is the snapshot that is live when the hop returns
+    and the ceiling sized from that same config: when a reload lands during the hop, the
+    ceiling is sized again for the new snapshot. The entry hands the pair to
+    ``_refresh_from_config`` with no await in between, so it adopts what a refresh
+    reading the snapshot itself would, and an entry whose read was slow never puts an
+    older config back over the one a later entry adopted. ``None`` when there is
+    nothing to refresh from (no config baseline, or the watcher has not primed), and
+    then nothing is read.
+    """
+    if self._config_baseline is None:
+        return None
+    # shortcut: sizes again for as long as reloads keep landing during the hop, which
+    # takes a config.json write per pass; bound it if a writer ever rewrites the file
+    # continuously.
+    while True:
+        cfg = live.snapshot()
+        if cfg is None:
+            return None
+        auto_cap = await asyncio.to_thread(_host_safe_parallel_cap, cfg)
+        if live.snapshot() is cfg:
+            return cfg, auto_cap
+
+
+def _refresh_from_config(
+    self: TaskRunner, cfg: KiroCrewConfig | None = None, auto_cap: int | None = None
+) -> None:
     """Adopt ``taskrunner.max_parallel_steps`` / ``workspace_dir`` for the NEXT run.
 
     Called at each run entry so a write to ``config.json`` from any writer
@@ -280,16 +342,22 @@ def _refresh_from_config(self: TaskRunner) -> None:
     against; an unchanged field keeps the constructor's argument.
     ``workspace_dir`` goes through the same sensitive-path validation the
     constructor applies.
+
+    An async run entry passes *cfg* and *auto_cap* from ``_live_config_with_cap``: the
+    live snapshot and the ceiling sized from it off the loop. Handed neither, the
+    refresh reads the snapshot itself and the clamp sizes the ceiling on the calling
+    thread.
     """
     if self._config_baseline is None:
         return
-    # The snapshot is a plain attribute read. Before the watcher has primed
-    # there is nothing to refresh from without a ``load()`` -- which parses
-    # and validates the file on the event loop these entry points run on --
-    # so the constructor's values stand until the first primed run.
-    cfg = live.snapshot()
     if cfg is None:
-        return
+        # The snapshot is a plain attribute read. Before the watcher has primed
+        # there is nothing to refresh from without a ``load()`` -- which parses
+        # and validates the file on the event loop these entry points run on --
+        # so the constructor's values stand until the first primed run.
+        cfg = live.snapshot()
+        if cfg is None:
+            return
     base_steps, base_ws = self._config_baseline
     try:
         new_steps = int(cfg.taskrunner.max_parallel_steps)
@@ -300,7 +368,7 @@ def _refresh_from_config(self: TaskRunner) -> None:
         requested: int | None = new_steps
     else:
         requested = self._ctor_max_parallel_steps
-    self._max_parallel_steps = self._clamp_parallel_steps(requested, cfg)
+    self._max_parallel_steps = self._clamp_parallel_steps(requested, cfg, auto_cap)
     if new_ws != base_ws:
         try:
             resolved = _resolve_workspace_dir(new_ws)

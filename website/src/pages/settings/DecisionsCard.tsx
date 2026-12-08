@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import { Trans } from 'react-i18next'
@@ -41,11 +41,11 @@ import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
 /**
  * One point's own settings, on a lazy boundary.
  *
- * The CARD is mounted synchronously by `FeaturePreviewsSection`, because settings
- * search highlights a control by probing the DOM and gives up after 100 ms -- a deep
- * link that arrived while the card's chunk was in flight rang nothing. Only this
- * panel rides a boundary, and it can: nothing it draws is in the settings registry,
- * since every control in it takes its label from a map keyed by the SERVER's id.
+ * The CARD is mounted synchronously by `FeaturePreviewsSection`, so a settings
+ * search deep link finds its rows as soon as the tab opens rather than once the
+ * card's chunk arrives. Only this panel rides a boundary, and it can: nothing it
+ * draws is in the settings registry, since every control in it takes its label
+ * from a map keyed by the SERVER's id.
  *
  * The fallback reserves height rather than collapsing to nothing, so opening a row
  * does not make the list jump while the chunk arrives, and it is `aria-hidden`
@@ -172,6 +172,18 @@ const DISCLOSED_SETTING_IDS = new Set([
   'developer.earlier-conversation-one-decision-may-carry-in-characters',
 ])
 
+/**
+ * The judge point's two controls, as links name them: by config key (Settings
+ * search) or by search id (All settings). Both are drawn only in that point's
+ * panel, so a link to either opens it.
+ */
+const JUDGE_SETTING_TARGETS = new Set([
+  `key:${DECISIONS_NUDGE_WAKE_PROVIDER_PATH}`,
+  `key:${DECISIONS_NUDGE_WAKE_MODEL_PATH}`,
+  'developer.which-judge-answers',
+  'developer.model-for-the-small-model-judge',
+])
+
 /** The one notice any failed write on this card renders into. */
 const SAVE_ERROR_TESTID = 'decisions-save-error'
 
@@ -184,7 +196,7 @@ export function DecisionsCard() {
   const qc = useQueryClient()
   // Whether settings search is pointing at a control inside the shared block. Read
   // here rather than in an effect: the disclosure has to be open on the FIRST paint,
-  // because the highlight hook probes the DOM and gives up.
+  // because the highlight hook finds the row inside a closed one and rings it unseen.
   const [searchParams] = useSearchParams()
   const highlightTarget = searchParams.get('highlight')
   const disclosureTargeted =
@@ -225,6 +237,10 @@ export function DecisionsCard() {
   // the highlight to a guess. `null` resolves to the first row below, and the
   // derived value cannot outlive a row the gateway stopped shipping.
   const [highlighted, setHighlighted] = useState<string | null>(null)
+  const judgeTargeted = highlightTarget !== null && JUDGE_SETTING_TARGETS.has(highlightTarget)
+  useEffect(() => {
+    if (judgeTargeted) setHighlighted(DECISIONS_NUDGE_WAKE_POINT)
+  }, [judgeTargeted])
   const rows = view.points
   const ids = rows.map(r => r.id)
   const shown = highlighted !== null && ids.includes(highlighted) ? highlighted : (ids[0] ?? '')

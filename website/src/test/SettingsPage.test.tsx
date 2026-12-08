@@ -15,7 +15,11 @@ import { MemoryRouter, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 // Stub the heavy panels — we are testing the tab roster, not panel internals.
-vi.mock('../pages/settings/OverviewPanel', () => ({ OverviewPanel: () => <div data-testid="overview-panel" /> }))
+// Kiro account is the first tab, so an address with no tab of its own lands there.
+vi.mock('../pages/developer/KiroAccountPanel', () => ({ KiroAccountPanel: () => <div data-testid="kiro-account-panel" /> }))
+vi.mock('../pages/settings/GeneralSettings', () => ({ GeneralSettings: () => <div data-testid="general-settings" /> }))
+vi.mock('../pages/settings/ImportPanel', () => ({ ImportPanel: () => null }))
+vi.mock('../pages/settings/MemoryPanel', () => ({ MemoryPanel: () => <div data-testid="memory-panel" /> }))
 vi.mock('../pages/settings/ChatPanel', () => ({ ChatPanel: () => <div data-testid="chat-panel" /> }))
 vi.mock('../pages/settings/DisplayPanel', () => ({ DisplayPanel: () => <div data-testid="display-panel" /> }))
 vi.mock('../pages/settings/BrowserPanel', () => ({ BrowserPanel: () => <div data-testid="browser-panel" /> }))
@@ -106,11 +110,12 @@ function renderAt(route: string) {
 }
 
 describe('SettingsPage tabs', () => {
-  it('lists no Advanced tab, and its old address opens the first tab instead', () => {
+  it('lists no Advanced tab, and its old address opens the first tab instead', async () => {
     renderAt('/settings/advanced')
     expect(screen.queryByRole('button', { name: 'Advanced' })).not.toBeInTheDocument()
     expect(screen.queryByTestId('advanced-panel')).not.toBeInTheDocument()
-    expect(screen.getByTestId('overview-panel')).toBeInTheDocument()
+    // Lazy chunk: the first tab's panel arrives after its import resolves.
+    expect(await screen.findByTestId('kiro-account-panel', {}, { timeout: 5000 })).toBeInTheDocument()
   })
 
   it('gives Settings search no entry that opens the Advanced page', () => {
@@ -268,10 +273,15 @@ describe('SettingsPage tabs', () => {
     expect(await screen.findByTestId('slack-panel')).toBeInTheDocument()
   })
 
-  it('leaves the Overview memory drill-in when the rail picks Overview', () => {
+  it('sends an old bare ?view=memory link to Settings > Memory', () => {
     renderAt('/settings?view=memory&store=team&focus=lessons')
-    fireEvent.click(screen.getByRole('button', { name: 'Overview' }))
-    expect(screen.getByTestId('loc').textContent).toBe('/settings')
+    expect(screen.getByTestId('loc').textContent).toBe('/settings/memory?store=team&focus=lessons')
+  })
+
+  it('drops the memory store and focus when the rail picks another tab', () => {
+    renderAt('/settings/memory?store=team&focus=lessons')
+    fireEvent.click(screen.getByRole('button', { name: 'General' }))
+    expect(screen.getByTestId('loc').textContent).toBe('/settings/general')
   })
 
   it('remaps legacy ?tab=wecom to the channels tab with wecom selected', async () => {

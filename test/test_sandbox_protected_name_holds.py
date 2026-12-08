@@ -55,6 +55,40 @@ def _no_host_ssh_probe(monkeypatch):
 
 TIERS = ("standard", "cc", "strict")
 
+
+@pytest.fixture(autouse=True)
+def _plain_gateway_checkout(_floor_monkeypatch):
+    """Pin the gateway checkout's git layout to one plain checkout.
+
+    The live layout follows whatever checkout runs the tests (a plain clone in CI, a
+    linked worktree on a developer host), so the population would differ by host.
+    """
+    from kiro_crew import sandbox_git_control as gc
+
+    gitdir = "/srv/checkout/.git"
+    layout = gc.GitControlLayout(
+        readonly=tuple(
+            f"{gitdir}/{leaf}"
+            for leaf in ("hooks", "info", "config", "config.worktree", "commondir")
+        ),
+        names=(gitdir, f"{gitdir}/config"),
+    )
+    _floor_monkeypatch.setattr(gc, "resolved_git_control_layout", lambda: layout)
+
+
+@pytest.fixture(autouse=True)
+def _hooks_dir_as_the_live_home_spells_it(_floor_monkeypatch):
+    """Pin the user's hooks directory to the one spelling a live host gives it.
+
+    Live, Crew's default and kiro-cli's (beside its agents tree) are both
+    ``~/.kiro/hooks``; the suite relocates each to a different isolated folder, so the
+    population would carry two test-only spellings in place of the real one.
+    """
+    _floor_monkeypatch.setattr(
+        sandbox, "_resolved_kiro_hooks_targets", lambda: [str(Path.home() / ".kiro" / "hooks")]
+    )
+
+
 #: Protected names held by an ENCLOSING stand-in mask today. The scratch
 #: index stays behind the whole scratch-root mask for the namespace lifetime,
 #: including after the gateway atomically republishes the index.
@@ -312,12 +346,25 @@ class TestLeafOnlyNamesHaveNoBetterHold:
             "<crew>/workspace/md-notebook/vaults.json",
             # The default home's ``run`` under the suite's relocated ``$HOME``.
             "<isolated>/kiro-home/.kiro/crew/run",
+            # The Bot-move ledger: ``mates/`` keeps the Bots' agent files, owner record
+            # and the ledger's lock beside it, all of which stay writable.
+            "<isolated>/kiro-mates/migrated.json",
             # ``~/.config`` and ``~/.kiro`` hold the user's other tools' state.
             "~/.config/gcloud",
             "~/.config/gh",
             "~/.kiro/crew-auth-staging",
             # ``~/.kiro/settings`` holds kiro-cli's other settings, which it writes.
             "~/.kiro/settings/mcp.json",
+            # ``~/.kiro`` also holds kiro-cli's agents, settings and state beside hooks.
+            "~/.kiro/hooks",
+            # The gateway checkout's git control files, as ``_plain_gateway_checkout``
+            # pins them: they sit in the git directory beside the index, objects and
+            # refs that in-sandbox commits write, so no enclosing mask can hold them.
+            "/srv/checkout/.git/commondir",
+            "/srv/checkout/.git/config",
+            "/srv/checkout/.git/config.worktree",
+            "/srv/checkout/.git/hooks",
+            "/srv/checkout/.git/info",
         }
     )
 
@@ -349,6 +396,7 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/apps/spec-builder/data/trust": "standard",
         "<crew>/auth-store-staging": "standard",
         "<crew>/aws-control-staging": "standard",
+        "<crew>/aws-handout": "standard",
         "<crew>/aws_service_consent.json": "standard",
         "<crew>/backup": "standard",
         "<crew>/browser-cookies.txt": "standard",
@@ -361,6 +409,7 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/chat_steering_off.json": "standard",
         "<crew>/cloud.json": "standard",
         "<crew>/cloud_launch_state.json": "standard",
+        "<crew>/computer-use": "standard",
         "<crew>/computer_use.json": "standard",
         "<crew>/config-provenance": "standard",
         "<crew>/config.json": "standard",
@@ -440,6 +489,7 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/tasks": "standard",
         "<crew>/template-mcp-additions": "standard",
         "<crew>/token_signing.key": "standard",
+        "<crew>/transfer-staging": "standard",
         "<crew>/update-staging": "standard",
         "<crew>/update_next_start.json": "standard",
         "<crew>/vouched-executions": "standard",
@@ -452,8 +502,10 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/workspace/md-notebook/pat": "standard",
         "<crew>/workspace/md-notebook/settings.json": "standard",
         "<crew>/workspace/md-notebook/vaults.json": "standard",
+        "<crew>/yolo_ack.json": "standard",
         "<isolated>/kiro-agents": "standard",
         "<isolated>/kiro-home/.kiro/crew/run": "standard",
+        "<isolated>/kiro-mates/migrated.json": "standard",
         "~/.aws": "cc",
         "~/.azure": "standard",
         "~/.config/gcloud": "standard",

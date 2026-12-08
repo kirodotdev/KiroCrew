@@ -264,7 +264,7 @@ describe('AgentBackendTab list', () => {
     // policy, and that policy is read once when the gateway starts.
     wrap()
     await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
-    expect(screen.getByText(/decided when the gateway starts/)).toBeInTheDocument()
+    expect(screen.getByText(/This list is set when .* starts/)).toBeInTheDocument()
   })
 })
 
@@ -537,6 +537,31 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
     expect(panel().queryByRole('link', { name: /Download Node\.js/ })).toBeNull()
   })
 
+  it('shows install steps no one command performs as text, with no Copy command', async () => {
+    // Google Antigravity installs from an archive download, so the gateway
+    // sends steps to read; under Copy command they copied into nothing a shell runs.
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'antigravity']))
+    const steps = 'Download agy-acp-server-1.4.4-linux-x86_64.zip and unpack it.'
+    acpBackendsMock.mockResolvedValue({
+      backends: [
+        probeRow('kiro', card()),
+        probeRow('antigravity', {
+          installed: 'missing',
+          missing_components: ['agy_acp_server', 'localharness_external'],
+          install_instructions: steps,
+          ...card(),
+        }),
+      ],
+    })
+    wrap()
+    const name = acpBackendName({ id: 'antigravity', policy_id: 'antigravity' })
+    await waitFor(() => expect(rowLabel(name).textContent).toContain('Not installed'))
+    highlight(name)
+    await waitFor(() => expect(detail().textContent).toContain(steps))
+    expect(detail().textContent).toContain('agy_acp_server')
+    expect(panel().queryByRole('button', { name: 'Copy command' })).toBeNull()
+  })
+
   it('says "In use" visibly on the row, not only to a screen reader', async () => {
     // The configured harness has no Use button, so the row is the one place a
     // sighted reader learns which agent is running. The word is on the row itself,
@@ -701,6 +726,21 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
 })
 
 describe('AgentBackendTab switching', () => {
+  it('invalidates sign-in sources only after the harness switch commits', async () => {
+    const { qc } = wrapWithClient()
+    qc.setQueryData(['kas-login-sources'], { kiro_cli_harness: true, active: 'kiro_cli' })
+    let commitSwitch!: (value: object) => void
+    patchConfigMock.mockImplementationOnce(() => new Promise(resolve => { commitSwitch = resolve }))
+    await waitFor(() => expect(row('Kiro CLI')).toHaveAttribute('aria-current', 'true'))
+    highlight('Kiro Agent')
+    fireEvent.click(useButton('Kiro Agent'))
+    await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith('agent.acp_backend', 'kas'))
+    expect(qc.getQueryState(['kas-login-sources'])?.isInvalidated).toBe(false)
+
+    await act(async () => { commitSwitch({}) })
+    await waitFor(() => expect(qc.getQueryState(['kas-login-sources'])?.isInvalidated).toBe(true))
+  })
+
   it('saves the highlighted backend when Use is pressed', async () => {
     wrap()
     await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
@@ -876,6 +916,49 @@ describe('AgentBackendTab switching', () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['kirocrewConfig'] })
     expect(qc.getQueryData(['available-models', 'acp'])).toBeUndefined()
   })
+
+  it.each([
+    ['Kiro CLI', 'kiro', 'kas'],
+    ['Kiro Agent', 'kas', 'kiro'],
+    ['Claude Code', 'claude', 'kiro'],
+  ])('says in words that the switch to %s was saved, on the row now in use', async (name, id, from) => {
+    kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: from } })
+    // The save lands: the next config read answers the new harness.
+    patchConfigMock.mockImplementation(() => {
+      kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: id } })
+      return Promise.resolve({})
+    })
+    wrap()
+    await waitFor(() => expect(row(name)).toBeInTheDocument())
+    highlight(name)
+    // Nothing was saved in this panel yet.
+    expect(screen.queryByTestId('agent-harness-saved')).toBeNull()
+    fireEvent.click(useButton(name))
+    const saved = await screen.findByTestId('agent-harness-saved')
+    expect(saved).toHaveTextContent(`Saved. New sessions use ${name}.`)
+    expect(saved).toHaveAttribute('role', 'status')
+    expect(detail()).toContainElement(saved)
+    expect(row(name)).toHaveAttribute('aria-current', 'true')
+    expect(screen.queryByRole('button', { name: `Use ${name}` })).toBeNull()
+  })
+
+  it('says nothing was saved on first load, on the row in use or on another row', async () => {
+    wrap()
+    await waitFor(() => expect(row('Kiro CLI')).toHaveAttribute('aria-current', 'true'))
+    expect(screen.queryByTestId('agent-harness-saved')).toBeNull()
+    highlight('Claude Code')
+    expect(screen.queryByTestId('agent-harness-saved')).toBeNull()
+  })
+
+  it('says nothing was saved after a rejected save', async () => {
+    patchConfigMock.mockRejectedValue(new Error('nope'))
+    wrap()
+    await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
+    highlight('Claude Code')
+    fireEvent.click(useButton('Claude Code'))
+    await waitFor(() => expect(screen.getByText('Could not save the agent backend.')).toBeInTheDocument())
+    expect(screen.queryByTestId('agent-harness-saved')).toBeNull()
+  })
 })
 
 /** A payload whose Claude row is missing its adapter, with an install command. */
@@ -924,6 +1007,10 @@ describe('AgentBackendTab status strip', () => {
       expect(detail().textContent).toContain('Kiro Agent is installed and ready to use.'),
     )
     expect(panel().getByText('Recommended')).toBeInTheDocument()
+    // Each Kiro-or-Claude row says what it is and which sign-in it uses.
+    expect(detail().textContent).toContain(
+      "Kiro Agent is Kiro's newest agent. It signs in with your Kiro account.",
+    )
     expect(detail().textContent).not.toContain('Default.')
     expect(panel().queryByText('Experimental')).toBeNull()
     expect(document.getElementById('agent-backend-row-status-kas')?.textContent).toBe(
@@ -936,7 +1023,7 @@ describe('AgentBackendTab status strip', () => {
       expect(detail().textContent).toContain('Kiro CLI is installed and ready to use.'),
     )
     expect(detail().textContent).not.toContain('Recommended')
-    expect(detail().textContent).toContain("Uses the kiro-cli installed on this machine, with kiro-cli's own sign-in.")
+    expect(detail().textContent).toContain('Kiro CLI is the kiro-cli program on this computer. It uses the sign-in you made with kiro-cli login.')
     expect(panel().queryByText('Experimental')).toBeNull()
     const kiroStatus = document.getElementById('agent-backend-row-status-kiro')?.textContent ?? ''
     expect(kiroStatus).not.toMatch(/Recommended|Experimental/)
@@ -944,6 +1031,9 @@ describe('AgentBackendTab status strip', () => {
     // Any other harness is still Experimental.
     highlight('Claude Code')
     await waitFor(() => expect(panel().getByText('Experimental')).toBeInTheDocument())
+    expect(detail().textContent).toContain(
+      'Claude Code runs on this computer. It uses your Claude sign-in, not your Kiro account.',
+    )
     expect(detail().textContent).not.toContain('Recommended')
     expect(document.getElementById('agent-backend-row-status-claude')?.textContent).toBe(
       'Experimental',
@@ -1481,6 +1571,7 @@ describe('AgentBackendTab shared probe eligibility', () => {
   it.each([
     ['host', { installed: 'missing', missing_components: ['claude-agent-acp'] }, 'This host cannot provide that sandbox', "Host can't sandbox"],
     ['setting', {}, 'the sandbox is turned off', 'Sandbox turned off'],
+    ['platform', { installed: 'missing', missing_components: ['claude-agent-acp'] }, 'so Claude Code does not run here. Choose an agent here that runs on Windows', "Host can't sandbox"],
   ] as const)('a %s sandbox refusal names its cause on the row and in the detail', async (cause, over, why, badge) => {
     acpBackendsMock.mockResolvedValue({
       backends: [probeRow('kiro'), probeRow('claude', { ...over, sandbox_refusal: cause })],

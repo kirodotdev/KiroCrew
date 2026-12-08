@@ -453,6 +453,10 @@ class TelegramDispatcher:
         # that, so a button carries an INDEX into one of these tables.
         self._model_pickers: dict[str, _Picker] = {}
         self._agent_pickers: dict[str, _Picker] = {}
+        # "chat:message" of each [OPTIONS:] keyboard a press already answered,
+        # oldest first, so a second tap on it is a no-op. The value says whether
+        # the keyboard's removal landed; only those entries may be evicted.
+        self._answered_options: dict[str, bool] = {}
 
     @property
     def dashboard_state(self) -> Any:
@@ -963,12 +967,15 @@ class TelegramDispatcher:
                 return
         # Shared Crew fair admission (``shared_crew.turn_gate``): a pass-through
         # when admission is off; a refused message is told so in its chat.
+        from kiro_crew.shared_crew.admission import ReasonCode
         from kiro_crew.shared_crew.turn_gate import capacity_note, run_channel_turn
 
         async def _refused(reason: Any) -> None:
             nonlocal drain
             drain = False
-            await self._notify(chat_id, capacity_note(reason), thread=reply_thread)
+            # A message its sender stopped while it waited is not a capacity refusal.
+            if reason is not ReasonCode.CANCELLED_BY_USER:
+                await self._notify(chat_id, capacity_note(reason), thread=reply_thread)
 
         reached_drain = await run_channel_turn(
             session_key=session_key,
@@ -987,8 +994,12 @@ class TelegramDispatcher:
                 interpret_commands=interpret_commands,
                 drain=False,
                 agent=turn_agent,
+                # Only an option press carries a tag; its label goes as written.
+                quick_prompts=not origin_tag,
             ),
             refused=_refused,
+            # The token ``/stop`` and the queue name this sender by.
+            owner=_entry_owner(_inbound_origin(msg)),
         )
         # The drain runs after this turn's admission settled, so the next queued
         # message faces admission itself instead of waiting behind this one.
@@ -1293,6 +1304,22 @@ class TelegramDispatcher:
     def _authorized(self, user_id: int) -> bool:
         # Deny-by-default (callbacks bypass transport.receive, so re-check here).
         return bool(user_id) and bool(self._allowed) and user_id in self._allowed
+
+    def _is_owner(self, user_id: int) -> bool:
+        """Whether *user_id* may change YOLO and answer approval prompts here.
+
+        ``telegram.owner_user_id`` when it is set, else the only id in
+        ``allowed_user_ids`` (:func:`is_channel_owner`). Read live, so a config
+        change takes effect on the next message.
+        """
+        # Imported here so the facade's pinned name surface does not grow.
+        from kiro_crew.messaging.commands import is_channel_owner
+
+        return self._authorized(user_id) and is_channel_owner(
+            (user_id,),
+            owner=getattr(self._live_cfg().telegram, "owner_user_id", 0),
+            allowed=self._allowed,
+        )
 
     def _configured_agent(self, route: tuple[str, str] | None = None) -> str:
         """The agent *route*'s current conversation uses when the user has picked none."""

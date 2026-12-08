@@ -23,6 +23,12 @@ class _Log:
     def read_messages_chained(self, key: str) -> list[dict]:
         return list(self._rows)
 
+    def read_newest_first(self, session_key, consume, *, chained=False):
+        return consume(reversed(self._rows))
+
+    def read_oldest_first(self, session_key, consume, *, chained=False):
+        return consume(iter(self._rows))
+
 
 _ROWS = [
     {"role": "user", "content": "hello"},

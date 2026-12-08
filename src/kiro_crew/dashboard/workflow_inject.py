@@ -18,6 +18,7 @@ import logging
 import re
 from typing import Any, Callable, Optional
 
+from kiro_crew import platform_compat
 from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key
 from kiro_crew.dashboard.state import (
@@ -56,16 +57,45 @@ def _fallback_slot_at_cap(state: DashboardState, run_id: str) -> bool:
 
 # Matches absolute POSIX paths to a file with an extension (artifacts a workflow
 # may have written, e.g. "/home/u/report.md"). Conservative: absolute only, must
-# have a dotted file extension, so prose rarely false-matches.
-_PATH_RE = re.compile(r"(?<![\w./])(/[\w.\-]+(?:/[\w.\-]+)+\.[A-Za-z0-9]{1,8})\b")
+# have a dotted file extension, so prose rarely false-matches. `+` reads like `-`:
+# a temp dir or a `C++` folder holds it. A path right after `~`, `}` or `)` is
+# relative to a home or a variable (`~/r.md`, `${HOME}/r.md`, `$(pwd)/r.md`): the
+# first branch takes it with no group up to a space, quote, bracket, `,`, `;` or
+# `|`, so the caller skips it and the scan never starts again inside it
+# (`~/C++/notes/q3.md` and `~/a@b/q3.md` are not `/notes/q3.md` or `/q3.md`).
+_PATH_RE = re.compile(
+    r"(?:[~})]/[^\s'\"`()\[\]{}<>,;|]*"
+    r"|(?<![\w./])(/[\w.+\-]+(?:/[\w.+\-]+)+\.[A-Za-z0-9]{1,8})\b)"
+)
+# The Windows spelling, read on a Windows gateway only: a drive-letter path
+# (`C:\work\Q3 plans\report.md`, `C:/Program Files (x86)/app/r.md`). Folder names
+# may hold a space between words and parentheses; `~` is a short name (`RUNNER~1`).
+# The folder loop is greedy, so a folder holding a dot (`v1.2.3`, `Node.js Projects`)
+# stays inside the path, and it gives folders back until a file fits: prose after a
+# file (`and/or`, `km/h`) never drops it. A folder word cannot end in a dot, as on
+# Windows, so `notes.md. Next see docs\x.md` ends at `notes.md`. The cost:
+# `C:\a\x.py and test\y.py` reads as one path, since it has a folder's shape. A file
+# name with a space is not read: it cannot be told from prose that names a file
+# further on. The POSIX branch never starts right after a drive colon (a lone
+# letter, not the end of a word such as `Output:`), so a drive path this grammar
+# rejects (or `https://host/C:/x/y.md`) is not listed as the `/x/y.md` that opens
+# nothing.
+_WINDOWS_PATH_RE = re.compile(
+    r"(?<![\w./\\])([A-Za-z]:[\\/]"
+    r"(?:[\w.+\-~()]*[\w+\-~()](?: [\w.+\-~()]*[\w+\-~()])*[\\/])*"
+    r"[\w.+\-~]+\.[A-Za-z0-9]{1,8})(?![\w+\-~\\/]|\.[\w+\-~])"
+    r"|(?<!\b[A-Za-z]:)" + _PATH_RE.pattern
+)
 
 
 def _collect_artifact_paths(value: object, out: list[str]) -> None:
     """Walk a JSON-able result collecting file-path-like strings (artifacts)."""
     if isinstance(value, str):
-        for m in _PATH_RE.findall(value):
-            if m not in out:
-                out.append(m)
+        pattern = _WINDOWS_PATH_RE if platform_compat.IS_WINDOWS else _PATH_RE
+        for m in pattern.finditer(value):
+            path = next((g for g in m.groups() if g), None)
+            if path and path not in out:
+                out.append(path)
     elif isinstance(value, dict):
         for v in value.values():
             _collect_artifact_paths(v, out)
@@ -97,6 +127,15 @@ def _summarize(snapshot: dict) -> str:
             body, fence = json.dumps(result, indent=2, default=str), "json"
         except Exception:  # noqa: BLE001
             body, fence = str(result), "text"
+        if fence == "json":
+            try:
+                # Non-ASCII text reads as written and counts once against the cap.
+                shown = json.dumps(result, indent=2, default=str, ensure_ascii=False)
+                # A lone surrogate is not valid UTF-8, so that result keeps its \u escapes.
+                shown.encode("utf-8")
+                body = shown
+            except Exception:  # noqa: BLE001
+                pass
         if len(body) <= _MAX_RESULT_CHARS:
             lines.append(f"\nResult:\n```{fence}\n{body}\n```")
         else:
@@ -167,6 +206,7 @@ def inject_workflow_result(
     snapshot: dict,
     *,
     on_injected: Optional[Callable[[Any, dict], None]] = None,
+    minted_line: Optional[dict] = None,
 ) -> bool:
     """Inject a terminal run's result into its ORIGINATING chat slot.
 
@@ -180,6 +220,11 @@ def inject_workflow_result(
     dedup re-fire, or a UI-only run). The gateway uses it to auto-run an agent turn
     so the launching agent actually interprets the result — injecting the summary
     alone leaves it as a passive ``assistant`` message the model never acts on.
+
+    ``minted_line`` is set only by :func:`inject_bound_workflow_result` when it has
+    just minted the fallback slot: the linked transcript's metadata line it read,
+    ``{}`` when unread. The fallback slot is titled and filed only by the delivery
+    that minted it, so a re-fire leaves an existing one as it is.
 
     Returns True if injected, False if there was no originating session to route to
     (e.g. a UI-only run). Best-effort — never raises.
@@ -206,15 +251,14 @@ def inject_workflow_result(
         if slot is None:
             if snapshot.get("memory_mode", "persistent") != "persistent":
                 return False
-            # Never adopt an app-owned slot under the run's key: linking it would
-            # hand the app the originating session's transcript.
+            # Never adopt a slot an app owns or a script cron opened under the run's
+            # key: linking it would hand that holder the originating session's transcript.
             if app_holds_gateway_key(state, f"workflow-{run_id}", "workflow.inject_result"):
                 return False
             # A re-fire reuses its existing fallback slot; only a NEW slot is
             # an allocation, and every allocation tests the live ceiling.
-            if state.get_slot(f"workflow-{run_id}") is None and _fallback_slot_at_cap(
-                state, run_id
-            ):
+            minted = state.get_slot(f"workflow-{run_id}") is None
+            if minted and _fallback_slot_at_cap(state, run_id):
                 return False
             slot = state.get_or_create_slot(name=f"workflow-{run_id}")
             if not getattr(slot, "linked_session_key", ""):
@@ -242,53 +286,8 @@ def inject_workflow_result(
                 from kiro_crew.dashboard.transcript_binding import bind_transcript
 
                 bind_transcript(state, slot)
-            # Opt-in per-run title for the fallback slot: a webhook-driven run
-            # whose originating chat is always gone can name its own slot so many
-            # runs of one workflow are told apart. The default holds when the
-            # caller gives none. Clean the title HERE, at the one point every
-            # run path (the three HTTP handlers and the MCP tool) converges on
-            # applying it to a slot, with the same display-text cleaner a
-            # caller-explicit session title gets (redact, single line, bounded).
-            from kiro_crew.dashboard.chat_cards import _clean as _clean_display_text
-            from kiro_crew.workflows.registry import FALLBACK_TITLE_MAX
-
-            fallback_title = _clean_display_text(
-                snapshot.get("fallback_title") or "", FALLBACK_TITLE_MAX
-            )
-            if fallback_title:
-                slot.title = fallback_title
-                # A caller-explicit title is pinned exactly as slot_create pins
-                # one: mark it user-origin and bump the epoch, so a follow-up
-                # turn's background auto-titling stands down instead of silently
-                # replacing the caller's chosen name. The DEFAULT title below is
-                # left un-pinned, keeping today's behaviour for a run that named
-                # no title.
-                slot._titled = True
-                slot._title_origin = "user"
-                slot._title_epoch += 1
-            else:
-                slot.title = f"Workflow: {snapshot.get('name') or run_id}"
-            # Opt-in filing: the folder id was resolved server-side by the run
-            # handler to an EXISTING folder. File the fallback slot under it only
-            # when that folder still exists at delivery (the same existence check
-            # slot_create makes); a folder deleted meanwhile leaves the slot
-            # unfiled, and nothing is recreated. Re-check mate-home ownership
-            # against the slot's REAL store here, where it is known: the run
-            # handler refused on the caller's principal before admission, and
-            # this confirms against the run's own store before filing. A folder
-            # that now sits in another member's home leaves the slot unfiled —
-            # fail-safe, no error — the same decision cron_inject makes.
-            from kiro_crew.dashboard.cron_inject import chat_folder_refuses_store
-
-            fallback_folder_id = (snapshot.get("fallback_folder_id") or "").strip()
-            if (
-                fallback_folder_id
-                and any(f.get("id") == fallback_folder_id for f in getattr(state, "_folders", []))
-                and not chat_folder_refuses_store(
-                    state, fallback_folder_id, getattr(slot, "memory_store", "")
-                )
-            ):
-                slot.folder_id = fallback_folder_id
+            if minted or minted_line is not None:
+                _title_and_file_fallback(state, run_id, snapshot, slot, minted_line or {})
 
         # Dedup: don't double-inject the same result on a re-fire.
         already = any(m.get("content") == msg for m in getattr(slot, "messages", []))
@@ -358,6 +357,78 @@ def inject_workflow_result(
         return False
 
 
+def _title_and_file_fallback(
+    state: DashboardState, run_id: str, snapshot: dict, slot: Any, line: dict
+) -> None:
+    """Title and file a fallback slot on the delivery that minted it.
+
+    *line* is the linked transcript's readable metadata line (``{}`` when unread):
+    the stored title and folder of a chat closed before its run finished. The
+    run's own ``title`` / ``folder`` win; else the stored values, so the slot's
+    first save does not write the defaults over that chat's name and filing; else
+    the default title, unfiled.
+    """
+    # Opt-in per-run title for the fallback slot: a webhook-driven run
+    # whose originating chat is always gone can name its own slot so many
+    # runs of one workflow are told apart. Clean the title HERE, at the one
+    # point every run path (the three HTTP handlers and the MCP tool)
+    # converges on applying it to a slot, with the same display-text cleaner
+    # a caller-explicit session title gets (redact, single line, bounded).
+    from kiro_crew.dashboard.chat_cards import _clean as _clean_display_text
+    from kiro_crew.dashboard.cron_inject import chat_folder_exists, chat_folder_refuses_store
+    from kiro_crew.dashboard.slot_persistence.metadata_values import _rehydrate_slot_title
+    from kiro_crew.workflows.registry import FALLBACK_TITLE_MAX
+
+    fallback_title = _clean_display_text(snapshot.get("fallback_title") or "", FALLBACK_TITLE_MAX)
+    stored_title = line.get("title")
+    if fallback_title:
+        slot.title = fallback_title
+        # A caller-explicit title is pinned exactly as slot_create pins
+        # one: mark it user-origin and bump the epoch, so a follow-up
+        # turn's background auto-titling stands down instead of silently
+        # replacing the caller's chosen name. The DEFAULT title below is
+        # left un-pinned, keeping today's behaviour for a run that named
+        # no title.
+        slot._titled = True
+        slot._title_origin = "user"
+        slot._title_epoch += 1
+    elif isinstance(stored_title, str) and stored_title:
+        _rehydrate_slot_title(slot, stored_title, titled=True, metadata=line)
+    else:
+        slot.title = f"Workflow: {snapshot.get('name') or run_id}"
+    # Opt-in filing: the folder id was resolved server-side by the run
+    # handler to an EXISTING folder. A folder is used only when it still
+    # exists at delivery (nothing is recreated) and is not in another
+    # member's home for the slot's REAL store (the run handler checked the
+    # caller's principal; cron_inject makes the same check). Failing both,
+    # the slot stays unfiled -- fail-safe, no error.
+    store = getattr(slot, "memory_store", "")
+    for folder_id in ((snapshot.get("fallback_folder_id") or "").strip(), line.get("folder_id")):
+        if (
+            isinstance(folder_id, str)
+            and chat_folder_exists(state, folder_id)
+            and not chat_folder_refuses_store(state, folder_id, store)
+        ):
+            slot.folder_id = folder_id
+            return
+
+
+def _seed_line_binding(slot: Any, line: dict, agent_kind: str) -> None:
+    """Give a fresh slot linked to a closed chat that chat's workspace and conductor.
+
+    *line* is the transcript's readable metadata line, ``{}`` when unread.
+    *agent_kind* is the namespace of the agent the slot was given from the run's
+    record. The slot's saves then write the binding back instead of clearing it.
+    """
+    workspace = line.get("workspace")
+    if isinstance(workspace, str) and workspace:
+        slot.workspace = workspace
+    stamp = line.get("crew_mode_agent")
+    if isinstance(stamp, str) and stamp:
+        slot.crew_mode_agent = stamp
+    slot.agent_kind = agent_kind
+
+
 def _seed_turn_timeout(state: DashboardState, slot: Any, meta: Optional[dict]) -> None:
     """Give a fresh slot linked to an existing transcript that transcript's turn time limit.
 
@@ -378,6 +449,67 @@ def _seed_turn_timeout(state: DashboardState, slot: Any, meta: Optional[dict]) -
     seed_turn_timeout_from_disk(
         state, slot, _validate_turn_timeout_secs(meta.get("turn_timeout_secs"))
     )
+
+
+def _read_line_status(log: Any, key: str) -> tuple[dict, bool, bool]:
+    """The chat's metadata line, whether it is readable, and its effort marker. Blocking."""
+    from kiro_crew.dashboard.chat_persistence import _has_validated_effort_marker
+
+    meta, readable = log.get_metadata_status(key)
+    marker = readable and _has_validated_effort_marker(meta.get("reasoning_effort"))
+    return meta, readable, marker
+
+
+def _mint_result_tab(
+    state: DashboardState,
+    name: str,
+    origin: str,
+    agent: str,
+    agent_kind: str,
+    execution: Any,
+    line: Optional[dict],
+    effort_marker: bool,
+) -> Any:
+    """Mint the result tab of a closed chat *origin* from the run's *execution* record.
+
+    *agent* and *agent_kind* are the record's agent; *line* is the chat's readable
+    metadata line, ``None`` when unread, and *effort_marker* the off-loop marker read
+    for its effort. A tab that joins a live tab holding an agent (an earlier result
+    tab on the same chat) keeps that tab's whole agent unit, store included, so
+    neither the line's unit, older than a switch the live tab has not saved yet, nor
+    the run's store is written; a lone tab gets the run's store. The line's model and
+    effort apply likewise, unless a live tab holds a chosen model unit.
+    """
+    from kiro_crew.dashboard.slot_persistence.metadata_values import (
+        _mark_source_links_off_unread,
+        _restore_model_fields,
+        _restore_source_links_off,
+    )
+    from kiro_crew.dashboard.tab_marks import seed_tab_marks
+    from kiro_crew.dashboard.transcript_binding import (
+        agent_holders,
+        joined_agent_holder,
+        live_model_outranks_disk,
+    )
+
+    held = agent_holders(state)
+    slot = state.get_or_create_slot(
+        name=name, agent=agent, linked_session_key=origin, memory_mode=execution.memory_mode
+    )
+    _seed_turn_timeout(state, slot, line)
+    if line is not None and not live_model_outranks_disk(state, slot):
+        _restore_model_fields(slot, line, cfg=None, effort_marker=effort_marker)
+    if not joined_agent_holder(slot, held):
+        slot.memory_store = execution.store.legacy_name
+        _seed_line_binding(slot, line or {}, agent_kind)
+    # The chips-off switch comes from the same read, or stays on disk; the pin,
+    # tags and colour are the line's, which a new tab starts from.
+    if line is not None:
+        _restore_source_links_off(slot, line)
+        seed_tab_marks(state, slot, line)
+    else:
+        _mark_source_links_off_unread(slot)
+    return slot
 
 
 async def inject_bound_workflow_result(
@@ -415,6 +547,7 @@ async def inject_bound_workflow_result(
             return False
         # Capture the live target before awaiting config/metadata I/O. Recheck
         # that same slot after the await rather than selecting another member.
+        minted_line: Optional[dict] = None
         slot = state.get_slot(_slot_key_from_session(origin))
         if slot is not None:
             admitted = await asyncio.to_thread(read_session_execution, origin)
@@ -431,10 +564,11 @@ async def inject_bound_workflow_result(
         else:
             if execution.memory_mode != "persistent":
                 return False
-            agent = execution.template_id
+            agent, agent_kind = execution.template_id, "template"
             if execution.member_id is not None:
                 config = await asyncio.to_thread(KiroCrewConfig.load)
                 agent, _ = member_config_for_id(config, execution.member_id)
+                agent_kind = "member"
             fallback_name = f"workflow-{run_id}"
             slot = state.get_slot(fallback_name)
             if slot is not None and (
@@ -453,15 +587,15 @@ async def inject_bound_workflow_result(
             # The transcript's own turn time limit is read before a fresh slot
             # exists, so the slot never saves "follow the global" over it.
             limit_meta: dict = {}
-            limit_readable = False
+            limit_readable = effort_marker = False
             log = getattr(state, "conversation_log", None)
             if slot is None and log is not None:
                 try:
-                    limit_meta, limit_readable = await asyncio.to_thread(
-                        log.get_metadata_status, origin
+                    limit_meta, limit_readable, effort_marker = await asyncio.to_thread(
+                        _read_line_status, log, origin
                     )
                 except Exception:  # noqa: BLE001 - an unread limit stays deferred below
-                    limit_meta, limit_readable = {}, False
+                    limit_meta, limit_readable, effort_marker = {}, False, False
             if (
                 state.get_slot(_slot_key_from_session(origin)) is not None
                 or state.get_slot(fallback_name) is not slot
@@ -470,27 +604,16 @@ async def inject_bound_workflow_result(
             if slot is None:
                 if _fallback_slot_at_cap(state, run_id):
                     return False
-                slot = state.get_or_create_slot(
-                    name=fallback_name,
-                    agent=agent,
-                    linked_session_key=origin,
-                    memory_mode=execution.memory_mode,
+                line = limit_meta if limit_readable else None
+                slot = _mint_result_tab(
+                    state, fallback_name, origin, agent, agent_kind, execution, line, effort_marker
                 )
-                slot.memory_store = execution.store.legacy_name
-                _seed_turn_timeout(state, slot, limit_meta if limit_readable else None)
-                # The chips-off switch comes from the same read, or stays on disk.
-                from kiro_crew.dashboard.slot_persistence.metadata_values import (
-                    _mark_source_links_off_unread,
-                    _restore_source_links_off,
-                )
-
-                if limit_readable:
-                    _restore_source_links_off(slot, limit_meta)
-                else:
-                    _mark_source_links_off_unread(slot)
+                minted_line = line or {}
             on_injected = None
         delivered = dict(snapshot)
         delivered["memory_mode"] = execution.memory_mode
-        return inject_workflow_result(state, run_id, delivered, on_injected=on_injected)
+        return inject_workflow_result(
+            state, run_id, delivered, on_injected=on_injected, minted_line=minted_line
+        )
     except (OSError, ValueError, RuntimeError):
         return False

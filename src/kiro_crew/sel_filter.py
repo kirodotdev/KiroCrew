@@ -8,6 +8,10 @@ applies, so the log keeps a single copy of that rule.
 bounded scan of the window (``scan_limit`` rows, newest first) and the limit is cut
 afterwards. A scan that used its whole budget says so (``Selection.scan_capped``): older
 rows in the window were not looked at, and an earlier ``until`` reaches them.
+
+``count_by_type`` answers a different question, so it has no such budget: it walks every
+row in the window through the log's own window walk and keeps only one running total per
+event type, never the rows, so its memory grows with the number of types alone.
 """
 
 from __future__ import annotations
@@ -16,12 +20,12 @@ import csv
 import hashlib
 import io
 import json
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from datetime import datetime
 from types import MappingProxyType
 from typing import Any, NamedTuple, Protocol
 
-from kiro_crew.terminal_safe import strip_control_characters
+from kiro_crew.terminal_safe import safe_terminal_line, strip_control_characters
 
 #: Rows one CLI run may look at when a field filter is given.
 CLI_SCAN_LIMIT = 50_000
@@ -82,6 +86,81 @@ def select_events(
     rows = [row for row in scanned if all(row.get(key) == value for key, value in wanted)]
     rows = rows if limit is None else rows[:limit]
     return Selection(rows, len(scanned) >= scan_limit and (limit is None or len(rows) < limit))
+
+
+class _Walker(Protocol):
+    def _iter_window_rows(
+        self, *, since: datetime | None = ..., until: datetime | None = ...
+    ) -> Iterator[tuple[dict, int]]: ...
+
+
+class TypeCounts(NamedTuple):
+    """Rows and stored bytes per event type, their totals, and the span counted."""
+
+    by_type: dict[str, tuple[int, int]]
+    rows: int
+    stored_bytes: int
+    oldest: str | None
+    newest: str | None
+
+
+def _text(value: Any) -> str:
+    return value if isinstance(value, str) else str(value)
+
+
+def count_by_type(
+    log: _Walker,
+    *,
+    filters: dict[str, str],
+    since: datetime | None,
+    until: datetime | None,
+) -> TypeCounts:
+    """Count every row of *log* in the window matching every non-empty filter, by type.
+
+    The type is the row's ``event_type`` as text and the bytes are each row's stored
+    line length. The walk is newest first, so the first row counted is the newest and
+    the last the oldest.
+    """
+    wanted = [(FIELD_KEYS[name], value) for name, value in filters.items() if value]
+    totals: dict[str, list[int]] = {}
+    rows = stored = 0
+    oldest = newest = None
+    for row, size in log._iter_window_rows(since=since, until=until):
+        if not all(row.get(key) == value for key, value in wanted):
+            continue
+        tally = totals.setdefault(_text(row.get("event_type", "?")), [0, 0])
+        tally[0] += 1
+        tally[1] += size
+        rows += 1
+        stored += size
+        stamp = row.get("timestamp")
+        oldest = None if stamp is None else _text(stamp)
+        if newest is None:
+            newest = oldest
+    by_type = {name: (count, size) for name, (count, size) in totals.items()}
+    return TypeCounts(by_type, rows, stored, oldest, newest)
+
+
+def render_type_counts(counts: TypeCounts, window: str) -> list[str]:
+    """The ``--by-type`` text: one line per type, most bytes first, then the totals."""
+    ordered = sorted(counts.by_type.items(), key=lambda item: (-item[1][1], item[0]))
+    names = [safe_terminal_line(name) for name, _ in ordered]
+    name_width = max(len(name) for name in names)
+    count_width = max(len(str(count)) for _, (count, _size) in ordered)
+    bytes_width = max(len(str(size)) for _, (_count, size) in ordered)
+    lines = [f"📊 Security events by type{window}, most stored bytes first:", ""]
+    for name, (_, (count, size)) in zip(names, ordered):
+        lines.append(
+            f"  {name:<{name_width}}  {count:>{count_width}} event(s)  {size:>{bytes_width}} bytes"
+        )
+    lines += [
+        "",
+        f"Counted rows: {counts.rows} event(s), {counts.stored_bytes} bytes "
+        "(stored line lengths, not the size of the log files)",
+        f"Oldest counted: {safe_terminal_line(counts.oldest or '?')}",
+        f"Newest counted: {safe_terminal_line(counts.newest or '?')}",
+    ]
+    return lines
 
 
 def render_jsonl(rows: list[dict]) -> str:

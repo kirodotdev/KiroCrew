@@ -20,12 +20,16 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from test_gateway_subagent_wiring import _Done, harness, make_info
 
+from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.state import SUBAGENT_FINAL_COMPLETION_NOTE
 from kiro_crew.slack import gateway as gw_mod
 
 
 @pytest.fixture
 def done(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Done]:
+    # Pin the default chunk size so a host's KIROCREW_SUBAGENT_DIGEST_CHUNK_SIZE
+    # cannot regroup a wave; a test that needs another size sets its own.
+    monkeypatch.setattr(gw_mod, "SUBAGENT_DIGEST_CHUNK_SIZE", 10)
     yield from harness(monkeypatch)
 
 
@@ -50,6 +54,7 @@ def _wave_record(total: int, **fields: Any) -> dict[str, Any]:
         "held_infos": [],
         "flushed": 0,
         "chunks": 0,
+        "chunk_credits": 0.0,
     }
     record.update(fields)
     return record
@@ -131,7 +136,7 @@ async def test_detail_task_and_title_are_redacted_before_the_task_is_cut(
 
     ((args, _kw),) = done.notices()
     assert args[1] == "Subagent `id[R]` completed"
-    task_text = "x" * 97 + "[R]"
+    task_text = "x" * 97 + "[R] …"
     assert args[2] == f"{task_text}\n\nUsage: {gw_mod.format_subagent_usage(0.25, 12.0)}\n\n[U] r"
 
 
@@ -156,8 +161,24 @@ async def test_a_queued_completion_carries_its_card_facts(done: _Done) -> None:
             task="card task",
             requested_model="m-requested",
             resolved_model="m-served",
-        )
+            credits=0.25,
+            elapsed=12.0,
+        ),
+        TEXT_INJECTED_META_KEY: True,
     }
+
+
+@pytest.mark.asyncio
+async def test_a_completion_with_zero_credits_carries_elapsed_alone(done: _Done) -> None:
+    slot = _busy_tab(done)
+    info = make_info()
+    info.credits = 0.0
+
+    await done.done(info)
+
+    ((_text, _kind, meta),) = slot.queued
+    card = meta[gw_mod.SUBAGENT_COMPLETION_META_KEY]
+    assert "credits" not in card and card["elapsed"] == 12.0
 
 
 @pytest.mark.asyncio
@@ -192,6 +213,8 @@ async def test_a_one_member_wave_is_reported_as_its_own_completion(done: _Done) 
         task="do the thing",
         requested_model="",
         resolved_model="",
+        credits=0.25,
+        elapsed=12.0,
     )
     done.mgr.finalize_batch.assert_called_once_with("w1")
     assert done.frames("batch_finished") == [
@@ -228,7 +251,7 @@ async def test_a_wave_line_names_the_served_model_after_display_redaction(
         and "`w1` completed · do the thing · model" not in text
     )
     assert meta[gw_mod.SUBAGENT_COMPLETION_META_KEY] == gw_mod.wave_final_meta(
-        chunk=1, chunks=1, ok=2, failed=0, stopped=0, total=2
+        chunk=1, chunks=1, ok=2, failed=0, stopped=0, total=2, credits=0.5
     )
 
 
@@ -272,6 +295,70 @@ async def test_a_finished_answer_cut_in_a_wave_line_names_its_transcript(
 
 
 @pytest.mark.asyncio
+async def test_a_claimed_answer_whose_kill_was_not_confirmed_names_its_transcript(
+    done: _Done,
+) -> None:
+    """A run failed only on its unconfirmed process stop keeps its answer reachable in a wave."""
+    slot = _busy_tab(done)
+    claimed = make_info(
+        "w0",
+        batch_id="w10",
+        batch_total=2,
+        result="FINISHED ANSWER " * 60,
+        error="kill failed: the teardown had not decided its kill 60s after the record",
+    )
+    claimed.result_path = "/runs/w0/result.txt"
+    claimed._ending_claimed = True
+
+    await done.done(claimed)
+    await done.done(make_info("w1", batch_id="w10", batch_total=2))
+
+    ((text, _kind, _meta),) = slot.queued
+    w0_line = text.split("— `w0`", 1)[1].split("— `w1`", 1)[0]
+    assert w0_line.startswith(" failed"), w0_line
+    assert "→ /runs/w0/result.txt" in w0_line, w0_line
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "kill failed: the teardown had not decided its kill 60s after the record; not confirmed",
+        "kill failed: CancelledError: the teardown was cancelled before its kill decided",
+    ],
+    ids=["undecided at the grace", "teardown cancelled"],
+)
+def test_a_claimed_answer_whose_kill_was_not_confirmed_reaches_the_parent(error: str) -> None:
+    """The record reads failed; the completion still carries the whole answer, named complete."""
+    info = make_info("a1", result="THE WHOLE ANSWER", error=error)
+    info._ending_claimed = True
+
+    report = gw_mod._compose_subagent_completion(info, _flush_only=False)
+
+    assert info.outcome == "failed"
+    assert report.status == "failed"
+    assert report.detail.startswith(f"Error: {error}")
+    assert "only stopping its process was not confirmed" in report.detail
+    assert report.detail.endswith("Its answer:\nTHE WHOLE ANSWER")
+    assert "THE WHOLE ANSWER" in report.announce
+
+
+def test_an_unclaimed_failure_is_not_called_a_complete_answer() -> None:
+    """Control: a run that never claimed its ending gets no 'answer is complete' line."""
+    info = make_info(
+        "a1",
+        result="half an answer",
+        error="kill failed: the teardown had not decided its kill 60s after the record",
+    )
+    info.partial = True
+
+    report = gw_mod._compose_subagent_completion(info, _flush_only=False)
+
+    assert report.status == "failed"
+    assert "answer is complete" not in report.detail
+    assert "Partial output (the run did NOT finish" in report.detail
+
+
+@pytest.mark.asyncio
 async def test_a_digest_past_sixty_thousand_characters_is_cut(done: _Done) -> None:
     slot = _busy_tab(done)
     first = make_info("w0", batch_id="w4", batch_total=2)
@@ -280,10 +367,14 @@ async def test_a_digest_past_sixty_thousand_characters_is_cut(done: _Done) -> No
     await done.done(first)
     await done.done(make_info("w1", batch_id="w4", batch_total=2))
 
-    ((text, _kind, _meta),) = slot.queued
+    ((text, _kind, meta),) = slot.queued
     body = text.split("do NOT re-run completed agents.\n\n", 1)[1]
     body = body.removesuffix(f"\n\n{SUBAGENT_FINAL_COMPLETION_NOTE}")
     assert body.endswith("\n…(digest truncated)")
+    # The cut drops w1's line, but this chunk still delivers w1 and no later
+    # chunk names it, so its credits stay in this chunk's sum.
+    assert "`w1`" not in body
+    assert meta[gw_mod.SUBAGENT_COMPLETION_META_KEY]["credits"] == 0.5
     assert len(body) == 60_000 + len("\n…(digest truncated)")
 
 
@@ -358,10 +449,70 @@ async def test_a_mid_wave_chunk_carries_its_progress_facts(
         "composed; a running agent may have finished since.\nProcess these results now"
     )
     assert meta[gw_mod.SUBAGENT_COMPLETION_META_KEY] == gw_mod.wave_chunk_meta(
-        chunk=1, chunks=2, delivered=2, total=3, running=1
+        chunk=1, chunks=2, delivered=2, total=3, running=1, credits=0.5
     )
     record = done.orch._batch_progress["w8"]
     assert (record["flushed"], record["ok_lines"], record["held_ok_deliveries"]) == (2, [], [])
+
+
+@pytest.mark.asyncio
+async def test_each_chunk_of_a_multi_chunk_wave_carries_its_own_credit_sum(
+    done: _Done, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader adds up a wave's completion messages, so each chunk sums its own
+    members only, a failed member's credits included."""
+    monkeypatch.setattr(gw_mod, "SUBAGENT_DIGEST_CHUNK_SIZE", 2)
+    slot = _busy_tab(done)
+    first = make_info("w0", batch_id="w11", batch_total=3)
+    first.credits = 1.0
+    failed = make_info("w1", batch_id="w11", batch_total=3, result="", error="boom")
+    failed.credits = 2.0
+    last = make_info("w2", batch_id="w11", batch_total=3)
+    last.credits = 4.0
+    for info in (first, failed, last):
+        await done.done(info)
+
+    key = gw_mod.SUBAGENT_COMPLETION_META_KEY
+    chunk_one, closing = (meta[key] for _text, _kind, meta in slot.queued)
+    assert (chunk_one["final"], chunk_one["credits"]) == (False, 3.0)
+    assert (closing["final"], closing["failed"], closing["credits"]) == (True, 1, 4.0)
+
+
+@pytest.mark.asyncio
+async def test_a_forced_flush_chunk_carries_only_held_member_credits(done: _Done) -> None:
+    """The synthetic record of a forced flush is not a member: the chunk it
+    releases sums the held members, and the closing chunk sums the rest."""
+    slot = _busy_tab(done)
+    held = make_info("w0", batch_id="w12", batch_total=3)
+    held.credits = 1.5
+    flush = make_info("flush", batch_id="w12", batch_total=3, task="wave w12", result="")
+    flush.credits = 9.0
+    flush._digest_flush_only = True
+    second = make_info("w1", batch_id="w12", batch_total=3)
+    second.credits = 2.0
+    third = make_info("w2", batch_id="w12", batch_total=3)
+    third.credits = 4.0
+    for info in (held, flush, second, third):
+        await done.done(info)
+
+    key = gw_mod.SUBAGENT_COMPLETION_META_KEY
+    forced, closing = (meta[key] for _text, _kind, meta in slot.queued)
+    assert (forced["final"], forced["credits"]) == (False, 1.5)
+    assert (closing["final"], closing["credits"]) == (True, 6.0)
+
+
+@pytest.mark.asyncio
+async def test_a_wave_chunk_sums_only_the_members_that_reported_credits(done: _Done) -> None:
+    """A member with no reported figure (zero, or not a finite number) adds
+    nothing and does not erase what its siblings reported."""
+    slot = _busy_tab(done)
+    for agent_id, credits in (("w0", float("nan")), ("w1", 0.0), ("w2", 2.0)):
+        info = make_info(agent_id, batch_id="w13", batch_total=3)
+        info.credits = credits
+        await done.done(info)
+
+    ((_text, _kind, meta),) = slot.queued
+    assert meta[gw_mod.SUBAGENT_COMPLETION_META_KEY]["credits"] == 2.0
 
 
 @pytest.mark.asyncio

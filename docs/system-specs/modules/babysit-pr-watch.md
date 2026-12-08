@@ -133,7 +133,16 @@ The judged baseline (`judge_pr_seen`) is committed only after the judge returns 
 verdict (`autonudge_service/gate.py` `_commit_judge_pr_seen`), so a turn spent without
 a verdict cannot move it. A reading that is whole and byte-identical to the previous one
 means no criterion about the subject can have become true while the subject did not
-change. With no judge, that tick is quiet and every other quiet tick delivers. With a
+change. Two facts GitHub computes in the background, `mergeable` and `mergeStateStatus`,
+read `UNKNOWN` for a while after the head or the base moves. The comparison takes each
+as the value it last settled on, which the baseline keeps under `settled` beside its
+digest (`autonudge_service/subject.py` `_pr_facts_as_last_settled`), while the published
+reading still says `UNKNOWN`. A recompute that settles where it was is no change, one
+that settles elsewhere is a change on the tick that reads it, and with nothing settled
+yet the placeholder is compared as read. A pending check and a `PENDING` review are
+states of the subject and stay changes: a re-run of a failed check that fails again must
+still wake its owner. With no judge, an unchanged tick is quiet and every other quiet
+tick delivers. With a
 judge, the same tick asks no judge when every target the judge would read is the watched
 pull request and no judge wake or terminal turn is owed (`gate.py`
 `_unchanged_reading_skips_judge`), so a judge that cannot answer (a timeout is a
@@ -151,7 +160,8 @@ delivery is confirmed (`_record_delivered_reading`, against the reading, instruc
 brief read before the dispatch), so a refused fire, a process that stops before its turn
 lands, or a re-aim while the turn is in flight holds nothing. A later tick whose partial
 reading has that
-same digest is held (`gate.py` `_holds_short_reading`): no judge call, no baseline commit,
+same digest, taken the same way so a still-computing fact reads as its last settled
+value, is held (`gate.py` `_holds_short_reading`): no judge call, no baseline commit,
 no quiet counter, and one notice row on the owning session naming why the reading is
 short and when the next turn is due. `short_reading_held` counts the repeats and is
 written durably before the held tick returns (a refused write delivers instead), and the
@@ -308,7 +318,17 @@ rejected. The operator ceiling is `monitoring.max_runtime_secs`; setting 2592000
 permits a 30-day request without extending existing loops. The cap is a runaway backstop, not evidence that the watched work
 completed: `AutoNudgeService._timer` (`autonudge_service/firing.py`) deactivates a capped
 loop and emits
-`expired`.
+`expired`. The `expired` notice (`_notify_nudge_expired` in
+`slack/gateway_runtime/nudge_wiring.py`) says which bound or outcome stopped the loop
+and ends with the pull request a gated loop watched (`autonudge_judge.watched_pr_subject`),
+so a person with several loops can tell which watch ended.
+A structured monitor stopped on `provider_setup` names the command-line tool its kind
+reads through, says it was missing, would not run or was not trusted, and gives the
+sign-in command to run before restarting (`gh auth login` for `github_pull_request`,
+`glab auth login` for `gitlab_merge_request`), in this notice and in the monitor panel's
+terminal section (`SessionAutomationPopover.tsx`, catalog key `provider_setup_hint`), in
+the same words. Any other kind keeps the generic setup sentence: an Azure DevOps setup
+stop can also mean a missing `azure-devops` extension, which that sentence cannot name.
 
 `autonudge.runtime_budget_exceeded` (a module function in `autonudge_service/model.py`)
 measures a configured wall-clock
@@ -422,11 +442,15 @@ The reading itself:
   rows, or two runs of one workflow that must fold, and nothing else on the row says
   which. An unshared name needs no qualifier, so the ordinary board resolves nothing
   and spends no call: measured at 40 rows across 19 runs with no name shared, where
-  resolving every run would cost 19 calls a tick to separate nothing. Where a shared
-  name cannot be resolved, recency stops meaning supersession for that identity: the
-  conservative bucket is kept and the reading reports itself `partial` with a note
-  naming the unresolved identity. A redundant look costs a turn, a dropped gate
-  costs the merge.
+  resolving every run would cost 19 calls a tick to separate nothing. A run belongs
+  to one workflow for its whole life, so a run resolved once is remembered for the
+  gateway process, keyed on host, repo and run id, and a later tick of any watch
+  asks about it no more until the memo is emptied at its cap; only an answer is
+  remembered, so an unreadable run is asked about again on the next tick. Where a
+  shared name cannot be resolved, recency stops meaning supersession for that
+  identity: the conservative bucket is kept and the reading reports itself
+  `partial` with a note naming the unresolved identity. A redundant look costs a
+  turn, a dropped gate costs the merge.
 * A duplicate that cannot be ordered by time -- either row carries no start time --
   keeps the more conservative bucket. Saying so is the READING's job rather than
   the row's: where the two rows disagree, the reading reports itself `partial`

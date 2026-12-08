@@ -84,7 +84,7 @@ export function useSharedCrewListView(): SharedCrewListView {
     setKeys(NO_KEYS)
     saveCreatorFilter(crewId, [])
   }, [crewId])
-  const bylines = useMemo(() => ({ hidden: !team, viewerId }), [team, viewerId])
+  const bylines = useMemo(() => ({ hidden: !team, viewerIds: [...viewerIds] }), [team, viewerIds])
   return {
     noticesAvailable: team || modeFailed || capsReadFailed || (attributes && peopleReadFailed),
     creatorFilterShown: team,

@@ -253,7 +253,8 @@ METHOD_SESSION_LOAD = "session/load"
 #: implement full loading: it restores the session WITHOUT replaying the previous
 #: messages. Its request and response carry the same fields as ``session/load``'s,
 #: which is why one membership set (``ACP_BACKENDS_RESUME_WITHOUT_LOAD``) decides
-#: which of the two a harness is sent rather than each having a restore path.
+#: which of the two a harness is sent rather than each having a restore path. codex
+#: serves both and is sent this one, the only restore its adapter holds for MCP startup.
 METHOD_SESSION_RESUME = "session/resume"
 #: Copies a stored session into a new one and answers the new ``sessionId``; the
 #: source is left untouched. Advertised as ``sessionCapabilities.fork``.
@@ -518,6 +519,16 @@ KIRO_CLI_CLIENT_APPLICATION = "kirocrew"
 # ``agent.kas_persist_mcp_sign_in`` is on (the default; ``acp/kas_secret_storage.py``),
 # and every other callback stays undeclared (= false).
 # ``approveForMeOption`` and the opt-in ``checksAutoApprovals``: ``acp/kas_approve_for_me.py``.
+#
+# ``sessionScopedMcpStatus`` is declared so each session's ``_kiro/mcp/status``
+# lists only the servers that session declares. Undeclared, KAS sends every local
+# session the merged status of all of them, and on a name clash the newest
+# session's entry wins: sub-agents sharing one KAS process declare the same Crew
+# servers, so an older child's readiness wait (``KasMcpReadiness``) read its
+# newest sibling's "connecting" as its own and held its first prompt until that
+# sibling connected, and could read a sibling's "connected" as its own. The mode
+# is process-wide and taken from the first ``initialize``, which on a process
+# Crew spawns is Crew's. The kiro-cli relay forwards this ``_meta.kiro`` block.
 KAS_CLIENT_CAPABILITIES: dict = {
     **ACP_CLIENT_CAPABILITIES,
     "_meta": {
@@ -526,6 +537,7 @@ KAS_CLIENT_CAPABILITIES: dict = {
             "openExternalUrl": True,
             "userInput": True,
             "approveForMeOption": True,
+            "sessionScopedMcpStatus": True,
         }
     },
 }
@@ -634,6 +646,8 @@ from kiro_crew.acp.types_stop import (  # noqa: E402,F401 - re-exported for impo
     STOP_REASON_COMPACTION_FAILED,
     STOP_REASON_CONTENT_FILTERED_WIRE,
     STOP_REASON_END_TURN,
+    STOP_REASON_MAX_TOKENS,
+    STOP_REASON_MAX_TURN_REQUESTS,
     STOP_REASON_REFUSAL,
     STOP_REASON_STALE_RECOVER,
     STOP_REASON_TIMEOUT,
@@ -907,6 +921,8 @@ class AcpEvent:
     #: omitted its result frame. Consumers must not treat it as raw completion
     #: evidence even when compatibility requires ``stop_reason=end_turn``.
     synthetic_completion: bool = False
+    #: Idle seconds at the stale-turn watchdog cutoff; absent on other completions.
+    stale_idle_secs: float | None = None
     request_id: str | int = ""
     options: list[dict[str, str]] = field(default_factory=list)
     #: The offered allow ids by kind (``"once"``/``"always"``), as the builder classified them.
@@ -931,6 +947,13 @@ class AcpEvent:
     #: carried no result payload; a measured empty payload has byte length 0.
     tool_output_digest: str = ""
     tool_output_bytes: int = -1
+    #: The redacted result up to ``hook_output.SPEC_HOOK_OUTPUT_CHAR_CAP``, for a
+    #: hook Kiro Crew runs in kiro-cli's place; empty unless ``tool_output`` holds
+    #: only part of it (the ACP layer cut it to
+    #: ``session_directive.MAX_TOOL_RESULT_CHARS``).
+    hook_tool_output: str = ""
+    #: True when ``hook_tool_output`` holds only part of the redacted result.
+    hook_tool_output_cut: bool = False
     #: ``(fingerprint, section)`` for every credential redacted from the result,
     #: from ``security.credential_sources.tool_output_fingerprints``. Keyed
     #: digests only: the dashboard uses them to name where a credential in a
@@ -947,6 +970,11 @@ class AcpEvent:
     #: terminal state and has to be recorded as failed rather than left open and
     #: swept up later as an unknown outcome.
     tool_status: str = ""
+    #: ``_meta.kiro.mcpApp`` on a terminal KAS ``tool_call_update``: the MCP App
+    #: the call names, as KAS sent it (:mod:`kiro_crew.acp.kas_mcp_apps`), and the
+    #: update's ``rawInput``, the arguments the view is initialized with.
+    mcp_app: dict | None = None
+    mcp_app_input: dict | None = None
     usage: TurnUsage = field(default_factory=TurnUsage)
     raw_tool_params: dict | None = (
         None  # original tool params before diff conversion (for file-chip snapshots)
@@ -1033,6 +1061,7 @@ class AcpEvent:
     #: classification (cache hit), not the miss-default False.
     raw_params_trusted: bool = False
     shell_classified: bool = False
+    tool_call_id_reused: bool = False  # args contradict the id's cached ones: refused
     #: spawn_target: the agent a KAS sub-agent spawn will start, read from the
     #: engine-written ``_meta.kiro.consent.resource`` of a consent-classified
     #: request (``_dispatch.kas_consent_tool``). Empty on every other event. The
@@ -1169,6 +1198,10 @@ class AcpEvent:
     child_calls_marked: bool = False
     #: KAS ``_meta.kiro.autoApproval.by`` (``classifier``/``preset``) on a request, else ``""``.
     kas_auto_approval: str = ""
+    #: True when the shell this request's command would run in on Windows is KNOWN
+    #: to start without loading a profile (``kas_engine_features.engine_shell_loads_no_profile``).
+    #: False keeps the name-grant profile refusal.
+    shell_loads_no_profile: bool = False
     # Canonical, NON-model-authored tool identity from adapter-authored
     # ``_meta.kiro`` or ``_meta.goose`` (see ``_dispatch._kiro_tool_name``).
     # ``title`` is LLM-authored prose — for shell tools ``select_tool_title``
@@ -1202,10 +1235,9 @@ class AcpEvent:
     #: second ``tool_call`` frame named the same id differently in the turn; empty
     #: on every other backend.
     deepseek_tool_name: str = ""
-    #: claude-agent-acp's own ``_meta.claudeCode.toolName`` on a claude ``tool_call``
-    #: frame, when it names an MCP tool (``mcp__<server>__<tool>``); empty for a
-    #: built-in and on every other backend. Adapter-authored, never the title.
-    #: Read by ``ToolCallState.identity_of`` alone, for Crew's own server.
+    #: claude-agent-acp's ``_meta.claudeCode.toolName`` on a call or refinement.
+    #: Includes built-in names so a directive selector can distinguish an
+    #: explicit tool name from an absent stamp. Empty on other backends.
     claude_mcp_tool_name: str = ""
     #: Why a DeepSeek Harness READ_ONLY turn refuses this request outright: its
     #: launch did not prove stock dsh registers the read tools. Set only on a

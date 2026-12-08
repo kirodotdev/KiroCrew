@@ -28,7 +28,8 @@ start's announcement (``speculative_starts``), which a real claim joins when it 
 no higher start priority, and whatever its priority when the start is a resume prefetch
 past its spawn door. A person's claim that finds a resume prefetch short of that door
 marks it superseded (``superseded_speculative_starts``) and starts the session itself;
-the prefetch stands down at the door.
+the prefetch stands down at the door. A person's wait on a prefetch past the door is
+bounded (``joined_start``).
 """
 
 from __future__ import annotations
@@ -46,6 +47,7 @@ from typing import TYPE_CHECKING, Any, cast
 from kiro_crew import agent_scratch, agent_scratch_trees, model_scope
 from kiro_crew.agent_sdk import kas_approve_for_me
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_OPENCODE,
     ACP_BACKENDS_CWD_BOUND_SESSIONS,
     ACP_BACKENDS_MODEL_AT_LAUNCH,
 )
@@ -71,6 +73,13 @@ from kiro_crew.runtime_ownership import (
     release_session_lease,
 )
 from kiro_crew.session_allocation_parts import memory_policy as _memory_policy
+from kiro_crew.session_allocation_parts.cold_start_reads import (
+    _crew_oauth_bridges_chat,
+    _held_to_parent_denies,
+    _is_crewmate_worker_key,
+    _session_masks_need_cold_start,
+    _worker_tool_limited_servers,
+)
 from kiro_crew.session_allocation_parts.errors import (
     SessionBusyError,
     SessionClosingError,
@@ -78,7 +87,14 @@ from kiro_crew.session_allocation_parts.errors import (
     SpeculativeResumeRefused,
 )
 from kiro_crew.session_allocation_parts.eviction import _drain_despite_cancellation
+from kiro_crew.session_allocation_parts.pool_claim import _revalidated_pin
+from kiro_crew.session_allocation_parts.scratch_cwd import (  # noqa: F401 (re-exported)
+    HIDDEN_SCRATCH_CWD_NOTICE,
+    _note_skipped_hidden_cwd,
+    _stored_cwd_is_hidden_scratch,
+)
 from kiro_crew.session_lifecycle import adopt_parked_queue, allocation_identity
+from kiro_crew.session_map_selection import require_app_conversation
 from kiro_crew.start_priority import (
     START_QUEUE_COLD_START,
     START_QUEUE_LOG_MIN_MS,
@@ -87,7 +103,12 @@ from kiro_crew.start_priority import (
 )
 
 if TYPE_CHECKING:
-    from kiro_crew.session_allocation import LLMProvider, ProviderFactory, SessionAllocationService
+    from kiro_crew.session_allocation import (
+        LLMProvider,
+        ProviderFactory,
+        SessionAllocationService,
+        SpeculativeStart,
+    )
 
 #: Registration-order ticket for scratch tree records: handed out at CALL time
 #: (registration order), so a delayed executor write cannot retire a successor.
@@ -97,7 +118,7 @@ _scratch_record_tickets = itertools.count()
 async def _end_started_provider(owner: Any, provider: Any) -> None:
     """End a provider whose start returned but which will not be registered.
 
-    An unshared provider is hard-killed, as before. A provider on a SHARED chat
+    An unshared provider is hard-killed. A provider on a SHARED chat
     runtime (``chat_runtime_sharing`` preview) is ended through its own shutdown:
     co-tenants may be mid-turn on that process, so it evicts this session and
     kills only when it held the last lease. A Bot chat whose start already
@@ -129,6 +150,17 @@ async def _end_started_provider(owner: Any, provider: Any) -> None:
             inner = getattr(provider, "_client", None)
             owner = getattr(inner, "_runtime", None) or inner
             note_unobserved_kill(bot_key, f"refused-start:{id(provider)}", owner=owner)
+
+
+def _start_is_ending(entry: SpeculativeStart) -> bool:
+    """Whether the eager start *entry* announces has been cancelled or has finished.
+
+    Read off the task that runs it. A newer slot signal cancels the start it
+    replaces, which then spends its unwind killing what it spawned, so a claim
+    waiting on it would wait out that unwind and then find no session.
+    """
+    task = entry[4]
+    return task is not None and (task.done() or task.cancelling() > 0)
 
 
 def _bot_chat_mount_key(provider: Any) -> str | None:
@@ -180,60 +212,6 @@ def _resume_would_move_the_session(provider: Any, stored_cwd: str) -> bool:
     if not stored_cwd or not isinstance(cwd, str) or not cwd:
         return True
     return os.path.normpath(stored_cwd) != os.path.normpath(cwd)
-
-
-def _stored_cwd_is_hidden_scratch(stored_cwd: str, shared_scratch: object) -> bool:
-    """Whether a resumed session's recorded cwd is a scratch tree its new process cannot read.
-
-    Each process gets its own directory under the scratch root, and the sandbox hides
-    every other one. A conversation that worked in its ``$KIROCREW_SCRATCH`` records
-    that directory as its cwd, but its next process gets a fresh tree, so the old one
-    is hidden from it and the child cannot read its own working directory (kiro-cli
-    exits at start-up with ``EPERM ... uv_cwd`` on macOS). The tree the spawn shares
-    (``shared_scratch``) is re-exposed to it, so a cwd inside that one is kept. With the
-    sandbox off (after the governance floor) nothing is hidden, so the cwd is kept too.
-    Native Windows applies no scratch-root mask at all: a Kiro spawn is delegated to
-    Kiro's own sandbox and Crew has no Windows sandbox backend, so the cwd is kept there.
-    On every platform a cwd that is not a directory (the scratch sweep removed or
-    quarantined its tree) is unreadable too, so it is never kept.
-    """
-    from kiro_crew import platform_compat
-    from kiro_crew.agent_scratch import scratch_root
-    from kiro_crew.sandbox_tiers import _clamp_sandbox_mode, configured_sandbox_mode
-
-    path = Path(os.path.realpath(stored_cwd))
-    if not path.is_relative_to(os.path.realpath(scratch_root())):
-        return False
-    if not os.path.isdir(path):
-        return True
-    if platform_compat.IS_WINDOWS:
-        return False
-    try:
-        if _clamp_sandbox_mode(configured_sandbox_mode()) == "off":
-            return False
-    except Exception:
-        # An unreadable floor counts as masked: the session then starts in its
-        # default directory, which it can always read.
-        pass
-    if shared_scratch is not None and path.is_relative_to(os.path.realpath(str(shared_scratch))):
-        return False
-    return True
-
-
-#: ``startup_notice`` token for a start that left a hidden scratch cwd behind.
-HIDDEN_SCRATCH_CWD_NOTICE = "hidden_scratch_cwd_skipped"
-
-
-def _note_skipped_hidden_cwd(provider: Any, skipped_cwd: str) -> None:
-    """Tell the chat its folder could not be reopened, once, on the provider's start."""
-    if not skipped_cwd or getattr(provider, "startup_notice", None) is not None:
-        # A notice the start itself left (a cloud reopen) is not overwritten.
-        return
-    provider.startup_notice = (
-        HIDDEN_SCRATCH_CWD_NOTICE,
-        f"This chat's folder {skipped_cwd} was a temporary folder from an earlier "
-        "run and can't be opened anymore. The chat now works in the default folder.",
-    )
 
 
 async def _session_runs_remotely(session_key: str) -> bool:
@@ -345,9 +323,10 @@ async def _crew_pins_effort(
     rather than once per turn, and never on a session that was already
     skipping the pool for a cheaper reason.
 
-    Failure answers False -- the pre-field behaviour. An unreadable config
-    must not stop a session from starting, and pooling it is only wrong for a
-    crew that pins an effort, which is exactly what could not be read.
+    Failure answers False: the session may still take a pooled process. An
+    unreadable config must not stop a session from starting, and pooling it is
+    only wrong for a crew that pins an effort, which is exactly what could not
+    be read.
     """
     try:
         config = await asyncio.to_thread(self._deps.load_config)
@@ -529,14 +508,35 @@ async def get_or_create(
                 # join it (``_get_or_create_impl``) instead of spawning a
                 # second process for the key. The reservation token says
                 # whether it is past its spawn door yet.
+                #
+                # A newer eager start takes over the announcement of one whose
+                # task was cancelled, as an agent switch or a project pick
+                # cancels the start it replaces. The cancelled start is
+                # unwinding, and its cleanup deletes only its own entry, so
+                # left in place that entry would hide this start from every
+                # claim until the unwind ends, and a message sent meanwhile
+                # would cold-start a second process for the key. Its joiners
+                # are woken now: they come back through this door and find
+                # this start's announcement, or the session it registered.
                 starts = self.state.speculative_starts
+                if speculative and reserved_key not in self._sessions:
+                    superseded = starts.get(reserved_key)
+                    if superseded is not None and _start_is_ending(superseded):
+                        superseded[0].set()
+                        del starts[reserved_key]
                 if (
                     speculative
                     and reserved_key not in starts
                     and reserved_key not in self._sessions
                 ):
                     started = asyncio.Event()
-                    starts[reserved_key] = (started, start_priority, speculative_resume, token)
+                    starts[reserved_key] = (
+                        started,
+                        start_priority,
+                        speculative_resume,
+                        token,
+                        asyncio.current_task(),
+                    )
         if held:
             fence_deadline = await self.wait_for_ending_fence(reserved_key, fence_deadline)
             continue
@@ -668,7 +668,7 @@ async def _get_or_create_impl(
     stale_provider: LLMProvider | None = None
     stale_session: Any | None = None
     claimed: Any | None = None
-    joined_start: asyncio.Event | None = None
+    joined_start: SpeculativeStart | None = None
     factory: ProviderFactory
     try:
         async with self._lock:
@@ -751,16 +751,22 @@ async def _get_or_create_impl(
                 # back to a fresh session plus history replay. One still short
                 # of the door has no process and no lock yet: the claim starts
                 # the session itself, and the prefetch stands down at its door
-                # (below).
+                # (below). The person's wait on a joined prefetch is bounded
+                # (``joined_start``); a prefetch it gave up on is superseded and
+                # never joined again.
                 entry = self.state.speculative_starts.get(key)
                 if not speculative and entry is not None:
                     if not (
                         start_priority is StartPriority.FOREGROUND
                         and entry[1] is StartPriority.BACKGROUND
                     ):
-                        joined_start = entry[0]
-                    elif entry[2] and entry[3] in self.state.spawning_reservations:
-                        joined_start = entry[0]
+                        joined_start = entry
+                    elif (
+                        entry[2]
+                        and entry[3] in self.state.spawning_reservations
+                        and entry[3] not in self.state.superseded_speculative_starts
+                    ):
+                        joined_start = entry
                     elif entry[2]:
                         self.state.superseded_speculative_starts.add(entry[3])
     finally:
@@ -781,7 +787,7 @@ async def _get_or_create_impl(
         # the session that start registered, or -- when the start failed or
         # was refused -- no session and no announcement, and cold-starts as
         # this claim would have without the join.
-        await joined_start.wait()
+        await self._wait_for_joined_start(key, joined_start, start_priority)
         return await owner.get_or_create(
             key,
             agent=agent,
@@ -881,6 +887,10 @@ async def _get_or_create_impl(
         or key in constants.stateless_keys
         or any(key.startswith(prefix) for prefix in constants.stateless_prefixes)
     ) and not owner._is_continuable_key(key)
+    # An app's own ``<app>-<id>`` key: asked here and at registration whose it is.
+    app_keyed = bool(owning_app) and not is_stateless and key.startswith(f"{owning_app}-")
+    if app_keyed:
+        require_app_conversation(owner._session_map, key, owning_app)
     if not is_stateless:
         resume_sid = owner._session_map.get(key)
         if not resume_sid:
@@ -938,6 +948,8 @@ async def _get_or_create_impl(
             _stored_cwd_is_hidden_scratch,
             str(effective_cwd),
             readable_scratch,
+            key,
+            extra_factory_kwargs.get("backend_override"),
         )
     if cwd_is_hidden:
         cwd_kept_by_recorded_tree = False
@@ -954,7 +966,13 @@ async def _get_or_create_impl(
             return False
         if extra_factory_kwargs.get("shared_scratch") is not None:
             return False
-        if not await asyncio.to_thread(_stored_cwd_is_hidden_scratch, str(effective_cwd), None):
+        if not await asyncio.to_thread(
+            _stored_cwd_is_hidden_scratch,
+            str(effective_cwd),
+            None,
+            key,
+            extra_factory_kwargs.get("backend_override"),
+        ):
             return False
         _skip_hidden_cwd()
         # The project profile came from the dropped cwd; the default directory
@@ -1083,6 +1101,9 @@ async def _get_or_create_impl(
         # ``""`` is a Kiro request, and under a non-Kiro default the pooled
         # child is on the wrong backend for it too.
         pool_decision = "bypass_backend_override"
+    elif extra_factory_kwargs.get("clear_effort_overlay"):
+        # A pooled kiro-cli child already read the level a recorded Default must drop.
+        pool_decision = "bypass_effort"
     elif _memory_policy.warm_pool_requires_cold_start(owner):
         pool_decision = "bypass_restricted_context"
     elif await _session_runs_remotely(key):
@@ -1104,12 +1125,19 @@ async def _get_or_create_impl(
         # Crew-owned Connection on it kept the vendor's own element instead of
         # the gateway bridge. Cold-starting projects the bridge for this key.
         pool_decision = "bypass_crew_oauth_bridge"
+    elif key.startswith("subagent:") and owner._cfg.agent.acp_backend == ACP_BACKEND_OPENCODE:
+        # A pooled opencode child's inline config was built with no session key, so it
+        # switches none of opencode's own servers off. Cold-starting builds it for this run.
+        pool_decision = "bypass_subagent_mcp"
     elif key.startswith("subagent:") and await asyncio.to_thread(
         _held_to_parent_denies, owner, key, agent
     ):
         # A pooled child's batch was built with no session key, so it holds none of
         # the denies of the agents above this run. Cold-starting projects them.
         pool_decision = "bypass_parent_denies"
+    elif await asyncio.to_thread(_session_masks_need_cold_start, key):
+        # A pooled process cannot acquire this session's masks after its spawn.
+        pool_decision = "bypass_session_masks"
     else:
         pool_decision = ""
 
@@ -1177,8 +1205,12 @@ async def _get_or_create_impl(
                     # until the pool agent matches: filesystem work, off the
                     # loop like the config load above.
                     if not pool_model:
+                        # A spec spelling its model "" pins nothing, exactly as one
+                        # with no model key: the warm process runs the backend
+                        # default, and the requested model is switched onto it.
                         pool_model = (
                             await asyncio.to_thread(owner._resolve_agent_model, claim_pool_agent)
+                            or model_scope.DEFAULT_MODEL
                             if claim_pool_agent
                             else None
                         )
@@ -1216,7 +1248,9 @@ async def _get_or_create_impl(
                     if pool_model and _foreign_scope:
                         # Harness ownership and account entitlement are
                         # separate decisions. A foreign pin inherits this
-                        # harness's current pooled model.
+                        # harness's current pooled model, and the warm process's
+                        # own startup refusal is not about this pin.
+                        cast(Any, provider).client.model_pin_refused = ""
                         self._deps.logger.info(
                             "Pool post-claim: model %s belongs to another harness, "
                             "not %s; leaving the claimed process on %s",
@@ -1225,6 +1259,9 @@ async def _get_or_create_impl(
                             pool_model,
                         )
                     elif pool_model and switch_model != comparable_pool:
+                        # This claim decides the model afresh, so the warm
+                        # process's refusal of its own pin does not describe it.
+                        cast(Any, provider).client.model_pin_refused = ""
                         _send_model = switch_model
                         if advertised and self._deps.model_is_unusable(switch_model, advertised):
                             # A literal miss can be a stale `<namespace>::`
@@ -1239,12 +1276,20 @@ async def _get_or_create_impl(
                                 switch_model, advertised, provider
                             )
                         if not _send_model:
+                            # The pooled snapshot is one answer from the startup
+                            # race; refuse only if a fresh answer also lacks the
+                            # pin, as the cold-start withhold does.
+                            _send_model = await _revalidated_pin(provider, switch_model, self._deps)
+                        if not _send_model:
                             self._deps.logger.warning(
                                 "Pool post-claim: model %s is not available to this "
                                 "account; leaving the claimed process on %s",
                                 switch_model,
                                 pool_model,
                             )
+                            # The same record a cold start's withhold leaves, so
+                            # a caller that named this model learns it never ran.
+                            cast(Any, provider).client.model_pin_refused = switch_model
                         elif _model_is_a_launch_argument(provider):
                             # The harness takes its model only at launch, so a
                             # switch would relaunch the claimed process: the
@@ -1380,7 +1425,6 @@ async def _get_or_create_impl(
 
         if memory_mode != "persistent":
             resume_sid = None
-        provider_switched = False
         if resume_sid:
             is_claude_now = self._deps.is_claude_provider(provider) or self._deps.is_claude_backend(
                 provider
@@ -1671,6 +1715,8 @@ async def _get_or_create_impl(
             # and ``get_or_create`` allocates again once the fence has
             # lifted, so the request lands under the recorded key.
             self._refuse_if_ending(key, _reservation)
+            if app_keyed:
+                require_app_conversation(owner._session_map, key, owning_app)
             # Through the spawn door's far side: from here to the end of
             # this lock hold there is no await, and the process is either
             # published below (visible to any map read) or a won race's
@@ -1748,6 +1794,7 @@ async def _get_or_create_impl(
                 if replay_needed and provider_label != constants.provider_label_default:
                     owner._session_map.clear_sid(key)
                 self._install_work_dir_claim_probe(key, provider)
+                session.registering_task = asyncio.current_task()
                 self._sessions[key] = session
                 if _reservation is not None:
                     self.forget_starting_agent(key, _reservation)
@@ -1849,14 +1896,18 @@ async def _get_or_create_impl(
                             cwd=provider_cwd,
                             kas_memory="",
                         )
+                if app_keyed:
+                    # Beside the id just recorded: the app this conversation is (``ctx.turns``).
+                    owner._session_map.stamp_app_owner(key, owning_app)
 
                 # Cleanup owns its task slot; allocation only asks the
-                # facade to ensure it at the original registration point.
+                # facade to ensure it once the new session is registered.
                 owner._ensure_cleanup_task()
                 # Fresh semaphore acquisition is synchronous and cannot
                 # wait, so doing it under _lock does not invert lock order.
                 await session.semaphore.acquire()
                 session.turn_owner = asyncio.current_task()
+                session.registering_task = None
                 self._deps.inc_session_created()
                 result = (provider, True, resumed)
     except BaseException:
@@ -1941,44 +1992,3 @@ async def _get_or_create_impl(
         )
 
     return result
-
-
-def _worker_tool_limited_servers(
-    key: str, mcp_carried: bool = False, native_carried: bool = False
-) -> tuple[str, ...]:
-    """The servers whose single tools worker *key*'s crewmate file turns off.
-
-    With *mcp_carried*, only the limits no MCP deny carries, less the native tools
-    the session's built-in list withholds with *native_carried*. Blocking.
-    """
-    from kiro_crew.execution_context import read_session_execution
-    from kiro_crew.mate_worker import crewmate_tool_limited_servers
-
-    execution = read_session_execution(key)
-    member_id = str(getattr(execution, "member_id", "") or "") if execution is not None else ""
-    return crewmate_tool_limited_servers(
-        member_id, mcp_tool_limits_carried=mcp_carried, native_tool_limits_carried=native_carried
-    )
-
-
-def _crew_oauth_bridges_chat() -> bool:
-    """Whether a chat session must project a Crew-owned Connection bridge. Blocking."""
-    from kiro_crew.connections import crew_oauth
-
-    return crew_oauth.bridges_chat_sessions()
-
-
-def _held_to_parent_denies(owner: Any, key: str, agent: str | None) -> bool:
-    """Whether a KAS sub-agent run on *key* carries a parent agent's denies. Blocking."""
-    from kiro_crew.acp_backends import ACP_BACKEND_KAS
-    from kiro_crew.agent_sdk.kas_subagent_runs import run_is_held
-
-    on_kas = owner._cfg.agent.acp_backend == ACP_BACKEND_KAS
-    return on_kas and run_is_held(key, agent or owner._pool_agent or "", owner._pool_cwd or "")
-
-
-def _is_crewmate_worker_key(key: str) -> bool:
-    """Whether *key* is a crewmate's own worker session (``members.is_crewmate_worker_session``)."""
-    from kiro_crew.members import is_crewmate_worker_session
-
-    return is_crewmate_worker_session(key)

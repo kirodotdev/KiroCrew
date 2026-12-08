@@ -43,18 +43,35 @@ _SHIPPED_AGENTS = {name[: -len(".json")] for name in OWNED_KIRO_AGENT_FILES}
 #: in every request, made here in the open.
 JOB_TOOL_BUDGETS: dict[str, int] = {
     # 4,673: 3,182 for the sub-agent tools and ``mcp_server_wait``, 1,491 for the six
-    # most used small tools (``_MAIN_CHAT_MOST_USED``); plus 5%, the next 50 up.
-    "kirocrew": 4_950,
+    # most used small tools (``_MAIN_CHAT_MOST_USED``); plus 5%, the next 50 up (4,950);
+    # then +15 for the ``mode`` argument of ``memory_recall``, which names what each of
+    # its five searches takes (46 tokens measured: 4,919 -> 4,965, the row's exact size);
+    # then +18 for its ``open`` mode and the ``id`` that mode takes (74 characters, 35 of
+    # description and 39 of schema: 4,965 -> 4,983, the row's exact size).
+    "kirocrew": 4_983,
     "kirocrew-worker": 1_200,
     "kirocrew-mate-worker": 1_200,
     # 7,653 with ``mcp_server_wait`` (63 tokens, on every row): the next 50 up; then
-    # +50 for the ``git_commit`` acceptance shape in ``work_ledger_record``.
-    "kirocrew-pipeline-conductor": 7_750,
-    "kirocrew-security-conductor": 7_750,
-    # 7,808 with it: the next 50 up; then +50 for the ``git_commit`` shape.
-    "kirocrew-conductor": 7_900,
-    "kirocrew-ledger-conductor": 7_900,
-    "kirocrew-team-lead": 7_900,
+    # +50 for the ``git_commit`` acceptance shape in ``work_ledger_record``; then +100
+    # for the reach sentence on the session_send, session_read_message and
+    # session_close ``target`` fields (108 measured: 7,733 -> 7,841, the next 50 up),
+    # so a fenced caller learns the rule before a refusal teaches it; then +150 for a
+    # worker's trigger list, ``skills`` on ``session_create`` and ``work_dispatch``
+    # (137 measured: 7,841 -> 7,978, the next 50 up); then +100 for the recheck time
+    # a ``pending`` verdict names, ``pending_wake_at`` on ``work_ledger_record`` (73
+    # measured: 7,978 -> 8,051, the next 50 up); then +50 for a session's context
+    # scope, ``include_lessons`` and ``include_memory`` on ``session_create`` (95
+    # measured, 8,158 with it on the current base, the next 50 up).
+    "kirocrew-pipeline-conductor": 8_200,
+    "kirocrew-security-conductor": 8_200,
+    # 7,808 with it: the next 50 up; then +50 for the ``git_commit`` shape; then +100
+    # for the same reach sentence (7,888 -> 7,996, the next 50 up); then +150 for
+    # ``skills`` (7,996 -> 8,133, the next 50 up); then +100 for ``pending_wake_at``
+    # (8,138 -> 8,211, the next 50 up); then +100 for ``include_lessons`` and
+    # ``include_memory`` (8,211 -> 8,306, the next 50 up).
+    "kirocrew-conductor": 8_350,
+    "kirocrew-ledger-conductor": 8_350,
+    "kirocrew-team-lead": 8_350,
 }
 
 

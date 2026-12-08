@@ -281,7 +281,7 @@ def _with_canonical_globs(
     return out
 
 
-def _matches_any(path: str, globs: list[str]) -> bool:
+def _matches_any(path: str, globs: list[str], resolved: dict[str, str] | None = None) -> bool:
     """True if *path* matches any fnmatch glob in *globs*.
 
     Narrows the injected skills block to an agent template's
@@ -290,15 +290,24 @@ def _matches_any(path: str, globs: list[str]) -> bool:
     listed path. Callers comparing against resolved catalog paths pass the
     globs through :func:`_with_canonical_globs` so a glob spelled through a
     symlink (a symlinked ``$HOME``) matches as well.
+
+    *resolved* memoises each path's resolved form (the path itself when it
+    does not resolve) across the calls of one pass, as that function's cache
+    does for globs: a caller matching one catalog against many resources
+    resolves each path once, not once per resource. Omit it for a one-off call.
     """
     if not path:
         return False
     if any(fnmatch.fnmatch(path, g) for g in globs):
         return True
-    try:
-        real = str(Path(path).resolve(strict=True))
-    except OSError:
-        return False
+    real = resolved.get(path) if resolved is not None else None
+    if real is None:
+        try:
+            real = str(Path(path).resolve(strict=True))
+        except OSError:
+            real = path
+        if resolved is not None:
+            resolved[path] = real
     return real != path and any(fnmatch.fnmatch(real, g) for g in globs)
 
 
@@ -678,7 +687,8 @@ def _snapshot_trusted_locked(loader: SkillsLoader) -> bool:
     watermark is per loader, so another loader's failed drop does not turn this
     one's tier off):
     ``_snapshot_clean_generation`` is the newest generation a committed drop
-    covers. An invalidation moves ``_catalog_generation`` before it drops, so the
+    covers, carried along by a root-set change (``_retire_root_set``), which
+    stales no stored row. An invalidation moves ``_catalog_generation`` before it drops, so the
     tier is off while that drop runs and stays off if it fails, until a later drop
     lands: another invalidation's, or the next build's, which folds it into its
     own store (``store_catalog(drop_first=True)``).
@@ -1382,32 +1392,10 @@ def _iter_uncached(
         (name, sk.validate_file_path(str(path), canonical_gate=True) or str(path))
         for name, path, _ in results
     }
-    # (root, confine_to): only the project root is confined — see
-    # _iter_skill_files. Extra paths keep the provider-root allowance.
-    roots: list[tuple[Path, tuple[str, ...] | None]] = [
-        (extra, None) for extra in loader._extra_paths
-    ]
-    if project_key:
-        project_root = Path(project_key) / ".kiro" / "skills"
-        # Appended LAST so a repository cannot shadow a same-named skill
-        # the operator installed globally. The confined walker opens the
-        # project root and every descendant component relative to no-follow
-        # directory handles; no path probe occurs before that confinement.
-        roots.append((project_root, (project_key,)))
-    for root, confine in roots:
-        for name, skill_file in sk._iter_skill_files(root, confine_to=confine):
-            if confine is not None:
-                if name in seen:
-                    # A project copy never sits behind an operator-installed
-                    # one, so it is not kept for a mapping to select.
-                    continue
-                # The descriptor-anchored walker already admitted this
-                # lexical name. Resolving it here would reintroduce the
-                # link-swap/UNC probe the walk exists to prevent. Reads are
-                # re-confined at their own descriptor-pinned choke point.
-                results.append((name, skill_file, confine[0]))
-                seen.add(name)
-                continue
+    # Extra paths keep the provider-root allowance (unconfined); only the project
+    # root is confined — see _iter_skill_files.
+    for extra in loader._extra_paths:
+        for name, skill_file in sk._iter_skill_files(extra, confine_to=None):
             # Route through hooks validation (resolves symlinks + sensitive
             # check) so files read later during trigger matching are vetted.
             resolved = sk.validate_file_path(str(skill_file), canonical_gate=True)
@@ -1423,7 +1411,54 @@ def _iter_uncached(
             kept.add((name, resolved))
             results.append((name, Path(resolved), None))
             seen.add(name)
+    if project_key:
+        results.extend(_project_rows(project_key, seen))
     return results
+
+
+def _project_rows(project_key: str, held: set[str]) -> list[tuple[str, Path, str | None]]:
+    """The project root's rows, each confined to *project_key*, whose names *held* lacks.
+
+    Appended LAST so a repository cannot shadow a same-named skill the operator
+    installed globally: *held* is every name an earlier root holds. The confined
+    walker opens the project root and every descendant component relative to
+    no-follow directory handles; no path probe occurs before that confinement.
+    """
+    from kiro_crew import skills as sk  # circular import: the facade imports this module
+
+    names = set(held)
+    rows: list[tuple[str, Path, str | None]] = []
+    project_root = Path(project_key) / ".kiro" / "skills"
+    for name, skill_file in sk._iter_skill_files(project_root, confine_to=(project_key,)):
+        if name in names:
+            # A project copy never sits behind an operator-installed
+            # one, so it is not kept for a mapping to select.
+            continue
+        # The descriptor-anchored walker already admitted this
+        # lexical name. Resolving it here would reintroduce the
+        # link-swap/UNC probe the walk exists to prevent. Reads are
+        # re-confined at their own descriptor-pinned choke point.
+        rows.append((name, skill_file, project_key))
+        names.add(name)
+    return rows
+
+
+def _project_catalog_rows(
+    loader: SkillsLoader, project_key: str
+) -> list[tuple[str, Path, str | None]]:
+    """The rows :func:`_iter_uncached` would end with for *project_key*: the project's own.
+
+    Which project skills an operator-installed skill shadows depends only on the
+    names the skills dir and the extra paths hold, which is the global scope's
+    catalog. Once this loader holds that catalog in memory (the list
+    ``list_skills`` serves beside these rows), only the project root is walked;
+    until then the whole walk runs, as for any uncached read.
+    """
+    with loader._catalog_lock:
+        cached = loader._iter_cache.get(loader._catalog_scope_key(None))
+    if cached is None:
+        return [row for row in loader._iter_uncached(project_key) if row[2] == project_key]
+    return _project_rows(project_key, {name for name, _path, _within in cached[1]})
 
 
 def _invalidate_iter_cache(loader: SkillsLoader) -> None:
@@ -1467,6 +1502,8 @@ def _invalidate_iter_cache(loader: SkillsLoader) -> None:
     loader._disabled_apps_cache = None
     loader._released_apps_cache = None
     loader._visible_memo.clear()
+    loader._shipped_root_memo.clear()
+    loader._budget_realpath_memo.clear()
     with loader._catalog_lock:
         # Moved BEFORE the drop: it fences every walk already in flight, and it
         # turns the snapshot tier off (`_snapshot_trusted_locked`) until the drop
@@ -1496,6 +1533,33 @@ def _invalidate_iter_cache(loader: SkillsLoader) -> None:
             ]
             for scope in scopes:
                 del loader._iter_cache[scope]
+    for scope in scopes:
+        loader._request_catalog_refresh(scope)
+
+
+def _retire_root_set(loader: SkillsLoader) -> None:
+    """Retire this loader's lists after its root set changed; keep what is stored.
+
+    No file changed, and the stored rows are filed by root set
+    (``_catalog_scope_id``): the old set's stay under its own key and are never
+    read for the new one. So unlike ``_invalidate_iter_cache`` nothing is dropped
+    and the snapshot tier stays on if it was on, which lets the new set's stored
+    rows serve at once. The generation still moves, fencing a walk or a stored read
+    in flight over the old roots. As after a mutation, the paths a check admitted
+    are checked again, and the walk set stays until the re-walk queued for each
+    emptied scope replaces it.
+    """
+    loader._visible_memo.clear()
+    with loader._catalog_lock:
+        trusted = _snapshot_trusted_locked(loader)
+        loader._catalog_generation += 1
+        if trusted:
+            loader._snapshot_clean_generation = loader._catalog_generation
+        loader._read_vetted.clear()
+        loader._catalog_fingerprints = {}
+        loader._catalog_incomplete.clear()
+        scopes = list(loader._iter_cache)
+        loader._iter_cache.clear()
     for scope in scopes:
         loader._request_catalog_refresh(scope)
 

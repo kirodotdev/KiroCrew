@@ -77,6 +77,8 @@ class TestConnect:
         monkeypatch.setattr(ssm, "open_port_forward", lambda *a, **k: FakeProc())
         monkeypatch.setattr(ssm, "wait_for_local_port", lambda *a, **k: True)
         monkeypatch.setattr(connect, "_browser_open_supported", lambda: True)
+        # A user's own lookup value keeps the faked opener in process on Windows too.
+        monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
         opened = {}
         monkeypatch.setattr(connect.webbrowser, "open", lambda u, **_k: opened.update(url=u))
         conn = connect.connect("i-0abc", "dev", "us-east-1")

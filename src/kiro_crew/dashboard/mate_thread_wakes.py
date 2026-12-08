@@ -26,6 +26,10 @@ cards and commands (:func:`queue_user_action`,
 then the reports, then the refs installed apps sent while the thread was busy
 (:func:`app_wakes`, written by :mod:`kiro_crew.dashboard.app_bot_wake`) as one
 turn with crew-log actor ``app``, so app wakes never hold a report back.
+After a person's Stop (:func:`hold_after_stop`) the flush starts nothing until
+the next turn starts in the thread (a person's message, a scheduled check-in, a
+cron or patrol turn, a queued entry; :func:`release_stop_hold`), and that turn's
+end delivers what was held.
 Per-gateway state lives on the dashboard state object, never in module globals.
 """
 
@@ -577,16 +581,87 @@ async def offer_upgrade_notices(state: Any) -> None:
             )
 
 
+def _stop_holds(state: Any) -> set[str]:
+    """Threads a person stopped from the dashboard, until the next turn starts in one."""
+    holds = getattr(state, "_mate_stop_holds", None)
+    if not isinstance(holds, set):
+        holds = set()
+        state._mate_stop_holds = holds
+    return holds
+
+
+def hold_after_stop(state: Any, slot: Any) -> None:
+    """A person pressed Stop on *slot*: a crewmate thread starts no wake turn for now."""
+    if is_crewmate_thread(slot):
+        _stop_holds(state).add(slot.key)
+
+
+def release_stop_hold(state: Any, key: str) -> None:
+    """A new turn starts in thread *key*: end its hold, schedule the delivery for that turn's end.
+
+    The flush waits on that turn whatever its depth, as on any busy thread
+    (:func:`_flush`); an upgrade or kept notice keeps its own rule, the next idle
+    turn end. A thread that held nothing starts no task.
+    """
+    holds = _stop_holds(state)
+    if key in holds:
+        holds.remove(key)
+        schedule_flush(state, key)
+
+
+def stop_held(state: Any, key: str) -> bool:
+    """Whether a person's Stop holds thread *key* (:func:`hold_after_stop`)."""
+    return key in _stop_holds(state)
+
+
+def wake_held(state: Any, key: str, slot: Any) -> bool:
+    """Whether no wake may start in thread *key*: a person's Stop or a Bot's Pause holds it.
+
+    What is pending stays: the thread's next turn end, or Resume, schedules it again.
+    """
+    from kiro_crew import crew_pause
+
+    return stop_held(state, key) or (slot is not None and crew_pause.holds_slot(slot))
+
+
 def _idle(slot: Any) -> bool:
     return not slot.running and not getattr(slot, "_queue", None)
 
 
 async def _flush(state: Any, key: str) -> None:
     """Deliver *key*'s pending reports as one hidden turn once the thread is idle."""
-    from kiro_crew.dashboard.mate_welcome import app_is_stopping, dispatch_hidden_turn
+    from kiro_crew.dashboard.mate_welcome import (
+        app_is_stopping,
+        dispatch_hidden_turn,
+        hidden_turn_language,
+        with_language,
+    )
 
     while True:
+        # Every turn below but the app wake carries the language sentence of
+        # wake.preamble and the notice texts, which names the configured tag once
+        # one is set (mate_welcome.with_language). A config read, so it runs off the loop,
+        # only when an idle thread is owed such a turn, and before the checks
+        # below read the thread again.
+        language, language_read = "", False
+        current = state.get_slot(key)
+        if (
+            current is not None
+            and _idle(current)
+            and (
+                _pending(state).get(key)
+                or _user_actions(state).get(key)
+                or key in _notices(state)
+                or key in _kept_notices(state)
+                or key in _rebind_notices(state)
+            )
+        ):
+            language, language_read = await asyncio.to_thread(hidden_turn_language), True
         slot = state.get_slot(key)
+        if language_read and (slot is not current or getattr(slot, "is_closing", False)):
+            # The same fence as after the report reads below: the thread was closed
+            # or replaced during the read, so nothing starts and what is pending stays.
+            return
         reports = _pending(state).get(key)
         apps = app_wakes(state).get(key)
         actions = _user_actions(state).get(key)
@@ -605,22 +680,39 @@ async def _flush(state: Any, key: str) -> None:
             # started now would be cut too and leave the crewmate's thread
             # reading as interrupted. Nothing is popped.
             return
+        if wake_held(state, key, slot):
+            # A person stopped this thread: all of it waits for the end of the
+            # next turn that starts in it. A paused Bot's waits for Resume.
+            return
         if _idle(slot) and key in _notices(state):
             # The upgrade notice goes first, as its own turn; the loop then
             # waits on that turn before any report follows.
             from kiro_crew.mate_upgrade_notice import NOTICE_PROMPT
 
             _notices(state).discard(key)
-            prompt = _notice_prompts(state).pop(key, NOTICE_PROMPT)
-            dispatch_hidden_turn(state, slot, prompt, human_seen=False)
+            prompt = with_language(
+                _notice_prompts(state).pop(key, NOTICE_PROMPT), language, in_thread=True
+            )
+            dispatch_hidden_turn(state, slot, prompt, human_seen=False, sound_automation=True)
             logger.info("upgrade notice started on %s", key)
             continue
         if _idle(slot) and key in _kept_notices(state):
-            dispatch_hidden_turn(state, slot, _kept_notices(state).pop(key), human_seen=False)
+            dispatch_hidden_turn(
+                state,
+                slot,
+                with_language(_kept_notices(state).pop(key), language, in_thread=True),
+                human_seen=False,
+                sound_automation=True,
+            )
             logger.info("kept notice started on %s", key)
             continue
         if _idle(slot) and key in _rebind_notices(state):
-            dispatch_hidden_turn(state, slot, _rebind_notices(state).pop(key), human_seen=False)
+            dispatch_hidden_turn(
+                state,
+                slot,
+                with_language(_rebind_notices(state).pop(key), language, in_thread=True),
+                human_seen=False,
+            )
             logger.info("rebind notice started on %s", key)
             continue
         if _idle(slot) and actions:
@@ -632,7 +724,10 @@ async def _flush(state: Any, key: str) -> None:
             _user_actions(state).pop(key, None)
             not_listed = _user_action_drops(state).pop(key, 0)
             dispatch_hidden_turn(
-                state, slot, user_action_prompt(actions, not_listed), human_seen=False
+                state,
+                slot,
+                with_language(user_action_prompt(actions, not_listed), language, in_thread=True),
+                human_seen=False,
             )
             logger.info("user action note started on %s (%d line(s))", key, len(actions))
             continue
@@ -652,9 +747,10 @@ async def _flush(state: Any, key: str) -> None:
                 state.get_slot(key) is not slot
                 or not is_crewmate_thread(slot)
                 or getattr(slot, "is_closing", False)
+                or wake_held(state, key, slot)
             ):
-                # The same fence as the report turn below: the thread was closed or
-                # replaced during the read, so nothing starts on it and the refs stay.
+                # The same fence as the report turn below: the thread was closed,
+                # replaced or stopped during the read, so nothing starts and the refs stay.
                 return
             _take_app_refs(state, key, snapshot)
             dropped = sorted(set(snapshot) - set(granted))
@@ -666,7 +762,10 @@ async def _flush(state: Any, key: str) -> None:
                 _put_back_app_refs(state, key, granted)
                 continue
             apps = granted
-            dispatch_hidden_turn(state, slot, wake_prompt(apps), human_seen=False, actor="app")
+            # The app's Bot wake is its own automation: quiet, though app turns chime.
+            dispatch_hidden_turn(
+                state, slot, wake_prompt(apps), human_seen=False, actor="app", sound_automation=True
+            )
             logger.info("app wake started on %s (%s)", key, ", ".join(sorted(apps)))
             continue
         # The Dashboard line reads the page store: off the loop, before the idle check.
@@ -711,9 +810,10 @@ async def _flush(state: Any, key: str) -> None:
             state.get_slot(key) is not slot
             or not is_crewmate_thread(slot)
             or getattr(slot, "is_closing", False)
+            or wake_held(state, key, slot)
         ):
-            # The thread was closed or replaced during the read: no wake on it, and
-            # what is pending stays for the thread's next turn end.
+            # The thread was closed, replaced or stopped during the read: no wake on
+            # it, and what is pending stays for the thread's next turn end.
             return
         # A rebind notice is offered from inside the thread's own turn, and the
         # turn-end tail schedules app wakes before that turn has released the
@@ -721,25 +821,33 @@ async def _flush(state: Any, key: str) -> None:
         # later turn end to schedule them again.
         if not reports and not apps and not actions and key not in _rebind_notices(state):
             return
+        if reports and _idle(slot) and not language_read:
+            # The thread went idle during the reads above: the next pass reads the tag.
+            continue
         if reports and _idle(slot):
             _pending(state).pop(key, None)
             dispatch_hidden_turn(
                 state,
                 slot,
                 with_page(
-                    report_prompt(
-                        list(reports.values()),
-                        slot.agent,
-                        manual=manual,
-                        worker_spec=worker_spec,
-                        sign_ins={
-                            worker: (names, sign_in_where.get(worker, ""))
-                            for worker, names in sign_in_names.items()
-                        },
+                    with_language(
+                        report_prompt(
+                            list(reports.values()),
+                            slot.agent,
+                            manual=manual,
+                            worker_spec=worker_spec,
+                            sign_ins={
+                                worker: (names, sign_in_where.get(worker, ""))
+                                for worker, names in sign_in_names.items()
+                            },
+                        ),
+                        language,
+                        in_thread=True,
                     ),
                     page,
                 ),
                 human_seen=False,
+                sound_automation=True,
             )
             for names in sign_in_names.values():
                 _sign_in_told(state).setdefault(key, set()).update(names)
@@ -788,10 +896,13 @@ def _record_report(
     title: str,
     reply: str,
     mcp_report: dict[str, Any] | None = None,
+    *,
+    worker: str = "",
 ) -> None:
     """Hold worker *key*'s latest reply for crewmate thread *thread_key* and schedule the wake.
 
-    One entry per worker, replaced and counted by its later turn ends. The reply
+    One entry per worker (*worker*, else *key*), replaced and counted by its
+    later turn ends; the entry names *key*, the session that ended. The reply
     is held as its excerpt (at most :data:`MAX_REPORT_CHARS`) with a cut flag, and
     beside it the servers the worker session's *mcp_report* says it cannot use
     (``mate_capability_catalog.session_unusable``).
@@ -799,9 +910,10 @@ def _record_report(
     from kiro_crew.mate_capability_catalog import session_unusable
 
     reports = _pending(state).setdefault(thread_key, {})
-    prior = reports.get(key)
+    worker = worker or key
+    prior = reports.get(worker)
     text, cut = _excerpt(reply)
-    reports[key] = {
+    reports[worker] = {
         "key": key,
         "title": title,
         "reply": text,
@@ -869,7 +981,16 @@ async def note_cron_result(
         if thread is None or not is_crewmate_thread(thread):
             return False
         title = crewmate_prompts.fill("worker_report.cron_title", name=getattr(job, "name", ""))
-        _record_report(state, thread.key, session_key, title, reply_text or "", mcp_report)
+        # A stateless job keys each run apart; its runs are still one worker.
+        _record_report(
+            state,
+            thread.key,
+            session_key,
+            title,
+            reply_text or "",
+            mcp_report,
+            worker=f"cron:{job.id}",
+        )
         return True
     except Exception:
         logger.warning("cron report for %s failed", session_key, exc_info=True)

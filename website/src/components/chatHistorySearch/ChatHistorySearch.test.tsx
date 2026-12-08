@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { renderWithProviders } from '../../test/helpers'
@@ -6,6 +6,7 @@ import { renderWithProviders } from '../../test/helpers'
 const mocks = vi.hoisted(() => ({
   chatHistorySearch: vi.fn(),
   chatHistoryAround: vi.fn(),
+  chatHistoryCounts: vi.fn(),
   mobile: false,
 }))
 
@@ -22,12 +23,15 @@ vi.mock('../../api/client', async (importOriginal) => {
       get(target, prop, receiver) {
         if (prop === 'chatHistorySearch') return mocks.chatHistorySearch
         if (prop === 'chatHistoryAround') return mocks.chatHistoryAround
+        if (prop === 'chatHistoryCounts') return mocks.chatHistoryCounts
         return Reflect.get(target, prop, receiver)
       },
     }),
   }
 })
 
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
+import { escapeFromOpenMenu } from '../chat-input/escapeOwners'
 import { fmtDate } from '../../i18n/format'
 import { installHighlightApiStub, registeredRanges } from '../../test/highlightApiStub'
 import { SEARCH_HL_MATCH } from '../../utils/domHighlight'
@@ -65,6 +69,8 @@ beforeEach(() => {
   vi.setSystemTime(NOW)
   mocks.chatHistorySearch.mockReset().mockResolvedValue(HITS)
   mocks.chatHistoryAround.mockReset().mockResolvedValue(AROUND)
+  // No counts unless a test answers them: the tabs keep their bare names.
+  mocks.chatHistoryCounts.mockReset().mockReturnValue(new Promise(() => {}))
   mocks.mobile = false
 })
 
@@ -164,6 +170,49 @@ describe('ChatHistorySearch', () => {
     expect(await screen.findByTestId('chat-history-entries')).toBeInTheDocument()
   })
 
+  it('shows the results, not the calendar, when a query is typed while the calendar is open', async () => {
+    const { input } = open()
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }))
+    expect(await screen.findByTestId('chat-history-calendar')).toBeInTheDocument()
+
+    fireEvent.change(input, { target: { value: 'plum' } })
+
+    expect(await screen.findAllByRole('option')).toHaveLength(2)
+    expect(screen.queryByTestId('chat-history-calendar')).toBeNull()
+  })
+
+  it('opens the calendar from the Date entry again after a query was typed and cleared', async () => {
+    const { input } = open()
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }))
+    fireEvent.change(input, { target: { value: 'plum' } })
+    await screen.findAllByRole('option')
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+
+    expect(await screen.findByTestId('chat-history-entries')).toBeInTheDocument()
+    expect(screen.queryByTestId('chat-history-calendar')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }))
+    expect(await screen.findByTestId('chat-history-calendar')).toBeInTheDocument()
+  })
+
+  it('keeps the chosen day on screen as a chip and toggles it off, with the query typed after it', async () => {
+    const { input } = open()
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }))
+    const label = NOW.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })
+    fireEvent.click(await screen.findByRole('gridcell', { name: label }))
+    fireEvent.change(input, { target: { value: 'plum' } })
+
+    await waitFor(() => expect(mocks.chatHistorySearch).toHaveBeenLastCalledWith(
+      'chat-7',
+      expect.objectContaining({ q: 'plum', since: dayEpoch(dayKey(NOW)), until: dayEpoch(dayKey(NOW), 1) }),
+      expect.anything(),
+    ))
+    expect(screen.queryByTestId('chat-history-calendar')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Show every day' }))
+    await waitFor(() => expect(mocks.chatHistorySearch).toHaveBeenLastCalledWith(
+      'chat-7', expect.objectContaining({ q: 'plum', since: undefined, until: undefined }), expect.anything(),
+    ))
+  })
+
   it('previews a hit in the panel with the rows around it and reads more on request', async () => {
     const { input } = open()
     fireEvent.change(input, { target: { value: 'plum' } })
@@ -198,6 +247,25 @@ describe('ChatHistorySearch', () => {
     await waitFor(() => expect(mocks.chatHistoryAround).toHaveBeenLastCalledWith('chat-7', 0, 19, expect.anything(), undefined))
   })
 
+  it('drops a Show earlier page read from another row layout and offers no more paging', async () => {
+    mocks.chatHistoryAround.mockResolvedValueOnce({ ...AROUND, row_layout: 'layout-1' })
+    const { input } = open()
+    fireEvent.change(input, { target: { value: 'plum' } })
+    fireEvent.click((await screen.findAllByRole('option'))[0])
+    expect(await screen.findByText('before it')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Show later messages' })).toBeInTheDocument()
+
+    // A rotation moved the rows: the "earlier" offsets now hold newer ones.
+    mocks.chatHistoryAround.mockResolvedValueOnce({ messages: [{ role: 'user', content: 'a newer row', cls: 'msg msg-u', ts: '2026-11-20T11:00:00Z', meta: { mid: 'm-48' } }], start: 19, end: 39, total: 30, has_earlier: true, row_layout: 'layout-2' })
+    fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Show earlier messages' })).toBeNull())
+    expect(screen.queryByRole('button', { name: 'Show later messages' })).toBeNull()
+    expect(screen.queryByText('a newer row')).toBeNull()
+    expect(screen.getByText('before it')).toBeInTheDocument()
+    expect(screen.getByTestId('chat-history-preview')).toHaveTextContent('the plum report is ready')
+  })
+
   it('shows the preview error when a saved hit no longer exists', async () => {
     mocks.chatHistoryAround.mockRejectedValueOnce(new Error('message_not_found'))
     const { input } = open()
@@ -222,20 +290,110 @@ describe('ChatHistorySearch', () => {
     await waitFor(() => expect(mocks.chatHistorySearch).toHaveBeenLastCalledWith('chat-7', expect.objectContaining({ kind, q: 'plum' }), expect.anything()))
   })
 
-  it("shows each tab's count from the replies' counts, summed over the steps read", async () => {
-    mocks.chatHistorySearch
-      .mockResolvedValueOnce({ ...HITS, next_before: 10, counts: { '': 2, images: 1, files: 1, videos: 0 } })
-      .mockResolvedValueOnce({ hits: [], next_before: null, total: 50, counts: { '': 3, videos: 2, widgets: 1 } })
+  // Each rendered tab's count, keyed by the kind its count names (`all` for All).
+  const tabCounts = () => Object.fromEntries(screen.getAllByRole('tab').map(tab => {
+    const badge = tab.querySelector('[data-testid^="chat-history-tab-count-"]')
+    return [badge?.getAttribute('data-testid')?.replace('chat-history-tab-count-', ''), badge?.textContent?.trim()]
+  }))
+
+  it("shows every tab's whole-chat count from one read, unchanged by a tab switch", async () => {
+    // Each tab's own list pages differently, and its replies' counts differ:
+    // the tabs must not show them.
+    mocks.chatHistorySearch.mockImplementation(async (_slot: string, p: { kind?: string }) => ({ ...HITS, next_before: null, counts: { '': p.kind === 'links' ? 125 : 423, images: 11 } }))
+    mocks.chatHistoryCounts.mockResolvedValue({ counts: { '': 900, images: 30, files: 1, links: 104, videos: 0 }, total: 5000, complete: true })
+    open()
+    fireEvent.click(screen.getByRole('button', { name: 'Images' }))
+    await waitFor(() => expect(screen.getByTestId('chat-history-tab-count-all')).toHaveTextContent('900'))
+    const first = tabCounts()
+    // Every rendered tab shows the counts read's number for its kind, 0 when absent.
+    const counts: Record<string, number> = { '': 900, images: 30, files: 1, links: 104, videos: 0 }
+    expect(Object.keys(first).length).toBe(screen.getAllByRole('tab').length)
+    for (const [kind, shown] of Object.entries(first)) expect(shown).toBe(String(counts[kind === 'all' ? '' : kind] ?? 0))
+
+    for (const name of [/^Links/, /^Files/, /^Videos/, /^Images/]) {
+      fireEvent.click(screen.getByRole('tab', { name }))
+      await waitFor(() => expect(screen.getByRole('tab', { name, selected: true })).toBeInTheDocument())
+      expect(tabCounts()).toEqual(first)
+    }
+    // One counts read for the chat and its (empty) query, never one per tab.
+    expect(mocks.chatHistoryCounts).toHaveBeenCalledTimes(1)
+    expect(mocks.chatHistoryCounts).toHaveBeenCalledWith('chat-7', { q: undefined, since: undefined, until: undefined }, expect.anything())
+  })
+
+  it('reads the counts again when the query changes, and keeps no stale reply', async () => {
+    const replies: Record<string, (v: unknown) => void> = {}
+    mocks.chatHistoryCounts.mockImplementation((_slot: string, p: { q?: string }) => new Promise(r => { replies[p.q ?? ''] = r }))
     const { input } = open()
     fireEvent.change(input, { target: { value: 'plum' } })
-    await waitFor(() => expect(screen.getByTestId('chat-history-tab-count-all')).toHaveTextContent('5'))
-    expect(screen.getByRole('tab', { name: 'Videos 2' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Widgets 1' })).toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Images 1' })).toBeInTheDocument()
-    // A type with none found shows no number.
-    expect(screen.getByRole('tab', { name: 'PDFs' })).toBeInTheDocument()
-    // Two steps, not one request per tab.
-    expect(mocks.chatHistorySearch).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(replies.plum).toBeDefined())
+    fireEvent.change(input, { target: { value: 'pear' } })
+    await waitFor(() => expect(replies.pear).toBeDefined())
+    await act(async () => { replies.pear({ counts: { '': 4, links: 2 }, total: 50, complete: true }) })
+    await waitFor(() => expect(screen.getByTestId('chat-history-tab-count-all')).toHaveTextContent('4'))
+    // The older query answers last: its numbers never replace the newer ones.
+    await act(async () => { replies.plum({ counts: { '': 77, links: 70 }, total: 50, complete: true }) })
+    expect(screen.getByTestId('chat-history-tab-count-all')).toHaveTextContent('4')
+    expect(screen.getByTestId('chat-history-tab-count-links')).toHaveTextContent('2')
+    expect(mocks.chatHistoryCounts).toHaveBeenLastCalledWith('chat-7', expect.objectContaining({ q: 'pear' }), expect.anything())
+  })
+
+  it('shows no number from a count walk the server cut short', async () => {
+    mocks.chatHistoryCounts.mockResolvedValue({ counts: { '': 9, links: 0 }, total: 200_000, complete: false })
+    const { input } = open()
+    fireEvent.change(input, { target: { value: 'plum' } })
+    await screen.findAllByRole('option')
+    await waitFor(() => expect(mocks.chatHistoryCounts).toHaveBeenCalled())
+    expect(screen.queryByTestId('chat-history-tab-count-all')).toBeNull()
+    expect(screen.queryByTestId('chat-history-tab-count-links')).toBeNull()
+  })
+
+  it('reads the counts again while the chat is being indexed, until it is not', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(NOW)
+    mocks.chatHistoryCounts
+      .mockResolvedValueOnce({ counts: { '': 3 }, total: 50, complete: true, indexing: true })
+      .mockResolvedValueOnce({ counts: { '': 3 }, total: 50, complete: true, indexing: true })
+      .mockResolvedValue({ counts: { '': 40, links: 7 }, total: 50, complete: true })
+    const { input } = open()
+    fireEvent.change(input, { target: { value: 'plum' } })
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+    expect(mocks.chatHistoryCounts).toHaveBeenCalledTimes(1)
+    // 1 s, then 2 s later: the third reply is the built cache's.
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    expect(mocks.chatHistoryCounts).toHaveBeenCalledTimes(2)
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    expect(mocks.chatHistoryCounts).toHaveBeenCalledTimes(3)
+    // The reply lands, then the tabs render it.
+    await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+    expect(screen.getByTestId('chat-history-tab-count-all')).toHaveTextContent('40')
+    expect(screen.getByTestId('chat-history-tab-count-links')).toHaveTextContent('7')
+    // A reply without `indexing` ends the re-reads.
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+    expect(mocks.chatHistoryCounts).toHaveBeenCalledTimes(3)
+  })
+
+  it('stops reading the counts again after three tries', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(NOW)
+    mocks.chatHistoryCounts.mockResolvedValue({ counts: { '': 3 }, total: 50, complete: true, indexing: true })
+    const { input } = open()
+    fireEvent.change(input, { target: { value: 'plum' } })
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+    for (const wait of [1000, 2000, 4000]) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(wait) })
+    }
+    expect(mocks.chatHistoryCounts).toHaveBeenCalledTimes(4)
+    await act(async () => { await vi.advanceTimersByTimeAsync(50_000) })
+    expect(mocks.chatHistoryCounts).toHaveBeenCalledTimes(4)
+  })
+
+  it('keeps the list and flags a failed count read through ErrorNotice', async () => {
+    mocks.chatHistoryCounts.mockRejectedValue(new Error('503'))
+    const { input } = open()
+    fireEvent.change(input, { target: { value: 'plum' } })
+    expect(await screen.findByTestId('chat-history-counts-error', {}, { timeout: 10_000 })).toBeInTheDocument()
+    expect(screen.getAllByRole('option')).toHaveLength(2)
+    expect(screen.queryByTestId('chat-history-tab-count-all')).toBeNull()
   })
 
   it('names the app that sent a user message instead of You', async () => {
@@ -354,14 +512,14 @@ describe('ChatHistorySearch', () => {
   it('scrolls the row to the chosen tab again once the counts arrive and widen the tabs before it', async () => {
     const layout = layOutTabs()
     let reply: (v: unknown) => void = () => {}
-    mocks.chatHistorySearch.mockReset().mockReturnValue(new Promise(r => { reply = r }))
+    mocks.chatHistoryCounts.mockReset().mockReturnValue(new Promise(r => { reply = r }))
     try {
       open()
       fireEvent.click(screen.getByRole('button', { name: 'Widgets' }))
       const tabs = await screen.findByTestId('chat-history-tabs')
       await waitFor(() => expect(tabs.scrollLeft).toBe(450))
       tabs.scrollLeft = 0
-      await act(async () => { reply({ ...HITS, counts: { '': 2, files: 8, videos: 1, widgets: 2 } }) })
+      await act(async () => { reply({ counts: { '': 2, files: 8, videos: 1, widgets: 2 }, total: 50, complete: true }) })
       await screen.findByTestId('chat-history-tab-count-files')
       await waitFor(() => expect(tabs.scrollLeft).toBe(450))
     } finally {
@@ -401,6 +559,54 @@ describe('ChatHistorySearch', () => {
     expect(screen.getByTestId('chat-history-search')).not.toHaveAttribute('data-escape-owner')
   })
 
+  it('keeps the panel open on the Escape that cancels an IME composition, then closes on a plain Escape', () => {
+    const { onClose, input } = open()
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229, isComposing: true })
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes on an Escape pressed on another control while a layer above yields it to the panel (#25202)', () => {
+    // A redaction card or the session control popover: it yields a press from
+    // inside an Escape owner, which ends the stack walk before the find's layer.
+    const above = vi.fn((e: KeyboardEvent) => (escapeFromOpenMenu(e) ? 'yield' as const : 'pass' as const))
+    const layer = renderHook(() => useEscapeLayer(true, above, ESCAPE_PRIORITY.flyout))
+    const { onClose } = open()
+    const cancel = screen.getByRole('button', { name: 'Cancel' })
+    cancel.focus()
+    expect(fireEvent.keyDown(cancel, { key: 'Escape' })).toBe(false)
+    expect(above).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Images' }), { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(2)
+    layer.unmount()
+  })
+
+  it('leaves an Escape that a control inside the panel claimed', () => {
+    const { onClose } = open()
+    const images = screen.getByRole('button', { name: 'Images' })
+    images.addEventListener('keydown', e => e.preventDefault())
+    fireEvent.keyDown(images, { key: 'Escape' })
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('consumes a plain Escape so the browser and the host do not act on it too', () => {
+    const { onClose, input } = open()
+    expect(fireEvent.keyDown(input, { key: 'Escape' })).toBe(false)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not move the highlighted hit on an arrow key that belongs to an IME composition', async () => {
+    const { input } = open()
+    fireEvent.change(input, { target: { value: 'plum' } })
+    await screen.findAllByRole('option')
+    fireEvent.keyDown(input, { key: 'ArrowDown', keyCode: 229, isComposing: true })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(await screen.findByText('before it')).toBeInTheDocument()
+    expect(mocks.chatHistoryAround.mock.calls[0][4]).toBe('m-40')
+  })
+
   it('does not open a hit on the Enter that commits an IME composition', async () => {
     const { input } = open()
     fireEvent.change(input, { target: { value: 'plum' } })
@@ -414,7 +620,8 @@ describe('ChatHistorySearch', () => {
 
 describe('ChatHistorySearch in a session chat', () => {
   it('lists pinned messages under Pinned with its count, with the query, and says how to pin when there are none', async () => {
-    mocks.chatHistorySearch.mockResolvedValue({ ...HITS, counts: { '': 9, pinned: 2 } })
+    mocks.chatHistorySearch.mockResolvedValue(HITS)
+    mocks.chatHistoryCounts.mockResolvedValue({ counts: { '': 9, pinned: 2 }, total: 50, complete: true })
     renderWithProviders(<ChatHistorySearch slotKey="chat-7" onClose={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: 'Pinned' }))
 
@@ -461,6 +668,50 @@ describe('ChatHistorySearch, older history with no recent hit', () => {
     expect(await screen.findAllByRole('option')).toHaveLength(2)
     expect(mocks.chatHistorySearch).toHaveBeenCalledTimes(3)
     expect(screen.queryByTestId('chat-history-search-error')).toBeNull()
+  })
+
+  it('restarts the list once when a page was read from another row layout, then stops paging', async () => {
+    const moved = { index: 11, role: 'user', ts: '2026-11-21T09:00:00Z', mid: 'm-60', snippet: 'a newer plum listed as older' }
+    const replies = [
+      { ...HITS, next_before: 12, row_layout: 'layout-1' },
+      { hits: [moved], next_before: 5, total: 50, row_layout: 'layout-2' },
+      { ...HITS, next_before: 12, row_layout: 'layout-2' },
+      { hits: [moved], next_before: 5, total: 50, row_layout: 'layout-3' },
+    ]
+    // Past the four replies a read stays pending, so a loop cannot spin.
+    mocks.chatHistorySearch.mockImplementation(() => replies.shift() ?? new Promise(() => {}))
+    const { input } = open()
+    fireEvent.change(input, { target: { value: 'plum' } })
+
+    await waitFor(() => expect(mocks.chatHistorySearch).toHaveBeenCalledTimes(4))
+    await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
+    await act(async () => {})
+    expect(mocks.chatHistorySearch.mock.calls.map(call => call[1].before)).toEqual([undefined, 12, undefined, 12])
+    const options = screen.getAllByRole('option')
+    expect(options).toHaveLength(2)
+    expect(options[0]).toHaveTextContent('the plum report is ready')
+    expect(options[1]).toHaveTextContent('where is the plum report')
+    expect(screen.queryByText(/listed as older/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Search older messages' })).toBeNull()
+  })
+
+  it('says no recent message matches when a second moved page ends the paging with no hit listed', async () => {
+    const moved = { index: 11, role: 'user', ts: '2026-11-21T09:00:00Z', mid: 'm-60', snippet: 'a newer plum listed as older' }
+    const replies = [
+      { hits: [], next_before: 12, total: 50, row_layout: 'layout-1' },
+      { hits: [moved], next_before: 5, total: 50, row_layout: 'layout-2' },
+      { hits: [], next_before: 12, total: 50, row_layout: 'layout-2' },
+      { hits: [moved], next_before: 5, total: 50, row_layout: 'layout-3' },
+    ]
+    // Past the four replies a read stays pending, so a loop cannot spin.
+    mocks.chatHistorySearch.mockImplementation(() => replies.shift() ?? new Promise(() => {}))
+    const { input } = open()
+    fireEvent.change(input, { target: { value: 'plum' } })
+
+    await waitFor(() => expect(mocks.chatHistorySearch).toHaveBeenCalledTimes(4))
+    // Older rows were never read, so the list must not say nothing matches.
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('No recent messages match'))
+    expect(screen.queryByRole('option')).toBeNull()
   })
 
   it('offers to search older messages when the steps it runs alone found nothing', async () => {

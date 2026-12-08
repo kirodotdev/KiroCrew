@@ -1,0 +1,694 @@
+"""An internal-secret caller off the host is an agent on ``POST /api/chat`` and on the
+own-slot routes (``dashboard.sandboxed_internal_caller``).
+
+Each case runs the real handlers behind ``slot_ownership_middleware``; a stand-in auth
+middleware sets what ``token_auth`` would (``internal_auth``, ``peer_verified``) and
+the kernel placement is patched at its one read, ``token_auth_sessionless._caller_on_host``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+from chat_test_helpers import _make_state
+
+from kiro_crew.dashboard import sandboxed_internal_caller as sic
+from kiro_crew.dashboard.slot_ownership import slot_ownership_middleware
+from kiro_crew.history import HUMAN_TURN_META_KEY
+from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.wait import async_wait_until, finished
+
+_SECRET = github_classic(seed=77)
+
+#: Seconds a send or its first chunk may take before the test fails by name.
+_READ_BOUND_SECS = 30.0
+
+
+@pytest.fixture(autouse=True)
+def _hermetic(tmp_path, _floor_monkeypatch):
+    mp = _floor_monkeypatch
+    mp.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    recorder = MagicMock()
+    mp.setattr("kiro_crew.dashboard.chat_handlers.sel", lambda: recorder)
+    mp.setattr(sic, "sel", lambda: recorder)
+    # No execution record is on disk for a test key; the scope then reads verified.
+    mp.setattr("kiro_crew.execution_context.read_session_execution", lambda key: None)
+    mp.setattr("kiro_crew.dashboard.token_auth_sessionless.sys.platform", "linux")
+
+
+def _app(state, *, mode: str, on_host: bool = False, attested: bool = True) -> web.Application:
+    """``mode``: ``internal`` (secret, no app), ``owner`` (cookie) or ``app``."""
+    from kiro_crew.dashboard.chat import (
+        api_chat,
+        api_chat_slot_agent,
+        api_chat_slot_delete,
+        api_chat_slot_fork,
+        api_chat_slot_project,
+        api_chat_slot_workspace,
+    )
+
+    @web.middleware
+    async def _auth(request: web.Request, handler):
+        if mode == "internal":
+            request["internal_auth"] = True
+            if attested:
+                request["peer_verified"] = True
+        elif mode == "app":
+            request["internal_auth"] = True
+            request["app"] = "someapp"
+            request["is_dashboard_user"] = False
+        else:
+            request["app"] = ""
+            request["user"] = "local-app"
+            request["is_dashboard_user"] = True
+            request["internal_auth"] = False
+        return await handler(request)
+
+    app = web.Application(middlewares=[_auth, slot_ownership_middleware])
+    app["state"] = state
+    app.router.add_post("/api/chat", api_chat)
+    app.router.add_post("/api/chat/slots/{slot}/project", api_chat_slot_project)
+    app.router.add_post("/api/chat/slots/{slot}/workspace", api_chat_slot_workspace)
+    app.router.add_post("/api/chat/slots/{slot}/agent", api_chat_slot_agent)
+    app.router.add_post("/api/chat/slots/{slot}/fork", api_chat_slot_fork)
+    app.router.add_delete("/api/chat/slots/{slot}", api_chat_slot_delete)
+    return app
+
+
+def _placed(on_host: bool):
+    return patch("kiro_crew.dashboard.token_auth_sessionless._caller_on_host", lambda r: on_host)
+
+
+async def _send(state, app, headers: dict, message: str = "hi") -> tuple[dict, Any]:
+    seen: dict[str, Any] = {}
+
+    async def fake_run_chat(st, sl, msg, **kwargs):
+        seen.update(kwargs, _msg=msg)
+        sl.append("chunk", "ok", "chunk")
+
+    with patch("kiro_crew.dashboard.chat_handlers._run_chat", fake_run_chat):
+        async with TestClient(TestServer(app)) as client:
+            resp = await asyncio.wait_for(
+                client.post("/api/chat", json={"slot": "s1", "message": message}, headers=headers),
+                timeout=_READ_BOUND_SECS,
+            )
+            if resp.content_type != "text/event-stream":
+                return seen, (resp.status, await resp.json())
+            # The first chunk proves the turn ran; a stall fails here by name.
+            await asyncio.wait_for(resp.content.readany(), timeout=_READ_BOUND_SECS)
+            resp.close()
+            await async_wait_until(lambda: bool(seen), describe=lambda: "turn never started")
+            return seen, (resp.status, None)
+
+
+def _user_row(slot) -> dict:
+    return next(m for m in slot.messages if m.get("role") == "user")
+
+
+def _seed(state):
+    s1 = state.get_or_create_slot("s1")
+    s1._titled = True
+    return s1
+
+
+# ── POST /api/chat ──
+
+
+@pytest.mark.asyncio
+async def test_sandboxed_caller_naming_no_session_is_refused(tmp_path):
+    state = _make_state(tmp_path)
+    slot = _seed(state)
+    with _placed(False):
+        seen, (status, body) = await _send(state, _app(state, mode="internal"), {})
+    assert (status, body["code"]) == (403, "session_required")
+    assert not seen and not slot.messages
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("header", ["X-Session-Key", "x-session-key"])
+async def test_sandboxed_caller_with_an_attested_session_sends_as_an_agent(tmp_path, header):
+    state = _make_state(tmp_path)
+    slot = _seed(state)
+    with _placed(False):
+        seen, _ = await _send(
+            state,
+            _app(state, mode="internal"),
+            {header: "dashboard:other"},
+            message=f"key {_SECRET}",
+        )
+    assert seen["_directive_user_origin"] is False
+    assert seen.get("_turn_actor") == "crew"
+    row = _user_row(slot)
+    assert HUMAN_TURN_META_KEY not in (row.get("meta") or {})
+    assert _SECRET not in row["content"] and _SECRET not in seen["_msg"]
+
+
+@pytest.mark.asyncio
+async def test_sandboxed_caller_with_an_unattested_key_is_refused(tmp_path):
+    state = _make_state(tmp_path)
+    _seed(state)
+    with _placed(False):
+        seen, (status, body) = await _send(
+            state, _app(state, mode="internal", attested=False), {"X-Session-Key": "dashboard:s1"}
+        )
+    assert (status, body["code"]) == (403, "session_required")
+    assert not seen
+
+
+@pytest.mark.asyncio
+async def test_host_internal_caller_still_sends_as_the_person(tmp_path):
+    state = _make_state(tmp_path)
+    slot = _seed(state)
+    with _placed(True):
+        seen, _ = await _send(state, _app(state, mode="internal", on_host=True), {})
+    assert seen["_directive_user_origin"] is True
+    assert HUMAN_TURN_META_KEY in (_user_row(slot).get("meta") or {})
+
+
+@pytest.mark.asyncio
+async def test_owner_cookie_send_is_untouched(tmp_path):
+    state = _make_state(tmp_path)
+    _seed(state)
+    probe = MagicMock(side_effect=AssertionError("placement read for a cookie caller"))
+    with patch("kiro_crew.dashboard.token_auth_sessionless._caller_on_host", probe):
+        seen, _ = await _send(state, _app(state, mode="owner"), {})
+    assert seen["_directive_user_origin"] is True
+
+
+@pytest.mark.asyncio
+async def test_attested_cron_caller_keeps_its_cron_path(tmp_path):
+    state = _make_state(tmp_path)
+    _seed(state)
+    probe = MagicMock(side_effect=AssertionError("placement read for a cron caller"))
+    with (
+        patch("kiro_crew.dashboard.token_auth_sessionless._caller_on_host", probe),
+        patch(
+            "kiro_crew.dashboard.chat_handlers.cron_slot_creator",
+            AsyncMock(return_value="cron:job1"),
+        ),
+        patch(
+            "kiro_crew.dashboard.chat_handlers.cron_creator_admission",
+            AsyncMock(return_value=(None, False, {})),
+        ),
+    ):
+        seen, _ = await _send(state, _app(state, mode="internal"), {"X-Session-Key": "cron:job1"})
+    assert seen.get("_turn_actor") == "cron"
+
+
+@pytest.mark.asyncio
+async def test_app_caller_is_not_judged_here(tmp_path):
+    from aiohttp.test_utils import make_mocked_request
+
+    req = make_mocked_request("POST", "/api/chat")
+    req["internal_auth"] = True
+    req["app"] = "someapp"
+    assert await sic.is_sandboxed_internal_caller(req) is False
+
+
+@pytest.mark.asyncio
+async def test_windows_has_no_sandbox_to_tell_apart(tmp_path, monkeypatch):
+    from aiohttp.test_utils import make_mocked_request
+
+    monkeypatch.setattr("kiro_crew.dashboard.token_auth_sessionless.sys.platform", "win32")
+    req = make_mocked_request("POST", "/api/chat")
+    req["internal_auth"] = True
+    assert await sic.is_sandboxed_internal_caller(req) is False
+
+
+@pytest.mark.asyncio
+async def test_the_placement_check_does_not_wait_behind_a_busy_token_mint_pool():
+    from aiohttp.test_utils import make_mocked_request
+
+    from kiro_crew.executors import _MAX_LOCAL_AUTH_WORKERS, local_auth_executor
+
+    req = make_mocked_request("POST", "/api/chat")
+    req["internal_auth"] = True
+    release = threading.Event()
+    pool = local_auth_executor()
+    blockers = [pool.submit(release.wait) for _ in range(_MAX_LOCAL_AUTH_WORKERS)]
+    try:
+        with _placed(False):
+            sandboxed = await finished(
+                sic.is_sandboxed_internal_caller(req),
+                "the placement check with every mint-pool worker blocked",
+            )
+    finally:
+        release.set()
+        for blocker in blockers:
+            blocker.result(timeout=30)
+    assert sandboxed is True
+
+
+# ── the own-slot routes ──
+
+_ROUTES = [
+    ("POST", "/api/chat/slots/{k}/project", {"project": ""}),
+    ("POST", "/api/chat/slots/{k}/workspace", {"workspace": "default"}),
+    ("POST", "/api/chat/slots/{k}/agent", {"agent": "kirocrew"}),
+    ("POST", "/api/chat/slots/{k}/fork", {}),
+    ("DELETE", "/api/chat/slots/{k}", None),
+]
+
+
+def test_the_route_table_matches_the_routes_tested():
+    assert {(m, p.replace("{k}", "{slot}")) for m, p, _ in _ROUTES} == set(sic.OWN_SLOT_ROUTES)
+
+
+async def _call(app, method, path, body, headers) -> tuple[int, dict]:
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.request(method, path, json=body, headers=headers)
+        try:
+            data = await resp.json()
+        except Exception:  # noqa: BLE001 - a handler may answer a non-JSON body
+            data = {}
+        return resp.status, data if isinstance(data, dict) else {}
+
+
+def _state_with_slots(tmp_path):
+    state = _make_state(tmp_path)
+    state.get_or_create_slot("mine")
+    victim = state.get_or_create_slot("victim")
+    linked = state.get_or_create_slot("linked")
+    linked.linked_session_key = "slack:123"
+    return state, victim
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "path", "body"), _ROUTES)
+async def test_sandboxed_caller_is_refused_on_another_slot(tmp_path, method, path, body):
+    state, victim = _state_with_slots(tmp_path)
+    before = (victim.project, victim.workspace, victim.agent)
+    with _placed(False):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            method,
+            path.format(k="victim"),
+            body,
+            {"X-Session-Key": "dashboard:mine"},
+        )
+    assert (status, data.get("code")) == (403, "owner_only")
+    assert state._slots.get("victim") is victim
+    assert (victim.project, victim.workspace, victim.agent) == before
+    assert set(state._slots) == {"mine", "victim", "linked"}  # nothing forked
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "path", "body"), _ROUTES)
+async def test_sandboxed_caller_naming_no_session_is_refused_on_a_slot(
+    tmp_path, method, path, body
+):
+    state, _ = _state_with_slots(tmp_path)
+    with _placed(False):
+        status, data = await _call(
+            _app(state, mode="internal"), method, path.format(k="victim"), body, {}
+        )
+    assert (status, data.get("code")) == (403, "session_required")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "path", "body"), _ROUTES)
+async def test_sandboxed_caller_reaches_its_own_slot(tmp_path, method, path, body):
+    state, _ = _state_with_slots(tmp_path)
+    with _placed(False):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            method,
+            path.format(k="mine"),
+            body,
+            {"X-Session-Key": "dashboard:mine"},
+        )
+    assert data.get("code") not in ("owner_only", "session_required"), (status, data)
+
+
+@pytest.mark.asyncio
+async def test_a_linked_slot_is_judged_on_its_effective_session_key(tmp_path):
+    state, _ = _state_with_slots(tmp_path)
+    path = "/api/chat/slots/linked/workspace"
+    body = {"workspace": "default"}
+    with _placed(False):
+        by_slot_key = await _call(
+            _app(state, mode="internal"), "POST", path, body, {"X-Session-Key": "dashboard:linked"}
+        )
+        by_session = await _call(
+            _app(state, mode="internal"), "POST", path, body, {"X-Session-Key": "slack:123"}
+        )
+    assert by_slot_key == (403, {"error": "owner authorization required", "code": "owner_only"})
+    assert by_session[1].get("code") not in ("owner_only", "session_required")
+
+
+@pytest.mark.asyncio
+async def test_a_missing_slot_answers_like_a_foreign_one(tmp_path):
+    state, _ = _state_with_slots(tmp_path)
+    with _placed(False):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "POST",
+            "/api/chat/slots/nope/fork",
+            {},
+            {"X-Session-Key": "dashboard:mine"},
+        )
+    assert (status, data.get("code")) == (403, "owner_only")
+
+
+def _state_with_cron_slots(tmp_path):
+    state = _make_state(tmp_path)
+    state.get_or_create_slot("cron-own")._created_by = "cron:job1"
+    state.get_or_create_slot("cron-other")._created_by = "cron:job2"
+    state.get_or_create_slot("cron-prefix")._created_by = "cron:job1x"
+    state.get_or_create_slot("agent-made")._created_by = "dashboard:mine"
+    state.get_or_create_slot("unowned")
+    return state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "path", "body"), _ROUTES)
+async def test_sandboxed_cron_reaches_a_slot_it_created(tmp_path, method, path, body):
+    state = _state_with_cron_slots(tmp_path)
+    with _placed(False):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            method,
+            path.format(k="cron-own"),
+            body,
+            {"X-Session-Key": "cron:job1"},
+        )
+    assert data.get("code") not in ("owner_only", "session_required"), (status, data)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["cron-other", "cron-prefix", "agent-made", "unowned", "nope"])
+@pytest.mark.parametrize(("method", "path", "body"), _ROUTES)
+async def test_sandboxed_cron_is_refused_on_a_slot_it_did_not_create(
+    tmp_path, method, path, body, target
+):
+    state = _state_with_cron_slots(tmp_path)
+    before = set(state._slots)
+    with _placed(False):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            method,
+            path.format(k=target),
+            body,
+            {"X-Session-Key": "cron:job1"},
+        )
+    assert (status, data.get("code")) == (403, "owner_only")
+    assert set(state._slots) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "path", "body"), _ROUTES)
+async def test_a_sandboxed_non_cron_creator_is_not_admitted_by_created_by(
+    tmp_path, method, path, body
+):
+    state = _state_with_cron_slots(tmp_path)
+    with _placed(False):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            method,
+            path.format(k="agent-made"),
+            body,
+            {"X-Session-Key": "dashboard:mine"},
+        )
+    assert (status, data.get("code")) == (403, "owner_only")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["cron-own", "cron-other"])
+@pytest.mark.parametrize(("method", "path", "body"), _ROUTES)
+async def test_a_cron_on_the_host_is_untouched(tmp_path, method, path, body, target):
+    state = _state_with_cron_slots(tmp_path)
+    with _placed(True):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            method,
+            path.format(k=target),
+            body,
+            {"X-Session-Key": "cron:job1"},
+        )
+    assert data.get("code") not in ("owner_only", "session_required"), (status, data)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["owner", "host"])
+@pytest.mark.parametrize(("method", "path", "body"), _ROUTES)
+async def test_owner_and_host_callers_are_untouched(tmp_path, mode, method, path, body):
+    state, _ = _state_with_slots(tmp_path)
+    app = _app(state, mode="owner" if mode == "owner" else "internal")
+    with _placed(True):
+        status, data = await _call(app, method, path.format(k="victim"), body, {})
+    assert data.get("code") not in ("owner_only", "session_required"), (status, data)
+
+
+# ── a slot rebound after the checkpoint admitted the caller ──
+
+
+@pytest.mark.asyncio
+async def test_a_project_change_is_refused_when_the_slot_is_rebound_mid_request(tmp_path):
+    state, _ = _state_with_slots(tmp_path)
+    mine = state._slots["mine"]
+    before = mine.project
+    target = tmp_path / "proj"
+    target.mkdir()
+
+    def rebind_then_probe(raw: str):
+        mine.linked_session_key = "slack:999"  # a reconcile lands during the probe
+        return (str(target), True, False)
+
+    with (
+        _placed(False),
+        patch("kiro_crew.dashboard.chat_handlers.probe_project_dir", rebind_then_probe),
+    ):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "POST",
+            "/api/chat/slots/mine/project",
+            {"project": str(target)},
+            {"X-Session-Key": "dashboard:mine"},
+        )
+    assert (status, data.get("code")) == (403, "owner_only")
+    assert mine.project == before
+
+
+@pytest.mark.asyncio
+async def test_a_fork_is_refused_when_the_slot_is_rebound_mid_request(tmp_path):
+    from kiro_crew.dashboard import chat_fork
+
+    state, _ = _state_with_slots(tmp_path)
+    mine = state._slots["mine"]
+    real = chat_fork.resolve_fork_source
+
+    async def rebind_then_resolve(slot, **kwargs):
+        mine.linked_session_key = "slack:999"
+        return await real(slot, **kwargs)
+
+    mine.messages.append({"role": "user", "content": "hello", "id": "m1"})
+    with _placed(False), patch.object(chat_fork, "resolve_fork_source", rebind_then_resolve):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "POST",
+            "/api/chat/slots/mine/fork",
+            {},
+            {"X-Session-Key": "dashboard:mine"},
+        )
+    assert (status, data.get("code")) == (403, "owner_only")
+    assert set(state._slots) == {"mine", "victim", "linked"}
+
+
+def test_the_point_of_use_check_holds_only_a_pinned_request():
+    from kiro_crew.dashboard.chat_api.app_admission import _app_cancel_denied
+
+    slot = MagicMock(key="mine", _app="")
+    pinned = {sic.OWN_SESSION_KEY: "dashboard:mine"}
+    assert _app_cancel_denied(pinned, slot, "op", "dashboard:mine") is None
+    refused = _app_cancel_denied(pinned, slot, "op", "slack:999")
+    assert refused is not None and refused.status == 403
+    # A request the checkpoint did not hold (owner, host caller) is not judged.
+    assert _app_cancel_denied({}, slot, "op", "slack:999") is None
+
+
+@pytest.mark.asyncio
+async def test_a_fork_is_refused_when_the_slot_is_rebound_after_the_handler_checks(tmp_path):
+    from kiro_crew.dashboard import chat_fork
+
+    state, _ = _state_with_slots(tmp_path)
+    mine = state._slots["mine"]
+    mine.messages.append({"role": "user", "content": "hello", "id": "m1"})
+
+    async def rebind_then_template(slot, execution):
+        mine.linked_session_key = "slack:999"
+        return ""
+
+    with (
+        _placed(False),
+        patch.object(chat_fork, "conductor_root_fork_template", rebind_then_template),
+    ):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "POST",
+            "/api/chat/slots/mine/fork",
+            {},
+            {"X-Session-Key": "dashboard:mine"},
+        )
+    # Refused either by this re-check or by the fork's own source-identity check.
+    assert status in (403, 503) and data.get("code") in ("owner_only", "store_unavailable")
+    assert set(state._slots) == {"mine", "victim", "linked"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rebind", [True, False])
+async def test_a_close_rechecks_the_session_at_the_pop(tmp_path, rebind):
+    state, _ = _state_with_slots(tmp_path)
+    mine = state._slots["mine"]
+    popped: list[str] = []
+
+    async def fake_close(st, slot, name, pre_pop_check=None):
+        if rebind:
+            slot.linked_session_key = "slack:999"  # a reconcile during the close's awaits
+        assert pre_pop_check is not None
+        pre_pop_check()
+        popped.append(name)
+
+    with _placed(False), patch("kiro_crew.dashboard.chat_handlers.close_slot", fake_close):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "DELETE",
+            "/api/chat/slots/mine",
+            None,
+            {"X-Session-Key": "dashboard:mine"},
+        )
+    if rebind:
+        assert (status, data.get("code"), popped) == (403, "owner_only", [])
+    else:
+        assert (status, popped) == (200, ["mine"])
+    assert state._slots.get("mine") is mine
+
+
+@pytest.mark.asyncio
+async def test_an_owner_close_takes_no_recheck(tmp_path):
+    state, _ = _state_with_slots(tmp_path)
+    seen: list[object] = []
+
+    async def fake_close(st, slot, name, pre_pop_check=None):
+        seen.append(pre_pop_check)
+
+    with patch("kiro_crew.dashboard.chat_handlers.close_slot", fake_close):
+        status, _ = await _call(
+            _app(state, mode="owner"), "DELETE", "/api/chat/slots/mine", None, {}
+        )
+    assert (status, seen) == (200, [None])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rebind", [True, False])
+async def test_a_cron_close_rechecks_its_slot_at_the_pop(tmp_path, rebind):
+    state = _state_with_cron_slots(tmp_path)
+    own = state._slots["cron-own"]
+    popped: list[str] = []
+
+    async def fake_close(st, slot, name, pre_pop_check=None):
+        if rebind:
+            slot.linked_session_key = "slack:999"
+        assert pre_pop_check is not None
+        pre_pop_check()
+        popped.append(name)
+
+    with _placed(False), patch("kiro_crew.dashboard.chat_handlers.close_slot", fake_close):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "DELETE",
+            "/api/chat/slots/cron-own",
+            None,
+            {"X-Session-Key": "cron:job1"},
+        )
+    if rebind:
+        assert (status, data.get("code"), popped) == (403, "owner_only", [])
+    else:
+        assert (status, popped) == (200, ["cron-own"])
+    assert state._slots.get("cron-own") is own
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "key", "creator"),
+    [
+        ("cron-own", "cron:job1", "cron:job1"),
+        ("cron-other", "cron:job1", ""),  # on the host: a slot the cron did not open
+        ("cron-own", "dashboard:mine", ""),
+    ],
+)
+async def test_a_cron_fork_child_of_its_own_slot_stays_the_crons(tmp_path, source, key, creator):
+    state = _state_with_cron_slots(tmp_path)
+    state._slots[source].messages.append({"role": "user", "content": "hello", "id": "m1"})
+    with _placed(source != "cron-own" or not key.startswith("cron:")):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "POST",
+            f"/api/chat/slots/{source}/fork",
+            {},
+            {"X-Session-Key": key},
+        )
+    assert status == 200, data
+    child = state._slots[data["key"]]
+    assert getattr(child, "_created_by", "") == creator
+    # A cron's child is a cron's slot, never a person's tab (as ``slot_create`` makes it).
+    assert child._origin == ("cron" if creator else "user")
+    if creator:
+        with _placed(False):
+            status, data = await _call(
+                _app(state, mode="internal"),
+                "POST",
+                f"/api/chat/slots/{data['key']}/workspace",
+                {"workspace": "default"},
+                {"X-Session-Key": key},
+            )
+        assert data.get("code") not in ("owner_only", "session_required"), (status, data)
+
+
+@pytest.mark.asyncio
+async def test_a_cron_is_refused_when_its_slot_is_replaced_under_the_same_key(tmp_path):
+    state = _state_with_cron_slots(tmp_path)
+    target = tmp_path / "proj"
+    target.mkdir()
+    replacement: dict[str, Any] = {}
+    real = sic.own_slot_route_refusal
+
+    async def admit_then_replace(*args):
+        refusal = await real(*args)
+        # While the middleware awaits after admitting the cron, the owner closes
+        # the cron's slot and opens a new one under its name.
+        state._slots.pop("cron-own")
+        replacement["slot"] = state.get_or_create_slot("cron-own")
+        return refusal
+
+    with (
+        _placed(False),
+        patch.object(sic, "own_slot_route_refusal", admit_then_replace),
+        patch(
+            "kiro_crew.dashboard.chat_handlers.probe_project_dir",
+            lambda raw: (str(target), True, False),
+        ),
+    ):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "POST",
+            "/api/chat/slots/cron-own/project",
+            {"project": str(target)},
+            {"X-Session-Key": "cron:job1"},
+        )
+    assert (status, data.get("code")) == (403, "owner_only")
+    assert replacement["slot"].project != str(target)
+
+
+def test_the_point_of_use_check_holds_a_cron_to_the_slot_it_created():
+    pinned = {sic.OWN_SESSION_KEY: "dashboard:s", sic.OWN_CREATOR_KEY: "cron:job1"}
+    own = MagicMock(_created_by="cron:job1")
+    other = MagicMock(_created_by="")
+    assert sic.rebound_refusal(pinned, "dashboard:s", own) is None
+    assert sic.rebound_refusal(pinned, "dashboard:s", other) is not None
+    assert sic.rebound_refusal(pinned, "dashboard:s") is not None  # no slot: fail closed

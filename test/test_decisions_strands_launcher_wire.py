@@ -1,13 +1,15 @@
-"""The Strands Decider launcher's ASGI wrappers: null rubrics and one decision at a time.
+"""The Strands Decider launcher's ASGI wrappers: null rubrics, one decision at a time,
+and a decision stopped once its client has gone.
 
 Kiro Crew's wire format types each option's rubric as nullable and sends ``null``
 for an option with none; Strands Decider's server types every rubric as a string
 and answers 422 to a null one, so without the rewrite every decision would be
 skipped. Its endpoint also runs every request concurrently on a thread pool, so
-the launcher admits one decision at a time and refuses one that cannot start in
-time. The launcher runs in the model's own environment and imports torch and
-strands_decider at module level, so these tests load only its wrapper
-definitions from source and drive them as plain ASGI with no server.
+the launcher admits one decision at a time, refuses one that cannot start in
+time and stops one whose client has closed the connection. The launcher runs
+in the model's own environment and imports torch and strands_decider at module
+level, so these tests load only its wrapper definitions from source and drive
+them as plain ASGI with no server.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -44,7 +47,7 @@ def _load() -> dict:
     # The launcher's own imports are not lifted, so the names its definitions
     # use are seeded here; compiling with dont_inherit keeps this module's
     # __future__ flags from deciding whether its annotations evaluate.
-    namespace: dict = {"json": json, "Any": Any, "asyncio": asyncio}
+    namespace: dict = {"json": json, "Any": Any, "asyncio": asyncio, "threading": threading}
     code = compile(
         ast.Module(body=defs, type_ignores=[]), str(_LAUNCHER), "exec", dont_inherit=True
     )
@@ -249,3 +252,91 @@ def test_other_routes_bypass_the_gate() -> None:
 
     assert (held, health) == (200, 200)
     assert peak == 2
+
+
+class _Connection:
+    """The server's side of one request: its body in three chunks, each after
+    a suspension as a socket read has, then a disconnect once the client closes."""
+
+    def __init__(self) -> None:
+        self.pending = [
+            {"type": "http.request", "body": b"{", "more_body": True},
+            {"type": "http.request", "body": b" ", "more_body": True},
+            {"type": "http.request", "body": b"}", "more_body": False},
+        ]
+        self.closed = asyncio.Event()
+        self.told = asyncio.Event()
+        self.sent: list = []
+
+    async def receive(self):  # type: ignore[no-untyped-def]
+        await asyncio.sleep(0)
+        if self.pending:
+            return self.pending.pop(0)
+        await await_until(self.closed, what="client close")
+        self.told.set()
+        return {"type": "http.disconnect"}
+
+    async def send(self, message):  # type: ignore[no-untyped-def]
+        self.sent.append(message)
+
+
+class _Layers:
+    """Stand-in Strands app: reads the body, then runs two model layers on a
+    worker thread as its framework does, each after the launcher's layer hook."""
+
+    def __init__(self) -> None:
+        self.hook: Any = None
+        self.entered = asyncio.Event()
+        self.left = threading.Event()
+        self.finished = 0
+
+    async def __call__(self, scope, receive, send):  # type: ignore[no-untyped-def]
+        while (await receive()).get("more_body"):
+            pass
+        self.entered.set()
+        await asyncio.to_thread(self._layers)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+
+    def _layers(self) -> None:
+        self.hook(None, ())
+        # The first layer computes until the client has gone.
+        assert self.left.wait(_HOLD_BOUND_SECS), "the client never left"
+        self.hook(None, ())
+        self.finished += 1
+
+
+def test_a_decision_whose_client_left_stops_at_its_next_layer_and_frees_the_gate() -> None:
+    async def main() -> tuple:
+        app = _Layers()
+        gate = _Gate(_Wrapper(app), 0.01)
+        assert hasattr(gate, "stop_if_client_gone"), "the gate has no check to run before a layer"
+        app.hook = gate.stop_if_client_gone
+        scope = {"type": "http", "path": _DECIDE, "headers": []}
+        abandoned = _Connection()
+        task = asyncio.create_task(gate(scope, abandoned.receive, abandoned.send))
+        await await_until(app.entered, what="first layer")
+        # The caller gives up while its decision is computing.
+        abandoned.closed.set()
+        await await_until(abandoned.told, what="disconnect delivered")
+        app.left.set()
+        await await_until(task, what="abandoned decision")
+        # The next decision is admitted at once and, its client still there,
+        # runs every layer.
+        kept = _Connection()
+        await gate(scope, kept.receive, kept.send)
+        return abandoned.sent, kept.sent[0]["status"], app.finished, gate.lock.locked()
+
+    abandoned, status, finished, locked = asyncio.run(main())
+
+    assert abandoned == []
+    assert status == 200 and finished == 1
+    assert not locked
+
+
+def test_the_launcher_hooks_every_base_layer_before_it_serves() -> None:
+    source = _LAUNCHER.read_text(encoding="utf-8")
+    gate = source.find("gate = _OneAtATime(_NullCriteriaToEmpty(app), QUEUE_WAIT_SECS)")
+    layers = source.find("for layer in get_engine().model.torso.get_base_model().layers:")
+    hook = source.find("layer.register_forward_pre_hook(gate.stop_if_client_gone)")
+    serve = source.find("uvicorn.run(gate,")
+    assert -1 < gate < layers < hook < serve

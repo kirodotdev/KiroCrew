@@ -241,6 +241,15 @@ def decode_meta(raw: Any, path: Path) -> Artifact:
         session_key=str(raw.get("session_key", "")),
         auto_registered=bool(raw.get("auto_registered", False)),
         goal_report=raw.get("goal_report") is True,
+        # Only text names a grant: any other value reads as no grant, so a damaged
+        # record is never shown to an app.
+        created_by_grant=(
+            raw["created_by_grant"] if isinstance(raw.get("created_by_grant"), str) else ""
+        ),
+        # The same rule for the app mark: a damaged one reads as no app's.
+        created_by_app=(
+            raw["created_by_app"] if isinstance(raw.get("created_by_app"), str) else ""
+        ),
         publication=publication,
         fork_metadata=fork_metadata,
         version_kinds=version_kinds,
@@ -347,6 +356,7 @@ def parse_publication(raw_pub: Any) -> "ArtifactPublication | None":
         notice=str(raw_pub.get("notice") or ""),
         notice_code=str(raw_pub.get("notice_code") or ""),
         last_synced_remote_hash=str(raw_pub.get("last_synced_remote_hash") or ""),
+        expires_at=str(raw_pub.get("expires_at") or ""),
     )
 
 
@@ -411,6 +421,9 @@ def decode_comments(raw_list: Any) -> _List[ArtifactComment]:
                 anchor_orphaned=bool(raw.get("anchor_orphaned")),
                 created_at=str(raw.get("created_at") or ""),
                 updated_at=str(raw.get("updated_at") or ""),
+                created_by_grant=(
+                    raw["created_by_grant"] if isinstance(raw.get("created_by_grant"), str) else ""
+                ),
             )
         )
     return comments
@@ -444,6 +457,8 @@ def encode_comments(comments: _List[ArtifactComment]) -> str:
             entry["target_external_id"] = c.target_external_id
         if c.anchor_orphaned:
             entry["anchor_orphaned"] = True
+        if c.created_by_grant:
+            entry["created_by_grant"] = c.created_by_grant
         if c.anchor_quote:
             entry["anchor_quote"] = c.anchor_quote
         if c.anchor_prefix:

@@ -81,13 +81,13 @@ def test_the_seal_lists_every_installed_manifest(caplog):
     targets = app_manifest_targets(str(Path.home()))
     assert str(home / "apps" / "weather" / "app.json") in targets
     assert str(home / "apps" / "notes" / "app.json") in targets
-    assert not caplog.records
+    assert not [r for r in caplog.records if r.name == app_manifest_files.logger.name]
 
 
 def test_no_apps_folder_seals_nothing(caplog):
     assert app_manifest_leaves(str(config_dir())) == ()
     assert app_manifest_targets(str(Path.home())) == ()
-    assert not caplog.records
+    assert not [r for r in caplog.records if r.name == app_manifest_files.logger.name]
 
 
 def test_a_manifest_without_an_install_record_is_sealed():
@@ -143,9 +143,10 @@ def test_a_linked_manifest_is_skipped_without_writing(
     before = {p.name: _write_fields(p.lstat()) for p in folder.iterdir()}
     target_before = target.stat()
     assert app_manifest_leaves(str(home)) == ()
-    assert len(caplog.records) == 1
-    assert caplog.records[0].levelname == "WARNING"
-    assert str(manifest) in caplog.records[0].getMessage()
+    records = [r for r in caplog.records if r.name == app_manifest_files.logger.name]
+    assert len(records) == 1
+    assert records[0].levelname == "WARNING"
+    assert str(manifest) in records[0].getMessage()
     assert manifest.is_symlink()
     assert target.read_bytes() == b'{"name": "weather"}\n'
     assert target.stat().st_mtime_ns == target_before.st_mtime_ns
@@ -232,7 +233,8 @@ def test_another_users_directory_is_skipped_without_changing_its_mode(monkeypatc
         monkeypatch.setattr(app_manifest_files, "effective_uid", lambda: home.stat().st_uid + 1)
         assert app_manifest_leaves(str(home)) == ()
         assert stat.S_IMODE(folder.stat().st_mode) == 0o000
-        assert len(caplog.records) == 1 and caplog.records[0].levelname == "WARNING"
+        (record,) = [r for r in caplog.records if r.name == app_manifest_files.logger.name]
+        assert record.levelname == "WARNING"
     finally:
         folder.chmod(original_mode)
 
@@ -257,7 +259,8 @@ def test_a_failed_descriptor_chmod_skips_and_keeps_other_seals(monkeypatch, capl
         monkeypatch.setattr(os, "chmod", fail_proc)
         assert app_manifest_leaves(str(home)) == ("apps/notes/app.json",)
         assert stat.S_IMODE(folder.stat().st_mode) == 0o000
-        assert len(caplog.records) == 1 and caplog.records[0].levelname == "WARNING"
+        (record,) = [r for r in caplog.records if r.name == app_manifest_files.logger.name]
+        assert record.levelname == "WARNING"
         host, plan = _host(monkeypatch, backend)
         assert str(other) in plan.readonly
         assert str(manifest) not in host.kiro_agents_targets

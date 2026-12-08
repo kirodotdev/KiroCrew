@@ -180,6 +180,15 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.on("focus-mode:toggle", handler);
     return () => ipcRenderer.removeListener("focus-mode:toggle", handler);
   },
+  // The OS refused to open a link in the browser (external-scheme.js,
+  // openExternalSafely). Only an http(s) address reaches the page.
+  onExternalOpenFailed: (cb) => {
+    const handler = (_e, url) => {
+      if (typeof url === "string" && /^https?:\/\//i.test(url)) cb(url);
+    };
+    ipcRenderer.on("external-open-failed", handler);
+    return () => ipcRenderer.removeListener("external-open-failed", handler);
+  },
   // The OS session locked (macOS and Windows; see session-lock.js). The page
   // stops a dictation that is still recording.
   onSessionLocked: (cb) => {
@@ -315,6 +324,15 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("gatewayRestartAPI", {
   restart: () => ipcRenderer.invoke("gateway:restart"),
 });
 
+// Signs the dashboard back in before the session banner shows, for the gateway
+// this app runs. One call, no argument: the main process mints a token and
+// exchanges it in this window's own session (sign-in-again.js), and resolves
+// only { tokenAccepted, ownerOk }. The token never reaches the page. Absent in
+// plain browsers and in windows on another machine's gateway.
+if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("desktopSignInAPI", {
+  signInAgain: () => ipcRenderer.invoke("dashboard:sign-in-again"),
+});
+
 // Remote Crew panes reached through the app's managed SSH forward. Each pane
 // loads a port the crew's gateway opened on its own machine, so in client-only
 // mode the app's keeper must carry that port too. `forwardPorts` names the
@@ -401,9 +419,13 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("fileOpenAPI", {
 // The pane calls show a Crew in this window instead, below the local top bar:
 // they carry the endpoint ID, the pane's rect with this page's viewport size,
 // or whether a local overlay covers the pane or another tab is in front of it.
-// `onPaneEvent(cb)` hears a pane's switch chord, whether its theme is dark, or
-// its close, as `{ type, endpointId, index, dark }` and nothing more, and
-// returns its unsubscribe. An
+// `openPane` and `prewarmPane` also carry `ownHeader`, true only from a
+// dashboard that keeps to its tab strip above a pane whose page drew its own
+// header: the Crew's page is asked to draw one for such a dashboard alone.
+// `onPaneEvent(cb)` hears a pane's switch chord, whether its theme is dark,
+// whether its page drew its own header, or its close, as
+// `{ type, endpointId, index, dark, header }` and nothing more, and returns its
+// unsubscribe. `header` is true only for a `header` event that said so. An
 // `openPane` from another dashboard window is handed to the main window's
 // dashboard, which hears it through `onOpenRequest(cb)` (the endpoint ID only)
 // while it is subscribed; one subscriber at a time, the newest.
@@ -412,8 +434,8 @@ let openRequestSeq = 0;
 if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("relayCrewAPI", {
   open: (endpointId) => ipcRenderer.invoke("relay-crew:open", String(endpointId || "")),
   closeAll: () => ipcRenderer.invoke("relay-crew:close-all"),
-  openPane: (endpointId, rect, viewport) => ipcRenderer.invoke("relay-crew:open-pane", String(endpointId || ""), rect, viewport),
-  prewarmPane: (endpointId, rect, viewport) => ipcRenderer.invoke("relay-crew:prewarm-pane", String(endpointId || ""), rect, viewport),
+  openPane: (endpointId, rect, viewport, ownHeader) => ipcRenderer.invoke("relay-crew:open-pane", String(endpointId || ""), rect, viewport, ownHeader === true),
+  prewarmPane: (endpointId, rect, viewport, ownHeader) => ipcRenderer.invoke("relay-crew:prewarm-pane", String(endpointId || ""), rect, viewport, ownHeader === true),
   setPaneBounds: (endpointId, rect, viewport) => ipcRenderer.invoke("relay-crew:pane-bounds", String(endpointId || ""), rect, viewport),
   setPaneOverlay: (endpointId, active) => ipcRenderer.invoke("relay-crew:pane-overlay", String(endpointId || ""), !!active),
   setPaneInactive: (endpointId, inactive) => ipcRenderer.invoke("relay-crew:pane-inactive", String(endpointId || ""), !!inactive),
@@ -426,6 +448,7 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("relayCrewAPI", {
       endpointId: String(m?.endpointId || ""),
       index: Number.isInteger(m?.index) ? m.index : -1,
       dark: typeof m?.dark === "boolean" ? m.dark : null,
+      header: m?.type === "header" && m?.header === true,
     });
     ipcRenderer.on("relay-crew:pane-event", handler);
     return () => ipcRenderer.removeListener("relay-crew:pane-event", handler);
@@ -471,8 +494,9 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("wakatimeConnectAPI", {
 // External terminal bridge for the Files tab's "Open in external terminal" row
 // and its Settings picker. `detect` resolves { apps: [{id, label}], capable },
 // the allowlisted terminal apps installed on this machine; for a window whose
-// gateway is not this machine's it resolves { apps: [], capable: false }, so the
-// row and the picker stay hidden there. `open` hands the main process the
+// gateway is not this machine's, and on Windows (no allowlisted app), it
+// resolves { apps: [], capable: false }, so the row and the picker stay hidden
+// there. `open` hands the main process the
 // opaque grant the gateway answered POST /api/terminal/external with, and
 // resolves { ok, app?, error? }; the main process redeems the grant at the
 // gateway and starts nothing without it, so no app name, path or argument
@@ -483,7 +507,7 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("externalTerminalAPI", {
   open: (grant) => ipcRenderer.invoke("external-terminal:open", String(grant || "")),
 });
 
-// Native zoom bridge for the Settings > Display "Zoom Level" stepper.
+// Native zoom bridge for the Settings > Display > Appearance "Zoom Level" stepper.
 // Chromium's per-origin zoom (the thing Cmd/Ctrl +/- changes) is not
 // reachable from page JS, so the renderer round-trips through main.js.
 // All three calls resolve with the applied zoom factor. Absent in plain
@@ -568,6 +592,9 @@ contextBridge.exposeInMainWorld("updateAPI", {
   // Auto-download opt-out (Settings > About). ON by default: a discovered
   // update downloads in the background and installs on the next quit.
   setAutoDownload: (enabled) => ipcRenderer.invoke("update:set-auto-download", enabled),
+  // The shell's copy of "Remind me about updates" (Settings > About). ON by
+  // default; off keeps the update-found system notification from being raised.
+  setUpdateReminders: (enabled) => ipcRenderer.invoke("update:set-reminders", enabled),
   // Notify the main process that a security policy provider now governs (or no
   // longer governs) this install's updates. Called from useUpdateSubscription
   // whenever update_bundled_by_app and update_managed_by align. Fire-and-forget.

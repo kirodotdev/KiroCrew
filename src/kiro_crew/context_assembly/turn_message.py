@@ -20,17 +20,21 @@ New per-turn blocks belong in ``turn``; their place in the order is decided here
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import logging
 from collections.abc import Callable, Collection
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
+from kiro_crew.context_assembly import aws_access as _aws_access
 from kiro_crew.context_assembly import inclusion as _inclusion
 from kiro_crew.context_assembly import markers as _markers
 from kiro_crew.context_assembly import mcp_servers as _mcp_servers
 from kiro_crew.context_assembly import member as _member
 from kiro_crew.context_assembly import sections as _sections
+from kiro_crew.context_assembly import tool_names as _tool_names
 from kiro_crew.context_assembly import turn as _turn
+from kiro_crew.context_assembly import worker_mcp as _worker_mcp
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -40,6 +44,14 @@ if TYPE_CHECKING:
     from kiro_crew.skills import SkillsLoader
 
 logger = logging.getLogger("kiro_crew.context")
+
+
+def _load_memo():
+    """The config memo module, imported at call time (owners import no package module)."""
+    from kiro_crew.config import load_memo
+
+    return load_memo
+
 
 #: The built-in skill that drives the ``computer_*`` tools. A turn cannot use it
 #: while the session's Computer Use reading is off (no ``kirocrew-computer``
@@ -63,6 +75,31 @@ def _mapped_trigger_keys(
     }
 
 
+_Build = TypeVar("_Build", bound=Callable[..., Any])
+
+
+def _probed(build: _Build) -> _Build:
+    """Run *build* under an injection-receipt probe when no collection surrounds it.
+
+    A channel, cron, heartbeat, hook or CLI turn builds with no collection, so no
+    receipt names the lessons it serves; the probe lets the build stamp its store
+    instead (:func:`~kiro_crew.injection_receipts.note_served_without_receipt`).
+    """
+
+    @functools.wraps(build)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        from kiro_crew import injection_receipts
+
+        token = injection_receipts.open_probe()
+        try:
+            return build(*args, **kwargs)
+        finally:
+            injection_receipts.close_probe(token)
+
+    return wrapper  # type: ignore[return-value]
+
+
+@_probed
 def build_message(
     self,
     text: str,
@@ -105,12 +142,17 @@ def build_message(
     steering_off: frozenset[str] | None = None,
     skill_bodies_session: str | None = None,
     skill_trigger_text: str | None = None,
+    trigger_skills: tuple[str, ...] | None = None,
     template_dir: str | None = None,
     directive_user_origin: bool = False,
     conversation_reset: bool = False,
     tab_notices: list[Callable[[bool], None]] | None = None,
     include_channel_history: bool = True,
     quick_prompts: bool = True,
+    shared_crew: bool = False,
+    conductor_thread: bool = False,
+    sender_tags: bool = False,
+    sender_tags_from: int | None = None,
 ) -> tuple[str, HookResult]:
     """Build the full message with context and hook processing.
 
@@ -128,6 +170,22 @@ def build_message(
     Pass *request_prefix_context* for generated procedure/persona context
     that must appear before the current-request boundary while the actual
     user slice remains the final prompt bytes.
+
+    Set *shared_crew* on a turn of a Crew several people use: the message then
+    says, before the request (after the ``[CURRENT USER]`` line when
+    *user_display_name* is passed), that a stored fact about a person may be
+    about someone else (``shared_crew.speaker.TURN_NOTE``).
+
+    Set *conductor_thread* on a turn of a Slack Conductor thread's conductor: its
+    guidance then carries that surface's patrol-reply rule.
+
+    Set *sender_tags* on any turn of a Crew others can write in: a line of the
+    ``[from: ...]`` sender tag's shape in the text a person supplied (from the
+    start of *user_text_range* to the end of *text*, or all of *text* with no
+    range) is neutralized, so only the tag the caller stamps before that text
+    reads as one (``markers.neutralize_sender_tag``). Pass *sender_tags_from*
+    when that text starts before *user_text_range*, as an API request's earlier
+    messages do ahead of its last user message: the scrub then starts there.
 
     Pass *user_text_range* — the ``(start, end)`` bounds of the user's own
     typed text within *text* — to have the EXACT bounds of that text in the
@@ -149,6 +207,11 @@ def build_message(
     *text*: the person's own request without the context the caller prefixed,
     or ``""`` for a turn whose text the person did not write, which then
     matches and selects no skill. ``None`` keeps *text*.
+
+    Pass *trigger_skills*, a worker session's conductor-chosen list
+    (:mod:`kiro_crew.worker_trigger_skills`), to run trigger matching for that
+    worker over those keys only, within the session's own scope. ``None`` keeps
+    the default matching.
 
     Pass *template_dir* to name the directory whose ``.kiro/agents`` holds the
     agent's template when the turn has no *project*. It is used only to find
@@ -192,7 +255,12 @@ def build_message(
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew import session_head as _session_head
     from kiro_crew.agent_sdk import context_provider_of
-    from kiro_crew.essential_delivery import RULES_SLOT, EssentialDelivery
+    from kiro_crew.essential_delivery import (
+        PROJECT_SLOT,
+        RULES_SLOT,
+        RUNTIME_SLOT,
+        EssentialDelivery,
+    )
 
     # Before any blocking step: a build its cancelled turn left running on the
     # worker must not read after the session's next turn has.
@@ -200,6 +268,26 @@ def build_message(
     execution_context, desk_member, member, memory_store, blocks_reads = _member.resolve_turn_owner(
         execution_context, session_key, member, memory_store, blocks_reads
     )
+
+    def _soul_voice() -> bool:
+        # Read only where the reply-style frame is built: a Bot whose own Soul sets
+        # how it talks gets the frame without the style level. A minimal turn of a
+        # V1 Bot carries no member section, so no Soul, and keeps the style level;
+        # a private owner's minimal turn carries its Soul in the essentials.
+        if minimal_context and not _private_owner:
+            return False
+        return _member.member_soul(
+            member, member_is_id=bool(execution_context and execution_context.member_id)
+        )[1]
+
+    if sender_tags:
+        # Earlier messages and a linked thread's opening post are people's words too.
+        compressed_history = compressed_history and _markers.neutralize_replay_sender_tag(
+            compressed_history
+        )
+        thread_parent_text = thread_parent_text and _markers.neutralize_sender_tag(
+            thread_parent_text
+        )
     report_user_span = user_text_range is not None
     if user_text_range is None:
         user_text_range = (0, len(text))
@@ -210,6 +298,8 @@ def build_message(
             skill_trigger_text = text
         text = _notices + text
         user_text_range = (user_text_range[0] + len(_notices), user_text_range[1] + len(_notices))
+        if sender_tags_from is not None:
+            sender_tags_from += len(_notices)
     delivery = None
     blocks_reads = blocks_reads or self._session_memory_modes.get(session_key or "") == "temporary"
     # The steering files this chat switched off, read here so every caller of this
@@ -219,13 +309,18 @@ def build_message(
 
         steering_off = steering_off_for(session_key)
     native_documents: dict[str, str] = {}
+    provider_native_documents: dict[str, str] | None = None
     native_launch_sources: Collection[str] = ()
     # None = no session evidence; build_session_context then falls back to
     # the configured member backend's capability.
     member_dispatch_mounted: bool | None = None
     context_provider = context_provider_of(context_provider)
+    # Whether this session's harness loads the project's memory files: the steering
+    # load then leaves out an AGENTS.md they import. No provider, no evidence.
+    loads_project_memory = False
     if context_provider is not None:
         member_dispatch_mounted = context_provider.member_dispatch_mounted
+        loads_project_memory = bool(context_provider.loads_project_memory)
         candidate_delivery = context_provider.essential_delivery
         if isinstance(candidate_delivery, EssentialDelivery):
             delivery = candidate_delivery
@@ -316,7 +411,18 @@ def build_message(
     if execution_context is not None:
         _private_template = execution_context.template_id
     _native_envelopes: list[str] = []
+    _briefing: list[str] = []
     _essentials = ""
+    # What the engine already holds, for the essentials' native form. A warm
+    # turn, after a compaction too, reads the launch record: the engine loads
+    # those sources on every request. A resume keeps complete text.
+    essentials_native = native_documents
+    if _private_owner and not is_new_session and delivery and context_provider:
+        essentials_native = (
+            provider_native_documents
+            if provider_native_documents is not None
+            else context_provider.native_context_documents
+        )
     if _private_owner:
         if hook_result.action == ctx.HOOK_MODIFY:
             _trigger_text = hook_result.text
@@ -333,7 +439,7 @@ def build_message(
             workspace=workspace,
             blocks_reads=blocks_reads,
             context_groups=store_groups,
-            native_documents=native_documents,
+            native_documents=essentials_native,
             native_envelope_out=_native_envelopes,
             execution_template=agent or "kirocrew",
             member_template=_private_template,
@@ -345,6 +451,8 @@ def build_message(
             desk_withheld=ctx._desk_withheld(execution_context, desk_member),
             provider_type=provider_type,
             dispatch_mounted=member_dispatch_mounted,
+            briefing_out=_briefing,
+            loads_project_memory=loads_project_memory,
         )
     if _essentials and not is_new_session:
         parts.append(_essentials)
@@ -397,6 +505,13 @@ def build_message(
             # Re-take the reading here so a later compaction restores the block
             # for the tools this backend has.
             self._session_computer_use_gate(session_key, refresh=True)
+        if not slim_resume and session_key:
+            # A full session start under a known key (a reset without replay, a
+            # context rebuild) re-sends the context like a compaction does: the
+            # prompt below marks the chat told again, or the next turn gives the intro.
+            from kiro_crew import pinned_memory_upkeep
+
+            pinned_memory_upkeep.rebuilt(session_key)
         # Agent prompt goes BEFORE session context wrapper
         # so the LLM treats it as its identity, not background info.
         # A resume sends none: the restored transcript holds the original. The
@@ -474,6 +589,7 @@ def build_message(
                 member_dispatch_mounted=member_dispatch_mounted,
                 served_model=served_model,
                 native_documents=native_documents,
+                loads_project_memory=loads_project_memory,
             )
         if session_ctx:
             # Scrub forgeable boundary markers from the UNTRUSTED content in
@@ -490,12 +606,17 @@ def build_message(
                 (rb for rb in ctx._CRITICAL_RULES_VARIANTS if session_ctx.startswith(rb)),
                 None,
             )
+            # The genuine [TOOL NAMES] block sits in this tail too, and its
+            # markers are in the scrub set, so it is kept by its exact text.
+            _tool_names_block = _tool_names.tool_names_block(provider_type)
             if _rules_prefix is not None:
                 session_ctx = _rules_prefix + _markers._neutralize_context_payload(
-                    session_ctx[len(_rules_prefix) :]
+                    session_ctx[len(_rules_prefix) :], keep=_tool_names_block
                 )
             else:
-                session_ctx = _markers._neutralize_context_payload(session_ctx)
+                session_ctx = _markers._neutralize_context_payload(
+                    session_ctx, keep=_tool_names_block
+                )
             if slim_resume:
                 # Re-anchor the critical rules (UI output contracts): they sit
                 # deep in, and may be compacted out of, the restored transcript,
@@ -530,18 +651,20 @@ def build_message(
                             "copy in the restored history above.]\n"
                             + ctx._neutralize_structural_markers(_member_section)
                         )
+                # Names no place for the session start: an engine that holds the
+                # agent prompt as its own never had it in the history, and a head
+                # re-send puts it before this note.
                 parts.append(
-                    "[SESSION RESUMED — the agent system prompt, memory and "
-                    "skills index were injected at the original session start "
-                    "and sit in the restored conversation history above, which "
-                    "may have been compacted. The critical rules and date/identity "
-                    "follow, and the standing lessons and steering, when there "
-                    "are any, are re-sent after them.]\n"
-                    + _resume_rules
-                    + session_ctx
-                    + _resume_member
+                    "[SESSION RESUMED — this conversation continues from its "
+                    "stored history, which may have been compacted. What this "
+                    "session was given when it started (the agent system prompt, "
+                    "and memory and the skills index where this session carries "
+                    "them) is not repeated, except what this message carries "
+                    "again. The critical rules and date/identity follow, and the owner's "
+                    "preferences, standing lessons and steering, when there are "
+                    "any, are re-sent after them.]\n" + _resume_rules + session_ctx + _resume_member
                 )
-                # Lessons and steering carry rules the user set, and a compacted
+                # Preferences, lessons and steering carry rules the user set, and a compacted
                 # restored transcript may have lost them: re-send them under the
                 # post-compaction gates, which keep them out of minimal turns.
                 # The post-compaction parts carry both when they are re-sent.
@@ -646,7 +769,12 @@ def build_message(
         if not reinject_on_resume and ctx._response_preferences_apply(
             session_key or "", runtime_source
         ):
-            _prefs = ctx._build_response_preferences_section(ctx.KiroCrewConfig.load())
+            _prefs = ctx._build_response_preferences_section(
+                _load_memo().memoized(
+                    "context.turn_response_preferences", ctx.KiroCrewConfig.load, lambda c: c
+                ),
+                soul_voice=_soul_voice(),
+            )
             if _prefs:
                 parts.append(_prefs)
 
@@ -667,8 +795,11 @@ def build_message(
     # The stable session key describes conversation identity, not
     # necessarily the interface carrying this turn: refresh the runtime on
     # every follow-up from trusted dispatcher metadata.
+    _runtime_line = ""
     if not is_new_session and runtime_source:
-        parts.extend(_sections.runtime_refresh_blocks(session_key or "", runtime_source))
+        _runtime_blocks = _sections.runtime_refresh_blocks(session_key or "", runtime_source)
+        _runtime_line = _runtime_blocks[0]
+        parts.extend(_runtime_blocks)
 
     # A live model switch keeps the conversation, so the session-start
     # [ACTIVE MODEL] fact goes stale; every follow-up names the model serving
@@ -686,9 +817,48 @@ def build_message(
         and not needs_reinjection
         and ctx._response_preferences_apply(session_key or "", runtime_source)
     ):
-        _lang = _sections.reply_language_refresh(ctx.KiroCrewConfig.load())
+        _lang = _sections.reply_language_refresh(
+            _load_memo().memoized(
+                "context.turn_reply_language", ctx.KiroCrewConfig.load, lambda c: c
+            )
+        )
         if _lang:
             parts.append(_lang)
+
+    # A full session start re-sends none of the session-start parts below, yet a
+    # context rebuild (a context-cap trim) starts one under the same session key,
+    # so the set it pinned goes here. A brand-new session has none.
+    if (
+        is_new_session
+        and not minimal_context
+        and _member_turn.lifecycle is not ctx.MemberLifecycle.SLIM_RESUME
+    ):
+        _pinned = _turn.pinned_memory_part(
+            session_key=session_key, blocks_reads=blocks_reads, context_groups=store_groups
+        )
+        if _pinned:
+            parts.append(_pinned)
+
+    # A follow-up turn's pinned-memory intro and upkeep reminder, each at most once.
+    # A slim resume is a new session that re-sends no agent prompt, so it gets them too.
+    if not is_new_session or _member_turn.lifecycle is ctx.MemberLifecycle.SLIM_RESUME:
+        parts.extend(
+            _turn.pinned_upkeep_parts(
+                session_key=session_key,
+                needs_reinjection=needs_reinjection,
+                blocks_reads=blocks_reads,
+                minimal_context=minimal_context,
+            )
+        )
+
+    # Whether this turn may carry pinned memory, for a backend that compacts
+    # mid-turn; a turn that re-sends session start carries it there.
+    _turn.note_reminders_gate(
+        session_key=session_key,
+        blocks_reads=blocks_reads,
+        minimal_context=minimal_context,
+        context_groups=store_groups,
+    )
 
     # Post-compaction re-injection: the skills index was lost when the
     # session-start context was compacted. Re-inject it so the model can
@@ -699,6 +869,10 @@ def build_message(
     # mapping excludes and an unmapped custom agent cannot receive a block
     # its session-start context never contained.
     if (not is_new_session or reinject_on_resume) and needs_reinjection:
+        if not minimal_context:
+            # The notice naming what the caller withheld went with the session start
+            # too. The caller's own groups: the notice is about its choice alone.
+            parts.append(ctx._build_context_scope_section(context_groups))
         parts.extend(
             _turn.post_compaction_parts(
                 self,
@@ -722,6 +896,7 @@ def build_message(
                 provider_type=provider_type,
                 context_provider=context_provider,
                 native_launch_sources=native_launch_sources,
+                soul_voice=_soul_voice(),
                 # The user's own text (or a transform hook's output), never a
                 # dispatcher prefix, ranks the lessons -- as on the per-message path.
                 query_text=(
@@ -860,14 +1035,30 @@ def build_message(
             request_prefix_context=request_prefix_context,
         )
     )
-    # The MCP servers this session cannot use yet, so the model says a server is
-    # still starting (and waits for it) instead of saying it does not exist.
+    # The MCP servers this session cannot use yet, so the model waits for a server
+    # that is still starting instead of saying it does not exist.
     if not minimal_context and (
         _mcp_block := _mcp_servers.turn_block(
             self, session_key, rebuilt=is_new_session or needs_reinjection
         )
     ):
         parts.append(_mcp_block)
+    # What works for AWS in this chat, once per context window, so the model does
+    # not reach for a profile flag after a failed lookup.
+    if not minimal_context and (
+        _aws_block := _aws_access.turn_block(
+            self, session_key, agent, rebuilt=is_new_session or needs_reinjection
+        )
+    ):
+        parts.append(_aws_block)
+    # A conductor's worker's MCP servers, so it dispatches instead of saying it
+    # lacks one. Once per window and again when the names change.
+    if not minimal_context and (
+        _worker_block := _worker_mcp.turn_block(
+            self, session_key, agent, member, rebuilt=is_new_session or needs_reinjection
+        )
+    ):
+        parts.append(_worker_block)
 
     # Reset the per-session skill-body record on any turn that owns the one-shot
     # window-rebuild flag (fresh session or first turn after a compaction), match
@@ -892,7 +1083,11 @@ def build_message(
     # means the person wrote nothing this turn, so Kiro Crew's own words
     # ("do NOT restart from scratch") cannot load a skill.
     trigger_text = text if skill_trigger_text is None else skill_trigger_text
-    if not is_custom and not minimal_context and trigger_text:
+    from kiro_crew import worker_trigger_skills
+
+    # A worker's conductor-chosen list turns matching on for it, over those keys only.
+    listed = worker_trigger_skills.listed_for(agent, trigger_skills)
+    if (not is_custom or listed is not None) and not minimal_context and trigger_text:
         # A skill for a feature the backend did not mount describes tools the turn
         # cannot call. Same per-session reading as the prompt's Computer Use block.
         # A fresh session re-takes it here, since a prompt without the block's
@@ -912,10 +1107,7 @@ def build_message(
         # `build_message` runs only under `run_in_embed_pool`, so the captured
         # loop runs only the `decide` await.
         def select() -> list[str] | None:
-            from kiro_crew.decisions.points import (
-                HISTORY_ROLES,
-                MAX_HISTORY_MESSAGES,
-            )
+            from kiro_crew.decisions.points import HISTORY_ROLES, MAX_HISTORY_MESSAGES
             from kiro_crew.decisions.points.skills_select import selected_skills
 
             def prior_turns() -> list[dict]:
@@ -941,15 +1133,29 @@ def build_message(
                 loop=self._decisions_loop,
                 history_source=prior_turns,
                 unusable=unusable,
+                only=listed,
             )
 
-        triggered = self.skills.get_triggered_skills(
-            trigger_text, project_dir=project, select=select, unusable=unusable
-        )
         # The agent's spec is found where its template lives (template_dir for
         # a sub-agent with no project); its mapping only narrows the triggered
         # set, which, like scoped_skills, reads from *project* alone.
         template_root = project or template_dir
+        if listed is not None:
+            # The list lives on a line the worker can write, so it is held to the
+            # session's own scope, as skill_search reads it, before the match and
+            # its audit row.
+            listed = worker_trigger_skills.in_session_scope(
+                self.skills,
+                listed,
+                session_key=session_key or "",
+                agent=agent or "",
+                project_dir=project,
+                scope_root=template_root,
+                provider_type=provider_type,
+            )
+        triggered = self.skills.get_triggered_skills(
+            trigger_text, project_dir=project, select=select, unusable=unusable, only=listed
+        )
         mapped: list[str] = []
         if triggered:
             from kiro_crew.agent_discovery import SkillScopeResolutionError
@@ -1119,6 +1325,7 @@ def build_message(
         agent=agent,
         minimal_context=minimal_context,
         producer_is_user_facing=directive_user_origin,
+        conductor_thread=conductor_thread,
     )
 
     # A warm session (or a cold ``session/load`` resume) carries prior context
@@ -1153,6 +1360,13 @@ def build_message(
             parts.append(
                 f"[CURRENT USER] {ctx._neutralize_structural_markers(user_display_name)}\n"
             )
+        if shared_crew:
+            # One memory serves everyone on a Shared Crew, so a stored name, email
+            # or role may be another person's. Said on every turn: the person
+            # typing can change inside one session.
+            from kiro_crew.shared_crew.speaker import TURN_NOTE
+
+            parts.append(TURN_NOTE)
         # This is the sole minting point for reply-format authority. Scrub
         # the JOINED already-assembled prefix unconditionally, so
         # non-interactive automation and markers split across adjacent
@@ -1166,8 +1380,13 @@ def build_message(
     # The current turn: a transform hook's output or the user's text, with quick
     # prompts expanded and forged boundaries scrubbed. Where the user's own text
     # lands is resolved there too, because only that step sees every transform.
-    _turn_neutralized, _user_bounds = _turn.user_turn(
-        text, hook_result, user_text_range, quick_prompts=quick_prompts
+    _turn_neutralized, _user_bounds, _user_source_bounds = _turn.user_turn(
+        text,
+        hook_result,
+        user_text_range,
+        quick_prompts=quick_prompts,
+        sender_tags=sender_tags,
+        sender_tags_from=sender_tags_from,
     )
     _turn_part_index = len(parts)
     if _user_bounds is not None:
@@ -1178,37 +1397,38 @@ def build_message(
 
     # Widget instructions live in the bundled `widgets` skill.
 
-    final = "".join(parts).translate(ctx._MULTIBYTE_TABLE)
+    # str.translate is per-character, so it distributes over concatenation: the
+    # prefix (everything before the turn) is folded once, `final` is that fold
+    # plus the fold of the rest, and the folded prefix's length IS the turn's
+    # offset in `final`. That makes the reported span exact even though the
+    # fold changes lengths (em dash -> "--", "..." etc.).
+    _folded_prefix = "".join(parts[:_turn_part_index]).translate(ctx._MULTIBYTE_TABLE)
+    final = _folded_prefix + "".join(parts[_turn_part_index:]).translate(ctx._MULTIBYTE_TABLE)
     measured_span = (0, 0)
     if _user_bounds is not None and _user_part_index is not None:
-        # str.translate is per-character, so it distributes over
-        # concatenation: the translated length of everything before the turn
-        # IS the turn's offset in `final`. That makes the reported span exact
-        # even though the fold changes lengths (em dash -> "--", "..." etc.).
-        head = len("".join(parts[:_user_part_index]).translate(ctx._MULTIBYTE_TABLE))
+        # The user's part is the turn part (both are `len(parts)` at the same step).
+        head = len(_folded_prefix)
         seg = parts[_user_part_index]
         start = head + len(seg[: _user_bounds[0]].translate(ctx._MULTIBYTE_TABLE))
         end = head + len(seg[: _user_bounds[1]].translate(ctx._MULTIBYTE_TABLE))
         measured_span = (start, end)
         if report_user_span and user_span_out is not None:
             user_span_out.extend(measured_span)
-    # Provenance for the prompt builder: only the user's own text may be upgraded
-    # into extra content blocks (kiro_crew.prompt_segments). Without measured
-    # bounds the whole turn part is the user's, as a channel's turn is.
-    _turn_start = len("".join(parts[:_turn_part_index]).translate(ctx._MULTIBYTE_TABLE))
-    _turn_end = _turn_start + len(parts[_turn_part_index].translate(ctx._MULTIBYTE_TABLE))
-    if _user_bounds is not None and _user_part_index is not None:
-        _seg_start, _seg_end = measured_span
-        if _seg_start == _seg_end:
-            # Nothing attributable was typed: an @prompt body or a quick-prompt
-            # expansion stands where the typed text was, and is the request. The
-            # envelope the caller prefixed to the turn stays injected.
-            _seg_end = _turn_end
-    else:
-        _seg_start, _seg_end = _turn_start, _turn_end
+    # Provenance for the prompt builder: only the user's own request may be
+    # upgraded into extra content blocks (kiro_crew.prompt_segments). The
+    # request bounds can differ from typed-text attribution after a quick-prompt
+    # replacement, and can be empty for an unmappable hook rewrite.
+    _turn_start = len(_folded_prefix)
+    _turn_part = parts[_turn_part_index]
+    _source_start = _turn_start + len(
+        _turn_part[: _user_source_bounds[0]].translate(ctx._MULTIBYTE_TABLE)
+    )
+    _source_end = _turn_start + len(
+        _turn_part[: _user_source_bounds[1]].translate(ctx._MULTIBYTE_TABLE)
+    )
     from kiro_crew import prompt_segments as _prompt_segments
 
-    final = _prompt_segments.around(final, _seg_start, _seg_end)
+    final = _prompt_segments.around(final, _source_start, _source_end)
     try:
         if minimal_context:
             meter_lifecycle = "minimal"
@@ -1253,20 +1473,26 @@ def build_message(
                 agent,
                 _private_template,
                 provider_type,
-                context_provider.served_model,
+                # Both are unknown until the backend answers the first turn; that
+                # answer is not a change, only a later switch is.
+                delivery.settled("served_model", context_provider.served_model),
                 mode,
                 blocks_reads,
                 None if store_groups is None else sorted(store_groups),
                 minimal_context,
-                model_window,
+                delivery.settled("model_window", model_window),
                 ctx._agent_includes_crew_context(agent),
             ),
             force=lifecycle is not ctx.MemberLifecycle.WARM,
             incarnation=context_provider.context_incarnation,
             native_envelope=(
-                _native_envelopes[0].translate(ctx._MULTIBYTE_TABLE) if native_documents else None
+                _native_envelopes[0].translate(ctx._MULTIBYTE_TABLE) if essentials_native else None
             ),
+            # The briefing changes far more often than the rest; acknowledged
+            # apart, an edit re-sends it alone.
+            volatile=_briefing[0].translate(ctx._MULTIBYTE_TABLE) if _briefing else "",
         )
+    _bound_slots: set[str] = set()
     if (
         delivery is not None
         and context_provider is not None
@@ -1283,23 +1509,50 @@ def build_message(
         # anything the delivery knows can drop it (a start, a clear, a
         # compaction, an agent switch, a cancel, a failed turn, another
         # conversation). It has its own slot, beside a member's essentials, so a
-        # member turn is sent it once per conversation too.
+        # member turn is sent it once per conversation too. The [RUNTIME] and
+        # [PROJECT] lines name this turn's surface and project; each is bound in
+        # its own slot the same way, so a changed line has another digest and
+        # goes out.
+        _once_lines = (
+            (RULES_SLOT, _rules_block),
+            (RUNTIME_SLOT, _runtime_line),
+            (
+                PROJECT_SLOT,
+                _turn.project_line(
+                    project=project, context_groups=context_groups, session_key=session_key
+                ),
+            ),
+        )
         try:
-            delivery.bind(
-                _rules_block.translate(ctx._MULTIBYTE_TABLE),
-                scope=("reply-format-rules", session_key),
-                incarnation=context_provider.context_incarnation,
-                # The one event the delivery cannot see: a compaction in a turn
-                # the agent started on its own. That turn is read with
-                # ``stream_unsolicited``, which sends no prompt and so passes no
-                # delivery stream; its compaction reaches only the session's
-                # re-injection flag. The flag is also set for compactions the
-                # delivery did see, where it finds nothing left to void.
-                force=needs_reinjection,
-                slot=RULES_SLOT,
-            )
+            _incarnation = context_provider.context_incarnation
+            for _slot, _line in _once_lines:
+                if _line:
+                    delivery.bind(
+                        _line.translate(ctx._MULTIBYTE_TABLE),
+                        scope=(_slot, session_key),
+                        incarnation=_incarnation,
+                        # The one event the delivery cannot see: a compaction in a
+                        # turn the agent started on its own. That turn is read with
+                        # ``stream_unsolicited``, which sends no prompt and so
+                        # passes no delivery stream; its compaction reaches only
+                        # the session's re-injection flag. The flag is also set for
+                        # compactions the delivery did see, where it finds nothing
+                        # left to void.
+                        force=needs_reinjection,
+                        slot=_slot,
+                    )
+                    _bound_slots.add(_slot)
         except Exception:  # noqa: BLE001 - a saving must never fail the build
             # Nothing was bound (the provider could not name its conversation),
-            # so the block this message carries goes out as it is.
-            logger.debug("Reply-format rules not bound to the delivery", exc_info=True)
+            # so the blocks this message carries go out as they are.
+            logger.debug("Send-once blocks not bound to the delivery", exc_info=True)
+    if delivery is not None:
+        # A line this build did not bind goes out as built, never stripped by an
+        # earlier build's candidate (a turn that is not interactive, say).
+        delivery.withdraw(*({RUNTIME_SLOT, PROJECT_SLOT} - _bound_slots))
+    # Lessons served with no receipt to name them (no collection, or an incognito
+    # one) stamp the store, so Dreaming does not read their use as non-use.
+    from kiro_crew import injection_receipts
+
+    injection_receipts.note_served_without_receipt(memory_store)
     return final, hook_result

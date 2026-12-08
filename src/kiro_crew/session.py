@@ -610,6 +610,7 @@ class SessionManager:
     _parent_runtime_kwargs = _claims._parent_runtime_kwargs
     parent_work_scratch_dir = _claims.parent_work_scratch_dir
     is_session_sharing_eligible = _claims.is_session_sharing_eligible
+    session_sharing_refusal = _claims.session_sharing_refusal
     aws_profile_split_possible = _claims.aws_profile_split_possible
     project_aws_profile = _claims.project_aws_profile
     aws_profile_differs_from_parent = _claims.aws_profile_differs_from_parent
@@ -617,6 +618,7 @@ class SessionManager:
     _append_companion_runtime_rows = _claims._append_companion_runtime_rows
     get_or_create = _claims.get_or_create
     ending_key = _claims.ending_key
+    send_refusal = _claims.send_refusal
     allocation_requested_model = _claims.allocation_requested_model
     fresh_start_unclaimed = _claims.fresh_start_unclaimed
     rearm_first_turn = _claims.rearm_first_turn
@@ -652,6 +654,7 @@ class SessionManager:
     is_busy = _claims.is_busy
     touch = _claims.touch
     enqueue = _claims.enqueue
+    has_queued = _claims.has_queued
     dequeue = _claims.dequeue
     cancel_queued = _claims.cancel_queued
     is_cancelled = _claims.is_cancelled
@@ -748,10 +751,14 @@ class SessionManager:
     # -- Channel links, mirrors and origins (session_parts.links).
     set_slack_link = _links.set_slack_link
     get_slack_link = _links.get_slack_link
+    stage_slack_link = _links.stage_slack_link
+    commit_slack_link = _links.commit_slack_link
+    drop_slack_link_claim = _links.drop_slack_link_claim
     clear_slack_link = _links.clear_slack_link
     set_slack_paused = _links.set_slack_paused
     is_slack_paused = _links.is_slack_paused
     get_session_for_thread = _links.get_session_for_thread
+    slack_thread_owners = _links.slack_thread_owners
     channel_key_for_stem = _links.channel_key_for_stem
     set_mirror_link = _links.set_mirror_link
     get_mirror_link = _links.get_mirror_link
@@ -796,6 +803,7 @@ class SessionManager:
     teardown_scope = _teardown.teardown_scope
     tearing_down = _teardown.tearing_down
     set_child_teardown_handler = _teardown.set_child_teardown_handler
+    shared_session_keys_on_pid = _teardown.shared_session_keys_on_pid
     set_recycle_callback = _teardown.set_recycle_callback
     _fire_recycle_callback = _teardown._fire_recycle_callback
     remove = _teardown.remove
@@ -906,7 +914,7 @@ class SessionManager:
         self._injection_probe: "Callable[[str], bool] | None" = None
         # Installed by the dashboard (set_idle_compaction_probe); None means no
         # chat can be shown idle, so no idle compaction runs.
-        self._idle_compaction_probe: "Callable[[str], str | None] | None" = None
+        self._idle_compaction_probe: "Callable[[str, float | None], str | None] | None" = None
         # Both cold-start widths are restart settings. Built on the gateway boot
         # path and the event loop, so "auto" is sized from the cached host
         # reading only (the floors until it exists); widen_cold_start_queues
@@ -960,6 +968,11 @@ class SessionManager:
         # surface that can reach the user (a dashboard notification, a Slack DM)
         # decides what to do with it. Args: (session_key, parked_secs).
         self.on_stuck_turn: Callable[[str, float], None] | None = None
+        # Fired by the idle sweep after it reset a session on the idle clock
+        # (not an orphan reap). The same kind of seam as ``on_stuck_turn``: the
+        # dashboard checks the chat for a message whose turn never took the
+        # session. Args: (session_key,).
+        self.on_idle_expired: Callable[[str], None] | None = None
         # Fired once per turn by the RSS tick for a session over the ceiling whose
         # memory is held by processes outside its runtime's tree. Args: (key, notice).
         self.on_leftover_memory: Callable[[str, str], None] | None = None

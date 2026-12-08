@@ -13,6 +13,9 @@ import SharedCrewsCards from './SharedCrewsCards'
 import { renderWithProviders } from '../test/helpers'
 import { KIRO_SIGN_IN_PATH } from '../pages/developer/kiroSignInLink'
 
+vi.mock('../lib/embedded', () => ({ isEmbeddedPane: vi.fn(() => false) }))
+import { isEmbeddedPane } from '../lib/embedded'
+
 const crew = (over: Partial<RelayCrewEntry>): RelayCrewEntry => ({
   endpointId: 'ep-1',
   name: 'Platform team',
@@ -31,6 +34,8 @@ function withBridge(open = vi.fn(async (_id: string) => ({ ok: true }))) {
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  vi.useRealTimers()
+  vi.mocked(isEmbeddedPane).mockReturnValue(false)
   delete (window as { relayCrewAPI?: unknown }).relayCrewAPI
 })
 
@@ -48,7 +53,7 @@ describe('SharedCrewsCards account line', () => {
     [{ accountType: 'BuilderId' }, 'Signed in with Builder ID'],
     [{ accountType: 'IamIdentityCenter', startUrl: PORTAL }, 'Signed in with IAM Identity Center · example-portal.awsapps.example.test'],
     [{ accountType: 'SocialGoogle' }, 'Signed in with Google'],
-    [{ accountType: 'ExternalIdP' }, 'Signed in with Company SSO'],
+    [{ accountType: 'ExternalIdP' }, 'Signed in with Work account'],
   ])('names the account %j the list was read for', async (account, text) => {
     expect(await accountLine(account)).toBe(text)
   })
@@ -81,6 +86,31 @@ describe('SharedCrewsCards', () => {
     // The 404 is in the query, so the hook has given its final answer.
     await waitFor(() => expect(queryClient.getQueryState(RELAY_VIEWER_CREWS_KEY)?.status).toBe('error'))
     expect(container).toBeEmptyDOMElement()
+  })
+
+  it('reads nothing inside an embedded pane, like the other mounts of the list', async () => {
+    vi.mocked(isEmbeddedPane).mockReturnValue(true)
+    const spy = vi.spyOn(api, 'relayViewerCrews').mockResolvedValue({ crews: [crew({})] })
+    const { container } = renderWithProviders(<SharedCrewsCards />)
+    await act(async () => { await Promise.resolve() })
+    expect(spy).not.toHaveBeenCalled()
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it('reads a list with an offline Crew every 15 s only once a Crew was opened from here', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    withBridge()
+    const spy = vi.spyOn(api, 'relayViewerCrews').mockResolvedValue({
+      crews: [crew({}), crew({ endpointId: 'ep-2', name: 'Off box', relayConnectionStatus: 'DISCONNECTED' })],
+    })
+    renderWithProviders(<SharedCrewsCards />)
+    await screen.findAllByTestId('shared-crew-row')
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+    expect(spy).toHaveBeenCalledTimes(1)
+    const u = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    await u.click(screen.getByRole('button', { name: 'Open Platform team' }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+    expect(spy).toHaveBeenCalledTimes(2)
   })
 
   it('lists each Crew with its type and opens it through the bridge', async () => {

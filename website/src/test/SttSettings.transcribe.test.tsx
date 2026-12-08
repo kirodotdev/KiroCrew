@@ -203,6 +203,22 @@ describe('SttSettings provider-aware install surface', () => {
     await act(async () => { finish() })
   })
 
+  it('gives the restart button a resting fill and a strong edge on the install box tint', async () => {
+    mount({
+      provider: 'transcribe',
+      prereqs: ["/opt/kirocrew/bin/python -m pip install 'boto3>=1.34,<2' 'amazon-transcribe>=0.6,<1'"],
+    })
+    await loaded()
+    const restart = screen.getByTestId('stt-restart-gateway')
+    expect(restart).toHaveClass('bg-bg-elevated', 'border-border-strong')
+    expect(restart).not.toHaveClass('bg-transparent')
+    expect(restart).not.toHaveClass('border-border')
+    // The armed step keeps its own warn fill.
+    fireEvent.click(restart)
+    expect(screen.getByTestId('stt-restart-gateway')).toHaveClass('!bg-[var(--warn)]')
+    expect(screen.getByTestId('stt-restart-gateway')).not.toHaveClass('bg-bg-elevated')
+  })
+
   it('a restart refused after its 200 re-enables the button and shows why (#35351)', async () => {
     mockApi.restartGateway.mockResolvedValue({ ok: true, status: 'restarting' })
     mount({

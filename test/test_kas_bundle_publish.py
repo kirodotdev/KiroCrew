@@ -472,3 +472,97 @@ class TestPublishThenInstall:
                     manifest, source=str(release), root=tmp_path / "root",
                     system="Linux", machine="x86_64",
                 )  # fmt: skip
+
+
+_CDN = "https://kas.example.test"
+_412 = "An error occurred (PreconditionFailed) when calling the PutObject operation: At least one of the pre-conditions you specified did not hold"
+
+
+class TestUploadNeverOverwrites:
+    """``--s3`` writes each release file once: a conditional put, and a 412 is
+    success only when the published bytes are this run's bytes."""
+
+    @pytest.fixture
+    def release(self, tmp_path) -> Path:
+        d = tmp_path / "out" / "kas" / "1.2.3"
+        d.mkdir(parents=True)
+        (d / "manifest.json").write_bytes(b'{"version": "1.2.3"}\n')
+        (d / "kas-linux-x64.tar.xz").write_bytes(b"engine")
+        (d / "kas-linux-x64.tar.xz.src-sha256").write_text("bookkeeping\n")
+        return d
+
+    @staticmethod
+    def _aws(monkeypatch, *, rc: int, stderr: str = "") -> list[list[str]]:
+        calls: list[list[str]] = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            return pub.subprocess.CompletedProcess(cmd, rc, stdout="", stderr=stderr)
+
+        monkeypatch.setattr(pub.subprocess, "run", run)
+        return calls
+
+    @staticmethod
+    def _cdn(monkeypatch, published: dict[str, bytes]) -> list[str]:
+        urls: list[str] = []
+
+        def urlopen(url, timeout=None):
+            urls.append(url)
+            return io.BytesIO(published[url])
+
+        monkeypatch.setattr(pub.urllib.request, "urlopen", urlopen)
+        return urls
+
+    def _upload(self, release: Path) -> None:
+        pub.upload(release.parents[1], "1.2.3", "s3://bucket/pre", cdn_base=_CDN, dry_run=False)
+
+    def test_each_file_is_a_conditional_put_never_a_plain_copy(self, release, monkeypatch):
+        calls = self._aws(monkeypatch, rc=0)
+        self._upload(release)
+        assert [c[c.index("--key") + 1] for c in calls] == [
+            "pre/kas/1.2.3/kas-linux-x64.tar.xz",
+            "pre/kas/1.2.3/manifest.json",
+        ]
+        for cmd in calls:
+            assert cmd[:3] == ["aws", "s3api", "put-object"]
+            assert cmd[cmd.index("--bucket") + 1] == "bucket"
+            assert cmd[cmd.index("--if-none-match") + 1] == "*"
+
+    def test_a_412_on_identical_bytes_keeps_the_object_and_succeeds(
+        self, release, monkeypatch, capsys
+    ):
+        calls = self._aws(monkeypatch, rc=254, stderr=_412)
+        urls = self._cdn(
+            monkeypatch,
+            {
+                f"{_CDN}/pre/kas/1.2.3/kas-linux-x64.tar.xz": b"engine",
+                f"{_CDN}/pre/kas/1.2.3/manifest.json": b'{"version": "1.2.3"}\n',
+            },
+        )
+        self._upload(release)
+        assert len(calls) == 2 and all("--if-none-match" in c for c in calls)
+        assert len(urls) == 2
+        assert "identical bytes" in capsys.readouterr().out
+
+    def test_a_412_on_different_bytes_is_a_hard_failure(self, release, monkeypatch):
+        calls = self._aws(monkeypatch, rc=254, stderr=_412)
+        self._cdn(monkeypatch, {f"{_CDN}/pre/kas/1.2.3/kas-linux-x64.tar.xz": b"other engine"})
+        with pytest.raises(SystemExit, match="DIFFERENT bytes.*new --version"):
+            self._upload(release)
+        assert len(calls) == 1  # stops at the first mismatch; nothing after it is written
+
+    def test_any_other_put_error_fails_without_reading_the_cdn(self, release, monkeypatch):
+        self._aws(monkeypatch, rc=255, stderr="An error occurred (AccessDenied)")
+        urls = self._cdn(monkeypatch, {})
+        with pytest.raises(SystemExit, match="kas-linux-x64.tar.xz"):
+            self._upload(release)
+        assert urls == []
+
+    def test_s3_needs_an_https_cdn_base_to_verify_against(self, tmp_path, monkeypatch):
+        base = ["kas_bundle_publish.py", "--kas-dir", str(tmp_path), "--version", "1.2.3"]
+        base += ["--node-version", _NODE, "--out", str(tmp_path / "out"), "--s3", "s3://b"]
+        for extra in ([], ["--cdn-base", "http://kas.example.test"]):
+            monkeypatch.setattr(sys, "argv", base + extra)
+            with pytest.raises(SystemExit) as err:
+                pub.main()
+            assert err.value.code == 2

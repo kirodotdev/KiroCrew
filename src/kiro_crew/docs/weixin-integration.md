@@ -72,6 +72,19 @@ compacts on its own.
   "typing…" indicator runs for the duration.
 - **Markdown is preserved** — iLink clients render it. Replies longer than 4000
   characters split at paragraph/code-fence boundaries.
+- **Pictures in a reply arrive as pictures.** A reply that embeds a local image
+  (`![chart](/abs/path.png)`) from the session's folder or its scratch folder
+  sends the text first, then each image (up to 10 per reply, 10 MB each and 64 MB
+  in total) as its own WeChat picture. A picture that cannot be sent is listed by
+  path instead. An incognito or temporary conversation keeps printing the path
+  and is not saved to the dashboard's chat history.
+- **`file_send` delivers into the chat.** An image up to 10 MB arrives as a
+  picture and any other file as a WeChat file under its name; a description
+  follows as a text message.
+- **Dashboard turns reach the chat too.** As on the other channels, a turn taken
+  from the dashboard on a WeChat conversation's session is sent to that chat:
+  the message typed in the dashboard and the reply. The session's **Pause
+  replies** row in the dashboard stops it.
 - **Tool calls and reasoning are not echoed** to the chat (they would each become
   a separate bubble).
 - **No approval buttons.** iLink has no interactive controls, so the channel runs
@@ -80,7 +93,9 @@ compacts on its own.
 - **Not an owner-DM target.** The peer list is learned from inbound traffic, so
   "the owner" cannot be resolved to a known person here. Rather than risk
   delivering to whoever last messaged the bot, this channel is excluded from
-  owner-DM routing: a `send_message` aimed at it will not arrive.
+  owner-DM routing: a `send_message` aimed at it will not arrive. The
+  conversation route (`channel_type`) from a WeChat conversation's own session
+  does reach that chat.
 
 ## Settings reference
 
@@ -106,10 +121,11 @@ credential store) and overrides `weixin.token`.
 |---|---|
 | Status stuck on "Signed in — restart to connect" | Restart the gateway; credentials are read once at boot |
 | `errcode -14` in the log | Session expired — re-run the QR sign-in |
-| `errcode -2` | iLink rate limit; the poller backs off automatically |
+| `errcode -2` | On the poller it is the iLink rate limit, and the poller backs off automatically. On a send it is a rate limit, the per-inbound send allowance used up (errmsg `prepare failed`), or a stale context token, which ages out about a day after the user last messaged the bot. A send that carried the token is retried once without it, and the log line shows iLink's `errmsg`. If it still fails, have the user send the bot one message in WeChat |
 | Bot ignores DMs | Check `dm_policy` — under `allowlist` the sender must be listed |
 | Group messages ignored | Expected: iLink bot identities do not receive group events |
 | An image, voice note or file isn't read | The message arrived but the file was skipped — the security event log (`~/.kiro/crew/security_events.jsonl`) has a `weixin.attachment_skip` event with the file name and the reason. Video is never read; send a screenshot instead |
+| Cannot sign in or connect from a host that needs a forward proxy | Set `HTTPS_PROXY` in the gateway's environment, or a proxy in the OS proxy settings (macOS System Settings, Windows), which is used when no proxy variable is set; the QR sign-in, the long-poll and replies go through it, as do images and files in both directions, and a host in `NO_PROXY` is reached directly |
 | Startup error about `aiohttp` | `aiohttp` is a core dependency, so the environment is broken; reinstall Kiro Crew |
 
 ## Related docs

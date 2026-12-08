@@ -8,32 +8,59 @@ plus the helpers they rely on (:func:`_build_export_zip`,
 
 Callers import these names from :mod:`kiro_crew.portability`, which re-exports them.
 The primitives shared with the import side (``_mc_dir``, ``_backup_sqlite``,
-``_walk_contained``, the session writer/planner, …) are read through that facade.
-``portability`` imports this module only at its very bottom, after those names are
-defined, so the dependency runs one way and the import cycle never closes.
+``_walk_contained``, the session writer/planner, …) are read through that facade when
+a builder runs (:func:`_facade`), never at import. The facade imports this module to
+re-export it, and this module imports nothing that imports the facade, so either one
+can be the first a process imports.
 """
 
 from __future__ import annotations
 
+import importlib
 import io
 import json
 import os
 import socket
+import sys
 import time
 import zipfile
 from collections.abc import Callable
 from pathlib import Path, PurePath
+from types import ModuleType
 from typing import Any, cast
 
 from kiro_crew import pinned_fs
-from kiro_crew import portability as _pf
+from kiro_crew.cron_service.store_location import component_source
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
-from kiro_crew.snapshot import EXPORT_MANIFEST_VERSION, _caller_name, is_product_tree_database
+from kiro_crew.snapshot import (
+    CRONS_ARCHIVE_FILE,
+    CRONS_HOME_FILE,
+    EXPORT_MANIFEST_VERSION,
+    _caller_name,
+    is_product_tree_database,
+)
 
-# Shared helpers are read as ``_pf.<name>`` at CALL time, never copied at import:
-# that keeps the import one-way, and keeps a
-# ``monkeypatch.setattr(portability, "<name>", ...)`` visible to this code.
+_FACADE = "kiro_crew.portability"
+
+
+def _facade() -> ModuleType:
+    """``kiro_crew.portability``, resolved when a builder runs: the builders' patch target.
+
+    Each builder binds it as ``_pf`` and reads the shared helpers as ``_pf.<name>``, so a
+    ``monkeypatch.setattr(portability, "<name>", ...)`` reaches this code as it reaches
+    the facade's own. Resolved per call, never at import: imported while this module
+    loads, the facade would, in a process that imports this module first, re-export this
+    module's names before they are defined; and a stored reference would go stale when a
+    test purges and re-imports the facade. :data:`sys.modules` answers first, because
+    ``importlib.import_module`` is an attribute a test can patch; the import answers only
+    in a process that imported this module and not yet the facade.
+    """
+    try:
+        return sys.modules[_FACADE]
+    except KeyError:
+        return importlib.import_module(_FACADE)
+
 
 #: The stem-order type the planner hands the writer; the same alias as
 #: ``portability._SessionOrder``, repeated here for the annotations below.
@@ -69,13 +96,14 @@ def create_export_zip(
 
     *include_agent_templates* adds the agent templates the crews name, and the ones
     those name in turn (:func:`bundled_agent_templates`), under ``agents/`` with every
-    MCP server ``env`` and ``headers`` value replaced by a placeholder. The manifest
-    then lists them in ``agent_templates``. Off by default; with it off the archive is
-    unchanged. A memory-only export carries none.
+    MCP server ``env``, ``headers`` and ``oauth.clientSecret`` value replaced by a
+    placeholder. The manifest then lists them in ``agent_templates``. Off by default;
+    with it off the archive is unchanged. A memory-only export carries none.
     """
     if memory_only:
         include_sessions = False
         include_agent_templates = False
+    _pf = _facade()
     mc = _pf._mc_dir()
     ts = _pf.datetime.now(_pf.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     prefix = f"kirocrew-export-{ts}"
@@ -103,6 +131,7 @@ def _add_sqlite_member(zf: zipfile.ZipFile, src: Path, arcname: str) -> int:
     ``0600``. ``force_zip64`` because the size is not known when the local header goes
     out, like `_add_from_fd`.
     """
+    _pf = _facade()
     info = zipfile.ZipInfo(arcname, date_time=time.localtime(time.time())[:6])
     info.compress_type = zf.compression
     info.external_attr = 0o600 << 16
@@ -131,6 +160,7 @@ def _build_export_zip(
     (:func:`_plan_sessions`); the writer still judges each chat authoritatively.
     ``None`` lets :func:`_write_sessions` discover and sort the stems itself.
     """
+    _pf = _facade()
     mc = _pf._mc_dir()
     contents_summary: dict = {}
     # Core JSON/text files (none of them is memory)
@@ -141,7 +171,7 @@ def _build_export_zip(
             "config.json",
             *_pf._SETTINGS_DOCUMENTS,
             "hooks.json",
-            "crons.json",
+            CRONS_HOME_FILE,
             "notifications.jsonl",
             "folders.json",
             "project_dir",
@@ -149,10 +179,11 @@ def _build_export_zip(
         )
     )
     for fname in core_files:
-        src = mc / fname
+        src = mc / component_source(mc, fname)
         if src.is_file() and not src.is_symlink():
-            zf.write(str(src), f"{prefix}/{fname}")
-            contents_summary[fname] = src.stat().st_size
+            archived = CRONS_ARCHIVE_FILE if fname == CRONS_HOME_FILE else fname
+            zf.write(str(src), f"{prefix}/{archived}")
+            contents_summary[archived] = src.stat().st_size
 
     # The crewmate team list: one document in its own directory. Written by name like
     # the core files above -- the directory holds nothing else that rides (its lock
@@ -295,6 +326,7 @@ def _measure_nonsession_footprint(
     reparse-safe `_walk_contained`), so a workspace junction is skipped here too and
     is never resolved.
     """
+    _pf = _facade()
     mc = _pf._mc_dir()
     members = 0
     nbytes = 0
@@ -306,7 +338,7 @@ def _measure_nonsession_footprint(
             "config.json",
             *_pf._SETTINGS_DOCUMENTS,
             "hooks.json",
-            "crons.json",
+            CRONS_HOME_FILE,
             "notifications.jsonl",
             "folders.json",
             "project_dir",
@@ -314,7 +346,7 @@ def _measure_nonsession_footprint(
         )
     )
     for fname in core_files:
-        src = mc / fname
+        src = mc / component_source(mc, fname)
         if src.is_file() and not src.is_symlink():
             members += 1
             nbytes += src.stat().st_size
@@ -433,6 +465,7 @@ def plan_export(
     if memory_only:
         include_sessions = False
         include_agent_templates = False
+    _pf = _facade()
     mc = _pf._mc_dir()
     ts = _pf.datetime.now(_pf.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     prefix = f"kirocrew-export-{ts}"

@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from aiohttp import web
 
+from kiro_crew.dashboard.ws_close_log import CLOSE_SIDE_KEY
+
 #: How late past its deadline the PONG timer may run and still have given the peer
 #: its window. A healthy loop runs a timer within milliseconds; this is far above
 #: that and far below the window itself (15 s for a 30 s heartbeat).
@@ -41,4 +43,5 @@ class LagTolerantWebSocketResponse(web.WebSocketResponse):
                     now + self._pong_heartbeat, self._pong_not_received
                 )
                 return
+        self[CLOSE_SIDE_KEY] = "heartbeat"
         super()._pong_not_received()

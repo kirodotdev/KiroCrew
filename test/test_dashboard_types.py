@@ -27,7 +27,6 @@ from kiro_crew.crew_log.projection import (
     _TREE_FOLD_ROW_BYTES,
     FOLD_NAMES,
     INTERNAL_SLOT_PROJECTION_NAMES,
-    OWNER_SERVED_SLOT_PROJECTION,
     SESSION_FOLD_NAMES,
     SLOT_PROJECTION_NAMES,
     TREE_PROJECTION_NAMES,
@@ -315,10 +314,6 @@ class TestKeying:
         words = {dt.KEYED_BY_SESSION, dt.KEYED_BY_SLOT, dt.KEYED_BY_TREE}
         assert len(words) == 3
 
-    def test_only_the_owner_served_fold_is_marked_owner_served(self) -> None:
-        marked = {entry.name for entry in dt.catalog() if entry.owner_served}
-        assert marked == {OWNER_SERVED_SLOT_PROJECTION}
-
     def test_row_bytes_comes_from_the_folds_own_key_kind_table(self) -> None:
         """Each measured table answers for its own kind, and a fold in neither is None.
 
@@ -561,7 +556,6 @@ class TestDescribe:
         assert names == list(FOLD_NAMES)
         assert payload["unknown_type"] == dt.UNKNOWN_TYPE
         assert set(payload["field_types"]) == set(FIELD_TYPES)
-        assert payload["owner_served"] == OWNER_SERVED_SLOT_PROJECTION
         assert payload["session_keyed"] == list(SESSION_FOLD_NAMES)
         assert payload["slot_keyed"] == list(SLOT_PROJECTION_NAMES)
         dashboard = next(row for row in payload["types"] if row["name"] == DASHBOARD_FOLD_NAME)

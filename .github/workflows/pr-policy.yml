@@ -17,11 +17,14 @@ name: PR Policy
 # that only read. Keep it that way: a step that needs to write does not belong
 # in this job.
 #
-# None of the four is a `PR Readiness` lane. Readiness resolves its lanes by
-# workflow file (`issue-gate.yml|Issue Gate` and the rest, in pr-readiness.yml)
-# and none of these files was ever listed, so the fold changes nothing readiness
-# reads. The lanes that ARE readiness lanes (Issue Gate, Sensitive Change Review)
-# stay in their own files for exactly that reason.
+# Screenshot Evidence is the only one of the four that is a `PR Readiness`
+# lane: readiness lists this file as `pr-policy.yml|Screenshot Evidence`, and a
+# red run holds it only when the last step, "Report Screenshot Evidence to PR
+# Readiness", is red. PR Size, PR Scope and Cross-Platform Portability
+# still red this check without reaching readiness. A policy needs a report step
+# of its own because the jobs API answers `success` for a `continue-on-error`
+# step whatever its outcome, so the run's conclusion and the policy steps
+# themselves cannot tell readiness which policy failed.
 #
 # EVERY POLICY RUNS ON EVERY EVENT THIS WORKFLOW SUBSCRIBES TO. The check on the
 # pull request is one row, `PR Policy`, and a run REPLACES that row for its head
@@ -29,15 +32,16 @@ name: PR Policy
 # green whose `synchronize` run had a red policy -- a blocking verdict masked by
 # an unrelated event. So no step carries an event filter, and each run is a
 # complete verdict for the head it ran on. Each step has `continue-on-error:
-# true` so a red policy does not stop the others from reporting; the last step
-# reads every outcome, writes one `::error` annotation per red policy and fails
-# the job.
+# true` so a red policy does not stop the others from reporting; the verdict
+# step reads every outcome, writes one `::error` annotation per red policy and
+# fails the job.
 #
 # Why these four and not the rest of the single-job fan-out:
 # `internal-content-scan-gate.yml` and `macos-on-demand.yml` call reusable
 # workflows, which cannot be a step; `security-scope-review.yml` is a four-job
 # model lane; `dependency-review.yml` needs a write token (above);
-# `issue-gate.yml` and `sensitive-change-review.yml` are readiness lanes (above).
+# `issue-gate.yml` and `sensitive-change-review.yml` are readiness lanes whose
+# whole run is the verdict, which a step of this job would not be.
 #
 # -- PR Size (SHADOW) ---------------------------------------------------------
 # A pull request that touches very many files, or has stayed open a week, is the
@@ -48,9 +52,9 @@ name: PR Policy
 # `PR_SIZE_ENFORCED` in `.github/scripts/pr_size.py` is False, so today it never
 # fails: at the limit it prints a warning that says "this would be red". Enforcing
 # is a one-line change to that constant, plus a decision on how the red reaches the
-# one required status: enrolling `pr-policy.yml` in `pr-readiness.yml`'s lane list
-# enrolls every policy in this job, so either accept that or give PR Size a
-# check-run of its own first (docs/ci/ci-and-reviews.md). The owner override
+# one required status: readiness reads this job only through Screenshot Evidence's
+# report step, so PR Size needs a report step and a readiness reader of its own
+# (docs/ci/ci-and-reviews.md). The owner override
 # is a comment, `/pr-size approve: <reason>`, handled by `pr-size-override.yml`,
 # which records a bot comment with a hidden marker that this step reads back and
 # re-runs this workflow's run for that head. The script runs from the DEFAULT
@@ -92,9 +96,10 @@ name: PR Policy
 # waiver paths for a genuinely non-visual change to a watched file: the
 # `no-screenshots` label (maintainers), and the `<!-- no-visual-delta -->` body
 # marker plus a `**Why no screenshot:** <reason>` line (self-service for fork
-# contributors, who cannot add labels). Both warn instead of passing silently.
-# `edited` is in the trigger list so adding the screenshots to the body can turn
-# the check green WITHOUT a no-op code push.
+# contributors, who cannot add labels). Both warn instead of passing silently,
+# and a waived PR passes readiness too. `edited` is in the trigger list so adding
+# the screenshots to the body can turn the check green WITHOUT a no-op code push.
+# A red holds `PR Readiness` (see the readiness note above).
 
 on:
   pull_request:
@@ -327,6 +332,18 @@ jobs:
           #    the classic silent Windows break.
           hits="$(printf '%s' "$added" | grep -nE '\.(split|join|rsplit)\(["'"'"']/["'"'"']\)|\+[[:space:]]*["'"'"']/["'"'"'][[:space:]]*\+' || true)"
           [ -n "$hits" ] && report "Manual '/' path assembly -- use pathlib or os.path.join so Windows separators work." "$hits"
+
+          # 5. A module-level import of a POSIX-only stdlib module: fcntl,
+          #    termios, resource and pty do not exist on Windows, so importing
+          #    the module fails there. Only an UNINDENTED import is flagged: a
+          #    guarded one (`if platform_compat.IS_POSIX:`, `try:` ... `except
+          #    ImportError`, or inside a function on a POSIX-only path) is
+          #    indented, and with --unified=0 the guard line is not in view.
+          #    shortcut: an unguarded import inside a function is indented too
+          #    and passes; catching it needs an AST scan, worth it once one
+          #    reaches a Windows user.
+          hits="$(printf '%s' "$added" | grep -nE '^\+(import|from)[[:space:]]+(fcntl|termios|resource|pty)([[:space:]]|,|$)' || true)"
+          [ -n "$hits" ] && report "Module-level import of a POSIX-only module -- it does not exist on Windows. Import it behind a platform_compat.IS_POSIX guard or use platform_compat's helper." "$hits"
 
           # NOTE -- deliberately NO "missing encoding=" rule. It cannot be done
           # reliably with a line regex: a nested call
@@ -602,3 +619,26 @@ jobs:
             exit 1
           fi
           echo "Every policy passed or did not apply."
+
+      # The step `PR Readiness` reads, by this exact name, when a run of this job
+      # is red (`screenshot_evidence_verdict` in pr-readiness.yml). Its own
+      # conclusion is Screenshot Evidence's alone, which is what lets the other
+      # three policies stay out of readiness. `!cancelled()` runs it after a red
+      # verdict step above. It passes only when the detector itself succeeded:
+      # a job that failed before the detector ran checked nothing, and that must
+      # not read as a pass. The waivers pass here because they pass the evidence
+      # step.
+      - name: Report Screenshot Evidence to PR Readiness
+        if: ${{ !cancelled() }}
+        env:
+          DETECT: ${{ steps.visual.outcome }}
+          EVIDENCE: ${{ steps.screenshot-evidence.outcome }}
+        run: |
+          set -uo pipefail
+          if [ "$DETECT" = "success" ] \
+            && { [ "$EVIDENCE" = "success" ] || [ "$EVIDENCE" = "skipped" ]; }; then
+            echo "Screenshot Evidence passed, was waived or did not apply."
+            exit 0
+          fi
+          echo "Screenshot Evidence is red (detect: $DETECT, evidence: $EVIDENCE), so PR Readiness holds this revision. The failing step above has the finding and the remedy."
+          exit 1

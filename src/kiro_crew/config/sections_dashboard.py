@@ -9,6 +9,11 @@ from dataclasses import dataclass, field
 from typing import overload
 
 from kiro_crew.config.fields import _meta
+from kiro_crew.config.sections_limits import (
+    CHAT_ENTRY_CACHE_BYTES_DEFAULT,
+    CHAT_ENTRY_CACHE_ENTRIES_DEFAULT,
+    WARM_TASK_BRIEF_AWAY_MINUTES_DEFAULT,
+)
 from kiro_crew.config.sections_shared_crew import SharedCrewConfig
 from kiro_crew.config.sections_tailnet import TailscaleConfig
 
@@ -72,6 +77,7 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # IAM Identity Center sign-in profiles only while it is on.
     "crew_client",
     "crew_oauth",
+    "crew_reply_status",
     "dashboard_stale_fields",
     "dashboard_stale_wake",
     "explore",
@@ -79,6 +85,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: kiro_crew.acp.kas_engine_subagents.kas_subagents_preview_on
     # mounts the engine's sub-agent tool on a KAS chat's default agent.
     "kas_subagents",
+    # Has server behavior: kiro_crew.pod_host_sign_in lends a pod's bundled KAS
+    # engine this host's Crew sign-in (access tokens only) while it is on.
+    "pod_host_sign_in",
     "remote_crew_chat",
     "session_environments",
     "session_harness",
@@ -114,6 +123,19 @@ class JiraAuthEntry:
             "Email",
             "Atlassian account email for Cloud instances (used in Basic auth "
             "header). Leave empty for Server/DC instances that use a PAT.",
+        ),
+    )
+    custom_fields: list[str] | None = field(
+        default=None,
+        metadata=_meta(
+            "Custom fields",
+            "Jira custom field ids (e.g. 'customfield_10010') the Issues panel "
+            "loads for this host, shown in this order on the issue's Fields tab; "
+            "an entry that is not 'customfield_' and digits is ignored with a "
+            "warning. Unset loads every custom field of a standard Jira field "
+            "type (or story points or Epic Link) that has a value; an empty "
+            "list loads none, so Jira is asked only for the "
+            "fields the panel showed before. The tab shows each field's id.",
         ),
     )
 
@@ -168,22 +190,6 @@ LOOP_STALL_EXIT_AFTER_MAX = 300
 LOOP_STALL_EXIT_AFTER_DEFAULT = 25
 LOOP_STALL_EXIT_AFTER_MANAGED_DEFAULT = 90
 _MANAGED_SERVICE_ENV = "KIROCREW_SERVICE_MANAGED"
-
-# dashboard.chat_entry_cache_max_entries / chat_entry_cache_max_bytes -- bounds
-# on the persisted-message entry memo in ``dashboard/chat_persistence.py``. The
-# right entry count is host-dependent: the cache's working set is roughly
-# ``active_slots x window_size``, so a gateway with many concurrent chat slots
-# overflows the entry bound while the byte bound still has headroom, and the LRU
-# then evicts each slot's window just before its next save (a zero-hit cliff,
-# every save re-paying redaction plus key derivation). The defaults match the
-# previous hardcoded values; raising the entry bound on a many-slot host is the
-# operator's call, with the byte ceiling still bounding memory.
-CHAT_ENTRY_CACHE_ENTRIES_MIN = 256
-CHAT_ENTRY_CACHE_ENTRIES_MAX = 262144
-CHAT_ENTRY_CACHE_ENTRIES_DEFAULT = 4096
-CHAT_ENTRY_CACHE_BYTES_MIN = 4 * 1024 * 1024
-CHAT_ENTRY_CACHE_BYTES_MAX = 512 * 1024 * 1024
-CHAT_ENTRY_CACHE_BYTES_DEFAULT = 32 * 1024 * 1024
 
 #: The ``dashboard.verbosity`` levels a writer may store.
 VERBOSITY_LEVELS: tuple[str, ...] = ("default", "concise", "answer_only")
@@ -314,6 +320,33 @@ class DashboardConfig:
             "Repeat reads of one secret by one caller share a row per 10 minutes, which "
             "counts them. Off by default. Takes effect on the next read; no restart (within "
             "30 seconds in the MCP gateway process).",
+        ),
+    )
+    sessionless_internal_calls: str = field(
+        default="log",
+        metadata=_meta(
+            "Session-less internal calls",
+            "What the gateway does with an internal call that names no session and comes "
+            "from a process it cannot place outside the agent sandbox. 'log' admits it and "
+            "writes a security log row (one per caller and path every 10 minutes; an "
+            "'unchecked' row means the check was skipped while busy, so that caller is "
+            "not yet shown clear); "
+            "'enforce' refuses it. Stays 'log' until the log shows no Kiro Crew tool of "
+            "this shape. Takes effect on the next call; no restart.",
+            enum=["log", "enforce"],
+        ),
+    )
+    unattested_session_keys: str = field(
+        default="log",
+        metadata=_meta(
+            "Unattested session-key internal calls",
+            "What the gateway does with an internal call over loopback TCP that declares "
+            "a session key no transport can prove is the caller's own (no kernel peer "
+            "attestation and no valid session token). 'log' (today's behavior) records the "
+            "request and answers it as before; 'enforce' refuses it with 403. A blank key "
+            "and 'dashboard:ui' are exempt. Stays 'log' until the log shows which callers "
+            "would be refused. Takes effect on the next call; no restart.",
+            enum=["log", "enforce"],
         ),
     )
     turn_cache_estimate: bool = field(
@@ -496,6 +529,23 @@ class DashboardConfig:
             "none. Names like SHA-256 or ISO-8601 have the same shape and are read "
             "as keys too, which is why this is off by default. A title you renamed "
             "by hand is never changed. Takes effect on the next title; no restart.",
+        ),
+    )
+    title_instructions: str = field(
+        default="",
+        metadata=_meta(
+            "Title Instructions",
+            "How the auto-generated title of a dashboard chat or a Slack or Telegram conversation "
+            'should read, in your own words, for example "Start with the repo name, then a verb". '
+            "It replaces only the built-in style (a short title of 3-6 words, no quotes, no "
+            "punctuation), for a dashboard chat's first title and every refresh and for a Slack "
+            "or Telegram conversation's name. The rules around it stay fixed: the conversation "
+            "is never a task, no tools, and SKIP, plus KEEP and the title language for a "
+            "dashboard chat. A title longer than 12 words (24 characters in Chinese, Japanese or "
+            "Thai; 40 for a Slack or Telegram conversation) or written as a sentence is not used, "
+            "and one longer than 80 characters is cut. Empty (default) keeps the built-in style. "
+            "Up to 1000 characters; a longer hand-edited value is cut at 1000. A title you "
+            "renamed by hand is never changed. Takes effect on the next title; no restart.",
         ),
     )
     upload_max_mb: int = field(
@@ -732,7 +782,7 @@ class DashboardConfig:
         ),
     )
     warm_task_brief: bool = field(
-        default=True,
+        default=False,
         metadata=_meta(
             "Since You Left Briefs",
             "When you return to a conductor mode chat or a bot thread after 30 minutes "
@@ -826,9 +876,9 @@ class DashboardConfig:
     show_bot_sessions_in_list: bool = field(
         default=False,
         metadata=_meta(
-            "Show all bots in my Sessions",
-            "List the sessions your bots open in your Sessions list, each in its "
-            "bot's folder. While on, no bot's own switch applies.",
+            "Show every bot's sessions in Sessions",
+            "Sessions your bots open for their work also show on the Sessions "
+            "page, each in its bot's folder. While on, no bot's own switch applies.",
         ),
     )
     auto_open_conductor_board: bool = field(
@@ -1074,6 +1124,18 @@ class DashboardConfig:
             "new chats are unfiled.",
         ),
     )
+    # Read at each create, so turning it on or off needs no restart.
+    new_chat_previous_project: bool = field(
+        default=False,
+        metadata=_meta(
+            "Use the Previous Chat's Working Directory for New Chats",
+            "Open a New dashboard chat in the working directory of the chat you last "
+            "had open. A folder you pick that is linked to a project keeps its "
+            "project. A chat with a Bot, or one an agent, an app, a schedule or a "
+            "messaging channel started, lends nothing. A directory that is gone or "
+            "cannot be used falls back to where new chats start, with a notice.",
+        ),
+    )
     theme_mode: str = field(
         default="",
         metadata=_meta(
@@ -1148,6 +1210,15 @@ class DashboardConfig:
             "Recent Session Tint Count",
             "Number of most-recently-active sessions to highlight in the sidebar with a "
             "graded accent stripe (0-10; 0 = off).",
+        ),
+    )
+    warm_task_brief_away_minutes: int = field(
+        default=WARM_TASK_BRIEF_AWAY_MINUTES_DEFAULT,
+        metadata=_meta(
+            "Since You Left Away Time (minutes)",
+            "Minutes a crewmate thread or Crew Mode chat must be off screen before "
+            'coming back to it posts a "Since you left" brief (30-1440). Takes '
+            "effect on the next return; no restart.",
         ),
     )
     show_unread_dot: bool = field(
@@ -1257,6 +1328,19 @@ class DashboardConfig:
             "version stays in skipped_versions. Validated as one "
             "atomic record by the PATCH allowlist (dashboard.update_nudge); "
             "no Settings control reads it, so it carries no schema properties.",
+        ),
+    )
+    # Default TRUE: every install has shown these reminders. A config that never
+    # mentions the key must keep showing them.
+    update_reminders: bool = field(
+        default=True,
+        metadata=_meta(
+            "Remind Me About Updates",
+            "Show update reminders in the dashboard and the desktop app: the update "
+            "popup, the desktop app's system notification and the update pill in the "
+            "top bar. Off hides all three; Settings > About still shows that an update "
+            "exists and every update action. An update the install requires (it is "
+            "below the minimum version) is shown either way.",
         ),
     )
     translucent_panels: str = field(
@@ -1481,8 +1565,8 @@ class DashboardConfig:
             "Each listed host authenticates only from its own `gh auth login "
             "--hostname <host>` entry; the github.com token is never sent to it. "
             "A host that is also listed in gitlab_hosts or jira_hosts is refused. "
-            "The Code Review Sage app reads its own github_hosts list from its "
-            "app config, not this one; list a host in both to use it in both.",
+            "An app's own gh commands (permissions.githubCli) reach a GitHub "
+            "Enterprise host only when it is listed here as well.",
         ),
     )
     gitlab_hosts: list[str] = field(

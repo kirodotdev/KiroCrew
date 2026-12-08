@@ -476,6 +476,57 @@ def test_the_notice_names_an_allow_the_projection_leaves_out(excluded: int, name
     assert kas_agents.spec_keys_without_carrier(spec) == []
 
 
+@pytest.mark.parametrize("spelling", ["use_aws", "useAws", "aws"])
+def test_the_notice_names_an_aws_tool_allow_the_projection_leaves_out(spelling: str) -> None:
+    """KAS has no AWS tool, so an allow naming kiro-cli's is left out alone: the
+    notice names that rule, not the block, and says why in the one sentence."""
+    rules = [
+        {"capability": spelling, "effect": "allow"},
+        {"capability": "shell", "match": ["rm *"], "effect": "deny"},
+        {"capability": "fs_write", "effect": "ask"},
+    ]
+    lost = kas_agents.spec_keys_without_carrier(
+        _spec(permissions={"rules": rules}), translates_tools_settings=True
+    )
+    assert "permissions.rules[0]" in lost and "permissions" not in lost
+    assert (
+        "An allow rule for kiro-cli's AWS tool, which this backend does not have "
+        "(AWS calls run as aws commands in the shell, under its approval rules), "
+        "or one whose exclude list has more than 64 patterns, is not sent, so what "
+        "it allows asks for approval."
+    ) in _spec_keys_notice("a", lost)
+
+
+def test_an_aws_tool_allow_neither_grants_nor_withholds_what_crew_answers() -> None:
+    """The block's other allows are answered exactly as in the same block without
+    the AWS allow, and its authored ``ask`` still keeps ``fs_write`` at the prompt."""
+    from kiro_crew.acp.kas_permissions import (
+        crew_answered_builtins,
+        crew_answered_commands,
+        withhold_answered_under_authored_rules,
+    )
+
+    rest = [
+        {"capability": "shell", "match": ["git status"], "effect": "allow"},
+        {"capability": "fs_write", "effect": "ask"},
+    ]
+    with_aws = {"rules": [{"capability": "use_aws", "effect": "allow"}, *rest]}
+    without = {"rules": rest}
+    allowed = ["fs_read", "fs_write", "shell"]
+
+    def answers(block: dict[str, Any]) -> tuple[Any, ...]:
+        builtins = crew_answered_builtins(allowed, block)
+        return (
+            crew_answered_commands({}, block),
+            builtins,
+            withhold_answered_under_authored_rules(builtins, None, authored_permissions=block),
+        )
+
+    assert answers(with_aws) == answers(without)
+    commands, builtins, kept = answers(with_aws)
+    assert commands and "fs_write" in builtins and "fs_write" not in kept
+
+
 def test_an_authored_allow_withholds_nothing() -> None:
     spec = _spec(
         allowedTools=["fs_read"],

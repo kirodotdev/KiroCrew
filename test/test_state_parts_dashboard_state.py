@@ -109,6 +109,12 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     "_flush_dirty_slots": ("function", False, False, "(self) -> 'None'"),
     "_flush_loop": ("function", True, False, "(self) -> 'None'"),
     "_has_generic_slots_audience": ("function", False, False, "(self) -> 'bool'"),
+    "alink_slack": (
+        "function",
+        True,
+        False,
+        "(self, slot_name: 'str', thread_ts: 'str', channel_id: 'str', *, app: 'str') -> 'None'",
+    ),
     "answer_slots_resync": (
         "function",
         False,
@@ -181,6 +187,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     ),
     "_reload_cron_folders_if_unknown": ("function", False, False, "(self) -> 'None'"),
     "_reload_folders_if_unknown": ("function", False, False, "(self) -> 'None'"),
+    "_reload_tag_boards_if_load_failed": ("function", False, False, "(self) -> 'None'"),
     "_remove_ws": ("function", False, False, "(self, ws: 'web.WebSocketResponse') -> 'None'"),
     "_reproject_slots": (
         "function",
@@ -350,7 +357,12 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "card_id: 'str | None' = None, reason: 'str | None' = None) -> "
         "'bool'",
     ),
-    "clear_update_progress": ("function", False, False, "(self) -> 'None'"),
+    "clear_update_progress": (
+        "function",
+        False,
+        False,
+        "(self, *, announce: 'bool' = False) -> 'None'",
+    ),
     "close_all_ws": ("function", True, False, "(self) -> 'None'"),
     "context_snapshot_for": ("function", False, False, "(self, slot_key: 'str') -> 'dict | None'"),
     "create_cron_folder": (
@@ -637,7 +649,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "'str' = '', tool_purpose: 'str' = '', slot: 'str' = '', is_background: "
         "'bool' = False, run_task_id: 'str' = '', task_index: 'int | None' = None, "
         "on_host_decision: 'Callable[[str], object] | None' = None, person_only: "
-        "'bool' = False) -> 'bool'",
+        "'bool' = False, aws_first_use: 'str' = '') -> 'bool'",
     ),
     "request_question": (
         "function",
@@ -792,6 +804,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "update_last_checked_at: "
         "'float | None' = None, update_check_interval_secs: 'int' = 43200, "
         "update_required: 'bool' = False, update_min_version: 'str' = '', "
+        "update_required_by_policy: 'bool' = False, "
+        "update_image_version: 'str' = '', update_image_command: 'str' = '', "
         "update_can_arm: 'bool' = False, update_auto_effect: 'str' = 'unknown', "
         "update_auto_manual_only: 'bool' = False, "
         "update_bundled_by_app: 'bool' = False, update_restart_ready: 'bool' = False, "

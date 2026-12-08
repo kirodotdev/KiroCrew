@@ -15,7 +15,10 @@ import logging
 
 from aiohttp import web
 
-from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+from kiro_crew.dashboard.handlers._shared import (
+    require_owner_dashboard_request,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.executors import discovery_executor
 from kiro_crew.security_posture import build_posture_snapshot_async, posture_counts_async
 
@@ -116,6 +119,9 @@ async def api_sel_verify(request: web.Request) -> web.Response:
     the endpoint must not answer ``ok`` over the live log alone. ``detail``
     carries the reason and is empty when verifiable.
     """
+    denied = await require_owner_for_dashboard_caller(request, "sel.verify")
+    if denied is not None:
+        return denied
 
     # Same offload rationale as api_sel_events, including deferring _sel() into
     # the callable: verify_integrity() reads the whole log file to check the HMAC
@@ -145,7 +151,7 @@ async def api_sel_verify(request: web.Request) -> web.Response:
     )
 
 
-async def api_security_stats(_request: web.Request) -> web.Response:
+async def api_security_stats(request: web.Request) -> web.Response:
     """GET /api/security/stats — live security feature counts.
 
     Every count is DERIVED from the control it describes (``security_posture``),
@@ -160,6 +166,9 @@ async def api_security_stats(_request: web.Request) -> web.Response:
     Uses ``posture_counts_async`` rather than the full snapshot so serving three
     integers does not build (and serialize) the whole ~45 KB item payload.
     """
+    refusal = await require_owner_for_dashboard_caller(request, "security.stats")
+    if refusal is not None:
+        return refusal
     denied = 0
     try:
         from kiro_crew.dashboard.handlers.security import build_denied_commands_snapshot_async
@@ -181,11 +190,15 @@ async def api_security_stats(_request: web.Request) -> web.Response:
     )
 
 
-async def api_security_posture(_request: web.Request) -> web.Response:
+async def api_security_posture(request: web.Request) -> web.Response:
     """GET /api/security/posture — expandable detail behind each posture count.
 
     Read-only and posture-only: control definitions and derived counts, never
     credential material, governance rule contents, or user data. See
-    ``security_posture`` for the disclosure contract.
+    ``security_posture`` for the disclosure contract. Still the owner's (or a
+    teammate's) view: which controls are off is a map for an attacker.
     """
+    denied = await require_owner_for_dashboard_caller(request, "security.posture")
+    if denied is not None:
+        return denied
     return web.json_response(await build_posture_snapshot_async())

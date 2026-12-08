@@ -45,10 +45,10 @@ read the agent does not already have (``list_sessions`` in ``kirocrew-core`` is
 always available and already returns every session's title and key), they cannot
 delete a conversation or a folder that holds anything, and the worst outcome is
 a sidebar the user has to tidy. Contrast the keystone leaves in ``security.py``
-(``computer_use.json``, ``browser-mode-enabled``, the Ops Mission Control mode):
-each grants reach OUTSIDE Kiro Crew — desktop input synthesis, the operator's
-logged-in browser, writes against production incident tooling — or is the
-security floor itself, and each is therefore stored where the agent cannot write.
+(``computer_use.json``, the Ops Mission Control mode): each grants reach OUTSIDE
+Kiro Crew — desktop input synthesis, writes against production incident tooling —
+or is the security floor itself, and each is therefore stored where the agent
+cannot write.
 
 The rule that follows, and the reason the tool set is ratcheted in
 ``test_mcp_dashboard_registration.py``: a capability whose blast radius DOES
@@ -72,7 +72,9 @@ holds on a pooled backend serving many sessions (this server advertises
 paths, never waved through on the lenient walk.
 
 Layout: this module keeps the folder, tag and board rows, ``TABLE`` and the stdio entry
-point. The server's helpers, every tool body and the ``_session_tools`` rows live in the
+point. Each row's name, description and schema come from
+:mod:`kiro_crew.mcp_dashboard_tool_list`, joined by tool name, which is also what
+``tools/list`` answers from before any of this loads. The server's helpers, every tool body and the ``_session_tools`` rows live in the
 sibling ``mcp_dashboard_*`` owner modules, and this module binds every name they define,
 so ``kiro_crew.mcp_dashboard.<name>`` reads, imports and patches each of them.
 """
@@ -82,139 +84,38 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from kiro_crew.mcp_instructions import SESSION_CONTROL as _INSTRUCTIONS
+from kiro_crew.mcp_dashboard_tool_list import (  # noqa: F401 - served as this module's own
+    SERVER,
+    SERVER_VERSION,
+    _list_tools,
+    _redeem_pickup,
+    _tool_definitions,
+    listed,
+)
 from kiro_crew.mcp_shared import run_mcp_stdio_loop
 from kiro_crew.mcp_tools.table import Tool, ToolContext, ToolTable
-from kiro_crew.validation import MCP_DASHBOARD_SCHEMAS
+from kiro_crew.validation_parts.server_registries import MCP_DASHBOARD_SCHEMAS
 
 logger = logging.getLogger(__name__)
-
-SERVER_VERSION = "1.0.0"
 
 
 def _folder_tools() -> tuple[Tool, ...]:
     """The sidebar folder tools: read the tree, shape it, file sessions in it."""
     return (
         Tool(
-            name="chat_folder_tree",
-            description=(
-                "Show the user's SIDEBAR folder tree — the folders they organize "
-                "their chat sessions in — with the live sessions filed in each one. "
-                "Folders are listed in the SAME ORDER the sidebar draws them, in the "
-                "person's folder sort mode (custom = their stored positions, name = "
-                "natural alphabetical, created = newest first); the header line names "
-                "the active mode. In custom mode the sequence you read here is the "
-                "one the person sees, which is what makes it safe to pick a "
-                "``before``/``after`` anchor for chat_folder_move. One exception this "
-                "listing cannot see: the person may turn on a browser-only sidebar view "
-                "that draws folders holding unread chats above that order; an anchor "
-                "still sets the stored position, and the view moves only while a "
-                "folder has unread chats. In name or created "
-                "mode the listing says so and warns that an anchor sets the stored "
-                "position without changing the displayed order. Returns per "
-                "folder: id, human path, project directory, default "
-                "agent, a hidden flag, and the steering directories it DECLARES "
-                "(``steering=[…]``; a folder inherits its ancestors' too, "
-                "root-first, so read up the tree for the full set); "
-                "then one line per live session (slot key + title) nested under it, "
-                "and an '(unfiled)' group for sessions at the top level. In each group "
-                "the pinned sessions come first, in the order the sidebar draws them, "
-                "which is the order chat_session_pin_move's anchors refer to. Use this to "
-                "get folder ids/paths and session keys before calling "
-                "chat_folder_create / chat_folder_move / chat_folder_move_session / "
-                "chat_folder_delete, or when the user asks what their tree looks like. This is the "
-                "folder-shaped view; list_sessions is the flat newest-first one."
-            ),
-            schema={"type": "object", "properties": {}},
+            **listed("chat_folder_tree"),
             run=_run_chat_folder_tree,
             identity="attribution",
             routes=("GET /api/chat/folders", "GET /api/chat/slots"),
         ),
         Tool(
-            name="chat_folder_create",
-            description=(
-                "Create a sidebar folder (or subfolder) for chat sessions. "
-                "``parent`` accepts a folder id OR a '/'-separated human path from "
-                "chat_folder_tree; missing path segments are created too (mkdir -p). "
-                "Omit ``parent`` (or pass 'root') for a top-level folder. Creating a "
-                "folder never moves anything — file sessions into it with "
-                "chat_folder_move_session. An app agent may create at the top level "
-                "inside a folder it created itself, or directly inside the folder "
-                "its own session is filed in; the new folder belongs to it. Creating "
-                "anywhere else in the person's folders is refused. A Bot "
-                "follows the same rule. An existing same-name folder of yours is "
-                "reused; one that is not yours is refused, never duplicated."
-            ),
-            schema={
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": (
-                            "Folder name (max 100 chars). Cannot contain '/' — that "
-                            "would render like a nested path and be unaddressable."
-                        ),
-                    },
-                    "parent": {
-                        "type": "string",
-                        "description": "Parent folder id or human path. Omit / 'root' for top level.",
-                    },
-                },
-                "required": ["name"],
-            },
+            **listed("chat_folder_create"),
             run=_run_chat_folder_create,
             identity="attribution",
             routes=("GET /api/chat/slots", "GET /api/chat/folders", "POST /api/chat/folders"),
         ),
         Tool(
-            name="chat_folder_move",
-            description=(
-                "Reparent a sidebar folder AND/OR set its position among its "
-                "siblings — nest it under another folder, move it back to the top "
-                "level, or just slide it up or down where it already is. Moves the "
-                "folder with everything in it (sessions and subfolders travel with "
-                "it); nothing is deleted. Cycle-guarded: a folder cannot become its "
-                "own descendant. ``folder`` and ``new_parent`` are each a folder id "
-                "or human path; omit ``new_parent`` (or pass 'root') for the top "
-                "level. For POSITION pass ``before`` or ``after`` (not both) naming "
-                "a SIBLING folder to sit next to — with an anchor and no "
-                "``new_parent`` the anchor chooses the parent, which is how you "
-                "reorder a folder without moving it. chat_folder_tree lists folders "
-                "in the same order the sidebar draws them, so read it first to pick "
-                "the anchor. A position is a STORED position: the sidebar shows it "
-                "in its custom folder order, and when the person has sorted folders "
-                "by name or creation date (chat_folder_tree's header says which) an "
-                "anchor changes nothing they see until they switch back. An app "
-                "agent may move only a folder it created itself, "
-                "and only to the top level or under another of its own; positioning "
-                "is refused outright when it would renumber siblings the app does "
-                "not own. A Bot is bound by the same own-folders-only rule."
-            ),
-            schema={
-                "type": "object",
-                "properties": {
-                    "folder": {"type": "string", "description": "Folder to move (id or path)."},
-                    "new_parent": {
-                        "type": "string",
-                        "description": "Destination parent folder (id or path). Omit / 'root' for top level.",
-                    },
-                    "before": {
-                        "type": "string",
-                        "description": (
-                            "Sit immediately BEFORE this sibling folder (id or path). "
-                            "Mutually exclusive with 'after'."
-                        ),
-                    },
-                    "after": {
-                        "type": "string",
-                        "description": (
-                            "Sit immediately AFTER this sibling folder (id or path). "
-                            "Mutually exclusive with 'before'."
-                        ),
-                    },
-                },
-                "required": ["folder"],
-            },
+            **listed("chat_folder_move"),
             run=_run_chat_folder_move,
             identity="attribution",
             routes=(
@@ -225,49 +126,7 @@ def _folder_tools() -> tuple[Tool, ...]:
             ),
         ),
         Tool(
-            name="chat_folder_update",
-            description=(
-                "Rename a sidebar folder and/or set its icon or color. ``folder`` "
-                "is a folder id or '/'-separated human path from chat_folder_tree. "
-                "Pass any of ``name`` (max 100 chars, no '/', like "
-                "chat_folder_create), ``icon`` (exactly one emoji; '' restores the "
-                "default glyph) or ``color`` (a folder palette value such as "
-                "'#22c55e'; '' clears it). A name a sibling folder already has is "
-                "refused, since the two could not be told apart by path. Metadata "
-                "only: sessions and subfolders stay where they are. To reparent or "
-                "reorder use chat_folder_move. This tool deliberately cannot set "
-                "project_dir, default_agent or steering_dirs (they are unknown "
-                "fields here): those fields change the working directory, agent, "
-                "memory boundary or standing instructions of every future session "
-                "filed in the folder, which is the person's call in the folder "
-                "settings, not an agent's. To ask for a steering_dirs change, "
-                "propose_change(kind='folder.steering') puts a card in front of "
-                "the person. An app agent or Bot may update "
-                "only a folder it created. Refused in a session linked to a channel "
-                "(a resumed channel conversation, a channel mirror or a linked Slack "
-                "thread)."
-            ),
-            schema={
-                "type": "object",
-                "properties": {
-                    "folder": {"type": "string", "description": "Folder to update (id or path)."},
-                    "name": {
-                        "type": "string",
-                        "description": "New name (max 100 chars, cannot contain '/').",
-                    },
-                    "icon": {
-                        "type": "string",
-                        "description": "One emoji for the folder glyph; '' restores the default.",
-                    },
-                    "color": {
-                        "type": "string",
-                        "description": (
-                            "Folder palette color ('#rrggbb' from the palette); '' clears it."
-                        ),
-                    },
-                },
-                "required": ["folder"],
-            },
+            **listed("chat_folder_update"),
             run=_run_chat_folder_update,
             identity="attribution",
             routes=(
@@ -277,33 +136,7 @@ def _folder_tools() -> tuple[Tool, ...]:
             ),
         ),
         Tool(
-            name="chat_folder_move_session",
-            description=(
-                "File a LIVE chat session into a sidebar folder, or unfile it to the "
-                "top level (omit ``folder`` / pass 'root'). ``session`` is a slot key "
-                "or 'dashboard:<slot>' session key from chat_folder_tree, or a "
-                "session's exact title when that title is unique. ``folder`` is a "
-                "folder id or human path — the folder must already exist "
-                "(chat_folder_create makes one). Metadata only: the session keeps its "
-                "transcript, model, and any running turn. ARCHIVED (history) sessions "
-                "cannot be moved — bring one back with session_revive first, then call this. "
-                "An app agent may file only its own sessions; a Bot may file "
-                "only a session it owns or created."
-            ),
-            schema={
-                "type": "object",
-                "properties": {
-                    "session": {
-                        "type": "string",
-                        "description": "Slot key, 'dashboard:<slot>' session key, or exact unique session title.",
-                    },
-                    "folder": {
-                        "type": "string",
-                        "description": "Destination folder id or human path. Omit / 'root' to unfile.",
-                    },
-                },
-                "required": ["session"],
-            },
+            **listed("chat_folder_move_session"),
             run=_run_chat_folder_move_session,
             identity="attribution",
             routes=(
@@ -313,26 +146,7 @@ def _folder_tools() -> tuple[Tool, ...]:
             ),
         ),
         Tool(
-            name="chat_folder_delete",
-            description=(
-                "Delete an EMPTY sidebar folder that THIS session created, to clean "
-                "up after your own work. ``folder`` is a folder id or human path "
-                "from chat_folder_tree. Refused for a folder the person created, "
-                "a same-name folder you reused, another session's folder, or one "
-                "the person has since renamed, moved, restyled, hidden, filed a "
-                "session into or nested a folder under: those are the person's. "
-                "Also refused unless it holds no subfolders, no live sessions and "
-                "no archived (history) sessions; the dashboard checks all of this "
-                "in the same step as the removal, and never unfiles a session or "
-                "lifts a subfolder. An app agent or a Bot is refused."
-            ),
-            schema={
-                "type": "object",
-                "properties": {
-                    "folder": {"type": "string", "description": "Folder to delete (id or path)."},
-                },
-                "required": ["folder"],
-            },
+            **listed("chat_folder_delete"),
             run=_run_chat_folder_delete,
             identity="attribution",
             routes=(
@@ -348,214 +162,37 @@ def _tag_tools() -> tuple[Tool, ...]:
     """Session labels: the tag vocabulary, tagging a session, and pinning one."""
     return (
         Tool(
-            name="chat_tag_list",
-            description=(
-                "List the sidebar's tag vocabulary: every tag's id, name, color and "
-                "whether it is a STATUS tag (a status tag is what a Trello-style "
-                "column filters on, so a session normally carries one at a time). "
-                "Read-only. Call it before chat_tag_assign to see which tags exist, "
-                "and chat_tag_create when the one you need does not."
-            ),
-            schema={"type": "object", "properties": {}},
+            **listed("chat_tag_list"),
             run=_run_chat_tag_list,
             identity="attribution",
             routes=("GET /api/chat/tags",),
         ),
         Tool(
-            name="chat_tag_create",
-            description=(
-                "Create a NEW tag in the sidebar's shared vocabulary. ``name`` is "
-                "matched case-insensitively against existing tags: an existing name "
-                "is returned rather than duplicated, so calling this for a tag that "
-                "already exists is a safe no-op. ``color`` is an optional '#rrggbb'; "
-                "``status`` marks it a status tag (one a Trello-style column can "
-                "filter on). Create only — rename, recolor or reflag with chat_tag_update; "
-                "this server can never delete a tag, so nothing here can lose a label "
-                "the person put on a session. An app agent and a Bot cannot "
-                "write the shared vocabulary at all (a coined tag has no owner in the "
-                "person's list); they read it with chat_tag_list and assign existing "
-                "tags with chat_tag_assign."
-            ),
-            schema={
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string", "description": "Tag name (max 60 chars)."},
-                    "color": {
-                        "type": "string",
-                        "description": "Optional '#rrggbb' color; the dashboard default when omitted.",
-                    },
-                    "status": {
-                        "type": "boolean",
-                        "description": "Mark as a status tag (default false).",
-                    },
-                },
-                "required": ["name"],
-            },
+            **listed("chat_tag_create"),
             run=_run_chat_tag_create,
             identity="attribution",
             routes=("GET /api/chat/slots", "POST /api/chat/tags"),
         ),
         Tool(
-            name="chat_tag_update",
-            description=(
-                "Rename, recolor, or toggle the STATUS flag of an existing tag in the "
-                "sidebar's shared vocabulary. ``tag`` is a tag id or exact name (see "
-                "chat_tag_list); pass any of ``name``, ``color`` ('#rrggbb') or "
-                "``status``. Metadata only: every session carrying the tag keeps it, "
-                "and columns filtering on it keep filtering on it — a rename changes "
-                "the label people see, nothing else. This server can create and "
-                "update tags but never delete one, so nothing here can lose a label "
-                "the person put on a session. An app agent and a Bot cannot "
-                "write the shared vocabulary; they assign existing tags with "
-                "chat_tag_assign instead."
-            ),
-            schema={
-                "type": "object",
-                "properties": {
-                    "tag": {"type": "string", "description": "Tag id or exact tag name."},
-                    "name": {"type": "string", "description": "New name (max 60 chars)."},
-                    "color": {"type": "string", "description": "New '#rrggbb' color."},
-                    "status": {
-                        "type": "boolean",
-                        "description": "Whether it is a status tag (one a column can filter on).",
-                    },
-                },
-                "required": ["tag"],
-            },
+            **listed("chat_tag_update"),
             run=_run_chat_tag_update,
             identity="attribution",
             routes=("GET /api/chat/slots", "GET /api/chat/tags", "PATCH /api/chat/tags/{tag}"),
         ),
         Tool(
-            name="chat_tag_assign",
-            description=(
-                "Add and/or remove tags on a LIVE chat session. ``session`` is a slot "
-                "key or 'dashboard:<slot>' session key from chat_folder_tree, or a "
-                "session's exact title when that title is unique. ``add`` and "
-                "``remove`` each take tag ids or exact tag names (see chat_tag_list); "
-                "at least one must be non-empty, and a tag must already exist "
-                "(chat_tag_create makes one). This is a DELTA on the session's current "
-                "tags — tags you do not name are kept — and it is applied "
-                "compare-and-set against the tag list this call read, so if the "
-                "person changes the session's tags at the same moment the call fails "
-                "with the current list instead of overwriting their click; re-read and "
-                "retry. Metadata only: the transcript, model and any running turn are "
-                "untouched. ARCHIVED (history) sessions cannot be tagged — bring one back "
-                "with session_revive first. An app agent may tag only its own sessions; "
-                "a Bot may tag only a session it owns or created. The agent "
-                "tag-grants policy applies the same way it does to the chat_tag "
-                "set_state directive: a tag the person RESERVED (a protected grant row "
-                "with policy 'none', or 'add-only' when you try to remove it) is refused "
-                "``tag_policy_denied``; a workflow-STATUS tag whose protected identity is "
-                "missing is refused ``status_identity_unprotected`` on add as well as "
-                "strip, and adding one that would leave the session with two states is "
-                "refused ``status_tag_requires_set_state`` (use chat_tag set_state for "
-                "workflow states); "
-                "and when the grants store is unavailable the refusal is "
-                "``tag_grants_unavailable``. An ordinary label with no protected row is "
-                "yours to apply. A tag chat_tag_create makes stays rowless until the "
-                "owner adopts it, so a freshly-created workflow-STATUS tag may not be "
-                "assignable until then."
-            ),
-            schema={
-                "type": "object",
-                "properties": {
-                    "session": {
-                        "type": "string",
-                        "description": "Slot key, 'dashboard:<slot>' session key, or exact unique session title.",
-                    },
-                    "add": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "Tag ids or exact names to add.",
-                    },
-                    "remove": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "Tag ids or exact names to remove.",
-                    },
-                },
-                "required": ["session"],
-            },
+            **listed("chat_tag_assign"),
             run=_run_chat_tag_assign,
             identity="attribution",
             routes=("GET /api/chat/tags", "GET /api/chat/slots", "PUT /api/chat/slots/{slot}/tags"),
         ),
         Tool(
-            name="chat_session_pin",
-            description=(
-                "Pin or unpin a LIVE chat session in the sidebar. ``session`` is a slot "
-                "key or 'dashboard:<slot>' session key from chat_folder_tree, or a "
-                "session's exact title when that title is unique. ``pinned`` is true to "
-                "pin, false to unpin; asking for the state the session already has "
-                "writes nothing and reports it. chat_folder_tree marks pinned sessions "
-                "``[pinned]``. Metadata only: the transcript, model and any running "
-                "turn are untouched. ARCHIVED (history) sessions cannot be pinned — "
-                "bring one back with session_revive first. An app agent may pin only its own "
-                "sessions; a Bot may pin only a session it owns or created."
-            ),
-            schema={
-                "type": "object",
-                "properties": {
-                    "session": {
-                        "type": "string",
-                        "description": "Slot key, 'dashboard:<slot>' session key, or exact unique session title.",
-                    },
-                    "pinned": {
-                        "type": "boolean",
-                        "description": "true to pin, false to unpin.",
-                    },
-                },
-                "required": ["session", "pinned"],
-            },
+            **listed("chat_session_pin"),
             run=_run_chat_session_pin,
             identity="attribution",
             routes=("GET /api/chat/slots", "PATCH /api/chat/slots/{slot}/pin"),
         ),
         Tool(
-            name="chat_session_pin_move",
-            description=(
-                "Reorder a PINNED session among the pinned sessions of its sidebar "
-                "group (the folder it is filed in, or the top level). Pass "
-                "``before`` or ``after`` (exactly one) naming another pinned session "
-                "in the same group to sit next to. ``session`` and the anchor are "
-                "each a slot key, a 'dashboard:<slot>' session key, or an exact "
-                "unique title. chat_folder_tree lists each group's pinned sessions "
-                "first, in the order the sidebar draws them, so read it first to "
-                "pick the anchor. Pinned sessions with no stored position follow "
-                "in most-recent-activity order, the sidebar's default sort. This "
-                "call stores a position for EVERY pinned session, so ones that had "
-                "none keep that most-recent-activity order from then on, even for a "
-                "person whose sidebar sorts some other way (that sort choice lives "
-                "only in their browser). "
-                "It only reorders: it does not pin, unpin or move a session between "
-                "folders. The pinned order is the person's own sidebar preference, "
-                "so an app agent or a Bot cannot change it."
-            ),
-            schema={
-                "type": "object",
-                "properties": {
-                    "session": {
-                        "type": "string",
-                        "description": "The pinned session to move (slot key, 'dashboard:<slot>' key, or exact unique title).",
-                    },
-                    "before": {
-                        "type": "string",
-                        "description": (
-                            "Sit immediately BEFORE this pinned session in the same "
-                            "group. Mutually exclusive with 'after'."
-                        ),
-                    },
-                    "after": {
-                        "type": "string",
-                        "description": (
-                            "Sit immediately AFTER this pinned session in the same "
-                            "group. Mutually exclusive with 'before'."
-                        ),
-                    },
-                },
-                "required": ["session"],
-            },
+            **listed("chat_session_pin_move"),
             run=_run_chat_session_pin_move,
             identity="attribution",
             routes=("GET /api/chat/slots", "GET /api/chat/folders", "POST /api/chat/pinned-order"),
@@ -567,41 +204,13 @@ def _board_tools() -> tuple[Tool, ...]:
     """The sidebar board: its columns, in the person's own layout."""
     return (
         Tool(
-            name="chat_tag_column_list",
-            description=(
-                "List the sidebar board's columns in board order: each column's id, "
-                "name, and what it shows (the tags it filters on, or the live-state "
-                "lane it follows). Read-only. Call it before chat_tag_column_move to "
-                "see the order, and before chat_tag_column_create to see whether a "
-                "column for a tag already exists."
-            ),
-            schema={"type": "object", "properties": {}},
+            **listed("chat_tag_column_list"),
             run=_run_chat_tag_column_list,
             identity="attribution",
             routes=("GET /api/chat/tag-columns", "GET /api/chat/tags"),
         ),
         Tool(
-            name="chat_tag_column_create",
-            description=(
-                "Append a column to the sidebar board that shows the sessions carrying "
-                "``tag`` (a tag id or exact name; see chat_tag_list — the tag must "
-                "already exist, chat_tag_create makes one). ``name`` is the column "
-                "heading (max 60 chars). A column with the same name that already "
-                "filters on exactly that tag is returned instead of duplicated, so "
-                "calling this again is a safe no-op. Create only: this server can "
-                "never delete a column or change what one filters on, because the "
-                "board is the person's own layout. Place the new column with "
-                "chat_tag_column_move. An app agent and a Bot cannot write "
-                "the board; they read it with chat_tag_column_list."
-            ),
-            schema={
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string", "description": "Column heading (max 60 chars)."},
-                    "tag": {"type": "string", "description": "Tag id or exact tag name."},
-                },
-                "required": ["name", "tag"],
-            },
+            **listed("chat_tag_column_create"),
             run=_run_chat_tag_column_create,
             identity="attribution",
             routes=(
@@ -612,30 +221,7 @@ def _board_tools() -> tuple[Tool, ...]:
             ),
         ),
         Tool(
-            name="chat_tag_column_move",
-            description=(
-                "Move one sidebar board column so it sits directly before or after "
-                "another. ``column`` is the column to move and exactly one of "
-                "``before`` / ``after`` names the column to place it next to; each is "
-                "a column id or exact name (see chat_tag_column_list). Every other "
-                "column keeps its relative order, and nothing a column filters on "
-                "changes. An app agent and a Bot cannot write the board."
-            ),
-            schema={
-                "type": "object",
-                "properties": {
-                    "column": {"type": "string", "description": "Column id or exact name to move."},
-                    "before": {
-                        "type": "string",
-                        "description": "Column id or exact name to place it before.",
-                    },
-                    "after": {
-                        "type": "string",
-                        "description": "Column id or exact name to place it after.",
-                    },
-                },
-                "required": ["column"],
-            },
+            **listed("chat_tag_column_move"),
             run=_run_chat_tag_column_move,
             identity="attribution",
             routes=(
@@ -645,37 +231,7 @@ def _board_tools() -> tuple[Tool, ...]:
             ),
         ),
         Tool(
-            name="session_move_to_column",
-            description=(
-                "Move a LIVE session's card into a sidebar board column, the same as "
-                "dragging it there. ``session`` is a slot key or 'dashboard:<slot>' "
-                "session key from chat_folder_tree, or a session's exact title when "
-                "that title is unique. ``column`` is a column id or a column name, "
-                "matched case-insensitively (see chat_tag_column_list); a name two "
-                "columns share is refused. The session takes the one status tag the "
-                "column filters on and loses its other status tags; plain labels "
-                "stay. A column with no single status tag, and a live-state lane, "
-                "cannot take a card, and the result says so. The rules of chat_tag "
-                "set_state apply: the column's status must be one an agent may both "
-                "add and remove, so a status the person reserved or made add-only "
-                "is refused (tag_policy_denied). An "
-                "app agent may move only its own sessions; a Bot only a "
-                "session it owns or created."
-            ),
-            schema={
-                "type": "object",
-                "properties": {
-                    "session": {
-                        "type": "string",
-                        "description": "Slot key, 'dashboard:<slot>' session key, or exact unique session title.",
-                    },
-                    "column": {
-                        "type": "string",
-                        "description": "Column id, or column name (case-insensitive).",
-                    },
-                },
-                "required": ["session", "column"],
-            },
+            **listed("session_move_to_column"),
             run=_run_session_move_to_column,
             # A ``session_*`` row: the table's strict gate verifies the caller
             # before the body runs and hands it over as ``ctx.caller_key``,
@@ -707,7 +263,9 @@ from kiro_crew.mcp_dashboard_caller_scope import (  # noqa: E402, F401
     CREW_MODE_FOLDER_NOTE,
     SERVER_NAME,
     _caller_app_scope,
+    _caller_folder_id,
     _caller_in_crew_tree,
+    _inherited_caller_folder,
     _is_messaging_caller,
     _refuse_channel_board_write,
     _refuse_tree_shaping_if_unverifiable,
@@ -747,6 +305,8 @@ from kiro_crew.mcp_dashboard_folder_tree import (  # noqa: E402, F401
 from kiro_crew.mcp_dashboard_references import (  # noqa: E402, F401
     _CHAT_FOLDER_ID_RE,
     _MAX_FOLDER_NAME,
+    _MAX_FOLDER_REF,
+    _MAX_FOLDER_SEGMENTS,
     _ambiguous_segment_error,
     _ensure_chat_folder_path,
     _get_rows,
@@ -808,6 +368,7 @@ from kiro_crew.mcp_dashboard_session_runs import (  # noqa: E402, F401
     _worker_capabilities_line,
 )
 from kiro_crew.mcp_dashboard_session_tools import (  # noqa: E402, F401
+    _TRIGGER_SKILLS_PROPERTY,
     _session_tools,
 )
 from kiro_crew.mcp_dashboard_tag_runs import (  # noqa: E402, F401
@@ -851,32 +412,6 @@ def _session_control_gate(ctx: ToolContext) -> tuple[str, str]:
         "session. Session control authorizes on the calling session's identity, and "
         "only a gateway-issued key counts — a spawned subagent has none of its own."
     )
-
-
-def _tool_definitions() -> list[dict[str, Any]]:
-    """The tool surface this server advertises, untitled; ``_list_tools`` titles it."""
-    return [tool.descriptor() for tool in TABLE]
-
-
-def _list_tools() -> list[dict[str, Any]]:
-    """The tool surface, unconditionally.
-
-    Reaching this process at all means an agent spec referenced this server, so
-    the assignment already happened; there is nothing left to gate here. The one
-    conditional parts are the ``crew`` argument on the five session tools and the
-    ``crew_list`` tool, advertised only while ``work_ledger.remote_dispatch`` is
-    on, and ``backend`` on
-    ``session_create`` / ``work_dispatch``, only while the ``session_harness``
-    feature preview is on.
-    """
-    from kiro_crew.mcp_crew_list import with_crew_list
-    from kiro_crew.mcp_session_crew import with_crew_schema
-    from kiro_crew.remote_dispatch import remote_dispatch_enabled
-    from kiro_crew.session_harness_preview import session_harness_enabled, with_backend_schema
-
-    crew = remote_dispatch_enabled()
-    tools = with_crew_list(with_crew_schema(TABLE.list(), crew), crew)
-    return with_backend_schema(tools, session_harness_enabled())
 
 
 def _validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -931,24 +466,18 @@ def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
 #: readable without executing :func:`run_mcp_server`, and so
 #: ``test/test_mcp_managed_caller_identity.py`` can assert it against the argument
 #: actually handed to the shim.
-ADVERTISE_CALLER_IDENTITY = True
+ADVERTISE_CALLER_IDENTITY = SERVER.advertise_caller_identity
 
 
 def run_mcp_server() -> None:
     """Run the MCP stdio server — reads JSON-RPC from stdin, writes to stdout."""
     # An enforced harness hands this server a one-time pickup in place of the secret
-    # it withholds (``agent_ipc_client``); redeem it before the first request, as
-    # ``kirocrew-core`` does, since listing the tools already reads the tool policy.
-    from kiro_crew.agent_ipc_client import redeem_server_pickup
-
-    redeem_server_pickup()
+    # it withholds (``agent_ipc_client``); redeem it before the first request, since
+    # listing the tools already reads the tool policy. A no-op once the early answers
+    # ran it (``mcp_entry.EARLY_ANSWERS``).
+    _redeem_pickup()
     run_mcp_stdio_loop(
-        SERVER_NAME,
-        SERVER_VERSION,
-        _list_tools,
-        _call_tool,
-        advertise_caller_identity=ADVERTISE_CALLER_IDENTITY,
-        instructions=_INSTRUCTIONS,
+        SERVER.name, SERVER.version, _list_tools, _call_tool, **SERVER.loop_options()
     )
 
 
@@ -974,22 +503,25 @@ __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("
 if TYPE_CHECKING:  # the project names this module imported that only its owners read
     from kiro_crew.conductor_patrol import reply_line  # noqa: F401
     from kiro_crew.config.loader import KiroCrewConfig  # noqa: F401
-    from kiro_crew.config.sections import (  # noqa: F401
-        AUTOCOMPACT_PCT_MAX,
-        AUTOCOMPACT_PCT_MIN,
-        FOLDER_SORT_DEFAULT,
-        FOLDER_SORT_MODES,
-    )
+    from kiro_crew.config.sections import FOLDER_SORT_DEFAULT, FOLDER_SORT_MODES  # noqa: F401
     from kiro_crew.constants import CHANNEL_SESSION_NAMESPACES  # noqa: F401
     from kiro_crew.dashboard.folder_ownership import (  # noqa: F401
         _folder_owner_app,
         _subtree_holds_foreign_folder,
     )
     from kiro_crew.mcp_crew_list import crew_list_tool  # noqa: F401
+    from kiro_crew.mcp_session_once import (  # noqa: F401
+        _post_once,
+        lost_reply_error,
+        possible_double,
+    )
+    from kiro_crew.mcp_session_read_fit import fit_read_reply  # noqa: F401
     from kiro_crew.mcp_tools.dashboard_client import DashboardClient, DashboardError  # noqa: F401
+    from kiro_crew.mcp_worker_capabilities import worker_capabilities_tool  # noqa: F401
     from kiro_crew.platform import redact_via_context as redact  # noqa: F401
     from kiro_crew.sel import sel  # noqa: F401
-    from kiro_crew.validation import (  # noqa: F401
+    from kiro_crew.validation_parts.input_bounds import (  # noqa: F401
+        BROADCAST_DELIVERY_BUDGET_SECS,
         BROADCAST_RESPONSE_MARGIN_SECS,
         BROADCAST_TARGET_ALLOWANCE_SECS,
         MAX_BROADCAST_TARGETS,

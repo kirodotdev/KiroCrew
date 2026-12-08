@@ -32,6 +32,7 @@ from kiro_crew.acp.types import (
     STOP_REASON_END_TURN,
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_AGENT_STARTED_TURNS
+from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_USER
 from kiro_crew.constants import COMPACT_WAIT_TIMEOUT_SECS
 from kiro_crew.process_identity import record_live_children_after_turn
 from kiro_crew.providers.base import CancelOutcome, LLMEvent
@@ -58,6 +59,9 @@ def _to_llm_event(e: Any) -> LLMEvent:
         stop_reason=e.stop_reason,
         refusal=e.refusal,
         synthetic_completion=e.synthetic_completion,
+        # Set only by the stale-turn watchdog. Dropping it here hides the stalled-turn
+        # warning from every consumer that reads the stream through the provider.
+        stale_idle_secs=e.stale_idle_secs,
         request_id=e.request_id,
         options=e.options,
         tool_input=e.tool_input,
@@ -65,6 +69,8 @@ def _to_llm_event(e: Any) -> LLMEvent:
         tool_output=e.tool_output,
         tool_output_digest=e.tool_output_digest,
         tool_output_bytes=e.tool_output_bytes,
+        hook_tool_output=e.hook_tool_output,
+        hook_tool_output_cut=e.hook_tool_output_cut,
         # The fingerprints the credential card traces a source by. Dropping
         # them leaves every credential in the reply with no source.
         tool_output_credentials=e.tool_output_credentials,
@@ -77,6 +83,10 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # here would leave every non-dashboard consumer of the provider
         # interface unable to tell a failure from a call still in progress.
         tool_status=e.tool_status,
+        # The MCP App a KAS tool call names. Dropping it leaves an app from a
+        # server the engine connects with no render.
+        mcp_app=e.mcp_app,
+        mcp_app_input=e.mcp_app_input,
         usage=e.usage,
         raw_tool_params=e.raw_tool_params,
         # PROVENANCE flags for the child-fidelity gate. Dropping these
@@ -88,6 +98,9 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # mcp_identity_trusted: dropping it revokes the verified-identity
         # half (child_mcp_identity_trusted) for every crossing event.
         raw_params_trusted=e.raw_params_trusted,
+        # The transports refuse such a request before it is yielded; kept so a
+        # consumer never reads a contradicted call as an ordinary one.
+        tool_call_id_reused=e.tool_call_id_reused,
         shell_classified=e.shell_classified,
         # Dropping this would let a KAS spawn reach the prompt unvetted
         # against the spawn policy on this surface.
@@ -143,6 +156,8 @@ def _to_llm_event(e: Any) -> LLMEvent:
         child_calls_marked=e.child_calls_marked,
         # Dropping this would put every approve-for-me verdict on a card (fail closed).
         kas_auto_approval=e.kas_auto_approval,
+        # Dropping this would refuse every name grant behind a profile (fail closed).
+        shell_loads_no_profile=e.shell_loads_no_profile,
         # Dropping this would refuse every deepseek read on a side turn.
         deepseek_tool_name=e.deepseek_tool_name,
         # Dropping this would cost a claude worker's Crew wait its trusted identity,
@@ -317,7 +332,12 @@ async def stream(
         send = functools.partial(send, timeout=timeout)
     try:
         async with aclosing(
-            self.essential_delivery.stream(message, send, lambda: self.context_incarnation)
+            self.essential_delivery.stream(
+                message,
+                send,
+                lambda: self.context_incarnation,
+                cancel_keeps_history=lambda: self.capabilities.keeps_history_on_cancel,
+            )
         ) as events:
             async for e in events:
                 yield self._to_llm_event(e)
@@ -484,9 +504,16 @@ async def compact(self: AcpProvider, context: str = "") -> None:
 async def cancel(self: AcpProvider, *, wait_ack_timeout: float = 0.0) -> CancelOutcome:
     """Cancel in-flight operation via ACP session/cancel."""
     if not self._client.has_active_turn():
+        from kiro_crew.acp.session_provider import AcpSessionProvider
+
+        if isinstance(self._client, AcpSessionProvider):
+            # The session can still owe a prompt an answer its handle stopped
+            # tracking; the session provider cancels and waits for that one.
+            return await self._client.cancel_untracked_turn(wait_ack_timeout=wait_ack_timeout)
         logger.debug("provider.cancel: no active turn, skip")
         return "no_turn"
-    self.essential_delivery.invalidate()
+    if not self.capabilities.keeps_history_on_cancel:
+        self.essential_delivery.invalidate()
     try:
         # Pass the ack budget so the client's read-grace window matches how
         # long we will actually wait below — otherwise a budget above the
@@ -514,7 +541,7 @@ async def cancel(self: AcpProvider, *, wait_ack_timeout: float = 0.0) -> CancelO
         return "timeout"
 
 
-async def steer(self: AcpProvider, message: str) -> bool:
+async def steer(self: AcpProvider, message: str, *, origin: str = STEER_ORIGIN_USER) -> bool:
     """Delegate a mid-turn steer to the inner client (kiro-cli
     ``_session/steer``). Fire-and-forget; returns False if not steerable.
 
@@ -525,7 +552,7 @@ async def steer(self: AcpProvider, message: str) -> bool:
     :attr:`steer_needs_loss_recovery`."""
     if self.steer_needs_loss_recovery:
         return False
-    return await self._client.steer(message)
+    return await self._client.steer(message, origin=origin)
 
 
 def _inline_turn_finished_cleanly(self: AcpProvider) -> bool:

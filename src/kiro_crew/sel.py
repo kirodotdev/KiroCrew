@@ -48,7 +48,7 @@ import sys as _sys
 import tempfile  # noqa: F401
 import threading
 import uuid
-from collections.abc import Callable, Iterator  # noqa: F401
+from collections.abc import Callable, Generator, Iterator  # noqa: F401
 from contextlib import contextmanager  # noqa: F401
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone  # noqa: F401
@@ -73,6 +73,7 @@ from kiro_crew.sel_trust_root import (
     _HMAC_KEY_FILE,
     _HMAC_KEY_MIN_BYTES,
     _TRUST_SUBDIR,
+    SelHmacKeyTooShort,
     _trust_root_key_loads,
 )
 
@@ -653,6 +654,7 @@ class SecurityEventLog:
     _reader_handle = _sel_reader._reader_handle
     _verify_file = _sel_reader._verify_file
     recent = _sel_reader.recent
+    _iter_window_rows = _sel_reader._iter_window_rows
     _read_sources_newest_first = _sel_reader._read_sources_newest_first
     _segment_is_signed_by_us = _sel_reader._segment_is_signed_by_us
     _iter_lines_backward = _sel_reader._iter_lines_backward
@@ -1182,11 +1184,14 @@ class _UnavailableSecurityEventLog(SecurityEventLog):
     so a fail-closed caller still refuses.
     """
 
-    def __new__(cls, error: OSError) -> _UnavailableSecurityEventLog:
+    def __new__(cls, error: Exception) -> _UnavailableSecurityEventLog:
         return object.__new__(cls)
 
-    def __init__(self, error: OSError) -> None:
+    def __init__(self, error: Exception) -> None:
         self._error = error
+
+    def _reason(self) -> str:
+        return f"{type(self._error).__name__}: {self._error}"
 
     def _raise(self) -> NoReturn:
         try:
@@ -1205,13 +1210,15 @@ class _UnavailableSecurityEventLog(SecurityEventLog):
             _unavailable_warned = True
         if warn:
             logger.warning(
-                "security event log is unavailable in this process (%s: %s); "
+                "security event log is unavailable in this process (%s); "
                 "dropping non-critical events",
-                type(self._error).__name__,
-                self._error,
+                self._reason(),
             )
 
     def recent(self, *args: Any, **kwargs: Any) -> Any:
+        self._raise()
+
+    def _iter_window_rows(self, *args: Any, **kwargs: Any) -> Any:
         self._raise()
 
     def verify_integrity(self, *args: Any, **kwargs: Any) -> Any:
@@ -1227,18 +1234,66 @@ class _UnavailableSecurityEventLog(SecurityEventLog):
         self._raise()
 
 
+class _UnsignableSecurityEventLog(_UnavailableSecurityEventLog):
+    """What :func:`sel` returns when the trust-root key is too short to sign with.
+
+    Writes behave as in the parent, so nothing is ever signed with the weak key.
+    ``recent`` and the window walk behind it still read the LIVE log, unverified, so the
+    owner can see what was already recorded; rotated segments are left out, because
+    admitting one needs a record that verifies under the key.
+    """
+
+    def __new__(cls, error: Exception, log_dir: Path | None = None) -> _UnsignableSecurityEventLog:
+        return object.__new__(cls)
+
+    def __init__(self, error: Exception, log_dir: Path | None = None) -> None:
+        super().__init__(error)
+        base = log_dir or _default_dir()
+        self._path = base / _SEL_FILE
+        self._segment_dir = base / _SEGMENT_SUBDIR
+
+    def _reason(self) -> str:
+        return getattr(self._error, "remedy", "") or super()._reason()
+
+    def recent(self, *args: Any, **kwargs: Any) -> list[dict]:
+        return SecurityEventLog.recent(self, *args, **kwargs)
+
+    def _iter_window_rows(
+        self, *args: Any, **kwargs: Any
+    ) -> Generator[tuple[dict, int], None, None]:
+        return SecurityEventLog._iter_window_rows(self, *args, **kwargs)
+
+    def flush(self, *args: Any, **kwargs: Any) -> None:
+        return None  # nothing is ever queued here
+
+    # The base binds the owner's function with an explicit ``self: SecurityEventLog``,
+    # which mypy will not match against a method even of the same shape.
+    def _read_sources_newest_first(  # type: ignore[override]
+        self, *, pin: _sel_reader._SegmentDirPin | None
+    ) -> Iterator[Path]:
+        yield self._path
+
+
+def sel_key_problem(log: SecurityEventLog) -> str:
+    """The one-line repair notice when *log*'s key is too short to sign with, else ``""``."""
+    return log._reason() if isinstance(log, _UnsignableSecurityEventLog) else ""
+
+
 def sel() -> SecurityEventLog:
     """Module-level accessor for the singleton SEL instance.
 
     If this process cannot build the log (a sandbox that hides the trust
     directory), this returns :class:`_UnavailableSecurityEventLog` instead of
-    raising, and the next call tries to build it again.
+    raising, and the next call tries to build it again. A trust-root key too
+    short to sign with returns :class:`_UnsignableSecurityEventLog` the same way.
     """
     global _unavailable_warned, _unavailable_dropped
     try:
         inst = SecurityEventLog()
     except OSError as exc:
         return _UnavailableSecurityEventLog(exc)
+    except SelHmacKeyTooShort as exc:
+        return _UnsignableSecurityEventLog(exc, getattr(SecurityEventLog._instance, "_dir", None))
     if _unavailable_dropped or _unavailable_warned:
         with _unavailable_lock:
             inst.dropped_events += _unavailable_dropped

@@ -48,15 +48,6 @@ _RESTORED = (
 
 #: (module relative to src/kiro_crew, innermost function) -> checked verdict.
 SLOT_CREATORS: dict[tuple[str, str], str] = {
-    ("apps/builtins/auto_research/campaign/agent_mode.py", "_launch_loop"): (
-        "excluded: app=AUTO_RESEARCH_APP ('auto-research') at birth"
-    ),
-    ("apps/builtins/issue_radar/backend/crew_runtime_session.py", "ensure_crew_session"): (
-        "excluded: app=APP_NAME ('issue-radar') at birth"
-    ),
-    ("apps/builtins/spec_builder/backend/runtime.py", "_ensure_worker_slot"): (
-        "excluded: app=APP_NAME ('spec-builder') at birth"
-    ),
     ("apps/chat_slot_sdk.py", "open"): (
         "excluded: app=self._app at birth, non-empty because ChatSlotSDK refuses an empty "
         "app name"
@@ -120,7 +111,7 @@ SLOT_CREATORS: dict[tuple[str, str], str] = {
     ("dashboard/workflow_inject.py", "inject_workflow_result"): (
         "excluded: linked_session_key, assigned right after the mint with no await between"
     ),
-    ("dashboard/workflow_inject.py", "inject_bound_workflow_result"): (
+    ("dashboard/workflow_inject.py", "_mint_result_tab"): (
         "excluded: linked_session_key=origin at birth"
     ),
     ("slack/code_channels/binding.py", "create_bound_session"): (

@@ -112,14 +112,19 @@ export function quotedTextRange(root: HTMLElement, quoted: string): Range | null
  * The ref of the row a quote jump lands on: marks the quote's words in the
  * row's bubble while it is attached, and unmarks them when React detaches it.
  * The mark is a CSS Custom Highlight (`::highlight(mc-quote-mark)`), so no node
- * React owns is split. Where the API is absent, or the words are not in the
- * bubble's text, nothing is marked and the row's ring alone shows the landing.
+ * React owns is split. Every pane shares that one highlight, so each ref adds
+ * and removes only its own range. Where the API is absent, or the words are
+ * not in the bubble's text, nothing is marked and the row's ring alone shows
+ * the landing.
  */
 export function quoteMarkRef(quoted: string): (el: HTMLElement | null) => void {
+  let mine: Range | null = null
   return el => {
     if (typeof Highlight === 'undefined' || typeof CSS === 'undefined' || !CSS.highlights) return
-    const range = el && quotedTextRange(el.querySelector<HTMLElement>('.message-bubble') ?? el, quoted)
-    if (range) CSS.highlights.set('mc-quote-mark', new Highlight(range))
-    else CSS.highlights.delete('mc-quote-mark')
+    const marks = CSS.highlights.get('mc-quote-mark') ?? new Highlight()
+    if (mine) marks.delete(mine)
+    mine = el && quotedTextRange(el.querySelector<HTMLElement>('.message-bubble') ?? el, quoted)
+    if (mine) marks.add(mine)
+    CSS.highlights.set('mc-quote-mark', marks)
   }
 }

@@ -314,7 +314,7 @@ _OWNS_AND_GRANTS = {**_OWNS, "name": "owns-and-grants", "allowedTools": _GRANTS}
 _GENEROUS = {**_BASE, "name": "generous", "allowedTools": _GRANTS}
 _OWN_SPEC = "Blocked by this agent's spec: "
 _NOT_ALLOWLISTED = (
-    _OWN_SPEC + "toolsSettings.execute_bash.denyByDefault is set and the command matches "
+    _OWN_SPEC + "its shell settings set denyByDefault and the command matches "
     "none of its allowedCommands"
 )
 
@@ -345,7 +345,7 @@ def _own_limit_calls() -> dict[str, Any]:
 
 #: The run's OWN denyByDefault list refusing a command, not a parent's limit.
 _OWN_LIST_TIER = "spec-shell-allowlist"
-_OWN_LIST_TEXT = "toolsSettings.execute_bash.denyByDefault is set"
+_OWN_LIST_TEXT = "its shell settings set denyByDefault"
 
 
 def _verdicts(batch: list[dict], agent: str) -> dict[str, tuple[str, str, str]]:
@@ -1487,13 +1487,18 @@ async def test_preview_off_every_installed_pair_is_built_without_this_module(
         stored(value)
     assert kas_parent_grants.preview_on() is False
     directory = paths_mod.kiro_agents_dir()
-    for shipped in (spec for spec in _shipped_specs() if spec["name"] not in names):
+    shipped_specs = _shipped_specs()
+    for shipped in (spec for spec in shipped_specs if spec["name"] not in names):
         _write(directory, shipped)
     specs = {
         path.stem: json.loads(path.read_text(encoding="utf-8"))
         for path in sorted(directory.glob("*.json"))
     }
-    assert len(specs) >= 26, sorted(specs)
+    # Every installed agent and every agent a shipped manifest declares is
+    # present, so the pairs below cover the real configuration whatever the
+    # number of shipped apps is.
+    expected = set(names) | {spec["name"] for spec in shipped_specs}
+    assert expected <= set(specs), sorted(expected - set(specs))
     kas_parent_limits.note_parent("subagent:c1", "dashboard:p")
     batch = [{"id": "x"}]
     for parent in specs:

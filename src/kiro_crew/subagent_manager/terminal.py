@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         add_handle,
         asyncio,
         child_process_helpers,
+        completion_notes,
         ending_fence,
         failure_name,
         format_subagent_usage,
@@ -379,20 +380,19 @@ class TerminalCoordinator(ManagerComponent):
         # it. So the payload is built only once the teardown is done: the event
         # is set in the caller's ``finally`` whatever the teardown did (return,
         # raise or cancellation), and the wait is bounded so the report can
-        # never wedge -- but the bound covers the teardown's RESET half only
-        # (``_RESET_TIMEOUT``); its kill half (the fallback's executor hops,
-        # sequential over every handle, queued behind whatever closes are
-        # wedged there) is not bounded, so the wait can run out with the kill
-        # UNDECIDED. Published clean then, the record said the run ended well,
-        # ``mark_delivered`` wrote the tombstone that excludes the folder from
-        # orphan reconciliation, and the teardown's later decision could not
-        # land on it (a ``delivered`` tombstone is never re-written) -- the
-        # survivor was recorded nowhere. So a wait that runs out publishes the
-        # record with the kill named undecided, through the one spelling of the
-        # suffix (``with_kill_failure``): the completion says so, ``outcome``
-        # reads ``failed``, no ``delivered`` tombstone is written, and the
-        # teardown's eventual decision joins the record it finds. ``None`` is a
-        # caller that decided the kill before spawning this (the reap).
+        # never wedge. The teardown's reset half is bounded by ``_RESET_TIMEOUT`` and its kill
+        # half by ``_TEARDOWN_KILL_TIMEOUT``, so an ordinary teardown decides in
+        # this grace; one held past both can still leave the kill UNDECIDED.
+        # Published clean then, ``mark_delivered`` would write the tombstone that
+        # excludes the folder from orphan reconciliation, and the teardown's later
+        # decision could not land on it (a ``delivered`` tombstone is never
+        # re-written). So a wait that runs out publishes the record with the kill
+        # named undecided, through the one spelling of the suffix
+        # (``with_kill_failure``): ``outcome`` reads ``failed``, no ``delivered``
+        # tombstone is written, and the teardown's eventual decision joins the
+        # record it finds. A run that claimed its completed ending keeps its
+        # answer in that completion (``_compose_subagent_completion``). ``None``
+        # is a caller that decided the kill before spawning this (the reap).
         if teardown_done is not None and not teardown_done.is_set():
             grace = _RESET_TIMEOUT + _TEARDOWN_REPORT_GRACE
             try:
@@ -1009,6 +1009,10 @@ class TerminalCoordinator(ManagerComponent):
                     # Shutdown the shared provider handle only
                     try:
                         if info._shared_provider:
+                            try:
+                                info._shared_provider.set_keep_transcript(True)
+                            except Exception:
+                                logger.debug("set_keep_transcript failed", exc_info=True)
                             await info._shared_provider.shutdown()
                     except Exception:
                         logger.debug(
@@ -1616,8 +1620,10 @@ class TerminalCoordinator(ManagerComponent):
         info._report_undelivered = True
         try:
             # Lazy: the dashboard layer must not be imported by a core module at
-            # import time.
+            # import time. ``clip_preview`` is imported here because an ``_impl``
+            # runs on the subagent module's globals.
             from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+            from kiro_crew.preview_text import clip_preview
 
             # The failure is queued into a SLOT, so the gate is whether the
             # parent has a tab — true for a channel-born parent whose session
@@ -1628,7 +1634,7 @@ class TerminalCoordinator(ManagerComponent):
                 return
 
             # Build failure message the LLM will see on next turn
-            task_preview = _redact((info.task or "")[:100])
+            task_preview = clip_preview(_redact(info.task or ""), 100)
             result_hint = ""
             if info.result_path:
                 try:
@@ -1648,6 +1654,11 @@ class TerminalCoordinator(ManagerComponent):
                 f"Usage: {format_subagent_usage(info.credits, info.elapsed)}\n"
                 f"{_injection_notice_outcome(info)}{result_hint}"
             )
+            # The lines the completion event would have ended with: ``result.txt``,
+            # which the notice points at, holds none of them.
+            notes = completion_notes(info, completed=info.outcome == "completed")
+            if notes:
+                failure_msg = f"{failure_msg}\n\n{notes}"
 
             # Queue for LLM context drain on next _run_chat
             if self._manager._on_event:

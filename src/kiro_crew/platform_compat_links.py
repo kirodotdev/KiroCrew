@@ -19,6 +19,7 @@ import ntpath
 import os
 import pathlib
 import stat
+import sys
 from ctypes import wintypes
 from pathlib import Path
 from typing import TypeVar
@@ -145,6 +146,72 @@ def strip_extended_length_prefix(path: _StrOrPath) -> _StrOrPath:
     return path
 
 
+#: Whether non-strict ``Path.resolve()`` returns a symlink loop unresolved instead of
+#: raising ``RuntimeError`` (CPython 3.13 and later).
+_RESOLVE_RETURNS_LOOPS = sys.version_info >= (3, 13)
+#: ``ERROR_CANT_RESOLVE_FILENAME``: Windows' answer to a reparse-point loop.
+_WINERROR_CANT_RESOLVE_FILENAME = 1921
+
+
+def is_symlink_loop_error(exc: OSError) -> bool:
+    """Whether *exc* is the OS refusing a symlink loop (``ELOOP``, or Windows error 1921)."""
+    return (
+        exc.errno == errno.ELOOP or getattr(exc, "winerror", 0) == _WINERROR_CANT_RESOLVE_FILENAME
+    )
+
+
+def resolve_refusing_loops(path: Path) -> Path:
+    """Non-strict ``path.resolve()`` that raises ``RuntimeError`` on a symlink loop.
+
+    Python 3.12's own non-strict ``resolve()`` stat-checks its result and turns an
+    ``ELOOP`` (or Windows error 1921) into ``RuntimeError("Symlink loop from ...")``;
+    3.13 dropped that check and returns the loop unresolved, so a containment check
+    that refused a loop on 3.12 passes it. This puts the 3.12 check back on 3.13+ and
+    is plain ``resolve()`` below. Any other ``OSError`` from the stat is ignored, as
+    3.12 ignored it: a path that does not exist yet still resolves, which
+    ``resolve(strict=True)`` would refuse.
+    """
+    resolved = path.resolve()
+    if not _RESOLVE_RETURNS_LOOPS:
+        return resolved
+    try:
+        resolved.stat()
+    except OSError as exc:
+        if is_symlink_loop_error(exc):
+            raise RuntimeError("Symlink loop from %r" % exc.filename) from None
+    return resolved
+
+
+#: The errors Python 3.12 and 3.13's ``Path.exists()``, ``is_dir()`` and ``is_symlink()``
+#: read as "absent"; they raised every other ``OSError``.
+_PROBE_ABSENT_ERRNOS = (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP)
+#: Their Windows twins: ``ERROR_NOT_READY``, ``ERROR_INVALID_NAME`` and error 1921.
+_PROBE_ABSENT_WINERRORS = (21, 123, _WINERROR_CANT_RESOLVE_FILENAME)
+
+
+def stat_unless_absent(
+    path: str | os.PathLike, *, follow_symlinks: bool = True
+) -> os.stat_result | None:
+    """``os.stat(path)``, or ``None`` where Python 3.12's ``Path`` probes read *path* as absent.
+
+    From 3.14, ``Path.exists()``, ``is_dir()`` and ``is_symlink()`` answer ``False`` for
+    every ``OSError``, so a probe the OS refused or failed (``EPERM``, ``ESTALE``, ``EIO``)
+    reads as a missing path; 3.12 and 3.13 raised it. A check that must tell the two apart
+    asks this instead: ``None`` for the errors those versions ignored and for a path
+    ``os.stat`` cannot take, every other ``OSError`` raised.
+    """
+    try:
+        return os.stat(path, follow_symlinks=follow_symlinks)
+    except OSError as exc:
+        if exc.errno in _PROBE_ABSENT_ERRNOS:
+            return None
+        if getattr(exc, "winerror", None) in _PROBE_ABSENT_WINERRORS:
+            return None
+        raise
+    except ValueError:
+        return None
+
+
 def names_a_verbatim_only_file(path: str | os.PathLike) -> bool:
     r"""True when *path* carries Windows' extended-length prefix and its plain
     spelling would name a DIFFERENT file.
@@ -211,10 +278,25 @@ def first_linked_ancestor(path: str | os.PathLike) -> str | None:
 
     The leaf is deliberately excluded -- pair this with
     :func:`is_link_or_junction` on the path itself.
+
+    Inside :func:`kiro_crew.link_screen_memo.ancestor_link_memo` each ancestor's
+    answer is kept for the rest of that block, so paths that share parents test
+    each parent once; the order and the first-hit stop are the same.
     """
+    # Deferred: a module-level import binds a new name here, and the platform_compat
+    # facade serves every name of this owner from a pinned set.
+    from kiro_crew.link_screen_memo import active_memo
+
+    memo = active_memo()
     for ancestor in reversed(pathlib.Path(os.fspath(path)).parents):
-        if is_link_or_junction(ancestor):
-            return str(ancestor)
+        key = str(ancestor)
+        linked = None if memo is None else memo.get(key)
+        if linked is None:
+            linked = is_link_or_junction(ancestor)
+            if memo is not None:
+                memo[key] = linked
+        if linked:
+            return key
     return None
 
 
@@ -368,6 +450,13 @@ def opened_path_identity_matches(fd: int, path: str | os.PathLike) -> bool:
 #: deliberately omits ``FILE_SHARE_DELETE``: that omission is the pin.
 _WIN_GENERIC_READ = 0x80000000
 _WIN_GENERIC_WRITE = 0x40000000
+#: ``FILE_APPEND_DATA``: append-only write access. A handle opened with this and
+#: WITHOUT ``FILE_WRITE_DATA`` has every write placed at end-of-file by the
+#: filesystem itself, whatever the file position says, which is the kernel append
+#: ``O_APPEND`` gives POSIX and the C runtime only emulates.
+_WIN_FILE_APPEND_DATA = 0x00000004
+#: ``SYNCHRONIZE``: required for a synchronous handle; ``GENERIC_WRITE`` carried it.
+_WIN_SYNCHRONIZE = 0x00100000
 _WIN_DELETE = 0x00010000
 #: ``FILE_WRITE_ATTRIBUTES``: ``SetFileInformationByHandle(FileBasicInfo)`` needs it on the
 #: handle; ``GENERIC_READ`` grants only ``FILE_READ_ATTRIBUTES``.
@@ -534,6 +623,16 @@ class PinnedDirectory:
     def path(self) -> str:
         """The path this was opened on -- for MESSAGES, not for operations."""
         return self._path
+
+    def fileno(self) -> int:
+        """The pinning descriptor, owned by this pin: never close it yourself.
+
+        On POSIX it is the ``dir_fd`` for a caller's own descriptor-relative call
+        in this directory, such as creating and renaming a file the methods here
+        do not cover. On Windows there are no ``dir_fd`` calls: it is the handle
+        that holds the path still, and the caller goes by path while it lives.
+        """
+        return self._fd
 
     def __enter__(self) -> PinnedDirectory:
         return self
@@ -1183,7 +1282,11 @@ def _win_reparse_refused(fd: int, attributes: int, *, links_only: bool) -> bool:
 
 
 def win_open_no_reparse(
-    path: str | os.PathLike, *, directory: bool, links_only: bool = False
+    path: str | os.PathLike,
+    *,
+    directory: bool,
+    links_only: bool = False,
+    append: bool = False,
 ) -> int:  # pragma: no cover
     """Windows: open the object at *path* ITSELF, never through a reparse point.
 
@@ -1195,9 +1298,16 @@ def win_open_no_reparse(
     lives, the object cannot be renamed or deleted. A directory variant refuses a
     non-directory with ``NotADirectoryError``. ``links_only`` narrows the refusal
     to a reparse point that stands for another name, as for
-    :func:`open_file_no_reparse`. The native handle is transferred to a CRT
-    descriptor only on success; release it with ``os.close``.
+    :func:`open_file_no_reparse`.
+
+    ``append`` opens a file with append-only access so the filesystem places every
+    write at end-of-file. It cannot be combined with ``directory``.
+
+    The native handle is transferred to a CRT descriptor only on success; release
+    it with ``os.close``.
     """
+    if append and directory:
+        raise ValueError("append cannot be combined with directory")
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
     kernel.CreateFileW.argtypes = [
         wintypes.LPCWSTR,
@@ -1211,9 +1321,15 @@ def win_open_no_reparse(
     kernel.CreateFileW.restype = wintypes.HANDLE
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel.CloseHandle.restype = wintypes.BOOL
+    if directory:
+        desired_access = _WIN_FILE_LIST_DIRECTORY
+    elif append:
+        desired_access = _WIN_FILE_APPEND_DATA | _WIN_FILE_READ_ATTRIBUTES | _WIN_SYNCHRONIZE
+    else:
+        desired_access = _WIN_GENERIC_READ | _WIN_GENERIC_WRITE
     handle = kernel.CreateFileW(
         os.fspath(path),
-        _WIN_FILE_LIST_DIRECTORY if directory else _WIN_GENERIC_READ | _WIN_GENERIC_WRITE,
+        desired_access,
         _WIN_FILE_SHARE_READ if directory else _WIN_FILE_SHARE_READ_WRITE,
         None,
         _WIN_OPEN_EXISTING if directory else _WIN_OPEN_ALWAYS,
@@ -1222,10 +1338,14 @@ def win_open_no_reparse(
     )
     if handle is None or handle == wintypes.HANDLE(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())  # type: ignore[attr-defined]
+    if directory:
+        fd_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    elif append:
+        fd_flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_BINARY", 0)
+    else:
+        fd_flags = os.O_RDWR | getattr(os, "O_BINARY", 0)
     try:
-        fd = msvcrt.open_osfhandle(  # type: ignore[attr-defined]
-            handle, (os.O_RDONLY if directory else os.O_RDWR) | getattr(os, "O_BINARY", 0)
-        )
+        fd = msvcrt.open_osfhandle(handle, fd_flags)  # type: ignore[attr-defined]
     except BaseException:
         kernel.CloseHandle(handle)
         raise

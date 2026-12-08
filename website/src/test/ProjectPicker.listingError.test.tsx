@@ -21,6 +21,7 @@ import {
   recentErrors,
   recordError,
 } from '../utils/errorReport'
+import { pressMouse } from './mousePress'
 
 const rect = (top: number, left: number, width = 80, height = 24): DOMRect => ({
   top, left, width, height, bottom: top + height, right: left + width, x: left, y: top, toJSON: () => ({}),
@@ -82,7 +83,7 @@ describe('ProjectPicker: recent-project failure', () => {
     mount()
     await screen.findByTestId('pp-recent-error')
 
-    fireEvent.mouseDown(screen.getByRole('button', { name: 'Recent' }))
+    pressMouse(screen.getByRole('button', { name: 'Recent' }))
 
     const alert = await screen.findByTestId('pp-recent-tab-error')
     expect(alert.textContent).toBe('Loading recent projects timed out. Pick a folder from Browse.')
@@ -98,7 +99,7 @@ describe('ProjectPicker: recent-project failure', () => {
     mount(true)
     await screen.findByTestId('pp-recent-error')
 
-    fireEvent.mouseDown(screen.getByRole('button', { name: 'Recent' }))
+    pressMouse(screen.getByRole('button', { name: 'Recent' }))
 
     const alert = await screen.findByTestId('pp-recent-tab-error')
     expect(alert.textContent).toContain("Couldn't load recent projects. Pick a folder from Browse.")
@@ -121,7 +122,7 @@ describe('ProjectPicker: recent-project failure', () => {
     expect(await screen.findByTestId('pp-listing-error')).toBeTruthy()
     expect(screen.queryByTestId('pp-recent-error')).toBeNull()
 
-    fireEvent.mouseDown(screen.getByRole('button', { name: 'Recent' }))
+    pressMouse(screen.getByRole('button', { name: 'Recent' }))
 
     const alert = await screen.findByTestId('pp-recent-tab-error')
     expect(alert.textContent).toBe('Loading recent projects timed out. Pick a folder from Browse.')
@@ -212,7 +213,7 @@ describe('ProjectPicker: recent-project failure', () => {
     view.rerender(picker(true))
 
     await screen.findByTestId('pp-recent-error')
-    fireEvent.mouseDown(screen.getByRole('button', { name: 'Recent' }))
+    pressMouse(screen.getByRole('button', { name: 'Recent' }))
 
     expect(await screen.findByTestId('pp-recent-tab-error')).toBeTruthy()
     expect(screen.queryByText('stale')).toBeNull()
@@ -299,7 +300,7 @@ describe('ProjectPicker: recent-project failure', () => {
       .mockRejectedValueOnce(new Error('503'))
     mount()
 
-    fireEvent.mouseDown(screen.getByRole('button', { name: 'Browse' }))
+    pressMouse(screen.getByRole('button', { name: 'Browse' }))
     fireEvent.click(await screen.findByRole('option', { name: /broken/ }))
     const listingAlert = await screen.findByTestId('pp-listing-error')
     const listingMessage = listingAlert.textContent

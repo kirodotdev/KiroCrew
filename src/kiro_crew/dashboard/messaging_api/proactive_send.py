@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         BLOCKS_REMOTE_MEDIA_ERROR,
         CHANNEL_ID_RE,
         CHANNEL_MAX_LEN,
+        CRON_SESSION_RE,
         LINK_WINDOW_SECS,
         OPTIONS_FALLBACK_TEXT,
         SESSION_LINK_ACTION,
@@ -50,6 +51,7 @@ if TYPE_CHECKING:
         format_overflow,
         generate_token,
         logger,
+        message_target_refusal,
         mint_options_token,
         redact_credentials,
         redact_exfiltration_urls,
@@ -422,7 +424,7 @@ async def _update_message(request: web.Request) -> web.Response:
             {"error": "invalid channel ID format", "code": "invalid_channel"}, status=400
         )
     channel = channel.strip()
-    if not channel or len(channel) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.match(channel):
+    if not channel or len(channel) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.fullmatch(channel):
         return web.json_response(
             {"error": "invalid channel ID format", "code": "invalid_channel"}, status=400
         )
@@ -652,6 +654,19 @@ async def _read_send_message(
             status=400,
         )
     if (refused := _reserved_action_refusal(blocks)) is not None:
+        return refused
+    # A local grant's session reaches the owner's notification and nothing else, so
+    # a send naming any other destination is refused here, before any leg below can
+    # deliver it. A cron-shaped ``caller_session`` names one too: it routes a bare
+    # send to the owner's Slack DM, and a grant's session is never a cron.
+    caller = body.get("caller_session")
+    if (
+        refused := message_target_refusal(
+            request,
+            *(body.get(f) for f in ("channel", "user", "session", "channel_type", "target_id")),
+            isinstance(caller, str) and bool(CRON_SESSION_RE.fullmatch(caller)),
+        )
+    ) is not None:
         return refused
 
     # ── Channel-addressed leg ──

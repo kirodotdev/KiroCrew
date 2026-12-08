@@ -3,6 +3,7 @@ import { useSearchParams, useLocation, useNavigate } from 'react-router-dom'
 import { ChevronRight } from 'lucide-react'
 import { MoreBelowCue } from './MoreBelowCue'
 import { NavBackBar } from './NavBackBar'
+import { useMayLeaveSidePanelPane } from './SidePanelLayout'
 import { SUBNAV_PARAM, SUBNAV_LEGACY_PARAMS, deleteSubSelection, COARSE_TOUCH_TARGET, SUBNAV_PUSH_STATE, toPathSegment, parsePathSegments } from './subNavParams'
 import { useContainerWidth } from '../hooks/useContainerWidth'
 import { useIsMobile } from '../hooks/useIsMobile'
@@ -246,6 +247,16 @@ export function SettingsSubNav<K extends string>({
     }, writeOpts)
   }
 
+  const mayLeavePane = useMayLeaveSidePanelPane()
+  /** A person's click on a row or the back bar. The page on screen may hold an
+   *  unsaved draft that the new selection unmounts, so its leave guards are
+   *  asked first, as the layout's own tab rail asks. Re-selecting the page
+   *  already shown unmounts nothing, so it asks nothing. */
+  const choose = (key: K | null) => {
+    if (key !== effectiveKey && mayLeavePane && !mayLeavePane(() => select(key))) return
+    select(key)
+  }
+
   // Canonicalize the wide-mode implicit selection into the URL. Without this,
   // shrinking the container below the two-pane breakpoint would flip
   // effectiveKey to null and drop the implicitly-selected pane to the bare
@@ -330,7 +341,7 @@ export function SettingsSubNav<K extends string>({
         type="button"
         role={twoPane ? 'option' : undefined}
         aria-selected={twoPane ? active : undefined}
-        onClick={() => select(item.key)}
+        onClick={() => choose(item.key)}
         {...maybe(guideTargetPrefix && `${guideTargetPrefix}${item.key}`, guideTarget)}
         // No title attribute: labels WRAP (line-clamp-2) rather than truncate,
         // and a title mirroring a hardcoded brand name (WeCom, Teams) registers
@@ -353,10 +364,9 @@ export function SettingsSubNav<K extends string>({
         )}
         <span className="flex-1 min-w-0">
           {/* Wraps to two lines rather than truncating: verbose locales inflate
-              the longest labels past any fixed rail width. `title` covers the
-              pathological case. */}
+              the longest labels past any fixed rail width. */}
           <span
-            className="block text-[13px] font-medium line-clamp-2"
+            className="text-[13px] font-medium line-clamp-2"
             data-i18n-opaque={item.labelOpaque ? '' : undefined}
           >
             {item.label}
@@ -434,7 +444,7 @@ export function SettingsSubNav<K extends string>({
           // is container-width-driven and also fires in a squeezed desktop
           // window whose pane pads px-6 — there the bar renders inset rather
           // than mis-bled by the wrong constant.
-          <NavBackBar label={backLabel ?? listLabel} onBack={() => select(null)} className={isMobile ? '-mx-4 -mt-1' : ''} />
+          <NavBackBar label={backLabel ?? listLabel} onBack={() => choose(null)} className={isMobile ? '-mx-4 -mt-1' : ''} />
         )}
         {!twoPane && effectiveKey && banner}
         <div className={twoPane ? 'flex-1 min-w-0' : 'w-full'}>{children(effectiveKey, select)}</div>

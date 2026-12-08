@@ -242,7 +242,7 @@ class TestProjectGitEndpoint:
         plain = tmp_path / "plain"
         plain.mkdir()
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/git?path={plain}")
+            resp = await client.get("/api/project/git", params={"path": str(plain)})
             data = await resp.json()
         # tmp_path can sit under an unrelated repo on some hosts; assert only
         # that no branch is claimed for a directory with no .git of its own.
@@ -255,7 +255,7 @@ class TestProjectGitEndpoint:
         other = tmp_path / "somewhere-else"
         other.mkdir()
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git?path={other}")
+            resp = await client.get("/api/project/git", params={"path": str(other)})
             assert resp.status == 403
             body = await resp.json()
         assert "Unknown project" in body["error"]
@@ -267,7 +267,7 @@ class TestProjectGitEndpoint:
     async def test_traversal_out_of_a_known_project_is_refused(self, repo, mock_sel):
         """`<known>/../..` normalises outside the allow-list and must not match."""
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git?path={repo}/../..")
+            resp = await client.get("/api/project/git", params={"path": f"{repo}/../.."})
             assert resp.status == 403
 
     @pytest.mark.asyncio
@@ -278,7 +278,7 @@ class TestProjectGitEndpoint:
         (cfg / "recent_projects.json").write_text(json.dumps([str(repo)]), encoding="utf-8")
         with patch("kiro_crew.dashboard.handlers.files.config_dir", return_value=cfg):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/project/git?path={repo}")
+                resp = await client.get("/api/project/git", params={"path": str(repo)})
                 assert resp.status == 200
                 data = await resp.json()
         assert data["branch"] == "trunk"
@@ -293,14 +293,16 @@ class TestProjectGitEndpoint:
     async def test_not_a_directory_is_400(self, repo, mock_sel):
         f = repo / "f.txt"
         async with TestClient(TestServer(_make_app(str(f)))) as client:
-            resp = await client.get(f"/api/project/git?path={f}")
+            resp = await client.get("/api/project/git", params={"path": str(f)})
             assert resp.status == 400
 
     @pytest.mark.asyncio
     async def test_sensitive_path_is_denied(self, repo, mock_sel):
-        with patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True):
+        with patch(
+            "kiro_crew.dashboard.handlers.files.is_sensitive_canonical_path", return_value=True
+        ):
             async with TestClient(TestServer(_make_app(str(repo)))) as client:
-                resp = await client.get(f"/api/project/git?path={repo}")
+                resp = await client.get("/api/project/git", params={"path": str(repo)})
                 assert resp.status == 403
         assert mock_sel.log_api_access.call_args.kwargs["outcome"] == "denied"
 
@@ -592,7 +594,7 @@ class TestBranchRedaction:
         f = repo / "f.txt"
         with patch("kiro_crew.dashboard.handlers.files.redact", side_effect=lambda t: f"<{t}>"):
             async with TestClient(TestServer(_make_app(str(f)))) as client:
-                resp = await client.get(f"/api/project/git?path={f}")
+                resp = await client.get("/api/project/git", params={"path": str(f)})
                 assert resp.status == 400
                 data = await resp.json()
         assert data["path"].startswith("<") and data["path"].endswith(">")
@@ -605,14 +607,14 @@ class TestBranchRedaction:
         """
         marker = "REDACTED-SENTINEL"
         cases = [
-            (str(repo), f"/api/project/git?path={repo}"),  # 200
-            (str(repo / "f.txt"), f"/api/project/git?path={repo / 'f.txt'}"),  # 400
-            (str(repo), f"/api/project/git?path={tmp_path / 'nope'}"),  # 403 unknown
+            (str(repo), repo),  # 200
+            (str(repo / "f.txt"), repo / "f.txt"),  # 400
+            (str(repo), tmp_path / "nope"),  # 403 unknown
         ]
-        for known, url in cases:
+        for known, requested in cases:
             with patch("kiro_crew.dashboard.handlers.files.redact", return_value=marker):
                 async with TestClient(TestServer(_make_app(known))) as client:
-                    resp = await client.get(url)
+                    resp = await client.get("/api/project/git", params={"path": str(requested)})
                     body = await resp.text()
             # Any path-shaped value in the body must have gone through redact().
             assert str(repo) not in body, f"raw path leaked in {resp.status}: {body}"
@@ -621,7 +623,7 @@ class TestBranchRedaction:
     async def test_response_path_is_routed_through_redaction(self, repo, mock_sel):
         with patch("kiro_crew.dashboard.handlers.files.redact", side_effect=lambda t: f"<{t}>"):
             async with TestClient(TestServer(_make_app(str(repo)))) as client:
-                resp = await client.get(f"/api/project/git?path={repo}")
+                resp = await client.get("/api/project/git", params={"path": str(repo)})
                 data = await resp.json()
         assert data["path"].startswith("<") and data["path"].endswith(">")
         # The SEL audit still records the real, unredacted path.
@@ -800,7 +802,7 @@ class TestSlotSnapshotOffLoop:
             patch.object(files_mod, "_match_known_project_for", _match),
         ):
             async with TestClient(TestServer(_make_app(str(repo)))) as client:
-                resp = await client.get(f"/api/project/git?path={repo}")
+                resp = await client.get("/api/project/git", params={"path": str(repo)})
                 assert resp.status == 200
         assert seen["snapshot_tid"] == loop_tid, "slot snapshot ran off the event loop"
         assert seen["match_tid"] != loop_tid, "matcher ran ON the event loop"
@@ -817,7 +819,7 @@ class TestSlotSnapshotOffLoop:
 
         with patch.object(files_mod, "_match_known_project_for", _capture):
             async with TestClient(TestServer(_make_app(str(repo)))) as client:
-                resp = await client.get(f"/api/project/git?path={repo}")
+                resp = await client.get("/api/project/git", params={"path": str(repo)})
                 assert resp.status == 200
         assert seen, "matcher was never called"
         assert isinstance(seen[0], list), f"worker got {type(seen[0]).__name__}, not a list"
@@ -837,7 +839,7 @@ class TestSlotSnapshotOffLoop:
 
         with patch.object(files_mod, "_match_known_project_for", _mutate_then_match):
             async with TestClient(TestServer(app)) as client:
-                resp = await client.get(f"/api/project/git?path={repo}")
+                resp = await client.get("/api/project/git", params={"path": str(repo)})
                 assert resp.status == 200
                 data = await resp.json()
         assert data["branch"] == "trunk"
@@ -859,7 +861,9 @@ class TestResolveProjectGit:
 
     def test_sensitive_path_is_reported_without_running_git(self, repo):
         with (
-            patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True),
+            patch(
+                "kiro_crew.dashboard.handlers.files.is_sensitive_canonical_path", return_value=True
+            ),
             patch("kiro_crew.dashboard.handlers.files._project_git_branch") as branch,
         ):
             status, _base, info = _resolve_project_git(str(repo))

@@ -104,7 +104,7 @@ class TestApiCronToChat:
                     "Hello world",
                     history=ANY,
                     dismissed=ANY,
-                    stored_folder=ANY,
+                    stored_line=ANY,
                     include_prompt=False,
                 )
 
@@ -197,6 +197,21 @@ class TestApiCronToChat:
         slot = state.get_or_create_slot("cron-deleted123")
         assert slot.turn_timeout_secs == 28800
         assert slot._turn_timeout_hydrated is True
+
+    @pytest.mark.asyncio
+    async def test_deleted_job_with_history_takes_its_transcripts_creation_time(self):
+        # The tab is new; the chat is not. It shows the transcript's creation time.
+        state = _make_state(history_messages=[{"role": "assistant", "content": "world"}])
+        state.get_slot.return_value = None  # no tab yet, so the stored line is read
+        state.conversation_log.get_metadata_status.return_value = (
+            {"_type": "metadata", "created_at": "2026-01-02T03:04:05+00:00"},
+            True,
+        )
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post("/api/crons/deleted123/to-chat")
+            assert resp.status == 200
+        slot = state.get_or_create_slot("cron-deleted123")
+        assert slot.created_at == "2026-01-02T03:04:05+00:00"
 
     @pytest.mark.asyncio
     async def test_deleted_job_keeps_a_turn_limit_set_during_the_metadata_read(self):

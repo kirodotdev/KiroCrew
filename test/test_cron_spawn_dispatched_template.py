@@ -38,8 +38,10 @@ def cron_spawn(monkeypatch):
     async def _persistent(*_a):
         return "persistent"
 
+    scheduled = [CAPTURE]
+
     async def _scheduler_scope(_request):
-        return MemberScope(PARENT, True, CAPTURE.store.legacy_name, CAPTURE)
+        return MemberScope(PARENT, True, scheduled[0].store.legacy_name, scheduled[0])
 
     monkeypatch.setattr(admission_entry, "admit_subagent", _passthrough)
     monkeypatch.setattr(messaging, "_spawn_request_memory_mode", _persistent)
@@ -51,7 +53,8 @@ def cron_spawn(monkeypatch):
         lambda t, *_a, **_k: ((("scout",),) if t == "helper" else (), ()),
     )
 
-    def call() -> Any:
+    def call(capture: ExecutionContext = CAPTURE) -> Any:
+        scheduled[0] = capture
         mgr = MagicMock()
         mgr.max_concurrent = 4
         mgr.spawn.return_value = SimpleNamespace(
@@ -88,7 +91,7 @@ def test_an_unreadable_cron_record_leaves_the_dispatched_policy_unknown(monkeypa
     assert agent_policy._vet_parent_available_agents(policy, "other")
 
 
-def test_a_bots_worker_record_leaves_the_scheduler_policy_and_child_as_on_main(
+def test_a_bots_worker_record_under_a_1_0_capture_keeps_the_scheduler_policy_and_child(
     cron_spawn,
 ) -> None:
     from kiro_crew.mate_worker import MATE_WORKER_AGENT
@@ -113,3 +116,39 @@ def test_a_conductor_capture_is_judged_by_the_agent_the_fire_dispatches() -> Non
 
     assert policy[0] == "helper"
     assert agent_policy._vet_parent_available_agents(policy, "scout") is None
+
+
+def test_a_bots_thread_cron_is_judged_as_the_worker_its_fire_runs(cron_spawn, monkeypatch) -> None:
+    """A cron made in a Bot's thread captures the conductor, and its fire runs the
+    Bot's worker. Its spawn is judged as that worker, whose allowlist applies, and
+    an agent-less child takes the worker's record shape."""
+    from kiro_crew.execution_context import execution_from_record
+    from kiro_crew.mate_worker import (
+        MATE_CONDUCTOR_AGENT,
+        MATE_WORKER_AGENT,
+        is_own_worker_execution,
+    )
+
+    monkeypatch.setattr(
+        subagent_ns,
+        "_bot_worker_allowlist",
+        lambda t, _key: (("scout",),) if t == MATE_WORKER_AGENT else (),
+    )
+    capture = replace(CAPTURE, template_id=MATE_CONDUCTOR_AGENT)
+    bind_session_execution(PARENT, capture.with_template(MATE_WORKER_AGENT, MATE_WORKER_AGENT))
+    response, mgr = cron_spawn(capture)
+
+    assert response.status == 200, _payload(response)
+    kwargs = mgr.spawn.call_args.kwargs
+    policy = kwargs["_parent_spawn_policy"]
+    assert policy[:2] == (MATE_WORKER_AGENT, (("scout",),))
+    assert agent_policy._vet_parent_available_agents(policy, "scout") is None
+    assert agent_policy._vet_parent_available_agents(policy, "other")
+    admitted = execution_from_record({"execution_context": kwargs["_execution_context"]})
+    assert is_own_worker_execution(admitted)
+    assert admitted.selection_name == MATE_WORKER_AGENT
+    assert (admitted.member_id, admitted.store, admitted.memory_mode) == (
+        capture.member_id,
+        capture.store,
+        capture.memory_mode,
+    )

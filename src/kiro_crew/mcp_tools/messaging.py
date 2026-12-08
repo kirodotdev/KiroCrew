@@ -249,6 +249,17 @@ def send_message(name: str, args: dict[str, Any]) -> str:
             # the audit trail as one; "Failed:" would be recorded as a completed
             # call.
             return f"Error: {resp.get('error') or resp}"
+        # ``transport_error`` marks a failure after the request may have reached
+        # the gateway, most often this client's read timeout while the route is
+        # still delivering. "Failed:" reads as undelivered, so the model sends the
+        # same message again and the person gets it twice. A refused connection
+        # never sets the flag, because nothing was sent.
+        if resp.get("transport_error"):
+            return (
+                f"Error: {resp.get('error') or resp}. The outcome is unknown: the "
+                "gateway may still deliver this message after this call stopped "
+                "waiting. Do not send it again; look at the destination first."
+            )
         return f"Failed: {resp}"
     # The channel-addressed leg posts ONLY to the named target and publishes no
     # dashboard notification, and its target may be a room rather than a DM, so it
@@ -373,7 +384,7 @@ def dismiss_notification(name: str, args: dict[str, Any]) -> str:
 def delete_message(name: str, args: dict[str, Any]) -> str:
     channel = args.get("channel", "")
     msg_ts = args.get("ts", "")
-    if len(channel) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.match(channel):
+    if len(channel) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.fullmatch(channel):
         mcp_core.sel().log_tool_invocation(
             session_key=mcp_core._resolve_session_key(),
             source="mcp",
@@ -381,7 +392,7 @@ def delete_message(name: str, args: dict[str, Any]) -> str:
             outcome="error",
         )
         return "Error: invalid channel ID format."
-    if not _SLACK_TS_RE.match(msg_ts):
+    if not _SLACK_TS_RE.fullmatch(msg_ts):
         mcp_core.sel().log_tool_invocation(
             session_key=mcp_core._resolve_session_key(),
             source="mcp",
@@ -434,10 +445,10 @@ def update_message(name: str, args: dict[str, Any]) -> str:
             outcome=outcome,
         )
 
-    if not CHANNEL_ID_RE.match(channel):
+    if not CHANNEL_ID_RE.fullmatch(channel):
         _audit("error")
         return "Error: invalid channel ID format."
-    if not _SLACK_TS_RE.match(msg_ts):
+    if not _SLACK_TS_RE.fullmatch(msg_ts):
         _audit("error")
         return "Error: invalid message timestamp format."
     if not text and not blocks:
@@ -564,11 +575,11 @@ def _describe_channel_skip(reason: str) -> str:
 
     ``channel_upload_unsupported`` gets no remedy either, for the neighbouring
     reason: it fires for any channel with no document verb wired, and that set
-    spans both capabilities. Discord and Feishu (in a DM) would honour an inline
-    reference (``files_outbound=True``) but Weixin and iMessage declare
-    ``files_outbound=False``, so their renderers leave the reference in the text
-    as literal markup. The reason string cannot tell those cases apart, and
-    naming a route that silently does nothing on half of them is worse than
+    spans both capabilities. Teams, Webex and WhatsApp would honour an
+    inline reference (``files_outbound=True``) but iMessage declares
+    ``files_outbound=False``, so its renderer leaves the reference in the text as
+    literal markup. The reason string cannot tell those cases apart, and
+    naming a route that silently does nothing on some of them is worse than
     naming none — the channel type is already in the reason for a caller that
     wants to look further.
 

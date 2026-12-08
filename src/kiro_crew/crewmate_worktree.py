@@ -56,6 +56,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import PurePath
 
+from kiro_crew.platform_compat_links import strip_extended_length_prefix
 from kiro_crew.subprocess_utf8 import utf8_path_stdout
 
 logger = logging.getLogger(__name__)
@@ -239,6 +240,25 @@ def _nearest_dir(real: str) -> str:
     return current
 
 
+def _git_can_discover(start: str) -> bool:
+    """Whether git could find a checkout from *start*: a ``.git`` entry in it or an ancestor.
+
+    Without one, git's discovery finds nothing or a bare repository, which
+    :func:`repo_root` answers ``None`` for, so its sandboxed git calls are skipped.
+    A ``GIT_DIR`` in the environment names the repository instead of discovery.
+    """
+    if "GIT_DIR" in os.environ:
+        return True
+    current = start
+    while True:
+        if os.path.lexists(os.path.join(current, ".git")):
+            return True
+        parent = os.path.dirname(current)
+        if parent == current:
+            return False
+        current = parent
+
+
 def repo_root(path: str) -> str | None:
     """The repository checkout *path* belongs to, else ``None``.
 
@@ -249,7 +269,7 @@ def repo_root(path: str) -> str | None:
     if not _absolute_here(path):
         return None
     start = _nearest_dir(os.path.realpath(os.path.expanduser(path)))
-    if not os.path.isdir(start):
+    if not os.path.isdir(start) or not _git_can_discover(start):
         return None
     proc = _wt()._run_git(["rev-parse", "--path-format=absolute", "--git-common-dir"], start)
     common = proc.stdout.strip() if proc.returncode == 0 else ""
@@ -259,7 +279,13 @@ def repo_root(path: str) -> str | None:
 
 
 def _contains(parent: str, child: str) -> bool:
-    """Whether *child* is *parent* or inside it; paths on different drives are not."""
+    r"""Whether *child* is *parent* or inside it; paths on different drives are not.
+
+    Both lose Windows' extended-length prefix first, lexically, so ``\\?\C:\w\t``
+    and ``C:\w\t`` are one folder.
+    """
+    parent = strip_extended_length_prefix(parent)
+    child = strip_extended_length_prefix(child)
     try:
         return os.path.commonpath([parent, child]) == parent
     except ValueError:
@@ -413,8 +439,8 @@ def ensure(
             if os.path.lexists(dest):
                 raise WorktreeRefused(f"{dest} exists and is not a worktree of {repo}")
             if registered is not None:
-                # Its folder was deleted by hand: drop the stale registration.
-                wt._run_git(["worktree", "prune"], repo)
+                # Its folder was deleted by hand: drop this one stale registration.
+                wt._deregister_missing(repo, dest)
             registered = branch_for(slug, repo, prefix)
             _create(wt, repo, dest, registered, workspace_dir, slug)
     return CrewmateWorktree(
@@ -468,7 +494,9 @@ def _create(wt, repo: str, dest: str, branch: str, workspace_dir: str, slug: str
             wt._cleanup_partial(repo, dest, branch, claimed=True, created=False, base_sha=base_sha)
         raise
     try:
-        proc = wt._run_git(["worktree", "add", dest, branch], repo)
+        # Under the C locale, as the route's own add: the lock a killed add leaves
+        # must read `initializing` for `_deregister_missing` to lift it.
+        proc = wt._run_git(["worktree", "add", dest, branch], repo, env=wt._c_locale_env())
     except (subprocess.TimeoutExpired, OSError):
         _unwind_add(wt, repo, dest, branch, made, claimed=claimed, base_sha=base_sha)
         raise
@@ -534,7 +562,7 @@ def _unwind_add(
     The folder goes by descriptor, and only when it is still the one made (its
     ``(dev, ino)``), so a parent swapped for a link in between leads to nothing
     being removed; never by a by-name ``rmtree``. Then ``_cleanup_partial`` with
-    ``created=False`` prunes the registration and drops the branch this lookup cut.
+    ``created=False`` deregisters that one path and drops the branch this lookup cut.
 
     A platform that cannot pin a tree (``supports_pinned_tree_walk`` is false, so
     Windows) makes ``remove_tree_pinned`` refuse before touching anything. Left
@@ -666,8 +694,8 @@ def make_run_worktree(cwd: str, run_id: str, allowed_roots: list[str]) -> RunWor
         if os.path.lexists(dest):
             raise WorktreeRefused(f"isolate: {dest} already exists and is not this run's worktree")
         if registered:
-            # Its folder was deleted by hand: drop the stale registration.
-            wt._run_git(["worktree", "prune"], repo)
+            # Its folder was deleted by hand: drop this one stale registration.
+            wt._deregister_missing(repo, dest)
         checkout = _nearest_dir(os.path.realpath(os.path.expanduser(cwd)))
         base = wt._resolve_commit(checkout, "HEAD")
         if not base:
@@ -683,7 +711,9 @@ def make_run_worktree(cwd: str, run_id: str, allowed_roots: list[str]) -> RunWor
         except OSError as exc:
             raise WorktreeRefused(f"isolate: cannot make {dest}: {exc.strerror or exc}") from None
         try:
-            proc = wt._run_git(["worktree", "add", "--detach", dest, base], repo)
+            proc = wt._run_git(
+                ["worktree", "add", "--detach", dest, base], repo, env=wt._c_locale_env()
+            )
         except (subprocess.TimeoutExpired, OSError):
             _unwind_add(wt, repo, dest, "", made, claimed=False, base_sha="")
             raise
@@ -820,13 +850,22 @@ def _flagged_files(wt, path: str) -> str:
     found = [
         entry[2:]
         for entry in proc.stdout.split("\0")
-        if (entry[:1] == "S" or entry[:1].islower())
-        and os.path.lexists(
-            os.path.join(os.fsencode(path), entry[2:].encode("utf-8", "surrogateescape"))
-        )
+        if (entry[:1] == "S" or entry[:1].islower()) and _in_folder(path, entry[2:])
     ]
     shown = ", ".join(found[:5]).encode("utf-8", "surrogateescape").decode("utf-8", "replace")
     return shown + (f" and {len(found) - 5} more" if len(found) > 5 else "")
+
+
+def _in_folder(path: str, name: str) -> bool:
+    """Whether git's ``/``-separated *name* is in the folder *path*."""
+    if os.name == "nt":
+        # The path flavour, not IS_WINDOWS. Unprefixed, Win32 refuses a path past 260
+        # characters, which git writes under core.longpaths.
+        full = os.path.abspath(path) + "\\" + name.replace("/", "\\")
+        if not full.startswith(("\\\\?\\", "\\\\.\\")):
+            full = "\\\\?\\UNC\\" + full[2:] if full.startswith("\\\\") else "\\\\?\\" + full
+        return os.path.lexists(full)
+    return os.path.lexists(os.path.join(os.fsencode(path), name.encode("utf-8", "surrogateescape")))
 
 
 def remove_crewmate_worktrees(workspace_dir: str, slug: str) -> tuple[list[str], list[str]]:

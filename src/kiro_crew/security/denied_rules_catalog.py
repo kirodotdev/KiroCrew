@@ -500,6 +500,50 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             "resolve and expose the active AWS credentials."
         ),
     ),
+    # ── Commands whose output is a credential ──
+    # Speed bumps, matched on argv (``argv_rules._PREDICATES``): each pattern is only
+    # the row's identity and the text Settings shows.
+    DeniedCommandRule(
+        id="credential-exfil-aws-configure-export-credentials",
+        pattern=r"aws\s+configure\s+export-credentials",
+        category="credential-exfil",
+        description=(
+            "Blocks `aws configure export-credentials`, which prints the active AWS access "
+            "key, secret key and session token. A search or a doc read that only mentions "
+            "the command is allowed."
+        ),
+    ),
+    DeniedCommandRule(
+        id="credential-exfil-aws-configure-get-secret",
+        pattern=r"aws\s+configure\s+get\s+\S*(?:secret|session_token|security_token)",
+        category="credential-exfil",
+        description=(
+            "Blocks `aws configure get` of a secret key or a session token "
+            "(`aws_secret_access_key`, `aws_session_token`), which prints it. Reading a "
+            "setting that holds no secret, such as `region`, is allowed."
+        ),
+    ),
+    DeniedCommandRule(
+        id="credential-exfil-ada-credentials-print",
+        pattern=r"ada\s+credentials\s+print",
+        category="credential-exfil",
+        description=(
+            "Blocks `ada credentials print`, which prints AWS credentials. Other `ada` "
+            "commands are allowed."
+        ),
+    ),
+    # A speed bump like the three above. The file is named by its leaf and its
+    # name (``aws_vend.helper``), which a relocated data home keeps.
+    DeniedCommandRule(
+        id="credential-exfil-aws-handout-helper",
+        pattern=r"python\S*\s.*aws-handout/credential_helper\.py",
+        category="credential-exfil",
+        description=(
+            "Blocks running Kiro Crew's AWS hand-out helper by hand, which prints the "
+            "credential an `aws` command is handed. An `aws` command that uses the "
+            "hand-out, and a command that only names the file, are allowed."
+        ),
+    ),
     DeniedCommandRule(
         id="credential-exfil-curl-imds",
         pattern=".*curl.*169\\.254\\.169\\.254.*",
@@ -1127,9 +1171,11 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             "system libraries and break the OS."
         ),
     ),
+    # ``\b`` ends the shell's name, so ``| sh`` and ``| bash`` match with any argument,
+    # separator or end of input after them, and ``| sha256sum`` or ``| shellcheck`` does not.
     DeniedCommandRule(
         id="pipe-to-shell-curl-bash",
-        pattern="curl .* \\| bash",
+        pattern="curl .* \\| bash\\b",
         category="pipe-to-shell",
         description=(
             "Blocks piping a curl download directly into bash, which executes arbitrary remote "
@@ -1138,7 +1184,7 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
     ),
     DeniedCommandRule(
         id="pipe-to-shell-curl-sh",
-        pattern="curl .* \\| sh",
+        pattern="curl .* \\| sh\\b",
         category="pipe-to-shell",
         description=(
             "Blocks piping a curl download directly into sh, which executes arbitrary remote "
@@ -1375,9 +1421,10 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             "with the file-editing tool and passed by path."
         ),
     ),
+    # ``\b`` after the shell's name: see the ``pipe-to-shell-curl-*`` rows.
     DeniedCommandRule(
         id="pipe-to-shell-wget-bash",
-        pattern="wget .* \\| bash",
+        pattern="wget .* \\| bash\\b",
         category="pipe-to-shell",
         description=(
             "Blocks piping a wget download directly into bash, which executes arbitrary remote "

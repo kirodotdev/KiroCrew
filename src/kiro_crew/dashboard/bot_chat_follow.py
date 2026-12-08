@@ -5,14 +5,15 @@ own: ``/model`` typed in it, the slot routes, a fork, an engine fallback, or an
 older build's copy of the Bot's model. That value outranks the Bot's profile on
 every turn, and the Bot's chat shows no model or effort control, so a person who
 saved the Bot had no way to see why the chat ignored it. The person's latest
-choice wins instead: a save of the Bot's ``model`` clears the chat's own model,
-and a save of its ``reasoning_effort`` clears the chat's own effort, so the next
-turn runs on the Bot's value. A save that repeats the stored value clears it too.
-A ``/model`` typed in the chat afterwards wins again until the next save.
+choice wins instead: a change of the Bot's ``model`` clears the chat's own model,
+and a change of its ``reasoning_effort`` clears the chat's own effort, so the next
+turn runs on the Bot's value. A save that repeats the stored value (a rename in
+the editor, a card naming the current model) keeps the chat's pick. A ``/model``
+typed in the chat afterwards wins again until the Bot's value next changes.
 
-Two callers reach it. ``PUT /api/agents/{name}`` (the Bot editor, which sends both
-fields on every save, renaming included, and the Bot's ``set_model`` card) passes
-the fields its body carried, after it has rebuilt the provider factory. The config
+Two callers reach it. ``PUT /api/agents/{name}`` (the Bot editor, the Profile
+card's rows and the Bot's ``set_model`` card) passes the fields whose value it
+changed, after it has rebuilt the provider factory. The config
 watcher passes a changed ``agents.<name>.model`` or ``agents.<name>.reasoning_effort``
 from any other writer (``kirocrew agent update --model``, ``kirocrew config set``, a
 hand edit), after the session manager's own applier has rebuilt the factory.
@@ -72,6 +73,7 @@ def follow_mark() -> int:
 async def _clear_open(state: DashboardState, slot: _ChatSlot, fields: set[str], agent: Any) -> None:
     # circular import: session_control imports this package's modules at module level.
     from kiro_crew.dashboard.session_control import arm_model_switch_reset
+    from kiro_crew.dashboard.transcript_binding import fallback_serves_binding
 
     session_key = effective_session_key(slot)
     # The switch handlers' lock order, so a pick in flight finishes first.
@@ -82,22 +84,22 @@ async def _clear_open(state: DashboardState, slot: _ChatSlot, fields: set[str], 
         # that half (apply_pending_model_pick), so the generation bumps below drop
         # only the saved field's half and keep the other.
         pending = slot._pending_model_pick
+        # A fallback on any tab sharing the chat's model: the bump below is theirs too.
+        on_fallback = fallback_serves_binding(state, slot)
         if "model" in fields and (
             slot.model
             or slot.jev_route
             or (pending is not None and pending.model is not None)
             or slot._deferred_model_switch_key
             # A chat with no model of its own can still be on a fallback.
-            or slot._active_fallback_model
-            or slot._refusal_fallback_primary
+            or on_fallback
         ):
             # A fallback serving the session means the wire model differs from the
             # pin, so an equal pin still needs the reset, as the picker treats it.
             restart = (
                 slot.model != normalize_agent_model(agent.model)
                 or bool(slot._deferred_model_switch_key)
-                or bool(slot._active_fallback_model)
-                or bool(slot._refusal_fallback_primary)
+                or on_fallback
             )
             slot.model = ""
             slot.jev_route = False
@@ -109,6 +111,9 @@ async def _clear_open(state: DashboardState, slot: _ChatSlot, fields: set[str], 
             slot.reasoning_effort or (pending is not None and pending.reasoning_effort is not None)
         ):
             restart = restart or slot.reasoning_effort not in ("", agent.reasoning_effort or "")
+            # The level the chat's spawn wrote stays in the workspace cli.json, so
+            # its next spawn clears it (``effort_overlay_mark``).
+            slot._effort_overlay_clear = slot._effort_overlay_clear or bool(slot.reasoning_effort)
             slot.reasoning_effort = ""
             slot._effort_pick_gen += 1
             cleared = True
@@ -125,6 +130,19 @@ async def _clear_open(state: DashboardState, slot: _ChatSlot, fields: set[str], 
         # The flush retries a dirty slot.
         slot._dirty = True
     state.push_slots_update()
+
+
+async def clear_tab_on_line(state: DashboardState, key: str, fields: set[str], agent: Any) -> None:
+    """Clear *fields* through a live tab on the chat line *key*, if one is open.
+
+    Every tab on a line shares its model unit, so one clear reaches them all.
+    """
+    tab = next(
+        (s for s in list(getattr(state, "_slots", {}).values()) if slot_history_key(s) == key),
+        None,
+    )
+    if tab is not None:
+        await _clear_open(state, tab, fields, agent)
 
 
 def _claim(state: Any, name: str, agent: Any, fields: set[str], since: int | None) -> set[str]:
@@ -158,7 +176,8 @@ async def follow_bot_save(
 
     *since* is the :func:`follow_mark` a save read before its write. An open chat
     is cleared in memory and saved; a closed one has its line patched, so reopening
-    it restores the Bot's value. Best-effort: the Bot's save already succeeded, and
+    it restores the Bot's value, and a tab still open on it is cleared as an open
+    chat is. Best-effort: the Bot's save already succeeded, and
     a failure here leaves the chat as it was.
     """
     agent = cfg.agents.get(name)
@@ -197,6 +216,11 @@ def follow_config_change(state: DashboardState, change: Any) -> None:
         agent = change.new.agents.get(name)
         if agent is None:
             continue
+        old_agent = change.old.agents.get(name) if change.old is not None else None
+        if old_agent is not None and normalize_agent_model(
+            old_agent.model
+        ) == normalize_agent_model(agent.model):
+            fields.discard("model")
         picked = _claim(state, name, agent, fields, None)
         if not picked:
             continue
@@ -228,6 +252,17 @@ async def _follow(
         if binding is None or binding["member"] != name or binding["slot_key"] in state._slots:
             return
         key = members_mod.member_thread_session_alias(slug, binding.get("memory_store", ""))
+        # A tab still open on the closed chat (a workflow result tab) holds its picks.
+        await clear_tab_on_line(state, key, picked, agent)
+        if "reasoning_effort" in picked:
+            # Before the clear below, so only a line that held a level is marked.
+            await asyncio.to_thread(
+                log.update_metadata_if,
+                key,
+                {"effort_overlay_clear": True},
+                lambda meta: bool(meta.get("reasoning_effort")),
+                require_existing=True,
+            )
         await asyncio.to_thread(
             log.update_metadata_if,
             key,

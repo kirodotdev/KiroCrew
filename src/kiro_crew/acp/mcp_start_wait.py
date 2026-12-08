@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from kiro_crew.acp.kas_agents_session_hoist import is_moved_user_element
 from kiro_crew.acp.mcp_mount_check import stub_server
 from kiro_crew.acp.mcp_report_bound import keep
 from kiro_crew.acp.mcp_session_report import STATUS_CAP, active_custom_agent, roster_names
@@ -101,10 +102,11 @@ def first_prompt_brief_wait(
       never required.
 
       - The servers Kiro Crew sent ON THE SESSION (a Connection's bridge), always
-        -- except a gateway-shared stub (``-m`` the stub module)
-        when a person is waiting: that is one of the agent's own servers moved
-        onto the session to be shared, so it goes to the first turn like them.
-      - The agent's OWN servers (the user's, which stay in the agent's block),
+        -- except one of the agent's own servers moved onto the session
+        (:func:`_moved_onto_session`) when a person is waiting: it goes to the
+        first turn like them.
+      - The agent's OWN servers (the user's, in the agent's block or moved onto
+        the session),
         only when nobody is waiting on this start (a sub-agent child, an
         unattended run, a warm start, a re-sent server set). Such a run may have
         one turn only, so a server that is late for it is a server it never
@@ -113,7 +115,9 @@ def first_prompt_brief_wait(
 
     * Not waited for by the START: the agent's own servers when a person is
       waiting on it (:func:`person_waits`). Kiro CLI does not wait for them
-      either. The host reads its server
+      either. KAS itself holds ``session/new`` for one that sets
+      ``waitForReady`` and was moved onto the session
+      (``kas_agents_session_hoist.waited_start_secs``). The host reads its server
       list when a tool is loaded, so a server that connects during the turn
       serves it. They are left to the first turn (:func:`left_to_first_turn`),
       and what that turn does turns on one fact, never on who is waiting alone:
@@ -147,9 +151,9 @@ def first_prompt_brief_wait(
         if agent != BACKGROUND_AGENT:
             sent += _own_servers(params, agent)
     else:
-        # A person is waiting: a server the gateway shares is one of the agent's own
-        # moved onto the session, so it is left to the first turn as they are.
-        sent = [element for element in sent if not _is_shared_stub(element)]
+        # A person is waiting: the agent's own servers moved onto the session are
+        # left to the first turn as the rest of its own are.
+        sent = [element for element in sent if not _moved_onto_session(element)]
     return tuple(name for name in roster_names(sent, STATUS_CAP) if name not in required)
 
 
@@ -183,7 +187,7 @@ def left_to_first_turn(
     shared = [
         {"name": element.get("name")}
         for element in (servers if isinstance(servers, list) else [])
-        if _is_shared_stub(element)
+        if _moved_onto_session(element)
     ]
     deferred = [*own, *shared]
     every = roster_names(deferred, len(deferred))
@@ -240,9 +244,15 @@ def policy_hidden_servers(agent: str, required: tuple[str, ...]) -> frozenset[st
         return frozenset()
 
 
-def _is_shared_stub(element: Any) -> bool:
-    """Whether a session-level *element* starts the gateway's shared-server stub."""
-    return isinstance(element, dict) and bool(stub_server(element))
+def _moved_onto_session(element: Any) -> bool:
+    """Whether session-level *element* is one of the agent's own servers moved there.
+
+    A gateway-shared stub (``-m`` the stub module), or one of the agent's own
+    stdio servers the KAS hoist moved there (``is_moved_user_element``).
+    """
+    return isinstance(element, dict) and (
+        bool(stub_server(element)) or is_moved_user_element(element)
+    )
 
 
 def _own_servers(params: dict[str, Any], agent: str) -> list[dict[str, str]]:

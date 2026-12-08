@@ -26,7 +26,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import cli_doctor
+from kiro_crew import cli_doctor, loopback_http
 from kiro_crew.config.loader import DiscordConfig, KiroCrewConfig
 from kiro_crew.discord import intent_probe
 
@@ -247,12 +247,34 @@ class TestProbeIntentGrants:
     async def test_goes_direct_with_no_proxy_set(self, monkeypatch) -> None:
         for var in _PROXY_VARS:
             monkeypatch.delenv(var, raising=False)
+        # No OS proxy either, whatever the host's own settings say.
+        monkeypatch.setattr("kiro_crew.http_proxy._system_proxies", dict)
         session = _FakeSession(_FakeResp(200, {"id": _APP_ID, "flags": 0}))
         _install_fake_aiohttp(monkeypatch, session)
 
         await intent_probe.probe_intent_grants(_TOKEN)
 
         assert session.proxies == [None]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("no_proxy", "expected"),
+        [("discord.com", None), ("other.example", "http://os-proxy.example:3128")],
+    )
+    async def test_an_os_proxy_honours_no_proxy(self, monkeypatch, no_proxy, expected) -> None:
+        for var in _PROXY_VARS:
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setenv("NO_PROXY", no_proxy)
+        monkeypatch.setattr(
+            "kiro_crew.http_proxy._system_proxies",
+            lambda: {"https": "http://os-proxy.example:3128"},
+        )
+        session = _FakeSession(_FakeResp(200, {"id": _APP_ID, "flags": 0}))
+        _install_fake_aiohttp(monkeypatch, session)
+
+        await intent_probe.probe_intent_grants(_TOKEN)
+
+        assert session.proxies == [expected]
 
     @pytest.mark.asyncio
     async def test_honours_a_caller_supplied_timeout(self, monkeypatch) -> None:
@@ -740,7 +762,7 @@ class TestDoctorLiveStateReader:
             attempts.append(req)
             raise urllib.error.URLError("unreachable")
 
-        monkeypatch.setattr(cli_doctor.urllib.request, "urlopen", record)
+        monkeypatch.setattr(loopback_http, "loopback_urlopen", record)
 
         assert cli_doctor._discord_live_state(None) is None
         assert attempts == []
@@ -759,10 +781,10 @@ class TestDoctorLiveStateReader:
                 return None
 
         def fake_urlopen(req: Any, timeout: float | None = None) -> "_Resp":
-            seen.append(req.full_url)
+            seen.append(str(getattr(req, "full_url", req)))
             return _Resp()
 
-        monkeypatch.setattr(cli_doctor.urllib.request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(loopback_http, "loopback_urlopen", fake_urlopen)
 
         assert cli_doctor._discord_live_state(8765) == {"connected": True}
         assert seen == ["http://127.0.0.1:8765/api/discord/config"]
@@ -779,7 +801,7 @@ class TestDoctorLiveStateReader:
         def fake_urlopen(req: Any, timeout: float | None = None) -> None:
             raise failure
 
-        monkeypatch.setattr(cli_doctor.urllib.request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(loopback_http, "loopback_urlopen", fake_urlopen)
 
         assert cli_doctor._discord_live_state(8765) is None
 
@@ -794,7 +816,7 @@ class TestDoctorLiveStateReader:
             def __exit__(self, *exc: object) -> None:
                 return None
 
-        monkeypatch.setattr(cli_doctor.urllib.request, "urlopen", lambda req, timeout=None: _Resp())
+        monkeypatch.setattr(loopback_http, "loopback_urlopen", lambda req, timeout=None: _Resp())
 
         assert cli_doctor._discord_live_state(8765) is None
 

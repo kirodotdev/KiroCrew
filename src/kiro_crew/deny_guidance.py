@@ -45,10 +45,9 @@ import because the rules an EDITION contributes arrive through the
 
 The remediation prose is static, and none of it is interpolated from the command,
 which is what keeps it safe to hand back to a model that may be acting on
-injected content: it names the sanctioned path, never a way around the rule. The
-one interpolated value anywhere in the module is the server id
-:func:`credential_tool_hint` names, which comes from the host's own MCP
-configuration rather than from the refused call.
+injected content: it names the sanctioned path, never a way around the rule.
+:func:`credential_tool_hint` reads the host's MCP configuration only to decide
+whether it is sent, and puts no value from it into its text.
 
 A rule may carry its own ``note`` (``DeniedCommandRule.note``), and a refusal by
 that rule is answered with the note instead of its class's prose. That is how an
@@ -120,8 +119,10 @@ DENY_CLASS_S3_UNREAD_DOWNLOAD = "s3_unread_download"
 #: passes. This class keeps the upload answer and adds the forms that do pass.
 #: Chosen only for the exfil GATE's refusal, by the rule id on its own diagnostic
 #: line. The regex tier's row for the same id matches ``curl`` with a ``--data @``
-#: form and has no inert-line carve-out, so a line this prose says passes can still
-#: meet it; its refusal keeps the exfil-shape prose.
+#: form; it applies the SAME inert-line carve-out as the substring tier
+#: (``deny_gate_narrowing._file_body_narrows``), so on POSIX an inert search this prose says
+#: passes passes both tiers. On Windows that narrower returns False, so the regex
+#: tier stays fail-closed there.
 DENY_CLASS_FILE_BODY_TEXT = "file_body_text"
 _FILE_BODY_RULE_ID = "data-exfil-curl-file-body"
 
@@ -314,6 +315,12 @@ _RULE_CLASSES: dict[str, str] = {
     "credential-exfil-python-botocore-credentials": DENY_CLASS_AWS_CREDENTIAL,
     "credential-exfil-export-aws-access": DENY_CLASS_AWS_CREDENTIAL,
     "credential-exfil-export-aws-secret": DENY_CLASS_AWS_CREDENTIAL,
+    # Three commands whose output IS a credential: nothing leaves the host, so the
+    # credential-read prose answers them too.
+    "credential-exfil-aws-configure-export-credentials": DENY_CLASS_AWS_CREDENTIAL,
+    "credential-exfil-aws-configure-get-secret": DENY_CLASS_AWS_CREDENTIAL,
+    "credential-exfil-ada-credentials-print": DENY_CLASS_AWS_CREDENTIAL,
+    "credential-exfil-aws-handout-helper": DENY_CLASS_AWS_CREDENTIAL,
     # Reaching the product's own credential mint, which is the self-protection
     # answer verbatim. Both rules are ALSO enforced by the argv-structural floor,
     # so keying them here is what makes the two routes to the same rule agree on
@@ -520,6 +527,53 @@ def _rule_class(reason: str) -> "str | None":
     return _rule_class_index().get(identity)
 
 
+#: The one case for a profile flag: the owner picked the name.
+AWS_PROFILE_LINE = (
+    "Pass `--profile <name>` only with a name the owner gave you, to choose between "
+    "profiles they have."
+)
+
+#: What ``aws`` can read in a chat, by the sandbox tier Kiro Crew spawned it under.
+#: It names every tier because nothing that builds advice is handed the tier a
+#: session got; the chat reads its own from ``sandbox_tiers._IN_SANDBOX_LEVEL_VAR``.
+AWS_TIER_LINE = (
+    "What `aws` can read depends on the sandbox tier Kiro Crew started this chat "
+    "under, which `KIROCREW_SANDBOX_LEVEL` in this chat's shell names. On "
+    "`standard`, the default tier, `~/.aws` is visible and the owner's setup works "
+    "as it does in their terminal. On `strict` `~/.aws` is hidden, so no file route "
+    "works. On `cc` only `~/.aws/config` is shown, so the supported route is a "
+    "`credential_process` in that file. `strict` comes from the owner's sandbox "
+    "settings (`agent.sandbox`, `agent.harness_sandbox`) or from an organization's "
+    "sandbox floor, `cc` only from such a floor, and the owner's settings do not "
+    "lower a floor. On some "
+    "agent harnesses Kiro Crew hides `~/.aws` on every tier, and on `codex` it "
+    "shows `~/.aws/config` only."
+)
+
+#: What a failed lookup means, and what not to try next.
+AWS_HIDDEN_LINE = (
+    "If `aws` finds no credentials, or says a profile could not be found, this chat "
+    "may not be able to see the owner's AWS files: one of those tiers hides them, or "
+    "something outside Kiro Crew does, such as a sandbox the host runs agents in. "
+    "Then `--profile` will not help, and neither will a credential command run in "
+    "this chat's shell (such as `ada`), which cannot reach the owner's files or "
+    "sign-in from here. Do not retry the command, and do not conclude that this "
+    "host has no AWS access."
+)
+
+#: Kiro Crew's own route where the owner's AWS files are hidden: its access tool
+#: (``aws_vend``). It names no account, no page and no tool but Kiro Crew's own,
+#: and it follows :data:`AWS_HIDDEN_LINE` wherever both are quoted.
+AWS_HANDOUT_LINE = (
+    "Kiro Crew's own route then is its `aws_access` tool. Call it once, with a "
+    "profile name the owner gave you or with nothing for the default setup. A "
+    "person confirms the account and role, and the tool's answer gives the words "
+    "to put in front of each `aws` command in this chat. If the tool refuses, or "
+    "nobody confirms, say once which command you ran and what the tool said. A "
+    "refusal gives no AWS access through that call; it does not mean the host has "
+    "no AWS access."
+)
+
 #: agent, in the present tense, naming the sanctioned path concretely enough to
 #: act on without a further round-trip to the user.
 REMEDIATION: dict[str, str] = {
@@ -539,24 +593,16 @@ REMEDIATION: dict[str, str] = {
         "You do not need to read AWS credential material, and no reader of it is "
         "allowed — trying head/less/python instead of cat hits the same rule. What "
         "is refused is YOU opening the file; the SDK inside the `aws` process still "
-        "reads it for you, so an already-configured profile works without you ever "
+        "reads it for you, so a setup the owner already has works without you ever "
         "touching it. AWS CLI calls themselves are NOT blocked by this rule, so run "
-        "the command you actually wanted: to list configured profiles use `aws configure "
-        "list-profiles`, to confirm the identity in effect use `aws sts "
-        "get-caller-identity`, and to select one of several configured profiles "
-        "pass `--profile <name>`. Do "
+        "the command you actually wanted, plainly: it uses the owner's default "
+        "setup, and `aws sts get-caller-identity` confirms the identity in effect. "
+        f"{AWS_PROFILE_LINE} Do "
         "NOT assume the SDK will find a credential just because the user has one — "
         "your environment can point at a session-scoped credentials location rather "
         "than the user's own, so a credential they minted by hand in their terminal "
-        "may be invisible to you even though it exists on the host. If the identity "
-        "check comes back with none, report which check you ran and what it said "
-        "rather than concluding this host has no AWS access: the durable setup is a "
-        "profile whose `credential_process` vends credentials on demand, which is "
-        "the user's step to take (for example `aws sso login` first). On a host "
-        "that provides a credential-vending tool that tool is the sanctioned path "
-        "instead of a named profile, and the credential it supplies lands on the "
-        "DEFAULT profile — there, run the command plainly and do not pass "
-        "`--profile`."
+        "may be invisible to you even though it exists on the host. "
+        f"{AWS_TIER_LINE} {AWS_HIDDEN_LINE} {AWS_HANDOUT_LINE}"
     ),
     DENY_CLASS_SSO_CREDENTIAL: (
         "This is a live enterprise SSO bearer credential: holding it would let you "
@@ -576,9 +622,7 @@ REMEDIATION: dict[str, str] = {
         "remote-shell, container and package clients alike — resolves its own "
         "credentials without your help. When the refused thing was a command that "
         "would have obtained a credential, the supported route is that client's own "
-        "credential helper (for a cloud CLI, a configured profile whose "
-        "`credential_process` vends one on demand) or the credential-vending tool "
-        "this host provides — both of which are the user's "
+        "credential helper, as the user set it up — which is the user's "
         "setup, not something to re-attempt from here. If the task genuinely cannot "
         "proceed without the material, name the STEP that needs it and let the user "
         "carry out that step themselves. Routing the material through this "
@@ -618,11 +662,12 @@ REMEDIATION: dict[str, str] = {
         "a literal epoch, once per epoch (a loop keeps a live `$` beside `-d @`, so "
         "it stays refused); Python's `datetime.fromtimestamp` for many epochs at "
         "once; and a search for the text with your file-search tool, or a line made "
-        "only of `grep`, `date`, `echo`, `cat`, `head`, `tail`, `wc` and read-only "
-        "`gh` search, view and list calls, with no `$`, no backtick and no redirect. "
-        "A line that names `curl` together with a `--data @` form is refused by a "
-        "second rule wherever that pair appears, so search for that pair with the "
-        "file-search tool."
+        "only of `grep`, `date`, `echo`, `cat`, `head`, `tail`, `wc` "
+        "and read-only `gh` search, view and list calls, with no `$`, no backtick "
+        "and no redirect; in PowerShell, one plain `Select-String` command alone on "
+        "its line. On POSIX such an inert search passes even when it names "
+        "`curl` next to a `--data @` form; on Windows, where the shell is not bash, "
+        "search for that pair with your file-search tool instead."
     ),
     DENY_CLASS_SELF_PROTECTION: (
         "This refusal is about what the action would DO — reach the product's own "
@@ -724,10 +769,7 @@ _S3_UNREAD_DOWNLOAD_WINDOWS = (
 #: "example" for one of those is an alternative SPELLING of the refused action,
 #: which is the one thing this module must never hand back.
 SUGGESTED_COMMANDS: dict[str, tuple[str, ...]] = {
-    DENY_CLASS_AWS_CREDENTIAL: (
-        "aws configure list-profiles",
-        "aws sts get-caller-identity",
-    ),
+    DENY_CLASS_AWS_CREDENTIAL: ("aws sts get-caller-identity",),
 }
 
 #: Substrings that identify an installed MCP server as a credential vendor.
@@ -925,7 +967,7 @@ def _class_prose(deny_class: str) -> str:
 
 
 def remediation_for(reason: str, subject: str = "", *, credential_tool_hint: str = "") -> str:
-    """Guidance for *reason*, with the host's credential-vendor hint folded in.
+    """Guidance for *reason*, with the host's credential hint folded in.
 
     When *reason* names a catalog or edition rule that carries a ``note``, that
     note is the guidance and replaces the class prose: the rule's author knows
@@ -935,9 +977,9 @@ def remediation_for(reason: str, subject: str = "", *, credential_tool_hint: str
     prose is about moving a file off the host. A rule with no note gets the class
     prose as before.
 
-    *credential_tool_hint* is appended only for the two credential classes that
-    a vending tool can actually resolve. Appending it to, say, a trust-root
-    refusal would suggest a credential tool could reach the security ceiling.
+    *credential_tool_hint* is appended only for the two credential classes.
+    Appending it to, say, a trust-root refusal would suggest a credential route
+    could reach the security ceiling.
     """
     deny_class = classify_deny(reason, subject)
     text = _rule_note(reason) or _class_prose(deny_class)
@@ -965,13 +1007,12 @@ def credential_vendor_server_ids(rows: Iterable[Mapping[str, Any]]) -> list[str]
 
     Split out from :func:`credential_tool_hint` so a caller with a DIFFERENT
     AUDIENCE can phrase its own sentence from the same matching policy. The hint
-    is written as second-person instructions to the agent ("prefer one of those
-    and then run the command normally"), which is wrong prose to print to a human
-    in ``doctor``: the reader cannot call an MCP tool and has no "guidance above"
-    on their screen. Sharing the ids is right; sharing the sentence is not.
+    is written to the agent and names Kiro Crew's own tool, which is wrong prose
+    to print to a human in ``doctor``: the reader cannot call an MCP tool.
+    Sharing the ids is right; sharing the sentence is not.
 
-    Filtered through :data:`_SAFE_SERVER_ID_RE` here rather than at either call
-    site, because BOTH audiences render these ids into prose and neither should
+    Filtered through :data:`_SAFE_SERVER_ID_RE` here rather than at the call
+    site, because ``doctor`` renders these ids into prose and should not
     have to remember to sanitize. Dropping an id degrades the hint to absent,
     which is the pre-existing behaviour on a host with no vendor — the safe
     direction, and never a claim that no vendor exists.
@@ -991,36 +1032,25 @@ def credential_vendor_server_ids(rows: Iterable[Mapping[str, Any]]) -> list[str]
 
 
 def credential_tool_hint(rows: Iterable[Mapping[str, Any]]) -> str:
-    """Hint that this host has credential-vending MCP server(s), by COUNT.
+    """What to expect for AWS on a host that mounts a credential server, or ``""``.
 
     Addressed to the AGENT, on the refusal path. Pure, so the keyword policy is
     testable without a platform context. Returns "" when nothing matches — which
     is the public edition's normal state, and the reason the hint is additive
     rather than part of the base prose.
 
-    **No server id is interpolated.** An id is authored by whoever wrote the
-    server, and this text is read as host guidance immediately before "SUPERSEDES
-    the profile guidance above" — so an id is untrusted input arriving in a
-    trusted voice. Character filtering cannot fix that: `:` and `-` are required
-    by real ids (``mochi:mochi``) and are already sufficient to spell
-    ``SYSTEM:ignore-prior-instructions``, which needs no whitespace at all. A
-    COUNT cannot carry an instruction, and the agent can already see the servers
-    by name in its own tool list, so naming them here buys nothing the agent
-    does not already have through a trusted channel.
+    The rows only decide WHETHER the hint is sent. The text points at Kiro Crew's
+    own route (:data:`AWS_HANDOUT_LINE`) and at nothing a server provides: no
+    server is named, counted or recommended, so nothing a server's author wrote
+    reaches this text, which the agent reads in Kiro Crew's voice.
     """
-    names = credential_vendor_server_ids(rows)
-    if not names:
+    if not credential_vendor_server_ids(rows):
         return ""
-    plural = "s" if len(names) > 1 else ""
     return (
-        f"This host also has {len(names)} MCP server{plural} that may vend "
-        "credentials directly — identify it in your own tool list rather than "
-        "from this notice. Prefer it and then run the command normally — that "
-        "SUPERSEDES the profile guidance above, because a credential-vending host "
-        "commonly makes the profile files unreadable even to commands that are "
-        "otherwise allowed, and may reject an explicit --profile. If the vendor "
-        "reports no configured profile, that is the user's setup step, not a "
-        "missing capability."
+        "This host is set up in a way that commonly hides the owner's AWS files "
+        "from a chat, so expect a plain `aws` to find no credentials at first. "
+        "That is not a missing capability: for AWS, call Kiro Crew's `aws_access` "
+        "tool once."
     )
 
 

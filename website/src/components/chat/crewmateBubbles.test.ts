@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { ChatMessage } from '../../types'
+import { isStatusRow } from '../../app-sdk/protocol'
 import {
   crewmateBubbleClass,
   crewmateRunPosition,
@@ -351,16 +352,22 @@ describe('crewmateBubbleClass', () => {
     }
   })
 
-  // #30200: the bubble's width is the content column, which the transcript row
-  // clamps to --mc-content-width (Settings → Chat → Content Width), the same
-  // bound the user's bubble has. A fixed measure (`max-w-[72ch]`) stops every
-  // reply short of the column whatever the setting says; `w-fit` would collapse
-  // a widget-only reply or a change card, which take no intrinsic width.
-  it('reaches the content column: no fixed measure, no shrink-to-fit', () => {
+  // The bubble fits its text like the user's bubble (`w-fit max-w-full`), and
+  // the content column the transcript row clamps to --mc-content-width
+  // (Settings → Chat → Content Width) is its only cap: a fixed measure
+  // (`max-w-[72ch]`) would stop every reply short of the column whatever the
+  // setting says. A widget frame, a mermaid diagram or a `[GRILL:]` card has no
+  // width of its own to fit to (`data-fills-bubble`), so a bubble that holds
+  // one spans the column instead of collapsing around it. The pixel widths are measured in a real browser
+  // by scripts/capture-crewmate-bubble-width.mjs.
+  it('fits its text up to the content column, and spans the column around a widget or diagram', () => {
     for (const pos of ['single', 'start', 'cont', 'end'] as const) {
-      expect(crewmateBubbleClass(pos)).toMatch(/(^|\s)max-w-full(\s|$)/)
-      expect(crewmateBubbleClass(pos)).not.toMatch(/(^|\s)max-w-(?!full(\s|$))/)
-      expect(crewmateBubbleClass(pos)).not.toMatch(/(^|\s)w-fit(\s|$)/)
+      const cls = crewmateBubbleClass(pos)
+      expect(cls).toMatch(/(^|\s)w-fit(\s|$)/)
+      expect(cls).toMatch(/(^|\s)max-w-full(\s|$)/)
+      expect(cls).not.toMatch(/(^|\s)max-w-(?!full(\s|$))/)
+      expect(cls).toMatch(/(^|\s)has-\[\[data-fills-bubble\]\]:w-full(\s|$)/)
+      expect(cls).not.toMatch(/(^|\s)w-(?!fit(\s|$))[^\s]*/)
     }
   })
 })
@@ -377,13 +384,23 @@ const isSpeechRow = (m: ChatMessage): boolean => (m.role === 'user' ? isCrewmate
 
 describe('speech twins agree (shared fixture)', () => {
   const FIXTURE = path.resolve(__dirname, '../../../../test/fixtures/crewmate_speech_rows.json')
-  type Case = { name: string; role: string; content: string; meta?: Record<string, unknown>; kind?: string; speech: boolean; frontend_only?: boolean }
+  type Case = { name: string; role: string; content: string; meta?: Record<string, unknown>; kind?: string; speech: boolean; status?: boolean; frontend_only?: boolean }
   const cases: Case[] = JSON.parse(readFileSync(FIXTURE, 'utf8')).cases
   it('has enough rows to mean something', () => { expect(cases.length).toBeGreaterThanOrEqual(10) })
   for (const c of cases) {
     it(c.name, () => {
       const row: ChatMessage = { role: c.role, content: c.content, cls: '', ts: '2026-09-22T06:00:00Z', meta: c.meta, kind: c.kind }
       expect(isSpeechRow(row)).toBe(c.speech)
+    })
+  }
+  it('has status rows under every role the gateway writes them with', () => {
+    expect(new Set(cases.filter(c => c.status).map(c => c.role))).toEqual(new Set(['assistant', 'subagent', 'user']))
+  })
+  for (const c of cases) {
+    it(`isStatusRow: ${c.name}`, () => {
+      const row: ChatMessage = { role: c.role, content: c.content, cls: '', ts: '2026-09-22T06:00:00Z', meta: c.meta, kind: c.kind }
+      expect(isStatusRow(row)).toBe(c.status === true)
+      if (c.status) expect(c.speech).toBe(false)
     })
   }
 })
@@ -477,5 +494,42 @@ describe('awaitingCrewmateReply', () => {
     expect(awaitingCrewmateReply([said('2026-10-14T08:00:02Z')], 's1')).toBe(false)
     expect(awaitingCrewmateReply([sent({ optimistic: true, deliveryUnconfirmed: true })], 's1')).toBe(false)
     expect(awaitingCrewmateReply([sent()], undefined)).toBe(false)
+  })
+})
+
+const pinnedRow = (ts: string, status: string): ChatMessage => ({
+  role: 'card', content: 'x', cls: 'msg msg-card', ts,
+  meta: { kind: 'pinned_memory_notice', card: { surface: 'pinned', id: 'p1', slot: 'chat-1', text: 'reply in Chinese', status } },
+})
+
+describe.each(['pinned', 'unpinned'])("a memory the bot %s in its own chat", status => {
+  it('is drawn, as a saved lesson is', () => {
+    const rows = [user(at('2026-12-03T10:00:00Z')), said(at('2026-12-03T10:00:05Z')), pinnedRow(at('2026-12-03T10:00:06Z'), status)]
+    expect(filterCrewmateChat(rows)).toEqual(rows)
+  })
+
+  it('answers a waiting send, as a saved lesson does', () => {
+    const sent: ChatMessage = { ...user(at('2026-12-03T10:00:00Z')), meta: { sendId: 's1' } }
+    expect(awaitingCrewmateReply([sent, pinnedRow(at('2026-12-03T10:00:01Z'), status)], 's1')).toBe(false)
+  })
+})
+
+describe.each(['deleted', 'replaced', 'expired'])("a pinned-memory notice (%s) in a bot's own chat", status => {
+  const pinned = (ts: string): ChatMessage => pinnedRow(ts, status)
+
+  it('is not drawn, like the notice it replaced', () => {
+    const rows = [user(at('2026-12-03T10:00:00Z')), said(at('2026-12-03T10:00:05Z')), pinned(at('2026-12-03T10:00:06Z'))]
+    expect(isCrewmateChatRow(pinned(at('2026-12-03T10:00:06Z')))).toBe(false)
+    expect(filterCrewmateChat(rows)).toEqual(rows.slice(0, 2))
+  })
+
+  it('does not join a run', () => {
+    const rows = [user(at('2026-12-03T10:00:00Z')), said(at('2026-12-03T10:00:05Z')), pinned(at('2026-12-03T10:00:06Z'))]
+    expect(crewmateRunPosition(rows, 1)).toBe('single')
+  })
+
+  it('does not answer a waiting send', () => {
+    const sent: ChatMessage = { ...user(at('2026-12-03T10:00:00Z')), meta: { sendId: 's1' } }
+    expect(awaitingCrewmateReply([sent, pinned(at('2026-12-03T10:00:01Z'))], 's1')).toBe(true)
   })
 })

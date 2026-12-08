@@ -81,6 +81,7 @@ globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.res
 import ChatSidebar from '../pages/ChatSidebar'
 import type { ChatSlot, ChatHistoryItem } from '../types'
 import type { RootState } from '../store'
+import { pressMouse } from './mousePress'
 
 const slot = (key: string, title?: string): ChatSlot => ({
   key, title: title ?? key, messages: 1, running: false, mode: '', created: '', last_ts: '2026-01-01T00:00:00Z',
@@ -186,7 +187,7 @@ describe('ChatSidebar – offline guards', () => {
     fireEvent.click(screen.getByRole('button', { name: /^older sessions$/i }))
     const histRow = screen.getByText('History 1').closest('div') as HTMLElement | null
     expect(histRow).not.toBeNull()
-    fireEvent.mouseDown(histRow!)
+    pressMouse(histRow!)
     expect(resumeFromHistoryMock).not.toHaveBeenCalled()
   })
 
@@ -195,7 +196,7 @@ describe('ChatSidebar – offline guards', () => {
     fireEvent.click(screen.getByRole('button', { name: /^older sessions$/i }))
     const histRow = screen.getByText('History 1').closest('div') as HTMLElement | null
     expect(histRow).not.toBeNull()
-    fireEvent.mouseDown(histRow!)
+    pressMouse(histRow!)
     expect(resumeFromHistoryMock).toHaveBeenCalled()
   })
 

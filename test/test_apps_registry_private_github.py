@@ -161,9 +161,7 @@ async def test_first_network_attempt_pins_the_classifier_locale(
     assert first["env"]["LC_ALL"] == registry._GIT_CLONE_LOCALE
 
 
-# ---------------------------------------------------------------------------
 # Repository name validation: the only text that reaches a gh argv
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -216,9 +214,7 @@ async def test_gh_access_refuses_a_repository_name_with_shell_characters() -> No
     run.assert_not_called()
 
 
-# ---------------------------------------------------------------------------
 # The gh access check
-# ---------------------------------------------------------------------------
 
 
 def _completed(code: int) -> subprocess.CompletedProcess[str]:
@@ -356,9 +352,7 @@ async def test_a_readable_repository_never_checks_an_expired_inactive_account() 
     assert all("--active" not in call.args[0] for call in run.call_args_list)
 
 
-# ---------------------------------------------------------------------------
 # The credential env: gh does the sign-in, no token in Kiro Crew's hands
-# ---------------------------------------------------------------------------
 
 
 def test_the_credential_env_clears_other_helpers_and_names_gh_only(
@@ -386,9 +380,7 @@ def test_the_credential_env_refuses_a_relative_gh_path() -> None:
         registry._gh_credential_env({}, "gh")
 
 
-# ---------------------------------------------------------------------------
 # Trusted git for the gh-credentialed network step
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("failure", ["", "untrusted", "unreadable", "discovery"])
@@ -421,9 +413,7 @@ def test_gh_git_resolution_uses_the_shared_trust_policy_and_fails_closed(
         validate.assert_called_once_with(_GIT)
 
 
-# ---------------------------------------------------------------------------
 # Install and update
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -622,9 +612,7 @@ async def test_a_gh_sign_in_never_combines_with_an_index_originated_fetch(tmp_pa
         )
 
 
-# ---------------------------------------------------------------------------
 # The registry index
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -667,9 +655,7 @@ def test_a_gh_cause_status_names_the_repository(
     }
 
 
-# ---------------------------------------------------------------------------
 # The store card's app.json
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

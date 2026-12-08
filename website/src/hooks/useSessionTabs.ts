@@ -72,7 +72,7 @@ const EMPTY_TABS: string[] = []
  * `enabled=false` makes the whole hook INERT: no restore, no reconcile, no
  * write, and the mutators are no-ops. That is not an optimisation. ChatPage is
  * mounted by several EMBEDDED hosts too — a popped-out window, the artifact
- * companion panel, Papyrus's co-author panel, the app-SDK chat panel — and they
+ * companion panel, the app-SDK chat panel — and they
  * share one origin, therefore one `localStorage`. Left live, each of those
  * instances would reconcile the SAME key against its own active session and
  * overwrite the dashboard's working set with a session the dashboard never
@@ -264,7 +264,9 @@ export function useSessionTabs(
     setTabs(latest => pinnedFirst(latest, next))
   }, [])
 
-  return {
+  // One object per change of the set, not per render: the chat page's tab
+  // close callback depends on it, and the strip's memo compares that callback.
+  return useMemo(() => ({
     tabs: enabled ? tabs : EMPTY_TABS,
     pinned: enabled ? pinned : EMPTY_TABS,
     cue: enabled ? cue : null,
@@ -272,5 +274,5 @@ export function useSessionTabs(
     closeTab,
     reorderTabs,
     togglePin,
-  }
+  }), [enabled, tabs, pinned, cue, openInNewTab, closeTab, reorderTabs, togglePin])
 }

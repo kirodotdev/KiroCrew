@@ -37,6 +37,9 @@ const FAILED_CARD_HEIGHT = 96
 /** The failure card sits a few pixels from its link: leaving one for the other
  *  crosses that gap, so the card closes only this long after the pointer left both. */
 export const LEAVE_GRACE_MS = 300
+/** Set on `<html>` while the layer listens for hovers with at least one provider:
+ *  the app list has resolved and the pointer listeners are attached. */
+export const LISTENING_ATTR = 'data-link-preview-listening'
 
 /** What the failure card says, by cause. */
 const FAILED_LINE: Record<FailureCause, string> = {
@@ -88,12 +91,15 @@ export function setLinkPreviewMintForTest(mint?: FrameHostOptions['mint']): void
 }
 
 export default function LinkPreviewLayer() {
-  const { data, isError, refetch } = useQuery({
+  const { data, isError, errorUpdateCount, refetch } = useQuery({
     queryKey: ['apps'],
     queryFn: () => (typeof api?.listApps === 'function' ? api.listApps() : []),
     select: selectProviders,
   })
   const providers = data ?? NONE
+  // The list could not be read. A re-read in flight drops `isError`, so the count
+  // of failed reads says the list is still unread until some read succeeds.
+  const unreadable = !providers.length && (isError || (errorUpdateCount > 0 && data === undefined))
   const providersRef = useRef(providers)
   providersRef.current = providers
   // In an effect, not render: a change notifies every rendered message, and
@@ -334,7 +340,7 @@ export default function LinkPreviewLayer() {
     }
     hideAllRef.current = hideAll
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { hideAll('escape'); return }
+      if (e.key === 'Escape') { if (!e.defaultPrevented) hideAll('escape'); return }
       // A card's own shortcuts (pin, copy): only a plain key, only while the
       // dashboard is not taking text, and only to a card that is showing.
       if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.key.length !== 1) return
@@ -378,7 +384,12 @@ export default function LinkPreviewLayer() {
     doc.addEventListener('keydown', onKey)
     window.addEventListener('scroll', onScroll, true)
     window.addEventListener('blur', onBlur)
+    // A hover is a pointerover, which fires once as the pointer enters a link; a
+    // pointer already resting on one when these listeners attach is not seen.
+    // The document says when the layer is listening, so a hover can wait for it.
+    doc.documentElement.setAttribute(LISTENING_ATTR, '')
     return () => {
+      doc.documentElement.removeAttribute(LISTENING_ATTR)
       window.clearTimeout(timer)
       cancelGraceOf(graceRef)
       // A card shown through these listeners must not outlive them. Nor may a
@@ -402,7 +413,7 @@ export default function LinkPreviewLayer() {
   // The app list could not be read, so no provider is known. A hover on a chat
   // link says so, and asks for the list again (at most every RETRY_AFTER_MS).
   useEffect(() => {
-    if (!isError || providers.length) return
+    if (!unreadable) return
     let timer: number | undefined
     let over: Element | null = null
     let askedAt = 0
@@ -442,7 +453,7 @@ export default function LinkPreviewLayer() {
       leave()
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
+      if (e.key !== 'Escape' || e.defaultPrevented) return
       over = null
       window.clearTimeout(timer)
       setNotice(null)
@@ -458,8 +469,11 @@ export default function LinkPreviewLayer() {
       cancelGraceOf(graceRef)
       leaveCardRef.current = () => setNotice(null)
       closeCardRef.current = () => setNotice(null)
+      // This effect's close handlers go with it, so the card for an unreadable
+      // list goes too; a provider's failure card (a key) is not its own.
+      setNotice((cur) => (cur && cur.key === '' ? null : cur))
     }
-  }, [isError, providers.length, refetch])
+  }, [unreadable, refetch])
 
   // Retry: dispose the provider's failed frame and load it again for this link.
   // The card stays (its button busy) until the new frame shows a card or fails.

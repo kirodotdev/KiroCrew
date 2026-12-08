@@ -20,6 +20,7 @@ from kiro_crew.agent_sdk.spec_hooks import (
     crew_fired_spec_hooks,
     kas_hook_checkout,
     kas_project_hooks_state,
+    kas_session_folder,
     merge_user_hook_files,
     observer_spec_hooks,
     overlong_spec_hook_commands,
@@ -74,6 +75,7 @@ from kiro_crew.hooks import (
     pre_tool_match_names,
 )
 from kiro_crew.mcp_oauth_projection import oauth_servers_in
+from kiro_crew.messaging.driver import strip_steering_markers
 from kiro_crew.slack.outbound import PostedOptions
 
 if TYPE_CHECKING:
@@ -88,6 +90,7 @@ if TYPE_CHECKING:
         agent_welcome_message,
         append_and_surface,
         capabilities_of,
+        entries_matching_a_file,
         expire_slack_options,
         logger,
         redact_credentials,
@@ -96,6 +99,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.builtin_tools_notice import _notice_unapplied_builtin_tools
     from kiro_crew.dashboard.chat_turn.deny_chokepoints import _redact_display_text
     from kiro_crew.dashboard.chat_turn.mcp_oauth_notice import _notice_dropped_mcp_oauth
+    from kiro_crew.dashboard.chat_turn.mirror_stream_renewal import _stop_mirror_stream_renewal
     from kiro_crew.dashboard.chat_turn.recipient import (
         _cross_surface_images,
         _cross_surface_reply_text,
@@ -109,6 +113,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.tool_approval import (
         _SPEC_HOOKS_UNREADABLE_BLOCK,
         _credential_tool_hint_for,
+        _owed_refusal_reasons,
         _project_hook_files_notice,
         _spec_confirm_hooks_notice,
         _spec_hooks_run_nowhere_notice,
@@ -247,7 +252,7 @@ async def _prepare_spec_hooks(
         # Whose hooks apply is unknown, so PreToolUse fails closed.
         logger.warning("no agent is known for this KAS session; tool calls are blocked")
         return [], True, work_dir
-    on_kas = capabilities_of(client).backend == ACP_BACKEND_KAS
+    on_kas = capabilities_of(client).backend == ACP_BACKEND_KAS  # harness-ok: kas_engine flags
     try:
         # A crewmate's worker fires its session's merged spec: the
         # session this turn holds, set at admission.
@@ -275,6 +280,7 @@ async def _prepare_spec_hooks(
                 governance_session_key=provider_session_key(client),
                 governance_app=app if isinstance(app, str) else None,
                 kas_checkout=kas_hook_checkout(client),
+                kas_folder=kas_session_folder(client),
                 **by_session,
             )
         )
@@ -295,8 +301,9 @@ async def _prepare_spec_hooks(
     # so a read/parse failure degrades to fewer hooks rather than failing the turn,
     # a JSON hook whose command is an autoimported *.sh is not fired twice, and the
     # auto-approve withhold always has a hook to fire. Returns the spec hooks
-    # unchanged off KAS (goose and opencode do not read a user's standalone files).
-    is_kas = capabilities_of(client).backend == ACP_BACKEND_KAS
+    # unchanged on a harness without ``crew_merges_user_hook_files`` (goose and
+    # opencode do not read a user's standalone files).
+    is_kas = capabilities_of(client).backend == ACP_BACKEND_KAS  # harness-ok: KAS-only notices
     try:
         hooks = await asyncio.to_thread(merge_user_hook_files, client, hooks)
     except Exception:  # noqa: BLE001 - a hook-file read must never fail a turn
@@ -333,9 +340,10 @@ async def _prepare_spec_hooks(
             agent,
             spec_project_dir(client),
             by_session.get("session_key", ""),
-            # The same folder agent's hooks the firing path reads, so a too-long
-            # one the session drops is named here too.
+            # The same KAS spec the firing path reads, so a too-long hook the
+            # session drops is named here too.
             kas_checkout=kas_hook_checkout(client),
+            kas_folder=kas_session_folder(client),
         )
     if is_new:
         # A withheld project spec yields the user-level spec in its place, so
@@ -345,10 +353,11 @@ async def _prepare_spec_hooks(
         )
         # Standalone <project>/.kiro/hooks/*.json files are not run either, on the
         # same trust verdict Crew cannot read for a checkout. Say so when
-        # such files exist, so they are never withheld silently. KAS only, to match
-        # where the user files now run.
-        if is_kas:
+        # such files exist, so they are never withheld silently. Only where the
+        # user's own files are folded in (``crew_merges_user_hook_files``), to match.
+        if capabilities_of(client).crew_merges_user_hook_files:
             await _surface_withheld_project_hook_files(state, slot, client)
+        if is_kas:
             await _surface_kas_project_hooks(state, slot, client, agent)
             # The user's own agent file that lists no tools runs with none on KAS;
             # the chat says so once, with a link to where its tools are chosen.
@@ -623,7 +632,12 @@ def _overlong_hook_commands_notice(agent: str, hooks: list[OverlongHookCommand])
         label = _redact_display_text(hook.event)[:64]
         if hook.matcher:
             label += f" (matcher {_redact_display_text(hook.matcher)[:64]})"
-        shown.append(f"{label}: {hook.length:,} characters, limit {hook.limit:,}")
+        windows = (
+            " (what cmd.exe's 8,191-character line leaves for a hook on Windows)"
+            if hook.windows
+            else ""
+        )
+        shown.append(f"{label}: {hook.length:,} characters, limit {hook.limit:,}{windows}")
     text = "; ".join(shown)
     more = len(hooks) - _OVERLONG_NOTICE_ENTRIES
     if more > 0:
@@ -644,11 +658,13 @@ async def _surface_overlong_hook_commands(
     session_key: str,
     *,
     kas_checkout: str | None = None,
+    kas_folder: str | None = None,
 ) -> None:
     """One notice row naming the spec hooks dropped for a command over the length limit.
 
-    *kas_checkout* is a KAS session's folder (``spec_hooks.kas_hook_checkout``), so a
-    folder agent's own too-long hook is named as its firing path drops it.
+    *kas_checkout* and *kas_folder* are a KAS session's ``spec_hooks.kas_hook_checkout``
+    and ``spec_hooks.kas_session_folder``, so a too-long hook in the crewmate file or
+    folder agent the session runs is named as its firing path drops it.
     Best-effort: a spec that cannot be read renders no row rather than failing the turn.
     """
     by_session = {"session_key": session_key} if session_key else {}
@@ -659,6 +675,7 @@ async def _surface_overlong_hook_commands(
                 agent,
                 project_dir,
                 kas_checkout=kas_checkout,
+                kas_folder=kas_folder,
                 **by_session,
             )
         )
@@ -844,8 +861,11 @@ async def _notice_unread_steering(
     agent = session_agent(client, agent)
     if not agent or is_kirocrew_default_agent(agent):
         return
+    project = spec_project_dir(client)
     try:
-        entries = await asyncio.to_thread(spec_steering_resources, agent, spec_project_dir(client))
+        entries = await asyncio.to_thread(
+            lambda: entries_matching_a_file(spec_steering_resources(agent, project), project)
+        )
     except Exception:  # noqa: BLE001 - an informational row must never fail a turn
         logger.debug("agent spec resources for %r could not be read", agent, exc_info=True)
         return
@@ -863,7 +883,8 @@ async def _notice_unread_steering(
 
 def _notice_steer_upgrade(state: "DashboardState", slot: "_ChatSlot", client: Any) -> None:
     """One notice row on a new session whose adapter is too old to take a mid-turn
-    message, one whose KAS drops its agent's prompt, and one whose goose, codex, claude,
+    message, one whose KAS drops its agent's prompt, one whose relay KAS does not name
+    Kiro Crew as its client, and one whose goose, codex, claude,
     pi or deepseek adapter is outside its tested range: the chat runs, and each row names the installed version, the
     tested one and the command that installs it. One more on a session whose MCP
     servers start without part of their env or headers, naming each server and the
@@ -880,6 +901,7 @@ def _notice_steer_upgrade(state: "DashboardState", slot: "_ChatSlot", client: An
     for name in (
         "steer_upgrade_notice",
         "agent_prompt_upgrade_notice",
+        "client_origin_notice",
         "tested_version_notice",
         "known_limitation_notice",
         "withheld_credentials_notice",
@@ -984,6 +1006,8 @@ async def _fire(
     tool_id: str | None = None,
     tool_identity: str = "",
     mcp_server: str = "",
+    replay: bool = False,
+    extra_hooks_tool_response: dict | None = None,
 ) -> list[str]:
     """Fire script hooks. Returns stdout texts from exit-0 hooks (for context injection).
 
@@ -994,7 +1018,8 @@ async def _fire(
     hook matches the title and those names both, so a ``web_fetch`` hook meets
     KAS's "Fetch URL" too. ``tool_identity`` and ``mcp_server`` are the call's
     canonical name and trusted MCP server, and join both, as on the subagent
-    gate (``hooks.pre_tool_match_names``).
+    gate (``hooks.pre_tool_match_names``). ``extra_hooks_tool_response`` is the
+    uncut ``PostToolUse`` payload the spec's hooks get (``ScriptHookStore.fire``).
     """
     session_key = turn.session_key
     slot = turn.slot
@@ -1046,6 +1071,8 @@ async def _fire(
             tool_match_names=_match_names,
             acp_session_id=_acp_sid if isinstance(_acp_sid, str) and _acp_sid else None,
             session_model=_model,
+            replay=replay,
+            extra_hooks_tool_response=extra_hooks_tool_response,
         )
         for r in results:
             # Anchoring rule for the bounded hook excerpts below: text the
@@ -1071,7 +1098,7 @@ async def _fire(
                 # which runs these hooks on its own backend, warns and lets the
                 # tool run; so does Crew, so one broken hook in an agent package
                 # cannot stop every tool call.
-                logger.warning(
+                logger.info(
                     "Spec hook %s failed (%s); tool allowed",
                     r.hook_name,
                     r.failure_detail,
@@ -1164,9 +1191,6 @@ async def _fire(
                             "text": f"Hook {r.hook_name} BLOCKED (no verdict): {detail[:100]}",
                         },
                     )
-                else:
-                    # Non-zero, non-block on a non-gating event: warn only.
-                    logger.warning("Hook %s (%s) failed: %s", r.hook_name, event, detail)
     except Exception as exc:
         if event == HOOK_EVENT_PRE_TOOL_USE:
             logger.warning("Hook fire error during blocking event %s: %s", event, exc)
@@ -1183,7 +1207,6 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
     _mirror_thread = turn._mirror_thread
     _refusal_notices = turn._refusal_notices
     _refusal_notices_settled = turn._refusal_notices_settled
-    _refusal_reasons = turn._refusal_reasons
     _stop_reason = turn._stop_reason
     _turn_flushed_visible_text = turn._turn_flushed_visible_text
     _slash_withholds_mirror = turn._slash_withholds_mirror
@@ -1326,15 +1349,20 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
     # advertises is `cancel`, which aborts the turn with stopReason
     # "cancelled" -- the refusal's own consequence, not a Stop press, and
     # this continuation is the only channel that still reaches its model.
+    #
+    # Only the refusals still owed a recovery: a transport refusal past the
+    # recovery cap stays in ``_refusal_reasons`` so no other retry takes the turn
+    # for an empty one, and owes nothing here.
+    _owed_reasons = _owed_refusal_reasons(turn)
     if should_queue_refusal_recovery(
-        _refusal_reasons,
+        _owed_reasons,
         needs_session_reset,
         user_stopped=_stop_pressed(turn),
         notices_sent=len(_refusal_notices) + _refusal_notices_settled,
         notices_pending=len(_refusal_notices),
     ):
         _recovery_hint = ""
-        for _r_title, _r_reason in _refusal_reasons:
+        for _r_title, _r_reason in _owed_reasons:
             _recovery_hint = await _credential_tool_hint_for(_r_reason, DENY_CAUSE_POLICY, _r_title)
             if _recovery_hint:
                 break
@@ -1346,7 +1374,7 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
             ""
             if _stop_pressed(turn)
             else build_refusal_recovery_prompt(
-                _refusal_reasons,
+                _owed_reasons,
                 credential_tool_hint=_recovery_hint,
                 answered=(
                     bool(_answer_text.strip())
@@ -1357,6 +1385,7 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
                 # tell the model the user interrupted, so the body must say
                 # otherwise.
                 turn_aborted=(_stop_reason == STOP_REASON_CANCELLED),
+                causes=turn._refusal_causes,
             )
         )
         if _recovery_body:
@@ -1385,7 +1414,14 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
     # otherwise mirror a fragment or nothing. The gate reads the full text
     # too, so an answer fully flushed before the last tool (empty
     # `assistant_text`) still publishes.
-    _mirror_reply_text, _mirror_final_segment = _turn_full_reply_text(turn)
+    #
+    # kiro-cli's [STEERING steer-…] ack is protocol. The reply row keeps it for
+    # the dashboard's chip; the thread gets the answer without it, so a reply
+    # that is only the ack publishes nothing. The blank lines an ack leaves at
+    # either end go with it; the first line keeps its indentation.
+    _mirror_reply_text, _mirror_final_segment = (
+        strip_steering_markers(_text).lstrip("\n").rstrip() for _text in _turn_full_reply_text(turn)
+    )
     if not _mirror_reply_text.strip() and turn._terminal_directive_applied:
         # A quiet end (``nothing_to_do``) is the turn's answer. The dashboard
         # shows it on the tool card, but the thread's only trace would be a task
@@ -1412,8 +1448,8 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
             from kiro_crew.slack.format import (  # circular: slack.format -> dashboard.state -> chat
                 build_options_blocks,
                 extract_options,
-                render_for_slack,
             )
+            from kiro_crew.slack.no_stream_reply import post_reply_text
 
             # Extract the OPTIONS tag from the RAW text, before rendering.
             # It is a plain-text marker, so pulling it off after conversion
@@ -1441,8 +1477,11 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
                 if not _these_options:
                     break
 
-            # The answer starts here, so the "Thinking…" placeholder (still
-            # up on a turn that ran no tool) goes before the answer lands.
+            # The answer starts here: a step list renewed from now on would open
+            # under it, so the renewal timer stops first.
+            await _stop_mirror_stream_renewal(turn)
+            # The "Thinking…" placeholder (still up on a turn that ran no tool)
+            # goes before the answer lands.
             turn._mirror_thinking_ts = await _retire_mirror_thinking(
                 state.slack_client, _mirror_chan, turn._mirror_thinking_ts
             )
@@ -1456,12 +1495,10 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
                 state, session_key, "slack", _mirror_body, _slack_upload_limits
             )
 
-            async def _post_rendered(text: str) -> None:
-                for _part in render_for_slack(text):
-                    await state.slack_client.post_message(_mirror_chan, _part, _mirror_post_ts)
-
             if _mirror_body or not _mirror_files:
-                await _post_rendered(_mirror_body)
+                await post_reply_text(
+                    state.slack_client, _mirror_chan, _mirror_body, _mirror_post_ts
+                )
             if _mirror_files:
                 for _failed in await _slack_upload(
                     state.slack_client, _mirror_chan, _mirror_post_ts or "", _mirror_files
@@ -1470,7 +1507,9 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
                         f"Warning: Couldn't upload: {_local_file_name(_failed.dest)}"
                     )
             if _mirror_notes:
-                await _post_rendered("\n".join(_mirror_notes))
+                await post_reply_text(
+                    state.slack_client, _mirror_chan, "\n".join(_mirror_notes), _mirror_post_ts
+                )
             if _mirror_options:
                 # Keep the ts this posts: the control has to be spendable
                 # later, and discarding the ts is what leaves a superseded
@@ -1543,21 +1582,34 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
     # the decision and the delivery would be two reads with the off-loop
     # mirror-link writer free to retarget between them. The text is the turn's
     # whole answer, as on the Slack leg: `turn.assistant_text` is only the
-    # segment after the last tool call.
+    # segment after the last tool call. It goes out without kiro-cli's
+    # [STEERING steer-…] ack, as on the Slack leg. Each segment loses its ack
+    # before the join, so an earlier segment's `[OPTIONS:]` trailer that an ack
+    # followed is still its last line and is stripped with the other stale asks.
     if not _slash_withholds_mirror:
-        _xs_reply = _cross_surface_reply_text(_turn_reply_segments(turn), turn.assistant_text)
+        _xs_reply = (
+            _cross_surface_reply_text(
+                [strip_steering_markers(_seg) for _seg in _turn_reply_segments(turn)],
+                strip_steering_markers(turn.assistant_text),
+            )
+            .lstrip("\n")
+            .rstrip()
+        )
         if not _xs_reply.strip() and turn._terminal_directive_applied:
             # Same quiet end as the Slack leg above: the outcome line is the reply.
             _xs_reply = turn._terminal_directive_text
         await _deliver_cross_surface_reply(state, session_key, _xs_reply, slot=slot)
 
 
-async def _fallback_turn_project(turn_project: str, session_cwd: Any) -> str:
+async def _fallback_turn_project(
+    turn_project: str, session_cwd: Any, session_key: str, backend_override: str | None
+) -> str:
     """The folder a turn runs in when its start fell back from a hidden scratch folder.
 
     The chat keeps storing the earlier run's scratch folder, so the turn's own project
     still names it while the session runs in the default folder. Returns that folder,
-    or ``""`` when the turn's project is the one the session runs in.
+    or ``""`` when the turn's project is the one the session runs in. *session_key*
+    and *backend_override* are the ones the turn's claim started the session with.
     """
     if not turn_project or not isinstance(session_cwd, str) or not session_cwd:
         return ""
@@ -1565,7 +1617,9 @@ async def _fallback_turn_project(turn_project: str, session_cwd: Any) -> str:
         return ""
     from kiro_crew.session_allocation_parts.get_or_create import _stored_cwd_is_hidden_scratch
 
-    if await asyncio.to_thread(_stored_cwd_is_hidden_scratch, turn_project, None):
+    if await asyncio.to_thread(
+        _stored_cwd_is_hidden_scratch, turn_project, None, session_key, backend_override
+    ):
         return session_cwd
     return ""
 

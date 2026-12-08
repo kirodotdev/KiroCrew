@@ -5,8 +5,8 @@
  * transport, and its module graph pulls in `queryClient`, `installApiTransport`,
  * artifact-write bookkeeping and the error journal — side effects a standalone
  * app has no business importing just to name an error type. Apps that already
- * import `client.ts` for other reasons are unaffected; the three that do not
- * (design-tweak, design-critique, mochi) stay independent of it.
+ * import `client.ts` for other reasons are unaffected; the one that does not
+ * (mochi) stays independent of it.
  *
  * `client.ts` re-exports `ApiError` and `friendlyErrText`, so every existing
  * import path — and every test that mocks `../api/client` — keeps working.

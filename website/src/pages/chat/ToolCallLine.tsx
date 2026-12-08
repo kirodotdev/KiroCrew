@@ -1,7 +1,7 @@
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { shallowEqual } from 'react-redux'
 import { useAppSelector, useAppDispatch, type RootState } from '../../store'
-import { clearFocusToolCallId, mcpAppKey } from '../../store/chatSlice'
+import { clearFocusToolCallId, isRefusedQuietEnd, mcpAppKey } from '../../store/chatSlice'
 import { useSimplifiedToolNames } from '../../hooks/useSimplifiedToolNames'
 import ToolRiskBadge from './ToolRiskBadge'
 import { readToolRiskRecord, toolRiskFieldOf } from './toolRiskRecord'
@@ -51,6 +51,7 @@ import { toolRailColor } from '../../utils/toolRailColor'
 import { useSecondClock } from '../../hooks/useSecondClock'
 import { toolReturned } from '../../utils/toolReturned'
 import { stripToolCallLead } from '../../lib/toolRowContract'
+import { ComputerUseSetupLink, computerUseSetupNeeded } from './ComputerUseSetupLink'
 
 // Lazy so the rarely-shown answers card stays out of the App chunk. A chunk
 // that fails to load shows one block in the card's place, with Try Again and
@@ -206,7 +207,7 @@ function WaitRemainingLabel({ deadlineTs }: { deadlineTs: number }) {
   return <>{i18nT('pages.chat.toolCallLine.wait_remaining', { time: label })}</>
 }
 
-type ToolCallLineProps = { message: ChatMessage; running: boolean; slot?: string; onFileOpen?: (path: string) => void; disclosure?: boolean; disclosureKey?: string; onDisclosureChange?: (key: string, expanded: boolean) => void; appInPanel?: boolean; onOpenApp?: (toolCallId: string) => void;
+type ToolCallLineProps = { message: ChatMessage; slot?: string; onFileOpen?: (path: string) => void; disclosure?: boolean; disclosureKey?: string; onDisclosureChange?: (key: string, expanded: boolean) => void; appInPanel?: boolean; onOpenApp?: (toolCallId: string) => void;
   /** True while the transcript is streaming at high frequency (host-derived
    *  from useStreamIdle). Gates the entrance/status height eases: a hot-stream
    *  mount lands at full height in one frame, a quiet-transcript mount keeps
@@ -285,7 +286,7 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
   const e = lookupLogEntry(index, toolCallId, label)
   if (e) {
     const rejected = !!e.rejected || wasRejectedByPerm()
-    const isDone = toolReturned(e) || rejected || autoDenied || !slotRunning
+    const isDone = toolReturned(e) || !!e.turn_ended || rejected || autoDenied || !slotRunning
     // A log entry seeded from `tool_status` (a slot this tab did not watch)
     // has no input or output. The persisted row carries both, and for a call
     // that still runs it holds the progress the watch-ack catch-up restored.
@@ -442,7 +443,7 @@ function selectToolRowView(s: RootState, slot: string | undefined, message: Chat
   const slotRunning = bg ? ((s.chat.slotRun[bg]?.state ?? 'idle') !== 'idle') : s.chat.slotRunning
   const runMemberRunning = isRun && slotRunning && runMembers.slice(1).some(m => {
     const e = index.logById.get(m.meta?.tool_call_id as string)
-    return !!e && !toolReturned(e) && !e.rejected
+    return !!e && !toolReturned(e) && !e.turn_ended && !e.rejected
   })
   // Every member's output, lead first: its newest tool-log entry's output when
   // the log has one, else the output persisted on the row (history). The
@@ -471,7 +472,10 @@ function selectToolRowView(s: RootState, slot: string | undefined, message: Chat
   const denyOverrideCommand = hasPendingPerm && perm?.meta?.deny_override_rule
     ? String(perm.meta?.deny_override_command || '') || label
     : ''
-  return { ...entry, isDone, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir }
+  // A waiting first-use AWS card: the row shows the card's text (the resolved
+  // account and role), not the words the agent asked with.
+  const input = hasPendingPerm && perm?.meta?.aws_first_use === '1' ? String(perm.meta.tool_input || '') : entry.input
+  return { ...entry, input, isDone, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir }
 }
 
 type ToolRowView = ReturnType<typeof selectToolRowView>
@@ -501,7 +505,7 @@ export default memo(function ToolCallLine(props: ToolCallLineProps) {
 
 // Not memo()ized: the wrapper above is the memo boundary, and every store
 // read below subscribes on its own.
-function ToolCallLineBody({ message, running: _running, slot, onFileOpen, disclosure, disclosureKey, onDisclosureChange, appInPanel, onOpenApp, transcriptHot = false }: ToolCallLineProps) {
+function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey, onDisclosureChange, appInPanel, onOpenApp, transcriptHot = false }: ToolCallLineProps) {
   // memo() bails out of the provider-level repaint; subscribe directly. The
   // generation is also a dependency of the derived-title memo below, whose
   // `i18nT` output would otherwise stay in the previous locale after a switch.
@@ -567,8 +571,9 @@ function ToolCallLineBody({ message, running: _running, slot, onFileOpen, disclo
   const isRun = runMembers.length > 1
 
   // The tool log is authoritative here: its output/rejection/turn-running
-  // state survives the ACP initial-call → update handoff, while the parent
-  // `running` prop is not present on every historical/live rendering path.
+  // state survives the ACP initial-call → update handoff. The host passes no
+  // running flag: one derived from the slot state would flip for every tool
+  // row of the turn and re-render each of them without changing any.
   // `isDone` already folds in a merged run's still-running members.
   const turnRunning = !isDone
 
@@ -896,13 +901,26 @@ function ToolCallLineBody({ message, running: _running, slot, onFileOpen, disclo
   const fileExists = usePathKind(probeEnabled ? openPath : null) === 'file'
   const showFileOpen = probeEnabled && fileExists
 
+  // A `nothing_to_do` the gateway refused ended nothing: the green done look
+  // and its "Nothing to report" title would read as a quiet end that landed.
+  // A reused id shares one log entry, so an older row reads its own persisted meta.
+  const ownMeta = message.meta as { tool_name?: unknown; mcp_server?: unknown; output?: unknown } | undefined
+  const quietEndRow = isNewestRow
+    ? { toolName: trustedToolName, mcpServer, title: label, endsTurn: message.meta?.ends_turn, output }
+    : {
+        toolName: typeof ownMeta?.tool_name === 'string' ? ownMeta.tool_name : '',
+        mcpServer: typeof ownMeta?.mcp_server === 'string' ? ownMeta.mcp_server : '',
+        title: label, endsTurn: message.meta?.ends_turn,
+        output: typeof ownMeta?.output === 'string' ? ownMeta.output : '',
+      }
+  const quietEndRefused = !!isDone && !isRejected && !isAutoDenied && isRefusedQuietEnd(quietEndRow)
   const Icon = isDone
-    ? (isRejected ? CircleSlash : isAutoDenied ? CircleAlert : CircleDot)
+    ? (isRejected ? CircleSlash : isAutoDenied || quietEndRefused ? CircleAlert : CircleDot)
     : hasPendingPerm ? Lock
     : LoaderCircle
   const iconClass = isDone
-    // Auto-denied: amber (warn). User-rejected: red (danger). Completed: green (ok).
-    ? (isRejected ? 'text-danger' : isAutoDenied ? 'text-warn' : 'text-ok')
+    // Auto-denied or a refused quiet end: amber (warn). User-rejected: red (danger). Completed: green (ok).
+    ? (isRejected ? 'text-danger' : isAutoDenied || quietEndRefused ? 'text-warn' : 'text-ok')
     : hasPendingPerm ? 'text-warn'
     : 'text-accent animate-spin'
   // Match the panel's left rail to the pill's status — keeps the visual chain
@@ -913,7 +931,7 @@ function ToolCallLineBody({ message, running: _running, slot, onFileOpen, disclo
   // icon above, so it passes those flags gated on `isDone`.
   const barStyle = toolRailColor({
     isRejected: isDone && !!isRejected,
-    isAutoDenied: isDone && !!isAutoDenied,
+    isAutoDenied: isDone && (!!isAutoDenied || quietEndRefused),
     isDone: !!isDone,
     hasPendingPerm: !!hasPendingPerm,
   })
@@ -1026,13 +1044,14 @@ function ToolCallLineBody({ message, running: _running, slot, onFileOpen, disclo
     // Refused by a security rule and waiting on the person's choice: say so.
     void langGen // the blocked label is localized
     if (denyOverrideCommand) return i18nT('components.denyOverride.pill_blocked', { command: denyOverrideCommand })
+    if (quietEndRefused) return i18nT('pages.chat.toolCallLine.quiet_end_refused')
     // `derived.kind` is the shell signal here: a historical row has no
     // `is_shell` on its log entry, but the derivation read the same title.
     if (!simplified || derived.derived || derived.kind !== 'execute') return displayLabel
     if (displayLabel !== derived.title) return displayLabel // the purpose is showing
     const digest = deriveShellSummary(derived.rawTitle, { bareCommand: true })
     return digest && (digest.includes(', ') || digest.includes(' → ')) ? digest : displayLabel
-  }, [displayLabel, simplified, derived, denyOverrideCommand, langGen])
+  }, [displayLabel, simplified, derived, denyOverrideCommand, quietEndRefused, langGen])
   // Hover reveals the verbatim command / incoming title whenever the pill shows
   // a substitute for it — a derived title, a digest, or the purpose.
   const pillLabelTitle = pillLabelText === derived.rawTitle ? undefined : (derived.rawTitle || undefined)
@@ -1481,10 +1500,15 @@ function ToolCallLineBody({ message, running: _running, slot, onFileOpen, disclo
                 composer draft is persisted per slot, and an in-chat hand-off
                 opens a fresh slot rather than navigating away. */}
             {isAutoDenied && <ErrorNotice variant="inline" message={autoDenyNotice} askAgent testId="gate-crash-notice" />}
+            {quietEndRefused && <ErrorNotice variant="inline" message={quietEndRow.output.trim()} askAgent testId="quiet-end-refused-notice" />}
             <ToolDetails purpose={purpose} pillLabel={toolLabel} toolName={derived.rawTitle || label} input={input} output={isAutoDenied ? denyOutput : (runOutput ?? output)} inputCut={inputCut} outputCut={isAutoDenied || isRun ? null : outputCut} auto={auto} pending={hasPendingPerm} ts={ts} hasEntry={hasEntry} fmtTime={fmtTime} barColor={barStyle} layoutId={`tool-detail-${effectiveId || toolCallId || fallbackId}`} flush />
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* A computer-use refusal that setup can clear gets the one button that
+          opens the setup dialog, visible without expanding the row. */}
+      {isDone && !denied && computerUseSetupNeeded({ mcpServer, trustedToolName, output }) && <ComputerUseSetupLink />}
 
       {/* MCP App (SEP-1865): inline sandboxed render attached to this tool
           call. Appears below the details panel; presence is driven by the

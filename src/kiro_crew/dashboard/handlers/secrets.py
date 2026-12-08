@@ -32,6 +32,7 @@ from kiro_crew.config.loader import (
     read_env_text,
 )
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
+from kiro_crew.dashboard.handlers._shared import _owner_denial_response
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.origin import is_direct_local_request
 from kiro_crew.dashboard.source_providers.gerrit import (
@@ -42,6 +43,7 @@ from kiro_crew.dashboard.source_providers.gerrit import (
 )
 from kiro_crew.platform_compat import is_link_or_junction
 from kiro_crew.secrets import SecretVault, items
+from kiro_crew.secrets.vault import parse_rotate_by
 
 logger = logging.getLogger(__name__)
 
@@ -412,8 +414,10 @@ async def _owner_only(request: web.Request, operation: str) -> web.Response | No
     same predicate the sibling secret-adjacent handlers use
     (`agents.py`, `aws_consent.py`, `messaging.py`), and — matching those
     handlers — write a SEL audit record on the denial so a non-owner attempt on
-    the vault is not silent. Returns the 403 to send, or ``None`` when the
-    caller is the owner.
+    the vault is not silent. Returns the refusal to send, or ``None`` when the
+    caller is the owner. The refusal is the 403 ``owner_only``, except for a
+    session signed in before an owner was configured, which gets the 401
+    ``stale_session_reauth`` every other owner gate gives it.
     """
     if is_owner_dashboard_request(request):
         return None
@@ -431,10 +435,9 @@ async def _owner_only(request: web.Request, operation: str) -> web.Response | No
         )
     except Exception:  # pragma: no cover — audit must never change the outcome
         logger.debug("SEL audit for non-owner %s failed", operation, exc_info=True)
-    return web.json_response(
-        {"error": "owner authorization required", "code": "owner_only"},
-        status=403,
-    )
+    # Deny decision made above; only the response label changes for a signed
+    # pre-owner bootstrap subject (see stale_owner_session_response).
+    return _owner_denial_response(request)
 
 
 def _sanitize_for_log(value: str) -> str:
@@ -560,6 +563,11 @@ async def api_secrets_list(request: web.Request) -> web.Response:
         wakatime_enabled,
         gerrit_hosts,
     )
+    # Present only when an entry carries a date, so a vault with none answers
+    # exactly as before the field existed.
+    rotate_by = await asyncio.to_thread(vault.rotate_by_dates)
+    if rotate_by:
+        payload["rotate_by"] = rotate_by
     if unused:
         payload["unused"] = unused
     if managed_config_error:
@@ -666,10 +674,22 @@ async def api_secrets_set(request: web.Request) -> web.Response:
 
     cfg_dir = config_dir()
     vault = SecretVault(cfg_dir)
+    # An optional rotate-by date: absent, null or "" stores none, as before the
+    # field existed. A malformed one is dropped and logged; the value is saved
+    # either way.
+    raw_rotate_by = body.get("rotate_by")
+    rotate_by = parse_rotate_by(raw_rotate_by)
+    if rotate_by is None and raw_rotate_by not in (None, ""):
+        logger.warning(
+            "Vault entry '%s': rotate_by was dropped: it must be a date written YYYY-MM-DD",
+            _sanitize_for_log(name),
+        )
     # The revision names THIS write (a digest of its ciphertext, never the
     # value), so a caller that may delete it later can delete exactly it.
     try:
-        revision = await vault.set_item_with_revision(name, item_type, fields)
+        # Passed only when there is one, so a write without a date makes main's call.
+        dated = {"rotate_by": rotate_by} if rotate_by is not None else {}
+        revision = await vault.set_item_with_revision(name, item_type, fields, **dated)
     except items.ItemError as exc:
         # Validated inside the vault write, after a field the request left
         # out has been filled from the stored item (items.KEPT_WHEN_ABSENT).

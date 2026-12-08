@@ -23,7 +23,7 @@ from urllib.parse import quote
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
 from kiro_crew.config import loader as config_loader
-from kiro_crew.dashboard.handlers import _shared
+from kiro_crew.dashboard import upstream_read
 from kiro_crew.dashboard.source_providers import (
     LOGGER_NAME,
     contract,
@@ -38,6 +38,7 @@ from kiro_crew.dashboard.source_providers.contract import (
     SourceProviderNotConfigured,
     SourceRef,
 )
+from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.secrets import SecretVault
 
 logger = logging.getLogger(LOGGER_NAME)
@@ -191,8 +192,9 @@ class _Client:
         """
         host = self.ref.host
         _require_listed(host)
+        proxy = await asyncio.to_thread(resolve_proxy, url)
         try:
-            async with self.session.get(url, allow_redirects=False) as resp:
+            async with self.session.get(url, allow_redirects=False, proxy=proxy) as resp:
                 if resp.status in {401, 403}:
                     # Every remedy here names the token's vault entry, so it also
                     # rides as its own field: with two or more hosts listed the
@@ -222,7 +224,7 @@ class _Client:
                     raise SourceProviderError(
                         f"Bitbucket Server at {host} returned HTTP {resp.status}. Try again later."
                     )
-                body = await _shared.read_capped_response(resp, cap)
+                body = await upstream_read.read_capped_response(resp, cap)
         except SourceProviderError:
             raise
         except (ClientError, asyncio.TimeoutError) as exc:
@@ -361,6 +363,8 @@ def _file_rows(changes: Any, diff: Any, partial: list[str]) -> list[dict[str, An
                 "additions": additions,
                 "deletions": deletions,
                 "patch": patch,
+                # The changes page carries no file mode.
+                "symlink": False,
             }
         )
     return rows

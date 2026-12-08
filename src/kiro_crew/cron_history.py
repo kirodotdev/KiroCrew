@@ -387,6 +387,38 @@ def _served_rows(path: Path) -> list[dict[str, Any]]:
     return [row for line in lines if (row := _served_row(line)) is not None]
 
 
+def _first_served_row_with_run_id(lines: list[bytes], run_id: str) -> dict[str, Any] | None:
+    """The first servable row of *lines* whose ``run_id`` is *run_id*, or ``None``.
+
+    Only the lines that can hold the id are decoded, so opening one run does not
+    decode every other run's trace. JSON spells a printable ASCII character other
+    than ``"``, ``\\`` and ``/`` as itself or as a ``\\u00XX`` escape, so for such
+    an id a line holding neither its text nor an escape of one of its characters
+    is not that run. From the first line holding such an escape (a hand edit),
+    and for an id with any other character from the start, every line is decoded
+    in order, so the row returned is always the first match a full scan finds.
+    """
+    if run_id.isascii() and run_id.isprintable() and not set(run_id) & set('"\\/'):
+        needle = run_id.encode("ascii")
+        hex_codes = b"|".join(b"%02x" % ord(char) for char in sorted(set(run_id)))
+        escape = re.compile(rb"\\u00(?:" + hex_codes + rb")", re.IGNORECASE)
+        for index, line in enumerate(lines):
+            if needle in line:
+                row = _served_row(line)
+                if row is not None and row.get("run_id") == run_id:
+                    return row
+            elif escape.search(line):
+                lines = lines[index:]
+                break
+        else:
+            return None
+    for line in lines:
+        row = _served_row(line)
+        if row is not None and row.get("run_id") == run_id:
+            return row
+    return None
+
+
 def _finished_at(row: dict[str, Any]) -> float:
     """*row*'s sort time; one that is not a number sorts as the oldest."""
     value = row.get("finished_at")
@@ -407,7 +439,8 @@ class CronRunRecord:
     summary: str = ""
     trace: str = ""
     error: str = ""
-    last_error_kind: str = ""  # the run's CronJob.last_error_kind: "throttle", "capacity" or ""
+    # The run's CronJob.last_error_kind: "throttle", "capacity", "never_started" or "".
+    last_error_kind: str = ""
     idle: bool = False  # a script's Skip(): it ran and found nothing to do
 
     def to_dict(self, include_trace: bool = True) -> dict[str, Any]:
@@ -789,11 +822,7 @@ class CronHistoryStore:
             lines = _raw_lines(job_path)
         except FileNotFoundError:
             return None
-        for line in lines:
-            row = _served_row(line)
-            if row is not None and row.get("run_id") == run_id:
-                return row
-        return None
+        return _first_served_row_with_run_id(lines, run_id)
 
     def has_run_sync(self, job_id: str, run_id: str) -> bool:
         """Whether *job_id*'s own history file holds a row with *run_id*. WORKER-THREAD ONLY.

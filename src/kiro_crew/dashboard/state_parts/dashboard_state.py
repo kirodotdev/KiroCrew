@@ -12,14 +12,17 @@ import os
 import threading
 import weakref
 from collections import deque
+from collections.abc import Hashable, Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
 
+from kiro_crew import pinned_memory
 from kiro_crew._facade_bindings import own_methods
 from kiro_crew.config.loader import DASHBOARD_PORT, config_dir
-from kiro_crew.dashboard import pinned_session_order
+from kiro_crew.dashboard import pinned_memory_notices, pinned_session_order
 from kiro_crew.dashboard.folder_repository import FOLDERS_FILE
 from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator, QuestionCoordinator
 from kiro_crew.dashboard.repeated_failures_notice import RepeatedFailuresNotifier
@@ -248,6 +251,10 @@ class DashboardState:
     _published_slot_keys: "frozenset[str]" = frozenset()
     # Whether a slot-set shrink still owes the Older Sessions listing a ``history`` refresh.
     _listing_refresh_owed: bool = False
+    # Each agents folder's signature as last seen by a turn end or by the route write that
+    # announced it (dashboard/agent_folders.py). Replaced, never mutated, so the class
+    # default is never shared state.
+    _agent_folder_signatures: "Mapping[tuple[str, str], Hashable]" = MappingProxyType({})
 
     _slots_broadcast_last: float = 0.0
 
@@ -425,10 +432,13 @@ class DashboardState:
         self.cloud_launch_sync: bool = False  # tests set True to run launches inline
         self.cloud_launch_reaped: bool = False  # orphan reap is once per process
         self.cloud_launch_lock: Any = None  # asyncio.Lock serializing launch creation
+        self.cloud_launch_reap_lock: Any = None  # held across the once-per-process reap
         # MCP gateway control plane — wired by GatewayOrchestrator AFTER
         # dashboard init (the broker starts before dashboard_state exists).
         # Read by the /api/mcp-gateway/* handlers off request.app['state'].
         self._mcp_gateway_manager: Any = None  # GatewayManager | None
+        # True while shared servers are served and no broker is up (a failed start).
+        self._mcp_gateway_down: bool = False
         self._mcp_gateway_apply: Any = None  # async (enabled: bool) -> dict
         self._mcp_gateway_apply_stub: Any = None  # async () -> dict
         self._mcp_resolve_refresh: Any = None  # async () -> dict
@@ -709,6 +719,10 @@ class DashboardState:
                 i18n={"id": "turn_limit", "params": {"surface": surface}},
             )
         )
+        # A pinned-memory send runs on a prompt-build thread; its notices go through
+        # the chat's live window, so they render at once and are saved with it.
+        pinned_memory.set_notice_sink(pinned_memory_notices.sink_for(self))
+        pinned_memory.set_live_source(pinned_memory_notices.live_source_for(self))
         self._slots: dict[str, _ChatSlot] = {}
         self._slot_registry = SlotRegistry()
         # Slot key -> (owning slot, its armed deferred-reset retry task); see
@@ -759,7 +773,8 @@ class DashboardState:
         self.restore_front_keys: list[str] = []
         # Return-triggered warm task briefs: when each thread was last on screen
         # in an owner view (wall time, this process only), a read-saving "not
-        # eligible before" cache, and the live tasks. The claim and the durable
+        # eligible before" cache (it holds each thread's away anchor), and the
+        # live tasks. The claim and the durable
         # away fallback live in the transcript.
         self._warm_task_brief_last_seen: dict[str, float] = {}
         self._warm_task_brief_not_before: dict[str, float] = {}
@@ -894,6 +909,9 @@ class DashboardState:
         # kept verbatim so a save round-trips them back rather than erasing a
         # hand-edited-but-typo'd column.
         self._unparsed_tag_board_entries: list[Any] = []
+        # Per column id and occurrence: hidden tag ids in load order, written back
+        # on save (`sidebar_stores._boards_to_persist`).
+        self._hidden_board_tag_ids: dict[str, list[list[str]]] = {}
         self._background_tasks: set[asyncio.Task] = set()  # type: ignore[type-arg]
         self._dynamic_cards: Any = None
         # Gateway replacement is process-wide, not an ordinary repeatable
@@ -953,6 +971,13 @@ class DashboardState:
         # gateway announces it to the MCP gateway daemon it owns, which binds
         # pooled control-plane backends to it. Never read from os.environ.
         self._listener_bound_port: int = 0
+        # Set when the gateway stops itself because the policy refuses the primary
+        # listener's address; read for the exit status (``bind_refresh``).
+        self._bind_refused_stop: bool = False
+        # The one pending restart task for a refused bind address (``bind_refresh``).
+        self._bind_restart_task: asyncio.Task[None] | None = None
+        # The address the primary bind asked ``bind_address`` for, IPv6 zone included.
+        self._bind_asked: str = ""
         # Prevent-sleep inhibitor + its poll task. Held to prevent GC and
         # released/cancelled on shutdown; annotated here so the assignments in
         # start_dashboard type-check under mypy.
@@ -1157,9 +1182,8 @@ class DashboardState:
     # 429 on excess), and the only other ceiling is asyncio.Semaphore(4) on agent
     # cold starts plus host memory, so an app
     # that arms N worker slots could put N turns on the runtime at once and
-    # exhaust it. Shape copied from
-    # apps/builtins/code_review_sage/sage_lib/review_pool.py (default +
-    # ``MAX_CONCURRENT_CEIL`` clamp): configurable, but never unbounded.
+    # exhaust it. A default and a hard ceiling (``MAX_BACKGROUND_TURNS_CEIL``):
+    # configurable, but never unbounded.
     MAX_BACKGROUND_TURNS = 4  # default in-flight unattended turns
 
     MAX_BACKGROUND_TURNS_CEIL = 16  # hard ceiling — config can raise up to here
@@ -1187,8 +1211,15 @@ class DashboardState:
             )
             # The log alone is not enough: an empty library with no word on
             # screen reads as data loss. The bell feed is where the user looks.
+            kept_as = self._knowledge_store.kept_as
             for warning in self._knowledge_store.warnings:
-                self.notify("agent", "Knowledge library was reset", warning, url="/knowledge")
+                self.notify(
+                    "agent",
+                    "Knowledge library was reset",
+                    warning,
+                    url="/knowledge",
+                    i18n={"id": "knowledge_reset", "params": {"file": kept_as}},
+                )
         return self._knowledge_store
 
     @property
@@ -1374,6 +1405,7 @@ class DashboardState:
     get_linked_slot = _slot_directory.get_linked_slot
     resolve_slot = _slot_directory.resolve_slot
     link_slack = _slot_directory.link_slack
+    alink_slack = _slot_directory.alink_slack
     _link_slack_persisted = _slot_directory._link_slack_persisted
     get_or_create_slot = _slot_directory.get_or_create_slot
     live_slot_count = _slot_directory.live_slot_count
@@ -1414,6 +1446,7 @@ class DashboardState:
     folder_breadcrumb = _sidebar_stores.folder_breadcrumb
     read_durable_tags_snapshot = _sidebar_stores.read_durable_tags_snapshot
     load_tags = _sidebar_stores.load_tags
+    _reload_tag_boards_if_load_failed = _sidebar_stores._reload_tag_boards_if_load_failed
     save_tags = _sidebar_stores.save_tags
     save_tags_snapshot = _sidebar_stores.save_tags_snapshot
     save_tag_boards = _sidebar_stores.save_tag_boards

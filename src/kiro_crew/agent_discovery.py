@@ -79,6 +79,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         T,
         _revision_pin,
         _SpecStatRevision,
+        _Walk,
         _young_entry_digest,
         agents_dir_revision,
     )
@@ -102,6 +103,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SkillScopeResolutionError,
         agent_skill_globs,
         can_inherit_skills,
+        child_skill_globs,
         inherited_skill_globs,
         mate_conductor_scope,
         served_provider_label,
@@ -158,6 +160,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         apple_double_sidecar,
         declared_spec_claim,
         declared_spec_entry,
+        held_spec_refusal,
         iter_declared_specs,
         plain_markdown_document,
         read_agent_spec_strict,

@@ -221,20 +221,34 @@ class TestListenerKeyedCredentialFile:
         assert writes.count(listener_name) == 1, writes
 
     def test_the_second_loopback_family_is_the_only_counterpart(self) -> None:
-        # The pairing is between the two loopback LITERALS and nothing else. A
-        # wildcard, an interface-specific literal, or an operator's KIROCREW_BIND
-        # is one listener named on purpose, and gets no second socket.
+        # The two loopback LITERALS pair with each other, and the v4 wildcard,
+        # which already serves 127.0.0.1, takes ::1. Any other KIROCREW_BIND
+        # (::, an interface address) is one listener named on purpose.
         assert dashboard_server.SECONDARY_LOOPBACK_FOR == {
             "127.0.0.1": "::1",
             "::1": "127.0.0.1",
+            "0.0.0.0": "::1",
         }
+
+    @pytest.mark.asyncio
+    async def test_a_v4_wildcard_primary_asks_once_for_the_v6_loopback(self) -> None:
+        # A desktop gateway under KIROCREW_BIND=0.0.0.0 is dialled as localhost.
+        # Without ::1 the app's sign-in refuses; a held ::1 still degrades.
+        with mock.patch.object(
+            dashboard_server, "_bind_once", side_effect=OSError(errno.EADDRINUSE, "in use")
+        ) as bind:
+            assert (
+                await dashboard_server._start_secondary_loopback_site(mock.Mock(), 5476, "0.0.0.0")
+                is None
+            )
+        bind.assert_called_once_with("::1", 5476)
 
     @pytest.mark.asyncio
     async def test_no_second_site_for_a_primary_with_no_counterpart(self) -> None:
         # The early return is the whole guard: with no counterpart the helper must
-        # not bind anything, so a wildcard gateway is left exactly as it was.
+        # not bind anything, so such a gateway is left exactly as it was.
         with mock.patch.object(dashboard_server, "_bind_once") as bind:
-            for primary in ("0.0.0.0", "::", "192.168.1.5", ""):
+            for primary in ("::", "192.168.1.5", ""):
                 assert (
                     await dashboard_server._start_secondary_loopback_site(
                         mock.Mock(), 5476, primary

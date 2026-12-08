@@ -4,7 +4,7 @@ steer arm (``_on_steer_consumed``)."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.chat_delivery import (
     STEER_STATE_CONSUMED,
@@ -12,6 +12,7 @@ from kiro_crew.dashboard.chat_delivery import (
     attachment_meta,
     find_written_steer_row,
     knowledge_meta,
+    queue_author_meta,
     queued_text_for_display,
     quote_meta,
 )
@@ -32,9 +33,15 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTOMATION_STEER_WIRE_KEY,
     REQUEUED_STEER_ROW_MID_META,
     RESOURCE_WAKE_KIND,
+    TEXT_INJECTED_META_KEY,
 )
 from kiro_crew.dashboard.session_deliver import WAKE_GENERATION
-from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY, RESTORED_SEND_CHOSEN_KEY
+from kiro_crew.dashboard.slot_queue_repository import (
+    RESTORED_QUEUE_KEY,
+    RESTORED_SEND_CHOSEN_KEY,
+    SOURCE_CHANNELS_KEY,
+    source_channels_of,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -467,6 +474,8 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
         _wake = _steered_wake(_nudge)
         if _nudge is not None:
             _meta[AUTOMATION_STEER_META] = {k: v for k, v in _nudge.items() if k != WAKE_GENERATION}
+            # Automation wake text is context, not the owner's words, on its own turn too.
+            _meta[TEXT_INJECTED_META_KEY] = True
         # The text already has a row: the RPC accepted it, the persisting tail
         # wrote it, and the patch above just marked it `requeued` ("runs as its
         # own message"). Name that row on the entry so the drain, after it appends
@@ -532,6 +541,14 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
         if responsive_meta is not None:
             _meta.update(responsive_meta)
             _requeue_user_origin = True
+        # A channel hand-off's admission names the channels admission judges the
+        # text by (``channel_handoff``). They belong on the entry, not its meta,
+        # which the drain unions onto the row, and are on it when it joins the queue.
+        _source_channels = source_channels_of(_meta)
+        _meta.pop(SOURCE_CHANNELS_KEY, None)
+        _channels: dict[str, Any] = (
+            {"source_channels": _source_channels} if _source_channels else {}
+        )
         qid = slot.queue_insert(
             0,
             steer_msg,
@@ -539,6 +556,7 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
             directive_user_origin=_requeue_user_origin,
             directive_channel_origin=_channel,
             directive_owner_origin=_owner and _requeue_user_origin,
+            **_channels,
         )
         if _wake is not None:
             # The turn this entry drains into carries the loop's wake, so its fault
@@ -590,6 +608,7 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
                 # the human's own words stay as typed, anyone else's are redacted.
                 **quote_meta(_meta, user_origin=_requeue_user_origin and not _channel),
                 **knowledge_meta(_meta),
+                **queue_author_meta(_meta),
             }
             from kiro_crew.dashboard.chat_delivery import normalize_send_id
 

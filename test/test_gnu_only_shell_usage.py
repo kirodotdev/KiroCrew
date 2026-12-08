@@ -94,6 +94,9 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("test/test_macos_platform_tests_gate.py", "stat-c"): (
         "the `stat -c` line is expected workflow text; the test never executes it"
     ),
+    ("test/test_review_diff.py", "sed-i"): (
+        "names the GPT discovery pass only to order its steps; runs only scope-lane steps"
+    ),
 }
 
 

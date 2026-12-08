@@ -130,8 +130,12 @@ def _print_git_update_hint(fetched: FetchedApp | None) -> None:
     """Say how an app installed from a git URL is updated later."""
     if fetched is None:
         return
+    # Call-time import, as in ``_resolve_install_source``: the ``cli_commands``
+    # facade serves this module's names and does not own this one.
+    from kiro_crew.shell_quoting import shell_quoted
+
     # Quoted, so a data home with a space in its path still pastes as one argument.
-    checkout = _shell_quoted(str(fetched.checkout))
+    checkout = shell_quoted(str(fetched.checkout))
     if fetched.branch:
         print(
             f"   To update it later: git -C {checkout} pull, "
@@ -144,20 +148,6 @@ def _print_git_update_hint(fetched: FetchedApp | None) -> None:
         f"git -C {checkout} fetch --depth 1 origin tag <tag>, "
         f"git -C {checkout} checkout <tag>, then kirocrew app update {fetched.name}"
     )
-
-
-def _shell_quoted(path: str) -> str:
-    """*path* as one argument of the operator's shell: POSIX quoting, else Windows'."""
-    # Call-time imports, as in ``_resolve_install_source``: the ``cli_commands``
-    # facade serves this module's names and does not own these.
-    import shlex
-    import subprocess
-
-    from kiro_crew import platform_compat
-
-    if platform_compat.IS_WINDOWS:
-        return subprocess.list2cmdline([path])
-    return shlex.quote(path)
 
 
 def _install_app_through_gateway(source: str) -> bool:
@@ -428,6 +418,33 @@ def _warn_backend_not_stopped(app_name: str) -> None:
     )
 
 
+def _refuse_sandboxed_app_cron_write(app_name: str, command: str, *, enabling: bool) -> None:
+    """Refuse a file-only app command whose cron step would write the sealed store.
+
+    Runs before the command changes anything, so a refusal never leaves an app
+    half-enabled. Only an app that has cron jobs to register or remove is refused;
+    one with none touches no store.
+    """
+    from kiro_crew.apps.bridges import _admitted_app_cron_defs
+    from kiro_crew.cron_service.store import _read_job_records
+    from kiro_crew.cron_service.store_location import sandbox_store_refusal, store_path
+
+    refusal = sandbox_store_refusal(
+        command,
+        "Start the gateway so this goes through it, or run it from your own terminal.",
+    )
+    if refusal is None:
+        return
+    if enabling:
+        owns = bool(_admitted_app_cron_defs(app_name)[0])
+    else:
+        records = _read_job_records(store_path(config_dir()))[0]
+        owns = any(r.get("created_by") == f"app:{app_name}" for r in records)
+    if owns:
+        print(refusal, file=sys.stderr)
+        sys.exit(1)
+
+
 def _cleanup_app_crons_from_scheduler(app_name: str) -> int:
     """Remove app-owned cron jobs from the shared scheduler store before disable/uninstall.
 
@@ -633,7 +650,10 @@ def _handle_app_import(args: argparse.Namespace) -> None:
     print(f"\n✅ wrote {out_dir / 'app.json'}")
 
     if not getattr(args, "install", False):
-        print(f"\n   Run: kirocrew app install {_shell_quoted(str(out_dir))}")
+        # Call-time import: the ``cli_commands`` facade does not own this name.
+        from kiro_crew.shell_quoting import shell_quoted
+
+        print(f"\n   Run: kirocrew app install {shell_quoted(str(out_dir))}")
         return
 
     result = install_app(str(out_dir))
@@ -854,15 +874,43 @@ def _handle_app(args: argparse.Namespace) -> None:
         if not apps:
             print("No apps installed.")
             return
-        print(f"{'NAME':<25} {'VERSION':<10} {'STATUS':<10} {'DISPLAY NAME'}")
+        from kiro_crew import sandbox_launch_mark
+        from kiro_crew.apps.permissions_waiting_note import has_permissions_waiting
+        from kiro_crew.sandbox_unavailable import agent_confinement_evidence
+
+        # The agent sandbox hides the owner's approvals, so every declared entry
+        # would read as waiting there: the column says it cannot tell instead.
+        masked = (
+            sandbox_launch_mark.launched_in_sandbox() or agent_confinement_evidence() is not None
+        )
+        print(f"{'NAME':<25} {'VERSION':<10} {'STATUS':<10} {'PERMISSIONS':<12} {'DISPLAY NAME'}")
+        cell = {True: "waiting", False: "-", None: "?"}
+        seen: set[bool | None] = set()
         for app in apps:
             status = "enabled" if app.get("enabled") else "disabled"
+            waiting = None if masked else has_permissions_waiting(str(app["name"]))
+            seen.add(waiting)
             # Every cell prints the same way, on one line, so a stored value
             # holding a newline or control character cannot break the table.
             print(
                 f"{safe_terminal_line(str(app['name'])):<25} "
                 f"{safe_terminal_line(str(app.get('version', '?'))):<10} "
-                f"{status:<10} {safe_terminal_line(str(app.get('displayName', '')))}"
+                f"{status:<10} {cell[waiting]:<12} "
+                f"{safe_terminal_line(str(app.get('displayName', '')))}"
+            )
+        # On stderr, so stdout stays one row per app for a script reading it.
+        if True in seen:
+            print(
+                "\nApps marked waiting have permissions that stay off until you review "
+                "and approve them on the app's page in the dashboard.",
+                file=sys.stderr,
+            )
+        if None in seen:
+            print(
+                "\nApps marked ? could not be checked from this shell (an agent's "
+                "sandbox hides the owner's approvals, or the read failed); the "
+                "dashboard's Library marks each app with permissions waiting.",
+                file=sys.stderr,
             )
 
     elif action == "enable":
@@ -870,6 +918,7 @@ def _handle_app(args: argparse.Namespace) -> None:
             return
         if _run_app_action_through_gateway("enable", args.name):
             return
+        _refuse_sandboxed_app_cron_write(args.name, "kirocrew app enable", enabling=True)
         _register_unrecorded_builtin(args.name)
         result = enable_app(args.name)
         if result.ok:
@@ -942,6 +991,7 @@ def _handle_app(args: argparse.Namespace) -> None:
             return
         if _run_app_action_through_gateway("disable", args.name):
             return
+        _refuse_sandboxed_app_cron_write(args.name, "kirocrew app disable", enabling=False)
         _register_unrecorded_builtin(args.name)
         _cleanup_app_crons_from_scheduler(args.name)
         # Flip the authoritative flag BEFORE tearing resources down. A running gateway
@@ -1001,6 +1051,7 @@ def _handle_app(args: argparse.Namespace) -> None:
             payload={"purge_data": bool(getattr(args, "purge_data", False))},
         ):
             return
+        _refuse_sandboxed_app_cron_write(args.name, "kirocrew app uninstall", enabling=False)
         # Precondition before anything destructive: the same reason the dashboard
         # handler checks here rather than inside uninstall_app. deregister_app()
         # below is irreversible, so a grant that cannot be dropped has to abort
@@ -1170,13 +1221,16 @@ def _handle_app(args: argparse.Namespace) -> None:
             sys.exit(1)
         print(f"✅ Scaffolded app: {app_dir}")
         print("   Edit app.json, add agents and skills, then:")
+        # Call-time import: the ``cli_commands`` facade does not own this name.
+        from kiro_crew.shell_quoting import shell_quoted
+
         # Quoted, so a folder with a space in its path still pastes as one argument.
         if include_ui:
             # One command per line: Windows PowerShell 5.1 rejects `&&`.
-            print(f"   cd {_shell_quoted(f'{app_dir}/ui')}")
+            print(f"   cd {shell_quoted(f'{app_dir}/ui')}")
             print("   npm install")
             print("   npm run build")
-        print(f"   kirocrew app install {_shell_quoted(str(app_dir))}")
+        print(f"   kirocrew app install {shell_quoted(str(app_dir))}")
 
     else:
         # No sub-action (the subparser is not `required`, matching every CLI

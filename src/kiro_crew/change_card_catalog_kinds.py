@@ -24,7 +24,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from kiro_crew import change_card_hook as _hook_kind
 from kiro_crew import change_card_mcp_server as _mcp_server_kind
+from kiro_crew import change_card_memory as _memory_kind
+from kiro_crew import change_card_memory_send as _memory_send_kind
+from kiro_crew import change_card_project_mcp as _project_mcp_kind
 from kiro_crew import mate_capability_catalog as _mate_catalog
 from kiro_crew import member_goals as _goals
 from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES
@@ -47,6 +51,10 @@ KIND_CREWMATE_KEY_RESULTS = "crewmate.key_results"
 KIND_CREWMATE_CHECK_INS = "crewmate.check_ins"
 #: A crewmate's one offer to write its own Dashboard page (``change_card_dashboard_page``).
 KIND_CREWMATE_DASHBOARD_PAGE = "crewmate.dashboard_page"
+#: A bot's own batch of memory deletes and edits (:mod:`kiro_crew.change_card_memory`).
+KIND_CREWMATE_MEMORY = _memory_kind.KIND_CREWMATE_MEMORY
+#: A set of this chat's memories proposed for another bot (:mod:`kiro_crew.change_card_memory_send`).
+KIND_MEMORY_SEND = _memory_send_kind.KIND_MEMORY_SEND
 KIND_TEMPLATE_UPDATE = "template.update"
 #: One MCP server added to an agent template's additions record
 #: (:mod:`kiro_crew.template_mcp_additions`), raised only by ``request_server``.
@@ -57,6 +65,11 @@ KIND_MCP_TOGGLE = "mcp.toggle"
 #: Add, change or remove one server on the MCP page (:mod:`kiro_crew.change_card_mcp_server`),
 #: raised only by ``request_server``.
 KIND_MCP_SERVER = _mcp_server_kind.KIND_MCP_SERVER
+#: Create one PreToolUse hook the agent proposed (:mod:`kiro_crew.change_card_hook`),
+#: raised only by ``propose_hook``.
+KIND_HOOK_CREATE = _hook_kind.KIND_HOOK_CREATE
+#: Start one server of a folder's own MCP file (:mod:`kiro_crew.change_card_project_mcp`).
+KIND_PROJECT_MCP_SERVER = _project_mcp_kind.KIND_PROJECT_MCP_SERVER
 KIND_CONNECTION_CONNECT = "connection.connect"
 KIND_SECRET_SAVE = "secret.save"
 KIND_TRUST_APP = "trust.app"
@@ -80,7 +93,7 @@ CREWMATE_CREATING_KINDS = (KIND_CREWMATE_CREATE, KIND_CREWMATE_IMPORT)
 APP_ONLY_KINDS = frozenset({KIND_CREWMATE_IMPORT})
 #: Kinds only a crewmate raises about itself (``member_self.SELF_PROPOSALS``), never
 #: through ``propose_change``: :func:`list_kinds` leaves them out.
-SELF_ONLY_KINDS = frozenset({KIND_CREWMATE_DASHBOARD_PAGE})
+SELF_ONLY_KINDS = frozenset({KIND_CREWMATE_DASHBOARD_PAGE, KIND_CREWMATE_MEMORY})
 #: Kinds whose parameters the GATEWAY resolves (a server entry it built from its own
 #: loaded servers or the official registry plan), so an agent never names them
 #: through ``propose_change``: a caller-supplied entry would be a launch line the
@@ -89,7 +102,17 @@ SELF_ONLY_KINDS = frozenset({KIND_CREWMATE_DASHBOARD_PAGE})
 #: for the same refusal: an agent asks to change an MCP registry only through
 #: ``request_server``, which raises ``mcp.server``; ``mcp.add_custom`` cards already
 #: raised still render and apply.
-GATEWAY_RESOLVED_KINDS = frozenset({KIND_TEMPLATE_MCP_SERVER, KIND_MCP_SERVER, KIND_MCP_ADD_CUSTOM})
+#: ``mcp.project_server`` is raised by the chat at session start, never by an agent.
+GATEWAY_RESOLVED_KINDS = frozenset(
+    {
+        KIND_TEMPLATE_MCP_SERVER,
+        KIND_MCP_SERVER,
+        KIND_MCP_ADD_CUSTOM,
+        KIND_PROJECT_MCP_SERVER,
+        # The scope it offers is the gateway's, from the asking chat.
+        KIND_HOOK_CREATE,
+    }
+)
 #: Where a ``template.mcp_server`` entry came from (``mate_capability_catalog``'s sources).
 TEMPLATE_SERVER_SOURCES = ("gateway", "registry")
 #: The ``.crewmate`` ``formatVersion`` values this version reads. Any added
@@ -196,6 +219,11 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     # On, an agent that mounts the kirocrew-dashboard server may open, read,
     # message, stop and close the person's other sessions.
     "agent.session_control": (False, True),
+    # ``on`` installs new versions of installed apps without a click. Only from
+    # the repository each app is already trusted for and never with an added
+    # permission, but it is still code that starts running unasked, so a card
+    # moving toward ``on`` says it widens.
+    "app_updates.mode": ("off", "on"),
     "dashboard.tailscale.enabled": (False, True),
     "dashboard.tailscale.trust_identity": (False, True),
     "dashboard.tailscale.bind_refresh_chains": (True, False),
@@ -208,6 +236,9 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     "knowledge.auto_add_documents": (False, True),
     # On, a personal KAS chat may read the memories other Kiro clients saved.
     "agent.orchestrator_memory": (False, True),
+    # On, an agent may pin memories to its chat and onto the workers it starts
+    # (``pinned_memory``), and each pin is sent again after every compaction.
+    "memory.pinned_memory": ("off", "enforce"),
     # Fair admission on holds each person to their limit; off lets one person
     # take the whole host.
     "dashboard.shared_crew.admission_enabled": (True, False),
@@ -258,6 +289,10 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "agent.completion_keep_chars",
         "agent.fallback_model",
         "agent.model",
+        # How Optimize prompt rewrites a draft. The optimizer runs no tools. One
+        # applied card shapes every later rewrite, but each rewrite lands in the
+        # composer for the user to read before sending, and the card offers undo.
+        "agent.optimizer_instructions",
         "agent.provider",
         "agent.reasoning_effort",
         "agent.refusal_fallback_model",
@@ -314,19 +349,23 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         # its own allowlist before it runs anything.
         "dashboard.sso_login_flags",
         "dashboard.terminal.completion.enabled",
-        # An allowlist id, not a command: it names which allowlisted terminal
-        # app the Files tab's "Open in <app>" row starts, and only the owner's
-        # own click in the desktop app, approved by the gateway's launch grant,
-        # ever starts it. No value lets an agent launch anything.
+        # An allowlist id, not a command: it names which allowlisted terminal app the Files tab's
+        # "Open in <app>" row starts, and only the owner's own click in the desktop app, approved
+        # by the gateway's launch grant, ever starts it. No value lets an agent launch anything.
         "dashboard.terminal.external_app",
         "dashboard.terminal.reuse_current",
+        # Text for the tool-free title turns only (a dashboard chat's, and a Slack or
+        # Telegram conversation's name): it shapes a name and reaches no other prompt.
+        "dashboard.title_instructions",
         "dashboard.title_refresh_every_turns",
         "dashboard.unfiled_sessions_above_folders",
         "dashboard.update_nudge",
+        "dashboard.update_reminders",
         "dashboard.user_role",
         "dashboard.user_role_other",
         "dashboard.user_technical_level",
         "dashboard.warm_task_brief",
+        "dashboard.warm_task_brief_away_minutes",
         "decisions.bucket",
         "decisions.model_route.complex",
         "decisions.model_route.medium",
@@ -352,6 +391,10 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "power.on_battery",
         "session.autocompact_pct",
         "session.compact_wait_secs",
+        # Idle compaction only decides whether an idle chat is summarised before
+        # its prompt cache expires; it spends credits but grants nothing.
+        "session.idle_compaction",
+        "session.idle_compaction_min_context_pct",
         "session.pool_size",
         "session.pool_ttl_secs",
         "session.timeout_secs",
@@ -406,6 +449,9 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
 #: Kiro Crew's own pinned engine bundle, ``acp.harness.kas.KasHarness.resolve_spawn``); a
 #: different binary with its own update cadence is a different program, so a
 #: bool flip here is code exec, not a widen or tighten.
+#: ``knowledge.extraction_backend`` picks the harness program the Knowledge
+#: Library's extraction workers run, so it is code exec for the reason
+#: ``agent.acp_backend`` is.
 #: ``dashboard.remote_editor.host`` is the machine the user's own editor connects
 #: to over SSH with the user's keys, so an agent that sets it picks where those
 #: keys are offered.
@@ -415,6 +461,7 @@ _CODE_EXEC_SETTINGS: frozenset[str] = frozenset(
         "agent.kas_bundle",
         "dashboard.remote_editor.host",
         "dashboard.terminal.shell",
+        "knowledge.extraction_backend",
         "session.pool_agent",
         # The Coder deployment and the template a session's workspace is built
         # from decide which machine runs that session's commands, and the
@@ -428,6 +475,8 @@ _CODE_EXEC_SETTINGS: frozenset[str] = frozenset(
         # Which vault secret the Strands harness is handed, and which provider
         # address (a LiteLLM proxy, an Ollama host) its conversation is sent to.
         "agent.strands_env",
+        # Which vault secret the DeepSeek Harness is handed as its provider key.
+        "agent.deepseek_env",
         # The provider and model a Strands session runs: where its conversation goes.
         "agent.strands_provider",
         "agent.strands_model",
@@ -724,11 +773,38 @@ KINDS: dict[str, KindDef] = {
             ("enabled",),
         ),
         KindDef(
+            KIND_CREWMATE_MEMORY,
+            "Delete or edit some of one Bot's own facts, experiences and lessons. Raised "
+            "only by that Bot's propose_memory_changes.",
+            _memory_kind.params_schema(),
+            _memory_kind.EDITABLE,
+        ),
+        KindDef(
+            KIND_MEMORY_SEND,
+            "Send some of this chat's memories (facts and lessons by key, experiences by "
+            "id) to another bot's memory; the user unticks rows and presses Send. On "
+            "card_too_large, send the set on several cards.",
+            _memory_send_kind.params_schema(),
+            _memory_send_kind.EDITABLE,
+        ),
+        KindDef(
             KIND_MCP_SERVER,
             "Add, change or remove one MCP server on the MCP page. Raised only by "
             "request_server.",
             _mcp_server_kind.params_schema(),
             _mcp_server_kind.EDITABLE,
+        ),
+        KindDef(
+            KIND_HOOK_CREATE,
+            "Create one PreToolUse hook. Raised only by propose_hook.",
+            _hook_kind.params_schema(),
+            _hook_kind.EDITABLE,
+        ),
+        KindDef(
+            KIND_PROJECT_MCP_SERVER,
+            "Start one server a folder's own MCP file names. Raised by the chat only.",
+            _project_mcp_kind.params_schema(),
+            (),
         ),
         KindDef(
             KIND_TEMPLATE_MCP_SERVER,
@@ -1719,6 +1795,14 @@ def validate_params(kind: str, params: Any) -> dict[str, Any]:
         return {"servers": clean, "enable": enable}
     if kind == KIND_MCP_SERVER:
         return _mcp_server_kind.clean_params(p)
+    if kind == KIND_HOOK_CREATE:
+        return _hook_kind.clean_params(p)
+    if kind == KIND_PROJECT_MCP_SERVER:
+        return _project_mcp_kind.clean_params(p)
+    if kind == KIND_CREWMATE_MEMORY:
+        return _memory_kind.clean_params(p)
+    if kind == KIND_MEMORY_SEND:
+        return _memory_send_kind.clean_params(p)
     if kind == KIND_MCP_TOGGLE:
         _only(p, {"name", "server", "tool", "enabled"})
         enabled = _clean_bool(p, "enabled")

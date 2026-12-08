@@ -21,7 +21,9 @@ key instead of nodejs.org's (every other key still comes from nodejs.org), and
 ``onnxruntime-node/bin/napi-v3/linux/<arch>/`` for the overlay's. All are
 recorded in ``provenance.json``; the manifest's own shape does not change.
 
-With ``--s3 s3://<bucket>`` the same tree is uploaded with the ``aws`` CLI. The
+With ``--s3 s3://<bucket>`` the same tree is uploaded with the ``aws`` CLI, one
+conditional put per file, so a published object is never replaced: a key that
+already exists passes only when ``--cdn-base`` serves the same bytes there. The
 script never reads a credential itself; the CLI resolves its own. Nothing points
 at a "current" release: each Kiro Crew release pins the one version it runs.
 
@@ -35,7 +37,7 @@ Example::
     python3 scripts/kas_bundle_publish.py \\
         --kas-dir ~/kas-build/0.66.33 --version 0.66.33 \\
         --node-version 22.23.3 --out ./publish \\
-        --s3 s3://<bucket behind kas.crew.kiro.dev>
+        --s3 s3://<bucket behind kas.crew.kiro.dev> --cdn-base https://kas.crew.kiro.dev
 """
 
 from __future__ import annotations
@@ -45,6 +47,7 @@ import hashlib
 import io
 import json
 import lzma
+import mimetypes
 import platform
 import re
 import shutil
@@ -474,18 +477,55 @@ def engine_platforms(
     return platforms
 
 
-def upload(out_root: Path, version: str, s3_base: str, *, dry_run: bool) -> None:
-    s3_base = s3_base.rstrip("/")
+def _published_sha256(url: str) -> str:
+    # The url is the caller's https --cdn-base plus a key this script built.
+    # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- https only (checked in main), read-only GET, bytes only hashed
+    resp = urllib.request.urlopen(url, timeout=600)
+    digest = hashlib.sha256()
+    with resp:
+        for chunk in iter(lambda: resp.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def upload(out_root: Path, version: str, s3_base: str, *, cdn_base: str, dry_run: bool) -> None:
+    """Write each release file once. The same rule as publish-linux.yml and
+    publish-cli.yml: a conditional put (``If-None-Match: *``) never replaces an
+    object, and a 412 (the key exists) is success only when the bytes the CDN
+    serves at that key are this run's bytes, so a rerun of the same release
+    goes through and a different build under a used ``--version`` stops. The
+    compare reads the public CDN, so the upload credential needs no S3 read."""
+    bucket, _, prefix = s3_base.removeprefix("s3://").strip("/").partition("/")
     release = out_root / "kas" / version
     # The .src-sha256 sidecars are local recompression bookkeeping, not release files.
     files = sorted(
         p for p in release.iterdir() if p.is_file() and not p.name.endswith(".src-sha256")
     )
-    cmds = [["aws", "s3", "cp", str(p), f"{s3_base}/kas/{version}/{p.name}"] for p in files]
-    for cmd in cmds:
+    for path in files:
+        key = "/".join(part for part in (prefix, "kas", version, path.name) if part)
+        cmd = ["aws", "s3api", "put-object", "--bucket", bucket, "--key", key]
+        cmd += ["--body", str(path), "--if-none-match", "*"]
+        cmd += ["--content-type", mimetypes.guess_type(path.name)[0] or "binary/octet-stream"]
         print("  $", " ".join(cmd))
-        if not dry_run:
-            subprocess.run(cmd, check=True)
+        if dry_run:
+            continue
+        done = subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace"
+        )
+        if done.returncode == 0:
+            continue
+        if "PreconditionFailed" not in done.stderr:
+            sys.stderr.write(done.stderr)
+            sys.exit(f"upload of {key} failed (aws exit {done.returncode})")
+        url = f"{cdn_base.rstrip('/')}/{key}"
+        published, local = _published_sha256(url), sha256_of(path)
+        if published != local:
+            sys.exit(
+                f"{key} is already published with DIFFERENT bytes "
+                f"(published {published}, this run {local}). A published version is "
+                "never overwritten: publish this build under a new --version."
+            )
+        print(f"  = {key} already published with identical bytes; keeping it")
 
 
 def main() -> None:
@@ -498,6 +538,11 @@ def main() -> None:
     ap.add_argument("--out", required=True, type=Path, help="output root (gets kas/<version>/)")
     ap.add_argument("--package", default="@kiro/agent")
     ap.add_argument("--s3", default=None, help="s3://bucket[/prefix] to upload to with the aws CLI")
+    ap.add_argument(
+        "--cdn-base",
+        default=None,
+        help="https:// url that serves --s3 (needed with --s3): an existing key is checked there",
+    )
     ap.add_argument("--dry-run", action="store_true", help="print the upload commands only")
     ap.add_argument(
         "--node-linux-x64",
@@ -526,6 +571,8 @@ def main() -> None:
         "--onnx-overlay-linux-arm64-sha256", help="expected sha256 of --onnx-overlay-linux-arm64"
     )
     args = ap.parse_args()
+    if args.s3 and not (args.cdn_base or "").lower().startswith("https://"):
+        ap.error("--s3 needs --cdn-base https://<host serving that bucket>")
     node_inputs = {
         "linux-x64": (args.node_linux_x64, args.node_linux_x64_sha256),
         "linux-arm64": (args.node_linux_arm64, args.node_linux_arm64_sha256),
@@ -587,11 +634,11 @@ def main() -> None:
     print(f'  KAS_PIN_MANIFEST_SHA256 = "{sha256_of(release / "manifest.json")}"')
     if local_node and overlays:
         print(
-            "  (an AL2 build: set KAS_PIN_AL2_MANIFEST_SHA256 instead; KAS_PIN_AL2_VERSION follows KAS_PIN_VERSION)"
+            "  (an AL2 build: set KAS_PIN_AL2_MANIFEST_SHA256 instead, and KAS_PIN_AL2_VERSION's -al2 suffix to match --version)"
         )
     if args.s3:
         print("Upload:")
-        upload(args.out, args.version, args.s3, dry_run=args.dry_run)
+        upload(args.out, args.version, args.s3, cdn_base=args.cdn_base, dry_run=args.dry_run)
 
 
 if __name__ == "__main__":

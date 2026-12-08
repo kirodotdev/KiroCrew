@@ -92,18 +92,24 @@ directory entries (``DeclarationKind.directory_entries``); an ``agentReadOnlyDir
 ending in ``/`` is still refused as an empty segment. Every function below takes
 ``kind`` and defaults to :data:`CREDENTIAL_MASKS`.
 
-Process state only (a cache of parsed manifests); no per-caller data.
+Process state only (a cache of parsed manifests and of the shipped packages' listing); no
+per-caller data.
 """
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import functools
 import json
 import logging
 import os
 import re
 import stat
+import sys
 import threading
+import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
 
@@ -136,6 +142,12 @@ STAGED_DATA_SUFFIX = "-data-tmp"
 RECORD_SUFFIX = "-credential-masks.json"
 #: A manifest larger than this declares nothing (no shipped manifest comes close).
 _MAX_MANIFEST_BYTES = 1024 * 1024
+#: The pin table's loader, its file (which ships beside this module) and that file's
+#: harness override: ``builtin_adoption_pins`` (``_PINS_PATH``, ``HARNESS_PINS_ENV``),
+#: read raw here only by :func:`pin_table_may_freeze`. A test pins the two equal.
+_PIN_LOADER = "kiro_crew.apps.builtin_adoption_pins"
+_PIN_TABLE = Path(__file__).resolve().parent / "adoption-pins.json"
+_HARNESS_PIN_TABLE_ENV = "KIROCREW_HARNESS_ADOPTION_PINS"
 
 _APP_NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _FORBIDDEN_CHARS_RE = re.compile(r"[\x00-\x1f\x7f\\:\ud800-\udfff]")
@@ -163,6 +175,44 @@ _cache: dict[tuple[str, str], tuple[tuple[int, int, int, int], tuple[str, ...], 
 #: reader that reuses a listing of the declarations retires it when the gateway records
 #: an install, update or uninstall (:func:`declarations_generation`).
 _generation = 0
+#: The declarations already read inside the current :func:`read_once_per_spawn` scope,
+#: or ``None`` outside one.
+_spawn_reads: contextvars.ContextVar[
+    dict[tuple[object, ...], dict[str, tuple[str, ...]]] | None
+] = contextvars.ContextVar("credential_masks_spawn_reads", default=None)
+#: How many declaration reads have failed, on any thread: a listing or a manifest read
+#: that raised, which no cache keeps. A spawn keeps a listing only when this did not move
+#: while the listing was read (:func:`read_once_per_spawn`).
+_failed_reads = 0
+
+
+def _note_failed_read() -> None:
+    """Count a read that failed, so no spawn keeps a listing it was part of."""
+    global _failed_reads
+    with _lock:
+        _failed_reads += 1
+
+
+@contextlib.contextmanager
+def read_once_per_spawn() -> Iterator[None]:
+    """Read each declaration once while this scope is open, and afresh in the next scope.
+
+    One spawn asks for the declared masks and read-only directories from several passes;
+    inside this scope they all get the listing the first ask read, so every pass judges
+    the same declarations. A listing that a failed read was part of is not kept, so the
+    next ask reads again, as it would outside a scope. Nothing outlives the scope, so the
+    next spawn reads the host again. A recorded install, update or uninstall
+    (:func:`declarations_generation`) retires the listing at once. A nested scope shares
+    the outer one's listing.
+    """
+    if _spawn_reads.get() is not None:
+        yield
+        return
+    token = _spawn_reads.set({})
+    try:
+        yield
+    finally:
+        _spawn_reads.reset(token)
 
 
 def entry_error(entry: object, *, kind: DeclarationKind = CREDENTIAL_MASKS) -> str | None:
@@ -359,6 +409,7 @@ def _read_declaration(
     except OSError:
         with _lock:
             _cache.pop(key, None)
+        _note_failed_read()
         return (), False
     if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_MANIFEST_BYTES:
         return (), False
@@ -373,6 +424,7 @@ def _read_declaration(
         data = _read_json(path)
     except OSError:
         # Not cached: a file another process holds open for a moment reads on the next ask.
+        _note_failed_read()
         return (), False
     if isinstance(data, dict) and data.get("name") == expected_name:
         declared = data.get(kind.key)
@@ -404,26 +456,125 @@ def _builtin_manifest_path(root: Path, package: str) -> Path:
 
     Every sandboxed spawn asks for the declared masks several times, and building
     and formatting these paths would otherwise be most of what each ask costs.
-    :func:`_builtin_manifests` lists the directory and every manifest is stat'ed
-    on each ask, so a package or a manifest that changes is read as it is on disk.
+    :func:`_builtin_manifests` lists the directory again when it changes and every
+    manifest is stat'ed on each ask, so a package or a manifest that changes is read
+    as it is on disk.
     """
     path = root / package / "app.json"
     str(path)  # pathlib parses lazily; parse here so the cached path never parses again
     return path
 
 
+#: The last listing of the shipped packages: ``(root, (inode, mtime_ns), pairs)``.
+_builtin_listing: tuple[Path, tuple[int, int], tuple[tuple[str, Path], ...]] | None = None
+#: A listing is kept only once the directory's mtime is older than this: a change in the
+#: same timestamp tick as the listing would leave the stamp as it was.
+_SETTLED_NS = 2_000_000_000
+
+
 def _builtin_manifests() -> list[tuple[str, Path]]:
-    """``(installed name, app.json)`` for every shipped built-in package."""
+    """``(installed name, app.json)`` for every shipped built-in package.
+
+    The listing is kept while the directory's inode and mtime stay the same, as
+    ``execution._shipped_builtin_apps`` keeps its scan, so a package added or removed
+    is listed on the next ask without the directory being scanned on every one. A
+    directory changed within the last two seconds is listed on every ask.
+    """
+    global _builtin_listing
+    now = time.time_ns()
     root = _builtins_root()
     try:
+        info = os.stat(root)
+        kept = _builtin_listing
+        stamp = (info.st_ino, info.st_mtime_ns)
+        if kept is not None and kept[1] == stamp and kept[0] == root:
+            return list(kept[2])
         packages = sorted(entry.name for entry in os.scandir(root) if entry.is_dir())
     except OSError:
+        _note_failed_read()
         return []
-    return [
+    pairs = tuple(
         (package.replace("_", "-"), _builtin_manifest_path(root, package))
         for package in packages
         if not package.startswith(("_", "."))
-    ]
+    )
+    if now - info.st_mtime_ns > _SETTLED_NS:
+        _builtin_listing = (root, stamp, pairs)
+    return list(pairs)
+
+
+def builtin_package_entries(
+    package_root: Path, kind: DeclarationKind = CREDENTIAL_MASKS
+) -> tuple[str, ...]:
+    """The entries the built-in leg reads from the package directory *package_root*.
+
+    Its ``app.json`` under the name the directory spells, ``_`` as ``-``, exactly as
+    :func:`declared_masks` reads a package :func:`_builtin_manifests` lists: what a pin
+    row freezes from a wheel copy a release deletes
+    (``builtin_adoption_baseline.freeze_deleted_copy``).
+    """
+    name = package_root.name.replace("_", "-")
+    if package_root.name.startswith(("_", ".")) or not _APP_NAME_RE.fullmatch(name):
+        return ()
+    return _read_entries(package_root / "app.json", name, kind)
+
+
+def pin_table_may_freeze(key: str) -> bool:
+    """Whether a pin row could carry a deleted copy's frozen limit input under *key*.
+
+    The readers of a frozen input that run before every stdio MCP server lists its
+    tools (this module's built-in leg, which the ``security`` import reads for its
+    static rows, and the ``agentTools`` deny universe) would otherwise load the pin
+    table's loader in each of those processes while no row froze such an input. So the
+    table's file is read raw first, as ``adoption_pin.py`` writes it with ``json.dumps``:
+    a key its text never names is in no row, and only a table that names it is loaded
+    and validated, which then decides. Once this process has the loader (the gateway's
+    adoption, a test that repoints the table) it decides at once.
+    """
+    if _PIN_LOADER in sys.modules:
+        return True
+    return _pin_table_names(os.environ.get(_HARNESS_PIN_TABLE_ENV) or str(_PIN_TABLE), key)
+
+
+@functools.lru_cache(maxsize=32)
+def _pin_table_names(path: str, key: str) -> bool:
+    """Whether the pin table at *path* holds the JSON key *key*; it ships immutable."""
+    try:
+        return json.dumps(key) in Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        # The loader reads such a table as empty, so it froze nothing either.
+        return False
+
+
+def _frozen_builtin_declarations(kind: DeclarationKind) -> list[tuple[str, tuple[str, ...]]]:
+    """``(name, entries)`` a pin row froze for a pinned built-in whose package has no manifest.
+
+    The built-in leg of an app whose wheel copy a release deleted: what that copy's
+    manifest gave :func:`builtin_package_entries` (the row's ``deletedCopy``, under the
+    manifest key), so its masks and seals stay as the last shipped copy left them
+    (app-kit-platform.md § 33, row 9). A package whose ``app.json`` is there is read
+    from it, and a frozen value beside it is never read. The ``security`` import reads
+    this for its static rows, so the table is loaded only when it can freeze this
+    declaration (:func:`pin_table_may_freeze`), and it never raises: a failure is logged
+    and freezes nothing, which leaves the installed leg, as with no frozen value.
+    """
+    if not pin_table_may_freeze(kind.key):
+        return []
+    try:
+        from kiro_crew.apps.builtin_adoption_pins import frozen_limit_input, load_adoption_pins
+
+        root = _builtins_root()
+        found: list[tuple[str, tuple[str, ...]]] = []
+        for name, pin in sorted(load_adoption_pins().items()):
+            frozen = frozen_limit_input(pin, kind.key)
+            if not frozen or os.path.lexists(_builtin_manifest_path(root, name.replace("-", "_"))):
+                continue
+            found.append((name, valid_entries(frozen, kind=kind)))
+        return found
+    except Exception:
+        logger.warning("could not read the frozen built-in %s", kind.key, exc_info=True)
+        _note_failed_read()
+        return []
 
 
 def _installed_manifests(
@@ -448,6 +599,7 @@ def _installed_manifests(
     except FileNotFoundError:
         return []
     except Exception:
+        _note_failed_read()
         if strict:
             raise
         # A data home this cannot list declares nothing here; the sandbox's own pass over
@@ -465,17 +617,59 @@ def declared_masks(
 
     Only apps that declare at least one entry appear. A built-in and an installed tree
     under the same name contribute the union, since both masks protect the same
-    directory. *builtin* and *installed* choose which manifests are read.
+    directory. *builtin* and *installed* choose which manifests are read; the built-in
+    leg holds, for a pinned app whose wheel copy is deleted, the declaration its pin row
+    froze (:func:`_frozen_builtin_declarations`).
     """
-    sources = [
-        *(_builtin_manifests() if builtin else ()),
-        *(_installed_manifests(kind) if installed else ()),
+    return _declared_masks(builtin=builtin, frozen=builtin, installed=installed, kind=kind)
+
+
+def _declared_masks(
+    *, builtin: bool, frozen: bool, installed: bool, kind: DeclarationKind
+) -> dict[str, tuple[str, ...]]:
+    """:func:`declared_masks`, with the frozen part of the built-in leg chosen on its own.
+
+    In declaration order: the shipped packages, a deleted copy's frozen declaration in
+    its place, then the installed trees and records. Read once per
+    :func:`read_once_per_spawn` scope, and inside one it answers what it answers outside.
+    """
+    reads = _spawn_reads.get()
+    if reads is None:
+        return _read_declared_masks(builtin=builtin, frozen=frozen, installed=installed, kind=kind)
+    try:
+        home = str(config_dir())
+    except Exception:
+        # The installed leg reports a data home it cannot resolve; it is not raised here.
+        return _read_declared_masks(builtin=builtin, frozen=frozen, installed=installed, kind=kind)
+    key = (builtin, frozen, installed, kind, home, _generation)
+    if key not in reads:
+        failed_before = _failed_reads
+        masks = _read_declared_masks(builtin=builtin, frozen=frozen, installed=installed, kind=kind)
+        if _failed_reads != failed_before:
+            return masks
+        reads[key] = masks
+    return dict(reads[key])
+
+
+def _read_declared_masks(
+    *, builtin: bool, frozen: bool, installed: bool, kind: DeclarationKind
+) -> dict[str, tuple[str, ...]]:
+    """:func:`_declared_masks`, read from disk now."""
+    declarations = [
+        *(
+            (name, _read_entries(path, name, kind))
+            for name, path in (_builtin_manifests() if builtin else ())
+            if _APP_NAME_RE.fullmatch(name)
+        ),
+        *(_frozen_builtin_declarations(kind) if frozen else ()),
+        *(
+            (name, _read_entries(path, name, kind))
+            for name, path in (_installed_manifests(kind) if installed else ())
+            if _APP_NAME_RE.fullmatch(name)
+        ),
     ]
     out: dict[str, dict[str, None]] = {}
-    for name, path in sources:
-        if not _APP_NAME_RE.fullmatch(name):
-            continue
-        entries = _read_entries(path, name, kind)
+    for name, entries in declarations:
         if entries:
             out.setdefault(name, {}).update(dict.fromkeys(entries))
     return {name: tuple(entries) for name, entries in sorted(out.items())}
@@ -528,14 +722,17 @@ def declared_crew_leaves_for(
 
     *builtin* reads the shipped package's manifest, otherwise the installed tree's: the
     caller names the code it runs, so a backend gets back what its own manifest declared.
+    A deleted copy's frozen declaration is not read: no code of that copy runs.
     """
-    masks = declared_masks(builtin=builtin, installed=not builtin, kind=kind)
+    masks = _declared_masks(builtin=builtin, frozen=False, installed=not builtin, kind=kind)
     return tuple(crew_leaf(app, entry) for entry in masks.get(app, ()))
 
 
 def declared_crew_dir_leaves_for(app: str, *, builtin: bool) -> frozenset[str]:
     """The directory entries among :func:`declared_crew_leaves_for`, from the same source."""
-    masks = declared_masks(builtin=builtin, installed=not builtin)
+    masks = _declared_masks(
+        builtin=builtin, frozen=False, installed=not builtin, kind=CREDENTIAL_MASKS
+    )
     return frozenset(crew_leaf(app, e) for e in masks.get(app, ()) if is_directory_entry(e))
 
 
@@ -705,7 +902,9 @@ def _remember_declaration(app: str, kind: DeclarationKind) -> None:
 
 
 def clear_cache() -> None:
-    """Forget every parsed manifest (tests)."""
+    """Forget every parsed manifest and the shipped packages' listing (tests)."""
+    global _builtin_listing
     with _lock:
         _cache.clear()
+    _builtin_listing = None
     _bump_generation()

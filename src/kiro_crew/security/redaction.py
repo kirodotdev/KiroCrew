@@ -46,8 +46,12 @@ from kiro_crew.credential_patterns import (  # noqa: F401
     AWS_KEY_ID,
     TOKEN_PARAMETER,
 )
-from kiro_crew.default_ignorable import DEFAULT_IGNORABLE_RANGES
+from kiro_crew.default_ignorable import DEFAULT_IGNORABLE_RUN_RE as _IGNORABLE_RE
 from kiro_crew.security.redaction_switch import credential_pass_bypassed
+from kiro_crew.terminal_safe import CONTROL_RUN_RE as _CONTROL_RUN_RE
+from kiro_crew.terminal_safe import MARKED_CODE_RE as _MARKED_CODE_RE
+from kiro_crew.terminal_safe import TERMINAL_CODE_RE as _TERMINAL_CODE_RE
+from kiro_crew.terminal_safe import holds_control as _holds_control
 
 # ``kiro_crew.security`` imports this name from here.
 from .redaction_patterns import _might_contain_credential  # noqa: F401
@@ -58,9 +62,9 @@ from .redaction_patterns import _might_contain_credential  # noqa: F401
 _REDACTED_CREDENTIAL_TAG = "[REDACTED: credential]"
 
 # Public alias for modules that must emit the SAME tag rather than duplicate the
-# literal — e.g. the pptx-maker preview, which excises a credential-bearing bitmap
-# itself because this module's redactor recognises a narrower token set than that
-# scan matches.
+# literal — e.g. an app preview that excises a credential-bearing bitmap itself
+# because this module's redactor recognises a narrower token set than that scan
+# matches. Apps read it as the backend SDK's ``CREDENTIAL_PLACEHOLDER``.
 REDACTED_CREDENTIAL_TAG = _REDACTED_CREDENTIAL_TAG
 
 #: Replacement tag for pass 2 (a base64-encoded credential). DISTINCT from
@@ -149,6 +153,14 @@ _TOKEN_PARAM_EXEMPT_PREFIX_RE = re.compile(r"https://[^\s/?#&]+/[^\s?#&]*")
 # A streaming window cannot prove the whole-message preceding-context guard.
 _TOKEN_PARAM_EXEMPT_SUSPENDED: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "token_param_exempt_suspended", default=False
+)
+
+# Set while a stream redacts (``text_redaction.StreamRedactor``). The plan reads a
+# stream's windows as written and without default-ignorable characters only: the
+# control-code readings are for a whole text, and what a stream holds back is not
+# computed from them.
+_STREAM_WINDOW: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "credential_plan_stream_window", default=False
 )
 
 
@@ -530,6 +542,13 @@ def _credential_redaction_plan(
     (:func:`_exempt_token_values`). Every span is positioned against the IMMUTABLE
     input and the string is rewritten exactly once at the end.
 
+    The text is read as written and, where it holds them, without what a reader does
+    not see: its default-ignorable characters, and its terminal control codes as each
+    of three readers takes them (:mod:`kiro_crew.terminal_safe`). A value found in one
+    of those readings is mapped back onto the input, so its span covers the characters
+    read past inside it and nothing outside it. A stream's window (``_STREAM_WINDOW``)
+    gets no control-code reading.
+
     Unconditional on every surface EXCEPT inside an explicit
     ``redaction_switch.owner_view()`` scope, or an output seam opened while the
     owner's setting is off (``redaction_seams.output_seam``): there it returns no
@@ -543,55 +562,153 @@ def _credential_redaction_plan(
     from kiro_crew.security.redaction_structured import compat
 
     plan = compat.credential_plan(text, defer_token_param, token_param_prefixes)
-    if not isinstance(text, str) or text.isascii() or not _IGNORABLE_RE.search(text):
+    if not isinstance(text, str):
         return plan
-    view = _IGNORABLE_RE.sub("", text)
-    if not view:
+    look = compat._LOOK_BEHIND.get()
+    context, armour_from, ahead, kept = (
+        (look[0], look[2], look[3], look[4])
+        if look is not None and look[1] == text
+        else ("", 0, "", "")
+    )
+    ignorable = not (text.isascii() and context.isascii() and ahead.isascii()) and bool(
+        _IGNORABLE_RE.search(text) or _IGNORABLE_RE.search(context) or _IGNORABLE_RE.search(ahead)
+    )
+    controls = not _STREAM_WINDOW.get() and _holds_control(text)
+    if not ignorable and not kept and not controls:
         return plan
-    view_plan = compat.credential_plan(view, defer_token_param, token_param_prefixes)
-    if view_plan[2].get(0) == REDACTION_UNAVAILABLE_RECORD:
-        return [(0, len(text), REDACTION_UNAVAILABLE_TAG)], view_plan[1], view_plan[2]
-    return _with_view_plan(text, plan, view_plan)
+    unavailable = [(0, len(text), REDACTION_UNAVAILABLE_TAG)]
+    view_context, view, view_armour_from = (
+        _ignorable_view(context, text, armour_from) if ignorable or kept else ("", "", 0)
+    )
+    if view:
+        # The stream's window reads between its context and look-ahead as the raw plan
+        # does, so a key ID sent earlier or read after it pairs with the secret in it.
+        # A stream that has dropped a line also reads the window after its look-behind as
+        # the whole text is read (``compat.stream_left``), so a value paired with the end
+        # of that line is masked whatever run of blanks or ignorables came between.
+        view_ahead = _IGNORABLE_RE.sub("", ahead)
+        behinds = [view_context] if ignorable else []
+        if kept and kept != view_context:
+            behinds.append(kept)
+        for behind in behinds:
+            with compat.look_behind(behind, view, view_armour_from, view_ahead):
+                view_plan = compat.credential_plan(view, defer_token_param, token_param_prefixes)
+            if view_plan[2].get(0) == REDACTION_UNAVAILABLE_RECORD:
+                return unavailable, view_plan[1], view_plan[2]
+            plan = _with_view_plan(text, plan, view_plan)
+    if controls:
+        # Control codes are read past as each reader takes them: a terminal, a renderer
+        # that knows only the marked codes, and a page. A printable character can
+        # belong to a control code for one reader and to the text for another.
+        seen = {text}
+        for reader in (_TERMINAL_CODE_RE, _MARKED_CODE_RE, _CONTROL_RUN_RE):
+            reading = _control_reading(reader, text)
+            if not reading.view or reading.view in seen:
+                continue
+            seen.add(reading.view)
+            view_plan = compat.credential_plan(
+                reading.view, defer_token_param, token_param_prefixes
+            )
+            if view_plan[2].get(0) == REDACTION_UNAVAILABLE_RECORD:
+                return unavailable, view_plan[1], view_plan[2]
+            # A reading that finds nothing adds nothing.
+            if view_plan[0]:
+                plan = _with_view_plan(text, plan, view_plan, reading.to_text, reading.struck)
+    return plan
 
 
-#: A run of Unicode ``Default_Ignorable_Code_Point`` characters (U+200B, U+00AD, U+FEFF,
-#: ...), drawn as nothing. One inside a credential stops every rule from matching while
-#: the text still reads as the credential, so the plan also reads the text with them
-#: removed (:func:`_with_view_plan`).
-_IGNORABLE_RE = re.compile(
-    "[" + "".join(f"{chr(lo)}-{chr(hi)}" for lo, hi in DEFAULT_IGNORABLE_RANGES) + "]+"
-)
+def _ignorable_view(context: str, text: str, armour_from: int) -> tuple[str, str, int]:
+    """``(context, text, armour_from)`` of a look-behind with every ignorable run removed.
 
-
-def _with_view_plan(
-    text: str,
-    plan: tuple[list[_RedactionSpan], list[str], dict[int, tuple[str, str]]],
-    view_plan: tuple[list[_RedactionSpan], list[str], dict[int, tuple[str, str]]],
-) -> tuple[list[_RedactionSpan], list[str], dict[int, tuple[str, str]]]:
-    """*plan* (of *text*) joined with *view_plan* (of *text* without ignorables).
-
-    Each view span is moved back onto *text*, so it covers the ignorable characters
-    inside it. Overlapping spans become one, written with the first one's tag and
-    rule. Every span of *plan* is kept: the view only adds redactions, since dropping
-    a character can also join a credential to the text after it.
+    ``armour_from`` (an offset in *text*, negative inside *context*) moves by the
+    characters removed before it, so the private-key scan resumes at the same place.
     """
-    spans, warnings, rules = plan
-    # A view offset at or past ``view_at[i]`` follows ignorable run i, with
+    view_context = _IGNORABLE_RE.sub("", context)
+    if armour_from:
+        at = max(0, len(context) + armour_from)
+        armour_from = len(_IGNORABLE_RE.sub("", (context + text)[:at])) - len(view_context)
+    return view_context, _IGNORABLE_RE.sub("", text), armour_from
+
+
+def _view_to_text(text: str) -> Callable[[int], int]:
+    """Maps an offset in *text* without its ignorable runs back onto *text*.
+
+    An offset where a run was removed lands just after that run.
+    """
+    return _runs_to_text(run.span() for run in _IGNORABLE_RE.finditer(text))
+
+
+def _runs_to_text(runs: Iterable[tuple[int, int]]) -> Callable[[int], int]:
+    """Maps an offset in a text without *runs* (sorted, disjoint stretches of it) back
+    onto the text. An offset where a run was removed lands just after that run."""
+    # A view offset at or past ``view_at[i]`` follows removed run i, with
     # ``shift[i]`` characters removed before it.
     view_at, shift, removed = [], [], 0
-    for run in _IGNORABLE_RE.finditer(text):
-        view_at.append(run.start() - removed)
-        removed += run.end() - run.start()
+    for start, end in runs:
+        view_at.append(start - removed)
+        removed += end - start
         shift.append(removed)
 
     def to_text(offset: int) -> int:
         i = bisect.bisect_right(view_at, offset)
         return offset + (shift[i - 1] if i else 0)
 
+    return to_text
+
+
+class _ControlReading(NamedTuple):
+    """What one reader of control codes sees of a text.
+
+    ``view`` is the text without the stretches the reader reads past, and ``to_text``
+    maps an offset in it back onto the text. ``struck`` maps the end of each struck-out
+    pair in the text to its start.
+    """
+
+    view: str
+    to_text: Callable[[int], int]
+    struck: dict[int, int]
+
+
+def _control_reading(reader: re.Pattern[str], text: str) -> _ControlReading:
+    """*reader*'s view of *text*: the view, the offset map and the struck pairs all come
+    from the same matches, read once."""
+    parts, runs, struck, at = [], [], {}, 0
+    for run in reader.finditer(text):
+        parts.append(text[at : run.start()])
+        at = run.end()
+        runs.append(run.span())
+        if run.lastgroup == "struck":
+            struck[run.end()] = run.start()
+    parts.append(text[at:])
+    return _ControlReading("".join(parts), _runs_to_text(runs), struck)
+
+
+def _with_view_plan(
+    text: str,
+    plan: tuple[list[_RedactionSpan], list[str], dict[int, tuple[str, str]]],
+    view_plan: tuple[list[_RedactionSpan], list[str], dict[int, tuple[str, str]]],
+    to_text: Callable[[int], int] | None = None,
+    struck: dict[int, int] | None = None,
+) -> tuple[list[_RedactionSpan], list[str], dict[int, tuple[str, str]]]:
+    """*plan* (of *text*) joined with *view_plan* (of a view of *text*).
+
+    The view is *text* without its ignorable runs, or the one *to_text* maps back onto
+    *text*. Each view span is moved back onto *text*, so it covers the removed characters
+    inside it; where *struck* names a struck-out pair ending at a span's start, the span
+    takes the pair in: the copy struck out belongs to the value printed over it.
+    Overlapping spans become one, written with the first one's tag and rule. Every span
+    of *plan* is kept: the view only adds redactions, since dropping a character can
+    also join a credential to the text after it.
+    """
+    spans, warnings, rules = plan
+    to_text = to_text or _view_to_text(text)
     items: list[tuple[int, int, str, tuple[str, str] | None, str | None]]
     items = [(s, e, tag, rules.get(s), None) for s, e, tag in spans]
     for (s, e, tag), view_warning in zip(view_plan[0], view_plan[1]):
-        items.append((to_text(s), to_text(e - 1) + 1, tag, view_plan[2].get(s), view_warning))
+        start = to_text(s)
+        while struck and start in struck:
+            start = struck[start]
+        items.append((start, to_text(e - 1) + 1, tag, view_plan[2].get(s), view_warning))
     merged: list[_RedactionSpan] = []
     merged_rules: dict[int, tuple[str, str]] = {}
     groups: list[list[str | None]] = []
@@ -918,6 +1035,9 @@ if TYPE_CHECKING:  # project names it serves from outside its owners, from their
     import kiro_crew.security.pem_scan as pem_scan  # noqa: F401
     from kiro_crew.credential_patterns import (  # noqa: F401
         JWT_MULTI_SEGMENT,
+    )
+    from kiro_crew.default_ignorable import (  # noqa: F401
+        DEFAULT_IGNORABLE_RUN_RE,
     )
     from kiro_crew.jwt_header import (  # noqa: F401
         is_jwt_header,

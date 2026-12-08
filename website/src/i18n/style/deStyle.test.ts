@@ -113,25 +113,30 @@ describe('de register (style/de.md §4)', () => {
 
   /**
    * Blocks already moved to du whole, so they are held to it catalog-wide: the
-   * first screens a new user meets (setup, onboarding, import, AWS consent), the
-   * top bar and Settings. A block joins once its last Sie value is gone.
+   * top bar, the dashboard pages and their components, and the shared API, App SDK,
+   * hook, settings and shared-Crew messages. A block joins once its last Sie value is gone.
    */
   const DU_BLOCKS = [
+    'api.',
     'app.',
+    'appSdk.',
     'apps.commandBar.',
-    'components.agentImportFlow.',
-    'components.awsConsentGate.',
-    'components.kiroPrerequisiteGate.',
-    'components.onboardingFlow.',
-    'pages.settings.',
+    'components.',
+    'hooks.',
+    'pages.',
+    'settings.',
+    'sharedCrew.',
   ]
-  // A possessive at a sentence start ("Ihre Rolle") is the formal "your" here.
+  // The Dev Fleet page belongs to a built-in app; its strings leave core with the app.
+  const BUILT_IN_APP_PAGE = 'pages.devFleetPage.'
+  // A possessive at a sentence start ("Ihre Rolle") or just inside a bracket or
+  // quote ("(Ihr AWS)") is the formal "your" here.
   // A sentence-start "Sie" is left alone: it is just as often "it" or "they".
-  const FORMAL_POSSESSIVE_AT_START = /(?:^|[.!?…:]\s+)(?:Ihnen|Ihr|Ihre|Ihren|Ihrem|Ihrer|Ihres)\b/
+  const FORMAL_POSSESSIVE_AT_START = /(?:^|[.!?…:]\s+|[(„])(?:Ihnen|Ihr|Ihre|Ihren|Ihrem|Ihrer|Ihres)\b/
 
   it('addresses the reader as du throughout the converted blocks', () => {
     const bad = Object.entries(de)
-      .filter(([key]) => DU_BLOCKS.some(block => key.startsWith(block)))
+      .filter(([key]) => DU_BLOCKS.some(block => key.startsWith(block)) && !key.startsWith(BUILT_IN_APP_PAGE))
       .filter(([, value]) => FORMAL_ADDRESS.test(value) || FORMAL_POSSESSIVE_AT_START.test(value))
       .map(([key, value]) => `${key}: ${JSON.stringify(value.slice(0, 60))}`)
     expect(bad, report(bad)).toEqual([])
@@ -161,6 +166,23 @@ describe('de terminology (style/de.md §7)', () => {
     const bad = Object.keys(de)
       .filter(key => /\bturns?\b/i.test(en[key] ?? '')
         && /(?<!\p{L})(?:Zug|Zugs|Zuges|Züge|Zügen)(?!\p{L})/u.test(de[key]))
+    expect(bad, report(bad)).toEqual([])
+  })
+
+  it("renders 'turn' as Durchlauf, never Runde, outside the apps' own strings", () => {
+    // Judged only where the English says "turn", so a conductor's discussion
+    // "round" keeps its Runde. Keys under `apps.` are left out: nearly all are a
+    // built-in app's own strings, which leave core with the app.
+    const bad = Object.keys(de)
+      .filter(key => !key.startsWith('apps.') && /\bturns?\b/i.test(en[key] ?? '')
+        && /(?<!\p{L})Runden?(?!\p{L})/u.test(de[key]))
+    expect(bad, report(bad)).toEqual([])
+  })
+
+  it("renders 'colour theme' as Farb-Theme, never Farbthema", () => {
+    // The onboarding appearance step shows its description beside its
+    // "Farb-Theme" label, so a second spelling reads as a second setting.
+    const bad = Object.keys(de).filter(key => /Farbthem/i.test(de[key]))
     expect(bad, report(bad)).toEqual([])
   })
 })

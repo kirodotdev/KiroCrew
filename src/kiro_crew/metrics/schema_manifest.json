@@ -118,7 +118,8 @@
             "desktop",
             "other",
             "page",
-            "popout"
+            "popout",
+            "shortcut"
           ]
         }
       }
@@ -522,6 +523,7 @@
             "backend_not_chat_shareable",
             "harness_switched_off",
             "kas_engine_not_shareable",
+            "mcp_registry_governed",
             "member_session",
             "memory_mode_not_shareable",
             "native_subagents",
@@ -1306,6 +1308,40 @@
           ]
         },
         "kind": {}
+      }
+    },
+    {
+      "name": "kirocrew.onboarding.step",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro.crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "Activity": {
+          "values": [
+            "done",
+            "kiro_cli",
+            "other",
+            "own_harness",
+            "sign_in",
+            "skip"
+          ]
+        },
+        "Entity": {
+          "values": [
+            "first_message",
+            "import",
+            "other",
+            "start",
+            "tour"
+          ]
+        },
+        "Feature": {
+          "values": [
+            "onboarding"
+          ]
+        }
       }
     },
     {

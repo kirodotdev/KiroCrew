@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { PER_TREE_ENTRIES, UI_AUTO_DIR, baseUiAutoArgs, linkNodeModulesView } from '../../scripts/lib/base-node-modules.mjs'
+import { PER_TREE_ENTRIES, UI_AUTO_DIR, treeUiAutoArgs, linkNodeModulesView } from '../../scripts/lib/base-node-modules.mjs'
 import { applyAutoStamps } from '../../scripts/lib/ui-auto-stamp.mjs'
 
 /**
@@ -80,16 +80,45 @@ describe('linkNodeModulesView', () => {
   })
 })
 
-describe('baseUiAutoArgs', () => {
+describe('treeUiAutoArgs', () => {
   it('writes the manifest and tier where vite.config.ts reads them, and the index to scratch', () => {
     const viteConfig = readFileSync(join(__dirname, '..', '..', 'vite.config.ts'), 'utf-8')
-    const args = baseUiAutoArgs('/tmp/scratch.json')
+    const args = treeUiAutoArgs('/tmp/scratch.json')
     const at = (flag: string) => args[args.indexOf(flag) + 1].split('\\').join('/')
 
     expect(at('--out')).toBe('/tmp/scratch.json')
     expect(viteConfig).toContain(`'./${at('--sites-out')}'`)
     expect(viteConfig).toContain(`'./${at('--auto-out')}'`)
-    // Never the committed index or plans module: the exported base stays as committed.
+    // Never the committed index or plans module: each tree stays as committed, and
+    // for HEAD that tree is the developer's own checkout.
     expect(args).not.toContain('--check')
+  })
+})
+
+describe('every bundle the render gate builds is stamped from its own tree', () => {
+  // Pinned on the source: the gate runs its whole sweep at import and each build takes
+  // about 45 s, so the property lives in the structure. One function spawns the DEV
+  // build, and that function writes the tree's own manifest before it does. HEAD's
+  // `.cache` otherwise holds the manifest of whatever text the last `npm run build`
+  // saw, and the stamp plugin fails a build on any stamped file changed since.
+  const gate = readFileSync(join(__dirname, '..', '..', 'scripts', 'check-i18n-render.mjs'), 'utf-8')
+  const devBuildArgs = "'build', '--mode', 'development'"
+  const found = gate.match(/\nfunction runViteDevBuild\([^)]*\) \{\n([\s\S]*?)\n\}\n/)
+  const devBuildBody = found ? found[1] : null
+
+  it('spawns the DEV build in exactly one function', () => {
+    expect(
+      devBuildBody,
+      'could not find runViteDevBuild in check-i18n-render.mjs; if it was renamed or '
+      + 'reformatted, update the pattern in this test',
+    ).not.toBeNull()
+    expect(gate.split(devBuildArgs)).toHaveLength(2)
+    expect(devBuildBody ?? '').toContain(devBuildArgs)
+  })
+
+  it('writes that tree\'s own manifest before building it, for HEAD and the base alike', () => {
+    const body = devBuildBody ?? ''
+    expect(body).toContain('writeTreeUiAuto(cwd, scratchDir, label)')
+    expect(body.indexOf('writeTreeUiAuto(cwd, scratchDir, label)')).toBeLessThan(body.indexOf(devBuildArgs))
   })
 })

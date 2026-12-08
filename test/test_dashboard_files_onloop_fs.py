@@ -5,7 +5,7 @@ Paths come from the request, so a caller can point at an unresponsive mount wher
 every endpoint, and past ``dashboard.loop_stall_exit_after_secs`` the watchdog kills the
 gateway.
 
-Guards, mirroring ``test_auto_research_onloop_fs.py``:
+Guards:
 
 1. a static AST ratchet, so a new inline ``realpath`` / ``isfile`` / ``open`` in
    one of these ``async def`` bodies fails here rather than in production;
@@ -28,10 +28,12 @@ import json
 import logging
 import os
 import threading
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from unittest import mock
+from urllib.parse import urlencode
 
 import pytest
 from aiohttp import web
@@ -275,8 +277,8 @@ def _app() -> web.Application:
     return app
 
 
-def _req(path: str, query: str = "", method: str = "GET") -> web.Request:
-    req = make_mocked_request(method, f"{path}?{query}" if query else path, app=_app())
+def _req(path: str, query: Mapping[str, str] | None = None, method: str = "GET") -> web.Request:
+    req = make_mocked_request(method, f"{path}?{urlencode(query)}" if query else path, app=_app())
     # The owner: the file readers are owner-gated, and these tests are about
     # the probe, not the gate.
     req["user"] = "local-app"
@@ -366,7 +368,7 @@ class TestFileRead:
     async def test_validation_and_read_run_off_the_event_loop(self, a_file: Path, spy: _ThreadSpy):
         spy.watch(a_file)
 
-        resp = await f.api_file_read(_req("/api/file-read", f"path={a_file}"))
+        resp = await f.api_file_read(_req("/api/file-read", {"path": str(a_file)}))
 
         assert resp.status == 200
         assert resp.text == "hello", "the file must still be served, not just offloaded"
@@ -376,7 +378,7 @@ class TestFileRead:
     async def test_a_directory_is_still_reported_as_one(self, tmp_path: Path):
         """Control: the isdir answer now comes from the shared probe, and must
         still distinguish a directory from a missing path."""
-        resp = await f.api_file_read(_req("/api/file-read", f"path={tmp_path}"))
+        resp = await f.api_file_read(_req("/api/file-read", {"path": str(tmp_path)}))
 
         assert resp.status == 404
         assert resp.headers["X-Path-Kind"] == "dir"
@@ -384,7 +386,7 @@ class TestFileRead:
 
     @pytest.mark.asyncio
     async def test_a_missing_path_is_still_missing(self, tmp_path: Path):
-        resp = await f.api_file_read(_req("/api/file-read", f"path={tmp_path / 'gone.md'}"))
+        resp = await f.api_file_read(_req("/api/file-read", {"path": str(tmp_path / "gone.md")}))
 
         assert resp.status == 404
         assert resp.headers["X-Path-Kind"] == "missing"
@@ -399,7 +401,7 @@ class TestFileRead:
         already use.
         """
         with mock.patch(_VALIDATOR_SEAM, return_value=None):
-            resp = await f.api_file_read(_req("/api/file-read", f"path={a_file}"))
+            resp = await f.api_file_read(_req("/api/file-read", {"path": str(a_file)}))
 
         assert resp.status == 400
         assert _body(resp)["error"] == "invalid or forbidden path"
@@ -414,7 +416,7 @@ class TestFileRead:
             mock.patch(_VALIDATOR_SEAM, return_value=str(a_file)),
             mock.patch.object(f, "is_sensitive_path", return_value=True),
         ):
-            resp = await f.api_file_read(_req("/api/file-read", f"path={a_file}"))
+            resp = await f.api_file_read(_req("/api/file-read", {"path": str(a_file)}))
 
         assert resp.status == 400
         assert _body(resp)["error"] == "invalid or forbidden path"
@@ -430,7 +432,7 @@ class TestFileRead:
         wide = tmp_path / "wide.txt"
         wide.write_text("\u00e9" * 8, encoding="utf-8")  # 8 chars, 16 bytes
 
-        resp = await f.api_file_read(_req("/api/file-read", f"path={wide}"))
+        resp = await f.api_file_read(_req("/api/file-read", {"path": str(wide)}))
 
         assert resp.status == 200
         assert "X-Truncated" not in resp.headers
@@ -461,7 +463,7 @@ class TestFileRead:
         monkeypatch.setattr(_HANDLERS_PKG, "_validate_dashboard_path", _validate)
         monkeypatch.setattr(f, "_open_rb_nofollow", _open)
 
-        resp = await f.api_file_read(_req("/api/file-read", f"path={a_file}"))
+        resp = await f.api_file_read(_req("/api/file-read", {"path": str(a_file)}))
 
         assert resp.status == 200
         assert resp.text == "hello"
@@ -482,7 +484,7 @@ class TestFileRead:
             f, "_open_rb_nofollow", lambda path: opened.append(path) or 0  # type: ignore[func-returns-value]
         )
 
-        resp = await f.api_file_read(_req("/api/file-read", f"path={a_file}", method="HEAD"))
+        resp = await f.api_file_read(_req("/api/file-read", {"path": str(a_file)}, method="HEAD"))
 
         assert resp.status == 200
         assert opened == []
@@ -500,7 +502,7 @@ class TestFileRead:
 
         monkeypatch.setattr(f, "_open_rb_nofollow", _eloop)
 
-        resp = await f.api_file_read(_req("/api/file-read", f"path={a_file}"))
+        resp = await f.api_file_read(_req("/api/file-read", {"path": str(a_file)}))
 
         assert resp.status == 500
         assert _body(resp)["error"] == "failed to read file"
@@ -509,7 +511,7 @@ class TestFileRead:
     async def test_head_still_answers_without_a_body(self, a_file: Path, spy: _ThreadSpy):
         spy.watch(a_file)
 
-        resp = await f.api_file_read(_req("/api/file-read", f"path={a_file}", method="HEAD"))
+        resp = await f.api_file_read(_req("/api/file-read", {"path": str(a_file)}, method="HEAD"))
 
         assert resp.status == 200
         assert resp.headers["X-Path-Kind"] == "file"
@@ -542,7 +544,7 @@ class TestFileDiff:
     async def test_path_resolution_runs_off_the_event_loop(self, a_file: Path, spy: _ThreadSpy):
         spy.watch(a_file)
 
-        resp = await f.api_file_diff(_req("/api/file-diff", f"path={a_file}"))
+        resp = await f.api_file_diff(_req("/api/file-diff", {"path": str(a_file)}))
 
         assert resp.status == 200
         spy.assert_off_loop()
@@ -550,14 +552,14 @@ class TestFileDiff:
     @pytest.mark.asyncio
     async def test_a_missing_path_is_still_an_empty_diff(self, tmp_path: Path):
         """Control: not-found stays a 200 with empty strings, not a 404."""
-        resp = await f.api_file_diff(_req("/api/file-diff", f"path={tmp_path / 'gone.md'}"))
+        resp = await f.api_file_diff(_req("/api/file-diff", {"path": str(tmp_path / "gone.md")}))
 
         assert resp.status == 200
         assert _body(resp) == {"diff": "", "original": ""}
 
     @pytest.mark.asyncio
     async def test_an_empty_path_still_short_circuits(self):
-        resp = await f.api_file_diff(_req("/api/file-diff", "path="))
+        resp = await f.api_file_diff(_req("/api/file-diff", {"path": ""}))
 
         assert _body(resp) == {"diff": "", "original": ""}
 
@@ -568,7 +570,9 @@ class TestFileSearch:
         (tmp_path / "alpha.txt").write_text("x", encoding="utf-8")
         spy.watch(tmp_path)
 
-        resp = await f.api_file_search(_req("/api/file-search", f"q=alpha&project={tmp_path}"))
+        resp = await f.api_file_search(
+            _req("/api/file-search", {"q": "alpha", "project": str(tmp_path)})
+        )
 
         assert resp.status == 200
         names = [r["name"] for r in _body(resp)["results"]]
@@ -578,7 +582,7 @@ class TestFileSearch:
     @pytest.mark.asyncio
     async def test_a_missing_project_root_is_still_a_404(self, tmp_path: Path):
         resp = await f.api_file_search(
-            _req("/api/file-search", f"q=alpha&project={tmp_path / 'nope'}")
+            _req("/api/file-search", {"q": "alpha", "project": str(tmp_path / "nope")})
         )
 
         assert resp.status == 404
@@ -593,7 +597,7 @@ class TestFileSearch:
         (tmp_path / "beta.txt").write_text("x", encoding="utf-8")
         monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(tmp_path))
 
-        resp = await f.api_file_search(_req("/api/file-search", "q=beta"))
+        resp = await f.api_file_search(_req("/api/file-search", {"q": "beta"}))
 
         assert resp.status == 200
         assert "beta.txt" in [r["name"] for r in _body(resp)["results"]]
@@ -611,7 +615,9 @@ class TestFileSearch:
 
         monkeypatch.setattr(_State, "file_indexes", _BusyIndexRegistry())
 
-        resp = await f.api_file_search(_req("/api/file-search", f"q=alpha&project={tmp_path}"))
+        resp = await f.api_file_search(
+            _req("/api/file-search", {"q": "alpha", "project": str(tmp_path)})
+        )
 
         assert resp.status == 503
         assert _body(resp)["code"] == "path_probe_busy"
@@ -685,7 +691,7 @@ class TestOfficePreview:
         monkeypatch.setattr(f, "_resolve_project_relative", _resolve)
 
         await f.api_file_office_preview(
-            _req("/api/file-office-preview", "path=deck.docx&resolve=1")
+            _req("/api/file-office-preview", {"path": "deck.docx", "resolve": "1"})
         )
 
         assert threads, "the resolution did not run"
@@ -698,7 +704,7 @@ class TestOfficePreview:
         monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
 
         resp = await f.api_file_office_preview(
-            _req("/api/file-office-preview", "path=deck.docx&resolve=1")
+            _req("/api/file-office-preview", {"path": "deck.docx", "resolve": "1"})
         )
 
         assert resp.status == 400
@@ -713,7 +719,7 @@ class TestBrowseAndReveal:
         (tmp_path / "sub").mkdir()
         spy.watch(tmp_path)
 
-        resp = await f.api_browse_dirs(_req("/api/browse-dirs", f"path={tmp_path}"))
+        resp = await f.api_browse_dirs(_req("/api/browse-dirs", {"path": str(tmp_path)}))
 
         assert resp.status == 200
         assert [d["name"] for d in _body(resp)["dirs"]] == ["sub"]
@@ -726,7 +732,7 @@ class TestBrowseAndReveal:
         (tmp_path / "a.txt").write_text("x", encoding="utf-8")
         spy.watch(tmp_path)
 
-        resp = await f.api_browse_files(_req("/api/browse-files", f"path={tmp_path}"))
+        resp = await f.api_browse_files(_req("/api/browse-files", {"path": str(tmp_path)}))
 
         assert resp.status == 200
         assert [x["name"] for x in _body(resp)["files"]] == ["a.txt"]
@@ -734,7 +740,7 @@ class TestBrowseAndReveal:
 
     @pytest.mark.asyncio
     async def test_a_non_directory_root_is_still_a_400(self, a_file: Path):
-        resp = await f.api_browse_dirs(_req("/api/browse-dirs", f"path={a_file}"))
+        resp = await f.api_browse_dirs(_req("/api/browse-dirs", {"path": str(a_file)}))
 
         assert resp.status == 400
         assert _body(resp)["error"] == "Not a directory"
@@ -744,7 +750,7 @@ class TestBrowseAndReveal:
 
     @pytest.mark.asyncio
     async def test_browse_files_non_directory_root_carries_the_same_code(self, a_file: Path):
-        resp = await f.api_browse_files(_req("/api/browse-files", f"path={a_file}"))
+        resp = await f.api_browse_files(_req("/api/browse-files", {"path": str(a_file)}))
 
         assert resp.status == 400
         assert _body(resp)["error"] == "Not a directory"
@@ -765,7 +771,7 @@ class TestBrowseAndReveal:
         monkeypatch.setenv("HOME", str(home))
         monkeypatch.setenv("USERPROFILE", str(home))
 
-        resp = await f.api_browse_dirs(_req("/api/browse-dirs", "path="))
+        resp = await f.api_browse_dirs(_req("/api/browse-dirs", {"path": ""}))
 
         assert resp.status == 200
         assert _body(resp)["path"] == os.path.realpath(home)
@@ -987,7 +993,7 @@ class TestBoundedProbePool:
         assert unrelated == 42
 
         # A real endpoint request is refused, not queued behind the wedge.
-        resp = await f.api_file_read(_req("/api/file-read", f"path={a_file}"))
+        resp = await f.api_file_read(_req("/api/file-read", {"path": str(a_file)}))
         assert resp.status == 503
         assert _body(resp) == {
             "error": "file system probe capacity exhausted; retry shortly",
@@ -999,7 +1005,7 @@ class TestBoundedProbePool:
         release.set()
         names = await asyncio.gather(*wedged)
         assert all(n.startswith(_PROBE_THREAD_PREFIX) for n in names), names
-        resp = await f.api_file_read(_req("/api/file-read", f"path={a_file}"))
+        resp = await f.api_file_read(_req("/api/file-read", {"path": str(a_file)}))
         assert resp.status == 200
         assert resp.text == "hello"
 
@@ -1047,23 +1053,27 @@ class TestBoundedProbePool:
                 return await handler(req)
 
         answers = {
-            "file_read": await f.api_file_read(_req("/api/file-read", f"path={a_file}")),
-            "file_raw": await f.api_file_raw(_req("/api/file-raw", f"path={a_file}")),
+            "file_read": await f.api_file_read(_req("/api/file-read", {"path": str(a_file)})),
+            "file_raw": await f.api_file_raw(_req("/api/file-raw", {"path": str(a_file)})),
             "file_download": await f.api_file_download(
-                _req("/api/file-download", f"path={a_file}")
+                _req("/api/file-download", {"path": str(a_file)})
             ),
-            "file_watch": await f.api_file_watch(_req("/api/file-watch", f"path={a_file}")),
-            "file_diff": await f.api_file_diff(_req("/api/file-diff", f"path={a_file}")),
+            "file_watch": await f.api_file_watch(_req("/api/file-watch", {"path": str(a_file)})),
+            "file_diff": await f.api_file_diff(_req("/api/file-diff", {"path": str(a_file)})),
             "file_search": await f.api_file_search(
-                _req("/api/file-search", f"q=note&project={tmp_path}")
+                _req("/api/file-search", {"q": "note", "project": str(tmp_path)})
             ),
             "file_grep": await _grep_req("note", tmp_path),
-            "browse_dirs": await f.api_browse_dirs(_req("/api/browse-dirs", f"path={tmp_path}")),
-            "browse_files": await f.api_browse_files(_req("/api/browse-files", f"path={tmp_path}")),
+            "browse_dirs": await f.api_browse_dirs(
+                _req("/api/browse-dirs", {"path": str(tmp_path)})
+            ),
+            "browse_files": await f.api_browse_files(
+                _req("/api/browse-files", {"path": str(tmp_path)})
+            ),
             "file_write": await post(f.api_file_write, {"path": str(a_file), "content": "x"}),
             "reveal_open": await post(f.api_reveal_path, {"path": str(a_file), "action": "open"}),
             "file_office_preview": await f.api_file_office_preview(
-                _req("/api/file-office-preview", f"path={a_file}")
+                _req("/api/file-office-preview", {"path": str(a_file)})
             ),
         }
         for name, resp in answers.items():
@@ -1132,11 +1142,11 @@ class TestWedgedPrefixRefusal:
         await _until_entered(entered)
 
         # A GET file-read is a transfer call; it is refused under the stuck prefix too.
-        resp = await f.api_file_read(_req("/api/file-read", f"path={a_file}"))
+        resp = await f.api_file_read(_req("/api/file-read", {"path": str(a_file)}))
         assert resp.status == 503
         assert _body(resp)["code"] == "path_probe_busy"
         # And a probe-pool endpoint (file-diff validates on the probe pool).
-        resp = await f.api_file_diff(_req("/api/file-diff", f"path={a_file}"))
+        resp = await f.api_file_diff(_req("/api/file-diff", {"path": str(a_file)}))
         assert resp.status == 503
         assert _body(resp)["code"] == "path_probe_busy"
 
@@ -1148,7 +1158,7 @@ class TestWedgedPrefixRefusal:
         release.set()
         assert await wedged == same_prefix
         assert f._path_probe_inflight == {}
-        resp = await f.api_file_read(_req("/api/file-read", f"path={a_file}"))
+        resp = await f.api_file_read(_req("/api/file-read", {"path": str(a_file)}))
         assert resp.status == 200
         assert resp.text == "hello"
 
@@ -1336,7 +1346,7 @@ class TestWedgedPrefixRefusal:
 
             with pytest.raises(f._PathProbeBusy):
                 await f._run_path_probe(lambda p: p, str(home / "mnt" / "nas" / "c"))
-            resp = await f.api_file_read(_req("/api/file-read", f"path={workspace_file}"))
+            resp = await f.api_file_read(_req("/api/file-read", {"path": str(workspace_file)}))
             assert resp.status == 200, resp.text
             assert resp.text == "hello"
 
@@ -1419,7 +1429,7 @@ class TestStallKeyForCallersThatDoNotLeadWithThePath:
         monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(tmp_path / "proj"))
         monkeypatch.setattr(f, "data_home", lambda: tmp_path)
         async with _stuck_under(monkeypatch, str(tmp_path)):
-            resp = await f.api_file_search(_req("/api/file-search", "q=note"))
+            resp = await f.api_file_search(_req("/api/file-search", {"q": "note"}))
 
             assert resp.status == 503, resp.text
             assert _body(resp)["code"] == "path_probe_busy"
@@ -1453,7 +1463,9 @@ class TestStallKeyForCallersThatDoNotLeadWithThePath:
         resolve = mock.MagicMock(side_effect=f._resolve_project_relative)
         monkeypatch.setattr(f, "_resolve_project_relative", resolve)
         async with _stuck_under(monkeypatch, str(a_file.parent)):
-            resp = await f.api_file_read(_req("/api/file-read", "path=note.md&resolve=1"))
+            resp = await f.api_file_read(
+                _req("/api/file-read", {"path": "note.md", "resolve": "1"})
+            )
 
             assert resp.status == 503, resp.text
             assert _body(resp)["code"] == "path_probe_busy"
@@ -1472,7 +1484,7 @@ class TestStallKeyForCallersThatDoNotLeadWithThePath:
         probe before it, so the transfer carries the path's key itself."""
         handler = getattr(f, f"api_{route}")
         async with _stuck_under(monkeypatch, str(a_file.parent)):
-            resp = await handler(_req(f"/api/{route.replace('_', '-')}", f"path={a_file}"))
+            resp = await handler(_req(f"/api/{route.replace('_', '-')}", {"path": str(a_file)}))
 
             assert resp.status == 503, (route, resp.status, resp.text)
             assert _body(resp)["code"] == "path_probe_busy"
@@ -1532,7 +1544,7 @@ class TestFileWatch:
         monkeypatch.setattr(web.StreamResponse, "prepare", _disconnect)
 
         with caplog.at_level(logging.ERROR, logger=f.logger.name):
-            resp = await f.api_file_watch(_req("/api/file-watch", f"path={a_file}"))
+            resp = await f.api_file_watch(_req("/api/file-watch", {"path": str(a_file)}))
 
         assert isinstance(resp, web.StreamResponse)
         assert not [
@@ -1544,7 +1556,7 @@ class TestFileWatch:
     @pytest.mark.asyncio
     async def test_a_refused_path_is_still_refused(self, a_file: Path):
         with mock.patch.object(f, "_validate_dashboard_path", return_value=None):
-            resp = await f.api_file_watch(_req("/api/file-watch", f"path={a_file}"))
+            resp = await f.api_file_watch(_req("/api/file-watch", {"path": str(a_file)}))
 
         assert resp.status == 400
         assert _body(resp)["error"] == "invalid or forbidden path"
@@ -1553,7 +1565,7 @@ class TestFileWatch:
     async def test_a_missing_path_is_still_a_404(self, tmp_path: Path, spy: _ThreadSpy):
         spy.watch(tmp_path)
 
-        resp = await f.api_file_watch(_req("/api/file-watch", f"path={tmp_path / 'gone.md'}"))
+        resp = await f.api_file_watch(_req("/api/file-watch", {"path": str(tmp_path / "gone.md")}))
 
         assert resp.status == 404
         spy.assert_off_loop()

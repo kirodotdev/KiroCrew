@@ -5,7 +5,8 @@ KAS engine: the bundle, the relay's help text, the spec permissions it needs and
 builtin tool vocabulary it was measured against. On the bundle route
 (``agent.kas_bundle`` on) :func:`_report_kas_bundle` reports Crew's own installed
 engine instead -- its version against the release pin, the ``install.json`` entry
-points, the spawn argv and the vault as the only auth owner -- and asks nothing of
+points, the spawn argv and the auth owner (the vault, or ``KIRO_API_KEY`` under
+``agent.kas_api_key_sign_in``) -- and asks nothing of
 kiro-cli. The ACP names these rows read stay imported by ``kiro_crew.cli_doctor``, so
 this module imports no ``kiro_crew.acp`` module. New KAS rows go here.
 
@@ -15,6 +16,7 @@ see :mod:`kiro_crew.cli_doctor_parts`.
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -131,10 +133,13 @@ def _report_kas_bundle(issues: list[str], *, automatic: bool = False) -> None:
     The route never runs kiro-cli, so a missing kiro-cli is not a problem here,
     and reporting one would send the operator to install a binary nothing will
     use. The one place an installed kiro-cli still matters is the auto-approve
-    row: it reads the same spec files. Crew is the auth owner unconditionally, so
-    the vault row is the only credential row.
+    row: it reads the same spec files. Crew is the auth owner, so the vault row is
+    the only credential row -- unless ``agent.kas_api_key_sign_in`` hands the
+    engine ``KIRO_API_KEY`` (``auth.bridge.api_key_sign_in_applies``), which the
+    owner row then names instead.
     """
     from kiro_crew.agent_sdk import backend_install, kas_bundle
+    from kiro_crew.agent_sdk.host_auth import for_terminal, kas_key_waits_note
 
     installed = kas_bundle.installed_bundle()  # type: ignore[misc]  # checked before kas_bundle
     if installed is None:
@@ -148,7 +153,7 @@ def _report_kas_bundle(issues: list[str], *, automatic: bool = False) -> None:
             print(f"  bundle:      ❌ {exc}")
             issues.append(f"Kiro Crew's KAS engine cannot run on this host: {exc}")
             return
-        # A failure (, engine guarantee): the gateway installs the pinned
+        # A failure, by the engine guarantee: the gateway installs the pinned
         # engine when it starts, so a missing one means that install failed.
         # Another version on disk is not "nothing installed": name what is there
         # and what this release needs, which is what a release whose pin moved
@@ -165,8 +170,11 @@ def _report_kas_bundle(issues: list[str], *, automatic: bool = False) -> None:
             issues.append(f"the KAS engine directory cannot be read: {exc}")
             _report_kas_bundle_spec_permissions(None, issues)
             return
-        # Whether the gateway can download the pin here, which decides the remedy.
-        downloads = automatic and backend_install._engine_installable_here()
+        # Whether the rows say the gateway will not install the pin, which decides
+        # the remedy: only on the automatic route, and only where
+        # `_engine_installable_here` says no (an engine build this host cannot
+        # run, or a version override in place of the release's pin).
+        will_not_install = automatic and not backend_install._engine_installable_here()
         if needed in on_disk:
             # A directory at the pin's name that does not read back as an engine:
             # an install refuses to overwrite it, so only --force replaces it.
@@ -182,7 +190,7 @@ def _report_kas_bundle(issues: list[str], *, automatic: bool = False) -> None:
             issues.append(
                 f"Kiro Crew's KAS engine {needed} is not installed and the gateway will "
                 f"not install it on this host; on disk: {', '.join(on_disk)}"
-                if automatic and not downloads
+                if will_not_install
                 else f"the KAS engine this release needs ({needed}) is not installed; "
                 f"on disk: {', '.join(on_disk)}"
             )
@@ -191,11 +199,11 @@ def _report_kas_bundle(issues: list[str], *, automatic: bool = False) -> None:
             issues.append(
                 "Kiro Crew's KAS engine is not installed and the gateway will not "
                 "install it on this host"
-                if automatic and not downloads
+                if will_not_install
                 else "the KAS engine this release needs is not installed"
             )
         if needed not in on_disk:
-            if automatic and not downloads:
+            if will_not_install:
                 print("               The gateway will not install it on this host. To try now:")
             else:
                 print("               The gateway installs it when it starts. To do it now:")
@@ -217,15 +225,31 @@ def _report_kas_bundle(issues: list[str], *, automatic: bool = False) -> None:
     print(f"  engine:      {installed.acp_server}")
     print(f"  node:        {installed.node_bin}")
     print(f"  spawn:       {' '.join(kas_bundle.bundle_spawn_argv(installed))}")
-    print("  auth owner:  Kiro Crew vault (the only owner on this route)")
     try:
-        from kiro_crew.auth.bridge import describe_vault_identity, vault_holds_identity
+        from kiro_crew.auth.bridge import (
+            api_key_sign_in_applies,
+            api_key_waits_on_sign_out,
+            describe_vault_identity,
+            vault_holds_identity,
+        )
 
+        key_signs_in = api_key_sign_in_applies(os.environ)
+        key_waits = api_key_waits_on_sign_out(os.environ)
         signed_in = vault_holds_identity()
         identity_line = describe_vault_identity()
     except Exception:
+        key_signs_in = False
+        key_waits = False
         signed_in = False
         identity_line = None
+    if key_signs_in:
+        print("  auth owner:  KIRO_API_KEY (agent.kas_api_key_sign_in; no Kiro Crew sign-in)")
+        _report_kas_bundle_spec_permissions(installed.version, issues)
+        return
+    print("  auth owner:  Kiro Crew vault (the only owner on this route)")
+    key_waits_note = kas_key_waits_note(quoted=True) if key_waits else ""
+    if key_waits_note:
+        print(f"               {key_waits_note}")
     if identity_line:
         print(f"  crew vault:  {identity_line}")
     # Ownership and health are separate facts: vault_holds_identity reads only
@@ -238,10 +262,10 @@ def _report_kas_bundle(issues: list[str], *, automatic: bool = False) -> None:
             "  crew vault:  ⚠️  signed in through Kiro Crew, but the sign-in may not be usable;"
             " see the line above"
         )
-        print(f"               {kas_bundle.KAS_BUNDLE_SIGN_IN_REMEDY}")
+        print(f"               {for_terminal(kas_bundle.KAS_BUNDLE_SIGN_IN_REMEDY)}")
     else:
         print("  crew vault:  ⚠️  not signed in; the first prompt will ask for a sign-in")
-        print(f"               {kas_bundle.KAS_BUNDLE_SIGN_IN_REMEDY}")
+        print(f"               {for_terminal(kas_bundle.KAS_BUNDLE_SIGN_IN_REMEDY)}")
     _report_kas_bundle_spec_permissions(installed.version, issues)
 
 
@@ -510,8 +534,8 @@ def _report_kas_spec_permissions(issues: list[str]) -> None:
         return
     shown = ".".join(str(part) for part in version)
     print(f"  auto-approve: ❌ withheld: this kiro-cli ({shown}) refuses the field")
-    print("               It validates specs with deny_unknown_fields, so writing " "`permissions`")
-    print("               would make the whole spec unreadable and drop every Kiro " "Crew MCP")
+    print("               It validates specs with deny_unknown_fields, so writing `permissions`")
+    print("               would make the whole spec unreadable and drop every Kiro Crew MCP")
     print(f"               server. Fix: update kiro-cli to {floor} or newer. If the spec")
     print("               already carries the block, `kirocrew setup --agent-only --clean`")
     print("               rebuilds it without the key.")

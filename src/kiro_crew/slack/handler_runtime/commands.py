@@ -50,9 +50,11 @@ if TYPE_CHECKING:
         _vc,
         agent_switch_target,
         bind_bot_memory,
+        bot_label,
         bots_text,
         build_timing_footer,
         canonical_key,
+        channel_handler,
         compact_unsupported_backend,
         compact_unsupported_reply,
         compaction_in_flight,
@@ -81,7 +83,6 @@ if TYPE_CHECKING:
         redact_credentials,
         redact_exfiltration_urls,
         resolve_bot_name,
-        resolve_channel_crew,
         run_config_write,
         safety_override,
         sel,
@@ -127,7 +128,6 @@ async def _handle_slash_command(
         "!bot": _bang_bot,
         "!conductor": _bang_conductor,
         "!project": _bang_project,
-        "!allowlist": _bang_allowlist,
         "!channel": _bang_channel,
         "!title": _bang_title,
         "!trust": _bang_trust,
@@ -148,7 +148,8 @@ async def _handle_slash_command(
     # Catch-all: unrecognized ! command — post error instead of falling through to LLM
     await slack.post_message(
         channel,
-        f"❌ Unknown command `{cmd}`. Type `/kirocrew help` for available commands.",
+        f"❌ Unknown command `{cmd}`. In a thread: `!stop`, `!bot`, `!trust`, `!title`, "
+        "`!queue`, `!steer`, `!compact`.",
         reply_ts,
     )
     return ""
@@ -166,7 +167,7 @@ async def _bang_trust(
     user_id: str,
     conversation_log: ConversationLog | None,
 ) -> str:
-    """Put this thread's session on Trust, or take it off (owner-only)."""
+    """Put this thread's session on Trust, or take it off (a shared user: own turns)."""
     from kiro_crew.slack import thread_trust
 
     # The session the thread's turns run on: a thread a dashboard chat was sent
@@ -183,6 +184,8 @@ async def _bang_trust(
         channel=channel,
         reply_ts=reply_ts,
         user=user_id,
+        shared=not is_owner(user_id),
+        sessions=sessions,
     )
     await slack.post_message(channel, reply, reply_ts)
     return ""
@@ -367,7 +370,13 @@ async def _bang_stop(
             return ""
         if (sessions.get_session_for_thread(reply_ts) or session_key) != _stop_target:
             return ""
-    note_user_stop(sessions, _stop_target)
+    from kiro_crew.messaging.queue_drain import entries_queued_by
+    from kiro_crew.slack.events import _entry_owner
+
+    # The caller's, not the thread's: every member of a thread queues and waits
+    # under its one session key, the way events.py's ``!stop`` scopes it.
+    _owner = _entry_owner(user_id, channel)
+    await note_user_stop(sessions, _stop_target, _owner)
     has_session = sessions.has_session(session_key)
     if not has_session:
         sel().log_tool_invocation(
@@ -402,21 +411,28 @@ async def _bang_stop(
     # its queue, which in a shared thread holds co-tenants' messages;
     # ``stop_turn`` parks them for the successor instead.
     _kw = {"force": True, "preserve_queue": True} if force_stop else {}
-    from kiro_crew.messaging.queue_drain import entries_queued_by
-    from kiro_crew.slack.events import _entry_owner
+    # Imported here: ``slack.events`` and ``slack.interactions`` import this module.
+    from kiro_crew.slack import interactions
+    from kiro_crew.slack.events import _queued_by, _unmark_dropped
 
-    # The caller's queued messages, not the thread's: every member of a thread
-    # queues under its one session key, the way events.py's ``!stop`` scopes it.
+    _orch = interactions._orch
+    owned_by = entries_queued_by(_owner)
+    # What the stop's own clear drops, read just before it, as the Stop buttons
+    # do: a dropped message never reaches _dispatch_queued, so its ⏳ comes off
+    # below. A forced stop drops nothing.
+    dropping = [] if force_stop or _orch is None else _queued_by(_orch, session_key, owned_by)
     # No stop hold here, unlike the buttons: this ``!stop`` itself runs as the
     # turn ``_route_message`` registered on the thread's bare key, and every
     # Slack drain reads that key as busy until this turn ends.
     outcome = await sessions.stop_turn(
         session_key,
-        owned_by=entries_queued_by(_entry_owner(user_id, channel)),
+        owned_by=owned_by,
         on_soft=_on_soft,
         on_hard=_on_hard,
         **_kw,
     )
+    if outcome != "compacting" and _orch is not None:
+        _unmark_dropped(_orch, dropping)
     # If stop_turn returned "idle" (no active turn), neither callback
     # fired — dismiss the stale "Stopping…" ephemeral explicitly.
     if outcome == "idle":
@@ -512,9 +528,11 @@ async def _bang_voice(
             await run_config_write(update_config_locked, config_path(), mutate=_apply)
         except (ConfigReadError, ConfigWriteRefused, OSError) as exc:
             logger.warning("Refusing to change global voice: %s", exc)
+            # A refusal tells the owner what to fix; a read or write error can name a host path.
+            why = str(exc) if isinstance(exc, ConfigWriteRefused) else "see the gateway log"
             await slack.post_message(
                 channel,
-                f"\u274c Voice global unchanged: the config was not saved ({exc}).",
+                f"\u274c Voice global unchanged: the config was not saved ({why}).",
                 reply_ts,
             )
             return ""
@@ -741,8 +759,11 @@ async def _bang_link_to_dashboard(
         )
         return ""
     from kiro_crew.slack.code_channels.binding import AnchorHandoffRefused
-    from kiro_crew.slack.interactions import _import_thread_to_slot
-    from kiro_crew.slack.interactions_options import ChannelAgentMismatchError, import_refusal
+    from kiro_crew.slack.interactions import (
+        ChannelAgentMismatchError,
+        _import_thread_to_slot,
+        import_refusal,
+    )
 
     try:
         slot = await _import_thread_to_slot(slack, _dashboard_state, channel, reply_ts)
@@ -974,7 +995,13 @@ async def _bang_thread_agent(
                     "reason": str(exc),
                 },
             )
-            await slack.post_message(channel, f"❌ {exc}", reply_ts)
+            await slack.post_message(
+                channel,
+                f"❌ {exc}\nIf this thread already has answers, send `!bot {resolved}` "
+                "as the first message of a new thread (in a channel, if this DM runs as "
+                "one conversation).",
+                reply_ts,
+            )
             return ""
     _thread_agents[session_key] = resolved
     if conversation_log:
@@ -997,9 +1024,10 @@ async def _bang_thread_agent(
     )
     await sessions.remove(session_key)
     if bot:
+        shown = await asyncio.to_thread(bot_label, resolved)
         await slack.post_message(
             channel,
-            f"🤖 This thread now runs as Bot *{resolved}*. `!bot off` to go back.",
+            f"🤖 This thread now runs as Bot *{shown}*.",
             reply_ts,
         )
     else:
@@ -1064,23 +1092,109 @@ async def _bang_bot(
     outlives a restart and beats the channel's pin. Open to any allowed user
     (the sender gate's allowed-user list).
     """
-    from kiro_crew.slack import conductor_thread
+    from kiro_crew.slack import bot_chat, conductor_thread
 
+    parts = cmd_text.split(maxsplit=1)
+    typed = parts[1].strip() if len(parts) > 1 else ""
+    # A thread joined to a Bot's own dashboard chat (``slack/bot_chat.py``) leaves it only
+    # on ``off``, and that command ends at the leave: nothing that can refuse runs after
+    # the unlink. Another Bot is refused until then, so the thread stays where it was.
+    joined = bot_chat.joined_bot_chat(_dashboard_state, reply_ts)
+    # A thread that joined a Bot's chat before its channel got a Channel Bot or Channel
+    # Conductor keeps that chat (``channel_handler.claim``), so its ``off`` still leaves.
+    leaves = (
+        joined is not None
+        and typed.lower() == "off"
+        and joined is not channel_handler.handler_slot(_dashboard_state, channel)
+    )
     # A Conductor thread keeps its conductor for good (the one Bot-versus-Conductor rule).
-    locked = conductor_thread.switch_refusal("!bot", channel, reply_ts, session_key)
+    locked = (
+        "" if leaves else conductor_thread.switch_refusal("!bot", channel, reply_ts, session_key)
+    )
     if locked:
         await slack.post_message(channel, locked, reply_ts)
         return ""
-    parts = cmd_text.split(maxsplit=1)
-    typed = parts[1].strip() if len(parts) > 1 else ""
+    incoming_keys = bot_chat.privacy_sources(_dashboard_state, joined, session_key)
+    if joined is not None:
+        # The transport routes a joined thread under the Bot chat's dashboard key; the
+        # thread's own memory record, reset and per-thread session live on its Slack key.
+        session_key = canonical_key(reply_ts)
+    # A flat DM (``slack.dm_single_session``) is one conversation keyed by the channel, and
+    # a join links one message's ts: there the per-thread path runs the whole DM as the Bot.
+    # A ``!temporary`` or ``!incognito`` thread stays off the Bot's saved chat the same way.
+    restricted = any(_is_slack_restricted(key) for key in (*incoming_keys, session_key))
+    plain = session_key == canonical_key(reply_ts) and not restricted
+    # The Bot's chat is the owner's dashboard session, with its own approval mode: only
+    # the owner links a thread to it or takes one out. Anyone else keeps the thread path.
+    chat_state = _dashboard_state if plain and is_owner(user_id) else None
+    if joined is not None and typed and not is_owner(user_id):
+        sel().log_api_access(
+            caller=user_id,
+            operation="slack.owner_command",
+            outcome="denied",
+            source="slack",
+            resources="!bot",
+            error="unauthorized sender",
+        )
+        await slack.post_message(channel, "⛔ Owner-only command.", reply_ts)
+        return ""
+    if joined is not None and typed:
+        # Named as the Bots page names it (``bot_label``), not by its config key.
+        shown = await asyncio.to_thread(bot_label, joined.agent)
+        if typed.lower() != "off":
+            target = await asyncio.to_thread(resolve_bot_name, typed)
+            notice = (
+                f"🤖 This thread already talks to Bot *{shown}*."
+                if target == joined.agent
+                else f"❌ This thread talks to Bot *{shown}* in its own chat."
+                " Send `!bot off` first, then `!bot <name>`."
+            )
+            await slack.post_message(channel, notice, reply_ts)
+            return ""
+        if not await bot_chat.preserve_privacy(
+            incoming_keys, session_key, user_id, channel, slack, sessions, reply_ts
+        ):
+            return ""
+        try:
+            await bot_chat.leave_bot_chat(_dashboard_state, reply_ts)
+        except Exception:
+            logger.warning(
+                "slack !bot: leaving %s's chat was not saved", joined.agent, exc_info=True
+            )
+            await slack.post_message(
+                channel,
+                f"❌ Could not save leaving Bot *{shown}*'s chat. Try `!bot off` again.",
+                reply_ts,
+            )
+            return ""
+        bot_chat.audit("bot_chat_leave", session_key, user_id, channel, agent=joined.agent)
+        own = _thread_agents.get(session_key, "")
+        still = (
+            f" It still runs as *{own}* on its own session; `!bot off` again stops that."
+            if own
+            else ""
+        )
+        await slack.post_message(
+            channel, f"👋 This thread left Bot *{shown}*'s chat.{still}", reply_ts
+        )
+        return ""
     if not typed:
         current = _thread_agents.get(session_key, "")
+        if joined is not None:
+            current = joined.agent
         on_bot = bool(current) and current in await asyncio.to_thread(crew_bots)
-        head = f"This thread runs as Bot *{current}*.\n" if on_bot else ""
+        head = (
+            f"This thread runs as Bot *{await asyncio.to_thread(bot_label, current)}*.\n"
+            if on_bot
+            else ""
+        )
         await slack.post_message(
             channel,
             f"{head}Crew Bots: {await asyncio.to_thread(bots_text)}\n"
-            "`!bot <name>` runs this thread as a Bot. `!bot off` goes back.",
+            "`!bot <name>` runs this thread as a Bot; if the thread already has answers, "
+            "send it as the first message of a new thread (in a channel, if this DM "
+            "runs as one conversation).\n"
+            "`!bot off` goes back, unless the Bot keeps its own memory.",
             reply_ts,
         )
         return ""
@@ -1122,10 +1236,26 @@ async def _bang_bot(
             conversation_log,
         )
     key = await asyncio.to_thread(resolve_bot_name, typed)
-    if key is None or await asyncio.to_thread(resolve_channel_crew, key) is None:
+    refused = await bot_chat.switch_refusal(
+        chat_state, key, typed, session_key, channel, reply_ts, user_id
+    )
+    if refused or key is None:
+        await slack.post_message(channel, refused, reply_ts)
+        return ""
+    # The Bot's own chat open on the dashboard takes the thread, as Discord's ``!bot``
+    # does: its turns and the workers they start show in that chat, and its replies
+    # come back here. With none open the thread runs as the Bot on its own session.
+    slot, refusal = await bot_chat.join_bot_chat(chat_state, key, channel, reply_ts)
+    if refusal:
+        await slack.post_message(channel, f"❌ {refusal}", reply_ts)
+        return ""
+    if slot is not None:
+        bot_chat.audit("bot_chat_join", session_key, user_id, channel, agent=key, slot=slot.key)
+        shown = await asyncio.to_thread(bot_label, key)
         await slack.post_message(
             channel,
-            f"❌ Unknown Bot `{typed}`. Crew Bots: {await asyncio.to_thread(bots_text)}",
+            f"🤖 This thread now talks to Bot *{shown}* in its own chat, so it shows on the"
+            " dashboard's Bots page too. `!bot off` to leave.",
             reply_ts,
         )
         return ""
@@ -1318,27 +1448,7 @@ async def _bang_project(
     return ""
 
 
-# ── !allowlist — multi-user access disabled ──
-async def _bang_allowlist(
-    cmd_text: str,
-    slack: SlackClientOps,
-    sessions: SessionManager,
-    channel: str,
-    reply_ts: str,
-    msg_ts: str,
-    session_key: str,
-    user_id: str,
-    conversation_log: ConversationLog | None,
-) -> str:
-    await slack.post_message(
-        channel,
-        "⛔ Multi-user access is disabled for security. Only the owner can use Kiro Crew via Slack.",
-        reply_ts,
-    )
-    return ""
-
-
-# ── !channel always|mention|observe|off / !channel agent <name> (owner-only) ──
+# ── !channel always|mention|observe|off / agent / bot / conductor (owner-only) ──
 async def _bang_channel(
     cmd_text: str,
     slack: SlackClientOps,
@@ -1367,71 +1477,30 @@ async def _bang_channel(
     if len(parts) == 1:
         cfg = KiroCrewConfig.load()
         ch_cfg = cfg.channel_config(channel)
-        agent_info = f", agent=*{ch_cfg.agent}*" if ch_cfg.agent else ""
-        await slack.post_message(
-            channel,
-            f"Channel `{channel}` activation: *{ch_cfg.activation}*{agent_info}\n"
-            f"Usage: `!channel always|mention|observe|off` or `!channel agent <name|off>`",
-            reply_ts,
-        )
+        line = f"{channel_handler.status_line(channel)} Channel activation: *{ch_cfg.activation}*."
+        await slack.post_message(channel, f"{line}\n{channel_handler.CHANNEL_USAGE}", reply_ts)
         return ""
 
     subcmd = parts[1].lower()
 
-    # !channel agent <name|off>
-    if subcmd == "agent":
-        if len(parts) < 3:
-            await slack.post_message(
-                channel, "Usage: `!channel agent <name>` or `!channel agent off`", reply_ts
-            )
-            return ""
-        # The name is the whole remainder, so a multi-word Bot display name stays whole.
-        agent_name = cmd_text.split(maxsplit=2)[2].strip()
-        if agent_name.lower() == "off":
-            agent_name = ""
-        else:
-            project = _thread_projects.get(session_key)
-
-            def _channel_agent(typed: str) -> str | None:
-                # A Bot key runs the channel as that Bot (channel_crew), so an exact key
-                # wins; a Bot named only by case or display name is matched last.
-                if typed in crew_bots():
-                    return typed
-                return _resolve_agent_name(typed, project) or resolve_bot_name(typed)
-
-            resolved = await asyncio.to_thread(_channel_agent, agent_name)
-            if not resolved:
-                names = await asyncio.to_thread(_list_all_agent_names)
-                bots = await asyncio.to_thread(bots_text)
-                await slack.post_message(
-                    channel,
-                    f"Unknown agent `{agent_name}`. Available: {names}. Crew Bots: {bots}",
-                    reply_ts,
-                )
-                return ""
-            agent_name = resolved
-        try:
-            await run_config_write(_persist_channel_config, channel, agent=agent_name)
-        except ValueError as e:
-            await slack.post_message(channel, f"❌ {e}", reply_ts)
-            return ""
-        _reload_orch_cfg()
-        sel().log_api_access(
-            caller=user_id,
-            operation="slack.channel_agent",
-            outcome="allowed",
-            source="slack",
-            resources=f"{channel}:{agent_name or 'default'}",
+    if subcmd == "bot":
+        return await channel_handler.set_bot(cmd_text, slack, channel, reply_ts, user_id, sessions)
+    if subcmd == "conductor":
+        return await channel_handler.set_conductor(
+            parts, slack, channel, reply_ts, msg_ts, session_key, user_id, sessions
         )
-        label = f"*{agent_name}*" if agent_name else "default"
-        await slack.post_message(channel, f"Agent for this channel: {label}", reply_ts)
-        return ""
+
+    if subcmd == "agent":
+        return await channel_handler.set_agent(
+            cmd_text, slack, channel, reply_ts, session_key, user_id
+        )
 
     # !channel always|mention|observe|off
     if subcmd not in _VALID_ACTIVATIONS:
         await slack.post_message(
             channel,
-            f"Invalid mode `{subcmd}`. Use: `always`, `mention`, `observe`, or `off`.",
+            f"Invalid mode `{subcmd}`. Use: `always`, `mention`, `observe`, or `off`.\n"
+            f"{channel_handler.CHANNEL_USAGE}",
             reply_ts,
         )
         return ""
@@ -1474,7 +1543,29 @@ async def _bang_title(
         title_text, _ = redact_credentials(title_text)
         await slack.set_thread_title(channel, session_key, title_text[:80])
         _mark_titled(session_key, "manual")
-        if conversation_log and not _is_slack_restricted(session_key):
+        renamed_live, restricted = False, _is_slack_restricted(session_key)
+        if not restricted:
+            # A live tab outranks the transcript (``handle_title_changed``). A thread a
+            # dashboard chat was sent to runs on that chat (``_bang_trust``), whose mode rules.
+            try:
+                from kiro_crew.dashboard.channel_slots import rename_channel_title_live
+                from kiro_crew.dashboard.handlers._shared import _probe_persisted_session
+                from kiro_crew.messaging.upload_gate import session_is_restricted
+
+                live_key = canonical_key(session_key)
+                owner = sessions.get_session_for_thread(reply_ts)
+                if isinstance(owner, str) and owner and owner != canonical_key(reply_ts):
+                    live_key = owner
+                restricted = await session_is_restricted(
+                    _dashboard_state, live_key, persisted_probe=_probe_persisted_session
+                )
+                if not restricted:
+                    renamed_live = await rename_channel_title_live(
+                        _dashboard_state, live_key, title_text[:80]
+                    )
+            except Exception:
+                logger.warning("could not rename the live slot for %s", session_key, exc_info=True)
+        if conversation_log and not renamed_live and not restricted:
             try:
                 await asyncio.to_thread(conversation_log.set_title, session_key, title_text[:80])
             except Exception:
@@ -1837,9 +1928,11 @@ async def _route_bang_command(
         # !stop, !title, !bot and !conductor are available to any allowed user; a
         # shared user who starts a Conductor thread is its opener, the one person
         # besides the owner it admits. !dashboard mints a full-dashboard link, so it
-        # stays the owner's.
+        # stays the owner's. !trust's handler gives a shared user their own turns only.
+        from kiro_crew.slack import shared_channel_agent
+
         _cmd_word = cmd_text.split()[0].lower()
-        if _cmd_word in ("!dashboard", "!stop", "!title", "!bot", "!conductor"):
+        if _cmd_word in ("!dashboard", "!stop", "!title", "!bot", "!conductor", "!trust"):
             if (is_owner(user_id) or is_allowed_user(user_id) or is_shared_user(user_id)) and not (
                 _cmd_word == "!dashboard" and is_shared_listed(user_id)
             ):
@@ -1867,6 +1960,17 @@ async def _route_bang_command(
                 )
                 await slack.post_message(channel, "⛔ Not authorized.", reply_ts)
                 return True
+        # A confirmed shared user's `!channel agent <Bot>|off` has its own handler.
+        # Every other !channel word stays the owner's and is refused below. No
+        # deprecation notice: the slash command that names is the owner's.
+        elif (
+            _cmd_word == "!channel"
+            and [word.lower() for word in cmd_text.split()[1:2]] == ["agent"]
+            and is_shared_user(user_id)
+        ):
+            reply = await shared_channel_agent.handle(cmd_text, channel, user_id)
+            await slack.post_message(channel, reply, reply_ts)
+            return True
         # All other ! commands are owner-only
         elif not is_owner(user_id):
             sel().log_api_access(
@@ -1877,7 +1981,7 @@ async def _route_bang_command(
                 resources=_cmd_word,
                 error="unauthorized sender",
             )
-            await slack.post_message(channel, "⛔ Owner-only command.", reply_ts)
+            await slack.post_message(channel, shared_channel_agent.OTHER_WORD_TEXT, reply_ts)
             return True
         else:
             reply = await _handle_slash_command(

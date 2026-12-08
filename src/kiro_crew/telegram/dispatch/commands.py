@@ -34,8 +34,13 @@ from kiro_crew.messaging.link import (
 )
 from kiro_crew.messaging.session_resume import ResumeReleaseError
 from kiro_crew.session_map import ConversationOwnershipConflict
+from kiro_crew.telegram.client import TELEGRAM_MAX_TEXT
 from kiro_crew.telegram.commands import parse_dashboard_argument
-from kiro_crew.telegram.renderer import md_to_telegram_html_safe
+from kiro_crew.telegram.renderer import (
+    _split_markdown_bounded,
+    _utf16_len,
+    md_to_telegram_html_safe,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.telegram.transport_dispatch import TelegramDispatcher
@@ -70,6 +75,7 @@ async def _handle_dashboard(
     from kiro_crew.dashboard.token_auth import (
         MAX_SESSION_TTL_SECS,
         generate_token,
+        owner_mint_extra,
         parse_duration,
     )
     from kiro_crew.dashboard.urls import dashboard_origin, parse_dashboard_url
@@ -88,7 +94,24 @@ async def _handle_dashboard(
         MAX_SESSION_TTL_SECS,
     )
     try:
-        token = generate_token(str(user_id), ttl_seconds=ttl_secs)
+        # The owner's own link carries the owner's dashboard session, as the
+        # owner's Slack link does: the sender must be the id the owner named as
+        # theirs (``telegram.owner_user_id``, the KIROCREW_OWNER_ID of this
+        # channel), read live so a removed owner stops at once. Being the only
+        # allow-listed id is NOT that proof: an operator may allow-list one
+        # other person. The subject is the one the dashboard's owner gate admits
+        # (its owner id, else ``local-app``), so the link needs the dashboard
+        # attached. Every other link stays under the sender's own id, which the
+        # owner's chat refuses.
+        owner_id = self._live_cfg().telegram.owner_user_id
+        state = getattr(self, "dashboard_state", None)
+        if state is not None and type(owner_id) is int and owner_id > 0 and user_id == owner_id:
+            from kiro_crew.shared_crew.owner import DEFAULT_OWNER_SUBJECT
+
+            subject = str(getattr(state, "owner_id", "") or "") or DEFAULT_OWNER_SUBJECT
+            token = generate_token(subject, ttl_seconds=ttl_secs, extra=owner_mint_extra())
+        else:
+            token = generate_token(str(user_id), ttl_seconds=ttl_secs)
         origin = dashboard_origin(self.cfg.dashboard.url)
         if not origin:
             # No configured dashboard.url: fall back to the local port
@@ -140,13 +163,14 @@ async def _handle_yolo(
     The ladder, its replies, the off-loop mutators and the SEL row live in
     :func:`~kiro_crew.messaging.commands.run_yolo_command`. Reachable only by
     an allow-listed Telegram user, because ``transport.receive`` is
-    deny-by-default and owner-only before dispatch ever runs, which is why
-    the user id is trustworthy as the audited caller.
+    deny-by-default before dispatch ever runs, which is why the user id is
+    trustworthy as the audited caller; only the owner (``_is_owner``) changes it.
     """
     reply = await run_yolo_command(
         arg,
         source="telegram",
         caller=str(user_id),
+        caller_is_owner=self._is_owner(user_id),
         phrasing=YOLO_PHRASING_PLAIN,
     )
     await self._reply(chat_id, reply, thread=thread)
@@ -348,13 +372,33 @@ async def _reply_markdown(
     the translator would rejoin the halves into one rendered key.
     ``md_to_telegram_html_safe`` redacts against the rendered form first;
     off-loop because that scan is the expensive half.
+
+    A list reply (``/cron list``, ``/spawn list``) can render past one message,
+    and the client's cap would cut its tail, dropping the last rows unseen. So a
+    render over the cap is split by rendered length, as
+    ``TelegramTransport.send_markdown`` does, graded with the composed redactor,
+    and each part is sent rendered, in order, into the same Topic. A refused part
+    stops the rest.
     """
-    return await self._reply(
-        chat_id,
-        await asyncio.to_thread(md_to_telegram_html_safe, text),
-        thread=thread,
-        parse_mode="HTML",
-    )
+    html_text = await asyncio.to_thread(md_to_telegram_html_safe, text)
+    if _utf16_len(html_text) > TELEGRAM_MAX_TEXT:
+        from kiro_crew.platform.context import redact_via_context
+
+        parts = await asyncio.to_thread(
+            _split_markdown_bounded, text, TELEGRAM_MAX_TEXT, redact_via_context
+        )
+        if len(parts) > 1:
+            sent: int | None = None
+            for part in parts:
+                sent = await self._reply_markdown(chat_id, part, thread=thread)
+                if sent is None:
+                    return None
+            return sent
+        if parts:
+            # A part the splitter cannot cut smaller has still been through the
+            # composed redactor, so that part, not the first render, goes out.
+            html_text = await asyncio.to_thread(md_to_telegram_html_safe, parts[0])
+    return await self._reply(chat_id, html_text, thread=thread, parse_mode="HTML")
 
 
 async def _handle_link(

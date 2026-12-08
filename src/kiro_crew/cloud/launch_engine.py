@@ -10,15 +10,18 @@ logic: ``preflight`` reuses ``iam.reachability_check``, ``provision`` reuses
 The one read of its own is best-effort progress: given ``on_progress``,
 ``provision`` polls ``ec2.list_stack_events`` (the call the CLI wizard streams)
 on a daemon thread while ``ec2.deploy`` blocks, and reports which sub-step the
-stack is in. The poll never fails, slows or outlives the provision call.
+stack is in. The poll never fails, slows or outlives the provision call. A second
+daemon thread ends that blocked deploy once the launch is cancelled.
 """
 
 from __future__ import annotations
 
 import logging
+import subprocess
 import threading
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
+from kiro_crew import platform_compat
 from kiro_crew.cloud import connect as connect_mod
 from kiro_crew.cloud import ec2, iam, instance_types, login, sizes
 from kiro_crew.cloud.aws import AWSError
@@ -30,15 +33,52 @@ logger = logging.getLogger(__name__)
 # block up to ~60 s, so a tighter interval would buy nothing.
 _PROGRESS_POLL_S = 12.0
 
+# How often a provision checks for a cancel while ``aws cloudformation deploy`` waits.
+_CANCEL_POLL_S = 1.0
+
 #: The provision sub-steps, reported through ``provision(on_progress=...)``. The
 #: stack events cannot tell the on-box install from the crew starting, so there
 #: is no third one.
 SUBSTEP_CREATING = "Creating the instance…"
 SUBSTEP_INSTALLING = "Installing Kiro Crew on the instance…"
 
-# Matches login.wait_until_logged_in's own default budget (30 × ~5s ≈ 150s), but
-# spent one attempt at a time so cancellation is observed between attempts.
+# Matches login.wait_until_logged_in's own default budget (30 checks, none started
+# after login.SIGNIN_WAIT_SECONDS), but spent one attempt at a time so cancellation is
+# observed between attempts; the last attempt's check and 5 s pause can end past it.
 _SIGNIN_ATTEMPTS = 30
+
+
+def _end_deploy_on_cancel(
+    cancelled: Callable[[], bool],
+) -> tuple[Callable[[subprocess.Popen[Any]], None], Callable[[], None]]:
+    """Return ``ec2.deploy``'s ``proc_sink`` and the stop function of a cancel watch.
+
+    ``aws cloudformation deploy`` blocks until the stack is healthy, minutes after
+    the owner cancelled, and the launch acts on a cancel only once ``provision``
+    returns. Once *cancelled* answers True, the watch ends the processes under the
+    deploy, each pinned to its start identity, and then the deploy itself: the
+    sandbox launcher forks the CLI, and that child holds the pipes ``run_aws``
+    reads until they close. The deploy then fails at once, so the launch's cancel
+    path deletes the stack while AWS is still creating it.
+    """
+    procs: list[subprocess.Popen[Any]] = []
+    stop = threading.Event()
+
+    def watch() -> None:
+        while not stop.wait(_CANCEL_POLL_S):
+            proc = procs[-1] if procs else None
+            if proc is None or proc.poll() is not None or not cancelled():
+                continue
+            # Listed before the launcher dies: its children would lose the link to it.
+            tree = reversed(platform_compat.process_descendants(proc.pid))
+            platform_compat.terminate_pids_pinned(
+                [(pid, platform_compat.get_process_start_id(pid) or "") for pid in tree]
+            )
+            proc.kill()
+            return
+
+    threading.Thread(target=watch, name="launch-deploy-cancel", daemon=True).start()
+    return procs.append, stop.set
 
 
 class _RealSigninHandle:
@@ -108,6 +148,7 @@ class _RealSigninHandle:
             # wait_until_logged_in() with its default 30 attempts would ignore
             # cancellation for up to ~150s, leaving the UI showing "cancelling"
             # while the job keeps waiting on a device code nobody will approve.
+            deadline = login._now() + login.SIGNIN_WAIT_SECONDS
             for _ in range(_SIGNIN_ATTEMPTS):
                 if cancel.is_set():
                     return False
@@ -115,6 +156,8 @@ class _RealSigninHandle:
                     self._iid, self._profile, self._region, attempts=1, target=self._target
                 ):
                     return True
+                if login._now() >= deadline:
+                    return False
             return False
         except Exception:  # noqa: BLE001 - see below
             # Deliberately broad, not just AWSError: these helpers shell out to the
@@ -248,6 +291,10 @@ class RealLaunchEngine:
             else sizes.get_tier(size_key)
         )
         halt = _start_progress_poller(tag, profile, region, on_progress) if on_progress else None
+        sink: Optional[Callable[[subprocess.Popen[Any]], None]] = None
+        unwatch: Optional[Callable[[], None]] = None
+        if cancelled is not None:
+            sink, unwatch = _end_deploy_on_cancel(cancelled)
         # No dashboard_port override: the stack binds its own DashboardPort
         # default. A crew once needed a bespoke port here because the tunnel
         # forced local_port == remote_port and hard-failed on a busy one; the
@@ -262,11 +309,46 @@ class RealLaunchEngine:
                 subnet_id=subnet_id,
                 on_network_fallback=on_network_fallback,
                 cancelled=cancelled,
+                proc_sink=sink,
             )
         finally:
+            if unwatch is not None:
+                unwatch()
             if halt is not None:
                 halt()
         return result.instance_id
+
+    def resume_provision(
+        self,
+        *,
+        tag: str,
+        profile: str,
+        region: str,
+        on_progress: Optional[Callable[[str], None]] = None,
+    ) -> str:
+        """The instance of the stack a launch stopped by a gateway restart had started.
+
+        Never creates a stack: the restart may have come before, during or after the
+        create, and a second stack for one launch bills twice. A stack AWS is still
+        creating is waited on; one that is not complete with an instance after that
+        raises, so the launch fails and its rollback runs as for any failed provision.
+        """
+        halt = _start_progress_poller(tag, profile, region, on_progress) if on_progress else None
+        try:
+            stack = ec2.describe(tag, profile, region)
+            if stack.get("stack_status") == "CREATE_IN_PROGRESS":
+                ec2.wait_for_create(tag, profile, region)
+                stack = ec2.describe(tag, profile, region)
+        finally:
+            if halt is not None:
+                halt()
+        status = stack.get("stack_status") or "not found"
+        if status not in ec2._COMPLETE_STATES or not stack.get("instance_id"):
+            raise AWSError(
+                f"Kiro Crew restarted during this setup, and the stack {ec2.stack_name(tag)} "
+                f"did not finish creating ({status})."
+            )
+        return str(stack["instance_id"])
 
     def begin_signin(
         self,

@@ -24,6 +24,7 @@ from kiro_crew.messaging.session_resume import (
     session_title_of,
 )
 from kiro_crew.messaging.split import split_markdown_safe
+from kiro_crew.search_fold import fold_text
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 
@@ -146,7 +147,7 @@ def _picker_components(nonce: str, choices: tuple[SessionChoice, ...]) -> list[d
             {
                 "type": 2,
                 "style": 2,
-                "label": f"{index + 1}. {choice.title}"[:80],
+                "label": f"{index + 1}. {choice.label}"[:80],
                 "custom_id": f"s:{nonce}:{index}",
             }
         )
@@ -503,13 +504,13 @@ class DiscordSessionResume:
         state = self.dashboard_state
         if state is None:
             return ()
-        wanted = " ".join(query.casefold().split())
+        wanted = " ".join(fold_text(query).split())
         found: list[SessionChoice] = []
         for slot in list(cast("DashboardState", state)._slots.values()):
             if not is_member_thread(slot):
                 continue
             label = " ".join(str(slot.display_title or slot.agent or "").split())
-            if wanted and wanted not in f"{label} {slot.agent}".casefold():
+            if wanted and wanted not in fold_text(f"{label} {slot.agent}"):
                 continue
             found.append(
                 SessionChoice(slot_history_key(slot), _safe_discord_text(label, TITLE_LIMIT))

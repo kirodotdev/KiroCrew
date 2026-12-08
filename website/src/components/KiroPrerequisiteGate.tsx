@@ -22,6 +22,7 @@ import {
 import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, KIRO_HARNESS_BACKENDS, acpBackendName, acpProbeConfirmsUse, agentChoiceSaved, configuredAcpBackend, setupMarkerErrorBody, setupMarkerErrorMessage } from '../api/acpBackend'
 import { clearCachedModels } from '../providers/adapters/acp'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
+import { LINUX_SANDBOX_GUIDE_URL } from '../utils/docsLink'
 import { Btn, Card, SendBtn } from './ui'
 import ErrorNotice from './ErrorNotice'
 import KasLoginGate from './KasLoginGate'
@@ -200,9 +201,7 @@ function SetupStatusError({
 // Docs section that explains every user-namespace denial mechanism and the
 // AppArmor profile `service install` writes. Linked from the gate so the screen
 // is a starting point rather than a dead end (issue #1660).
-const SANDBOX_DOCS_URL =
-  'https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/install.md' +
-  '#linux-the-agent-sandbox-and-unprivileged-user-namespaces'
+const SANDBOX_DOCS_URL = LINUX_SANDBOX_GUIDE_URL
 
 /**
  * The remedy for one `sandbox_remedy` token.
@@ -237,6 +236,7 @@ function remedySteps(remedy: string): React.ReactNode {
         <ul className="mt-2 list-none space-y-3">
           <li className="text-sm leading-relaxed text-muted">
             {i18nT('components.kiroPrerequisiteGate.remedy_apparmor_service_install')}
+            <p className="mt-2">{i18nT('components.kiroPrerequisiteGate.sandbox_fix_needs_administrator')}</p>
             <CopyCommand>
               <code>kirocrew service install</code>
             </CopyCommand>
@@ -250,6 +250,22 @@ function remedySteps(remedy: string): React.ReactNode {
             {i18nT('components.kiroPrerequisiteGate.remedy_max_user_namespaces')}
             <CopyCommand>
               <code>sudo sysctl -w user.max_user_namespaces=15000</code>
+            </CopyCommand>
+          </li>
+        </ul>
+      )
+    case 'userns_cap_zero':
+      // The probe read the cap as 0, so the fix is certain: raise it now, and
+      // persist it so a reboot does not put the host back at 0.
+      return (
+        <ul className="mt-2 list-none space-y-3">
+          <li className="text-sm leading-relaxed text-muted">
+            {i18nT('components.kiroPrerequisiteGate.remedy_userns_cap_zero')}
+            <CopyCommand>
+              <code>sudo sysctl -w user.max_user_namespaces=15000</code>
+            </CopyCommand>
+            <CopyCommand>
+              <code>{"echo 'user.max_user_namespaces=15000' | sudo tee /etc/sysctl.d/99-userns.conf"}</code>
             </CopyCommand>
           </li>
         </ul>
@@ -380,8 +396,14 @@ function SandboxUnavailable({
   // Those two mechanisms therefore override the body. The other tokens leave
   // it alone — for them the host genuinely offers no usable namespace, and
   // their remedy step carries the specifics.
-  const body =
-    failureKind === 'transient'
+  //
+  // A cap the probe read as 0 wins for every kind: the ENOSPC verdict stays
+  // transient (never cached), but its cause is certain, so neither the
+  // temporary-limit body nor the generic no-sandbox one describes it.
+  const capZero = remedy === 'userns_cap_zero'
+  const body = capZero
+    ? i18nT('components.kiroPrerequisiteGate.userns_cap_zero_body')
+    : failureKind === 'transient'
       ? i18nT('components.kiroPrerequisiteGate.the_check_hit_a_temporary_limit_and_was_not_cach')
       : failureKind === 'foreign_sandbox'
         ? i18nT('components.kiroPrerequisiteGate.another_sandbox_already_confines_kiro_crew_so_it')
@@ -391,8 +413,9 @@ function SandboxUnavailable({
             ? i18nT('components.kiroPrerequisiteGate.this_container_grants_namespaces_but_refuses_mount')
             : i18nT('components.kiroPrerequisiteGate.this_host_provides_no_os_level_sandbox_so_kiro_c')
   // A momentary failure that clears on retry should not be dressed in the same
-  // alarm red as a host-level verdict — the body immediately walks that back.
-  const transient = failureKind === 'transient'
+  // alarm red as a host-level verdict — the body immediately walks that back. A
+  // disabled cap is a host-level verdict whatever the kind, so it is not one.
+  const transient = failureKind === 'transient' && !capZero
   const tone = transient ? 'bg-accent-subtle text-accent' : 'bg-danger/10 text-danger-text'
   const eyebrowTone = transient ? 'text-accent' : 'text-danger'
   return (
@@ -416,13 +439,18 @@ function SandboxUnavailable({
         <h1 className="mt-2 text-3xl font-bold tracking-tight text-text-strong">
           {i18nT('components.kiroPrerequisiteGate.the_agent_sandbox_could_not_be_started')}
         </h1>
-        <p className="mt-3 max-w-lg text-sm leading-relaxed text-muted">{body}</p>
+        <ErrorNotice
+          className="mt-3 max-w-lg text-left"
+          message={body}
+          testId="kiro-gate-sandbox-body"
+          noHandoffReason="this gate stands between the user and the chat the hand-off would open, and the agent sandbox is what failed to start, so every agent spawn on this host is refused and that chat could not run"
+        />
         {/* A foreign outer sandbox means this host is fine, so host remedies
             there would be advice to break a working setup. A transient failure
             still shows one when the probe named a mechanism: the cap case is
             reported transient forever, so suppressing it here was the difference
             between a fixable host and a dead end. */}
-        {(failureKind === 'no_backend' || (transient && remedy)) && (
+        {(failureKind === 'no_backend' || (transient && remedy) || capZero) && (
           <SandboxRemedy remedy={remedy} transient={transient} />
         )}
         {failureKind === 'no_backend' && workloadPod && (
@@ -894,6 +922,7 @@ function OtherCodingAgents({
                     reason={configuredReason}
                     name={acpBackendName(configuredProbe)}
                     probe={configuredProbe}
+                    sandboxRemedy={status.sandbox_remedy}
                   />
                   {configuredRecheckable && (
                     <>
@@ -1002,7 +1031,7 @@ function OtherCodingAgents({
                       {selected && shown && (
                         <>
                           {shownReason ? (
-                            <AgentNotReadyDetail reason={shownReason} name={name} probe={shown} workloadPodNoSandbox={!podHint && workloadPodNoSandbox(status, shown.id)} />
+                            <AgentNotReadyDetail reason={shownReason} name={name} probe={shown} workloadPodNoSandbox={!podHint && workloadPodNoSandbox(status, shown.id)} sandboxRemedy={status.sandbox_remedy} />
                           ) : (
                             <p className="text-[13px] leading-relaxed text-text">
                               {i18nT('components.kiroPrerequisiteGate.agent_ready_to_use', { name })}

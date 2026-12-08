@@ -10,16 +10,17 @@ import { useShellSlot } from '../../../hooks/useShellSlot'
 import { isTouchDevice } from '../../../utils/isTouchDevice'
 import { safeAreaLeft, registerDrawerTargets, animateDrawer, takeOverDrawer, useDrawerSwipe } from '../../../hooks/useDrawerSwipe'
 import { requestFolderReveal, openActivityPanel, openActivityToTab } from '../../../store/chatSlice'
-import { openClosedSession } from '../../../lib/openClosedSession'
+import { openClosedSession, noLaterPick } from '../../../lib/openClosedSession'
 import { api } from '../../../api/client'
 import type { useChatPageResourcesController } from '../useChatPageResourcesController'
 import { openPanelView } from '../../../hooks/usePanelTabs'
 import type { ClosedSessionActions, SidebarFolderActions } from '../../../components/markdown/contexts'
 import { useAppSelector } from '../../../store'
+import { slotRowByKey } from '../../../store/slotIndex'
 import { PREVIEW_EXPAND_EVENT } from '../../../components/WebPreviewPanel'
 import { useHoverIntent } from '../../../hooks/useHoverIntent'
 import { shouldMountSidePanel, isSidePanelHidden } from '../sidePanelMount'
-import { foldersForSessionList } from '../../../utils/mateFolders'
+import { foldersForListedKey, listedFoldersKey } from '../../../utils/mateFolders'
 
 /**
  * Strip of screen the mobile sessions drawer deliberately leaves uncovered, so a
@@ -262,6 +263,8 @@ export function useSessionsDrawer({
   // A link to a CLOSED session: probe that one key (`GET /api/sessions/{key}/meta`),
   // and resume it the way the sidebar's Older-sessions row does (#9915). Only
   // consulted while the open roster is wired, so offline it is off as well.
+  const pickStore = useStore<RootState>()
+  const chipClickRef = useRef(0)
   const closedSessionActions = useMemo<ClosedSessionActions>(() => ({
     // Background: a failure leaves the text plain and says nothing, since the
     // reader did not ask for anything yet.
@@ -273,20 +276,30 @@ export function useSessionsDrawer({
     },
     // The click: ask again, because the session may have been deleted since
     // the chip appeared. A failed check is said by the chip itself, inline at
-    // the spot clicked, with a retry (`ClosedSessionNotice`).
-    open: session => openClosedSession(session, dispatch, showActionError),
-  }), [dispatch, showActionError])
+    // the spot clicked, with a retry (`ClosedSessionNotice`). A create, fork,
+    // resume or switch started while the check runs owns the pane: the click
+    // then ends quietly (`superseded`), and so does an earlier chip click once
+    // another chip is clicked, which no store field records before its check.
+    open: session => {
+      const click = ++chipClickRef.current
+      const noLater = noLaterPick(pickStore.getState)
+      return openClosedSession(session, dispatch, showActionError, () => click === chipClickRef.current && noLater())
+    },
+  }), [dispatch, showActionError, pickStore])
   // A chip reveals a Sessions-list row, so it names only folders that list draws:
-  // a Bot's home leaves it while none of its sessions is listed there.
+  // a Bot's home leaves it while none of its sessions is listed there. Keyed on
+  // the folders the listed sessions sit in, not on the list: every row write
+  // gives the list a new identity, and every inline code chip reads this value.
+  const listedFolders = useMemo(() => listedFoldersKey(personSlots), [personSlots])
   const sidebarFolderActions = useMemo<SidebarFolderActions>(() => ({
-    folders: foldersForSessionList(chatFolders, personSlots),
+    folders: foldersForListedKey(chatFolders, listedFolders),
     onFolderReveal: embedMode === 'chat' ? undefined : (folderId: string) => {
       sidebarAutoHidden.current = null
       if (isMobile) openSidebar()
       else if (!sidebarPinned) setSidebarPinned(true)
       dispatch(requestFolderReveal(folderId))
     },
-  }), [chatFolders, personSlots, dispatch, embedMode, isMobile, openSidebar, sidebarPinned, setSidebarPinned, sidebarAutoHidden])
+  }), [chatFolders, listedFolders, dispatch, embedMode, isMobile, openSidebar, sidebarPinned, setSidebarPinned, sidebarAutoHidden])
   /** Mount the panel for a drag in progress. Deliberately NOT `openSidebar`:
    *  that one runs the settle to the rest position, which would race the finger
    *  for the same value and pull the panel out from under it. The gesture has
@@ -659,7 +672,7 @@ export function useSessionsDrawer({
   const workerAutoHidden = useRef<boolean | null>(null)
   // Only a worker the person's list leaves out hides the list (`openingHidesSessionList`,
   // inert while the list rule is): a worker picked from the list never closes it.
-  const viewingWorker = useAppSelector(state => openingHidesSessionList(activeSlot ? state.dashboard.slots.find(row => row.key === activeSlot) : undefined, state.dashboard.slots))
+  const viewingWorker = useAppSelector(state => openingHidesSessionList(activeSlot ? slotRowByKey(state.dashboard.slots, activeSlot) : undefined, state.dashboard.slots))
   useEffect(() => {
     if (viewingWorker) {
       // Entering a worker hides the list only on a desktop page with the preview

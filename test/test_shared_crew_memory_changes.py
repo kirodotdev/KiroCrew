@@ -388,7 +388,9 @@ def test_a_writer_label_does_not_shrink_the_rule_capacity(tmp_path):
     store = _store(tmp_path)
     try:
         stamp = memory_changes.writer_stamp(BOB)
-        assert store.write_lesson("x" * 900, "knowledge", written_by=stamp)
+        # Past a new lesson's length cap, so through the legacy import, the writer
+        # that still reaches the store's byte ceiling.
+        assert store.write_lesson("x" * 900, "knowledge", source="migration", written_by=stamp)
     finally:
         store.close()
 
@@ -437,6 +439,21 @@ def test_a_crew_with_only_its_operator_is_personal(monkeypatch):
     observed = MagicMock(principal=BOB)
     monkeypatch.setattr(people, "registry", lambda: MagicMock(snapshot=lambda: [observed]))
     assert memory_changes.crew_is_shared(MagicMock(owner_id=""), operator) is True
+
+
+def test_a_team_crew_on_the_relay_is_shared_before_any_teammate_is_seen(monkeypatch):
+    from kiro_crew.dashboard.kiro_relay.caller import CrewKind
+    from kiro_crew.relay_client import provider as relay_provider
+    from kiro_crew.shared_crew import access, people
+    from kiro_crew.shared_crew.identity import local_operator_principal
+
+    monkeypatch.setattr(access, "setup_paths_dict", lambda: {})
+    monkeypatch.setattr(people, "registry", lambda: MagicMock(snapshot=lambda: []))
+    operator = local_operator_principal("owner")
+    for kind, shared in ((CrewKind.PERSONAL, False), (CrewKind.TEAM, True)):
+        ingress = MagicMock(binding=MagicMock(crew_kind=kind))
+        monkeypatch.setattr(relay_provider, "gateway_ingress", lambda ingress=ingress: ingress)
+        assert memory_changes.crew_is_shared(MagicMock(owner_id=""), operator) is shared
 
 
 @pytest.mark.asyncio

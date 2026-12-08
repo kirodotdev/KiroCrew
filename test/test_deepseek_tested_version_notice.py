@@ -41,7 +41,7 @@ def test_outside_the_tested_release_warns_with_version_range_and_fix(version):
     assert f"npm i -g {deepseek_mod.DEEPSEEK_DSH_NPM_PKG}@{DEEPSEEK_DSH_TESTED_VERSION}" in issue
 
 
-@pytest.mark.parametrize("version", ["0.2.0-rc.2", "0.2.0", "0.2.5", "", "unknown", None])
+@pytest.mark.parametrize("version", ["0.2.2-rc.5", "0.2.0", "0.2.5", "", "unknown", None])
 def test_a_tested_or_unreadable_version_is_silent(version):
     assert untested_version_issue(DEEPSEEK, version) == ""
 

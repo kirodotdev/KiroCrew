@@ -6,8 +6,10 @@ For project skills and what kiro-cli shares, see [Where Skills, Steering and Age
 
 ## How Skills Work
 
-- **Always-on skills**: `always: true` injects full content into every eligible session. A project's own always-on skills share a smaller project budget; one that does not fit is left out and listed in the session with a pointer to read it instead.
+- **Always-on skills**: `always: true` injects full content into every eligible session. A project's own always-on skills share a smaller project budget (24,750 characters unless `skills.project_always_budget_chars` sets another); one that does not fit is left out and listed in the session with a pointer to read it instead.
 - **On-demand skills**: the session starts with a summary; the agent can load the full file when it applies.
+- **The startup index has a limit.** The summary names each on-demand skill with its description inside a character allowance: 24,750 characters (`_SKILLS_CAP` in `context_assembly/budget.py`) unless `skills.index_budget_chars` sets another. It is its own allowance rather than a share of the memory budget, so a large library costs memory nothing. Past it, the highest-ranked skills keep their rows and the index says how many skills it lists of how many; the rest stay reachable through `skill_search` and `$skillname`, but are not triggered by description. **Customize → Skills → Context budget** shows the same "N of M skills listed at session start". To keep a skill injected whatever the count, pin it with `always: true`.
+- **Setting the two allowances.** `kirocrew config set skills.index_budget_chars 60000` lists more skills at session start; `skills.project_always_budget_chars` does the same for a project's always-on bodies, but each body is still read up to 24,750 bytes, so a larger one is left out at any value. `0` (the default) keeps 24,750. Each value is clamped to 5% of the session's model window in characters (four per token: 200,000 on a 1M window, 40,000 on 200K), and the clamp is never below 24,750. An organization sets both for a fleet with the security policy's top-level `skill_budgets` object (`{"skill_budgets": {"index_budget_chars": 60000, "project_always_budget_chars": 40000}}`), which wins over each host's config; a profile cannot carry it. **Customize → Skills → Context budget** shows each value in use and whether it comes from the default, the config or the policy.
 - **Triggered skills**: when `skills.max_triggered` is positive, matching positive triggers inject the skill; the default is `0`, which disables per-turn trigger matching.
 
 ## Auto-generated skills
@@ -79,6 +81,35 @@ Instructions, examples, and reference material that the agent reads when this sk
 other encoding (for example UTF-16 from PowerShell) is skipped, with one log
 warning naming the file. Re-save it as UTF-8 to load it.
 
+## Inspecting Skills from the CLI
+
+Two read-only commands show pending candidates and the live catalog:
+
+```bash
+kirocrew skills list                         # pending candidates (default)
+kirocrew skills list --live                  # active skills
+kirocrew skills list --all --json            # both sets as JSON
+kirocrew skills show <slug>                  # body, metadata, validation status
+```
+
+Neither command changes anything. Approve or dismiss a candidate in **Skills → Pending review**
+in the dashboard.
+
+Skill-derived output is redacted, stripped of terminal escapes, and redacted again, so a
+credential split by an invisible character is still hidden. This includes pending slugs and live
+keys: an identifier that looks like a secret is redacted rather than printed. Each `SKILL.md` and
+helper-script line starts with `| ` so candidate text cannot imitate the validation section, and a
+line too long for one terminal line continues on lines that start with `|+ ` instead of being cut.
+`list` prints at most 500 rows per section and counts the rest. A cold live-catalog read
+waits up to 30 seconds for discovery to finish. If it is still incomplete, text output says
+to start or keep the gateway running and retry; JSON reports `live_status: building` and
+`live_retry: start_or_keep_the_gateway_running_then_retry` instead of reporting no live skills.
+
+`show` uses the dashboard's own bounded detail read and prints a candidate whole or not at all: a
+candidate holding a link, a hard link, an oversized file or text that is not UTF-8 exits
+`candidate_unreadable` with nothing printed. The validation block is the loader's fail-closed
+verdict; if it cannot be computed, the output says `status: unavailable` instead of a clean result.
+
 ## Creating Skills
 
 ### Via Dashboard
@@ -92,6 +123,12 @@ Ask Kiro Crew: "Create a skill called X that does Y"
 ### Manually
 
 Create `~/.kiro/crew/skills/my-skill/SKILL.md` with frontmatter and content.
+
+## Audit Pending and Live Skills
+
+**Find overlapping skills** on the Skills page compares pending candidates and live skills pairwise (at most 400 skills, pending first, and 2,000 matching pairs) and reports what overlaps. A package-owned builtin is never paired with another live skill, because neither side can be merged. Clusters are labeled **duplicate** at 0.85 similarity, **subsumed** when a live description covers at least 85% of a candidate's description words or contains its trigger set, and **overlapping** at 0.5 similarity when human judgment is still needed. Each pending candidate also lists its related live skills, one per line; selecting one opens the audit for that pair.
+
+The audit only reports. It never stages, approves, dismisses or edits a skill, so acting on a result stays with the existing **Approve** and **Dismiss** buttons and the skill editor. The comparison is deterministic and local: it caps untrusted descriptions and triggers before comparing, reports how many skills and relationships it left out, and uses description and trigger word overlap without an LLM call. An update candidate is not reported against the skill it updates, and skills of a disabled app are left out, as on the Skills page.
 
 ## Built-in Skills
 

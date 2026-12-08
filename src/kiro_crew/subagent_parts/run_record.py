@@ -43,6 +43,12 @@ CREW_OWN_TOOLS = "Crew's own tools (its MCP servers, spawn_run and cron_add amon
 #: fact without the remedy, since the parent is a model and the remedy is the person's.
 CREW_TOOLS_WITHHELD_NOTE = f"ran without {CREW_OWN_TOOLS} because {{reason}}."
 
+#: Watchdog provenance is advisory: earlier tool calls may already have taken effect.
+STALE_TURN_END_NOTE = (
+    "stopped producing output for {idle_secs:.0f} seconds, so the watchdog ended the turn. "
+    "Any file or step still in progress may be incomplete; verify the artifact."
+)
+
 
 class _BareStateView(MutableMapping[str, Any]):
     """Live ``{toolCallId: ToolCallState}`` view over an :class:`InFlightToolTracker`.
@@ -438,6 +444,9 @@ class SubagentInfo:
     # first, which is the run's ``failed``, not ``reaped``.
     _deadline_ending: bool = False
     streaming_text: str = ""
+    # The run's reasoning so far, stream-redacted and bounded
+    # (``cap_streaming_text``); shown in its live status read, never the result.
+    streaming_thinking: str = ""
     elapsed: float = 0.0
     # Deadline captured when execution starts (``0`` until then). A config
     # reload changes the manager default for future runs only; it never
@@ -513,6 +522,11 @@ class SubagentInfo:
     include_memory: bool = True
     include_lessons: bool = True
     include_project: bool = True
+    # True when ``agent.subagent_memory`` is ``shadow`` and the model's spawn left
+    # memory unset: the run keeps memory and logs what ``withhold`` would drop.
+    # Carried like the triple above so a queued or retried run still measures.
+    # Not persisted: a run recovered after a restart keeps memory but logs nothing.
+    memory_shadow: bool = False
     # The parent's folder steering directories, resolved when each run of this
     # child starts (``SubagentManager._parent_steering_dirs``) and handed to
     # ``build_message`` so the child follows the guides its parent follows. Kept
@@ -598,6 +612,11 @@ class SubagentInfo:
     # wall-clock step or a respawned process never settles a warming row.
     _first_stream_mono: float | None = None
     _first_stream_generation: int = -1
+    # The adaptive controller's id for the timed-out ``session/new`` this execution's
+    # session start failed with (``AcpSessionStartTimeout.start_sample``), or 0. Set by
+    # ``acquire_session`` when the start fails and reset by ``_run_inner`` for every
+    # execution, so the run's failure counts once with that start.
+    _timed_out_start_sample: int = 0
     # ``runtime_global`` frames this execution received while still in
     # startup; named in the startup reap's error. Reset with the marker.
     _startup_cotenant_frames: int = 0
@@ -632,6 +651,16 @@ class SubagentInfo:
     # True while ``_start_price_gb`` is the SHARED price: the one row a
     # dedicated launch must top up first (``_ensure_dedicated_start_priced``).
     _start_priced_shared: bool = False
+    # True when admission predicted the run shares its parent's runtime
+    # (``_sharing_plan``), whatever the memory floor: the start neither waited on
+    # nor stamped the spawn stagger, and it counts toward its KAS parent's shared
+    # places until it reserves its own or falls back to a dedicated process.
+    _admitted_shared: bool = False
+    # True for a shared start that counts in the in-startup population before
+    # its run sets ``_exec_started``: one the gate hands straight to its run, or
+    # one an approval release hands on. A start parked at the approval prompt is
+    # not counted until the pump releases it.
+    _startup_before_exec: bool = False
     # True while this row waits its turn for the dedicated top-up's re-check;
     # the row holding the turn does not count waiters queued behind it.
     _topup_waiting: bool = False
@@ -668,6 +697,10 @@ class SubagentInfo:
     # on the _shared_provider directly.
     _session_sharing: bool = False
     _shared_provider: Any = None  # AcpSessionProvider when _session_sharing=True
+    # A place held on a KAS parent's process from the moment the run decides to
+    # share, before its session exists (``_kas_shared_slot_taken``); cleared when
+    # the run falls back to a dedicated process.
+    _shared_slot_reserved: bool = False
     # True when the run inherited a remote session environment: its cost samples
     # go to the ``@remote`` bucket.
     _remote_workspace: bool = False
@@ -687,7 +720,16 @@ class SubagentInfo:
     # One re-run on a fresh runtime after a live backend lost this run's
     # session; a second loss is terminal.
     _session_not_found_retry_used: bool = False
+    # The runtime ``agent.acp_failover`` trigger (``usage_limit`` / ``auth``) that
+    # handed this run to a ``backend_failover`` respawn, and the refused
+    # attempt's error text, kept for the failure the respawn records when no
+    # chain member can start. ``""`` when no runtime hop is in flight.
+    _failover_verdict: str = ""
+    _failover_detail: str = ""
     _force_dedicated: bool = False
+    # Why the last sharing check said no ("" when it said yes), for the run's
+    # placement log line (``run_start._should_use_session_sharing_impl``).
+    _placement_reason: str = ""
     # The run's completed-ending CLAIM, a one-shot token like ``_finalized``:
     # taken synchronously by a whole answer (a successful complete event,
     # post-processed into ``result``) when no stop got there first (``done``,
@@ -810,6 +852,7 @@ class SubagentInfo:
     # ended, not only whether ``error`` is set. Empty until the run completes.
     stop_reason: str = ""
     stop_class: str = ""
+    stale_idle_secs: float | None = None
     # True when the delivered ``result`` is a PARTIAL: text streamed before a
     # non-success completion (stall, cancel, error). The parent must not read
     # it as a finished answer.
@@ -848,6 +891,32 @@ class SubagentInfo:
         """The note on this run's result when its session had no Crew tools, else ``""``."""
         reason = self.crew_tools_withheld
         return CREW_TOOLS_WITHHELD_NOTE.format(reason=reason) if reason else ""
+
+    @property
+    def stale_turn_end_note(self) -> str:
+        """Keep watchdog provenance beside the result, outside its truncation cap."""
+        if self.stale_idle_secs is None:
+            return ""
+        return STALE_TURN_END_NOTE.format(idle_secs=self.stale_idle_secs)
+
+    @staticmethod
+    def stale_turn_end_note_from_state(state: dict) -> str:
+        """The same note from a run's ``state.json``, for a run the registry does not hold.
+
+        ``state.json`` is agent-writable, so only a finite, non-negative number counts.
+        """
+        import math
+
+        stale = state.get("stale_idle_secs")
+        if not isinstance(stale, (int, float)) or isinstance(stale, bool):
+            return ""
+        try:
+            idle = float(stale)  # a JSON integer can be too large for a float
+        except OverflowError:
+            return ""
+        if math.isfinite(idle) and idle >= 0:
+            return STALE_TURN_END_NOTE.format(idle_secs=idle)
+        return ""
 
     @property
     def served_model_unverified(self) -> bool:

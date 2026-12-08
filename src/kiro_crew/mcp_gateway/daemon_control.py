@@ -52,7 +52,7 @@ _DAEMON_ARGV_MARKER = "kiro_crew.mcp_gateway.gatewayd"
 
 #: Every way one probe can end. ``ok`` decoded a pong and ``absent`` found
 #: nothing listening; every other value is a probe that could not verify the
-#: daemon either way, so it is never reported as absence.
+#: daemon either way, so Doctor never reports it as absence.
 PROBE_OK = "ok"
 PROBE_ABSENT = "absent"
 PROBE_CONNECT_TIMEOUT = "connect_timeout"
@@ -76,6 +76,12 @@ PROBE_OUTCOMES = frozenset(
         PROBE_NOT_PONG,
         PROBE_INVALID_CONTEXT,
     }
+)
+#: The endpoint failed the connect, timed out, or lost the connection before a
+#: reply, so a daemon may still be running there: a stop reports these. An answer
+#: the probe could not trust still reads as ``absent`` to a stop.
+_UNREACHABLE_OUTCOMES = frozenset(
+    {PROBE_CONNECT_TIMEOUT, PROBE_CONNECT_ERROR, PROBE_RESPONSE_TIMEOUT, PROBE_CONNECTION_LOST}
 )
 
 
@@ -108,14 +114,12 @@ def _ping(socket_path: Path) -> Optional[dict[str, Any]]:
     """Blocking ping; the decoded pong or None on any failure.
 
     ``None`` means "no daemon answered on this endpoint", on BOTH platforms, and
-    that equivalence is a requirement rather than an accident. Neither caller has
-    a way to render an inconclusive probe: ``kirocrew doctor`` prints "not
-    running" and :func:`stop_daemon` returns ``"absent"`` and signals nothing, so
-    a platform that cannot ask the question reports a running daemon as gone and
-    leaves it for the replacement gateway to adopt across a code change. Both
-    platforms therefore ask it for real, and everything below
-    :func:`stop_daemon`'s gate -- the handle-pinned kill, the WMI command-line
-    check -- is reachable on each.
+    that equivalence is a requirement rather than an accident. A reader of ``None``
+    cannot tell an inconclusive probe from absence, so a platform that cannot ask
+    the question reports a running daemon as gone and leaves it for the
+    replacement gateway to adopt across a code change. Both platforms therefore
+    ask it for real, and everything below :func:`stop_daemon`'s gate -- the
+    handle-pinned kill, the WMI command-line check -- is reachable on each.
 
     The round trip is ONE client, ``transport.connect``, driven through
     :func:`asyncio.run` because this module is synchronous and the CLI has no
@@ -129,7 +133,8 @@ def _ping(socket_path: Path) -> Optional[dict[str, Any]]:
     would get to choose the process an operator kills.
 
     :func:`_ping_detailed` carries the same probe with its outcome kept, for the
-    one reader that can render an inconclusive answer (Doctor).
+    readers that can render an inconclusive answer (Doctor and
+    :func:`stop_daemon`).
     """
     return _ping_detailed(socket_path)[1]
 
@@ -401,10 +406,12 @@ def stop_daemon(
     """SIGTERM the daemon on *socket_path* and wait for it to release the lock.
 
     Returns one of ``"stopped"`` (it was there and is gone), ``"absent"`` (no
-    daemon answered), ``"unverified"`` (a daemon answered but named a pid whose
-    command line is not gatewayd's -- nothing signalled), ``"denied"`` (the
-    signal was refused), or ``"draining"`` (signalled, but the lock was still
-    held when the wait ran out; the daemon finishes on its own).
+    daemon answered), ``"unreachable"`` (the probe could not reach the endpoint,
+    so a daemon may still be running -- nothing signalled), ``"unverified"`` (a
+    daemon answered but named a pid whose command line is not gatewayd's --
+    nothing signalled), ``"denied"`` (the signal was refused), or ``"draining"``
+    (signalled, but the lock was still held when the wait ran out; the daemon
+    finishes on its own).
 
     SIGTERM, never SIGKILL: on POSIX the daemon's handler runs
     ``pool.shutdown_all()``, which is what takes the pooled MCP backends down
@@ -412,9 +419,18 @@ def stop_daemon(
     once the daemon is gone its backend record is reaped here instead.
     """
     path = Path(socket_path) if socket_path else configured_socket_path()
-    info = describe_daemon(path)
+    probe = describe_daemon_detailed(path)
+    info = probe.info
     if info is None:
-        return "absent"
+        if probe.outcome not in _UNREACHABLE_OUTCOMES:
+            return "absent"
+        logger.warning(
+            "mcp-gateway: could not reach the daemon on %s (%s); it is not verified "
+            "absent, so nothing was signalled",
+            path,
+            probe.outcome,
+        )
+        return "unreachable"
     if not _is_daemon_process(info.pid):
         logger.warning(
             "mcp-gateway: the daemon on %s reports pid %d but that process is not "
@@ -452,8 +468,8 @@ def stop_daemon(
     while time.monotonic() < deadline:
         if transport.singleton_lock_free(path) and not platform_compat.pid_exists(info.pid):
             if platform_compat.IS_WINDOWS:
-                # No loop is running here: describe_daemon's asyncio.run ping
-                # above returns None inside one, and this function then
+                # No loop is running here: describe_daemon_detailed's asyncio.run
+                # ping above decodes no pong inside one, and this function then
                 # returned "absent".
                 asyncio.run(
                     backend_record.reap(

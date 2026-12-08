@@ -54,7 +54,7 @@ const mintReplyId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now().to
 const USER_BUBBLE = 'bg-card border border-border px-3.5 py-1.5 rounded-2xl max-w-[85%]'
 
 /** The crewmate's column beside its avatar: author line, then bubble. The
- *  bubble spans the column it sits in, and this panel has no Content Width
+ *  bubble grows to the column it sits in, and this panel has no Content Width
  *  clamp, so the column carries the thread's reading measure: 72ch at the
  *  bubble's 13px. */
 const MATE_COLUMN = 'min-w-0 flex-1 flex flex-col items-start max-w-[72ch] text-[13px]'

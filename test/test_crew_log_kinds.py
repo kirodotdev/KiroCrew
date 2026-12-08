@@ -56,7 +56,7 @@ SRC_MATRIX: tuple[tuple[str, bool, bool], ...] = (
     ("dashboard", True, False),
     ("patrol", True, False),
     ("crew:qa", True, False),
-    ("app:radar", True, False),
+    ("app:radar", True, True),
     ("session:s-7f3a", False, False),
 )
 
@@ -144,11 +144,15 @@ def test_an_app_guest_is_confined_to_its_own_type_namespace():
         assert _code(exc) == lg.CODE_NAMESPACE_VIOLATION
 
 
-def test_an_app_guest_is_refused_by_a_session_log():
+def test_an_app_guest_writes_only_its_own_namespace_into_a_session_log():
+    # The chat-slot crew-log seam's entries: an app's own facts beside the turns of a
+    # slot it owns, and nothing that reads as one of the session's own.
     session = _session()
-    with pytest.raises(CrewLogError) as exc:
-        session.append("app:radar/scan", {}, src="app:radar")
-    assert _code(exc) == lg.CODE_BAD_SRC
+    assert session.append("app:radar/scan", {}, src="app:radar").type == "app:radar/scan"
+    for borrowed in ("turn/started", "ledger/recorded", "app:other/scan"):
+        with pytest.raises(CrewLogError) as exc:
+            session.append(borrowed, {}, src="app:radar")
+        assert _code(exc) == lg.CODE_NAMESPACE_VIOLATION
 
 
 def test_a_type_never_carries_the_writers_identity():

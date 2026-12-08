@@ -1060,8 +1060,8 @@ def refuse_linked_parent(path: Path | str) -> None:
 
     ``atomic_write(restrict_to_owner=True)`` applies this automatically, and
     that chokepoint is where the guard normally lives. A secret writer that
-    must stage its temp OUTSIDE the target's parent (md-notebook's masked
-    top-level staging directory) cannot route through ``atomic_write`` itself, so it
+    must stage its temp OUTSIDE the target's parent (a masked staging
+    directory beside the target's) cannot route through ``atomic_write`` itself, so it
     calls this on the same paths its ``mkdir``/``mkstemp``/``replace`` will
     walk — BEFORE the mkdirs, which follow a planted link and would build the
     tree under its target. Raises ``OSError`` on refusal, like the private
@@ -1650,11 +1650,10 @@ def _stage_temp(
         fd, open_fd = -1, fd
         os.close(open_fd)
     except BaseException:
-        # BaseException, not Exception. Three of the hand-rolled writers this
-        # helper replaces already cleaned up under ``except BaseException``:
-        # ``webhooks.write_json_atomic`` and both md_notebook temp writers. So
-        # catching only ``Exception`` would leave a temp file behind on Ctrl-C
-        # where the original removed it.
+        # BaseException, not Exception. Hand-rolled writers this helper
+        # replaced (``webhooks.write_json_atomic`` among them) already cleaned
+        # up under ``except BaseException``, so catching only ``Exception``
+        # would leave a temp file behind on Ctrl-C where the original removed it.
         #
         # Propagation is unchanged: the exception is re-raised untouched, so
         # KeyboardInterrupt and SystemExit still reach the caller. A close of
@@ -1670,7 +1669,13 @@ def _stage_temp(
     return tmp
 
 
-def stage_replacement(path: Path | str, content: str | bytes, *, mode: int | None = None) -> str:
+def stage_replacement(
+    path: Path | str,
+    content: str | bytes,
+    *,
+    mode: int | None = None,
+    on_staged: Callable[[int], None] | None = None,
+) -> str:
     """Write *content* to a new, synced temp file beside *path*; return its name.
 
     The staging half of ``atomic_write(path, content, fsync=True)`` on its default
@@ -1681,15 +1686,27 @@ def stage_replacement(path: Path | str, content: str | bytes, *, mode: int | Non
     :func:`publish_replacement` or :func:`discard_replacement`, always one of them.
     On any failure here, the close included, the temp file is removed and the
     error raised. An explicit *mode* wins over the default, as in ``atomic_write``.
+    *on_staged* gets the open descriptor after *content* is written and may
+    append more bytes; the one ``fsync`` runs after it.
     """
     path = Path(path)
     in_data_home = is_owner_only_target(path)
     if mode is None:
         mode = OWNER_ONLY_FILE_MODE if in_data_home else _get_default_mode()
+    then_sync: Callable[[int], None] | None = None
+    if on_staged is not None:
+        extend = on_staged
+
+        def extend_then_sync(fd: int) -> None:
+            extend(fd)
+            os.fsync(fd)
+
+        then_sync = extend_then_sync
     return _stage_temp(
         path,
         content,
-        fsync=True,
+        fsync=on_staged is None,
+        on_staged=then_sync,
         mode=mode,
         newline=None,
         in_data_home=in_data_home,

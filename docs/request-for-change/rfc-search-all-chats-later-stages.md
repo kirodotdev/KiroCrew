@@ -1,12 +1,12 @@
 ---
 title: Search all chats, later stages -- message links, matches by meaning, tool output
-status: draft
+status: partial
 author: RohanK6
 created: 2026-11-24
-last-audited: 2026-11-24
-audited-at: 50fe0f6cf2
-doc-pr: null
-implementation-prs: []
+last-audited: 2026-12-04
+audited-at: 32187cf1c0
+doc-pr: 42015
+implementation-prs: [47299]
 tracking-issues: [38023]
 supersedes: []
 superseded-by: []
@@ -14,12 +14,15 @@ superseded-by: []
 
 # RFC: Search all chats, later stages
 
-**Status:** draft. This is a proposal for the team to accept, change or reject.
+**Status:** accepted on 2026-11-25 by maintainer bolichen97's sign-off on
+[#42015](https://github.com/kirodotdev/KiroCrew/pull/42015#pullrequestreview-6063857145)
+("Bolin accepts this RFC as written"). Stage A (copy a link to a hit) is
+built; stages B and C are not.
 On 2026-11-16 KiroCrewCaptain wrote on
 [#38023](https://github.com/kirodotdev/KiroCrew/issues/38023) that the deferred
 stages are not on the current plan and that a design goes through this
-request-for-change process. Nothing here is built, and no implementation PR
-opens until a maintainer records a decision in this document. Every main-side
+request-for-change process. That decision is now recorded in
+[§13](#13-decision); only stage A is built. Every main-side
 reference was read at `50fe0f6cf2`.
 
 Credit: stages 1 and 2 of Search all chats shipped in
@@ -34,8 +37,8 @@ were parked in #38023. The cost review of archive search on
 ## 1. Summary
 
 Search all chats (⌘⇧F / Ctrl+Shift+F) finds the messages that match across
-every chat and jumps to the one the person picks. Three things it does not do
-yet, in the order this document proposes them:
+every chat and jumps to the one the person picks. Three things it did not do
+when this document was written, in the order this document proposes them:
 
 - **Stage A, message links (the concrete first stage):** copy a link to a hit
   from the result list, the same link a chat message's "Copy link to message"
@@ -57,7 +60,7 @@ Each stage can be accepted, changed or dropped without the others.
 | The route | `GET /api/sessions/search/messages` (`dashboard/handlers/sessions_parts/message_search.py`) | Ranks chats with `search_sessions`, then reads each ranked chat's paging corpus (`read_messages_chained_full`) and lists the `user` and `assistant` messages whose string `content` matches (`message_hits`). Each hit is `{index, role, ts?, mid?, snippet}`; at most `MAX_HITS_PER_SESSION` (5) excerpts per chat and `MAX_SESSIONS` (50) chats. |
 | Message links | `website/src/utils/shareUrl.ts` (`buildShareableUrl`, `copySessionLink`) | Builds `/chat/<slug>?sid=<key>&msg=<ts>[&mid=<mid>]`. Used by a message's "Copy link to message" (`AssistantMessage.tsx`, `UserMessage.tsx`, without `mid`) and by the pinned messages panel (`PinnedMessagesPanel.tsx`, with `mid`). `resolveMsgIndex` prefers `mid` and falls back to `ts`. |
 | A link to a closed chat | `pages/chat/useChatPageSessionController.ts` (`sidClosed`, `resumeSidClosed`) | A `?sid=` naming a chat that is not open shows a notice with a Resume action instead of opening it. |
-| Search by meaning | [rfc-session-semantic-search.md](rfc-session-semantic-search.md), status `partial` | Phase 2 (the chunk store, behind `session.semantic_search`, default off) is on main. Phase 3, the vector leg `search_sessions` reads, is not; it is open as [#39791](https://github.com/kirodotdev/KiroCrew/pull/39791). A chunk records `message_index`, its message's position among the texts `_iter_message_texts` yields. |
+| Search by meaning | [rfc-session-semantic-search.md](rfc-session-semantic-search.md), status `partial` | Phase 2 (the chunk store, behind `session.semantic_search`, default off) is on main. Phase 3's backend half, the vector leg `search_sessions` reads (`history_vectors_search.py`), is on main as [#44678](https://github.com/kirodotdev/KiroCrew/pull/44678): with the flag on, each session row carries `match` (`text` or `meaning`). A chunk records `message_index`, its message's position among the texts `_iter_message_texts` yields. |
 | Searchable text | `SessionCatalogProjection._iter_message_texts` (`history_search.py`) | The non-empty string `content` of every row except the metadata header and a host-sandbox refusal row. The fold, the snippet, the SQLite index row (`history_index.py`) and the chunk store all read it. `message_hits` then keeps `user` and `assistant` rows only, so a `tool` row's text can rank a chat but is never listed as a hit. |
 | Attachments | a user row's `meta.files` | The names of the files a turn attached. Their contents are not in the transcript. |
 
@@ -228,4 +231,7 @@ under the lock beyond the rebuild itself, and no retention change.
 
 ## 13. Decision
 
-No decision recorded yet.
+Accepted as written on 2026-11-25 by maintainer bolichen97 in his
+[review of #42015](https://github.com/kirodotdev/KiroCrew/pull/42015#pullrequestreview-6063857145)
+("Bolin accepts this RFC as written"). Implementation PRs may now open
+against this design.

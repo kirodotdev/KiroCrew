@@ -77,8 +77,8 @@ describe('mobile nav drawer (left) — compositor pairing', () => {
     // gated on the drawer being open — both halves pinned here.
     const scrim = app.slice(app.indexOf('data-testid="nav-backdrop"') - 400, app.indexOf('data-testid="nav-backdrop"') + 400)
     expect(scrim).toContain('aria-hidden="true"')
-    const esc = app.slice(app.indexOf("mobileNavPhase !== 'open'") - 200, app.indexOf("mobileNavPhase !== 'open'") + 400)
-    expect(esc).toContain("e.key === 'Escape'")
+    // The Escape answers through the Escape stack (#25202).
+    const esc = app.slice(app.indexOf("useEscapeLayer(isMobile && mobileNavPhase === 'open'"), app.indexOf("useEscapeLayer(isMobile && mobileNavPhase === 'open'") + 600)
     expect(esc).toContain('closeMobileNavDrawer()')
   })
 })
@@ -309,8 +309,8 @@ describe('a panel with a gesture is bound LIVE to its offset', () => {  // The d
   })
 
   it('withholds the claim exactly where the page binds nothing', () => {
-    // An embedded ChatPage renders INSIDE the shell (artifact companion, Papyrus
-    // co-author, app SDK panel) at full width on mobile, and both of its own
+    // An embedded ChatPage renders INSIDE the shell (artifact companion, app SDK
+    // panel) at full width on mobile, and both of its own
     // instances are gated on `!embedded`. A claim there suppressed the nav swipe
     // while owning nothing — a dead gesture on the whole screen, and a direct
     // defeat of the fail-open default, since the one page that declares was

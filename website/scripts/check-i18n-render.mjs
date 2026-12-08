@@ -68,16 +68,18 @@
  * Exit codes: 0 clean · 1 regression · 2 cannot run (build missing, no browser,
  * pseudolocale not active).
  */
-import { readFileSync, writeFileSync, existsSync, rmSync, mkdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { spawnSync, execFileSync } from 'node:child_process'
 import { join } from 'node:path'
-import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { serveDist } from './lib/serve-dist.mjs'
 import { stubDashboardApi, logPageProblems, json } from './lib/stub-dashboard-api.mjs'
-import { SURFACES, LOCALES, VIEWPORTS, FIXTURE_DETAIL_APP, FIXTURE_DETAIL_DESCRIPTION, partitionBaseSurfaces } from './lib/i18n-surfaces.mjs'
+import { SURFACES, LOCALES, VIEWPORTS, FIXTURE_DETAIL_APP, FIXTURE_DETAIL_DESCRIPTION, partitionBaseSurfaces, expandBaseUrls } from './lib/i18n-surfaces.mjs'
 import { browserBundle } from './lib/render-scan.mjs'
-import { baseUiAutoArgs, linkNodeModulesView } from './lib/base-node-modules.mjs'
+import { treeUiAutoArgs, linkNodeModulesView } from './lib/base-node-modules.mjs'
+import { exportBaseTree } from './lib/export-base-tree.mjs'
+import { makeRunDir } from './lib/run-dirs.mjs'
+import { registerTempDir, exitIfChildSignalled } from './lib/temp-dirs.mjs'
 import {
   SETTLE_POLL_MS,
   SETTLE_TIMEOUT_MS,
@@ -348,6 +350,9 @@ const FIXTURE_OVERRIDES = async (language, path, route) => {
   if (path === '/api/agents' || path === '/api/chat/agents') {
     return done([{ name: '0001', source: 'builtin' }])
   }
+  // The global Memory page mounts every tab: these two page on `retired` and `events`.
+  if (path === '/api/memory/retired') return done({ retired: [] })
+  if (path === '/api/memory/events') return done({ events: [] })
   if (path === '/api/memory/stores') {
     return done({
       active: 'default',
@@ -377,6 +382,32 @@ const FIXTURE_OVERRIDES = async (language, path, route) => {
     return done({ builtins: [], user_added: [], policy_pinned: [] })
   }
   if (path === '/api/security/posture') return done({ posture: {} })
+  // Kiro account is the first Settings tab, so every Settings address paints it
+  // for a frame before its own tab (or a moved page's forward) takes over, and
+  // its panel reads `sources.kiro_cli.email` with no guard. The `[]` fallback
+  // throws there whenever the read lands before the panel unmounts. This is the
+  // `KasLoginSources` shape (src/api/client/onboarding.ts) for nothing stored.
+  // Chat > Sessions holds the title instructions field, which reads this
+  // `TitlePrompt` shape (src/api/client/chat.ts); the `[]` fallback has no
+  // `default_instructions` and the field throws on it.
+  if (path === '/api/chat/title-prompt') {
+    return done({
+      default_instructions: '0003',
+      max_chars: 500,
+      prompts: [{ before: '0004', after: '0005' }],
+    })
+  }
+  if (path === '/api/kas-login/sources') {
+    return done({
+      active: 'none',
+      kiro_crew: { stored: false },
+      kiro_cli: { stored: false },
+      name_pending: false,
+      name_unreadable: false,
+      same_account: null,
+      can_use_kiro_cli: false,
+    })
+  }
   // The speech-to-text panel's model rows and its download line come from here.
   // The fallback `{}` renders neither, so the surface would be scanned without the
   // model names, the byte units and the availability sentence that are most of its
@@ -412,38 +443,17 @@ const FIXTURE_OVERRIDES = async (language, path, route) => {
   // BUILTIN APP COLLECTION SHAPES. `handleBootRoute`'s fallback answers an
   // unknown path with `[]` (or `{}` for a config-ish name), and for most app
   // endpoints that is fine — the panel renders its empty state, which is exactly
-  // the copy we want scanned. These two crash on it instead, and a crash is not a
-  // finding: React's error boundary swaps the panel for its own English message,
+  // the copy we want scanned. A panel that crashes on it instead is the trouble: a
+  // crash is not a finding: React's error boundary swaps the panel for its own English message,
   // the scan counts that message, and the surface's number stops describing the
   // product. `check-i18n-render.mjs` turns any page error into exit 2 for that
   // reason, so a new app surface that dies here needs its shape declared, not the
   // surface dropped.
   //
-  // file-explorer: `FileExplorerPage` guards with `if (treeData?.entries)` and
-  // then calls `.forEach`. Against the `[]` fallback that guard PASSES —
-  // `[].entries` is `Array.prototype.entries`, a truthy function — and the
-  // `.forEach` on it throws. The guard is only sound against an object.
-  if (path.startsWith('/apps/file-explorer/api/')) {
-    if (path.startsWith('/apps/file-explorer/api/health')) {
-      return done({ allowedRoots: ['/0003'] })
-    }
-    if (path.startsWith('/apps/file-explorer/api/search')) return done({ results: [] })
-    if (path.startsWith('/apps/file-explorer/api/git-status')) return done(null)
-    return done({ entries: [] })
-  }
-  // code-review-sage: `settings.models.map` / `nsData.namespaces.map` read arrays
-  // straight off the response with no optional chaining.
-  if (path.startsWith('/api/apps/code-review-sage/settings')) {
-    return done({ settings: {}, models: [], efforts: [], namespaces: [] })
-  }
-  if (path.startsWith('/api/apps/code-review-sage/namespaces')) {
-    return done({ namespaces: [], active: [] })
-  }
-  if (path.startsWith('/api/apps/code-review-sage/runs')) return done({ runs: [] })
-  // Two more panels read nested collections off a config payload with no optional
+  // Two panels read nested collections off a config payload with no optional
   // chaining, so the `{}` an objectish path falls back to is not enough:
   // `KiroCrewCfgTab` does `Object.entries(cfg.agents)` and `VoicePanel`'s provider
-  // row does `Object.keys` on its own config. Same class as the two apps above.
+  // row does `Object.keys` on its own config. Same class as the app above.
   if (path === '/api/config/kirocrew') {
     return done({
       agents: {}, workspaces: {}, memory_stores: {}, session: {}, memory: {},
@@ -497,8 +507,8 @@ const FIXTURE_OVERRIDES = async (language, path, route) => {
     return done({ apps: [], serverPlatform: { os: 'linux', arch: 'x64' } })
   }
   if (path === '/api/apps/registries') return done({ registries: [] })
-  // Exact ids, not a `/api/apps/` prefix: a prefix arm here would shadow the
-  // per-app sub-paths declared above (`/api/apps/code-review-sage/settings`).
+  // Exact ids, not a `/api/apps/` prefix: a prefix arm here would also answer an
+  // app's own sub-paths (`/api/apps/<name>/settings`) with its installed record.
   for (const app of FIXTURE_APPS) {
     if (path === `/api/apps/${app.name}`) return done(app)
   }
@@ -507,16 +517,21 @@ const FIXTURE_OVERRIDES = async (language, path, route) => {
 }
 
 /**
- * Run a DEV-mode vite build and return only whether it worked.
+ * Run a DEV-mode vite build of one tree and return only whether it worked.
  *
  * Output is CAPTURED, not inherited: vite prints a line per emitted asset, and this
  * gate runs two builds, so inheriting would bury the actual findings under ~200 lines
  * of asset table in the CI log. On failure the tail is printed, which is the only time
  * any of it is useful.
+ *
+ * The tree's own auto stamp manifest is written first, here rather than by each
+ * caller, so no build this gate runs can compile against a manifest cut from other
+ * text (see `writeTreeUiAuto`). `scratchDir` receives the generator's index.
  */
-function runViteDevBuild(cwd, outDir, label) {
+function runViteDevBuild(cwd, outDir, label, scratchDir) {
   const vite = fileURLToPath(new URL('../node_modules/vite/bin/vite.js', import.meta.url))
   if (!existsSync(vite)) die(`cannot find vite at ${vite}; run \`npm ci\` in website/ first.`)
+  writeTreeUiAuto(cwd, scratchDir, label)
   const started = Date.now()
   const res = spawnSync(
     process.execPath,
@@ -533,7 +548,8 @@ function runViteDevBuild(cwd, outDir, label) {
   )
   if (res.status !== 0) {
     out(`${res.stdout || ''}\n${res.stderr || ''}`.trim().split('\n').slice(-25).join('\n'))
-    die(`[${label}] vite build failed (exit ${res.status})`)
+    exitIfChildSignalled(res)
+    die(`[${label}] vite build failed (exit ${res.status ?? res.signal})`)
   }
   out(`[i18n-render] [${label}] built in ${((Date.now() - started) / 1000).toFixed(0)}s`)
 }
@@ -549,7 +565,9 @@ function runViteDevBuild(cwd, outDir, label) {
  * the same Windows ENOENT trap `check-source-strings.mjs` hit with `npx`.
  */
 function buildDevBundle(outDir) {
-  runViteDevBuild(fileURLToPath(new URL('..', import.meta.url)), outDir, 'HEAD')
+  const scratch = makeRunDir('i18n-render-head')
+  registerTempDir(scratch)
+  runViteDevBuild(fileURLToPath(new URL('..', import.meta.url)), outDir, 'HEAD', scratch)
 }
 
 /**
@@ -589,7 +607,14 @@ function resolveBaseScope() {
     }
   }
 
-  const git = args => execFileSync('git', args, { cwd: REPO, encoding: 'utf-8' }).trim()
+  const git = args => {
+    try {
+      return execFileSync('git', args, { cwd: REPO, encoding: 'utf-8' }).trim()
+    } catch (err) {
+      exitIfChildSignalled(err)
+      throw err
+    }
+  }
   try {
     git(['rev-parse', '--verify', `${baseRef}^{commit}`])
   } catch {
@@ -696,12 +721,9 @@ function resolveBaseScope() {
  * scripts/lib/base-node-modules.mjs).
  */
 function buildBaseBundle(sha) {
-  const dir = join(tmpdir(), `i18n-render-base-${sha.slice(0, 12)}`)
-  rmSync(dir, { recursive: true, force: true })
-  mkdirSync(dir, { recursive: true })
   out(`[i18n-render] [vs-base] exporting base tree ${sha.slice(0, 8)}`)
 
-  const tarball = join(dir, 'base.tar')
+  let dir
   try {
     // The WHOLE commit, not just `website`. The frontend's build graph is not
     // confined to `website/`: `src/pages/connections/registry.ts` imports
@@ -716,14 +738,13 @@ function buildBaseBundle(sha) {
     // added a cross-tree import in a PR that had no reason to know this script
     // exists. Archiving the commit costs a few seconds of tar next to two ~45s
     // vite builds and cannot rot.
-    const out = execFileSync('git', ['archive', '--format=tar', '-o', tarball, sha],
-      { cwd: REPO, stdio: 'pipe' })
-    void out
-    execFileSync('tar', ['-xf', tarball, '-C', dir], { stdio: 'pipe' })
-    rmSync(tarball, { force: true })
+    dir = exportBaseTree(REPO, sha)
   } catch (err) {
+    exitIfChildSignalled(err)
     die(`could not export base tree ${sha}: ${err.message}`)
   }
+  // Registered before anything below can die, so a failed base build is cleaned up too.
+  registerTempDir(dir)
 
   const baseWeb = join(dir, 'website')
   if (!existsSync(join(baseWeb, 'package.json'))) {
@@ -733,32 +754,36 @@ function buildBaseBundle(sha) {
   // links directories as junctions on Windows, where a directory symlink needs
   // elevated privileges and would take the whole gate down with EPERM.
   linkNodeModulesView(NODE_MODULES, join(baseWeb, 'node_modules'))
-  writeBaseUiAuto(baseWeb, dir, sha)
 
-  runViteDevBuild(baseWeb, 'dist-dev', `base ${sha.slice(0, 8)}`)
-  TEMP_DIRS.push(dir)
+  runViteDevBuild(baseWeb, 'dist-dev', `base ${sha.slice(0, 8)}`, dir)
   return { dist: join(baseWeb, 'dist-dev'), baseWeb }
 }
 
 /**
- * Write the base tree's OWN auto stamp manifest and auto tier, with the base
- * tree's own generator, into the empty `.cache` its `node_modules` view has.
+ * Write a tree's OWN auto stamp manifest and auto tier, with that tree's own
+ * generator, into the `.cache` its build reads.
  *
- * Without them the base build would stamp nothing and still pass, but it would
- * no longer be the bundle the base commit ships: the comparison must measure the
- * same kind of build on both sides. A base from before the auto tier existed has
- * no stamp plugin to feed, so there is nothing to write.
+ * Both trees need it. The base's `node_modules` view has an empty `.cache`: without
+ * a manifest the base build would stamp nothing and still pass, but it would no
+ * longer be the bundle the base commit ships, and the comparison must measure the
+ * same kind of build on both sides. HEAD's `.cache` holds whatever the last
+ * `npm run build` wrote, cut from the text as it was then. The stamp plugin fails a
+ * build on any listed file whose text differs, so a stamped file edited, pulled or
+ * rebased since that build would fail HEAD's build here, and a checkout with no
+ * earlier build (CI) would compile HEAD unstamped. A tree from before the auto tier
+ * existed has no stamp plugin to feed, so there is nothing to write.
  */
-function writeBaseUiAuto(baseWeb, dir, sha) {
-  if (!existsSync(join(baseWeb, 'scripts', 'lib', 'ui-auto-stamp.mjs'))) return
+function writeTreeUiAuto(web, scratchDir, label) {
+  if (!existsSync(join(web, 'scripts', 'lib', 'ui-auto-stamp.mjs'))) return
   const res = spawnSync(
     process.execPath,
-    [join('scripts', 'gen-ui-index.mjs'), ...baseUiAutoArgs(join(dir, 'ui-index.scratch.json'))],
-    { cwd: baseWeb, encoding: 'utf-8' },
+    [join('scripts', 'gen-ui-index.mjs'), ...treeUiAutoArgs(join(scratchDir, 'ui-index.scratch.json'))],
+    { cwd: web, encoding: 'utf-8' },
   )
   if (res.status !== 0) {
     out(`${res.stdout || ''}\n${res.stderr || ''}`.trim().split('\n').slice(-25).join('\n'))
-    die(`[base ${sha.slice(0, 8)}] could not write the base tree's auto stamp manifest (exit ${res.status})`)
+    exitIfChildSignalled(res)
+    die(`[${label}] could not write the tree's own auto stamp manifest (exit ${res.status ?? res.signal})`)
   }
 }
 
@@ -792,14 +817,6 @@ function baseSurfaceIds(baseWeb) {
   }
   return ids
 }
-
-/** Exported base trees to delete on exit. Plain directories — no repo state involved. */
-const TEMP_DIRS = []
-process.on('exit', () => {
-  for (const dir of TEMP_DIRS) {
-    try { rmSync(dir, { recursive: true, force: true }) } catch { /* best effort */ }
-  }
-})
 
 async function main() {
   if (BUILD) buildDevBundle(opt('--dist', 'dist-dev'))
@@ -850,10 +867,29 @@ async function main() {
       // they come from this checkout, not from the base tree. Only the BUNDLE is
       // base's. If the base tree's own scanner were used instead, any change to the
       // detector would read as a product regression (or mask one).
+      // A surface with `baseUrls` is measured at the base pages it replaced, each
+      // under the surface's own id, so the tally and the added list compare the
+      // merged page against those pages (lib/i18n-surfaces.mjs header).
+      let basePages
+      try {
+        basePages = expandBaseUrls(basePlan.measurable)
+      } catch (err) {
+        die(`lib/i18n-surfaces.mjs: ${err.message}`)
+      }
       const baseSweep = await sweep(browser, baseDist, {
-        scanScript, dnt, surfaces: basePlan.measurable, locales, label: `base ${scope.sha.slice(0, 8)}`,
+        scanScript, dnt, surfaces: basePages, locales, label: `base ${scope.sha.slice(0, 8)}`,
       })
       baseAll = baseSweep.all
+      const merged = basePlan.measurable.filter(s => s.baseUrls)
+      const lost = merged.filter(s => baseSweep.unresolved.has(s.id)).map(s => s.id)
+      if (lost.length) {
+        die(`[vs-base] a baseUrls page of ${lost.join(', ')} redirected on the base, so it is not `
+          + 'a page the base had. List only real base pages, in the path form the base renders.')
+      }
+      if (merged.length) {
+        out(`[i18n-render] [vs-base] ${merged.length} surface(s) are measured on the base at the pages they replaced: `
+          + merged.map(s => `${s.id} <- ${s.baseUrls.join(' + ')}`).join('; '))
+      }
       // A surface is NEW — base 0 — only when the base bundle had no route for its
       // URL. Being absent from the base REGISTRY is not the same thing, and
       // conflating the two is a bug worth naming: adding 34 URL-reachable surfaces
@@ -893,7 +929,7 @@ async function main() {
   }
 
   const partial = !!(ONLY_SURFACE || ONLY_LOCALE)
-  process.exit(reconcile(head.all, baseAll, { partial, totalIsFallback, newSurfaces }))
+  process.exitCode = reconcile(head.all, baseAll, { partial, totalIsFallback, newSurfaces })
 }
 
 /**
@@ -915,7 +951,6 @@ async function sweep(browser, dist, { scanScript, dnt, surfaces, locales, label 
    * added the route" from "this branch only added the registry entry".
    */
   const unresolved = new Set()
-  let pseudoSeen = false
 
   try {
     for (const locale of locales) {
@@ -1017,11 +1052,24 @@ async function sweep(browser, dist, { scanScript, dnt, surfaces, locales, label 
               + 'the wrong shape for this surface (see lib/boot-api.mjs for the two shapes that '
               + 'error-boundary the whole shell). Re-run with --verbose to see the page errors.')
           }
+          if (locale.mode === 'pseudo' && !(await assertPseudoActive(page, surface))) {
+            out(`[i18n-render] [${label}] ${surface.url} rendered without the ${locale.code} catalog; loading it once more`)
+            pageErrors.length = 0
+            await page.goto(base + surface.url, { waitUntil: 'domcontentloaded' })
+            if (!(await assertPseudoActive(page, surface))) {
+              die(`[${label}] ${surface.url} rendered without the ${locale.code} catalog twice, so its findings `
+                + 'would be English no diff wrote. Either this is not a DEV build '
+                + '(node scripts/check-i18n-render.mjs --build), or the catalog chunk outlasted '
+                + 'CATALOG_LOAD_TIMEOUT_MS (src/i18n/index.ts) on both loads. Re-run with --verbose '
+                + 'to see the page console.')
+            }
+          }
           // Shell text does not prove a fetched panel is ready. App Details
           // resolves several requests before mounting its manifest; comparing a
           // loading frame with a populated frame invents a branch regression.
           if (surface.readyText) {
-            await page.getByText(surface.readyText, { exact: true }).waitFor({ state: 'visible', timeout: 15000 })
+            // `.first()`: a ready record can show its text in several places at once (list, detail, picker).
+            await page.getByText(surface.readyText, { exact: true }).first().waitFor({ state: 'visible', timeout: 15000 })
           }
           // Panels that fetch after mount need a beat more. `settle` stays as the
           // FLOOR for that beat, but it is no longer the whole of it: a fixed sleep
@@ -1050,10 +1098,6 @@ async function sweep(browser, dist, { scanScript, dnt, surfaces, locales, label 
               + 'lib/i18n-surfaces.mjs with a comment saying why.')
           }
           await page.addScriptTag({ content: scanScript })
-
-          if (locale.mode === 'pseudo' && !pseudoSeen) {
-            pseudoSeen = await assertPseudoActive(page, surface)
-          }
           const findings = await page.evaluate(
             o => window.__I18N_SCAN.scanDocument(o),
             { mode: locale.mode, minLetters: 1, dnt: locale.mode === 'real' ? dnt : [] },
@@ -1078,11 +1122,6 @@ async function sweep(browser, dist, { scanScript, dnt, surfaces, locales, label 
     srv.close()
   }
 
-  if (locales.some(l => l.mode === 'pseudo') && !pseudoSeen) {
-    die(`[${label}] the en-XA catalog never rendered — this build is not a DEV build, so the `
-      + 'text assertions would have passed against English.\n'
-      + '    node scripts/check-i18n-render.mjs --build')
-  }
   // DNT is not asserted here — see the `LOCALES` docstring in
   // `lib/i18n-surfaces.mjs`. It cannot run under the pseudolocale (every term
   // renders accented by design), and with no real locale in the list there is
@@ -1146,6 +1185,11 @@ async function waitForSurfaceQuiet(page, net, surface, label) {
  * bundle renders plain English, every string is un-accented but also outside any
  * `[` … `]` unit... and the scan happily reports whatever English text it finds as
  * leaks, or — if the ledger was recorded the same way — reports nothing at all.
+ *
+ * Asked on EVERY surface, not once per run: each surface is a fresh page load, and
+ * the app renders English whenever the catalog chunk outlasts its bounded load
+ * wait (`CATALOG_LOAD_TIMEOUT_MS`), so one slow load on a busy runner would charge
+ * that surface's whole app shell as a `[vs-base]` regression.
  */
 async function assertPseudoActive(page, surface) {
   try {

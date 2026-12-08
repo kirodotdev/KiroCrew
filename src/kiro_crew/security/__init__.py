@@ -164,12 +164,15 @@ _EXPORTS: dict[str, str] = {
     "_is_kill_by_name_program": "argv_floor",
     "_is_push_to_protected_branch": "argv_floor",
     "_is_self_cloud_destructive": "argv_floor",
+    "_is_self_cron_remove": "argv_floor",
     "_is_self_gateway_restart": "argv_floor",
     "_is_self_kill": "argv_floor",
     "_is_self_module_flag": "argv_floor",
     "_is_self_module_invocation": "argv_floor",
     "_is_self_restart": "argv_floor",
+    "_is_self_service_uninstall": "argv_floor",
     "_is_self_skills_authority_retire": "argv_floor",
+    "_is_self_stop": "argv_floor",
     "_is_self_update": "argv_floor",
     "_is_git_tar_to_self": "argv_floor",
     "_is_ssh_to_self": "argv_floor",
@@ -288,6 +291,7 @@ _EXPORTS: dict[str, str] = {
     "is_denied": "deny_gate",
     "is_denied_synthesized_target": "deny_gate",
     "maintenance_executor": "deny_gate",
+    "would_deny": "deny_gate",
     # diagnostics
     "REFUSAL_DIAGNOSTIC_PREFIX": "diagnostics",
     "RefusalDiagnostic": "diagnostics",
@@ -372,6 +376,7 @@ _EXPORTS: dict[str, str] = {
     "oauth_url_contains_credential": "exfil",
     "record_discovered_oauth_endpoint": "exfil",
     "redact_exfiltration_urls": "exfil",
+    "redact_exfiltration_urls_then_credentials": "exfil",
     "refuses": "exfil",
     "scan_exfiltration_urls": "exfil",
     # helpers
@@ -457,6 +462,7 @@ _EXPORTS: dict[str, str] = {
     "_resolved_spellings": "paths",
     "_run_resolution_bounded": "paths",
     "_stall_prefix": "paths",
+    "caller_canonicalised": "paths",
     "canonical_path_refusal": "paths",
     "crew_home_prefixes": "paths",
     "is_sensitive_bash_command": "paths",
@@ -471,6 +477,7 @@ _EXPORTS: dict[str, str] = {
     "sensitive_path_refusal": "paths",
     "sensitive_write_path_refusal": "paths",
     "write_protected_home_paths": "paths",
+    "write_protected_home_targets": "paths",
     # redaction
     "CREDENTIAL_REDACTION_TAGS": "redaction",
     "REDACTED_CREDENTIAL_TAG": "redaction",
@@ -520,16 +527,11 @@ _EXPORTS: dict[str, str] = {
     "redact_path_segments": "redaction",
     # shell_normalizer
     "_FUNC_DEF_RE": "shell_normalizer",
-    "_GLOB_CHARS_RE": "shell_normalizer",
-    "_INDIRECT_VAR_USE_RE": "shell_normalizer",
-    "_PARAM_TRANSFORM_RE": "shell_normalizer",
     "_SCRIPT_EXECUTES_RE": "shell_normalizer",
     "_argv_programs": "shell_normalizer",
     "_data_consumer_command_disqualified": "shell_normalizer",
     "_data_consumer_exempt": "shell_normalizer",
     "_decode_shell_quoted_literals": "shell_normalizer",
-    "_glob_could_expand_to": "shell_normalizer",
-    "_glob_to_regex": "shell_normalizer",
     "_is_mint_verb": "shell_normalizer",
     "_is_not_double_dash": "shell_normalizer",
     "_is_self_program": "shell_normalizer",
@@ -541,7 +543,6 @@ _EXPORTS: dict[str, str] = {
     "_output_redirect_scan": "shell_normalizer",
     "_pipes_into_evaluator": "shell_normalizer",
     "_program_basename": "shell_normalizer",
-    "_protected_name_in_substitution": "shell_normalizer",
     "_python_reads_stdin": "shell_normalizer",
     "_resolve_function_aliases": "shell_normalizer",
     "_resolve_local_assignments": "shell_normalizer",
@@ -562,6 +563,10 @@ _EXPORTS: dict[str, str] = {
     "_escape_code_is_inert": "shell_normalizer_escapes",
     "_numeric_escape_char": "shell_normalizer_escapes",
     "_numeric_escape_code": "shell_normalizer_escapes",
+    # shell_normalizer_globs
+    "_GLOB_CHARS_RE": "shell_normalizer_globs",
+    "_glob_could_expand_to": "shell_normalizer_globs",
+    "_glob_to_regex": "shell_normalizer_globs",
     # shell_normalizer_programs
     "_DATA_CONSUMER_PROGRAMS": "shell_normalizer_programs",
     "_ENV_SPLIT_PROGRAMS": "shell_normalizer_programs",
@@ -592,6 +597,10 @@ _EXPORTS: dict[str, str] = {
     "_shell_c_carrier_payloads": "shell_normalizer_redirects",
     "_stdin_program_text": "shell_normalizer_redirects",
     "_stdin_redirect_carriers": "shell_normalizer_redirects",
+    # shell_normalizer_values
+    "_INDIRECT_VAR_USE_RE": "shell_normalizer_values",
+    "_PARAM_TRANSFORM_RE": "shell_normalizer_values",
+    "_protected_name_in_substitution": "shell_normalizer_values",
     # shell_normalizer_walk
     "_AMBIGUOUS_EXPANSION_RE": "shell_normalizer_walk",
     "_CMD_SEPARATOR_RE": "shell_normalizer_walk",
@@ -684,14 +693,17 @@ def _submodule(module: str) -> ModuleType:
     otherwise reroute every read of every security gate here to that patch for as
     long as it is installed.
 
+    An owner whose spec is still ``_initializing`` goes to ``import_module`` too: on
+    another thread its names may be unbound, and the import system waits that out.
+
     A mapping of resolved owners kept in this module would be the second storage
     location this package exists to remove.
     """
     module_name = f"{__name__}.{module}"
-    try:
-        return sys.modules[module_name]
-    except KeyError:
+    stored = sys.modules.get(module_name)
+    if stored is None or getattr(getattr(stored, "__spec__", None), "_initializing", False):
         return importlib.import_module(module_name)
+    return stored
 
 
 def _owner(name: str) -> ModuleType:
@@ -761,7 +773,13 @@ sys.modules[__name__].__class__ = _ReExportModule
 # The owners of the controls this package defines itself read ``_submodule`` (and
 # ``deny_gate`` and ``memory_audit`` its ``logger``) from it, so they are imported once
 # both are bound, and before ``__all__`` is derived so a star import names them too.
-from . import deny_gate, display_safety, memory_audit, text_redaction  # noqa: E402
+from . import (  # noqa: E402
+    deny_gate,
+    deny_gate_narrowing,
+    display_safety,
+    memory_audit,
+    text_redaction,
+)
 
 # ``from kiro_crew.security import *`` consults this list and never reaches
 # ``__getattr__``, so without it a star import would carry only the names this
@@ -821,12 +839,15 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         _is_kill_by_name_program,
         _is_push_to_protected_branch,
         _is_self_cloud_destructive,
+        _is_self_cron_remove,
         _is_self_gateway_restart,
         _is_self_kill,
         _is_self_module_flag,
         _is_self_module_invocation,
         _is_self_restart,
+        _is_self_service_uninstall,
         _is_self_skills_authority_retire,
+        _is_self_stop,
         _is_self_update,
         _is_ssh_to_self,
         _kill_prefix_keeps_anchor,
@@ -947,6 +968,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         is_denied,
         is_denied_synthesized_target,
         maintenance_executor,
+        would_deny,
     )
     from kiro_crew.security.diagnostics import (  # noqa: F401
         REFUSAL_DIAGNOSTIC_PREFIX,
@@ -1034,6 +1056,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         oauth_url_contains_credential,
         record_discovered_oauth_endpoint,
         redact_exfiltration_urls,
+        redact_exfiltration_urls_then_credentials,
         refuses,
         scan_exfiltration_urls,
     )
@@ -1123,6 +1146,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         _ResolvedRoots,
         _run_resolution_bounded,
         _stall_prefix,
+        caller_canonicalised,
         canonical_path_refusal,
         crew_home_prefixes,
         is_sensitive_bash_command,
@@ -1137,6 +1161,7 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         sensitive_path_refusal,
         sensitive_write_path_refusal,
         write_protected_home_paths,
+        write_protected_home_targets,
     )
     from kiro_crew.security.redaction import (  # noqa: F401
         _B64_CHUNK_RE,
@@ -1188,16 +1213,11 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
     )
     from kiro_crew.security.shell_normalizer import (  # noqa: F401
         _FUNC_DEF_RE,
-        _GLOB_CHARS_RE,
-        _INDIRECT_VAR_USE_RE,
-        _PARAM_TRANSFORM_RE,
         _SCRIPT_EXECUTES_RE,
         _argv_programs,
         _data_consumer_command_disqualified,
         _data_consumer_exempt,
         _decode_shell_quoted_literals,
-        _glob_could_expand_to,
-        _glob_to_regex,
         _is_mint_verb,
         _is_not_double_dash,
         _is_self_program,
@@ -1209,7 +1229,6 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         _output_redirect_scan,
         _pipes_into_evaluator,
         _program_basename,
-        _protected_name_in_substitution,
         _python_reads_stdin,
         _resolve_function_aliases,
         _resolve_local_assignments,
@@ -1231,6 +1250,11 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         _escape_code_is_inert,
         _numeric_escape_char,
         _numeric_escape_code,
+    )
+    from kiro_crew.security.shell_normalizer_globs import (  # noqa: F401
+        _GLOB_CHARS_RE,
+        _glob_could_expand_to,
+        _glob_to_regex,
     )
     from kiro_crew.security.shell_normalizer_programs import (  # noqa: F401
         _DATA_CONSUMER_PROGRAMS,
@@ -1263,6 +1287,11 @@ if TYPE_CHECKING:  # keep the names visible to type checkers and IDEs
         _shell_c_carrier_payloads,
         _stdin_program_text,
         _stdin_redirect_carriers,
+    )
+    from kiro_crew.security.shell_normalizer_values import (  # noqa: F401
+        _INDIRECT_VAR_USE_RE,
+        _PARAM_TRANSFORM_RE,
+        _protected_name_in_substitution,
     )
     from kiro_crew.security.shell_normalizer_walk import (  # noqa: F401
         _AMBIGUOUS_EXPANSION_RE,

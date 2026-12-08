@@ -56,7 +56,12 @@ from kiro_crew.history import (
     transcript_stems,
     transcript_withholds_derivation,
 )
-from kiro_crew.history_search import SearchRows, search_candidate_cap, search_coverage
+from kiro_crew.history_search import (
+    SearchRows,
+    search_candidate_cap,
+    search_coverage,
+    semantic_incomplete,
+)
 from kiro_crew.messaging.link import _in_namespace
 from kiro_crew.security import redact
 from kiro_crew.validation import sanitize_string
@@ -245,6 +250,18 @@ _SHORT_SLOT_NAME_RE = re.compile(r"chat-\d+")
 _DASHBOARD_SLOT_STEM_RE = re.compile(r"dashboard_(chat-\d+)-(\d+)")
 
 
+def _filed_in_folder(sessions: list[dict], folder_id: str) -> list[dict]:
+    """The rows filed in exactly *folder_id*, newest close first.
+
+    A sub-folder's rows are not its parent's. The sort key is the row's
+    ``closed_at`` while it is closed, else its ``modified``: a close can leave the
+    file's mtime where it was, so the mtime alone misorders closes.
+    """
+    filed = [s for s in sessions if s.get("folder_id") == folder_id]
+    filed.sort(key=lambda s: float(s.get("closed_at", s.get("modified")) or 0), reverse=True)
+    return filed
+
+
 def _sessions_named(
     canonical_key: Callable[[str], str], sessions: list[dict], name: str
 ) -> list[dict]:
@@ -278,15 +295,17 @@ async def api_sessions(request: web.Request) -> web.Response:
         open. Opt-in, not the default: the full inventory is what the memory
         "Consolidate all" action and the command palette's recents read, and
         both would silently skip the user's active conversations if this
-        endpoint decided on their behalf. Only the caller rendering the
-        complement of the open tabs asks for it.
+        endpoint decided on their behalf. Only the callers listing what the
+        open tabs do not hold ask for it: the sidebar's Older-sessions pane and
+        a folder menu's Recently closed submenu.
       - ``user_only``: when truthy, drop sessions whose key is in a machine-only
         namespace (see :data:`_MACHINE_NAMESPACES`). Opt-in for the same reason as
         ``exclude_open``: a subagent or workflow transcript is still a session the
         memory-consolidation and recents callers must see. Only the sidebar's
-        Older-sessions pane asks, because it is the surface that presents these
-        rows as a LIST OF CONVERSATIONS — and a machine transcript carries no
-        title, so it renders its own storage key as the row label there.
+        Older-sessions pane and a folder menu's Recently closed submenu ask,
+        because they present these rows as a LIST OF CONVERSATIONS — and a
+        machine transcript carries no title, so it renders its own storage key
+        as the row label there.
         The same flag drops a NEVER-USED session: no title and no row besides
         its metadata line. That is a tab opened and closed without a message
         (for example the blank tab the chat page opens when no tab is left).
@@ -306,6 +325,13 @@ async def api_sessions(request: web.Request) -> web.Response:
         the crew-scoped reads on a hub require it. Opt-in, like the others:
         the dashboard's own History browser must still list a restricted
         session, since keeping it is the point.
+      - ``folder_id``: a sidebar folder's id. Keeps only the sessions filed in
+        exactly that folder (not its sub-folders), judged first, and orders them
+        by one key, newest first: a closed row's ``closed_at`` (epoch seconds, on
+        a row only while its transcript says ``closed``), else its ``modified``.
+        A folder menu's **Recently closed** submenu reads it with ``limit=5``,
+        ``exclude_open`` and ``user_only``. Opt-in: without it the rows and their
+        order are what they are for every other caller.
 
     Returns ``{sessions, total, has_more}`` for pagination.
     """
@@ -340,6 +366,9 @@ async def api_sessions(request: web.Request) -> web.Response:
     log = state.conversation_log
     lister = log.list_sessions if request_app else log.list_sessions_indexed
     all_sessions = await asyncio.to_thread(lister)
+    if "folder_id" in request.query:
+        # First, so the per-row work below reads only this folder's rows.
+        all_sessions = _filed_in_folder(all_sessions, request.query["folder_id"])
     if exclude_incognito:
         # BEFORE paging, so ``limit`` counts eligible rows and a restricted
         # session at the head of the list cannot hide an eligible one behind it.
@@ -569,6 +598,10 @@ async def api_sessions_search(request: web.Request) -> web.Response:
         # Present only when the scan window left sessions out, so the list can
         # say its results come from the newest sessions alone.
         body["scan"] = {"searched": coverage[0], "total": coverage[1]}
+    if semantic_incomplete(sessions):
+        # Present only while the meaning index is still being built, so the list
+        # can say a missing hit may still arrive (RFC 8.3). No count: see SearchRows.
+        body["semantic"] = {"complete": False}
     return web.json_response(body, headers=headers)
 
 
@@ -620,6 +653,11 @@ def _search_excluding_incognito(log: ConversationLog, q: str, limit: int) -> Sea
     above which an eligible one goes silently missing. The ranking slices to that
     window before any row here is seen, so the exclusion cannot be pushed into it
     without a mode filter inside the ranking. Blocking file IO; call it off the loop.
+
+    A row the meaning leg found (``match == "meaning"``) keeps its chunk snippet:
+    the ranking already read it under the transcript lock through the derivation
+    guard, and the keyword extractor would centre it on a word the chunk need not
+    hold. The row is still re-judged here like any other.
     """
     from kiro_crew.history_search import split_title_scope
 
@@ -632,6 +670,7 @@ def _search_excluding_incognito(log: ConversationLog, q: str, limit: int) -> Sea
     out = SearchRows(
         searched=getattr(candidates, "searched", 0),
         eligible=getattr(candidates, "eligible", 0),
+        semantic=getattr(candidates, "semantic", None),
     )
     for row in candidates:
         if len(out) >= limit:
@@ -643,7 +682,10 @@ def _search_excluding_incognito(log: ConversationLog, q: str, limit: int) -> Sea
             with log._locked(key):
                 if transcript_withholds_derivation(log, key):
                     continue
-                snippet = log._content_snippet(key, snippet_q) if row.get("snippet") else ""
+                if row.get("match") == "meaning":
+                    snippet = row.get("snippet") or ""
+                else:
+                    snippet = log._content_snippet(key, snippet_q) if row.get("snippet") else ""
         except HistoryLockTimeout:
             continue
         if snippet:

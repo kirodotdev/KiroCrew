@@ -53,10 +53,58 @@ def _injection_notice_outcome(info: "SubagentInfo") -> str:
             return "The run was stopped before it started, so there is no result to deliver."
         return "The run was stopped before it completed."
     if outcome == "failed":
+        if info._ending_claimed and info.result and not info.partial:
+            # Failed only because the teardown could not confirm its process
+            # stop: the answer itself is whole, and the hint below names it.
+            return (
+                "The agent finished its answer, but stopping its process was not "
+                "confirmed and the answer could not be delivered."
+            )
         if never_ran:
             return "The run failed before it started, so there is no result to deliver."
         return "The agent failed before a result could be delivered."
     return "The agent finished, but its result could not be delivered."
+
+
+def completion_notes(info: "SubagentInfo", *, completed: bool) -> str:
+    """The warning and note lines a run's completion ends with, ``""`` for none.
+
+    The same lines, on the same outcomes, as the ``[Subagent completion event]``
+    (``_compose_subagent_completion``), for the injection-failure notice that stands
+    in for it, because ``result.txt`` holds none of them. The
+    no-tool-calls, leaked-call and unverified-model lines are for a *completed* run
+    only (a stop's or failure's own text already says the output is not a finished
+    result); the watchdog, worktree and withheld-tools lines ride on any outcome.
+    A wave's flush-only stand-in record never ran, so it carries none of them.
+    """
+    from kiro_crew.constants import (
+        LEAKED_TOOL_CALL_NOTE,
+        NO_TOOL_CALLS_NOTE,
+        UNVERIFIED_MODEL_NOTE,
+    )
+
+    if getattr(info, "_digest_flush_only", False) is True:
+        return ""
+    lines: list[str] = []
+    if completed and info.made_no_tool_calls:
+        lines.append(f"Warning: Agent `{info.id}` {NO_TOOL_CALLS_NOTE}")
+    if completed and info.leaked_tool_call:
+        lines.append(f"Warning: Agent `{info.id}` {LEAKED_TOOL_CALL_NOTE}")
+    if info.stale_turn_end_note:
+        lines.append(f"Warning: Agent `{info.id}` {info.stale_turn_end_note}")
+    if completed and info.served_model_unverified:
+        lines.append(f"Warning: Agent `{info.id}` {UNVERIFIED_MODEL_NOTE}")
+    # An isolated run (``spawn_run`` ``isolate``) names its worktree and commits,
+    # whatever its outcome: a failed run may have committed too.
+    worktree_note = str(getattr(info, "worktree_note", "") or "")
+    if worktree_note:
+        lines.append(worktree_note)
+    # A run whose session got none of Crew's tools, because a settings file in its
+    # folder withheld them, says so and why on any outcome.
+    withheld = getattr(info, "crew_tools_withheld_note", "")
+    if isinstance(withheld, str) and withheld:
+        lines.append(f"Warning: Agent `{info.id}` {withheld}")
+    return "\n".join(lines)
 
 
 # Event callback: (event_type, info, extra_data) -> None

@@ -43,6 +43,7 @@ from aiohttp import web
 
 from kiro_crew.dashboard.chat_handlers import write_sse_or_abort
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
+from kiro_crew.dashboard.crew_api_conversations import CONVERSATIONS_KEY, OWNER, ConversationStore
 from kiro_crew.dashboard.crew_api_errors import (
     CREW_API_VERSION,
     REQUEST_ID_HEADER,
@@ -51,6 +52,7 @@ from kiro_crew.dashboard.crew_api_errors import (
     request_id_for,
 )
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
+from kiro_crew.dashboard.crew_api_idempotency import ResultUnreadable
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_records import (
     STORE_KEY,
@@ -143,27 +145,36 @@ async def _audit(request: web.Request, operation: str, response_id: str, found: 
 
 
 async def _find(
-    request: web.Request, operation: str, build: Callable[[dict[str, Any]], _Built]
+    request: web.Request,
+    operation: str,
+    build: Callable[[dict[str, Any]], _Built],
+    named: str | None = None,
 ) -> _Built | None:
     """What *build* makes of the turn the path names, or ``None`` when it names none.
 
     The turn is its record, else the running turn. The record wins: a turn's record
-    is written before the turn stops being a running one. *build* receives the turn
+    is written before the turn stops being a running one. A record that names a
+    conversation is the turn's only once that conversation lists it
+    (``ConversationStore.kept_turn``); until then the turn reads as running, and a
+    record the gateway stopped before listing reads as absent. *build* receives the turn
     with its texts redacted (:func:`_redacted`) and returns the whole answer, so
     nothing about the record is read after this returns.
 
     A record no answer can be built from is not served in part: it is moved aside,
     like any file that cannot be believed, and the id reads as absent. Only *build*'s
     own :class:`_Invalid` passes through.
+
+    *named* is the turn to read when the path names none (:func:`replay_turn`).
     """
     store: ResponseStore = request.app[STORE_KEY]
-    response_id = request.match_info["response_id"]
+    response_id = request.match_info["response_id"] if named is None else named
     # Read before the disk is: a turn that ends during the disk read has left the
     # running turns by the time it returns, and its record was not there yet.
     running = store.live.get(response_id)
+    conversations: ConversationStore = request.app[CONVERSATIONS_KEY]
 
     def served() -> _Built | None:
-        found = kept = store.load(response_id)
+        found = kept = conversations.kept_turn(store, response_id, OWNER)
         if found is None and running is not None:
             found = {**running, "stream": None, "running": True}
         if found is None:
@@ -300,6 +311,37 @@ async def _read(request: web.Request) -> web.StreamResponse:
         return _unreadable(request)
     if built is None:
         return _missing(request)
+    if isinstance(built, list):
+        return await _replay(request, built)
+    return web.json_response(built)
+
+
+async def replay_turn(
+    request: web.Request, response_id: str, stream: bool
+) -> web.StreamResponse | None:
+    """The kept turn *response_id* answered again as ``POST /v1/responses`` first did.
+
+    As JSON its ``Response``, or with *stream* its stream events, as
+    ``GET /v1/responses/{response_id}`` serves them. ``None`` when the turn is not
+    kept, and ``crew_api_idempotency`` answers that the first result is gone. A record
+    that cannot be read now raises ``ResultUnreadable``: the record is still there, so
+    the key is answered ``503`` as the read route answers it. A turn still running is
+    never replayed: the key's claim holds until the request that runs it ends.
+    """
+
+    def answer(found: dict[str, Any]) -> dict[str, Any] | list[bytes] | None:
+        if found["running"]:
+            return None
+        if not stream:
+            return found["response"]
+        return [encode(event) for event in rebuilt(found["response"], found["stream"])]
+
+    try:
+        built = await _find(request, OWNER_ONLY_PUBLIC_ROUTES[READ_PATH], answer, response_id)
+    except _Unreadable:
+        raise ResultUnreadable from None
+    if built is None:
+        return None
     if isinstance(built, list):
         return await _replay(request, built)
     return web.json_response(built)

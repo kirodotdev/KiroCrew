@@ -126,16 +126,11 @@ describe('destructive confirmations are translated', () => {
  * sweep already reads does not belong here.
  */
 export const QUOTED_OPERAND_CONFIRM_KEYS = [
-  'apps.mdNotebook.row.deleteTitle', // already quoted; pin + fr NNBSP fix #5725
   'apps.mochi.reset.title', // quoted by #4677
   'apps.mochi.reset.desc', // #4676
-  // The code-execution grant's title AND body. #5725 quoted only the title, which left
-  // the scope sentence one line under it reading as prose about every app (#6016).
+  // The code-execution grant's title and failure lines (#5725, #6016).
   'components.appstore.trustAppModal.failed', // bare {{app}} #6016
   'components.appstore.trustAppModal.failed_generic', // bare {{app}} #6016
-  'components.appstore.trustAppModal.intro', // bare {{app}} #6016
-  'components.appstore.trustAppModal.on_cancel', // bare {{app}} #6016
-  'components.appstore.trustAppModal.scope', // bare {{app}} #6016
   'components.appstore.trustAppModal.title', // bare {{app}} on the code-execution grant #5725
   'pages.appsPage.uninstall_app_title', // app-name operand of the Library and App detail uninstall confirmations, quoted per locale
   'components.artifactFolderDeleteDialog.delete_folder', // already quoted; pin #5725
@@ -187,6 +182,11 @@ export const CONFIRM_OPERAND_KEY_EXEMPTIONS: Record<string, string> = {
     'the {{name}} operand is the display name of the person who started the chat, the '
     + 'subject at the head of its own sentence ("{{name}} started this chat."), in a '
     + 'reason line whose confirm names no object: the chat being closed is never interpolated',
+  'hooks.useSessionActions.close_confirm.reason_jobs_one':
+    'the {{jobs}} operand is a list of job names that close_confirm.job_name has each put in '
+    + 'this locale\'s quotes, so wrapping it again would quote the whole list',
+  'hooks.useSessionActions.close_confirm.reason_jobs_other':
+    'the same list of quoted job names as close_confirm.reason_jobs_one',
   'settings.advanced.reset_confirm':
     'the {{value}} operand is the setting\'s current value, printed after its own '
     + '"Current:" label at the end of the line, so the label already marks where it starts '

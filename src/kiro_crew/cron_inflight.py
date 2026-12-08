@@ -13,7 +13,10 @@ running job under ``<cron dir>/cron-running/`` when the run starts executing,
 named by the job id AND a per-run token, and ``clear_marker`` removes that
 run's file when the run ends by any path that runs ``finally``. A run that
 waits out jitter first writes the same file with ``phase: "jitter"`` before the
-wait, so a hard exit in the wait still leaves the claimed run on disk. The token is
+wait, so a hard exit in the wait still leaves the claimed run on disk. A run
+``stop()`` cut rewrites its file with a :class:`CutRunNotice` before a result
+merge that may delete its one-shot, so a next start can still file and tell the
+run when the process ended before the row was written. The token is
 what keeps a run's teardown from touching a newer run's evidence: a cancelled
 run's finalizer can arrive after a replacement run of the same job has been
 accepted and has written its own marker, and a clear by job id alone would
@@ -53,7 +56,8 @@ import logging
 import os
 import stat as _stat
 import time
-from dataclasses import dataclass
+import uuid
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -77,6 +81,11 @@ _MARKER_MAX_BYTES = 4096
 #: A run token is a hex nonce (``uuid4().hex``, 32 chars); the bound keeps a
 #: forged name from growing the marker directory's file names without limit.
 _RUN_TOKEN_MAX_CHARS = 64
+
+#: This process image's id, written on every marker. An in-app restart execs in
+#: place, which keeps the pid and its start identity, so only this tells a marker
+#: the previous image left from one this image wrote.
+_IMAGE = uuid.uuid4().hex
 #: Name of the file recording the newest dump the loop-stall breaker has already
 #: reached a verdict on, so one crash pauses its job once: a dump stays on disk
 #: for a week and a job the operator resumed must not be re-paused on the next
@@ -143,6 +152,44 @@ def _read_own_file(path: Path, max_bytes: int) -> str | None:
 
 
 @dataclass(frozen=True)
+class CutRunNotice:
+    """What the history row and the interrupt notice of a cut run read from its job.
+
+    A run ``stop()`` cut writes this onto its marker before its result merge
+    consumes a ``delete_after_run`` one-shot. Once that merge has run, the store
+    holds no row to read them from, so a next start that finds the marker files
+    and tells the run from these fields (``CronService._file_cut_run``). The
+    note itself is not stored: ``dispatched`` rebuilds it
+    (``interruption_note``), so the marker carries no free text into a notice.
+    """
+
+    dispatched: bool
+    silent: bool = False
+    channel: str = ""
+    channel_type: str = ""
+    target_id: str = ""
+    session_key: str = ""
+    created_by: str = ""
+
+
+def _notice_from(raw: object) -> CutRunNotice | None:
+    """The notice a marker payload carries, or ``None`` for none or a shape this
+    module never writes; a bad notice never makes the marker itself unreadable."""
+    if not isinstance(raw, dict):
+        return None
+    texts = ("channel", "channel_type", "target_id", "session_key", "created_by")
+    if not all(isinstance(raw.get(k, ""), str) for k in texts):
+        return None
+    if not all(isinstance(raw.get(k, False), bool) for k in ("dispatched", "silent")):
+        return None
+    return CutRunNotice(
+        dispatched=raw.get("dispatched", False),
+        silent=raw.get("silent", False),
+        **{k: raw.get(k, "") for k in texts},
+    )
+
+
+@dataclass(frozen=True)
 class RunningMarker:
     """One in-flight (or abandoned) cron run."""
 
@@ -163,6 +210,12 @@ class RunningMarker:
     #: ``"running"``, or :data:`JITTER_PHASE` for a run still in its jitter
     #: wait. A marker without the field was written while the run executed.
     phase: str = "running"
+    #: Set by a run ``stop()`` cut whose merge may consume its one-shot (see
+    #: :class:`CutRunNotice`); ``None`` on every other marker.
+    notice: CutRunNotice | None = None
+    #: The writing image's id (:data:`_IMAGE`); ``None`` on a marker an older
+    #: build wrote.
+    image: str | None = None
     #: There is no run-token field: the token that keys a marker to its run is
     #: carried by the file NAME alone (see :func:`marker_path`), which is where
     #: :func:`clear_marker` needs it and :attr:`run_token` reads it.
@@ -186,8 +239,14 @@ class RunningMarker:
     def owner_alive(self) -> bool | None:
         """``True`` when the writing process is confirmed live here, ``False``
         when it is confirmed gone, ``None`` when its PID belongs to a domain this
-        process cannot probe (the crash dump's own identity settles that case)."""
-        return pid_identity_alive(self.pid, self.pid_domain, self.pid_start)
+        process cannot probe (the crash dump's own identity settles that case).
+
+        A marker this process's previous image wrote is ``False``: no run
+        survives the exec of an in-app restart, which kept the pid."""
+        alive = pid_identity_alive(self.pid, self.pid_domain, self.pid_start)
+        if alive and self.pid == os.getpid() and self.image not in (None, _IMAGE):
+            return False
+        return alive
 
     def same_process(self, pid: int, pid_domain: str | None, start_id: str | None) -> bool:
         """Was this marker written by the process ``(pid, pid_domain, start_id)``
@@ -254,9 +313,14 @@ def write_marker(
     *,
     run: str,
     phase: str = "running",
+    notice: CutRunNotice | None = None,
 ) -> None:
     """Record that *job_id* is executing in this process, or with ``phase``
     :data:`JITTER_PHASE` that its claimed run is waiting out jitter. Best-effort.
+
+    ``notice`` is a cut run's :class:`CutRunNotice`. A payload it would take past
+    the reader's cap is written without its channel fields, or without it:
+    the marker itself is the evidence.
 
     ``run`` is the run's own token (see :func:`marker_path`): the run task
     mints one per run, so its ``clear_marker`` removes this file and no other
@@ -280,8 +344,24 @@ def write_marker(
             "pid_domain": pid_domain,
             "pid_start": pid_start,
             "phase": phase,
+            "image": _IMAGE,
         }
-        atomic_write(path, json.dumps(payload), restrict_to_owner=True)
+        text = json.dumps(payload)
+        if notice is not None:
+            # Without its channel fields when the whole notice does not fit: the
+            # next start's notice still rings the bell and reaches the creator.
+            bare = replace(notice, channel="", channel_type="", target_id="", session_key="")
+            fitted: CutRunNotice | None = None
+            for candidate in (notice, bare):
+                with_notice = json.dumps({**payload, "notice": asdict(candidate)})
+                if len(with_notice.encode("utf-8")) <= _MARKER_MAX_BYTES:
+                    text, fitted = with_notice, candidate
+                    break
+            if fitted is None:
+                logger.warning("cron cut-run notice for %s dropped: too large", job_id)
+            elif fitted is not notice:
+                logger.warning("cron cut-run notice for %s kept without its channel", job_id)
+        atomic_write(path, text, restrict_to_owner=True)
     except Exception:
         logger.debug("cron in-flight marker not written for %s", job_id, exc_info=True)
 
@@ -334,6 +414,8 @@ def _marker_from(data: dict[str, Any], path: Path) -> RunningMarker:
         pid_domain=str(data["pid_domain"]),
         pid_start=str(start) if start is not None else None,
         phase=str(data.get("phase") or "running"),
+        notice=_notice_from(data.get("notice")),
+        image=data["image"] if isinstance(data.get("image"), str) else None,
     )
 
 

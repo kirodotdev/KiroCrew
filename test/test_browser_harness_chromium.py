@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import os
 import stat
@@ -28,6 +29,26 @@ def _current_libcups(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     floor's own instance, so a test's ``monkeypatch.undo()`` cannot drop it.
     """
     _floor_monkeypatch.setattr(libcups, "too_old_for_chrome", lambda *a, **kw: False)
+
+
+@pytest.fixture(autouse=True)
+def _own_pins(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test gets its own copy of the pin table, so a pinned in-test archive does not leak."""
+    _floor_monkeypatch.setattr(chromium, "ARCHIVE_PINS", dict(chromium.ARCHIVE_PINS))
+
+
+def _pin(payload: bytes) -> None:
+    """Pin *payload* as the reviewed archive of every platform and build, for this test only."""
+    pin = (hashlib.sha256(payload).hexdigest(), len(payload))
+    for platform, build in _fetchable():
+        chromium.ARCHIVE_PINS[(chromium.CHROMIUM_VERSION, platform, build)] = pin
+
+
+def _fetchable() -> list[tuple[str, str]]:
+    """Every ``(platform, build)`` :func:`chromium.wanted_build` can answer, for any libcups."""
+    pairs = [(p, chromium.BUILD_FULL) for p in chromium.CFT_PLATFORMS]
+    pairs += [(p, chromium.BUILD_HEADLESS_SHELL) for p in chromium._HEADLESS_SHELL_EXECUTABLES]
+    return pairs
 
 
 def _old_libcups(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -65,13 +86,24 @@ class _Response(io.BytesIO):
         self.close()
 
 
-def _opener_for(payload: bytes, *, fail_first: bool = False):
+def _opener_for(
+    payload: bytes,
+    *,
+    fail_first: bool = False,
+    pin: bool = True,
+    first: bytes | None = None,
+):
+    """Serve *payload* (pinned unless *pin* is false); *first* is what the first host serves."""
+    if pin:
+        _pin(payload)
     calls: list[str] = []
 
     def opener(url: str, timeout: float) -> _Response:
         calls.append(url)
         if fail_first and len(calls) == 1:
             raise OSError("first host down")
+        if first is not None and len(calls) == 1:
+            return _Response(first)
         return _Response(payload)
 
     opener.calls = calls  # type: ignore[attr-defined]
@@ -448,3 +480,92 @@ def test_the_browser_an_old_libcups_host_launches_is_the_headless_shell(
     chromium.download_chromium(prefix, opener=_opener_for(_shell_archive()))
     exe = install.install_state(tmp_path).chromium.executable
     assert exe is not None and exe.name == "chrome-headless-shell"
+
+
+def test_every_archive_the_pinned_version_can_fetch_has_a_pin() -> None:
+    """A version bump without new digests fails here, not on an owner's host."""
+    for platform, build in _fetchable():
+        sha256, size = chromium.ARCHIVE_PINS[(chromium.CHROMIUM_VERSION, platform, build)]
+        assert len(sha256) == 64 and int(sha256, 16) >= 0, (platform, build)
+        assert size > 0, (platform, build)
+
+
+def test_a_version_with_no_pin_is_refused_before_any_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(chromium, "CHROMIUM_VERSION", "999.0.0.0")
+    opener = _opener_for(_archive(with_symlink=False), pin=False)
+    with pytest.raises(chromium.ChromiumDownloadError, match="no pinned sha256"):
+        chromium.download_chromium(tmp_path, platform=_PLATFORM, opener=opener)
+    assert opener.calls == []
+
+
+def test_an_archive_that_is_not_the_pinned_one_is_refused_from_every_host(
+    tmp_path: Path,
+) -> None:
+    _pin(b"the reviewed archive")
+    opener = _opener_for(_archive(with_symlink=False), pin=False)
+    with pytest.raises(chromium.ChromiumDownloadError, match="refused") as caught:
+        chromium.download_chromium(tmp_path, platform=_PLATFORM, opener=opener)
+    assert len(opener.calls) == len(chromium.DOWNLOAD_URLS)
+    assert str(caught.value).count("refused") == len(chromium.DOWNLOAD_URLS)
+    assert not chromium.version_dir(tmp_path).exists()
+    assert chromium.chromium_state(tmp_path, _PLATFORM).present is False
+
+
+def test_a_forged_archive_on_the_fallback_host_is_refused(tmp_path: Path) -> None:
+    """The first host is down; the second serves other bytes of the right size."""
+    good = _archive(with_symlink=False)
+    forged = bytes(b ^ 1 for b in good)
+    _pin(good)
+    opener = _opener_for(forged, fail_first=True, pin=False)
+    with pytest.raises(chromium.ChromiumDownloadError, match="sha256 mismatch"):
+        chromium.download_chromium(tmp_path, platform=_PLATFORM, opener=opener)
+    assert len(opener.calls) == 2
+    assert chromium.chromium_state(tmp_path, _PLATFORM).present is False
+
+
+def test_a_forged_first_host_falls_through_to_the_pinned_bytes(tmp_path: Path) -> None:
+    good = _archive(with_symlink=False)
+    opener = _opener_for(good, first=b"forged")
+    state = chromium.download_chromium(tmp_path, platform=_PLATFORM, opener=opener)
+    assert state.present is True and len(opener.calls) == 2
+
+
+@pytest.mark.parametrize("served", ["truncated", "oversized"])
+def test_a_download_of_the_wrong_length_is_refused(tmp_path: Path, served: str) -> None:
+    good = _archive(with_symlink=False)
+    _pin(good)
+    payload = good[:-10] if served == "truncated" else good + b"x" * 10
+    opener = _opener_for(payload, pin=False)
+    with pytest.raises(chromium.ChromiumDownloadError, match="bytes; refused"):
+        chromium.download_chromium(tmp_path, platform=_PLATFORM, opener=opener)
+    assert chromium.chromium_state(tmp_path, _PLATFORM).present is False
+
+
+def test_a_refused_redownload_leaves_the_working_copy(tmp_path: Path) -> None:
+    chromium.download_chromium(
+        tmp_path, platform=_PLATFORM, opener=_opener_for(_archive(with_symlink=False))
+    )
+    exe = chromium.executable_path(tmp_path, _PLATFORM)
+    assert exe is not None
+    before = exe.read_bytes()
+    forged = _opener_for(_archive(with_symlink=True), pin=False)
+    with pytest.raises(chromium.ChromiumDownloadError, match="refused"):
+        chromium.download_chromium(tmp_path, platform=_PLATFORM, opener=forged, refresh=True)
+    assert exe.read_bytes() == before
+    assert not (exe.parent / "chrome-link").exists()
+    assert chromium.chromium_state(tmp_path, _PLATFORM).present is True
+
+
+def test_an_existing_install_is_kept_without_a_download_or_digest_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An owner who already has the pinned version is not made to download it again."""
+    chromium.download_chromium(
+        tmp_path, platform=_PLATFORM, opener=_opener_for(_archive(with_symlink=False))
+    )
+    monkeypatch.setattr(chromium, "ARCHIVE_PINS", {})
+    opener = _opener_for(b"", pin=False)
+    state = chromium.download_chromium(tmp_path, platform=_PLATFORM, opener=opener)
+    assert state.present is True and opener.calls == []

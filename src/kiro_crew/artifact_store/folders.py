@@ -192,9 +192,13 @@ class ArtifactFolderStore:
     def _by_id(self) -> dict[str, dict[str, Any]]:
         return {f["id"]: f for f in self._folders if isinstance(f, dict) and f.get("id")}
 
-    def _depth(self, folder_id: str) -> int:
-        """Number of ancestors above ``folder_id`` (root folder = 0). Cycle-safe."""
-        by_id = self._by_id()
+    def _depth(self, folder_id: str, by_id: dict[str, dict[str, Any]] | None = None) -> int:
+        """Number of ancestors above ``folder_id`` (root folder = 0). Cycle-safe.
+
+        ``by_id`` lets a caller that measures many folders build the map once.
+        """
+        if by_id is None:
+            by_id = self._by_id()
         depth = 0
         seen: set[str] = set()
         fid = str(by_id.get(folder_id, {}).get("parent_id") or "")
@@ -204,9 +208,12 @@ class ArtifactFolderStore:
             fid = str(by_id[fid].get("parent_id") or "")
         return depth
 
-    def _subtree_ids(self, folder_id: str) -> set[str]:
+    def _subtree_ids(
+        self, folder_id: str, by_id: dict[str, dict[str, Any]] | None = None
+    ) -> set[str]:
         """All folder ids in the subtree rooted at ``folder_id`` (inclusive)."""
-        by_id = self._by_id()
+        if by_id is None:
+            by_id = self._by_id()
         if folder_id not in by_id:
             return set()
         out: set[str] = set()
@@ -241,9 +248,10 @@ class ArtifactFolderStore:
     def _ordered(self) -> _List[dict[str, Any]]:
         # Shallowest first: every folder at one depth comes before any deeper one,
         # and folders at the same depth sort by (order, name) whatever their parent.
+        by_id = self._by_id()
         return sorted(
             self._folders,
-            key=lambda f: (self._depth(f["id"]), _stored_order(f), str(f.get("name", ""))),
+            key=lambda f: (self._depth(f["id"], by_id), _stored_order(f), str(f.get("name", ""))),
         )
 
     def _next_order(self) -> int:
@@ -349,7 +357,7 @@ class ArtifactFolderStore:
             if new_parent:
                 if new_parent not in by_id:
                     raise ArtifactValidationError(f"parent folder not found: {new_parent}")
-                subtree = self._subtree_ids(folder_id)
+                subtree = self._subtree_ids(folder_id, by_id)
                 # Cycle guard: a folder may not become its own descendant.
                 if new_parent in subtree:
                     raise ArtifactValidationError(
@@ -359,9 +367,9 @@ class ArtifactFolderStore:
                 # fit under MAX_FOLDER_DEPTH at the destination — otherwise two
                 # shallow subtrees could be merged past the limit that create()
                 # and resolve_path() enforce.
-                base_depth = self._depth(folder_id)
-                subtree_height = max(self._depth(sid) for sid in subtree) - base_depth
-                if self._depth(new_parent) + 1 + subtree_height >= MAX_FOLDER_DEPTH:
+                base_depth = self._depth(folder_id, by_id)
+                subtree_height = max(self._depth(sid, by_id) for sid in subtree) - base_depth
+                if self._depth(new_parent, by_id) + 1 + subtree_height >= MAX_FOLDER_DEPTH:
                     raise ArtifactValidationError(
                         f"folder nesting exceeds max depth {MAX_FOLDER_DEPTH}"
                     )
@@ -510,16 +518,25 @@ class ArtifactFolderStore:
         if not folder_id:
             return ""
         with self._lock:
+            return self._path_of(self._by_id(), folder_id, sep)
+
+    def breadcrumbs(self, sep: str = FOLDER_PATH_SEP) -> dict[str, str]:
+        """:meth:`breadcrumb` of every folder, from one lock hold and one id map."""
+        with self._lock:
             by_id = self._by_id()
-            names: _List[str] = []
-            seen: set[str] = set()
-            fid = folder_id
-            while fid and fid in by_id and fid not in seen:
-                seen.add(fid)
-                names.append(str(by_id[fid].get("name", "")))
-                fid = str(by_id[fid].get("parent_id") or "")
-            names.reverse()
-            return sep.join(n for n in names if n)
+            return {fid: self._path_of(by_id, fid, sep) for fid in by_id}
+
+    @staticmethod
+    def _path_of(by_id: dict[str, dict[str, Any]], folder_id: str, sep: str) -> str:
+        names: _List[str] = []
+        seen: set[str] = set()
+        fid = folder_id
+        while fid and fid in by_id and fid not in seen:
+            seen.add(fid)
+            names.append(str(by_id[fid].get("name", "")))
+            fid = str(by_id[fid].get("parent_id") or "")
+        names.reverse()
+        return sep.join(n for n in names if n)
 
     def item_counts(self, artifact_store: "ArtifactStore") -> dict[str, int]:
         """Direct-artifact count per folder id (unfiled excluded)."""

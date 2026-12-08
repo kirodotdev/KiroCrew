@@ -323,7 +323,7 @@ An app's `displayName`, `description`, `highlights[]`, `useCases[]`,
 `configuration[]`, and `ui.pages[0].label` live in
 `src/kiro_crew/apps/builtins/<app>/app.json` on the **Python** side, and the App Store
 components interpolate them raw. So they were English in every locale, and the nav rail
-read `Papyrus` while that app's own page header was translated.
+read `Mochi` while that app's own page header was translated.
 
 `src/components/appstore/appManifest.ts` holds `APP_MANIFEST_KEY`: one entry per
 built-in id, mapping each field to a catalog key under `apps.<camelId>.manifest.*`.
@@ -380,8 +380,9 @@ A bell note the gateway writes follows the same additive rule: the note keeps it
 English, and names its copy with `NotificationPayload.i18n`, which `noteText`
 (`components/notifications/notifMeta.tsx`) resolves through two `as const` maps to
 keys under `components.notifications.systemNote`. Give a new producer an entry in
-both maps, keys in `en.manual.json` whose English matches the note's, and the eleven
-translations. The spec is `docs/system-specs/modules/app-notifications.md`
+both maps (when the body is the user's own text, as for `heartbeat_result`, the title
+map alone plus its branch in `noteText`, which shows the stored body), keys in
+`en.manual.json` whose English matches the note's, and the eleven translations. The spec is `docs/system-specs/modules/app-notifications.md`
 § Localized copy.
 
 A Discover editorial card's curator copy follows it too: the published editorial
@@ -583,6 +584,30 @@ is kilobytes and not "knowledge base", that `K` is a keyboard key you must leave
 alone, and that `Run` is the verb. If a short or ambiguous string has no entry, add
 one to `en.context.json` rather than guessing twice. `split` warns and emits no
 context files when the sidecar is missing.
+
+The sidecar's `entries` stay in key order: add a new entry where its key sorts,
+never at the end. Each addition then changes its own lines, so two branches that
+each add one merge without a conflict unless their keys sort next to each other.
+`npm run i18n:context:sort` puts the entries in order, and `contextSidecar.test.ts`
+fails on an entry out of order.
+
+A branch that appended its entries at the end conflicts with the key order once.
+Take main's side of the file and replay the branch's own entry changes onto it.
+During `git rebase origin/main`, from the repository root:
+
+```bash
+git checkout --ours website/src/i18n/en.context.json &&
+  npm --prefix website run i18n:context:sort -- --replay REBASE_HEAD &&
+  git add website/src/i18n/en.context.json
+```
+
+During a merge of main, main's side is `--theirs`, and the replay takes the
+branch's range: `--replay "$(git merge-base HEAD MERGE_HEAD)..HEAD"`.
+
+If main changed an entry, or the `_comment`, that the branch also changed, to
+something else, the replay keeps main's value for it, names each such key with
+both values and exits 1, so the `git add` does not run and the file stays
+unmerged. Set each one to the value it should have, then add the file.
 
 **Reassemble with `node scripts/i18n-translate.mjs merge <baseDir>`, never with
 `i18n-shard.mjs join`.** `join` rewrites the catalog from shards keyed off the

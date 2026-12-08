@@ -4,12 +4,13 @@
  * rather than an error. Live updates arrive as socket frames (./sharedCrewSocket) into these
  * same cache entries.
  */
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect } from 'react'
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useEffect, useMemo } from 'react'
 import { api } from '../../api/client'
+import { failedWithNoData } from '../../api/queryState'
 import { noteSendRevision } from '../../api/sendRace'
 import type { SendState } from '../../api/sharedCrew'
-import { effectiveMode, showsTeamAttribution } from '../../api/sharedCrewMode'
+import { effectiveMode, showsTeamAttribution, viewerIdsFor } from '../../api/sharedCrewMode'
 import { ALL_UNAVAILABLE, capabilityUsable, sharedAccessConfigured, sharedCrewPreviewOn, someoneJoined } from '../../api/sharedCrewUi'
 import { timedPoll } from '../../lib/pollRule'
 import { latestSendState, PEOPLE_POLL_ID, sharedCrewKeys } from './sharedCrewSocket'
@@ -30,6 +31,15 @@ export function useSharedCrewCapabilities({ fetchOnMount = true }: { fetchOnMoun
 /** Who this tab is, as the server derived it; `null` when it reports no one. */
 export function useSharedCrewViewer(enabled = true) {
   return useQuery({ queryKey: sharedCrewKeys.viewer, queryFn: () => api.sharedCrewViewer(), enabled, staleTime: 60_000, retry: false })
+}
+
+/** Every principal id that names the verified viewer (`viewerIdsFor`), for a
+ *  "this is you" check. The mode is read from the cache the attribution gate
+ *  fills, never fetched here. Empty while the viewer is unknown. */
+export function useViewerIds(enabled = true): readonly string[] {
+  const viewer = useSharedCrewViewer(enabled).data
+  const mode = useSharedCrewMode(false).data
+  return useMemo(() => viewerIdsFor(viewer, mode), [viewer, mode])
 }
 
 /** This Crew's People/setup mode. A missing or failing route is a query error,
@@ -57,19 +67,31 @@ export function useSharedCrewPeople(enabled = true, { fetchOnMount = true }: { f
  *  `owner` is the fail-closed reading for a surface that writes owner-only
  *  state: true only once the gateway said this tab clears the owner gate.
  *  `failed` is a read that failed with no answer yet: a refetch that fails after
- *  one answered keeps that answer (react-query holds `data`), so it is not. */
-export function useViewerIsNotOwner() {
-  const query = useQuery({ queryKey: [...sharedCrewKeys.viewer, 'owner-ok'], queryFn: () => api.viewerOwnerOk(), staleTime: 60_000, retry: false })
+ *  one answered keeps that answer (react-query holds `data`), so it is not.
+ *  `client` names the cache for a caller that may render outside the provider. */
+export function useViewerIsNotOwner(client?: QueryClient) {
+  const query = useQuery({ queryKey: [...sharedCrewKeys.viewer, 'owner-ok'], queryFn: () => api.viewerOwnerOk(), staleTime: 60_000, retry: false }, client)
   return { notOwner: query.data === false, owner: query.data === true, failed: query.data === undefined && !!query.error, error: query.error, retry: query.refetch }
+}
+
+/** A teammate's own principal for the account surfaces, read only once
+ *  `useViewerIsNotOwner` says this tab is not the owner's, so the owner's view
+ *  never reads it. `failed` is a read that failed with no answer yet, held
+ *  through a retry (`failedWithNoData`); `retry` refetches it. */
+export function useTeammatePrincipal(notOwner: boolean) {
+  const query = useSharedCrewViewer(notOwner)
+  const failed = notOwner && failedWithNoData(query)
+  return { principal: query.data, failed, retry: query.refetch }
 }
 
 /** Whether this Crew shows who did what (bylines, decision attribution,
  *  presence), decided the way the session list decides it: only with the
  *  Shared Crew preview on and someone besides the owner joined
- *  (`showsTeamAttribution`). The read failures are SessionCollabStrip's to
- *  show, once per chat. */
-export function useTeamAttribution(): boolean {
-  const { capabilities } = useSharedCrewCapabilities()
+ *  (`showsTeamAttribution`). `null` while that is not known: a read it rests
+ *  on (capabilities, then mode and people) has no answer yet, or failed with
+ *  none. The read failures are SessionCollabStrip's to show, once per chat. */
+export function useTeamAttributionState(): boolean | null {
+  const { capabilities, data: answered } = useSharedCrewCapabilities()
   const previewOn = sharedCrewPreviewOn(capabilities)
   const attributes = previewOn && capabilityUsable(capabilities.attribution)
   const modeQuery = useSharedCrewMode(attributes)
@@ -79,7 +101,16 @@ export function useTeamAttribution(): boolean {
     teamPath: sharedAccessConfigured(capabilities),
     othersSeen: (rows ?? []).some(row => !row.is_viewer),
   })
-  return showsTeamAttribution({ previewOn, attributes, mode, joined: someoneJoined(rows) })
+  if (showsTeamAttribution({ previewOn, attributes, mode, joined: someoneJoined(rows) })) return true
+  if (answered === undefined) return null
+  if (attributes && (modeQuery.data === undefined || people.data === undefined)) return null
+  return false
+}
+
+/** `useTeamAttributionState` for a surface that stays hidden until the Crew is
+ *  known to attribute. */
+export function useTeamAttribution(): boolean {
+  return useTeamAttributionState() === true
 }
 
 export function useSharedCrewCapacity(enabled = true) {

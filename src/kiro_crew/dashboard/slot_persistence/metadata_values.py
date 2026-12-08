@@ -4,10 +4,12 @@ The session metadata line is a file the agent's own tools can write, so each val
 read takes back from it is checked here first: the title state is redacted for
 display and its provenance and refresh budget rebuilt, the compaction threshold and
 the turn time limit are clamped to their ranges, the dismissed source links are
-re-validated and capped, a retired mode comes back as plain chat, and the model and
-effort are canonicalised and re-validated. ``metadata_codec``'s field table calls
-these from its readers; ``channel_slots`` and the History resume reach the model
-restore through it too.
+re-validated and capped, a retired mode comes back as plain chat, the model and
+effort are canonicalised and re-validated, a fork child's parent key and fork
+point are bounded, the app-agent binding is held to its ``<app>/<agent>`` shape, and
+a remote-executor marker is kept even beside a broken binding (fail closed).
+``metadata_codec``'s field table calls these from its readers;
+``channel_slots`` and the History resume reach the model restore through it too.
 """
 
 from __future__ import annotations
@@ -29,6 +31,10 @@ from kiro_crew.dashboard.chat_title import (
     _rehydrated_refresh_mark,
 )
 from kiro_crew.dashboard.chat_utils import _normalize_model
+from kiro_crew.dashboard.slot_buffers import (
+    MAX_FORK_PARENT_KEY_CHARS,
+    bounded_transcript_created_at,
+)
 from kiro_crew.dashboard.state import _MAX_DISMISSED_SOURCE_LINKS
 
 if TYPE_CHECKING:
@@ -278,7 +284,7 @@ def _restored_mode(raw: object) -> str:
 
 
 def _restore_model_fields(slot: Any, meta: dict, *, cfg: Any, effort_marker: bool = False) -> bool:
-    """Apply the persisted ``model`` and ``reasoning_effort`` to *slot*.
+    """Apply the persisted ``model``, ``reasoning_effort`` and ``effort_overlay_clear`` to *slot*.
 
     Shared by every path that hydrates a slot from a transcript -- the two
     restart reads (through :func:`apply`), History resume, and channel surfacing
@@ -295,10 +301,14 @@ def _restore_model_fields(slot: Any, meta: dict, *, cfg: Any, effort_marker: boo
     ``chat_persistence``, so the check is made there.
     Returns True when the metadata carried a model. False also covers a
     ``model`` of ``""``, a slot that follows the default, so a caller that falls
-    back to the agent's model must check that the key is absent.
+    back to the agent's model must check that the key is absent. A line read here,
+    ``""`` included, is the tab's model choice; an empty *meta* is an unread line.
     """
     from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+    from kiro_crew.dashboard.transcript_binding import mark_model_read
 
+    if meta:
+        mark_model_read(slot)
     raw_model = meta.get("model")
     # Metadata is agent-writable: a non-string model is dropped, not hashed.
     has_model = isinstance(raw_model, str) and bool(raw_model)
@@ -311,4 +321,80 @@ def _restore_model_fields(slot: Any, meta: dict, *, cfg: Any, effort_marker: boo
         slot.reasoning_effort = cp._validate_reasoning_effort(
             meta["reasoning_effort"], persisted_marker=effort_marker
         )
+    # Only a literal true: the line is agent-writable, and a forged mark can do no
+    # more than clear one start's workspace level before the slot's own is written.
+    if meta.get("effort_overlay_clear") is True:
+        slot._effort_overlay_clear = True
     return has_model
+
+
+# ── Fork point ─────────────────────────────────────────────────────────────────
+# A fork child records the parent row the cut sits after (its ``meta.mid`` and
+# ``ts``) and the direction. ``chat_fork`` bounds them when it records them and
+# the codec bounds them when it reads the line back, through the one bound here,
+# because both the parent transcript and the child's line are agent-writable.
+
+#: Minted row ids are well under this; a timestamp is shorter still.
+FORK_POINT_MAX_CHARS = 128
+FORK_DIRECTIONS = frozenset({"head", "tail"})
+
+
+def fork_point_text(value: object) -> str | None:
+    """*value* as a fork-point id or timestamp, or None when it is not one."""
+    if isinstance(value, str) and 0 < len(value) <= FORK_POINT_MAX_CHARS:
+        return value
+    return None
+
+
+def fork_direction(value: object) -> str | None:
+    """*value* as a fork direction, or None. The type check comes first: a list is unhashable."""
+    return value if isinstance(value, str) and value in FORK_DIRECTIONS else None
+
+
+def _restore_fork_lineage(slot: _ChatSlot, meta: dict) -> None:
+    """Restore a bounded fork parent key and its transcript identity.
+
+    ``forked_from_created_at`` is that transcript's ``created_at``: a merge back
+    checks a chat on the parent's key against it.
+    """
+    forked_from = meta.get("forked_from")
+    if not isinstance(forked_from, str) or not forked_from:
+        if "forked_from" in meta:
+            logger.warning("Discarding invalid persisted forked_from: %r", forked_from)
+        return
+    if len(forked_from) > MAX_FORK_PARENT_KEY_CHARS:
+        logger.warning(
+            "Discarding invalid persisted forked_from of %d characters", len(forked_from)
+        )
+        return
+    slot.forked_from = forked_from
+    slot.forked_from_created_at = bounded_transcript_created_at(meta.get("forked_from_created_at"))
+
+
+def _restore_app_agent_owner(slot: _ChatSlot, meta: Mapping[str, Any]) -> None:
+    """Restore ``app_agent_owner`` when it has the ``<app>/<agent>`` shape."""
+    # "<app>/<agent>": the app-owned agent binding a palette command stamped.
+    owner = meta.get("app_agent_owner")
+    if not isinstance(owner, str):
+        return
+    app, sep, agent = owner.partition("/")
+    if sep and app and agent and "/" not in agent:
+        slot.app_agent_owner = owner
+
+
+def _restore_executor(slot: _ChatSlot, meta: Mapping[str, Any]) -> None:
+    """Restore the remote-executor marker and the valid halves of its binding."""
+    # The marker is restored INDEPENDENTLY of its target fields. The line is a
+    # file, so a truncated write or a hand-edit can leave ``executor="remote"``
+    # without a valid instance_id / remote_slot. Dropping the marker then would
+    # fail OPEN: the session would come back local and run the crew's turn on
+    # THIS machine. Fail CLOSED instead: keep the marker, populate only the valid
+    # target fields, and let the incomplete-binding guards refuse the send.
+    if meta.get("executor") != "remote":
+        return
+    slot.executor = "remote"
+    instance_id, remote_slot = meta.get("instance_id"), meta.get("remote_slot")
+    if isinstance(instance_id, str) and instance_id:
+        slot.instance_id = instance_id
+    if isinstance(remote_slot, str) and remote_slot:
+        slot.remote_slot = remote_slot

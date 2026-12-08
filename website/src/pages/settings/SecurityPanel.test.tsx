@@ -68,7 +68,8 @@ vi.mock('../../api/client', () => ({
 }))
 
 import { api } from '../../api/client'
-import type { GovernanceDistributionData, GovernancePolicyData, TrustedAppsData } from '../../api/client'
+import type { GovernanceDistributionData, GovernancePolicyData, MemberRosterRow, TrustedAppsData } from '../../api/client'
+import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
 import { SecurityPanel, trustFailureMessage, humaniseScopeLeaf } from './SecurityPanel'
 import { i18nT } from '../../i18n/t'
 import { TAILNET_OFF, snapshot, posture, govNoPolicy } from '../../test/SecurityPanelTestUtils'
@@ -264,6 +265,19 @@ describe('SecurityPanel — governance policy viewer', () => {  beforeEach(() =>
 
     // An ungoverned scope (messaging) shows the muted "Not restricted".
     expect(screen.getAllByText('Not restricted').length).toBeGreaterThan(0)
+  })
+
+  it('shows a cut-off governance value in the tip on keyboard focus, never in a native title', async () => {
+    ;(api.governancePolicy as ReturnType<typeof vi.fn>).mockResolvedValue(govGoverned())
+    renderWithProviders(<SecurityPanel />, { route: '/?section=governance' })
+
+    const line = await screen.findByText(/Enabled · agents: Allow-list · 1 rule/)
+    expect(line.getAttribute('title')).toBe('')
+    expect(line.getAttribute('tabindex')).toBe('0')
+    fireEvent.focus(line)
+    expect(screen.getByRole('tooltip').textContent).toBe(line.textContent)
+    fireEvent.blur(line)
+    expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
   it('shows a soft notice when governance resolution is unavailable', async () => {
@@ -1237,6 +1251,9 @@ describe('SecurityPanel — allow-all toggle inherits #1414 semantics', () => {
   })
 })
 
+/** The roster's first Bot while it has no display name of its own. */
+const FIRST_BOT_ROSTER: MemberRosterRow[] = [{ name: 'mate', slug: 'mate', slot_key: 'member-mate', running: false }]
+
 /* ── bot_chat_stop_incomplete_revoked: applies snapshot + shows new message ──
  *
  * When revoke returns 409 bot_chat_stop_incomplete the trust WAS removed (the
@@ -1359,6 +1376,24 @@ describe('SecurityPanel — bot_chat_stop_incomplete_revoked', () => {
     expect(await screen.findByText(/the app startup hook is still running/)).toBeInTheDocument()
     expect(screen.getByText(message)).toBeInTheDocument()
   })
+
+  it('names the first Bot as the roster shows it, not by its config key', async () => {
+    ;(api.untrustApp as ReturnType<typeof vi.fn>).mockRejectedValue(makeBot409(['mate']))
+    const { queryClient } = renderWithProviders(<SecurityPanel />, { route: '/?section=apps' })
+    queryClient.setQueryData(MEMBERS_ROSTER_QUERY_KEY, FIRST_BOT_ROSTER)
+    const row = await screen.findByTestId('trusted-app-auto-improvement')
+    fireEvent.click(within(row).getByRole('button', { name: T.revoke() }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: T.revokeConfirmOk() }))
+
+    const shown = i18nT('components.assistantWelcome.default_name')
+    expect(
+      await screen.findByText(i18nT('pages.appsPage.bot_chat_stop_incomplete_revoked', { count: 1, slugs: shown, name: 'auto-improvement' })),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: i18nT('pages.appsPage.bot_chat_stop_retry', { count: 1, bots: shown, name: 'auto-improvement' }) }),
+    ).toBeInTheDocument()
+  })
 })
 
 /* ── blanket_trust_sweep_incomplete: 409 body names Bot slugs ────────────────
@@ -1435,5 +1470,19 @@ describe('SecurityPanel — blanket_trust_sweep_incomplete with botStopFailed', 
     fireEvent.click(retry)
     await waitFor(() => expect(api.setTrustAllApps).toHaveBeenCalledTimes(2))
     expect(api.setTrustAllApps).toHaveBeenLastCalledWith(false)
+  })
+
+  it('names the first Bot as the roster shows it when the sweep leaves its chat running', async () => {
+    ;(api.setTrustAllApps as ReturnType<typeof vi.fn>).mockRejectedValue(makeSweepIncomplete409(['mate']))
+    const { queryClient } = renderWithProviders(<SecurityPanel />, { route: '/?section=apps' })
+    queryClient.setQueryData(MEMBERS_ROSTER_QUERY_KEY, FIRST_BOT_ROSTER)
+    await screen.findByTestId('trusted-app-auto-improvement')
+    fireEvent.click(screen.getByRole('switch', { name: T.allowAllLabel() }))
+
+    const shown = i18nT('components.assistantWelcome.default_name')
+    expect(
+      await screen.findByRole('button', { name: i18nT('pages.appsPage.bot_chat_stop_retry_all', { count: 1, bots: shown }) }),
+    ).toBeInTheDocument()
+    expect(screen.getByText(i18nT('pages.appsPage.blanket_bot_chat_stop_failed', { count: 1, slugs: shown }))).toBeInTheDocument()
   })
 })

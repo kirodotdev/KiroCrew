@@ -26,6 +26,7 @@ is the assertion that keeps it that way.
 
 from __future__ import annotations
 
+import asyncio
 import pathlib
 
 import pytest
@@ -243,8 +244,10 @@ async def test_a_parent_with_an_unrecognised_persisted_mode_is_refused(
     slot.append("user", "hello", "msg msg-u")
     slot.append("assistant", "hi", "msg msg-a")
     slot.drain()
-    _save_slot_to_history(state, slot, closed=False)
-    state.conversation_log.update_metadata("dashboard:forkable", {"memory_mode": "off"})
+    await asyncio.to_thread(_save_slot_to_history, state, slot, closed=False)
+    await asyncio.to_thread(
+        state.conversation_log.update_metadata, "dashboard:forkable", {"memory_mode": "off"}
+    )
     del state._slots["forkable"]
     parent = _rehydrate_slot_from_history(state, "forkable")
     assert parent is not None and parent.memory_mode == "off"

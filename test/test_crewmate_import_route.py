@@ -161,6 +161,10 @@ def test_a_whole_file_reads_into_one_card_of_every_part():
                 ({"crons/sub/x.py": "x"}, "invalid_path"),
                 ({"crons/x.sh": "x"}, "invalid_path"),
                 ({"skills/.hidden/SKILL.md": "x"}, "invalid_path"),
+                # Windows drops a trailing dot on write.
+                ({"skills/notes./SKILL.md": "x"}, "invalid_path"),
+                ({"skills/notes/a.md.": "x"}, "invalid_path"),
+                ({"crons/x.py.": "x"}, "invalid_path"),
                 ({"page.html": "<script></script>"}, "unknown_entry"),
                 ({"memory.db": b"\0"}, "unknown_entry"),
                 ({".env": "KEY=1"}, "unknown_entry"),

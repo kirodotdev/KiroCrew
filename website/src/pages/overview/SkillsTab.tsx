@@ -14,6 +14,7 @@ import SkillForm, { assembleSkillContent, parseSkillContent, skillPathProblem, s
 import SkillDirectoryBrowser from '../../components/SkillDirectoryBrowser'
 import SkillBrowserModal from '../../components/SkillBrowserModal'
 import DiffBlock from '../../components/DiffBlock'
+import ErrorBoundary from '../../components/ErrorBoundary'
 import ErrorNotice from '../../components/ErrorNotice'
 import ListDetailBack from '../../components/ListDetailBack'
 import { useListDetailView } from '../../hooks/useListDetailView'
@@ -26,6 +27,7 @@ import { SKILL_SORTS, pendingCreatedAt, siblingUpdates, sortByCreated, sortSkill
 import { bestFilterMatch } from '../../utils/filterSelection'
 import SimpleSelect from '../../components/SimpleSelect'
 import { useConfirm } from '../../components/ConfirmDialog'
+import { EMPTY_FORM, useSkillDraftGuard } from './useSkillDraftGuard'
 
 import { Trans } from 'react-i18next'
 
@@ -35,7 +37,7 @@ import { uiLocation } from '../../uiLocations/uiLocation'
 import { parseErrorCode, findReport, type ErrorReport } from '../../utils/errorReport'
 import { SettingRef } from '../../components/settingRef/SettingRef'
 import { putRowBack, takeRow } from '../../lib/optimisticRemoval'
-const EMPTY_FORM: SkillFormData = { name: '', category: '', description: '', triggers: '', tags: '', always: false, body: '' }
+import SkillsAuditModal, { type SkillAuditCluster, type SkillAuditMember, type SkillAuditSelection } from './SkillsAuditModal'
 
 /**
  * The list-detail shell's height.
@@ -96,6 +98,9 @@ function sourceLabel(source: Skill['source']): string | null {
   switch (source) {
     case 'package': return i18nT('pages.overview.skillsTab.package')
     case 'kiro-user': return '~/.kiro/skills'
+    // Skills Kiro cloud syncs for the organization and for the user (read-only).
+    case 'kiro-org': return i18nT('pages.overview.skillsTab.organization')
+    case 'kiro-cloud': return i18nT('pages.overview.skillsTab.your_account')
     case 'kiro-workspace': return i18nT('pages.overview.skillsTab.workspace')
     default: return null  // kirocrew — the default home, no badge needed
   }
@@ -115,6 +120,8 @@ export default function SkillsTab() {
   const [editReadError, setEditReadError] = useState('')
   // Multi-provider skill browser drawer (Add Skill button).
   const [skillBrowserOpen, setSkillBrowserOpen] = useState(false)
+  const [auditOpen, setAuditOpen] = useState(false)
+  const [auditFocus, setAuditFocus] = useState<{ pendingSlug: string; target: string } | null>(null)
   const [createError, setCreateError] = useState('')
   // Update/delete failures get their own state rather than sharing one string:
   // the save failure belongs next to the detail editor where the save was
@@ -142,6 +149,7 @@ export default function SkillsTab() {
   const [conflictReading, setConflictReading] = useState(false)
   // Bumped when a conflict's Discard reseeds the editor, to remount SkillForm.
   const [formGen, setFormGen] = useState(0)
+  const { editDirty, createDirty, seedEdit, leaveDraft } = useSkillDraftGuard(formData, detailEditing, confirm)
 
   // Deep-linkable view param: ?view=budget swaps to the control plane.
   // Entering the budget view PUSHES a history entry so browser Back returns to
@@ -152,11 +160,6 @@ export default function SkillsTab() {
   }, [viewBudget, cancel])
   const showBudget = () => setSearchParams(prev => { const next = new URLSearchParams(prev); next.set('view', 'budget'); return next })
   const hideBudget = () => setSearchParams(prev => { const next = new URLSearchParams(prev); next.delete('view'); return next }, { replace: true })
-
-  // Light prefetch removed: the Design reviewer correctly noted that firing the
-  // budget endpoint on every Skills-tab mount contradicts the PR's own
-  // justification that Context Budget is a deliberate, user-initiated path.
-  // The doorway label is now static; the data is fetched when the user opens it.
 
   const { data: skills = [], isLoading, isFetching, refetch, error: listError } = useQuery<Skill[]>({
     queryKey: ['skills'],
@@ -194,6 +197,8 @@ export default function SkillsTab() {
       setCreating(false)
       setCreateError('')
       queryClient.invalidateQueries({ queryKey: ['skills'] })
+      // A new live skill can change any pending row's related-skill hints.
+      queryClient.invalidateQueries({ queryKey: ['skills-audit'] })
     },
     // The form's sanitizeSkillName mirror gates most bad names before they leave
     // the browser, but it is a mirror rather than the authority: a name the
@@ -224,6 +229,7 @@ export default function SkillsTab() {
       // contradict this success.
       queryClient.invalidateQueries({ queryKey: ['skills'] })
       queryClient.invalidateQueries({ queryKey: ['skill-detail'] })
+      queryClient.invalidateQueries({ queryKey: ['skills-audit'] })
     },
     // Same narrow as createSkill above. `readonly_skill_prefix` is the one
     // coded refusal the PUT verb returns, and its server prose names on-disk
@@ -275,7 +281,7 @@ export default function SkillsTab() {
     setEditReadError('')
     setDiskConflict(null)
     setEditBase(detail.hash)
-    setFormData(parseSkillContent(detail.content, key))
+    setFormData(seedEdit(parseSkillContent(detail.content, key)))
     setDetailEditing(true)
   }
 
@@ -288,7 +294,7 @@ export default function SkillsTab() {
     setDiskConflict(null)
     setEditBase(current.hash)
     if (discard) {
-      setFormData(parseSkillContent(current.content, key))
+      setFormData(seedEdit(parseSkillContent(current.content, key)))
       // Remount the form: its raw/structured mode is initialized from the
       // data it mounts with, so a raw-mode editor would otherwise keep
       // showing an empty raw textarea over the reseeded structured fields.
@@ -330,6 +336,8 @@ export default function SkillsTab() {
       // Discover results carry an installed flag derived from the skills
       // dir -- drop them so the Add Skill browser reflects the deletion.
       queryClient.invalidateQueries({ queryKey: ['discover-skills'] })
+      // A deleted live skill must not stay linked from a pending row.
+      queryClient.invalidateQueries({ queryKey: ['skills-audit'] })
     },
     onError: (err: Error, key, context) => {
       // Only this skill's row comes back: a whole-list snapshot would also
@@ -429,10 +437,51 @@ export default function SkillsTab() {
     // the no-selection placeholder — the one detail branch with no Back —
     // so a dead latch falls through to the normal select path instead.
     if (detailEditing && !showDetail && selectedSkill) { openDetail(); return }
-    if (!(detailEditing && showDetail)) setDeleteError(null)
-    setEditReadError('')
-    userPickedRef.current = true
-    setSelectedKey(s.key); setDetailEditing(false); openDetail()
+    leaveDraft(editDirty, () => {
+      if (!(detailEditing && showDetail)) setDeleteError(null)
+      setEditReadError(''); userPickedRef.current = true
+      setSelectedKey(s.key); setDetailEditing(false); openDetail()
+    })
+  }
+
+  const focusAuditMember = (member: SkillAuditMember): SkillAuditSelection => {
+    // An open edit session holds the only copy of its draft, and selecting a
+    // live member would end it. Keep the modal open and say so, rather than
+    // closing it onto an editor for a different skill than the link named;
+    // leaving the draft goes through Cancel or Save, which settle it.
+    if (detailEditing && member.kind !== 'pending') return 'draft_open'
+    let rowId: string
+    if (member.kind === 'pending' && member.slug) {
+      rowId = `pending-skill-row-${member.slug}`
+      // A pending candidate can be approved or dismissed while the modal is
+      // open; confirm its row is still rendered before closing.
+      if (!document.getElementById(rowId)) return 'missing'
+    } else {
+      // A live member's name is its catalog key. A frontmatter display name is
+      // not an identifier: another skill can carry this key as its display name.
+      // Membership is read from the unfiltered data, not the DOM, because on a
+      // phone the list pane is unmounted while a skill's detail is open, and a
+      // search typed in the list hides rows that are still live. A hidden row
+      // is revealed by clearing the search: the keep-a-valid-selection effect
+      // would otherwise move the selection off a row the filter excludes.
+      // The audit names a skill by its loader name; the catalog can list it under
+      // a qualified key (`kiro-user/deploy`) that carries the name as an alias.
+      // The exact key wins, and the row is addressed by the canonical key.
+      const skill =
+        skills.find(item => item.key === member.name) ??
+        skills.find(item => item.aliases?.includes(member.name))
+      if (!skill) return 'missing'
+      rowId = `skill-row-${skill.key}`
+      if (!allFiltered.some(item => item.key === skill.key)) setSkillFilter('')
+      selectSkill(skill)
+    }
+    setAuditOpen(false)
+    requestAnimationFrame(() => {
+      const row = document.getElementById(rowId)
+      row?.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+      row?.focus()
+    })
+    return 'selected'
   }
 
   /** One row in the left list. */
@@ -445,6 +494,7 @@ export default function SkillsTab() {
     const usage = skillUsage(s)
     return (
       <div
+        id={`skill-row-${s.key}`}
         key={s.key}
         role="button"
         tabIndex={0}
@@ -513,9 +563,31 @@ export default function SkillsTab() {
 
   return (<>
     {confirmDialog}
-    <PendingSkillsPanel sort={skillSort} />
+    <PendingSkillsPanel
+      sort={skillSort}
+      askAgent={!detailEditing}
+      onOpenAudit={(pendingSlug, target) => {
+        setAuditFocus({ pendingSlug, target })
+        setAuditOpen(true)
+      }}
+    />
     <ProjectSkillsPlatformHint />
     <ProjectSkillsTrustList />
+    {auditOpen && (
+      // The modal ships in this tab's chunk. This boundary keeps a render crash
+      // inside the tab instead of the app-shell error screen. While a draft is
+      // open, only Retry is offered: the Ask-agent hand-off is a hard navigation
+      // that would unmount the tab and lose the draft.
+      <ErrorBoundary retryOnly={detailEditing}>
+        <SkillsAuditModal
+          open
+          onClose={() => setAuditOpen(false)}
+          onSelectMember={focusAuditMember}
+          focus={auditFocus}
+          askAgent={!detailEditing}
+        />
+      </ErrorBoundary>
+    )}
     {/* Create Skill Modal */}
     {/* The gate reads the SANITIZED name and category, not the raw ones and not
         the combined path: a segment that sanitizes to nothing (typically one
@@ -527,8 +599,8 @@ export default function SkillsTab() {
         name discarded — hence skillPathProblem, not a bare emptiness test.
         `isPending` closes the same window a second time over, since an in-flight
         create must not be re-sent or abandoned mid-request. */}
-    <Modal open={creating} onClose={() => { if (createSkill.isPending) return; setCreating(false) }} title={i18nT('pages.overview.skillsTab.create_new_skill')} maxWidth={560} footer={<>
-      <Btn disabled={createSkill.isPending} onClick={() => setCreating(false)}>{i18nT('pages.overview.skillsTab.cancel')}</Btn>
+    <Modal open={creating} guardAccidentalDismiss={createDirty} onClose={() => { if (!createSkill.isPending) leaveDraft(createDirty, () => setCreating(false)) }} title={i18nT('pages.overview.skillsTab.create_new_skill')} maxWidth={560} footer={<>
+      <Btn disabled={createSkill.isPending} onClick={() => leaveDraft(createDirty, () => setCreating(false))}>{i18nT('pages.overview.skillsTab.cancel')}</Btn>
       <Btn primary onClick={() => { if (!createCanSubmit) return; createSkill.mutate({ name: skillPostPath(formData.name, formData.category), content: assembleSkillContent(formData) }) }} disabled={!createCanSubmit}>{i18nT('pages.overview.skillsTab.create')}</Btn>
     </>}>
       <SkillForm data={formData} onChange={setFormData} />
@@ -543,7 +615,7 @@ export default function SkillsTab() {
       * null when nothing is pending — this heading moves in and out of
       * `:first-child` with the pending count, so a positional rule would make
       * the gap depend on it. */}
-    <h4 className="text-sm font-semibold text-text-strong mb-2 flex flex-wrap items-center gap-2">{i18nT('pages.overview.skillsTab.skills_count', { count: skills.length })} <InfoTip text={i18nT('pages.overview.skillsTab.skills_tip')} /> <span className="w-full md:w-auto md:ml-auto flex flex-col md:flex-row items-stretch md:items-center [&>button]:justify-center md:[&>button]:justify-start gap-2"><Btn onClick={showBudget} className="text-accent border-accent/30 bg-accent/5 hover:bg-accent/10">{i18nT('pages.overview.skillsTab.budget_doorway_static')}</Btn><Btn onClick={() => setSkillBrowserOpen(true)} {...uiLocation('skills.add')}><Download size={14} /> {i18nT('pages.overview.skillsTab.add_skill')}</Btn><Btn primary disabled={seeding} onClick={() => { if (seeding) return; setFormData(EMPTY_FORM); setCreateError(''); setCreating(true) }} {...uiLocation('skills.create')}>{i18nT('pages.overview.skillsTab.create_new_skill')}</Btn></span></h4>
+    <h4 className="text-sm font-semibold text-text-strong mb-2 flex flex-wrap items-center gap-2">{i18nT('pages.overview.skillsTab.skills_count', { count: skills.length })} <InfoTip text={i18nT('pages.overview.skillsTab.skills_tip')} /> <span className="w-full md:w-auto md:ml-auto flex flex-col md:flex-row items-stretch md:items-center [&>button]:justify-center md:[&>button]:justify-start gap-2"><Btn onClick={showBudget} className="text-accent border-accent/30 bg-accent/5 hover:bg-accent/10">{i18nT('pages.overview.skillsTab.budget_doorway_static')}</Btn><Btn onClick={() => setSkillBrowserOpen(true)} {...uiLocation('skills.add')}><Download size={14} /> {i18nT('pages.overview.skillsTab.add_skill')}</Btn><Btn primary disabled={seeding || updateSkill.isPending} onClick={() => { if (seeding || updateSkill.isPending) return; leaveDraft(editDirty, () => { setDetailEditing(false); setFormData(EMPTY_FORM); setCreateError(''); setCreating(true) }) }} {...uiLocation('skills.create')}>{i18nT('pages.overview.skillsTab.create_new_skill')}</Btn></span></h4>
     <p className="text-[12px] text-muted mb-2"><Trans i18nKey="pages.overview.skillsTab.auto_create_hint" components={{ settingRef: <SettingRef configKey="skills.auto_create_from_sessions" /> }} /></p>
     <Card>
       {/* Wraps instead of squeezing the search: beside the sort and refresh
@@ -553,7 +625,7 @@ export default function SkillsTab() {
           <SearchInput placeholder={i18nT('pages.overview.skillsTab.filter_skills')} value={skillFilter} onChange={e => setSkillFilter(e.target.value)} />
           {skillFilter && <button className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-text transition-colors cursor-pointer" onClick={() => setSkillFilter('')} aria-label={i18nT('pages.overview.skillsTab.clear_search')}>{"\u00d7"}</button>}
         </div>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
           <SimpleSelect
             className="w-auto h-8"
             // The trigger hugs its value, so the list must not inherit that
@@ -570,6 +642,9 @@ export default function SkillsTab() {
             value={skillSort}
             onChange={v => setSkillSort(v as SkillSort)}
           />
+          <Btn onClick={() => { setAuditFocus(null); setAuditOpen(true) }}>
+            {i18nT('pages.overview.skillsTab.audit_find_overlapping_skills')}
+          </Btn>
           {/* Inert while a refresh runs, so the name carries the reason: an inert
               "Refresh skills" reads as unavailable, not busy. `aria-disabled` plus
               the guard, NOT `disabled`: `disabled` leaves the tab order and drops a
@@ -670,7 +745,7 @@ export default function SkillsTab() {
                 <div className="flex items-center justify-between gap-2 flex-wrap px-4 py-2.5 border-b border-border shrink-0">
                   <span className="text-sm font-mono font-bold text-text-strong truncate">{selectedSkill.key}</span>
                   <div className="flex gap-2 shrink-0">
-                    <Btn disabled={updateSkill.isPending} onClick={() => setDetailEditing(false)}>{i18nT('pages.overview.skillsTab.cancel')}</Btn>
+                    <Btn disabled={updateSkill.isPending} onClick={() => leaveDraft(editDirty, () => setDetailEditing(false))}>{i18nT('pages.overview.skillsTab.cancel')}</Btn>
                     <Btn primary disabled={updateSkill.isPending || diskConflict !== null || conflictReading} onClick={() => { if (editBase === null) return; updateSkill.mutate({ key: selectedSkill.key, content: assembleSkillContent(formData), base: editBase }) }}>{updateSkill.isPending ? <><Loader2 size={14} className="animate-spin" /> {i18nT('pages.overview.skillsTab.saving')}</> : i18nT('pages.overview.skillsTab.save')}</Btn>
                   </div>
                 </div>
@@ -889,6 +964,19 @@ interface PendingSkill {
    *  card warn BEFORE the click that Approve cannot succeed as-is. */
   script_validation?: SkillScriptValidation
 }
+interface AuditRelatedSkill {
+  target: string
+  classification: SkillAuditCluster['classification']
+  score: number
+}
+
+// On a pending row the named skill is the live one, so "subsumed" is phrased
+// from its side: the live skill covers this candidate.
+const RELATED_CLASSIFICATION_KEY = {
+  duplicate: 'pages.overview.skillsTab.audit_duplicate',
+  subsumed: 'pages.overview.skillsTab.audit_covers_candidate',
+  overlapping: 'pages.overview.skillsTab.audit_overlapping',
+} as const
 interface PendingDetail {
   name: string
   content: string
@@ -942,7 +1030,7 @@ function ValidationFindings({ report }: { report: Record<string, string[]> }) {
   )
 }
 
-function PendingCandidateRow({ p, autoOpen, approveRefusal, mixedQueue, olderUpdates = [], hasNewer, onApprove, onDismiss }: {
+function PendingCandidateRow({ p, autoOpen, approveRefusal, mixedQueue, olderUpdates = [], hasNewer, related, onApprove, onDismiss, onOpenRelated }: {
   p: PendingSkill
   /** True when a notification deep-linked at THIS candidate (?review=<slug>). */
   autoOpen?: boolean
@@ -957,8 +1045,10 @@ function PendingCandidateRow({ p, autoOpen, approveRefusal, mixedQueue, olderUpd
   olderUpdates?: PendingSkill[]
   /** True when a later update to the same live skill is queued. */
   hasNewer?: boolean
+  related: AuditRelatedSkill[]
   onApprove: (slug: string, contentSha256: string, alsoDismiss: string[]) => void
   onDismiss: (slug: string, contentSha256?: string) => void
+  onOpenRelated: (pendingSlug: string, target: string) => void
 }) {
   const { confirm, confirmDialog } = useConfirm()
   const [open, setOpen] = useState(false)
@@ -994,7 +1084,12 @@ function PendingCandidateRow({ p, autoOpen, approveRefusal, mixedQueue, olderUpd
     staleTime: 0,
   })
   return (
-    <div ref={rowRef} className={`p-2 rounded-md border ${autoOpen ? 'border-accent ring-1 ring-accent' : 'border-border'}`}>
+    <div
+      id={`pending-skill-row-${p.slug}`}
+      ref={rowRef}
+      tabIndex={-1}
+      className={`p-2 rounded-md border ${autoOpen ? 'border-accent ring-1 ring-accent' : 'border-border'}`}
+    >
       {confirmDialog}
       <div className="flex items-center gap-3">
         <div className="min-w-0 flex-1">
@@ -1172,6 +1267,30 @@ function PendingCandidateRow({ p, autoOpen, approveRefusal, mixedQueue, olderUpd
           />
         </div>
       )}
+      {related.length > 0 && (
+        <div className="mt-2 text-[11px] text-muted">
+          <div>{i18nT('pages.overview.skillsTab.related_skills')}:</div>
+          <ul className="mt-0.5 space-y-1">
+            {related.map(item => (
+              <li key={item.target} className="min-w-0">
+                {/* The shared Btn, restyled as a text link: twMerge lets these
+                    classes override its padding, border and background. */}
+                <Btn
+                  type="button"
+                  className="inline-block max-w-full truncate rounded-none border-0 bg-transparent p-0 text-left text-[11px] text-accent underline underline-offset-2 hover:border-0 hover:bg-transparent hover:text-text-strong active:scale-100"
+                  title={item.target}
+                  onClick={() => onOpenRelated(p.slug, item.target)}
+                >
+                  <span translate="no">{item.target}</span>{' '}
+                  <span className="text-muted">
+                    ({i18nT(RELATED_CLASSIFICATION_KEY[item.classification])})
+                  </span>
+                </Btn>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {open && detail && (
         <div className="mt-2 space-y-2">
           {isUpdate && olderUpdates.length > 0 && !!detail.diff && !detail.stale_base && (
@@ -1285,7 +1404,16 @@ function PendingCandidateRow({ p, autoOpen, approveRefusal, mixedQueue, olderUpd
   )
 }
 
-function PendingSkillsPanel({ sort = 'default' }: { sort?: SkillSort }) {
+function PendingSkillsPanel({
+  sort = 'default',
+  onOpenAudit,
+  askAgent = true,
+}: {
+  sort?: SkillSort
+  onOpenAudit: (pendingSlug: string, target: string) => void
+  /** False while the tab holds an unsaved draft the Ask-agent hand-off would discard. */
+  askAgent?: boolean
+}) {
   const { confirm, confirmDialog, confirmOpen } = useConfirm()
   const qc = useQueryClient()
   // Shared ['skills'] cache (same key/fn as the tab's own list): read-only
@@ -1354,6 +1482,35 @@ function PendingSkillsPanel({ sort = 'default' }: { sort?: SkillSort }) {
     () => (sort === 'created' ? sortByCreated(pending, pendingCreatedAt) : pending),
     [pending, sort],
   )
+  const { data: auditData, error: auditError } = useQuery<{ clusters: SkillAuditCluster[] }>({
+    queryKey: ['skills-audit'],
+    queryFn: () => api.skillsAudit(),
+    enabled: pending.length > 0,
+    staleTime: 0,
+  })
+  const relatedBySlug = useMemo(() => {
+    const result = new Map<string, AuditRelatedSkill[]>()
+    for (const cluster of auditData?.clusters ?? []) {
+      const byId = new Map(cluster.members.map(member => [member.id, member]))
+      for (const relation of cluster.relations) {
+        const pair = relation.members.map(id => byId.get(id)).filter(Boolean) as SkillAuditMember[]
+        const pendingMember = pair.find(member => member.kind === 'pending')
+        const liveMember = pair.find(member => member.kind === 'live')
+        if (!pendingMember?.slug || !liveMember) continue
+        const items = result.get(pendingMember.slug) ?? []
+        items.push({
+          target: liveMember.name,
+          classification: relation.classification,
+          score: relation.score,
+        })
+        result.set(pendingMember.slug, items)
+      }
+    }
+    for (const items of result.values()) {
+      items.sort((left, right) => right.score - left.score || left.target.localeCompare(right.target, 'en'))
+    }
+    return result
+  }, [auditData])
   // Why the last Approve click was refused, per slug. Server prose stays out of
   // the UI: the coded body picks a catalog message, and the findings report
   // renders next to the card so the user learns WHAT was flagged.
@@ -1582,6 +1739,7 @@ function PendingSkillsPanel({ sort = 'default' }: { sort?: SkillSort }) {
       // row keeps rendering its pre-approval diff from cache.
       qc.invalidateQueries({ queryKey: ['skills-pending-detail'] })
       qc.invalidateQueries({ queryKey: ['skills-pending'] })
+      qc.invalidateQueries({ queryKey: ['skills-audit'] })
       qc.invalidateQueries({ queryKey: ['skills'] })
       if (alsoDismiss && alsoDismiss.length > 0) dismissOlder.mutate(alsoDismiss)
     },
@@ -1675,6 +1833,7 @@ function PendingSkillsPanel({ sort = 'default' }: { sort?: SkillSort }) {
       // user might then approve without seeing the replacement).
       qc.removeQueries({ queryKey: ['skills-pending-detail', slug] })
       qc.invalidateQueries({ queryKey: ['skills-pending'] })
+      qc.invalidateQueries({ queryKey: ['skills-audit'] })
     },
   })
   const dismissAll = useMutation({
@@ -1697,6 +1856,7 @@ function PendingSkillsPanel({ sort = 'default' }: { sort?: SkillSort }) {
       setApproveRefusals({})
       qc.removeQueries({ queryKey: ['skills-pending-detail'] })
       qc.invalidateQueries({ queryKey: ['skills-pending'] })
+      qc.invalidateQueries({ queryKey: ['skills-audit'] })
     },
   })
   // Only claim a deep-linked candidate is gone once the queue has actually been
@@ -1793,6 +1953,18 @@ function PendingSkillsPanel({ sort = 'default' }: { sort?: SkillSort }) {
           {i18nT('pages.overview.skillsTab.linked_candidate_no_longer_pending')}
         </div>
       )}
+      {auditError && (
+        /* A failed audit must not read as "no related skills": every row would
+           otherwise render the empty relationship state. */
+        <ErrorNotice
+          className="mb-2"
+          variant="inline"
+          askAgent={askAgent}
+          title={i18nT('pages.overview.skillsTab.audit_related_failed')}
+          message={(auditError as Error).message}
+          testId="skill-audit-related-failure"
+        />
+      )}
       {pending.length > 0 && (
         <Card>
           <div className="space-y-2">
@@ -1807,8 +1979,10 @@ function PendingSkillsPanel({ sort = 'default' }: { sort?: SkillSort }) {
                   mixedQueue={pending.some(c => c.script_validation?.ok === false)}
                   olderUpdates={siblings.older}
                   hasNewer={siblings.hasNewer}
+                  related={relatedBySlug.get(p.slug) ?? []}
                   onApprove={(slug, contentSha256, alsoDismiss) => approve.mutate({ slug, contentSha256, alsoDismiss })}
                   onDismiss={(s, contentSha256) => dismiss.mutate({ slug: s, contentSha256 })}
+                  onOpenRelated={onOpenAudit}
                 />
               )
             })}

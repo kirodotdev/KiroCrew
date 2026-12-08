@@ -26,7 +26,7 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import runtime_death
+from kiro_crew import running_bot_turns, runtime_death
 from kiro_crew.agent_sdk.drivers.acp_vocab import follow_engine_promotion
 from kiro_crew.context import build_cancelled_turn_preamble, session_store_for_turn
 from kiro_crew.executors import (
@@ -64,7 +64,7 @@ from kiro_crew.messaging.inbound_spool import InboundRoute, spool_refused_turn
 from kiro_crew.messaging.link import DM_SCOPE_UNIFIED, channel_namespace_of
 from kiro_crew.messaging.renderer import SilentRenderer
 from kiro_crew.messaging.script_hooks import ScriptHookTurn
-from kiro_crew.messaging.session_resume import persisted_session_agent
+from kiro_crew.messaging.session_resume import persisted_session_agent, resumed_bot_allocation
 from kiro_crew.messaging.session_trust import is_session_trusted
 from kiro_crew.messaging.turn_ceiling import TurnCeilingExceeded
 from kiro_crew.parent_turns import note_turn_landed
@@ -99,6 +99,7 @@ async def _run_turn(
     interpret_commands: bool,
     drain: bool,
     agent: str | None = None,
+    quick_prompts: bool = True,
 ) -> bool:
     """Run one model turn for a message ``handle_message`` admitted, then drain.
 
@@ -115,21 +116,32 @@ async def _run_turn(
     *thread* is the message's own Topic id, which the voice leg answers in;
     *reply_thread* is the Topic the route resolved for every other reply.
     *agent* is the agent read with *session_key* before admission; ``None``
-    resolves the route's agent here.
+    resolves the route's agent here. *quick_prompts* off sends a leading
+    quick-prompt token as written: an option press passes it.
     """
     from kiro_crew.telegram import transport_dispatch as facade
 
     assert self.client is not None, "TelegramDispatcher.client must be set"
     channel_id = f"telegram:{user_id}"
     agent = agent or self._resolve_agent(route)
+    bot_start: dict[str, str] = {}
     if resumed_key is not None:
         persisted = await asyncio.to_thread(persisted_session_agent, self.conv_log, resumed_key)
         if persisted:
             agent = persisted
+            # A chat that runs a Crew Bot starts on the Bot's template under the Bot's
+            # key, as the dashboard starts it; ``agent`` stays its name.
+            bot_start = await asyncio.to_thread(
+                resumed_bot_allocation, self.conv_log, resumed_key, persisted
+            )
+    session_agent = bot_start.get("agent", agent)
+    crew = {"crew_agent": bot_start["crew_agent"]} if bot_start else {}
 
+    # Only the owner is asked to approve a tool. Anyone else would be answering
+    # their own request, so they get no prompt and the tool is denied.
     decider = (
         facade.TelegramApprovalDecider(session_key=session_key)
-        if self.approval_mode == APPROVAL_INTERACTIVE
+        if self.approval_mode == APPROVAL_INTERACTIVE and self._is_owner(user_id)
         else None
     )
     renderer = facade.TelegramRenderer(
@@ -204,6 +216,7 @@ async def _run_turn(
     # The turn's driver, for the finally: it records whether the backend
     # compacted the session, on every exit path.
     driver: facade.TurnDriver | None = None
+    bot_turn = object()
     try:
         # Ack placeholder first (before the potentially slow cold-start);
         # on_turn_start is idempotent so the driver's later call no-ops.
@@ -230,8 +243,9 @@ async def _run_turn(
             self.sessions,
             session_key,
             start_priority=person_priority(msg.person_origin),
-            agent=agent,
+            agent=session_agent,
             channel_id=channel_id,
+            **crew,
             # "" is the Auto row's stored value; collapse it to None so Auto
             # means "as if never picked". get_or_create gates its own model
             # resolution on `model is None`, so passing "" would skip that
@@ -312,8 +326,9 @@ async def _run_turn(
                 self.sessions,
                 session_key,
                 start_priority=person_priority(msg.person_origin),
-                agent=agent,
+                agent=session_agent,
                 channel_id=channel_id,
+                **crew,
                 model=(None if resumed_key is not None else _pick_before or None),
             )
             turn_chat = (chat_id, got[0])
@@ -336,7 +351,7 @@ async def _run_turn(
         _reprojection = await reproject_unattended_claim(
             self.sessions,
             session_key,
-            running_agent(provider, agent),
+            running_agent(provider, session_agent),
             (provider, is_new, resumed),
             _reclaim,
             _claim_token,
@@ -353,6 +368,7 @@ async def _run_turn(
                 "Telegram: session replaced during re-projection; abandoning %s", session_key
             )
             return False
+        await running_bot_turns.begin_channel(bot_turn, self.sessions, session_key, agent)
         # A Stop during it is read by the driver's pre-stream check (``hook_turn``),
         # which settles the turn before any stream on the old provider.
         # Extraction's approved root is the provider's OWN resolved cwd, so a
@@ -469,6 +485,7 @@ async def _run_turn(
             # no @handle, which ``build_message`` treats as "omit the line".
             user_display_name=getattr(msg, "username", "") or None,
             tab_notices=_tab_notices,
+            quick_prompts=quick_prompts,
             _admission_timeout=TURN_BUILD_ADMISSION_TIMEOUT_SECS,
             **_typed_span,
         )
@@ -527,7 +544,7 @@ async def _run_turn(
             ),
             undelivered_watch_key=session_key,
             script_hooks=hook_turn,
-            hook_agent=agent or "",
+            hook_agent=session_agent or "",
             is_new_session=is_new,
         )
         accumulated = await driver.run(full_message)
@@ -844,6 +861,7 @@ async def _run_turn(
             )
             facade.Stats().inc_message_failed()
     finally:
+        running_bot_turns.end(bot_turn)  # first, so nothing below can skip it; never raises
         # First, before anything here can await or raise: the turn is over, and a
         # record left behind would steer a later message into a turn it did not start.
         if _acquired and self._turn_chats.get(session_key) is turn_chat:

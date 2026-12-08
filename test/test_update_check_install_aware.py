@@ -67,8 +67,8 @@ def _init_repo(path) -> None:
 def _pin_probe_git(monkeypatch, tmp_path):
     """Resolve the worktree probe's git to a fake under ``tmp_path``.
 
-    ``update_capability._git_toplevel`` finds git through ``trusted_system_bin``
-    (fixed system directories, never PATH) and asks ``rev-parse --show-toplevel``
+    ``update_capability._git_toplevel`` finds git through ``trusted_git_bin``
+    (fixed install directories, never PATH) and asks ``rev-parse --show-toplevel``
     about the install root. Left alone, that is the HOST's git running from the
     test process -- and on a host that keeps git outside those directories the
     probe silently degrades to the on-disk fallback, so which branch a test
@@ -115,9 +115,7 @@ def _pin_probe_git(monkeypatch, tmp_path):
             encoding="utf-8",
         )
         fake.chmod(0o755)
-    monkeypatch.setattr(
-        "kiro_crew.platform.update_capability.trusted_system_bin", lambda _name: str(fake)
-    )
+    monkeypatch.setattr("kiro_crew.platform.update_capability.trusted_git_bin", lambda: str(fake))
     return fake
 
 
@@ -146,6 +144,19 @@ def _stub_feed(monkeypatch, *, status: int = 200, body: bytes | None = None, exc
         if exc is not None:
             raise exc
         return status, _manifest() if body is None else body
+
+    monkeypatch.setattr(updates, "_fetch_feed_bytes", _fake)
+    return seen
+
+
+def _stub_lanes(monkeypatch, **bodies: bytes) -> list[str]:
+    """Answer each lane's CLI manifest by lane name; records the lanes requested, in order."""
+    seen: list[str] = []
+
+    async def _fake(url: str) -> tuple[int, bytes]:
+        lane = url.split("/feed/")[1].split("/")[0]
+        seen.append(lane)
+        return 200, bodies[lane]
 
     monkeypatch.setattr(updates, "_fetch_feed_bytes", _fake)
     return seen
@@ -1086,6 +1097,11 @@ class TestExternallyManagedInstalls:
     installer that does not apply. It is user-visible: the Settings nav dot is
     ``status.update_available || desktopUpdateAvailable``, so a false positive
     lights a badge whose destination reports "up to date".
+
+    Both read the CLI manifest for one field only, the signed ``min_version``
+    floor (``TestFeedFloorOnADesktopInstall``,
+    ``test_update_check_container_image.py``). The feed below offers a newer
+    build so that a verdict taken from it would show.
     """
 
     @pytest.mark.parametrize(
@@ -1097,15 +1113,13 @@ class TestExternallyManagedInstalls:
         ],
     )
     def test_defers_instead_of_guessing(self, monkeypatch, dist, managed_by, reason):
-        def _boom(url: str):  # pragma: no cover - must not be called
-            raise AssertionError(f"{dist} must not read the CLI release feed")
-
         if dist == "docker":
-            # A container reads the feed only to NAME a newer pullable image
+            # A container reads the feed to NAME a newer pullable image
             # (test_update_check_container_image.py); its verdict still defers.
             _stub_feed(monkeypatch, body=_manifest(version="0.0.1"))
         else:
-            monkeypatch.setattr(updates, "_fetch_feed_bytes", _boom)
+            monkeypatch.setattr(updates, "_local_version", "0.5.2")
+            _stub_feed(monkeypatch, body=_manifest(channel="stable", version="99.0.0"))
         monkeypatch.setattr(update_capability, "distribution", lambda: dist)
         asyncio.run(updates._do_update_check())
 
@@ -1120,25 +1134,24 @@ class TestExternallyManagedInstalls:
         # No verdict at all, which is what keeps the nav badge quiet — and null
         # rather than False, so nothing may render "up to date" either.
         assert info["update_available"] is None
+        assert info["latest_version"] == ""
 
     def test_a_desktop_stamp_wins_over_a_git_checkout(self, monkeypatch, tmp_path):
         # A desktop bundle ships this backend inside itself, so being pointed at a
         # checkout does not make the checkout its update surface: its own updater
-        # owns the bytes, and reading the CLI feed here would compare against the
-        # wrong release stream.
+        # owns the bytes, and a verdict from the CLI feed here would compare
+        # against the wrong release stream.
         _init_repo(tmp_path)
         monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(tmp_path))
         monkeypatch.setattr(update_capability, "distribution", lambda: "dmg")
-
-        def _boom(url: str):  # pragma: no cover - must not be called
-            raise AssertionError("a desktop bundle must not read the CLI release feed")
-
-        monkeypatch.setattr(updates, "_fetch_feed_bytes", _boom)
+        monkeypatch.setattr(updates, "_local_version", "0.5.2")
+        _stub_feed(monkeypatch, body=_manifest(channel="stable", version="99.0.0"))
         asyncio.run(updates._do_update_check())
 
         info = updates.get_update_info()
         assert info["managed_by"] == "electron"
         assert info["check_status"] == "deferred"
+        assert info["update_available"] is None
 
     @pytest.mark.parametrize("dist", ["wheel", "source"])
     def test_feed_checkable_kinds_are_matched_by_exclusion(self, monkeypatch, dist):
@@ -1158,6 +1171,216 @@ class TestExternallyManagedInstalls:
         assert info["update_available"] is True
         assert info["check_status"] == "succeeded"
         assert "--channel insider" in updates.remediation_command(info)
+
+
+class TestFeedFloorOnADesktopInstall:
+    """A desktop bundle below the feed's ``min_version`` reads as a required update.
+
+    The bundled gateway is built from the same release as the CLI wheel, so it
+    reads the floor from the CLI manifest of the lane its own build was cut
+    from, and reads nothing else from it: its check still defers to the app's
+    updater. The signature is stubbed as verified, as in ``TestFeedMinVersion``.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _desktop_bundle(self, _floor_monkeypatch):
+        from kiro_crew.platform import feed_trust
+
+        _floor_monkeypatch.setattr(feed_trust, "verify_manifest_signature", lambda _m: True)
+        _floor_monkeypatch.setattr(update_capability, "distribution", lambda: "dmg")
+        _floor_monkeypatch.setattr(updates, "_local_version", "0.5.2")
+
+    @staticmethod
+    def _floored(version: str = "0.7.0", floor: object = "0.6.0") -> bytes:
+        return _manifest(channel="stable", version=version, min_version=floor)
+
+    def test_desktop_below_feed_floor_is_required(self, monkeypatch):
+        seen = _stub_feed(monkeypatch, body=self._floored())
+        asyncio.run(updates._do_update_check())
+
+        assert seen["url"].endswith("/feed/stable/latest-cli.json")
+        info = updates.get_update_info()
+        assert info["feed_min_version"] == "0.6.0"
+        fields = updates.status_update_fields()
+        assert fields["update_required"] is True
+        assert fields["update_min_version"] == "0.6.0"
+        # The floor is all the manifest contributes: no verdict, no offer.
+        assert info["check_status"] == "deferred"
+        assert info["unavailable_reason"] == "managed_by_app"
+        assert info["update_available"] is None
+        assert info["latest_version"] == ""
+
+    @pytest.mark.parametrize(
+        ("policy", "feed", "binds", "shown"),
+        [
+            ("0.5.5", None, True, "0.5.5"),
+            (None, "0.6.0", False, "0.6.0"),
+            ("0.5.5", "0.6.0", True, "0.6.0"),
+        ],
+        ids=["policy only", "feed only", "both floors"],
+    )
+    def test_the_frame_says_when_the_policy_floor_binds(
+        self, monkeypatch, policy, feed, binds, shown
+    ):
+        # The prompt may be closed only under the feed floor alone, so the frame
+        # says whether the policy floor binds, not which floor it shows.
+        _stub_feed(monkeypatch, body=_manifest(channel="stable", version="0.7.0", min_version=feed))
+        if policy:
+            monkeypatch.setattr(updates, "update_required", lambda _v: True)
+            monkeypatch.setattr(updates, "min_version", lambda: policy)
+        asyncio.run(updates._do_update_check())
+
+        fields = updates.status_update_fields()
+        assert fields["update_required"] is True
+        assert fields["update_min_version"] == shown
+        assert fields["update_required_by_policy"] is binds
+
+    def test_lts_desktop_reads_only_the_lts_floor(self, monkeypatch):
+        monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
+        monkeypatch.setattr(updates, "_local_version", "0.1.0")
+        seen = _stub_lanes(
+            monkeypatch,
+            stable=_manifest(channel="stable", version="0.1.2"),
+            lts=_manifest(channel="lts", version="0.1.2", min_version="0.1.1"),
+        )
+        asyncio.run(updates._do_update_check())
+
+        assert seen == ["lts"]
+        assert updates.get_update_info()["feed_min_version"] == "0.1.1"
+        assert updates.status_update_fields()["update_required"] is True
+
+    def test_a_desktop_install_at_the_floor_is_not_required(self, monkeypatch):
+        monkeypatch.setattr(updates, "_local_version", "0.6.0")
+        _stub_feed(monkeypatch, body=self._floored())
+        asyncio.run(updates._do_update_check())
+
+        assert "feed_min_version" not in updates.get_update_info()
+        assert updates.status_update_fields()["update_required"] is False
+
+    def test_a_promoted_stable_bundle_is_not_held_below_its_own_release(self, monkeypatch):
+        # Promotion never re-stamps: a stable bundle running 0.6.0rc13 IS 0.6.0.
+        monkeypatch.setattr(updates, "_local_version", "0.6.0rc13")
+        _stub_feed(monkeypatch, body=self._floored())
+        asyncio.run(updates._do_update_check())
+
+        assert "feed_min_version" not in updates.get_update_info()
+        assert updates.status_update_fields()["update_required"] is False
+
+    def test_desktop_floor_with_bad_signature_is_dropped(self, monkeypatch):
+        from kiro_crew.platform import feed_trust
+
+        monkeypatch.setattr(feed_trust, "verify_manifest_signature", lambda _m: False)
+        _stub_feed(monkeypatch, body=self._floored())
+        asyncio.run(updates._do_update_check())
+
+        info = updates.get_update_info()
+        assert "feed_min_version" not in info
+        assert info["check_status"] == "deferred"
+        assert updates.status_update_fields()["update_required"] is False
+
+    @pytest.mark.parametrize("bad", ["0.6.0rc1", "v0.6.0", "", 7])
+    def test_a_malformed_desktop_floor_is_dropped(self, monkeypatch, bad):
+        _stub_feed(monkeypatch, body=self._floored(floor=bad))
+        asyncio.run(updates._do_update_check())
+
+        assert "feed_min_version" not in updates.get_update_info()
+        assert updates.status_update_fields()["update_required"] is False
+
+    @pytest.mark.parametrize(
+        "failure",
+        [{"exc": aiohttp.ClientConnectionError("down")}, {"status": 503}, {"body": b"not json"}],
+        ids=["unreachable", "http-error", "malformed"],
+    )
+    def test_an_unreadable_feed_stays_a_deferral_with_no_floor(self, monkeypatch, failure):
+        _stub_feed(monkeypatch, **failure)
+        asyncio.run(updates._do_update_check())
+
+        info = updates.get_update_info()
+        assert info["check_status"] == "deferred"
+        assert info["error_code"] is None
+        assert "feed_min_version" not in info
+        assert updates.status_update_fields()["update_required"] is False
+
+    def test_an_insider_build_ahead_of_stable_reads_the_insider_floor(self, monkeypatch):
+        # The lane comes from the running build on every OS, never from the
+        # app's settings file: a candidate for a release stable has not reached.
+        monkeypatch.setattr(updates, "_local_version", "0.8.0rc1")
+        seen = _stub_lanes(
+            monkeypatch,
+            stable=_manifest(channel="stable", version="0.7.0"),
+            insider=_manifest(channel="insider", version="0.9.0rc2", min_version="0.8.0"),
+        )
+        asyncio.run(updates._do_update_check())
+
+        assert seen == ["stable", "insider"]
+        assert updates.get_update_info()["feed_min_version"] == "0.8.0"
+        assert updates.status_update_fields()["update_required"] is True
+
+    def test_a_stable_build_never_reads_the_insider_floor(self, monkeypatch):
+        seen = _stub_lanes(
+            monkeypatch,
+            stable=_manifest(channel="stable", version="0.7.0"),
+            insider=_manifest(channel="insider", version="0.9.0rc2", min_version="0.8.0"),
+        )
+        asyncio.run(updates._do_update_check())
+
+        assert seen == ["stable"]
+        assert "feed_min_version" not in updates.get_update_info()
+        assert updates.status_update_fields()["update_required"] is False
+
+    @pytest.fixture
+    def headless(self, monkeypatch):
+        """The Windows bundle with no app hosting it: this gateway checks the app's
+        own feed for the offer, and the CLI manifest for the floor."""
+        from types import SimpleNamespace
+
+        from kiro_crew.platform import desktop_installer_update as desktop
+
+        monkeypatch.setattr(update_capability, "distribution", lambda: "nsis")
+        monkeypatch.setattr(desktop, "headless_desktop_install", lambda dist=None: True)
+        monkeypatch.setattr(desktop, "source_refusal", lambda: None)
+        monkeypatch.setattr(desktop, "desktop_channel", lambda _running: "stable")
+        offer = SimpleNamespace(version="0.7.0")
+
+        async def _app_feed(_channel: str) -> SimpleNamespace:
+            return offer
+
+        monkeypatch.setattr(desktop, "fetch_feed", _app_feed)
+        _stub_feed(monkeypatch, body=self._floored())
+        return offer
+
+    def test_a_headless_desktop_install_below_the_floor_is_required(self, headless):
+        asyncio.run(updates._do_update_check())
+
+        info = updates.get_update_info()
+        assert info["check_status"] == "succeeded"
+        assert info["update_available"] is True
+        assert info["latest_version"] == "0.7.0"
+        assert info["feed_min_version"] == "0.6.0"
+        assert updates.status_update_fields()["update_required"] is True
+
+    def test_a_headless_offer_still_below_the_floor_drops_the_floor(self, headless):
+        # The app's feed is published apart from the CLI's and can lag it: an
+        # offer of 0.5.3 cannot satisfy a floor of 0.6.0, so nothing is forced.
+        headless.version = "0.5.3"
+        asyncio.run(updates._do_update_check())
+
+        info = updates.get_update_info()
+        assert info["update_available"] is True
+        assert info["latest_version"] == "0.5.3"
+        assert "feed_min_version" not in info
+        assert updates.status_update_fields()["update_required"] is False
+
+    def test_a_promoted_headless_offer_reaches_its_own_floor(self, headless):
+        # Promotion never re-stamps: a stable desktop offer of 0.6.0-insider.13 IS
+        # 0.6.0, so it is not read as below a floor of 0.6.0.
+        headless.version = "0.6.0-insider.13"
+        asyncio.run(updates._do_update_check())
+
+        info = updates.get_update_info()
+        assert info["latest_version"] == "0.6.0-insider.13"
+        assert info["feed_min_version"] == "0.6.0"
+        assert updates.status_update_fields()["update_required"] is True
 
 
 class TestCheckIsRateLimitedEvenOnFailure:

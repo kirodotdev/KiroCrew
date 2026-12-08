@@ -103,6 +103,30 @@ class AppLifecycleSDK:
 
         return manager.is_app_enabled(self._app_name)
 
+    def host_exec_granted(self) -> bool:
+        """Whether the owner's enable of this app stands, from the sealed marker (level 26).
+
+        ``apps.host_exec_grants.host_exec_granted`` for this app's own name: the marker
+        under the data home's ``host-exec-grants/`` folder that only the gateway writes,
+        from the owner's enable or registration, and removes on every disable and on
+        uninstall. The sandbox seals that folder read-only, so in-sandbox code cannot
+        forge it, unlike the install record :meth:`is_enabled` reads. It is the source
+        the pod gate, the app-token exchange and :meth:`AppContext.refresh_agents` read
+        the owner's enable from, for an app that must refuse host-side work the owner
+        has not switched on.
+
+        A blocking stat that never writes; call it through ``asyncio.to_thread`` from
+        the event loop. It fails closed: a missing marker, an unreadable one and any
+        error answer ``False``. It answers only for this app's name.
+        """
+        from kiro_crew.apps import host_exec_grants
+
+        try:
+            return host_exec_grants.host_exec_granted(self._app_name) is True
+        except Exception:  # noqa: BLE001 - an unknown answer is not an enable
+            logger.debug("app %s: host-exec marker unreadable; not granted", self._app_name)
+            return False
+
     async def admit(
         self,
         check: Callable[[], Any] | None = None,

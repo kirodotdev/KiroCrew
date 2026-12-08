@@ -257,10 +257,22 @@ Who runs the OAuth chain depends on the backend and one preview:
   Crew to keep (below).
 - **The gateway itself** runs it for a Connections card while the **MCP sign-in
   by Kiro Crew** preview (`dashboard.feature_previews.crew_oauth`, off by default)
-  is on and chats run on KAS: it opens the consent page, swaps the code for
-  tokens, keeps the pair in your Settings → Secrets vault, refreshes it before
-  it expires, and serves the access token to KAS chats. **Disconnect** revokes it
-  upstream and deletes the vault entry.
+  is on and chats run on a harness that reaches it through the gateway bridge (KAS,
+  Claude Code and the other bridged harnesses): it opens the consent page, swaps the
+  code for tokens, keeps the pair in your Settings → Secrets vault, refreshes it
+  before it expires, and serves the access token to those chats. **Disconnect**
+  revokes it upstream and deletes the vault entry.
+
+On a harness other than Kiro CLI and KAS, a sign-in from the Connections page or
+the MCP Servers table that Kiro Crew does not hold runs on kiro-cli, and those
+chats do not read its grant.
+Claude Code's own MCP sign-in cannot open a browser in a session Kiro Crew starts,
+so with the preview off a Claude Code chat gets an OAuth server's tools only from a
+sign-in you made in Claude Code itself. The MCP Servers row says so beside its
+sign-in control, naming the harness. Where the harness reaches the preview, the row
+also links to it, unless the bridge cannot serve that server (a legacy SSE server you
+added, or one that sends its own credential header, for example). A DCR card such as
+Atlassian carries the "Some chats can't use this kind of sign-in yet" caveat.
 
 On the Kiro CLI backend, a successful sign-in writes two
 files into kiro-cli's own cache directory, keyed by a hash of the server's URL — one holding
@@ -299,7 +311,8 @@ Enter both under **Settings → Connections**, which also shows the exact redire
 to register in the vendor console. The panel is write-only for the secret: it never
 reads one back, so a screenshot of it leaks nothing. An environment pair
 (`KIROCREW_CONNECTIONS_<SLUG>_CLIENT_ID` and `_CLIENT_SECRET`) overrides both, for
-containers and CI. The registered redirect URI is fixed and cannot be renumbered —
+containers and CI. Only the gateway reads that environment secret: agent processes
+and scheduled jobs start without it. The registered redirect URI is fixed and cannot be renumbered —
 every operator who followed the runbook registered that exact string.
 
 Do not hand-write a client secret into a server entry instead. A secret there sits in
@@ -349,17 +362,19 @@ organization, then **Connectors → Atlassian MCP server**.
   Atlassian notes the consent page can still appear from a blocked address; the
   tool calls then fail.
 
-**3. What the sign-in asks for (Kiro Crew).** When Kiro Crew runs the sign-in
-itself, it asks for every scope Atlassian's server advertises, because
-Atlassian's sign-in challenge names none and the catalogue recommends none. That
-is about 40 scopes today, each shaped `<verb>:<product>:agent-interface`, for
-example `read:jira:agent-interface`, `write:jira:agent-interface`,
-`delete:jira:agent-interface` and `manage:jira:agent-interface`, plus scopes for
-Confluence, Jira Service Management, Bitbucket, Loom, Talent, Assets and more,
-and `offline_access`. The live list is the `scopes_supported` field of
-[Atlassian's resource document](https://mcp.atlassian.com/.well-known/oauth-protected-resource/v2/mcp).
-When Kiro CLI or the KAS engine runs the sign-in, that runtime chooses
-the scopes. The scope verbs do not map one to one onto the Permissions tab: the
+**3. What the sign-in asks for (Kiro Crew).** The Atlassian card asks for
+every scope Atlassian's server advertises, whether Kiro Crew, Kiro CLI or the
+KAS engine runs the sign-in. That is 40 scopes, each shaped
+`<verb>:<product>:agent-interface`, for example `read:jira:agent-interface`,
+`write:jira:agent-interface`, `delete:jira:agent-interface` and
+`manage:jira:agent-interface`, plus scopes for Confluence, Jira Service
+Management, Bitbucket, Loom, Talent, Assets and more, and `offline_access`. The
+card carries the `scopes_supported` list of
+[Atlassian's resource document](https://mcp.atlassian.com/.well-known/oauth-protected-resource/v2/mcp)
+as read on 2026-12-01. A connection made before the card named these keeps its
+grant, which may lack Bitbucket: press **Disconnect**, then **Connect**, to get
+a new one. Disconnect keeps a sign-in that another server entry for the same
+address shares (the card says so), so sign that entry out as well. The scope verbs do not map one to one onto the Permissions tab: the
 tab has Read, Write and Search, while the scopes also say `delete` and `manage`,
 and Atlassian's docs do not say which permission governs those.
 
@@ -494,30 +509,44 @@ reset control — do not edit the user's MCP config to work around it.
 
 ## Sharing MCP servers across chats
 
-Each chat normally starts its own copy of every stdio MCP server. **MCP
+Each chat normally launches its own MCP server for every stdio server. **MCP
 Management**, at the top of **MCP Servers** above the server list,
 lets all your chats use one copy of a server instead, which saves memory when many
 chats are open. A shared copy runs outside each chat's sandbox, with your access, so
 share a server only if you added it yourself and its command is what you expect.
 
+A shared copy still works in each chat's own folder. A relative folder argument,
+such as `repo_path`, points into the calling chat's folder, and a required one left
+out is filled with it. When the server asks for its roots, Kiro Crew answers with the
+folders of the dashboard chats using it. A browser server that can open a tab per
+caller gives each chat its own tab; one that drives a single page keeps one copy
+per chat. All these chats are yours, so a shared server that reads files can read
+any of their folders. With Shared Crew on, or when a messaging, cron or terminal
+chat uses the server, a server that asks for its roots keeps one copy per chat.
+
 **Turn on MCP server sharing** is the switch on the
 **Share MCP servers across chats** card at the top of the page
 (`mcp_gateway.enabled`). The card's diagram
-shows the difference: off, each chat runs its own copy of a server; on, all chats
-use one copy. A link can open the card directly at
+shows the difference: off, each chat launches its own MCP server; on, all chats
+use one. A link can open the card directly at
 `/capabilities?tab=mcp-servers&view=sharing#mcp-sharing`. Turning it on asks first and lists every server it will
 share: the ones you turned on by hand, plus the shareable ones nobody chose for. It
 never turns on a server you turned off by hand, a server that hands out
-credentials, or one that waits for your OK. **Memory now** and **Memory with
+credentials, or one that still needs your approval. **Memory now** and **Memory with
 sharing** show what the MCP servers use, to the crew owner only. Chats that are
 already open keep their own copies until you reload them: the banner under the
 switch offers to reload them, and skips a chat that is busy.
 
-When servers wait for your OK, a card counts them. **Review and approve** opens
-them in a dialog, each with **Share across chats** (one copy runs it for all
-chats, outside their sandbox) and **Don't share** (it keeps running inside
-each chat). There is no
-approve-all.
+When servers need your approval, the card **Share N MCP servers across chats?**
+counts them: until you approve, each chat launches its own MCP server.
+**Review and approve** opens them in a dialog, each with **Share across chats**
+(one server runs for all chats, outside their sandbox) and **Don't share** (it
+keeps running inside each chat). There is no approve-all. Check **Always trust
+changes to this server** before approving to keep it shared when its command,
+arguments or environment change later; unchecked, any such change asks again.
+The choice is per server and shows on its row in the **Sharing** view while
+the row's launch is approved: unchecking it there takes it off, and checking it
+again turns it back on. Stopping sharing, or removing the server, drops it.
 
 The **Sharing** view, beside **Servers** under the card, holds the rest. In
 **Per-server sharing**, each row has a switch in
@@ -532,7 +561,7 @@ changes, Details names the folders added and removed. A row's state is one of:
 | State | Meaning |
 |---|---|
 | **shared** | All new chats use one copy |
-| **direct** | Each chat starts its own copy. A row with Share on also reads **direct** while the switch at the top is off, when its env names a vault secret, or when it needs a setting each chat keeps |
+| **direct** | Each chat launches its own MCP server. A row with Share on also reads **direct** while the switch at the top is off, when its env names a vault secret, or when it needs a setting each chat keeps. On kiro-cli the server's [MCP Apps](mcp-apps.md) need Share on, whatever the switch at the top says; with Share off they show as plain text. On KAS the engine renders them with Share off too |
 | **Can't share** | It has no stdio pipe, it hands out credentials, or its command cannot be approved here, such as when too many agents start it with different settings (the row names the limit and the way back) |
 | **Paused · command changed** | Its command or settings changed since you approved it, so it runs inside each chat until you press **Approve update** |
 | **Paused · not approved yet** | It was added in a config file and never approved here; **Share across chats** shares it |

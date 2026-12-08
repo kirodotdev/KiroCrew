@@ -6,6 +6,7 @@ import { useAppSelector } from '../../store'
 import { gatewayAutoUpdateCopy, useGatewayAutoUpdateEffect } from '../../utils/updateSwitches'
 import { autoUpdatePinNote, useGatewayAutoUpdate, type SwitchState } from '../../hooks/useGatewayAutoUpdate'
 import { useAppAutoDownload } from '../../hooks/useAppAutoDownload'
+import { useUpdateRemindersSwitch } from '../../hooks/useUpdateRemindersSwitch'
 import ErrorNotice from '../../components/ErrorNotice'
 import { reportForError } from '../../utils/errorReport'
 import { i18nT } from '../../i18n/t'
@@ -73,6 +74,33 @@ export function AppAutoDownloadSwitch({ unreadable, anchor = true, onHandoff }: 
 }
 
 /**
+ * "Remind me about updates" (`dashboard.update_reminders`), on by default. Off
+ * hides the update popup, the desktop app's system notification and the
+ * top-bar update pill; this page keeps showing the update and its actions, and
+ * a required update is shown either way (`hooks/useUpdateReminders`). Drawn in
+ * every window: the reminders exist in a browser and in the desktop app alike.
+ * Held at the default, on, until the saved value has been read.
+ */
+export function UpdateRemindersSwitch() {
+  const reminders = useUpdateRemindersSwitch()
+  return (
+    <div className="pt-2.5 border-t border-border">
+      <SettingsToggle
+        label={i18nT('pages.settings.aboutPanel.remind_me_about_updates')}
+        hint={i18nT('pages.settings.aboutPanel.remind_me_about_updates_hint')}
+        checked={reminders.checked}
+        disabled={reminders.held}
+        onChange={reminders.set}
+        // A literal, so the settings registry reads the key (`npm run gen:settings`).
+        configKey="dashboard.update_reminders"
+      />
+      <SwitchNotices state={reminders} testIdPrefix="update-reminders"
+        unreadable={i18nT('pages.settings.aboutPanel.update_reminders_setting_unavailable')} />
+    </div>
+  )
+}
+
+/**
  * The gateway's `auto_update` switch, shared with the What's-new modal. One
  * row in every state: what changes with the gateway's `update_auto_effect` is
  * whether the switch can be flipped and the note under it
@@ -119,7 +147,7 @@ export function GatewayAutoUpdateSwitch({ anchor = true, readOnMount = false, on
       )}
       <SettingsToggle
         label={i18nT('pages.settings.aboutPanel.automatic_updates')}
-        description={i18nT('pages.settings.aboutPanel.gateway_auto_update_description')}
+        hint={i18nT('pages.settings.aboutPanel.gateway_auto_update_description')}
         // A switch held by the effect cannot install whatever is saved, so it
         // reads off; the saved value comes back if the effect turns to install.
         checked={gw.checked && !copy.disabled}

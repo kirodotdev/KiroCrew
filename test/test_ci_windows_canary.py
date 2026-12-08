@@ -200,7 +200,6 @@ def test_shard_selection_and_checks_stay_intact(jobs):
         "matrix": {"group": list(range(1, 9))},
     }
     assert job["env"]["SHARD_COUNT"] == 8
-    assert job["env"]["MDNB_GIT_TIMEOUT_SEC"] == 120
     assert job["timeout-minutes"] == 60
     # The one condition is the fork Windows scope, and it skips only on an
     # explicit 'false' (test_ci_fork_windows_scope_posix.py runs that logic).
@@ -217,8 +216,10 @@ def test_shard_selection_and_checks_stay_intact(jobs):
     ).strip()
     assert command == (
         "-p scripts.ci_pytest_progress -p scripts.ci_file_shards -p scripts.ci_main_red_skip "
-        '--ci-progress-dir "$RUNNER_TEMP/pytest-progress" '
-        '-q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv" '
+        "-p scripts.ci_shard_retry "
+        '--ci-progress-dir="$RUNNER_TEMP/pytest-progress" '
+        '-q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 '
+        '-m "not ipv6_required and not real_venv and not static_scan" '
         '--file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} '
         "--file-shard-pins scripts/ci_file_shard_pins_windows.txt"
     )

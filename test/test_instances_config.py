@@ -57,6 +57,7 @@ class TestConfig:
             "managed_env_endpoint": "",
             "managed_env_start_url": "",
             "managed_env_profile_arn": "",
+            "managed_env_scopes": [],
             "managed_env_ssh_region": "",
             "managed_env_kas_endpoint": "",
             "managed_env_kas_control_plane_endpoint": "",

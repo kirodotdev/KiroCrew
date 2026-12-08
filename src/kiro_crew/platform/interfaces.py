@@ -222,6 +222,38 @@ class AgentExecutableResolver(Protocol):
     def resolve_executable(self, executable: str) -> str: ...
 
 
+@dataclass(frozen=True)
+class SpawnIdentity:
+    """Who one agent process is spawned for, as :meth:`SandboxPolicy.session_masks` sees it.
+
+    ``session_key`` is the session the process was started for, or ``""`` for a process
+    that serves no one session yet (a pooled or background runtime). A process serves one
+    session tree: the sessions that join it later (its subagents, and a chat in the same
+    tree under runtime sharing) run under the masks resolved for this identity.
+    """
+
+    session_key: str = ""
+
+
+@dataclass(frozen=True)
+class SessionMasks:
+    """What an edition hides from one agent process, on top of every other mask.
+
+    ``hidden_dirs`` are absolute directories denied to the process. The edition must
+    create them before spawning: an absent name or symlink target refuses the spawn,
+    because a Linux bind mask cannot cover a directory the host creates later. Paths
+    are canonicalized before applying masks or checking containment. ``readonly_dirs``
+    are existing absolute directories strictly inside one of ``hidden_dirs``, outside
+    every harness mask, handed back READ-ONLY and LIVE: the process reads what is there
+    now, including files written after the spawn (a credential refreshed later), and
+    cannot write, rename or hard-link anything in them. Directories, not files: a live
+    view of one file would have to follow an atomic replace, and a directory view does.
+    """
+
+    hidden_dirs: Tuple[str, ...] = ()
+    readonly_dirs: Tuple[str, ...] = ()
+
+
 class SandboxPolicy(Protocol):
     """The sandbox *data*: which dirs/files to hide/expose.
 
@@ -233,6 +265,21 @@ class SandboxPolicy(Protocol):
     def strict_dirs(self) -> List[str]: ...
 
     def cc_dirs(self) -> List[str]: ...
+
+    def session_masks(self, identity: SpawnIdentity) -> SessionMasks:
+        """The masks for the one agent process spawned for *identity*.
+
+        Asked by the agent launch tail (``acp/launch.py``) off the event loop, once per
+        spawn, so it may read the filesystem. ADD-only: the result joins the harness's
+        own mask and can never lift one. Hidden paths must be absolute and exist before
+        spawning, including their symlink targets, or the spawn is refused. Canonical
+        paths decide containment: a ``readonly_dirs`` entry that is absent, is not
+        strictly inside its own ``hidden_dirs``, or sits in a harness mask is dropped.
+        A spawn whose tier or actual wrap cannot apply a non-empty result is refused,
+        and so is a spawn this call raised for. Default ``SessionMasks()``; a companion
+        without the method gets the default. v1 addition (no ``CONTRACT_VERSION`` bump).
+        """
+        ...
 
 
 class CredentialPolicy(Protocol):
@@ -664,11 +711,40 @@ class McpToolingProvider(Protocol):
         server that :meth:`extra_mcp_servers` supplies on this host to the spec a
         session runs on a custom agent (a user-level spec Crew did not write), under
         the same opt-outs as Crew's own servers. It is added at spawn, never written
-        into the user's file, never auto-approved, and not added while a wildcard in
-        the agent's own ``allowedTools`` would approve it unasked. Which spawns add
+        into the user's file, and never auto-approved: where a wildcard in the
+        agent's own ``allowedTools`` would approve it unasked, KAS gets it with an
+        ``ask`` rule over its tools and kiro-cli does not get it. Which spawns add
         it, and so the spec an edition check that reports where it is mounted
         judges, is ``acp.default_crew_servers.session_spec_on(backend, agent, spec)``.
         The public Default returns ``()``.
+        """
+        ...
+
+    def launch_token_normalizer(self, token: str) -> str:
+        """*token* (one argument of an MCP launch) with a known version folder folded.
+
+        WIRED: ``mcp_gateway.launch_approval_normalize.normalized_command_hash``
+        maps each argument through this in the gateway's rewrite pass and in the
+        operator's approval writer, so an approved launch whose only change is a
+        folded argument keeps its approval. The program path is never passed
+        here and stays literal in that digest, so a changed program is still
+        refused. It never reaches ``hashing.hash_command``: the pool key, the
+        broker stub and gatewayd's check stay literal. Fold only a segment that
+        names a version of the same program, such as a package manager's
+        per-update folder. A launch whose arguments this leaves unchanged, or a
+        call that raises or returns a non-string, folds nothing. The public
+        Default returns *token* unchanged.
+        """
+        ...
+
+    def folder_free_mcp_servers(self) -> FrozenSet[str]:
+        """MCP server names the edition knows do not work on the project folder.
+
+        WIRED: ``mcp_gateway.folder_use`` reads it, so MCP Management shares a
+        listed server with the page-wide switch like Kiro Crew's own, instead of
+        keeping it in each chat until the person turns its Share switch on. List
+        only servers that take full paths or call a service and never read the
+        folder they start in. The public Default returns an empty set.
         """
         ...
 

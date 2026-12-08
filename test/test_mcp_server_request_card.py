@@ -240,8 +240,11 @@ def test_add_raises_a_card_and_apply_writes_the_entry_it_showed(env, tmp_path):
     assert rows["Command"]["after"] == "npx -y @acme/weather-mcp"
     assert rows["Environment"]["add"] == ["CITY=Paris"]
     assert card["params"]["use_now"] is True
-    assert statuses == [200, 200]
+    assert rows["Sharing"] == {"label": "Sharing", "after": "Off"}
+    assert statuses == [200, 200, 200]
     assert _stored(env)["weather"] == ENTRY
+    # The folder claim keeps it per chat, recorded so auto-share does not share it.
+    assert env["stubs"] == [{"name": "weather", "stub": False, "cwd_use": "uses_cwd"}]
     assert env["restarts"] == 1
 
 
@@ -345,8 +348,12 @@ def test_use_in_open_chats_now_unchecked_drops_the_restart(env, tmp_path):
         return unchecked, await _apply(c, unchecked)
 
     card, statuses = _run(store, env, go)
-    assert [s["path"] for s in card["plan"]["apply"]] == ["/api/mcp/custom"]
-    assert statuses == [200]
+    # Recording the off stops nothing running, so it adds no restart.
+    assert [s["path"] for s in card["plan"]["apply"]] == [
+        "/api/mcp/custom",
+        "/api/mcp-gateway/servers/stub",
+    ]
+    assert statuses == [200, 200]
     assert _stored(env)["weather"] == ENTRY
     assert env["restarts"] == 0
 
@@ -532,10 +539,13 @@ def test_a_safe_server_is_offered_sharing_checked_and_unticking_it_keeps_one_cop
         "/api/sessions/restart",
     ]
     assert _offer(unticked) == {"field": "share_offer", "label": "Sharing", "after": False}
+    # The untick is recorded as an off, so the gateway's auto-share keeps it per chat.
     assert [s["path"].split("?")[0] for s in unticked["plan"]["apply"]] == [
         "/api/mcp/custom",
+        "/api/mcp-gateway/servers/stub",
         "/api/sessions/restart",
     ]
+    assert unticked["plan"]["apply"][1]["body"] == {"name": "weather", "stub": False}
 
 
 def test_sharing_applies_with_the_launch_the_write_produced(env, tmp_path):
@@ -594,7 +604,14 @@ def test_a_server_that_is_not_safe_to_share_has_no_box(env, tmp_path, body):
     status, card = _run(store, env, go)
     assert status == 200, card
     assert _offer(card) is None
-    assert not [s for s in card["plan"]["apply"] if "mcp-gateway" in s["path"]]
+    gateway = [s for s in card["plan"]["apply"] if "mcp-gateway" in s["path"]]
+    if "url" in body["entry"]:
+        assert gateway == []
+    else:
+        # Kept per chat and recorded, so the gateway's auto-share leaves it alone.
+        assert [s["body"] for s in gateway] == [
+            {"name": "weather", "stub": False, "cwd_use": "uses_cwd"}
+        ]
 
 
 @pytest.mark.parametrize("field", ["args", "env"])
@@ -606,6 +623,47 @@ def test_a_server_that_is_not_safe_to_share_has_no_box(env, tmp_path, body):
         ("server.py", True),
         ("index.mjs", True),
         ("src/main.ts", True),
+        ("src", False),
+        ("data/db.sqlite", True),
+        ("./foo/*", True),
+        ("../foo/?", True),
+        (".\\foo\\*", True),
+        ("..\\foo\\?", True),
+        ("--root=./x", True),
+        ("${workspaceFolder}", True),
+        ("${workspaceFolder}/foo/*", True),
+        (".", True),
+        ("..", True),
+        ("~", True),
+        ("foo/*", True),
+        ("data/*.json", True),
+        ("foo/?", True),
+        ("foo/[ab].py", True),
+        ("foo/[!a].py", True),
+        ("foo/[[]", True),
+        ("foo/[]]", True),
+        ("foo/[]a].py", True),
+        ("src/**", True),
+        ("a/**/b", True),
+        ("src/*/", True),
+        ("data/*.json/", True),
+        (".*.json", False),
+        ("*.json", False),
+        ("*.{ts,js}", False),
+        ("foo/[!]]", True),
+        ("foo/[!]", True),
+        (r"foo/[\a]", True),
+        (r"foo/[\]]", True),
+        (r"foo/\*", True),
+        (r"foo/\?", True),
+        (r"foo/\[ab]", True),
+        (r"foo/\\*", True),
+        ("foo/[", True),
+        ("[ -f .env ] && . ./.env; exec node dist/server.js", True),
+        ("test $? -eq 0 && node dist/index.js", True),
+        ("cat config/*.env; exec node dist/server.js", True),
+        ("docs/My Notes/*.md", True),
+        pytest.param("[" * 50_000 + "/x", True, id="long-run-of-open-brackets"),
         ("index.cjs", True),
         ("@acme/weather-mcp", False),
         ("weather-mcp@1.0", False),
@@ -630,6 +688,118 @@ def test_relative_scripts_use_the_chat_folder(field, value, uses_folder):
         )
         is not uses_folder
     )
+
+
+@pytest.mark.parametrize(
+    "args,uses_folder",
+    [
+        pytest.param(["-cp", "lib/*", "com.example.McpServer"], True, id="java-classpath"),
+        pytest.param(["src/*"], True, id="positional-src"),
+        pytest.param([".config/*"], True, id="positional-dotdir"),
+        pytest.param(["--include", "src/*"], True, id="include-split"),
+        pytest.param(["--include=src/*"], True, id="include-inline"),
+        pytest.param(["--glob=src/*.{ts,js}"], True, id="glob-braced-extension"),
+        pytest.param(["--glob", "src/**/*.ts"], True, id="glob-recursive"),
+        pytest.param(["--agent-sop-filter", "foo/*"], False, id="filter-split"),
+        pytest.param(["--agent-sop-filter=foo/*"], False, id="filter-inline"),
+        pytest.param(["--PreFilter", "docs/**/*.md"], False, id="mixed-case-recursive-filter"),
+        pytest.param(["--filter=src/*/"], False, id="filter-trailing-slash"),
+        pytest.param(["--filter", "team/?"], False, id="question-mark"),
+        pytest.param(["--filter", "foo/[!]a].py"], False, id="negated-class"),
+        pytest.param(["--filter", "foo/[!]"], True, id="unclosed-class"),
+        pytest.param(["--filter", r"foo/\*"], True, id="escaped-star"),
+        pytest.param(["--filter", "src/main"], True, id="literal-filter-path"),
+        pytest.param(["--filter", "./foo/*"], True, id="explicit-root"),
+        pytest.param(["--filter=${workspaceFolder}/*"], True, id="placeholder"),
+        pytest.param(["--filter", "My Team/*"], True, id="whitespace"),
+        pytest.param(["--filter", "foo/*", "src/*"], True, id="one-operand"),
+        pytest.param(["--filter=foo/*", "src/*"], True, id="inline-consumes-operand"),
+        pytest.param(["--filter", "--include=src/*"], True, id="other-flag-after-filter"),
+        pytest.param(["--", "--filter", "src/*"], True, id="positional-after-double-dash"),
+    ],
+)
+def test_only_a_filter_flag_exempts_a_glob(args, uses_folder):
+    from kiro_crew.change_card_mcp_server import detects_chat_folder
+
+    assert detects_chat_folder("files", {"command": "java", "args": args}) is uses_folder
+
+
+@pytest.mark.parametrize(
+    "entry,uses_folder",
+    [
+        pytest.param({"args": ["-c", 'exec "$HOME/bin/x"']}, False, id="quoted-home"),
+        pytest.param({"args": ["-c", 'exec "${HOME}/bin/x"']}, False, id="quoted-braced-home"),
+        pytest.param({"args": ["-c", "exec ~/bin/x --port=3000"]}, False, id="tilde-and-flag"),
+        pytest.param(
+            {"command": "/bin/dash", "args": ["-c", "exec /opt/x/server"]}, False, id="dash"
+        ),
+        pytest.param({"args": ["-c", "exec $HOME/bin/x data/db"]}, True, id="relative-word"),
+        pytest.param({"args": ["-c", 'exec "$HOME/bin/x" ./data']}, True, id="quoted-then-word"),
+        pytest.param({"args": ["-c", "exec / data/x"]}, True, id="word-after-root"),
+        pytest.param({"args": ["-c", "cd src && exec ./x"]}, True, id="cd-first"),
+        pytest.param({"args": ["-c", "exec $(cat ./cfg)"]}, True, id="substitution"),
+        pytest.param({"args": ["-c", "exec /usr/bin/node $'./server.js'"]}, True, id="ansi-quote"),
+        pytest.param({"args": ["-c", 'exec "~/bin/x"']}, True, id="quoted-tilde"),
+        pytest.param({"args": ["-c", "exec '$HOME/bin/x'"]}, True, id="single-quoted-home"),
+        pytest.param({"args": ["-c", 'exec "$HOME/bin/x']}, True, id="unclosed-quote"),
+        pytest.param({"args": ["-c", "exec /opt/x/server *"]}, True, id="glob"),
+        pytest.param({"args": ["-c", "exec /opt/x/server ~+"]}, True, id="tilde-plus"),
+        pytest.param({"args": ["-c", "exec /opt/x ${PWD:-.}"]}, True, id="pwd-default"),
+        pytest.param({"args": ["-c", "exec /${PWD#/}/x"]}, True, id="pwd-in-path"),
+        pytest.param({"args": ["-c", "exec /opt/x/server > log/out"]}, True, id="redirect"),
+        pytest.param({"args": ["-c", "exec $HOME/bin/x/y", "z"]}, True, id="positional"),
+        pytest.param(
+            {"args": ["-c", "exec $HOME/bin/x/y"], "env": {"HOME": "proj"}}, True, id="env-home"
+        ),
+        pytest.param(
+            {"args": ["-c", "exec /opt/x"], "env": {"ROOT": "./data"}}, True, id="env-relative"
+        ),
+        pytest.param({"args": ["-c", "exec /opt/x"], "env": {"ENV": "rc.sh"}}, True, id="env-rc"),
+        pytest.param({"args": ["-c", "\rexec /opt/x"]}, True, id="leading-carriage-return"),
+        pytest.param({"command": "zsh", "args": ["-c", "exec /opt/x/y"]}, True, id="zsh"),
+        pytest.param({"command": "bash", "args": ["-c", "exec /opt/x/y"]}, True, id="bash"),
+        pytest.param({"command": "python3", "args": ["-c", "exec /opt/x/y"]}, True, id="python"),
+    ],
+)
+def test_sh_exec_of_a_fixed_path_is_read_as_that_launch(entry, uses_folder):
+    from kiro_crew.change_card_mcp_server import detects_chat_folder
+
+    assert detects_chat_folder("x", {"command": "sh", **entry}) is uses_folder
+
+
+def test_the_bracket_class_search_never_scans_a_run_of_open_brackets(monkeypatch):
+    """A long run of ``[`` with no ``]`` is quadratic to scan, so the class search must see none of it.
+
+    The length passed to the class matcher is counted instead of the clock: the first version of
+    the check handed it all 160,000 characters (8.7 s on one host) and this fails there at once,
+    with no timing bound.
+    """
+    import re as real_re
+
+    from kiro_crew import change_card_mcp_server as mod
+
+    scanned: list[int] = []
+
+    class _CountingRe:
+        def __getattr__(self, name):
+            return getattr(real_re, name)
+
+        def search(self, pattern, text, *args):
+            if "[^]]" in pattern:  # the bracket-class pattern
+                scanned.append(len(text))
+                return None  # the length is the evidence; skip the quadratic scan itself
+            return real_re.search(pattern, text, *args)
+
+    monkeypatch.setattr(mod, "re", _CountingRe())
+
+    for prefix in ("", "]"):
+        value = prefix + "[" * 160_000 + "/x"
+        assert mod.detects_chat_folder("sop", {"args": ["--filter", value]}) is True
+        assert all(length <= len(prefix) for length in scanned)
+        scanned.clear()
+    # Control: the spy still recognizes the matcher, so an empty `scanned` above is not a blind spy.
+    mod.detects_chat_folder("sop", {"args": ["--filter", "foo/[ab]"]})
+    assert any(length > 0 for length in scanned)
 
 
 @pytest.mark.parametrize(
@@ -1366,11 +1536,12 @@ def test_card_rows_match_exactly_the_entry_apply_stores(env, tmp_path, action, b
             },
         )
         assert status == 200, card
-        assert await _apply(c, card) == [200, 200]
+        assert set(await _apply(c, card)) == {200}
         return card
 
     card = _run(store, env, go)
-    assert card["changes"] == entry_rows(before, _stored(env)["weather"])
+    entry_changes = [r for r in card["changes"] if r.get("label") != "Sharing"]
+    assert entry_changes == entry_rows(before, _stored(env)["weather"])
 
 
 @pytest.mark.parametrize("disabled", [True, False])
@@ -1447,6 +1618,14 @@ def test_option_operands_use_the_same_chat_folder_check(value, uses_folder):
     from kiro_crew.change_card_mcp_server import detects_chat_folder
 
     assert detects_chat_folder("weather", {"command": "node", "args": [value]}) is uses_folder
+
+
+@pytest.mark.parametrize("value", ["foo/*", "--filter=foo/*"], ids=["plain", "flag-like"])
+def test_an_env_value_never_receives_filter_flag_context(value):
+    from kiro_crew.change_card_mcp_server import detects_chat_folder
+
+    entry = {"command": "tool", "args": ["--filter"], "env": {"PATTERN": value}}
+    assert detects_chat_folder("pattern", entry) is True
 
 
 def test_an_add_for_kiro_cli_names_its_file_and_writes_both_stores(env, tmp_path):

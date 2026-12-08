@@ -10,6 +10,7 @@ defined here, so each one reads, imports and patches as ``kiro_crew.work_ledger.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import fnmatch
 import itertools
@@ -23,7 +24,7 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, TypeVar
 
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.config.paths import data_home
@@ -511,46 +512,70 @@ def forget_undelivered_for_item(
 
 # Whole-file reads. A corrupt record reads as absent.
 
-#: The bytes of each item record and event log a NON-strict read last read, by path,
-#: with the stat they were read under. The Crew board re-reads every item and event
-#: log of a board on each poll, and most of that time is opening files that have not
-#: changed. Other records (header, bindings, undelivered) are one file each per read
-#: and are read from disk every time.
+#: What a NON-strict read last made of each item record and event log, by path, with
+#: the stat it was read under: an item record's bytes, an event log's parsed events.
+#: The Crew board re-reads every item and event log of a board on each poll, and most
+#: of that time is opening and parsing files that have not changed. Other records
+#: (header, bindings, undelivered) are one file each per read and are read from disk
+#: every time.
 #:
 #: An equal ``(st_ino, st_mtime_ns, st_size)`` means equal bytes because every writer
 #: here replaces a file whole through ``atomic_write`` (a rename): on POSIX the new
 #: file has a new inode, and on Windows ``os.replace`` gives the target the new
 #: file's id, which ``os.stat`` reports as ``st_ino``. Where the filesystem reports
-#: no file id (``st_ino == 0``: FAT, some network shares) nothing is kept. A hit only
-#: skips the open and read: the bytes are parsed again, so callers never share an
-#: object. Strict reads are the writers' own and never use this.
+#: no file id (``st_ino == 0``: FAT, some network shares) nothing is kept. Kept bytes
+#: are parsed again by each read, and kept events are copied out
+#: (:func:`_read_events_unlocked`), so callers never share an object. Strict reads
+#: are the writers' own and never use this.
 #:
 #: shortcut: a hand edit made in place, inside one mtime tick, keeping the same size,
 #: is served stale until the file next changes; no writer here edits in place.
-_READ_MEMO: OrderedDict[str, tuple[tuple[int, int, int], bytes]] = OrderedDict()
-_READ_MEMO_MAX = 4096
+_READ_MEMO: OrderedDict[str, tuple[tuple[int, int, int], Callable[[bytes], Any], Any]] = (
+    OrderedDict()
+)
+#: Sized like :data:`_LISTING_MEMO_ITEMS`, so an unchanged board the listing memo keeps
+#: has its event logs kept between polls too. The Crew board reads every log in listing
+#: order, and an LRU walked in order past its size never hits. A listing that misses the
+#: listing memo also keeps each item record here, so a board over half this size can
+#: re-read its logs once before polls settle.
+_READ_MEMO_MAX = 10_000
 _READ_MEMO_LOCK = threading.Lock()
+
+_Parsed = TypeVar("_Parsed")
+
+
+def _memo_read(
+    path: Path, st: Any, read: Callable[[Path], bytes], parse: Callable[[bytes], _Parsed]
+) -> _Parsed:
+    """``parse(read(path))`` through :data:`_READ_MEMO`, kept while *st* holds.
+
+    An entry is kept with the *parse* that made it, and only a read with that same
+    *parse* is served from it.
+    """
+    if not st.st_ino:
+        return parse(read(path))
+    key, stamp = str(path), (st.st_ino, st.st_mtime_ns, st.st_size)
+    with _READ_MEMO_LOCK:
+        hit = _READ_MEMO.get(key)
+        if hit is not None and hit[0] == stamp and hit[1] is parse:
+            _READ_MEMO.move_to_end(key)
+            kept: _Parsed = hit[2]
+            return kept
+    data = read(path)
+    value = parse(data)
+    # A file replaced between the stat and the read is not kept under the old stamp.
+    if len(data) == st.st_size:
+        with _READ_MEMO_LOCK:
+            _READ_MEMO[key] = (stamp, parse, value)
+            _READ_MEMO.move_to_end(key)
+            while len(_READ_MEMO) > _READ_MEMO_MAX:
+                _READ_MEMO.popitem(last=False)
+    return value
 
 
 def _memo_read_bytes(path: Path, st: Any, read: Callable[[Path], bytes]) -> bytes:
     """*path*'s bytes through :data:`_READ_MEMO`, reading with *read* on a miss."""
-    if not st.st_ino:
-        return read(path)
-    key, stamp = str(path), (st.st_ino, st.st_mtime_ns, st.st_size)
-    with _READ_MEMO_LOCK:
-        hit = _READ_MEMO.get(key)
-        if hit is not None and hit[0] == stamp:
-            _READ_MEMO.move_to_end(key)
-            return hit[1]
-    data = read(path)
-    # A file replaced between the stat and the read is not kept under the old stamp.
-    if len(data) == st.st_size:
-        with _READ_MEMO_LOCK:
-            _READ_MEMO[key] = (stamp, data)
-            _READ_MEMO.move_to_end(key)
-            while len(_READ_MEMO) > _READ_MEMO_MAX:
-                _READ_MEMO.popitem(last=False)
-    return data
+    return _memo_read(path, st, read, bytes)
 
 
 def _read_json_record(path: Path, *, strict: bool = False, memo: bool = False) -> Any | None:
@@ -869,7 +894,9 @@ def event_id(ts: str, item_id: str, kind: str, text: str, *, status: str | None 
     return work_event_id(ts, item_id, kind, text, status=status)
 
 
-def _read_events_unlocked(path: Path, *, strict: bool = False) -> list[WorkEvent]:
+def _read_events_unlocked(
+    path: Path, *, strict: bool = False, limit: int | None = None
+) -> list[WorkEvent]:
     """Every parseable line, oldest first, duplicate ids collapsed FIRST-seen-wins.
 
     A malformed line is skipped rather than failing the read: the log is append-only
@@ -877,30 +904,44 @@ def _read_events_unlocked(path: Path, *, strict: bool = False) -> list[WorkEvent
     an I/O error other than ``FileNotFoundError``; the WRITER reads that way, because
     it rewrites the whole log from what it read and a transient error read as
     "empty" would replace the entire history with one line.
+
+    Returns copies of the newest *limit* events, or of all of them when *limit* is
+    ``None`` or negative. A non-strict read parses an unchanged log once
+    (:data:`_READ_MEMO`); a strict read parses the file it reads.
     """
     try:
         st = path.stat()
         if st.st_size > MAX_RECORD_BYTES:
             logger.warning("work ledger event log over the size ceiling: %s", path.name)
             return []
-        # Split on "\n" only: an event is one JSON line written with
-        # ``ensure_ascii=False``, so U+2028, U+2029 and U+0085 sit raw inside its
-        # text, and ``str.splitlines`` would cut the line there, drop both halves
-        # as unparseable and let the next append rewrite the log without it.
         if strict:
-            lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
+            events = _parse_event_text(path.read_text(encoding="utf-8", errors="replace"))
         else:
-            data = _memo_read_bytes(path, st, Path.read_bytes)
-            lines = data.decode("utf-8", errors="replace").split("\n")
+            events = _memo_read(path, st, Path.read_bytes, _parse_event_bytes)
     except FileNotFoundError:
         return []
     except OSError:
         if strict:
             raise
         return []
+    if limit is not None and limit >= 0:
+        events = events[-limit:] if limit else ()
+    # Every field is a string or ``None``, so a shallow copy shares nothing mutable.
+    return [copy.copy(event) for event in events]
+
+
+def _parse_event_bytes(data: bytes) -> tuple[WorkEvent, ...]:
+    return _parse_event_text(data.decode("utf-8", errors="replace"))
+
+
+def _parse_event_text(text: str) -> tuple[WorkEvent, ...]:
     seen: set[str] = set()
     out: list[WorkEvent] = []
-    for line in lines:
+    # Split on "\n" only: an event is one JSON line written with
+    # ``ensure_ascii=False``, so U+2028, U+2029 and U+0085 sit raw inside its
+    # text, and ``str.splitlines`` would cut the line there, drop both halves
+    # as unparseable and let the next append rewrite the log without it.
+    for line in text.split("\n"):
         stripped = line.strip()
         if not stripped:
             continue
@@ -920,15 +961,12 @@ def _read_events_unlocked(path: Path, *, strict: bool = False) -> list[WorkEvent
         if event.id:
             seen.add(event.id)
         out.append(event)
-    return out
+    return tuple(out)
 
 
 def read_events(slot_key: str, item_id: str, *, limit: int | None = None) -> list[WorkEvent]:
     """One item's events, oldest first, deduplicated. ``limit`` keeps the NEWEST."""
-    events = _read_events_unlocked(item_events_path(slot_key, item_id))
-    if limit is not None and limit >= 0:
-        return events[-limit:] if limit else []
-    return events
+    return _read_events_unlocked(item_events_path(slot_key, item_id), limit=limit)
 
 
 def _coalesce_progress(events: list[WorkEvent], incoming: WorkEvent) -> list[WorkEvent]:

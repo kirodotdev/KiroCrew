@@ -187,7 +187,9 @@ class TestGating:
         """
         state, slot = env
         assert slot.memory_mode == "persistent"
-        state.conversation_log.update_metadata(state.hkey, {"memory_mode": line_mode})
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata, state.hkey, {"memory_mode": line_mode}
+        )
         called = []
         _stub_llm(monkeypatch, _GOOD_REPLY, called)
         assert await chat_summary.generate_session_summary(state, slot, cfg=_cfg()) is False

@@ -78,7 +78,7 @@ const SHELL: RowShell = {
   connected: true, mode: undefined, isMobile: false, colorMode: 'tint', defaultAgent: 'kirocrew',
   installedAgents: [], memoryRows: [], tagById: {}, paletteColors: [], boost: NO_BOOST, boostFor: () => NO_BOOST, recentTintCount: 3,
   dragInFlight: false, activeDraggedKey: null, activeDraggedPinnedIndex: -1, activeDraggedDrawnIndex: -1, manualSort: false,
-  guideOnRowControl: false,
+  guideOnRowControl: undefined,
 }
 
 /** The row-status store's values (./rowStatus), for the answers rows read from it. */
@@ -552,8 +552,27 @@ describe('the open chat is exempt from the status chips', () => {
     expect(keys(build(unreadOnly).filteredSlots)).not.toContain('inst-a:open')
   })
 
-  it('gets no pass from a chip that opening a chat does not change', () => {
-    expect(keys(build({ status: { active: new Set<SessionFilterKey>(['running']) } }).filteredSlots)).toEqual([])
+  it('stays listed under In progress after its turn ended, and is not counted on the chip', () => {
+    const rows = build({ status: { active: new Set<SessionFilterKey>(['running']) } })
+    expect(keys(rows.filteredSlots)).toEqual(['open'])
+    expect(rows.revealBlockingFilters[2].hides(opened)).toBe(false)
+    expect(rows.statusCounts.running).toBe(0)
+  })
+
+  it('stays listed under Recent once it is outside the Recent window', () => {
+    const rows = buildSidebarRows(inputs([opened, unreadRow], {
+      local: { openKey: 'open' }, filters: { status: { active: new Set<SessionFilterKey>(['recent']) } },
+    }))
+    expect(keys(rows.filteredSlots)).toEqual(['open'])
+    expect(rows.revealBlockingFilters[2].hides(opened)).toBe(false)
+  })
+
+  it('gets no pass from Pinned or Conductor mode, which being in a chat does not change', () => {
+    for (const key of ['pinned', 'crew'] as const) {
+      const rows = build({ status: { active: new Set<SessionFilterKey>([key]) } })
+      expect(keys(rows.filteredSlots)).toEqual([])
+      expect(rows.revealBlockingFilters[2].hides(opened)).toBe(true)
+    }
   })
 
   it('is not blamed on the status chips when the search drops it, so a reveal clears only the search', () => {
@@ -570,6 +589,94 @@ describe('the open chat is exempt from the status chips', () => {
       filters: { status: { hidden: new Set<SessionFilterKey>(['running']) } },
     }))
     expect(keys(hidden.filteredSlots)).toEqual(['unread'])
+  })
+})
+
+describe('a paused Pinned chip lets the other status chips narrow pinned rows', () => {
+  const idlePin = local('idlepin', { pinned: true, tags: ['t1'] })
+  const runningPin = local('runpin', { pinned: true })
+  const folderRow = local('filed')
+  const plain = local('plain', { tags: ['t2'] })
+  const pausedPinned = { active: new Set<SessionFilterKey>(['running', 'pinned']), paused: new Set<SessionFilterKey>(['pinned']) }
+  const build = (filters: InputOverrides['filters']) => buildSidebarRows(inputs([idlePin, runningPin, folderRow, plain], {
+    local: { pinned: new Set(['idlepin', 'runpin']), running: new Set(['runpin']), folderOf: { filed: 'F1' } }, filters,
+  }))
+
+  it('drops a pinned row no unpaused chip matches, keeps one that matches, and drops the band caption', () => {
+    const rows = build({ status: pausedPinned })
+    expect(keys(rows.filteredSlots)).toEqual(['runpin'])
+    expect(rows.pinnedExemptNarrowing).toBe(false)
+    expect(rows.revealBlockingFilters[2].hides(idlePin)).toBe(true)
+  })
+
+  it('keeps the exemption while the Pinned chip is active', () => {
+    const rows = build({ status: { active: new Set<SessionFilterKey>(['running', 'pinned']) } })
+    expect(keys(rows.filteredSlots)).toEqual(['idlepin', 'runpin'])
+    expect(rows.pinnedExemptNarrowing).toBe(true)
+  })
+
+  it('leaves the folder-pin exemption in place', () => {
+    const rows = build({ status: pausedPinned, folders: { pinnedSubtree: new Set(['F1']) } })
+    expect(keys(rows.filteredSlots)).toEqual(['runpin', 'filed'])
+  })
+
+  it('leaves the tag filter exemption in place', () => {
+    const rows = build({ tags: { resolved: new Set(['t2']), raw: new Set(['t2']) }, status: { active: new Set<SessionFilterKey>(['pinned']), paused: new Set<SessionFilterKey>(['pinned']) } })
+    expect(keys(rows.filteredSlots)).toEqual(['idlepin', 'runpin', 'plain'])
+  })
+
+  it('drops the band caption when a tag filter narrows beside a paused Pinned chip that hides a pin', () => {
+    const tagged = { tags: { resolved: new Set(['t1']), raw: new Set(['t1']) } }
+    const paused = build({ ...tagged, status: pausedPinned })
+    expect(keys(paused.filteredSlots)).toEqual(['runpin'])
+    expect(paused.pinnedExemptNarrowing).toBe(false)
+    const active = build({ ...tagged, status: { active: new Set<SessionFilterKey>(['running', 'pinned']) } })
+    expect(active.pinnedExemptNarrowing).toBe(true)
+  })
+
+  it('leaves the chips alone when the search drops a pinned row they still match, and keeps hiding one they reject', () => {
+    const c = clears()
+    const keeper = local('keeper')
+    const rows = buildSidebarRows(inputs([idlePin, runningPin, folderRow, plain, keeper], {
+      clears: c,
+      local: { pinned: new Set(['idlepin', 'runpin']), running: new Set(['runpin', 'keeper']) },
+      filters: { status: pausedPinned, search: { text: 'keeper' } },
+    }))
+    expect(keys(rows.filteredSlots)).toEqual(['keeper'])
+    const [, search, status] = rows.revealBlockingFilters
+    expect(status.hides(runningPin)).toBe(false)
+    expect(search.hides(runningPin)).toBe(true)
+    for (const d of rows.revealBlockingFilters) if (d.hides(runningPin)) d.clear(runningPin)
+    expect(c.search).toHaveBeenCalledTimes(1)
+    expect(c.status).not.toHaveBeenCalled()
+    expect(status.hides(idlePin)).toBe(true)
+  })
+
+  it('counts only the pinned rows still listed on the paused Pinned chip, and leaves every other count alone', () => {
+    const counts = (filters: InputOverrides['filters']) => build(filters).statusCounts
+    const active = counts({ status: { active: new Set<SessionFilterKey>(['running', 'pinned']) } })
+    expect(active.pinned).toBe(2)
+    expect(counts({ status: pausedPinned })).toEqual({ ...active, pinned: 1 })
+    expect(buildSidebarRows(inputs([idlePin, runningPin, folderRow, plain], {
+      local: { pinned: new Set(['idlepin', 'runpin']), running: new Set(['runpin']), folderOf: { idlepin: 'F1' } },
+      filters: { status: pausedPinned, folders: { pinnedSubtree: new Set(['F1']) } },
+    })).statusCounts.pinned).toBe(2)
+    expect(counts({ status: { active: new Set<SessionFilterKey>(['pinned']), paused: new Set<SessionFilterKey>(['pinned']) } }).pinned).toBe(2)
+  })
+
+  it('counts the open pinned chat that Unread keeps listed, also when an earlier build is reused', () => {
+    const pinA = local('pina', { pinned: true })
+    const pinB = local('pinb', { pinned: true })
+    const unreadPaused = { active: new Set<SessionFilterKey>(['unread', 'pinned']), paused: new Set<SessionFilterKey>(['pinned']) }
+    const closed = inputs([pinA, pinB], { local: { pinned: new Set(['pina', 'pinb']), unread: new Set(['pinb']) }, filters: { status: unreadPaused } })
+    const open = { ...closed, local: { ...closed.local, openKey: 'pina' } }
+    const before = buildSidebarRows(closed)
+    expect(keys(before.filteredSlots)).toEqual(['pinb'])
+    expect(before.statusCounts.pinned).toBe(1)
+    const opened = buildSidebarRows(open)
+    expect(keys(opened.filteredSlots)).toEqual(['pina', 'pinb'])
+    expect(opened.statusCounts.pinned).toBe(2)
+    expect(buildSidebarRows(open, before).statusCounts.pinned).toBe(2)
   })
 })
 
@@ -1089,31 +1196,40 @@ describe('the window a row stubs into', () => {
 describe('guideStepOnRowControl', () => {
   const step = (target: GuideStepPlan['target']): GuideStepPlan => ({ target, complete: { kind: 'ack' }, textKey: 'k' })
 
-  it('is false with no guide step, so the open row hides its actions at rest', () => {
-    expect(guideStepOnRowControl(null)).toBe(false)
-    expect(guideStepOnRowControl(undefined)).toBe(false)
+  it('is undefined with no guide step, so the open row hides its actions at rest', () => {
+    for (const compact of [false, true]) expect(guideStepOnRowControl(null, compact)).toBeUndefined()
+    for (const compact of [false, true]) expect(guideStepOnRowControl(undefined, compact)).toBeUndefined()
   })
 
-  it('is true for a step on the row menu', () => {
-    expect(guideStepOnRowControl(step({ kind: 'location', id: 'sessions.row-menu' }))).toBe(true)
+  it('names the row menu for a step on it', () => {
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'location', id: 'sessions.row-menu' }), compact)).toBe('sessions.row-menu')
   })
 
-  it('is true for a ui.find step whose opener is the row menu', () => {
-    expect(guideStepOnRowControl(step({ kind: 'find-container', key: 'k', opener: 'sessions.row-menu' }))).toBe(true)
+  it('names the row menu for a ui.find step whose opener it is', () => {
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'find-container', key: 'k', opener: 'sessions.row-menu' }), compact)).toBe('sessions.row-menu')
   })
 
-  it('is true for a ui.find step located on a row control', () => {
-    expect(guideStepOnRowControl(step({ kind: 'find', key: 'k', query: { label: 'Close', location: 'sessions.row-close' } }))).toBe(true)
+  it('names the row control a ui.find step is located on', () => {
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'find', key: 'k', query: { label: 'Close', location: 'sessions.row-close' } }), compact)).toBe('sessions.row-close')
   })
 
-  it('is false for a ui.find step located elsewhere or with no location', () => {
-    expect(guideStepOnRowControl(step({ kind: 'find', key: 'k', query: { label: 'Menu', location: 'sessions.list-menu' } }))).toBe(false)
-    expect(guideStepOnRowControl(step({ kind: 'find', key: 'k', query: { label: 'Close' } }))).toBe(false)
+  it('names that row control at the find\'s open step only on a title-only card', () => {
+    const open = (target: GuideStepPlan['target']): GuideStepPlan => ({ target: { kind: 'find-container', key: 'k' }, complete: { kind: 'reach', targets: [target] }, textKey: 'k' })
+    const show: GuideStepPlan['target'] = { kind: 'find', key: 'k', query: { label: 'Close', location: 'sessions.row-close' } }
+    expect(guideStepOnRowControl(open(show), false)).toBeUndefined()
+    expect(guideStepOnRowControl(open(show), true)).toBe('sessions.row-close')
+    const elsewhere: GuideStepPlan['target'] = { kind: 'find', key: 'k', query: { label: 'Menu', location: 'sessions.list-menu' } }
+    expect(guideStepOnRowControl(open(elsewhere), true)).toBeUndefined()
   })
 
-  it('is false for a step on some other control', () => {
-    expect(guideStepOnRowControl(step({ kind: 'location', id: 'sessions.list-menu' }))).toBe(false)
-    expect(guideStepOnRowControl(step({ kind: 'find-container', key: 'k' }))).toBe(false)
-    expect(guideStepOnRowControl(step({ kind: 'none' }))).toBe(false)
+  it('is undefined for a ui.find step located elsewhere or with no location', () => {
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'find', key: 'k', query: { label: 'Menu', location: 'sessions.list-menu' } }), compact)).toBeUndefined()
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'find', key: 'k', query: { label: 'Close' } }), compact)).toBeUndefined()
+  })
+
+  it('is undefined for a step on some other control', () => {
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'location', id: 'sessions.list-menu' }), compact)).toBeUndefined()
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'find-container', key: 'k' }), compact)).toBeUndefined()
+    for (const compact of [false, true]) expect(guideStepOnRowControl(step({ kind: 'none' }), compact)).toBeUndefined()
   })
 })

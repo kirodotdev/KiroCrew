@@ -118,11 +118,22 @@ _RESET_TIMEOUT = 30.0  # max seconds for session reset in finally block
 
 # How long past ``_RESET_TIMEOUT`` the run's terminal report waits for its
 # teardown to decide the kill before publishing. The reset half of the
-# teardown is bounded by ``_RESET_TIMEOUT``; the kill half (the fallback's
-# executor hops, sequential over every handle) is not, so this is a grace,
-# not a bound on the teardown -- and a report whose wait runs out publishes
-# the record with the kill named UNDECIDED, never clean (``_report_terminal``).
+# teardown is bounded by ``_RESET_TIMEOUT`` and its kill half by
+# ``_TEARDOWN_KILL_TIMEOUT``, so an ordinary teardown decides inside this
+# grace. A report whose wait still runs out publishes the record with the kill
+# named UNDECIDED, never clean (``_report_terminal``).
 _TEARDOWN_REPORT_GRACE = 30.0
+
+
+# The teardown's kill half: the survivor probe and the fallback's executor
+# hops, sequential over every handle and queued behind whatever closes are
+# wedged there. Past it the kill is recorded as not confirmed, which hands a
+# standing process to the next start; it bounds the teardown's wait, and the
+# kill itself runs on. Held below ``_TEARDOWN_REPORT_GRACE``
+# minus the bounded tree walk ahead of the reset
+# (``process_identity.TREE_REFRESH_TIMEOUT``), so the teardown decides before
+# the report stops waiting for it.
+_TEARDOWN_KILL_TIMEOUT = 20.0
 
 
 _RECOVERY_SLOT_WAIT_SECS = 60.0
@@ -350,7 +361,7 @@ _RSS_SAMPLES_TO_SETTLE = 2
 
 
 # A row whose own session answered this long ago counts as settled even when no
-# sweep could measure it: macOS and Windows have no ``/proc`` subtree reading, so
+# sweep could measure it: macOS has no subtree reading, so
 # ``_rss_samples`` never advances there, and the native free-memory reading
 # already holds the runtime by then. Two sweep intervals, the same exposure the
 # sample count bounds where it can be read.

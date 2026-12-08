@@ -252,9 +252,13 @@ gateway's automatic update) build each new version as its own tree beside it,
 tree, the previous one (a recovery target), and any tree a running `kirocrew`
 process still uses; older ones are removed. A direct installer run still
 rebuilds the fixed `crew-venv` in place (and a pipx install reinstalls into its
-own venv). A systemd service installed from the fixed `crew-venv` names that
-tree's launcher in `ExecStart`, so after an update it keeps starting the version
-the installer put there. `kirocrew service status` and `kirocrew doctor` then
+own venv). `kirocrew service install` run from the fixed `crew-venv` names its
+launcher through `crew-venv-current` in `ExecStart`, so the next service start
+after an update runs the version the update installed; it keeps the venv's own
+launcher only where the sandbox profile below cannot cover the update trees too.
+A unit an earlier build installed from the fixed `crew-venv` names that tree's
+launcher, so after an update it keeps starting the version the installer put
+there. `kirocrew service status` and `kirocrew doctor` then
 print one line that names the loaded program and the fix: for the system unit,
 run the `crew-venv-current/bin/kirocrew service install` it names (without
 `sudo`; it asks for sudo itself); for the per-user unit, point `ExecStart=` in
@@ -611,7 +615,7 @@ update themselves, and the gateway bundled inside them, through the
 app's own updater. By default a new release downloads in the background and
 installs the next time you quit the app (by default closing the window only hides
 it to the tray, and the first time it does a notification says so; quit with **Quit Kiro Crew** (**Quit Kiro Crew and Stop Background Sessions** while the app runs a gateway it started) from the tray or the menu bar, or turn off **Keep running in the background
-after closing the window** in Settings → Display → View → Desktop app so the close button quits). To be asked first, turn off
+after closing the window** in Settings → General → Desktop app so the close button quits). To be asked first, turn off
 **Install app updates automatically** on the About page (an **Update the gateway
 automatically** switch beside it sets only an attached gateway's `auto_update`); the app then offers each release and
 downloads it when you click Download, in the update popup or on the About page.
@@ -743,8 +747,8 @@ same account store.
 
 The built-in KAS engine is an alternative that needs no Kiro CLI. A packaged
 install (the desktop app or the one-line install) prefers it once you are
-signed in to Kiro Crew; a host signed in only to kiro-cli keeps kiro-cli and the
-chat asks you to sign in once. The one-line install (`cli.sh`) and `bash install.sh` download
+signed in to Kiro Crew; a host signed in only to kiro-cli keeps kiro-cli, and
+Settings > Kiro account says that a sign-in there moves new chats to the engine. The one-line install (`cli.sh`) and `bash install.sh` download
 the engine version this release pins by default, by running `kirocrew kas
 install` once Kiro Crew is installed, unless the platform wheel already carries
 it. `--no-kas` skips that download and saves the Kiro CLI choice
@@ -1154,12 +1158,15 @@ writes `/etc/apparmor.d/kirocrew-userns` and loads it. The profile grants
 exactly one permission (`userns`) and is **attached** to the kirocrew launcher
 script the unit's `ExecStart` resolves to, the same approach stock Ubuntu
 already uses for `chrome` and `brave`. For the managed install the attachment
-is `~/.kiro/crew-venv-*/bin/kirocrew`: an update installs each version as its
-own `crew-venv-<version>` tree, and the `*`, which never matches a `/`, covers
-each tree's launcher, so the profile keeps applying after an update. That form
+is `~/.kiro/crew-venv{,-*}/bin/kirocrew`: an update installs each version as its
+own `crew-venv-<version>` tree, and the group covers the installer's
+`crew-venv` and each tree's launcher (the `*` never matches a `/`), so the
+profile keeps applying after an update and after an installer re-run. That form
 is used only when the directory holding those trees is owned by the service's
-account and writable by no other; anywhere else the profile is attached to the
-one resolved launcher path. The unit carries no
+account and writable by no other (it is `~/.kiro/crew-venv-*/bin/kirocrew`,
+without the installer's `crew-venv`, when that venv's launcher does not pass the
+same check); anywhere else the profile is attached to the one resolved launcher
+path. The unit carries no
 `AppArmorProfile=` directive: that directive labels only the unit's own
 top-level process, and the gateway's sandbox probe runs in a child reached
 through a fork the directive's labelling never reaches.
@@ -1302,7 +1309,8 @@ sandbox probe names the failing step so you can tell them apart:
 | Symptom | Mechanism | Remedy |
 |---|---|---|
 | `unshare(CLONE_NEWNS)` fails `EPERM`, sysctl is `1` | Ubuntu >= 23.10 AppArmor userns restriction | `kirocrew service install`, or `kirocrew sandbox install-profile` for the AppImage (this page) |
-| `unshare(CLONE_NEWUSER)` fails `ENOSPC` / `EUSERS` | `user.max_user_namespaces=0` (CIS-hardened host) | Raise that sysctl |
+| `unshare(CLONE_NEWUSER)` fails `ENOSPC` / `EUSERS` and `/proc/sys/user/max_user_namespaces` reads `0` (token `userns_cap_zero`) | User namespaces are disabled: `user.max_user_namespaces=0`, a deliberate hardening setting on CIS-hardened and IT-managed hosts | Check with whoever manages the host, then raise it (`sudo sysctl -w user.max_user_namespaces=15000`) and persist it in a file under `/etc/sysctl.d/`. On ENOSPC the result is not cached, so no restart is needed once the value is raised. On EUSERS the result is cached for the life of the gateway, so restart the gateway after raising the value. |
+| `unshare(CLONE_NEWUSER)` fails `ENOSPC` / `EUSERS` and that file reads non-zero or cannot be read (token `max_user_namespaces`) | The per-user cap was reached, or (`ENOSPC` only) momentary resource pressure | Retry; if it keeps happening, raise that sysctl |
 | `unshare` fails and `kernel.unprivileged_userns_clone=0` | Debian-family legacy knob (defaults to 1 since Debian 11) | Set it to 1 |
 | `unshare` fails `EINVAL` / `ENOSYS` | Kernel built without `CONFIG_USER_NS` | None short of a different kernel |
 | Fails inside Docker/Podman | The container's seccomp filter denies `unshare` | Container run flags, **not** host config |
@@ -1320,8 +1328,9 @@ sb.reset_backend(); print(sb.detect_backend(), sb._last_unshare_failure)"
 `kirocrew doctor` reports the same verdict without the one-liner, and the
 dashboard's **Sandbox unavailable** screen names the mechanism and the command
 for it directly — the probe classifies the failing step into one of
-`apparmor_userns`, `max_user_namespaces`, `userns_denied`, `no_user_ns` or
-`mount_denied`, which is the row of the table above that applies to you.
+`apparmor_userns`, `userns_cap_zero`, `max_user_namespaces`, `userns_denied`,
+`no_user_ns` or `mount_denied`, which is the row of the table above that applies
+to you.
 
 ## Troubleshooting
 

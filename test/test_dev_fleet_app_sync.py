@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+import tempfile
 import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -19,6 +21,7 @@ from dev_fleet_app_helpers import _reset_shutdown_admission_state  # noqa: F401 
 from dev_fleet_app_helpers import _sweep_staged_sync_tempdirs  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _venv_maps_to_the_synced_checkout  # noqa: F401 - fixture
 from dev_fleet_app_helpers import _cleanup_sync_tempdirs, _install_step, _run_sync
+from host_path_text import mentions, split_root_elements, use_split_root
 from redaction_structured_cases import github_classic
 
 import kiro_crew.apps.builtins.dev_fleet.server as mod
@@ -90,7 +93,6 @@ async def test_sync_substitutes_a_dependency_only_install_when_a_script_is_locke
     Windows layout — the ordinary one — with no working Pull+build at all.
     """
     import kiro_crew.apps.builtins.dev_fleet.server as mod
-    from kiro_crew import dep_sync
 
     result, cmd, steps = await _run_sync(mod, [r"C:\repo\.venv\Scripts\kirocrew.exe"])
 
@@ -100,19 +102,7 @@ async def test_sync_substitutes_a_dependency_only_install_when_a_script_is_locke
     # The install step's argv is what the substitution changes; inspect it
     # directly rather than source text.
     install = _install_step(steps)
-    argv_flat = " ".join(install["argv"])
-    assert "dep_sync.py" in argv_flat
-    assert "-e" not in install["argv"]
-    # It must NOT be run as `-m kiro_crew...dep_sync`. That would import the
-    # module from the working tree after the merge has landed, pulling the whole
-    # package __init__ chain with it, so a revision that raises the
-    # `requires-python` floor with newer syntax would SyntaxError while being
-    # parsed and the floor refusal written for that revision could never run.
-    assert dep_sync.__name__ not in argv_flat
-    assert "-m" not in install["argv"]
-    # The file it runs is a snapshot taken BEFORE the merge, so it lives outside
-    # the checkout being synced.
-    assert r"C:\repo\dep_sync.py" not in argv_flat
+    _assert_runs_the_dep_sync_snapshot(install["argv"])
     # ORDER MATTERS, and it is the SAME order the reinstall it replaces uses:
     # fetch -> merge -> install. Installing first would need the merge to be
     # proven impossible to fail, which cannot be done completely; a failed install
@@ -130,16 +120,172 @@ async def test_sync_keeps_the_editable_reinstall_when_nothing_is_locked():
     should.
     """
     import kiro_crew.apps.builtins.dev_fleet.server as mod
-    from kiro_crew import dep_sync
 
     result, cmd, steps = await _run_sync(mod, [])
 
     assert result["ok"] is True
-    install = _install_step(steps)
-    argv_flat = " ".join(install["argv"])
-    assert "-e" in install["argv"]
-    assert dep_sync.__name__ not in argv_flat
-    assert "dep_sync.py" not in argv_flat
+    _assert_runs_the_editable_reinstall(_install_step(steps)["argv"])
+
+
+def _assert_runs_the_dep_sync_snapshot(argv) -> None:
+    """Fail unless the install runs the pre-merge ``dep_sync.py`` snapshot by path.
+
+    The substring checks read the argv ignoring only a word written wholly inside the test's temp or checkout path:
+    the snapshot's temp path can contain any word.
+    """
+    from kiro_crew import dep_sync
+
+    assert any(Path(arg).name == "dep_sync.py" for arg in argv), argv
+    assert "-e" not in argv
+    # It must NOT be run as `-m kiro_crew...dep_sync`. That would import the
+    # module from the working tree after the merge has landed, pulling the whole
+    # package __init__ chain with it, so a revision that raises the
+    # `requires-python` floor with newer syntax would SyntaxError while being
+    # parsed and the floor refusal written for that revision could never run.
+    assert not mentions(argv, dep_sync.__name__), argv
+    assert "-m" not in argv
+    # The file it runs is a snapshot taken BEFORE the merge, so it lives outside
+    # the checkout being synced.
+    assert not mentions(argv, r"C:\repo\dep_sync.py"), argv
+
+
+def _assert_runs_the_editable_reinstall(argv) -> None:
+    from kiro_crew import dep_sync
+
+    assert "-e" in argv
+    assert not mentions(argv, dep_sync.__name__), argv
+    assert not mentions(argv, "dep_sync.py"), argv
+
+
+def _install_argv(*extra: str) -> list[str]:
+    snapshot = Path(tempfile.gettempdir()) / "kirocrew-dep-sync-x" / "dep_sync.py"
+    return [sys.executable, "-I", str(snapshot), "--venv", r"C:\repo\.venv", *extra]
+
+
+def _reinstall_argv(*extra: str) -> list[str]:
+    return [sys.executable, "-m", "pip", "install", "-e", r"C:\repo", *extra]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param(lambda: _install_argv("-m", "kiro_crew.dep_sync"), id="dash-m-module"),
+        pytest.param(
+            lambda: _install_argv("-c", "from kiro_crew.dep_sync import main"), id="snippet-module"
+        ),
+        pytest.param(lambda: _install_argv(r"C:\repo\dep_sync.py"), id="checkout-script"),
+        pytest.param(lambda: _install_argv(r"--script=C:\repo\dep_sync.py"), id="checkout-in-arg"),
+        pytest.param(lambda: [sys.executable, "-I", "sync.py"], id="no-dep-sync-script"),
+        pytest.param(lambda: _install_argv("-e", r"C:\repo"), id="editable-flag"),
+    ],
+)
+def test_the_dep_sync_snapshot_check_still_rejects(argv):
+    """Every shape the joined-substring check rejected is still rejected."""
+    with pytest.raises(AssertionError):
+        _assert_runs_the_dep_sync_snapshot(argv())
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param(lambda: _reinstall_argv("--module=kiro_crew.dep_sync"), id="module-name"),
+        pytest.param(lambda: _reinstall_argv("dep_sync.py"), id="dep-sync-token"),
+        pytest.param(
+            lambda: _reinstall_argv("-c", "exec(open('dep_sync.py').read())"), id="snippet-script"
+        ),
+        pytest.param(
+            lambda: [sys.executable, "-m", "pip", "install", r"C:\repo"], id="no-editable"
+        ),
+    ],
+)
+def test_the_editable_reinstall_check_still_rejects(argv):
+    """Every shape the joined-substring check rejected is still rejected."""
+    with pytest.raises(AssertionError):
+        _assert_runs_the_editable_reinstall(argv())
+
+
+#: Host layouts the superset test runs under: the interpreter and prefix, and the
+#: temp directory. All are fixed paths with no trap word in them, so the real
+#: host's temp and checkout names cannot decide the verdict.
+_HOST_LAYOUTS = [
+    pytest.param(exe, prefix, temp, id=f"{name}-temp-{temp}")
+    for name, exe, prefix in (
+        ("venv", "/opt/kc-venv/bin/python", "/opt/kc-venv"),
+        ("usr-bin-python", "/usr/bin/python3", "/usr"),
+        ("bin-python", "/bin/python3", "/usr"),
+    )
+    for temp in ("/opt/kc-temp", "/bin", "/usr/bin")
+]
+
+
+def _main_rejects_locked_install(argv) -> bool:
+    """The check as it is on main, kept here as the floor the rewritten one must meet."""
+    from kiro_crew import dep_sync
+
+    flat = " ".join(argv)
+    return (
+        "dep_sync.py" not in flat
+        or "-e" in argv
+        or dep_sync.__name__ in flat
+        or "-m" in argv
+        or r"C:\repo\dep_sync.py" in flat
+    )
+
+
+def _main_rejects_editable_reinstall(argv) -> bool:
+    from kiro_crew import dep_sync
+
+    flat = " ".join(argv)
+    return "-e" not in argv or dep_sync.__name__ in flat or "dep_sync.py" in flat
+
+
+@pytest.mark.parametrize(("exe", "prefix", "temp"), _HOST_LAYOUTS)
+def test_the_install_checks_reject_everything_main_rejects(monkeypatch, exe, prefix, temp):
+    """Every case main's checks reject, on every host layout, the rewritten ones reject too."""
+    monkeypatch.setattr(sys, "executable", exe)
+    monkeypatch.setattr(sys, "prefix", prefix)
+    monkeypatch.setattr(tempfile, "tempdir", temp)
+    locked = [
+        _install_argv(),
+        _install_argv("-m", "kiro_crew.dep_sync"),
+        _install_argv("-c", "from kiro_crew.dep_sync import main"),
+        _install_argv(r"C:\repo\dep_sync.py"),
+        _install_argv(r"--script=C:\repo\dep_sync.py"),
+        [sys.executable, "-I", "sync.py"],
+        _install_argv("-e", r"C:\repo"),
+        _install_argv("/usr/lib/kiro_crew.dep_sync"),
+    ]
+    unlocked = [
+        _reinstall_argv(),
+        _reinstall_argv("--module=kiro_crew.dep_sync"),
+        _reinstall_argv("dep_sync.py"),
+        _reinstall_argv("-c", "exec(open('dep_sync.py').read())"),
+        [sys.executable, "-m", "pip", "install", r"C:\repo"],
+        _reinstall_argv("/usr/lib/dep_sync.py"),
+    ]
+    looser = []
+    for main_rejects, check, cases in (
+        (_main_rejects_locked_install, _assert_runs_the_dep_sync_snapshot, locked),
+        (_main_rejects_editable_reinstall, _assert_runs_the_editable_reinstall, unlocked),
+    ):
+        for argv in cases:
+            if not main_rejects(argv):
+                continue
+            try:
+                check(argv)
+            except AssertionError:
+                continue
+            looser.append(argv)
+    assert not looser, looser
+
+
+def test_the_install_checks_ignore_words_in_host_paths(monkeypatch, tmp_path):
+    """A temp directory named after the module and the script is not the module."""
+    trap = tmp_path / "kiro_crew.dep_sync" / "dep_sync.py-dir"
+    trap.mkdir(parents=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(trap))
+    _assert_runs_the_dep_sync_snapshot(_install_argv())
+    _assert_runs_the_editable_reinstall(_reinstall_argv("--cache-dir", str(trap / "pip")))
 
 
 @pytest.mark.asyncio
@@ -302,30 +448,19 @@ def test_pythonioencoding_saves_a_step_child_that_prints_a_non_ascii_path():
 
 # --- repo owner/name parsing ---
 @pytest.mark.asyncio
-async def test_repo_owner_name_ssh():
+@pytest.mark.parametrize(
+    "remote_url",
+    [
+        pytest.param("git@github.com:kirodotdev/KiroCrew.git\n", id="ssh"),
+        pytest.param("https://github.com/kirodotdev/KiroCrew.git\n", id="https"),
+    ],
+)
+async def test_repo_owner_name(remote_url):
     import kiro_crew.apps.builtins.dev_fleet.server as mod
 
     fleet_state_mod._OWNER_REPO = None
     with patch.object(
-        runtime_mod,
-        "_run_cmd",
-        new_callable=AsyncMock,
-        return_value=(0, "git@github.com:kirodotdev/KiroCrew.git\n", ""),
-    ):
-        result = await mod._repo_owner_name()
-    assert result == "kirodotdev/KiroCrew"
-
-
-@pytest.mark.asyncio
-async def test_repo_owner_name_https():
-    import kiro_crew.apps.builtins.dev_fleet.server as mod
-
-    fleet_state_mod._OWNER_REPO = None
-    with patch.object(
-        runtime_mod,
-        "_run_cmd",
-        new_callable=AsyncMock,
-        return_value=(0, "https://github.com/kirodotdev/KiroCrew.git\n", ""),
+        runtime_mod, "_run_cmd", new_callable=AsyncMock, return_value=(0, remote_url, "")
     ):
         result = await mod._repo_owner_name()
     assert result == "kirodotdev/KiroCrew"
@@ -684,3 +819,29 @@ async def test_provision_reattach_ids_omit_successful_and_evicted_runs():
     ):
         rids = await mod._provision_reattach_ids()
     assert rids == {}
+
+
+@pytest.mark.parametrize("where", ["temp", "checkout"])
+def test_the_install_checks_reject_a_root_split_across_two_elements(monkeypatch, where):
+    """A root spelled across two argv elements hides nothing main's checks reject."""
+    monkeypatch.setattr(sys, "executable", "/opt/kc-venv/bin/python")
+    monkeypatch.setattr(sys, "prefix", "/opt/kc-venv")
+    monkeypatch.setattr(tempfile, "tempdir", "/opt/kc-temp")
+    use_split_root(monkeypatch, where)
+    split = split_root_elements()
+    looser = []
+    for main_rejects, check, argv in (
+        (_main_rejects_locked_install, _assert_runs_the_dep_sync_snapshot, _install_argv(*split)),
+        (
+            _main_rejects_editable_reinstall,
+            _assert_runs_the_editable_reinstall,
+            _reinstall_argv(*split),
+        ),
+    ):
+        assert main_rejects(argv), argv
+        try:
+            check(argv)
+        except AssertionError:
+            continue
+        looser.append(argv)
+    assert not looser, looser

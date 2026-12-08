@@ -63,7 +63,10 @@ from kiro_crew.acp.liveness import (
     VERDICT_WORKING,
 )
 from kiro_crew.acp.session_handle_agent_turns import AGENT_STARTED_REQUEST_ID
-from kiro_crew.acp.session_handle_native_children import AUTO_REJECT_MISSING_SECURITY_CONTEXT
+from kiro_crew.acp.session_handle_native_children import (
+    AUTO_REJECT_MISSING_SECURITY_CONTEXT,
+    flush_closed_child_text,
+)
 from kiro_crew.acp.session_handle_runtime_contract import host_checks_sessions
 from kiro_crew.acp.session_handle_watchdog import INTERACTIVE_POLICY_WAIT
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
@@ -327,6 +330,7 @@ async def _dispatch_events(
                             VERDICT_UNKNOWN,
                             _silence_evidence,
                             _silent.silence,
+                            req_id=req_id,
                             stalled=_silent.state,
                         ):
                             yield ev
@@ -601,7 +605,7 @@ async def _dispatch_events(
                         window=_cancel_window,
                     )
                     async for ev in self._end_stalled_tool(
-                        verdict, evidence, _tool_idle, status=_input_wait
+                        verdict, evidence, _tool_idle, req_id=req_id, status=_input_wait
                     ):
                         yield ev
                     return
@@ -981,7 +985,11 @@ async def _dispatch_events(
                 # refused whether or not this consumer opted into the child
                 # contract, and naming that reason in the audit is more use
                 # than naming the fidelity one for the same rejected call.
-                # A zero-tool spec refuses every request first, a child's too.
+                # A reused toolCallId whose arguments contradict the cached call
+                # is refused before all of them: neither side is the call to judge.
+                # A zero-tool spec then refuses every request, a child's too.
+                if await self._refuse_reused_call_id(_perm_event):
+                    continue
                 if await self._deny_zero_tools(_perm_event):
                     continue
                 if await self._deny_spec_disabled_tool(_perm_event):
@@ -1108,13 +1116,24 @@ async def _dispatch_events(
                     self._release_settled_tool_call(
                         _upd, str((msg.params or {}).get("sessionId") or self._session_id)
                     )
+                    _interrupted = ev.kind == EVENT_TEXT_CHUNK and _is_tool_interrupted_marker(
+                        ev.text
+                    )
+                    if _interrupted:
+                        # The engine waits for the next prompt and will not answer
+                        # this one, so it stops counting as owed (a Stop then reads
+                        # the session idle). Before the yield: a consumer that
+                        # closes the stream on this chunk must not leave it owed.
+                        _forget = getattr(self._runtime, "forget_routed_request", None)
+                        if _forget is not None:
+                            _forget(req_id)
                     yield ev
                     # kiro-cli's built-in security filter can abort a turn's
                     # tools and emit ONLY this text marker — never a `complete`
                     # response. Synthesize one so the caller exits instead of
                     # hanging until the 2h prompt timeout. Mirrors
                     # AcpClient._dispatch_events.
-                    if ev.kind == EVENT_TEXT_CHUNK and _is_tool_interrupted_marker(ev.text):
+                    if _interrupted:
                         self._emit_tool_interrupted_sel("_dispatch_events")
                         self._tool_dispatched = False
                         self._turn_done.set()
@@ -1304,6 +1323,9 @@ async def _dispatch_events(
                         # And its sub-agent calls' activity; a co-tenant's
                         # roster restarts no timer of this session's.
                         self.note_subagent_frame()
+                    # A child this roster closes puts its held text on its card first.
+                    for _held_text in flush_closed_child_text(self, subs):
+                        yield _held_text
                     yield AcpEvent(
                         kind=EVENT_SUBAGENT_LIST,
                         subagents=subs,
@@ -1419,11 +1441,9 @@ async def _dispatch_events(
                     # was observed, and a child whose tool frame was lost or
                     # differently spelled must not read as "did nothing".
                     self._prompt_or_tool_seen = True
-                    yield AcpEvent(
-                        kind=EVENT_SUBAGENT_ACTIVITY,
-                        sub_session_id=ssid,
-                        text=redact_text(su_text),
-                    )
+                    # Through the child's own redactor, as the plain spelling's route.
+                    for _child_text in self._child_text_activity(ssid, su_text):
+                        yield _child_text
             elif action == "mcp_oauth_request":
                 request = self._accept_oauth_request(msg)
                 if request is None:

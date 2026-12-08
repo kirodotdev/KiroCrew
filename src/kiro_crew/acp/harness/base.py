@@ -252,6 +252,13 @@ class ProcessSession(Protocol):
         """Have the session read stdout between turns (idempotent)."""
 
 
+def wrap_as_is(
+    wrap: Callable[..., Awaitable[tuple[list[str], str | None]]], argv: list[str], **options: Any
+) -> Awaitable[tuple[list[str], str | None]]:
+    """``SpawnPlan.wrap_child`` of every host but one with a wrap of its own."""
+    return wrap(argv, **options)
+
+
 @dataclass(frozen=True)
 class SpawnPlan:
     """The argv to spawn, plus what the spawn decided about itself."""
@@ -370,6 +377,15 @@ class SpawnPlan:
     permission mode it pinned). Empty for every other host.
     """
 
+    wrap_child: Callable[..., Awaitable[tuple[list[str], str | None]]] = field(default=wrap_as_is)
+    """How this spawn's argv reaches the sandbox wrap: ``wrap_child(wrap, argv, **options)``.
+
+    The default calls the wrap with what it was given, and every host but the ones
+    below keeps it. A harness the Windows harness mask covers hands over
+    ``launch.wrap_harness_session`` bound to its backend, which starts the child
+    through that mask's launcher on native Windows.
+    """
+
 
 # ── Seam 3: session/new and session/load extras ──
 
@@ -428,6 +444,24 @@ class SessionExtras:
     ``kas_app_identity.resolve_app_identity_launches`` and handed to the same
     hoist, which tokens those servers as it tokens the managed ones. ``None`` on
     every other host.
+    """
+
+    hoist_user_servers: bool = False
+    """Whether the hoist moves the agent's own stdio servers to the session-level array.
+
+    Set by the runtime (``runtime_session_setup._kas_custom_agents``) for a host
+    that registers its agents on the wire, when the engine the harness spawned is
+    known to read a session-level server's ``_meta.kiro.timeout``
+    (``kas_engine_features.engine_reads_session_mcp_timeout``) and the session has
+    no remote workspace, whose ``"*"`` grant becomes the array's servers. Handed to
+    ``kas_agents.hoist_servers_for_session``. ``False`` on every other host.
+    """
+
+    hoist_registry_pointers: bool = False
+    """Whether the hoist moves Crew's own registry-marked servers to that array too.
+
+    Set beside ``hoist_user_servers`` from ``kas_registry_loopback.harness_marks_pointers``:
+    true only while this gateway serves the loopback site. ``False`` on every other host.
     """
 
     withdrawn_stub_names: frozenset[str] = frozenset()
@@ -841,7 +875,7 @@ class HarnessAdapter(LaunchAdapter):
         *,
         agent_capabilities: dict[str, Any],
     ) -> tuple[dict[str, Any], str | None]:
-        """The ``session/new`` / ``session/load`` params to send, and the agent to activate.
+        """The ``session/new`` / restore params to send, and the agent to activate.
 
         Asked after the runtime built the request and before it goes out. This
         default sends what the runtime built and activates the agent the caller asked

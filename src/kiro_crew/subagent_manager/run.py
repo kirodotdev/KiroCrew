@@ -152,7 +152,7 @@ class _ApprovalPrompt:
         )
         return approval_id, origin, trace
 
-    def closed(self, token: object, decision: str, by: str) -> None:
+    def closed(self, token: object, decision: str, by: str, cause: str) -> None:
         from kiro_crew.tracing import steps as trace_steps
 
         approval_id, origin, trace = cast("tuple[str, tuple[str, int], Approval | None]", token)
@@ -160,10 +160,11 @@ class _ApprovalPrompt:
         self._info.last_activity = _time.time()
         self._info._last_activity_mono = _time.monotonic()
         self._run._record_crew_log_approval_decided(
-            origin, approval_id=approval_id, decision=decision, by=by
+            origin, approval_id=approval_id, decision=decision, by=by, cause=cause
         )
-        # "" is an answer this site cannot attribute (a person, or an approver's own
-        # host shortcut), so the span names nobody, as the crew-log entry does.
+        # "" is an answer this site cannot attribute (a person, or a host shortcut
+        # the approver did not report), so the span names nobody, as the crew-log
+        # entry does.
         trace_steps.approval_closed(
             trace,
             approved=decision == "approved",
@@ -217,9 +218,8 @@ def _stop_in_progress(info: SubagentInfo) -> bool:
     """Whether *info* is being stopped: a Stop, a parent end or a reap has begun.
 
     Read live by the run loop and by its permission ladder (``Policy.stopping``).
-    The stop cancels the run task only after its session teardown, and the
-    approval wait turns that cancel into a denial, so a run can still be reading
-    its stream while this holds.
+    The stop cancels the run task only after its session teardown, so a run can
+    still be reading its stream while this holds.
     """
     return bool(info._reap_started or info.user_stopped or info.reaped)
 
@@ -235,7 +235,8 @@ class RunEventCoordinator(ManagerComponent):
     _write_run_agent = staticmethod(write_run_agent)
     __slots__ = ()
     # Each member below is bound from the owner module that defines it, as a function whose
-    # first parameter is ``self`` (through ``staticmethod`` for the two ``*_db`` members).
+    # first parameter is ``self`` (through ``staticmethod`` for the two ``*_db`` members and
+    # ``_park_cause``).
     # ``bind_component_globals`` rebinds a bound ``*_impl`` in place onto ``kiro_crew.subagent``'s
     # globals, exactly as one defined in this class body; a member without the suffix runs on
     # its owner's globals.
@@ -275,6 +276,7 @@ class RunEventCoordinator(ManagerComponent):
     _yield_for_infra_retry_impl = _run_yields._yield_for_infra_retry_impl
     ensure_running_marked = _run_yields.ensure_running_marked
     _dependency_report_db = staticmethod(_run_yields._dependency_report_db)
+    _park_cause = staticmethod(_run_yields._park_cause)
     _dependency_verdict = _run_yields._dependency_verdict
     lane_wait_for_status = _run_yields.lane_wait_for_status
     _taskq_note_stop_recovery_impl = _run_yields._taskq_note_stop_recovery_impl
@@ -285,6 +287,8 @@ class RunEventCoordinator(ManagerComponent):
     _sharing_plan_impl = _run_start._sharing_plan_impl
     _aws_profile_split_possible = _run_start._aws_profile_split_possible
     _aws_profile_rules_out_sharing = _run_start._aws_profile_rules_out_sharing
+    _kas_shared_slot_taken = _run_start._kas_shared_slot_taken
+    _kas_shared_places_left = _run_start._kas_shared_places_left
     _resolve_child_aws_profile = _run_start._resolve_child_aws_profile
     _ensure_dedicated_start_priced_impl = _run_start._ensure_dedicated_start_priced_impl
     _gate_exit_reset_impl = _run_start._gate_exit_reset_impl
@@ -583,7 +587,8 @@ class RunEventCoordinator(ManagerComponent):
         *wait* is the gate's label for WHY the rows wait (a ``QUEUED_REASON_*``
         ``reason``, plus ``available_gb`` / ``required_gb`` for the memory
         kinds, or ``cause`` in place of ``available_gb`` when the cgroup usage
-        is unreadable; ``memory_pressure`` carries no figures). It is recorded per parent with the request and rides on every
+        is unreadable or the host read did not answer; ``memory_pressure``
+        carries no figures). It is recorded per parent with the request and rides on every
         later non-zero frame for that parent until a depth-0 read that no
         request overlapped forgets it; an overlapped 0 read is published bare
         and keeps the label, since the overlapping request may have written it.
@@ -1070,6 +1075,8 @@ class RunEventCoordinator(ManagerComponent):
                     subagent_id=info.id,
                     parent_session_key=info.parent_session_key or None,
                     agent_role=info.agent or None,
+                    # The run's own key, as its other hooks get (scoped hooks).
+                    session_key=info.conversation_key or f"subagent:{info.id}",
                 ),
             ),
             grants=(

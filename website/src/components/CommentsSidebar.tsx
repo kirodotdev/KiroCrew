@@ -2,7 +2,7 @@ import { createContext, memo, useContext, useId, useMemo, useRef, useState, useC
 import { useIsMobile } from '../hooks/useIsMobile'
 import {
   MessageSquare, X, RefreshCw, Send, Bot, CheckCircle2, Eye, CornerDownRight,
-  AlertTriangle, ChevronRight, Sparkles, Plus, RotateCcw, Link2, Pencil,
+  AlertTriangle, ChevronRight, Sparkles, Plus, RotateCcw, Link2, Pencil, AppWindow,
 } from 'lucide-react'
 import type { ArtifactComment } from '../types'
 import Clickable from './Clickable'
@@ -25,6 +25,8 @@ function fmtTs(ts: string): string {
 
 /** Display name for a comment author. */
 function authorName(c: ArtifactComment): string {
+  // An app's comment is stored under the fixed author `app`; say what it is.
+  if (c.from_app) return i18nT('components.commentsSidebar.from_app')
   if (c.author) return c.author
   return c.is_agent ? i18nT('components.commentsSidebar.agent') : i18nT('components.commentsSidebar.unknown')
 }
@@ -225,7 +227,7 @@ export function CommentRow({
         <span
           className="flex items-center justify-center w-5 h-5 rounded-full bg-bg-elevated text-[10px] font-semibold text-muted shrink-0"
           aria-hidden="true"
-        >{initials(comment)}</span>
+        >{comment.from_app ? <AppWindow size={11} /> : initials(comment)}</span>
         <span className="text-[12px] font-semibold text-text-strong truncate">{authorName(comment)}</span>
         <span className="text-[10px] text-muted shrink-0">{fmtTs(comment.created_at)}</span>
         {comment.is_agent && <Bot size={11} className="text-accent shrink-0" aria-label={i18nT('components.commentsSidebar.ai_agent')} />}

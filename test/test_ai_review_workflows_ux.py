@@ -449,6 +449,29 @@ class TestUxReviewReadsTheScreenshotsBlindFirstDescriptionEvidence(UxEvidenceGat
         ]
         assert "screens=true" in output
 
+    def test_the_evidence_step_reads_a_screenshot_name_git_quotes(self, tmp_path: Path) -> None:
+        """``git diff --name-only`` quotes a non-ASCII name; the step still copies it."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        self._git(repo, "init", "-q")
+        (repo / "README").write_text("base\n")
+        self._git(repo, "add", "README")
+        self._git(repo, "commit", "-qm", "base")
+        base = self._git(repo, "rev-parse", "HEAD")
+        (repo / "temp-screenshots").mkdir()
+        (repo / "temp-screenshots" / "caf\u00e9.png").write_bytes(b"\x89PNG")
+        (repo / "website").mkdir()
+        (repo / "website" / "App.tsx").write_text("x")
+        self._git(repo, "add", "-A")
+        self._git(repo, "commit", "-qm", "head")
+
+        shot_list, shot_map, _clips, output, blind_dir = self._run_evidence_gate(
+            repo, base, tmp_path
+        )
+        assert shot_list.splitlines() == [f"{blind_dir.as_posix()}/shot-01.png"]
+        assert shot_map.splitlines() == ["shot-01.png\ttemp-screenshots/caf\u00e9.png"]
+        assert "screens=true" in output
+
     def test_the_evidence_step_reports_no_screens_for_a_code_only_ui_change(
         self, tmp_path: Path
     ) -> None:

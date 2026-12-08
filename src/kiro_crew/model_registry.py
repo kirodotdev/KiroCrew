@@ -6,8 +6,8 @@ translates canonical -> per-provider id and looks up context windows. The same
 data file (``model_registry.json``) is imported by the frontend so both sides
 agree without an API round-trip.
 
-Translation boundary: canonical->provider-id happens once at the
-``config.loader._claude_code`` factory; everything below uses provider ids.
+Translation boundary: canonical->provider-id happens once, in
+``KiroCrewConfig.acp_effective_model``; everything below uses provider ids.
 
 Lookups are O(1): the immutable registry is indexed into precomputed dicts once
 at import (canonical/alias/provider-id -> canonical key, canonical -> provider
@@ -36,7 +36,7 @@ import json
 import logging
 import math
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TypeGuard
 
@@ -88,6 +88,11 @@ _FALLBACK_PROVIDER_IDS: dict[str, str] = {
     "claude-sonnet-5.5": "global.anthropic.claude-sonnet-5-5[1m]",
     "claude-sonnet-5-5": "global.anthropic.claude-sonnet-5-5[1m]",
     "claude-sonnet-5-5[1m]": "global.anthropic.claude-sonnet-5-5[1m]",
+    "haiku-5.5-1m": "global.anthropic.claude-haiku-5-5[1m]",
+    "haiku": "global.anthropic.claude-haiku-5-5[1m]",
+    "claude-haiku-5.5": "global.anthropic.claude-haiku-5-5[1m]",
+    "claude-haiku-5-5": "global.anthropic.claude-haiku-5-5[1m]",
+    "claude-haiku-5-5[1m]": "global.anthropic.claude-haiku-5-5[1m]",
     "fable-5.1-1m": "global.anthropic.claude-fable-5-1[1m]",
     "claude-fable-5.1": "global.anthropic.claude-fable-5-1[1m]",
     "claude-fable-5-1": "global.anthropic.claude-fable-5-1[1m]",
@@ -114,7 +119,7 @@ _FALLBACK_PROVIDER_IDS: dict[str, str] = {
 # ``claude_code`` only: on the ``acp`` (kiro) path these spellings are distinct
 # models (see ``to_acp_id``), so an ``acp`` caller still folds. ``haiku`` is
 # included so Claude Code serves its real Haiku rather than the registry's
-# Sonnet fold for ``claude-haiku-4.5``.
+# versioned Haiku 5.5 id, or the Sonnet fold for ``claude-haiku-4.5``.
 CLAUDE_CODE_PASSTHROUGH_ALIASES: frozenset[str] = frozenset({"sonnet", "opus", "haiku", "fable"})
 
 _REGISTRY: dict[str, dict[str, Any]] = {}
@@ -671,6 +676,30 @@ def refresh_advertised_models(
                 _ADVERTISED_META.pop(provider, None)
             changed = True
     return changed
+
+
+#: Told, on the event loop, after a per-chat session's capture changed the cache, so a
+#: picker that already holds a list reads again (the dashboard registers its
+#: ``models_changed`` broadcast). A harness with no shared runtime has no cold probe,
+#: and a session whose start is refused sends no ``spawned`` frame either.
+_advertised_models_changed: Callable[[], None] | None = None
+
+
+def on_advertised_models_changed(listener: Callable[[], None] | None) -> None:
+    """Register the one consumer told when a session changed the cache; ``None`` unregisters."""
+    global _advertised_models_changed
+    _advertised_models_changed = listener
+
+
+def notify_advertised_models_changed() -> None:
+    """Tell the registered consumer the cache changed. Never raises."""
+    listener = _advertised_models_changed
+    if listener is None:
+        return
+    try:
+        listener()
+    except Exception:  # noqa: BLE001 - a consumer's failure does not undo the capture
+        logger.debug("advertised-models listener failed", exc_info=True)
 
 
 def persist_advertised_models() -> None:
@@ -1517,8 +1546,27 @@ def supports_effort(canonical_or_id: str) -> bool | None:
     """
     key = _resolve_canonical(canonical_or_id, "claude_code")
     if key is None:
+        # An acp-only row (Ergo) still declares its own capability; the
+        # claude_code index is where the other rows are, so keep it first.
+        key = _resolve_canonical(canonical_or_id, "acp")
+    if key is None:
         return None
     val = _REGISTRY[key].get("supports_effort")
+    return bool(val) if val is not None else None
+
+
+def supports_image(canonical_or_id: str) -> bool | None:
+    """Registry-declared image-input support for a model, or None if unknown.
+
+    This is a MODEL capability, separate from the harness's
+    ``promptCapabilities.image`` handshake flag: a harness may accept image
+    blocks while the selected model cannot read them. Amazon Ergo is the
+    current case; its model card lists text as the only input modality.
+    """
+    key = canonical_key(canonical_or_id)
+    if key is None:
+        return None
+    val = _REGISTRY[key].get("supports_image")
     return bool(val) if val is not None else None
 
 

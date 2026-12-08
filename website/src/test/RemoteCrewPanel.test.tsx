@@ -561,7 +561,7 @@ describe('RemoteCrewPanel', () => {
       return rows[0]
     })
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u, /details for dev-box-1/i)
     await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
@@ -593,7 +593,7 @@ describe('RemoteCrewPanel', () => {
     vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
     vi.mocked(api.updateInstance).mockRejectedValue(new ApiError(409, 'name is already in use'))
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await openRowMenu(u, /details for dev-box-1/i)
     await u.click(await screen.findByRole('button', { name: /Edit settings/i }))
@@ -850,6 +850,10 @@ describe('RemoteCrewPanel', () => {
     await u.click(await screen.findByRole('button', { name: /^Stop Kiro Crew Cloud/i }))
     // While in flight the clicked button reports progress rather than still saying "Stop".
     await waitFor(() => expect(screen.getByRole('button', { name: /^Stop Kiro Crew Cloud/i })).toHaveTextContent('…'))
+    // The row's status says the stop too, not the tunnel's Connected.
+    const row = document.querySelector('[data-crew-id="kc1"]') as HTMLElement
+    expect(within(row).queryByText('Connected')).not.toBeInTheDocument()
+    expect(within(row).getAllByText('Stopping…')).toHaveLength(2)
     release({ ok: true })
   })
 
@@ -870,6 +874,10 @@ describe('RemoteCrewPanel', () => {
     // The row now reflects the in-flight teardown and cannot be re-triggered.
     const deleting = await screen.findByRole('button', { name: /Deleting…/i })
     expect(deleting).toBeDisabled()
+    // Its status no longer reads Connected beside "Deleting…".
+    const row = deleting.closest('[data-crew-id]') as HTMLElement
+    expect(within(row).queryByText('Connected')).not.toBeInTheDocument()
+    expect(within(row).getAllByText('Deleting…')).toHaveLength(2)
   })
 
   it('shows the enable CTA when the feature is disabled (403)', async () => {
@@ -927,7 +935,7 @@ describe('RemoteCrewPanel', () => {
     vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
     vi.mocked(api.cloudPreflight).mockResolvedValue({ ...PREFLIGHT_OK, session_manager_plugin: false })
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     // Prereq checklist rendered; a missing plugin blocks Launch.
@@ -1023,7 +1031,7 @@ describe('RemoteCrewPanel', () => {
     vi.mocked(api.cloudLaunch).mockResolvedValue(RUNNING_JOB)
     vi.mocked(api.cloudLaunchStatus).mockResolvedValue(RUNNING_JOB)
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     const launch = await screen.findByRole('button', { name: /^Launch$/ })
@@ -1042,7 +1050,7 @@ describe('RemoteCrewPanel', () => {
     vi.mocked(api.cloudLaunch).mockResolvedValue(RUNNING_JOB)
     vi.mocked(api.cloudLaunchStatus).mockResolvedValue(RUNNING_JOB)
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     await u.type(await screen.findByRole('textbox', { name: 'Subnet ID (optional)' }), ' subnet-0123abcd ')
@@ -1065,7 +1073,7 @@ describe('RemoteCrewPanel', () => {
       suggested_target: { license: 'pro', start_url: 'https://example.awsapps.com/start', region: '' },
     })
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
 
     // The organization's portal is preselected and named; the form asks only for the region.
@@ -1101,7 +1109,7 @@ describe('RemoteCrewPanel', () => {
       suggested_target: { license: 'pro', start_url: 'https://example.awsapps.com/start', region: '' },
     })
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     const url = await screen.findByRole('textbox', { name: /Identity Center start URL/i })
     await waitFor(() => expect(url).toHaveValue('https://example.awsapps.com/start'))
@@ -1129,7 +1137,7 @@ describe('RemoteCrewPanel', () => {
       suggested_target: { license: 'pro', start_url: 'https://example.awsapps.com/start', region: '' },
     })
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     await waitFor(() => expect(screen.getByRole('radio', { name: /Company SSO/i })).toBeChecked())
     await u.click(screen.getByRole('radio', { name: /^Builder ID$/i }))
@@ -1150,7 +1158,7 @@ describe('RemoteCrewPanel', () => {
     let resolveIdentity: (v: Awaited<ReturnType<typeof api.cloudIdentity>>) => void = () => {}
     vi.mocked(api.cloudIdentity).mockReturnValue(new Promise((r) => { resolveIdentity = r }))
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     // Prerequisites are satisfied, but the identity read is pending: the
     // Builder ID default is a placeholder, so Launch must NOT be clickable —
@@ -1178,7 +1186,7 @@ describe('RemoteCrewPanel', () => {
     vi.mocked(api.cloudLaunchStatus).mockResolvedValue(RUNNING_JOB)
     vi.mocked(api.cloudIdentity).mockReturnValue(new Promise(() => {})) // never resolves
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     const launch = screen.getByRole('button', { name: /^Launch$/ })
     expect(launch).toBeDisabled()
@@ -1198,7 +1206,7 @@ describe('RemoteCrewPanel', () => {
     vi.mocked(api.cloudLaunchStatus).mockResolvedValue(RUNNING_JOB)
     vi.mocked(api.cloudIdentity).mockRejectedValue(new Error('kiro-cli whoami timed out'))
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     // The failure is shown as a short human cause (never the raw exception
     // text) and offers the agent hand-off: the form keeps what the user typed,
@@ -1236,7 +1244,7 @@ describe('RemoteCrewPanel', () => {
     // nothing rather than a Builder ID default that would read as a fact.
     vi.mocked(api.cloudIdentity).mockResolvedValue({ identity: null, suggested_target: null, discovery: 'unknown' })
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     expect((await screen.findByText(/kiro-cli whoami did not answer/i)).closest('[role="status"]')).not.toBeNull() // amber, not red
     const launch = screen.getByRole('button', { name: /^Launch$/ })
@@ -1268,7 +1276,7 @@ describe('RemoteCrewPanel', () => {
       identity: { account_type: 'IamIdentityCenter' }, suggested_target: null, discovery: 'unknown',
     })
     const u = userEvent.setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
     const notice = await screen.findByText(/signed in through Identity Center, but its portal address could not be read/i)
     expect(notice.textContent).not.toMatch(/did not answer/)
@@ -1550,7 +1558,7 @@ describe('RemoteCrewPanel', () => {
       ;vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [WITH_TTL] } as never)
       ;vi.mocked(api.instanceStatus).mockResolvedValue(DIAGNOSED as never)
       const u = userEvent.setup()
-      const first = renderWithProviders(<RemoteCrewPanel />)
+      const first = renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
       await screen.findByText('Nimbus')
       await openRowMenu(u)

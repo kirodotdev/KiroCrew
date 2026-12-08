@@ -20,7 +20,7 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Callable, Mapping, NamedTuple, Optional
 
-from kiro_crew.platform_compat_identity import _windows_process_handle_identity, process_matches
+from kiro_crew.platform_compat_identity import process_matches
 from kiro_crew.platform_compat_liveness import process_thread_count
 from kiro_crew.platform_compat_native import (
     _PROCESS_QUERY_LIMITED_INFORMATION,
@@ -40,11 +40,7 @@ from kiro_crew.platform_compat_proctable import (
     _proc_cpu_jiffies,
     _proc_status_rss_kb,
 )
-from kiro_crew.platform_compat_winproc import (
-    _open_process_termination_handle,
-    close_process_handle,
-    descendant_termination_handles,
-)
+from kiro_crew.platform_compat_winproc import windows_lineage_tree_pids
 
 if IS_POSIX:
     import resource
@@ -343,9 +339,15 @@ def _malloc_trim() -> bool:
 # ~90 such heaps holding ~2.2 GB. A/B on paired seeded pods:
 # a cap of 4 cut peak RSS ~4.0 -> ~3.1 GB and heap RSS ~2.2 -> ~1.1 GB with no
 # throughput or p95 regression; a cap of 2 saved slightly more but cost ~3%
-# throughput and +5-7% p95 on /api/sessions under saturation, so 4 is the default.
+# throughput and +5-7% p95 on /api/sessions under pod saturation.
+# Later paired runs (6 + 6, interleaved, real data copy) measured 2 against 4:
+# on 8 cores with 8 concurrent dashboard clients, steady PSS 1330 -> 1160 MiB and
+# peak 1390 -> 1230 MiB; on 32 cores with 16 and 64 closed-loop clients
+# saturating the gateway, PSS after load fell 90-110 MiB and throughput and p95
+# stayed inside cap 4's own run-to-run spread. So 2 is the default;
+# KIROCREW_MALLOC_ARENA_MAX=4 restores the old cap.
 _M_ARENA_MAX = -8
-GATEWAY_MALLOC_ARENA_MAX = 4
+GATEWAY_MALLOC_ARENA_MAX = 2
 #: Operator override for the gateway's arena cap: a positive integer replaces the
 #: default, ``0`` (or any non-positive value) leaves glibc's own default alone.
 MALLOC_ARENA_MAX_ENV = "KIROCREW_MALLOC_ARENA_MAX"
@@ -430,6 +432,32 @@ def limit_malloc_arenas(
         return MallocArenaCap(value if threads == 1 else 0, value, threads)
     except Exception:  # noqa: BLE001 - an allocator hint must never stop the boot
         return MallocArenaCap()
+
+
+#: Arena cap handed to Crew's own KAS engine (Node) as ``MALLOC_ARENA_MAX``.
+#: Paired runs (default / 2 / default again, 3-7 rounds, one engine per session,
+#: 1-4 sessions loading 14-66 MB histories) on 4-core/16 GB and 8-core/32 GB
+#: hosts: each engine 15-31 MiB smaller after its sessions close, smaller or
+#: inside the default's own spread while idle or loaded, and session ready and
+#: history load times inside the default's own spread.
+ENGINE_MALLOC_ARENA_MAX = 2
+
+
+def engine_malloc_arena_env(env: dict[str, str]) -> None:
+    """Cap glibc malloc arenas in a child about to be spawned, through *env*.
+
+    The child is another program (Crew's KAS engine, a Node process), so
+    ``mallopt`` cannot reach it: glibc reads ``MALLOC_ARENA_MAX`` once at the
+    child's first allocation. Processes that child spawns in turn inherit it.
+    An operator's own ``MALLOC_ARENA_MAX`` (any value, empty included) or
+    ``glibc.malloc.arena_max`` tunable is left as it is. Set only on Linux;
+    a non-glibc libc ignores the variable.
+    """
+    if not IS_LINUX or "MALLOC_ARENA_MAX" in env:
+        return
+    if "glibc.malloc.arena_max" in env.get("GLIBC_TUNABLES", ""):
+        return
+    env["MALLOC_ARENA_MAX"] = str(ENGINE_MALLOC_ARENA_MAX)
 
 
 def log_malloc_arena_cap(result: MallocArenaCap) -> None:
@@ -731,8 +759,8 @@ def proc_cpu_nanos_for_pid(pid: int) -> int | None:
 
     Root pid ONLY — deliberately no subtree walk here: this probe runs on a read
     loop's cadence and Windows has no child enumeration cheap enough for that. A
-    caller that needs the subtree total uses :func:`proc_subtree_sample` on Linux,
-    or walks :func:`darwin_child_pids` and sums this per pid on macOS (the
+    caller that needs the subtree total uses :func:`proc_subtree_sample` on Linux
+    and Windows, or walks :func:`darwin_child_pids` and sums this per pid on macOS (the
     liveness oracle's darwin backend does exactly that).
     """
     if type(pid) is not int or pid <= 0:
@@ -863,6 +891,11 @@ def proc_subtree_sample(
     tables, so it costs far more than a ``status`` read: for an occasional
     one-off reading, never a periodic sweep.
 
+    Windows has no ``/proc``: there the tree is the lineage-validated one
+    :func:`descendant_termination_handles` returns (two Toolhelp snapshots), RSS
+    is the members' summed working sets and CPU their summed ``GetProcessTimes``
+    in 100 Hz ticks. :func:`proc_rss_tree_mb_for_pid` reads this same walk.
+
     Coverage caveat for a new caller: the walk reads
     ``/proc/<pid>/task/<tid>/children``, which needs ``CONFIG_PROC_CHILDREN`` and
     is documented as reliable only for frozen tasks, so a live tree can come back
@@ -876,6 +909,25 @@ def proc_subtree_sample(
     """
     if not pid:
         return SubtreeSample(-1, 0, None, None)
+    if IS_WINDOWS:
+        if type(pid) is not int or pid <= 1 or not (rss or jiffies):
+            return SubtreeSample(-1, 0, None, None)
+        rss_bytes: int | None = None
+        cpu_nanos = 0
+        # An unanchored root, one whose identity shows a recycled PID, or a failed
+        # enumeration (a transient snapshot race) is measured alone rather than
+        # as an unvalidated tree.
+        with windows_lineage_tree_pids(pid) as tree:
+            for member in tree or (pid,):
+                member_rss = proc_rss_bytes_for_pid(member) if rss else None
+                if member_rss is not None:
+                    rss_bytes = (rss_bytes or 0) + member_rss
+                if jiffies:
+                    cpu_nanos += proc_cpu_nanos_for_pid(member) or 0
+        # CPU in ticks of 100 Hz, the clock rate callers assume where
+        # ``SC_CLK_TCK`` does not exist, so their CPU math holds.
+        rss_kb = -1 if rss_bytes is None else rss_bytes // 1024
+        return SubtreeSample(rss_kb, cpu_nanos // 10_000_000, None, None)
     # The counts share RSS's liveness probe: a root pid whose own status cannot
     # be read has nothing to attribute, so there is nothing to count either.
     own_rss = _proc_status_rss_kb(pid) if (rss or counts) else -1
@@ -941,36 +993,8 @@ def proc_rss_tree_mb_for_pid(pid: int) -> float | None:
         return None
     if type(pid) is not int or pid <= 1:
         return None
-    root_handle = _open_process_termination_handle(pid)
-    if root_handle is None:
-        # Cannot even anchor the root — fall back to the single-process read so a
-        # readable self still yields a number rather than a spurious None.
-        rss = proc_rss_bytes_for_pid(pid)
-        return None if rss is None else rss / (1024 * 1024)
-    descendants: dict[int, int] = {}
-    try:
-        identity = _windows_process_handle_identity(root_handle)
-        if identity is None or identity[0] != pid:
-            rss = proc_rss_bytes_for_pid(pid)
-            return None if rss is None else rss / (1024 * 1024)
-        try:
-            descendants = descendant_termination_handles(pid, root_handle=root_handle)
-        except Exception:
-            # Enumeration failed (transient snapshot race): measure the root
-            # alone rather than an unvalidated tree.
-            descendants = {}
-        total_bytes = 0
-        found = False
-        for member in (pid, *descendants):
-            member_rss = proc_rss_bytes_for_pid(member)
-            if member_rss is not None:
-                total_bytes += member_rss
-                found = True
-        return total_bytes / (1024 * 1024) if found else None
-    finally:
-        for handle in descendants.values():
-            close_process_handle(handle)
-        close_process_handle(root_handle)
+    rss_kb = proc_subtree_sample(pid, jiffies=False).rss_kb
+    return None if rss_kb < 0 else rss_kb / 1024
 
 
 def proc_cpu_seconds() -> float:

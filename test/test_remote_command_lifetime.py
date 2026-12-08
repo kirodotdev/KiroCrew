@@ -1,6 +1,8 @@
 """A timed-out or retired guest command cannot leave its process group running."""
 
+import contextlib
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -49,7 +51,9 @@ def _wait_dead(pid: int) -> None:
 def test_a_timed_out_command_takes_its_whole_group_with_it(tmp_path):
     marker = tmp_path / "bg.pid"
     ws = wt.Workspace(str(tmp_path))
-    out = ws.run_command(f"sleep 60 & echo $! > {marker}; echo partial; sleep 60", timeout=1)
+    out = ws.run_command(
+        f"sleep 60 & echo $! > {shlex.quote(str(marker))}; echo partial; sleep 60", timeout=1
+    )
     assert out.startswith("partial\n") and out.endswith("[timed out after 1s]")
     _wait_dead(_background_pid(marker))
 
@@ -69,7 +73,7 @@ def test_a_retired_command_takes_its_whole_group_with_it(tmp_path, monkeypatch):
     monkeypatch.setattr(wt.subprocess, "Popen", RetiredWhileWaiting)
     ws = wt.Workspace(str(tmp_path))
     with pytest.raises(SystemExit):
-        ws.run_command(f"sleep 60 & echo $! > {marker}; sleep 60", timeout=60)
+        ws.run_command(f"sleep 60 & echo $! > {shlex.quote(str(marker))}; sleep 60", timeout=60)
     _wait_dead(_background_pid(marker))
 
 
@@ -187,7 +191,7 @@ def test_a_timed_out_git_read_takes_its_whole_group_with_it(tmp_path):
     # Stands in for a filter driver: a child git started that would outlive it.
     # It outlasts wait_until's deadline, so only the group stop can end it.
     marker = tmp_path / "bg.pid"
-    script = f"sleep 300 & echo $! > {marker}; sleep 300"
+    script = f"sleep 300 & echo $! > {shlex.quote(str(marker))}; sleep 300"
     with pytest.raises(subprocess.TimeoutExpired):
         wt._run_grouped(
             ["/bin/sh", "-c", script],
@@ -201,7 +205,8 @@ def test_a_timed_out_git_read_takes_its_whole_group_with_it(tmp_path):
         _wait_dead(pid)
     finally:
         if _alive(pid):
-            os.kill(pid, signal.SIGKILL)
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
 
 
 def test_stdio_retirement_unwinds_and_restores_signal_handler(tmp_path, monkeypatch):

@@ -17,11 +17,18 @@ from unittest import mock
 import pytest
 from discord_helpers import _drop_live_config_snapshot  # noqa: F401
 from discord_helpers import FakeProvider, _dispatcher, _inbound, _inbound_with_id, _live_discord
+from tapped_option_helpers import quick_prompt_cr  # noqa: F401
+from tapped_option_helpers import BODY, LABEL, recording_builder
 
 import kiro_crew.discord.transport_dispatch as td_mod
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, AcpEvent
 from kiro_crew.discord.client import DiscordInteraction
-from kiro_crew.discord.commands import COMMAND_SPEC, application_command_payload, parse_command
+from kiro_crew.discord.commands import (
+    COMMAND_SPEC,
+    MESSAGE_COMMAND_NAME,
+    application_command_payload,
+    parse_command,
+)
 from kiro_crew.discord.renderer import DiscordApprovalDecider, session_provenance_tag
 from kiro_crew.messaging.queue_receipt import receipt_text as _receipt_text
 from kiro_crew.messaging.transport import InboundMessage
@@ -643,7 +650,6 @@ class TestInteractions:
         """A long-running bot keeps at most the cap of full choices; the oldest go first."""
         from kiro_crew.discord import renderer_components as rc
 
-        monkeypatch.setattr(rc, "_FULL_CHOICES", rc.OrderedDict())
         monkeypatch.setattr(rc, "_FULL_CHOICES_MAX", 3)
         refs = []
         for n in range(5):
@@ -658,11 +664,10 @@ class TestInteractions:
         for ref, text, label in refs[2:]:
             assert rc.full_choice_text("a" * 12, ref, label) == text
 
-    def test_a_choice_past_the_length_ceiling_is_not_kept(self, monkeypatch) -> None:
+    def test_a_choice_past_the_length_ceiling_is_not_kept(self) -> None:
         """The map is bounded in characters too: an oversized choice is never stored."""
         from kiro_crew.discord import renderer_components as rc
 
-        monkeypatch.setattr(rc, "_FULL_CHOICES", rc.OrderedDict())
         huge = "y" * (rc._FULL_CHOICE_MAX_CHARS + 1)
         at_cap = "z" * rc._FULL_CHOICE_MAX_CHARS
         buttons = rc.build_option_components([huge, at_cap], "b" * 12)[0]["components"]
@@ -1028,8 +1033,10 @@ class TestCommandSurfaceParity:
         assert parse_command(f"/{name}") == name
 
     def test_the_registered_payload_covers_exactly_the_catalogue(self) -> None:
+        # The catalogue's slash rows, then the one message command.
         assert [row["name"] for row in application_command_payload()] == [
-            name for name, _desc in COMMAND_SPEC
+            *(name for name, _desc in COMMAND_SPEC),
+            MESSAGE_COMMAND_NAME,
         ]
 
 
@@ -1311,6 +1318,29 @@ class TestOptionChoiceIsNeverACommand:
         assert any("Answer" in text for text, _c in cli.sent) or any(
             "Answer" in text for _mid, text, _c in cli.edits
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("quick_prompt_cr")
+    async def test_a_pressed_option_sends_its_quick_prompt_label_as_written(self, tmp_path) -> None:
+        """A label the model wrote never loads a quick prompt; the same text typed does."""
+        d, _cli, _sess = _dispatcher({"u1"})
+        builder = recording_builder(tmp_path)
+        d.ctx_builder = builder  # type: ignore[assignment]
+        await d.on_interaction(
+            DiscordInteraction(
+                interaction_id="i1",
+                interaction_token="tok",
+                channel_id="c1",
+                user_id="u1",
+                message_id="m1",
+                custom_id=f"opt:0:{session_provenance_tag(d.current_session_key('u1'))}",
+                label=LABEL,
+            )
+        )
+        assert builder.requests() == [LABEL]
+
+        await d.handle_message(_inbound(LABEL))
+        assert BODY in builder.built[-1]
 
 
 class TestReviewFindingRegressions:

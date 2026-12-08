@@ -1,6 +1,7 @@
 """What a sub-agent's turn does on its session before the stream starts.
 
-``run_turn._run_inner_impl`` calls these in order: the tool-approval policy the run
+``run_turn._run_inner_impl`` calls these in order: a continuation's protected memory mode
+(``restore_memory_mode``, before any session exists), the tool-approval policy the run
 inherits (``resolve_parent_policy``), the session it runs on, shared or dedicated
 (``acquire_session``, which holds a new session until its agent spec's MCP servers report,
 at most ``UNATTENDED_MCP_WAIT_SECS``), the cleanup identity of that session (``capture_cleanup_identity``),
@@ -8,6 +9,7 @@ the child's memory, crew activity and folder steering (``prepare_child_context``
 records and the spawn event a restart and the panel read (``persist_spawn_records``), and
 the ``AgentSpawn`` and ``UserPromptSubmit`` hooks with their clock bookkeeping
 (``fire_prompt_hooks``). Each takes the run's ``RunEventCoordinator`` as ``self``, except
+``restore_memory_mode``, which needs only the run's record, and
 ``spec_builtin_tools_notice``, the line naming a named agent's ``model`` pin a claude
 session does not apply, which needs only the session.
 
@@ -72,6 +74,21 @@ def _run_on(manager: Any, key: str) -> SubagentInfo | None:
     return max(runs, key=lambda run: (not run.done, run.started)) if runs else None
 
 
+def _parent_provider(manager: Any, parent_key: str) -> Any:
+    """The live provider of the session at *parent_key*, or ``None``.
+
+    A sub-agent parent on a shared runtime keeps its session on its run
+    (``_shared_provider``), outside the session registry; any other parent is
+    in the registry.
+    """
+    if not parent_key:
+        return None
+    run = _run_on(manager, parent_key) if parent_key.startswith("subagent:") else None
+    if run is not None and not run.done and run._session_sharing and run._shared_provider:
+        return run._shared_provider
+    return manager._sessions.get_provider(parent_key)
+
+
 def _approval_lineage(
     self: RunEventCoordinator, parent_key: str, revocation: int
 ) -> tuple[tuple[str, int], ...] | None:
@@ -120,6 +137,36 @@ def approval_policy_of(manager: Any, key: str) -> str:
         return ""
     revoked = parent_trust_revoked(manager._sessions, lineage)
     return "auto" if revoked is not None and not revoked() else ""
+
+
+async def restore_memory_mode(info: SubagentInfo) -> None:
+    """Restore a continuation's protected memory mode, off the loop, on *info*.
+
+    The mode becomes the tighter of the original conversation's and this run's. A
+    conversation identity that is not a sub-agent's, or a mode that cannot be read, fails
+    the run with ``memory_unavailable``.
+    """
+    from kiro_crew.subagent_persistence import tighten_run_memory_mode
+    from kiro_crew.workflows.registry import _await_owned
+
+    if not info.conversation_key.startswith("subagent:"):
+        raise ValueError("memory_unavailable: unrecognized conversation identity")
+    original_id = info.conversation_key.removeprefix("subagent:")
+    requested_mode = info.memory_mode
+
+    def restore_mode():
+        mode = tighten_run_memory_mode(original_id, requested_mode)
+        return tighten_run_memory_mode(info.id, mode)
+
+    owned = asyncio.create_task(asyncio.to_thread(restore_mode))
+    info._state_drain_active = True
+    try:
+        info.memory_mode = await _await_owned(owned)
+        info._memory_mode_ready = True
+    except (OSError, ValueError):
+        raise ValueError("memory_unavailable: conversation memory mode is unavailable") from None
+    finally:
+        info._state_drain_active = False
 
 
 async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -> tuple[str, str]:
@@ -248,7 +295,58 @@ async def acquire_session(
 
     Returns ``(client, is_new, resumed, is_cc, use_session_sharing)``; the last is False
     when the shared runtime was unavailable and the run fell back to a dedicated process.
+
+    Every start path of a run passes here: the shared runtime, its replacement session,
+    the fallback to a dedicated process and a dedicated process. A start that fails
+    leaves the run the adaptive controller's id for the timed-out ``session/new`` it
+    failed with (``_timed_out_start_sample``), or 0, so the controller counts that start
+    and the run's failure as one timeout.
     """
+    try:
+        return await _start_session(
+            self,
+            info,
+            session_key,
+            agent,
+            parent_policy=parent_policy,
+            extra_kwargs=extra_kwargs,
+            use_session_sharing=use_session_sharing,
+        )
+    except BaseException as exc:
+        # BaseException: a run its deadline or a reap cancels while it waits for its
+        # timed-out start's late answer failed with that start too.
+        info._timed_out_start_sample = _timed_out_start_sample(exc)
+        raise
+
+
+def _timed_out_start_sample(exc: BaseException) -> int:
+    """The ``start_sample`` of the ``AcpSessionStartTimeout`` on *exc*'s chain, or 0.
+
+    The provider raises its own error from the timeout and the late-start wait raises
+    while it handles one, so the timeout is often a cause of *exc*, not *exc* itself.
+    """
+    seen: set[int] = set()
+    link: BaseException | None = exc
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
+        sample = getattr(link, "start_sample", 0)
+        if isinstance(sample, int) and sample > 0:
+            return sample
+        link = link.__cause__ or link.__context__
+    return 0
+
+
+async def _start_session(
+    self: RunEventCoordinator,
+    info: SubagentInfo,
+    session_key: str,
+    agent: str,
+    *,
+    parent_policy: str,
+    extra_kwargs: dict[str, Any],
+    use_session_sharing: bool,
+) -> tuple[Any, bool, bool, bool, bool]:
+    """``acquire_session``'s start, shared or dedicated, with the same arguments and result."""
     _sa = _facade()
     if use_session_sharing:
         from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRequestTimeout as _StartTimeout
@@ -301,6 +399,7 @@ async def acquire_session(
                 exc,
             )
             info._session_sharing = False
+            info._shared_slot_reserved = False
             info._shared_provider = None
             use_session_sharing = False
             # Admitted at the shared price; the process this launches was
@@ -358,6 +457,7 @@ async def acquire_session(
         # teardown to the shared arm. The old attempt's teardown, which read
         # it, has finished before this one runs.
         info._session_sharing = False
+        info._shared_slot_reserved = False
         info._shared_provider = None
 
         def _claim():
@@ -379,8 +479,11 @@ async def acquire_session(
     if is_new:
         # A spawn prompts the moment its session opens, and nobody reconnects a
         # slow server mid-run: hold the first prompt (bounded) for the agent
-        # spec's servers, as every other unattended run does.
-        await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS)
+        # spec's servers, as every other unattended run does. Not for one the
+        # parent's session on this host has given up on (failed, or hung): a
+        # dead server would cost every spawn the whole bound.
+        parent = _parent_provider(self._manager, info.parent_session_key)
+        await wait_for_declared_mcp(client, UNATTENDED_MCP_WAIT_SECS, seen_by=parent)
     return client, is_new, _resumed, is_cc, use_session_sharing
 
 

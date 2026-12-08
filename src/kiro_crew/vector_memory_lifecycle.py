@@ -35,7 +35,10 @@ from kiro_crew import memory_reconcile_child
 from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_schema, memory_stores, platform_compat, sqlite_wal
 from kiro_crew.boot_timing import timed_step
+from kiro_crew.memory_index import changelog as index_changelog
+from kiro_crew.memory_index.store_index import index_log_unwanted
 from kiro_crew.owner_only_files import prepare_owner_only_sqlite
+from kiro_crew.sqlite_uri import read_only_uri, read_write_uri
 
 if TYPE_CHECKING:
     from types import FrameType
@@ -165,7 +168,7 @@ class ReaderPool:
     def enable(self, db_path: Path) -> None:
         with self._mutex:
             self._generation += 1
-            self._uri = db_path.resolve().as_uri() + "?mode=ro"
+            self._uri = read_only_uri(db_path.resolve())
 
     def disable(self) -> None:
         """Stop handing out connections, interrupt in-flight reads, close them all."""
@@ -412,6 +415,10 @@ def init(self: VectorMemoryStore) -> None:
             self._episodic_scoring_refused = None
             self._semantic_scoring = None
             self._semantic_scoring_refused = None
+            # The row counts' token is per-connection too (see close()).
+            self._connection_generation += 1
+            self._count_cache = {}
+            self._count_cache_ignored = 0
     try:
         self._init_database()
         # Hand plain reads to the pool only once the file is open, migrated and in
@@ -444,7 +451,7 @@ def _init_database(self: VectorMemoryStore) -> None:
     if expected is not None:
         # mode=rw is intentional: admission never provisions a missing file.
         self._db = sqlite3.connect(
-            self._db_path.resolve().as_uri() + "?mode=rw",
+            read_write_uri(self._db_path.resolve()),
             uri=True,
             check_same_thread=False,
         )
@@ -455,10 +462,42 @@ def _init_database(self: VectorMemoryStore) -> None:
         self._memory_version = 2
         self._db.execute("PRAGMA busy_timeout=5000")
         self._wal_kept_on_close = sqlite_wal.keep_wal_on_close(self._db)
+        # A store provisioned before the search path index gets it once, here. Every
+        # statement is correct without it, so a busy store keeps the next open's try.
+        if not self._db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name='memory_fts_path'"
+        ).fetchone():
+            try:
+                self._db.execute(memory_schema.MEMBER_FTS_PATH_INDEX_SQL)
+            except sqlite3.OperationalError as exc:
+                logger.warning(
+                    "member memory: could not add the search path index to %s; will retry: %s",
+                    self._db_path,
+                    exc,
+                )
+        # A store provisioned before records kept an incarnation token gets the table
+        # here, before any write: every accepted write records a token in it.
+        if not self._db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name='memory_record_incarnation'"
+        ).fetchone():
+            from kiro_crew.memory_record_metadata import INCARNATION_TABLE_SQL
+
+            try:
+                with self._db:
+                    self._db.execute(INCARNATION_TABLE_SQL)
+            except sqlite3.OperationalError as exc:
+                logger.warning(
+                    "member memory: could not add the incarnation table to %s; will retry: %s",
+                    self._db_path,
+                    exc,
+                )
+        # This path skips _schema_steps, so it strips a switched-off index's log here.
+        if index_log_unwanted(self):
+            index_changelog.strip_now(self.db)
         return
     # Private files must never enter the legacy schema/migration path.
     if self._db_path.exists():
-        probe = sqlite3.connect(self._db_path.resolve().as_uri() + "?mode=ro", uri=True)
+        probe = sqlite3.connect(read_only_uri(self._db_path.resolve()), uri=True)
         try:
             if probe.execute("SELECT 1 FROM sqlite_schema WHERE name='member_database'").fetchone():
                 raise ValueError("Private memory requires canonical member admission")
@@ -634,6 +673,12 @@ def _schema_steps(self: VectorMemoryStore, migrated: list[int]) -> list[Callable
         # any other store is marked by reconcile, which never waits for the lock.
         if steps and record_meta.marker_wanted_for_empty_store(self.db):
             steps.append(functools.partial(record_meta.install_marker_if_empty, self.db))
+        # The index change log exists only while memory.index is on: with nothing
+        # trimming it, an index that was turned off would let it grow forever.
+        # Only a store built from the install's config decides: a store opened
+        # with no config must not strip the log another process relies on.
+        if index_log_unwanted(self):
+            steps.append(functools.partial(index_changelog.strip, self.db))
         if self._lineage == memory_schema.LINEAGE_CREW:
             # Before its migrations run, a crew file has no memory_meta to read,
             # so the stamp step is planned and reads the stamps when it runs.
@@ -685,6 +730,16 @@ def close(self: VectorMemoryStore) -> None:
             # Before the shared connection and the store-use lock go: no read
             # connection may outlive the admission that opened the file.
             self._readers.disable()
+            # The index saves its vectors and gives up its owner lock, so the
+            # next handle on this store can own the index again.
+            index = getattr(self, "_memory_index", None)
+            if index is not None:
+                self._memory_index = None
+                try:
+                    index.close()
+                except Exception:
+                    # The index is derived: it must never keep the store open.
+                    logger.warning("memory index: close failed", exc_info=True)
             if self._db:
                 db, self._db = self._db, None
                 _close_shared(db, wal_kept_on_close=self._wal_kept_on_close)
@@ -701,6 +756,11 @@ def close(self: VectorMemoryStore) -> None:
             # must not survive a connection swap.
             self._semantic_scoring = None
             self._semantic_scoring_refused = None
+            # Same reason for the row counts: a reopened (or restored) file starts
+            # its change counters again, so an old token could match it.
+            self._connection_generation += 1
+            self._count_cache = {}
+            self._count_cache_ignored = 0
         finally:
             self._release_store_use_lock()
 

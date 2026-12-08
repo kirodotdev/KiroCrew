@@ -10,7 +10,7 @@ List Bots and their status.
 
 | About | This endpoint |
 |---|---|
-| Status | Planned |
+| Status | Available now: owner and apps |
 | Tier | Public |
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. An app, with a credential that holds the scope `bots:chat` or `bots:read`. |
@@ -82,7 +82,7 @@ Request headers:
 |---|---|---|---|
 | `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
 | `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
-| `Idempotency-Key` | string | no | Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. |
+| `Idempotency-Key` | string | no | Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. |
 
 Request body fields (`application/json`), [CreateBotRequest](schemas.md#createbotrequest):
 
@@ -123,7 +123,7 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 401 | `invalid_token`, `token_revoked`, `third_party_disabled` | 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 403 | `entitlement_required`, `insufficient_scope`, `approval_requires_first_party`, `tool_not_registered`, `connector_definition_changed`, `use_responses_api`, `grant_paused` | 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests. |
-| 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 404 | `not_found`, `model_not_found`, `idempotency_result_gone` | 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests. |
 | 422 | `capability_unavailable`, `idempotency_key_reused` | 422: capability_unavailable, idempotency_key_reused. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 500 | `internal_error` | 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests. |
@@ -135,12 +135,16 @@ Read a Bot's goals, key results and readings.
 
 | About | This endpoint |
 |---|---|
-| Status | Planned |
+| Status | Available now: owner and apps |
 | Tier | Public |
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. An app, with a credential that holds the scope `bots:read`. |
 
-A Bot outside the grant's bots is 404
+Not served yet:
+
+- Response headers: `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`.
+
+A Bot outside the grant's bots is 404. bot_id is the Bot's id in GET /v1/crew/bots. Amendment, 2026-12-01, accepted by a maintainer on 2026-12-02: for an app credential, a goal's text and a key result's text, target, current and history values that hold something shaped like a credential are each replaced by a fixed mask. The owner is sent them with that part cut out.
 
 Path parameters:
 
@@ -163,9 +167,9 @@ Response headers:
 |---|---|---|
 | `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
 | `Crew-API-Version` | string | The server's minor version, for example 1.3. |
-| `X-Crew-Quota-Limit` | number | This grant's daily credit ceiling. Sent on every response to a delegated-credential request, success or failure; not sent for the embed credential. |
-| `X-Crew-Quota-Remaining` | number | Credits left today (reservations already subtracted). |
-| `X-Crew-Quota-Reset` | integer | When the quota resets, Unix seconds. |
+| `X-Crew-Quota-Limit` | number | **Not served yet.** This grant's daily credit ceiling. Sent on every response to a delegated-credential request, success or failure; not sent for the embed credential. |
+| `X-Crew-Quota-Remaining` | number | **Not served yet.** Credits left today (reservations already subtracted). |
+| `X-Crew-Quota-Reset` | integer | **Not served yet.** When the quota resets, Unix seconds. |
 
 Response body fields (`application/json`), [BotGoals](schemas.md#botgoals):
 
@@ -179,12 +183,12 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 
 | Status | Codes | Notes |
 |---|---|---|
-| 401 | `invalid_token`, `token_revoked`, `third_party_disabled` | 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests. |
-| 403 | `entitlement_required`, `insufficient_scope`, `approval_requires_first_party`, `tool_not_registered`, `connector_definition_changed`, `use_responses_api`, `grant_paused` | 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests. |
-| 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. Carries X-Crew-Quota-* on delegated-credential requests. |
-| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests. |
-| 500 | `internal_error` | 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests. |
-| 503 | `instance_unavailable` | 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 401 | `invalid_token`, `token_revoked`, `third_party_disabled` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 403 | `entitlement_required`, `insufficient_scope`, `approval_requires_first_party`, `tool_not_registered`, `connector_definition_changed`, `use_responses_api`, `grant_paused` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 404 | `not_found`, `model_not_found`, `idempotency_result_gone` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests. |
+| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 500 | `internal_error` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 503 | `instance_unavailable` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests. |
 
 ## GET /v1/crew/bots/{bot_id}/reports
 
@@ -192,12 +196,16 @@ List a Bot's weekly and monthly reports.
 
 | About | This endpoint |
 |---|---|
-| Status | Planned |
+| Status | Available now: owner and apps |
 | Tier | Public |
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. An app, with a credential that holds the scope `bots:read`. |
 
-Read only; bots:read includes the report body. A Bot outside the grant's bots is 404.
+Not served yet:
+
+- Response headers: `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`.
+
+Read only; bots:read includes the report body. A Bot outside the grant's bots is 404. bot_id is the Bot's id in GET /v1/crew/bots. Amendments, 2026-12-01, accepted by a maintainer on 2026-12-02: (1) The list is oldest first. (2) A report whose saved page was deleted is not listed. (3) content is a string in the JSON body, for an html report too. (4) For an app credential, a title or a content that holds something shaped like a credential is replaced by a fixed mask. The owner is sent it with that part cut out. (5) A query value the parameters do not allow, or an after that names no report of the list, is 400 invalid_request. (6) Read only describes the Bot's goals and reports: opening a saved report can write to that page's own record. The reports the call opens are those of the Bot the caller named.
 
 Path parameters:
 
@@ -228,9 +236,9 @@ Response headers:
 |---|---|---|
 | `X-Request-Id` | string | One id per request, supplied by the caller or an intermediary, or generated by the gateway. Also written to the audit log and the error body. |
 | `Crew-API-Version` | string | The server's minor version, for example 1.3. |
-| `X-Crew-Quota-Limit` | number | This grant's daily credit ceiling. Sent on every response to a delegated-credential request, success or failure; not sent for the embed credential. |
-| `X-Crew-Quota-Remaining` | number | Credits left today (reservations already subtracted). |
-| `X-Crew-Quota-Reset` | integer | When the quota resets, Unix seconds. |
+| `X-Crew-Quota-Limit` | number | **Not served yet.** This grant's daily credit ceiling. Sent on every response to a delegated-credential request, success or failure; not sent for the embed credential. |
+| `X-Crew-Quota-Remaining` | number | **Not served yet.** Credits left today (reservations already subtracted). |
+| `X-Crew-Quota-Reset` | integer | **Not served yet.** When the quota resets, Unix seconds. |
 
 Response body fields (`application/json`), [BotReportList](schemas.md#botreportlist):
 
@@ -246,12 +254,13 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 
 | Status | Codes | Notes |
 |---|---|---|
-| 401 | `invalid_token`, `token_revoked`, `third_party_disabled` | 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests. |
-| 403 | `entitlement_required`, `insufficient_scope`, `approval_requires_first_party`, `tool_not_registered`, `connector_definition_changed`, `use_responses_api`, `grant_paused` | 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests. |
-| 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. Carries X-Crew-Quota-* on delegated-credential requests. |
-| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests. |
-| 500 | `internal_error` | 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests. |
-| 503 | `instance_unavailable` | 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 400: invalid_request, unsupported_parameter, unsupported_tool_type. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 401 | `invalid_token`, `token_revoked`, `third_party_disabled` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 403 | `entitlement_required`, `insufficient_scope`, `approval_requires_first_party`, `tool_not_registered`, `connector_definition_changed`, `use_responses_api`, `grant_paused` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 404 | `not_found`, `model_not_found`, `idempotency_result_gone` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests. |
+| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 500 | `internal_error` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 503 | `instance_unavailable` | **Not served yet:** `X-Crew-Quota-Limit`, `X-Crew-Quota-Remaining`, `X-Crew-Quota-Reset`. Where this note says the response carries them, that is the planned behaviour. 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests. |
 
 ## POST /v1/crew/bots/{bot_id}/wake
 
@@ -278,7 +287,7 @@ Request headers:
 |---|---|---|---|
 | `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
 | `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
-| `Idempotency-Key` | string | no | Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. |
+| `Idempotency-Key` | string | no | Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. |
 
 Request body fields (`application/json`), [BotWakeRequest](schemas.md#botwakerequest):
 
@@ -316,7 +325,7 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 401 | `invalid_token`, `token_revoked`, `third_party_disabled` | 401: invalid_token, token_revoked, third_party_disabled. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 403 | `entitlement_required`, `insufficient_scope`, `approval_requires_first_party`, `tool_not_registered`, `connector_definition_changed`, `use_responses_api`, `grant_paused` | 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. Carries X-Crew-Quota-* on delegated-credential requests. |
-| 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. Carries X-Crew-Quota-* on delegated-credential requests. |
+| 404 | `not_found`, `model_not_found`, `idempotency_result_gone` | 404: not_found, model_not_found, idempotency_result_gone (amendment, 2026-12-03, proposed). Carries X-Crew-Quota-* on delegated-credential requests. |
 | 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 500 | `internal_error` | 500: internal_error. Carries X-Crew-Quota-* on delegated-credential requests. |
 | 503 | `instance_unavailable` | 503: instance_unavailable. Carries X-Crew-Quota-* on delegated-credential requests. |

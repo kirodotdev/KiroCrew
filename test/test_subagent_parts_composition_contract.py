@@ -18,7 +18,8 @@ they define on the facade's globals. These tests pin what that composition promi
 * nothing but ``kiro_crew.subagent`` imports a module of ``subagent_parts`` at runtime,
   except ``manager.py``, which imports the ``*_surface`` modules its class binds and
   ``run_limits`` for its default arguments, and ``kiro_crew.subagent_standalone``, which
-  imports the two owners that work before the facade is loaded; an owner imports the
+  imports the two owners that work before the facade is loaded and reads a few named
+  values from three more on first use; an owner imports the
   facade only for type checking, and no owner carries an agent-sdk boundary edge;
 * the two standalone owners bind every global their functions read, load without the
   facade, and are called through one object on both sides of the facade's load;
@@ -171,6 +172,11 @@ def _family_edges(module: str) -> bool:
 
 #: Owners that also run before the facade is loaded (``kiro_crew.subagent_standalone``).
 _STANDALONE_OWNERS = ("host_memory", "spawn_allowlists")
+
+#: Owners ``kiro_crew.subagent_standalone`` reads a few names from on first use, for the
+#: spawn and host-headroom tools: only those names run before the facade is loaded
+#: (``subagent_standalone.STANDALONE_READS``; the refusal codes are plain strings).
+_STANDALONE_READ_OWNERS = ("agent_policy", "run_output", "start_pricing")
 _STANDALONE = "kiro_crew/subagent_standalone.py"
 
 #: Owner functions the sweeps must find (a floor, so a sweep that finds nothing fails).
@@ -546,7 +552,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
     "__getattr__": ("method", "(self, name: 'str') -> 'Any'"),
     "__init__": (
         "method",
-        "(self, sessions: 'SessionManager', ctx_builder: 'ContextBuilder', on_done: 'AnnounceCallback | None' = None, max_concurrent: 'int' = 3, default_turn_limit: 'int' = 1000, default_timeout: 'int' = 10800, startup_timeout: 'int' = 0, stall_idle_secs: 'int' = 120, on_tool_approval: 'ToolApprovalCallback | None' = None, on_tool_approval_factory: \"Callable[['SubagentInfo'], Callable[[LLMEvent], Awaitable[bool]]] | None\" = None, on_spawn_approval: 'SpawnApprovalCallback | None' = None, is_yolo: 'Callable[[], bool] | None' = None, on_event: 'SubagentEventCallback | None' = None, on_orphan_notify: 'Callable[..., Awaitable[bool | str]] | None' = None, on_orphan_dm: 'Callable[[str], Awaitable[bool]] | None' = None, completion_keep: 'str' = 'head', completion_keep_chars: 'int' = 3000, memory_mode_for_session: 'Callable[[str], str] | None' = None, defer_queue_dispatch: 'bool' = False, hold_orphan_notices: 'bool' = False)",
+        "(self, sessions: 'SessionManager', ctx_builder: 'ContextBuilder', on_done: 'AnnounceCallback | None' = None, max_concurrent: 'int' = 3, default_turn_limit: 'int' = 1000, default_timeout: 'int' = 10800, startup_timeout: 'int' = 0, stall_idle_secs: 'int' = 120, on_tool_approval: 'Callable[[LLMEvent, str], Awaitable[bool | HostSpawnDecision]] | None' = None, on_tool_approval_factory: \"Callable[['SubagentInfo'], Callable[[LLMEvent], Awaitable[bool]]] | None\" = None, on_spawn_approval: 'SpawnApprovalCallback | None' = None, is_yolo: 'Callable[[], bool] | None' = None, on_event: 'SubagentEventCallback | None' = None, on_orphan_notify: 'Callable[..., Awaitable[bool | str]] | None' = None, on_orphan_dm: 'Callable[[str], Awaitable[bool]] | None' = None, completion_keep: 'str' = 'head', completion_keep_chars: 'int' = 3000, memory_mode_for_session: 'Callable[[str], str] | None' = None, defer_queue_dispatch: 'bool' = False, hold_orphan_notices: 'bool' = False)",
     ),
     "_admit_released_start": ("async method", "(self, info: 'SubagentInfo') -> 'str'"),
     "_after_dispatch": (
@@ -575,6 +581,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
         "async method",
         "(self, info: 'SubagentInfo', session_key: 'str', runtime: \"'AcpRuntime'\", handle: 'Any') -> \"'LLMProvider'\"",
     ),
+    "_cancel_digest_hold_timers": ("method", "(self) -> 'None'"),
     "_cancel_task_intentionally": (
         "method",
         "(self, task: \"'asyncio.Task | asyncio.TimerHandle'\", info: \"'SubagentInfo | None'\" = None, *, reason: 'str') -> 'None'",
@@ -582,7 +589,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
     "_cap_unclaimed_result": ("async method", "(self, info: 'SubagentInfo') -> 'None'"),
     "_check_agent_off_loop": (
         "async method",
-        "(self, agent: 'str', cwd: 'str', *, app: 'str' = '', execution_context: \"'Mapping[str, Any] | None'\" = None, prevalidated: 'bool' = False) -> \"'AgentCheck | None'\"",
+        "(self, agent: 'str', cwd: 'str', *, app: 'str' = '', execution_context: \"'Mapping[str, Any] | None'\" = None, prevalidated: 'bool' = False, conversation_key: 'str' = '') -> \"'AgentCheck | None'\"",
     ),
     "_claim_continuation": (
         "method",
@@ -596,7 +603,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
     "_clear_tool_dispatch": ("staticmethod", "(info: 'SubagentInfo') -> 'None'"),
     "_continue_prelude": (
         "method",
-        "(self, conv_id: 'str', task: 'str', parent_session_key: 'str' = '', agent: 'str' = '', model: 'str | None' = None, max_turns: 'int' = 0, cwd: 'str' = '', _preassigned_id: 'str' = '', _memory_mode: 'str | None' = None, _crew_log_asked: \"'tuple[str, int, int] | None'\" = None, *, _execution_context=None, _captured_state=Ellipsis) -> \"'SubagentInfo | dict[str, Any] | None'\"",
+        "(self, conv_id: 'str', task: 'str', parent_session_key: 'str' = '', agent: 'str' = '', model: 'str | None' = None, max_turns: 'int' = 0, cwd: 'str' = '', _preassigned_id: 'str' = '', _memory_mode: 'str | None' = None, _crew_log_asked: \"'tuple[str, int, int] | None'\" = None, *, _execution_context=None, _captured_state=Ellipsis, _settings_from: 'str' = '') -> \"'SubagentInfo | dict[str, Any] | None'\"",
     ),
     "_conversation_busy": ("method", "(self, conv_key: 'str') -> 'SubagentInfo | None'"),
     "_create_shared_session": (
@@ -772,7 +779,10 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
         "method",
         "(self, info: 'SubagentInfo', *, cfg: 'Any' = None, child_aws_profile: 'ResolvedAwsProfile | None' = None) -> '_SharingPlan'",
     ),
-    "_should_stagger_queue": ("method", "(self, now: 'float') -> 'tuple[bool, bool]'"),
+    "_should_stagger_queue": (
+        "method",
+        "(self, now: 'float', *, shared: 'bool' = False) -> 'tuple[bool, bool]'",
+    ),
     "_should_use_session_sharing": ("method", "(self, info: 'SubagentInfo') -> 'bool'"),
     "_sigkill_session": (
         "async method",
@@ -826,7 +836,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
     "_touch_activity": ("async method", "(self, info: 'SubagentInfo') -> 'None'"),
     "_try_inject_orphan_notification": (
         "async method",
-        "(self, parent_session: 'str', msg: 'str', meta: 'dict | None' = None, delivery: 'SubagentDelivery | None' = None) -> 'bool | str'",
+        "(self, parent_session: 'str', msg: 'str', meta: 'dict | None' = None, delivery: 'SubagentDelivery | None' = None, *, visible: 'bool' = True) -> 'bool | str'",
     ),
     "_unqueue": ("method", "(self, agent_id: 'str', **kwargs: 'Any') -> 'dict | None'"),
     "_write_finished_result_off_loop": (
@@ -858,6 +868,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
         "method",
         "(self, cfg: 'KiroCrewConfig', *, max_concurrent: 'int | None' = None) -> 'None'",
     ),
+    "arm_digest_hold_deadline": ("method", "(self, info: 'SubagentInfo') -> 'None'"),
     "arm_report_in_flight": ("method", "(self, info: 'SubagentInfo') -> 'None'"),
     "batch_members_pending": ("method", "(self, batch_id: 'str') -> 'bool'"),
     "batch_members_pending_async": ("async method", "(self, batch_id: 'str') -> 'bool'"),
@@ -886,7 +897,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
     ),
     "continue_conversation_async": (
         "async method",
-        "(self, conv_id: 'str', task: 'str', parent_session_key: 'str' = '', agent: 'str' = '', model: 'str | None' = None, max_turns: 'int' = 0, cwd: 'str' = '', _preassigned_id: 'str' = '', _memory_mode: 'str | None' = None, _crew_log_asked: \"'tuple[str, int, int] | None'\" = None, *, approval_mode: 'str | None' = None, silent: 'bool' = False) -> 'SubagentInfo | None'",
+        "(self, conv_id: 'str', task: 'str', parent_session_key: 'str' = '', agent: 'str' = '', model: 'str | None' = None, max_turns: 'int' = 0, cwd: 'str' = '', _preassigned_id: 'str' = '', _memory_mode: 'str | None' = None, _crew_log_asked: \"'tuple[str, int, int] | None'\" = None, *, approval_mode: 'str | None' = None, silent: 'bool' = False, _settings_from: 'str' = '') -> 'SubagentInfo | None'",
     ),
     "count": ("property", ""),
     "dependency_coordinator": ("method", "(self) -> 'Any'"),
@@ -986,7 +997,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
     ),
     "spawn": (
         "method",
-        "(self, task: 'str', parent_session_key: 'str' = '', agent: 'str' = '', max_turns: 'int' = 0, model: 'str | None' = None, reasoning_effort: 'str' = '', allowed_tools: 'list[str] | None' = None, bare: 'bool' = False, cwd: 'str' = '', approval_mode: 'str | None' = None, silent: 'bool' = False, batch_id: 'str' = '', batch_total: 'int' = 0, keep: 'bool' = False, conversation_key: 'str' = '', app: 'str' = '', include_memory: 'bool' = True, include_lessons: 'bool' = True, include_project: 'bool' = True, memory_store: 'str' = '', _agent_prevalidated: 'bool' = False, _from_queue: 'bool' = False, _preassigned_id: 'str' = '', _crew_log_asked: \"'tuple[str, int, int] | None'\" = None, _memory_mode: 'str | None' = None, _store_accepted: 'bool' = False, _stop_before_claim: 'bool' = False, _claimed: \"'tuple[int, bool, str] | None'\" = None, _window_hint: \"'bool | None'\" = None, _child_registration: 'bool' = True, *, crew: 'str' = '', target_member: 'str | None' = None, delegation: 'dict[str, str] | None' = None, backend: 'str | None' = None, failover_from: 'str | None' = None, label: 'str' = '', isolate: 'str' = '', _execution_context: 'dict | None' = None, _parent_spawn_policy: \"'ParentSpawnPolicy | None'\" = None, _parent_project_dirs: \"'list[str] | None'\" = None, _parent_held_spawn: \"'tuple[str, ...] | None'\" = None, _parent_live_agent: 'str' = '', _agent_check: \"'AgentCheck | None'\" = None, _recovering_row: 'bool' = False, _stop_before_memory_read: 'bool' = False, _memory_reading: \"'tuple[float, str] | None'\" = None, _depth: 'int | None' = None, _root_session_key: 'str | None' = None, _card_turn: 'bool' = False) -> 'SubagentInfo | None'",
+        "(self, task: 'str', parent_session_key: 'str' = '', agent: 'str' = '', max_turns: 'int' = 0, model: 'str | None' = None, reasoning_effort: 'str' = '', allowed_tools: 'list[str] | None' = None, bare: 'bool' = False, cwd: 'str' = '', approval_mode: 'str | None' = None, silent: 'bool' = False, batch_id: 'str' = '', batch_total: 'int' = 0, keep: 'bool' = False, conversation_key: 'str' = '', app: 'str' = '', include_memory: 'bool' = True, include_lessons: 'bool' = True, include_project: 'bool' = True, memory_store: 'str' = '', _agent_prevalidated: 'bool' = False, _from_queue: 'bool' = False, _preassigned_id: 'str' = '', _crew_log_asked: \"'tuple[str, int, int] | None'\" = None, _memory_mode: 'str | None' = None, _store_accepted: 'bool' = False, _stop_before_claim: 'bool' = False, _claimed: \"'tuple[int, bool, str] | None'\" = None, _window_hint: \"'bool | None'\" = None, _child_registration: 'bool' = True, *, crew: 'str' = '', target_member: 'str | None' = None, delegation: 'dict[str, str] | None' = None, memory_shadow: 'bool' = False, backend: 'str | None' = None, failover_from: 'str | None' = None, label: 'str' = '', isolate: 'str' = '', _execution_context: 'dict | None' = None, _parent_spawn_policy: \"'ParentSpawnPolicy | None'\" = None, _parent_project_dirs: \"'list[str] | None'\" = None, _parent_held_spawn: \"'tuple[str, ...] | None'\" = None, _parent_live_agent: 'str' = '', _agent_check: \"'AgentCheck | None'\" = None, _recovering_row: 'bool' = False, _stop_before_memory_read: 'bool' = False, _memory_reading: \"'tuple[float, str] | None'\" = None, _depth: 'int | None' = None, _root_session_key: 'str | None' = None, _card_turn: 'bool' = False) -> 'SubagentInfo | None'",
     ),
     "spawn_async": (
         "async method",
@@ -1000,6 +1011,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
     ),
     "task_memory_rows": ("method", "(self) -> 'list[dict[str, object]]'"),
     "settled_runtime_hold_gb": ("method", "(self, cost_gb: 'float') -> 'float'"),
+    "shared_session_keys_on_pid": ("method", "(self, pid: 'int') -> 'tuple[str, ...]'"),
     "update_completion_keep": ("method", "(self, mode: 'str', max_chars: 'int') -> 'None'"),
     "user_max_concurrent": ("property", ""),
     "wait_taskq_ready": ("async method", "(self) -> 'None'"),
@@ -1389,7 +1401,10 @@ def test_nothing_but_the_facade_imports_an_owner() -> None:
         )
         if mod.startswith(f"{subagent_parts.__name__}.")
     }
-    assert imported == {f"{subagent_parts.__name__}.{name}" for name in _STANDALONE_OWNERS}
+    assert imported == {
+        f"{subagent_parts.__name__}.{name}"
+        for name in (*_STANDALONE_OWNERS, *_STANDALONE_READ_OWNERS)
+    }
 
 
 def _boundary_gate():

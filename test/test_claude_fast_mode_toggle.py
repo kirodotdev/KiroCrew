@@ -59,21 +59,21 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 FIXTURE = CORPUS / "claude" / "fast-mode.jsonl"
 SESSION = "claude-session-fast"
 #: The description of a switch the free plan blocks (dist/session-fast-mode.js:25-34,
-#: 69-76): the available description, " — ", the reason.
+#: 75-82): the available description, " — ", the reason.
 FREE_PLAN_DESCRIPTION = "Faster responses on supported models — not available on the free plan"
 
 
 def _fast_option(value: str, description: str = "Faster responses on supported models") -> dict:
     # The select-fallback shape claude-agent-acp builds for a client that did not opt
-    # into boolean config options (dist/session-fast-mode.js:69-89).
+    # into boolean config options (dist/session-fast-mode.js:75-95).
     return {
         "id": "fast",
         "name": "Fast mode",
         "description": description,
-        "category": "model_config",
+        "category": "speed",
         "type": "select",
         "currentValue": value,
-        "options": [{"value": "on", "name": "On"}, {"value": "off", "name": "Off"}],
+        "options": [{"value": "off", "name": "Off"}, {"value": "on", "name": "On"}],
     }
 
 

@@ -11,6 +11,7 @@ size cap and content check stays in that pipeline.
 What this module does refuse is the part only an ARCHIVE can express: an entry
 that would land outside the extraction directory (absolute name, drive letter
 or stream name in any component, ``..``, a path that resolves outside it), a
+name Windows rewrites on write (a trailing dot or space, a device stem), a
 symlink or other non-regular entry, a member compressed with anything but
 stored or deflate (``zipfile`` cannot bound a BZIP2 or LZMA read), an
 inventory larger than the biggest tier
@@ -29,6 +30,7 @@ import zipfile
 import zlib
 from pathlib import Path, PurePosixPath
 
+from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.dashboard.theme_validate import (
     _THEME_ENTRIES_BY_LEVEL,
     _THEME_MANIFEST_NAME,
@@ -90,6 +92,12 @@ def _is_archiver_metadata(parts: tuple[str, ...]) -> bool:
     return leaf == ".DS_Store" or leaf.startswith("._")
 
 
+def _windows_renames(part: str) -> bool:
+    """True when Windows would write *part* under another name or as a device."""
+    stem = part.split(".", 1)[0].rstrip(" ").casefold()
+    return part[-1] in ". " or stem in WINDOWS_DEVICE_STEMS
+
+
 def _entry_parts(info: zipfile.ZipInfo) -> tuple[str, ...]:
     """The safe relative path parts of *info*, or raise ``ValueError``."""
     name = info.filename
@@ -108,6 +116,10 @@ def _entry_parts(info: zipfile.ZipInfo) -> tuple[str, ...]:
     parts = tuple(p for p in path.parts if p not in ("", "."))
     if ".." in parts:
         raise ValueError(f"archive entry leaves the archive: {name!r}")
+    # Windows drops a trailing dot or space and opens a device stem as the
+    # device, so such a name unpacks to a different tree there.
+    if any(_windows_renames(part) for part in parts):
+        raise ValueError(f"archive entry has a name Windows cannot keep: {name!r}")
     if len(parts) > _MAX_PATH_PARTS:
         raise ValueError(f"archive entry path is too deep (maximum {_MAX_PATH_PARTS} parts)")
     return parts

@@ -477,6 +477,9 @@ class TestWalkCapability:
         client = AcpClient.__new__(AcpClient)
         client._pid = 100
         client._child_pids = {}
+        # The guarded pass it runs instead walks only a live process of its own.
+        client._process = None
+        client._start_time = None
 
         with patch("kiro_crew.acp.client._get_child_pids") as scan:
             await client._snapshot_process_tree()

@@ -58,8 +58,10 @@ function addSticky() {
   const canvas = screen.getByTestId('canvas-editor')
   act(() => { fireEvent.pointerDown(canvas, { clientX: 400, clientY: 400, button: 0, pointerId: 1 }) })
   act(() => { fireEvent.pointerUp(window, { clientX: 400, clientY: 400, button: 0, pointerId: 1 }) })
-  // The new sticky opens for typing; leaving it empty ends the edit.
-  act(() => { (screen.getByTestId('canvas-shape-editor') as HTMLTextAreaElement).blur() })
+  // The new sticky opens for typing; it needs text, since an empty one goes when its edit ends.
+  const editor = screen.getByTestId('canvas-shape-editor') as HTMLTextAreaElement
+  fireEvent.change(editor, { target: { value: 'Note' } })
+  act(() => { editor.blur() })
 }
 
 beforeEach(() => {
@@ -77,6 +79,21 @@ afterEach(() => {
 })
 
 describe('a canvas artifact', () => {
+  it.each([
+    { source_copy_only: true, canAddImage: true },
+    { source_copy_only: false, canAddImage: false },
+    { source_copy_only: undefined, canAddImage: false },
+  ])('offers image upload for a source copy only when source_copy_only=$source_copy_only', ({ source_copy_only, canAddImage }) => {
+    render(wrap(<CanvasArtifactBody artifact={art(serializeCanvas(emptyCanvas()), {
+      source_path: '/Downloads/board.canvas', source_copy_only,
+    })} isCurrent />))
+    if (canAddImage) {
+      expect(screen.getByRole('button', { name: 'Add image' })).toBeEnabled()
+    } else {
+      expect(screen.queryByRole('button', { name: 'Add image' })).not.toBeInTheDocument()
+    }
+  })
+
   it('lets the page canvas shrink to a short popout without a fixed height floor', () => {
     render(wrap(<CanvasArtifactBody artifact={art(serializeCanvas(emptyCanvas()))} isCurrent />))
     const page = screen.getByTestId('canvas-artifact-page')
@@ -275,7 +292,7 @@ describe('a canvas artifact', () => {
       const next = updateArtifact.mock.calls[1][1] as { content: string; expected_token: string }
       expect(next.expected_token).toBe('t2')
       const doc = parseCanvas(next.content)
-      expect(doc.ok && doc.canvas.shapes.map(s => s.text)).toEqual([url, '', ''])
+      expect(doc.ok && doc.canvas.shapes.map(s => s.text)).toEqual([url, 'Note', 'Note'])
     })
 
     it('masked text under a token this page did not save still opens read-only', async () => {
@@ -308,7 +325,9 @@ describe('a canvas artifact', () => {
       expect(screen.getAllByTestId('canvas-shape')).toHaveLength(3)
       expect(screen.getAllByTestId('canvas-shape').map(s => s.textContent).join('')).toContain(url)
 
-      // Undo still holds the second sticky, and its save names the second save's token.
+      // Undo still holds the second sticky (its text, then the sticky itself), and
+      // its save names the second save's token.
+      act(() => { fireEvent.keyDown(screen.getByTestId('canvas-editor'), { key: 'z', ctrlKey: true }) })
       act(() => { fireEvent.keyDown(screen.getByTestId('canvas-editor'), { key: 'z', ctrlKey: true }) })
       expect(screen.getAllByTestId('canvas-shape')).toHaveLength(2)
       await act(async () => { await vi.advanceTimersByTimeAsync(800) })
@@ -718,6 +737,13 @@ describe('New canvas on the Artifacts page', () => {
 })
 
 describe('a canvas in the chat side panel', () => {
+  it('shows a stored picture from its canvas', () => {
+    const file = `assets/${'b'.repeat(64)}.png`
+    const pic = { id: 'p', kind: 'image' as const, x: 0, y: 0, w: 100, h: 80, text: '', color: 'white', file, alt: 'Shot' }
+    render(wrap(<CanvasPanelView content={serializeCanvas({ ...withShapes(0), shapes: [pic] })} heightStyle={{ height: 400 }} slug="my-board" />))
+    expect(screen.getByAltText('Shot')).toHaveAttribute('src', `/api/artifacts/my-board/${file}`)
+  })
+
   it('draws the canvas read-only, and a document that is not one offers the agent', () => {
     const { unmount } = render(wrap(<CanvasPanelView content={serializeCanvas(withShapes(2))} heightStyle={{ height: 400 }} />))
     expect(screen.getByTestId('canvas-panel-view')).toBeTruthy()
@@ -741,6 +767,10 @@ describe('the canvas thumbnail', () => {
     unmount()
     render(<CanvasThumb content={serializeCanvas(emptyCanvas())} />)
     expect(screen.getByText('Empty canvas')).toBeTruthy()
+  })
+  it('does not call a canvas of free lines alone empty', () => {
+    render(<CanvasThumb content={serializeCanvas({ ...emptyCanvas(), connectors: [{ id: 'l', fromPt: { x: 0, y: 0 }, toPt: { x: 90, y: 40 } }] })} />)
+    expect(screen.queryByText('Empty canvas')).toBeNull()
   })
   it('in a library card, shows the neutral tile while content is unread, and the label once an empty canvas is read', async () => {
     const { container, unmount } = render(<ContentThumb content="" kind="canvas" />)

@@ -11,12 +11,13 @@ import random
 import unicodedata
 
 import pytest
+from named_cases_helpers import named_cases
 from redaction_structured_cases import assert_linear_work
 
 from kiro_crew.default_ignorable import DEFAULT_IGNORABLE
 from kiro_crew.security import StreamRedactor, redact
-from kiro_crew.security.redaction_structured import charsets, known_key
-from kiro_crew.security.redaction_structured.compat import ends_word
+from kiro_crew.security.redaction_structured import charsets, encoded, known_key
+from kiro_crew.security.redaction_structured.compat import closer_end, ends_word
 from kiro_crew.security.redaction_structured.engine import redact_hits
 from kiro_crew.security.redaction_structured.table import TABLE
 from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
@@ -35,7 +36,8 @@ def test_an_upper_case_env_key_glued_after_cjk_is_read() -> None:
     assert redact(f"密码DB_PASSWORD={PW}") == f"密码DB_PASSWORD={TAG}"
 
 
-@pytest.mark.parametrize(
+_FULL_WIDTH_SEPARATOR = named_cases(
+    "test_a_full_width_separator_is_read",
     ("text", "want"),
     [
         (f"password：{PW}，下一个", f"password：{TAG}，下一个"),
@@ -57,11 +59,9 @@ def test_an_upper_case_env_key_glued_after_cjk_is_read() -> None:
         ("password：\u2605Ab3dEf9h，好", f"password：{TAG}，好"),
     ],
 )
-def test_a_full_width_separator_is_read(text: str, want: str) -> None:
-    assert redact(text) == want
 
-
-@pytest.mark.parametrize(
+_FULL_WIDTH_LABEL = named_cases(
+    "test_a_full_width_label_is_read",
     ("text", "want"),
     [
         (f"ｐａｓｓｗｏｒｄ={PW}，好", f"ｐａｓｓｗｏｒｄ={TAG}，好"),
@@ -69,8 +69,6 @@ def test_a_full_width_separator_is_read(text: str, want: str) -> None:
         (f"ＡＷＳ_SECRET_ACCESS_KEY={SAMPLE_AWS_SECRET}", f"ＡＷＳ_SECRET_ACCESS_KEY={TAG}"),
     ],
 )
-def test_a_full_width_label_is_read(text: str, want: str) -> None:
-    assert redact(text) == want
 
 
 @pytest.mark.parametrize(
@@ -97,7 +95,8 @@ def test_cjk_prose_naming_a_key_stays(text: str) -> None:
     assert redact(text) == text
 
 
-@pytest.mark.parametrize(
+_ASCII_LABEL = named_cases(
+    "test_an_ascii_label_reads_its_value_as_without_the_fold",
     ("text", "want"),
     [
         # Other punctuation inside a value on an ASCII label stays in the value.
@@ -131,7 +130,14 @@ def test_cjk_prose_naming_a_key_stays(text: str) -> None:
         (f"\uff0d--password={PW}\uff0cabc", f"\uff0d--password={TAG}"),
     ],
 )
-def test_an_ascii_label_reads_its_value_as_without_the_fold(text: str, want: str) -> None:
+
+
+# A full-width separator or label reads as its ASCII form, and a value on an ASCII
+# label reads as written.
+@pytest.mark.parametrize(
+    ("text", "want"), [*_FULL_WIDTH_SEPARATOR, *_FULL_WIDTH_LABEL, *_ASCII_LABEL]
+)
+def test_a_labelled_value_is_read(text: str, want: str) -> None:
     assert redact(text) == want
 
 
@@ -146,6 +152,21 @@ def test_an_ascii_label_reads_its_value_as_without_the_fold(text: str, want: str
 def test_a_full_width_quoted_value_is_masked_past_a_separator(text: str) -> None:
     out = redact(text)
     assert "Zq8vLm2" not in out and "Kd9pRt4" not in out
+    assert out.count(TAG) == 1
+    r = StreamRedactor()
+    assert "".join(r.feed(ch) for ch in text) + r.flush() == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password=\uff02Zq8vLm2x token=Kd9pRt4abc\uff02",
+        "说明：password=\uff02Zq8vLm2x token=Kd9pRt4abc\uff02",
+    ],
+)
+def test_a_full_width_quoted_value_holding_another_label_is_masked_whole(text: str) -> None:
+    out = redact(text)
+    assert "Zq8vLm2x" not in out and "token=" not in out and "Kd9pRt4abc" not in out
     assert out.count(TAG) == 1
     r = StreamRedactor()
     assert "".join(r.feed(ch) for ch in text) + r.flush() == out
@@ -243,6 +264,63 @@ def test_the_full_width_fold_is_nfkc_one_character_for_one() -> None:
     assert charsets.fold_wide("密码：好") == "密码:好"
 
 
+# The characters each fold changes, the ones it must leave, and wider text around them.
+_FOLD_POOL = (
+    [chr(c) for c in range(0x20, 0x7F)]
+    + list("\u0130\u0131\u017f\u212a\u3000\uff01\uff21\uff41\uff5e\uff5f\u00e9\u00df\u0100")
+    + list("\u5bc6\u7801\u597d\uff0c\uff1a\u200b\t\n%=")
+)
+
+
+def _mixed_texts(count: int) -> list[str]:
+    rng = random.Random(46690)
+    pool = _FOLD_POOL + [chr(rng.randrange(0x80, 0x30000)) for _ in range(200)]
+    texts = ["", "ABC", "\u5bc6\u7801", "Ab\u5bc6\u0130\u7801\u017f\u212a\uff1d\uff3a\u3000z"]
+    for _ in range(count):
+        text = "".join(rng.choice(pool) for _ in range(rng.randrange(0, 60)))
+        if rng.random() < 0.3:
+            text += "QUtJQUlPU0ZPRE5ON0VYQU1QTEU" * rng.randrange(1, 3)
+        texts.append(text)
+    return texts
+
+
+def test_the_folds_outside_ascii_match_their_per_character_tables() -> None:
+    # ``ascii_lower`` and ``fold_wide`` skip ``str.translate`` on text outside ASCII
+    # and each copy is the one the table gives, character for character.
+    for text in _mixed_texts(3000):
+        assert charsets.ascii_lower(text) == text.translate(charsets._ASCII_LOWER)
+        assert charsets.fold_wide(text) == text.translate(charsets._WIDE_FOLD)
+
+
+def _runs_by_split(text: str, alphabet: str, min_length: int) -> list[tuple[int, str]]:
+    """The encoded runs as a plain split loop reads them: every byte outside
+    *alphabet* blanked to ``\\0``, and the text split at each blank."""
+    split = bytes(b if chr(b) in alphabet else 0 for b in range(256))
+    runs, pos = [], 0
+    for run in text.encode("latin-1", "replace").translate(split).split(b"\0"):
+        if len(run) >= min_length:
+            runs.append((pos, text[pos : pos + len(run)]))
+        pos += len(run) + 1
+    return runs
+
+
+@pytest.mark.parametrize(
+    ("split", "alphabet"),
+    [
+        (encoded._SPLIT, encoded._ALPHABET),
+        (encoded._PERCENT_SPLIT, encoded._PERCENT_ALPHABET),
+    ],
+)
+@pytest.mark.parametrize("min_length", [8, 20, 24])
+def test_the_encoded_runs_outside_ascii_are_the_split_loop_s(
+    split: bytes, alphabet: str, min_length: int
+) -> None:
+    for text in _mixed_texts(1000):
+        assert list(encoded._runs(text, split, min_length)) == _runs_by_split(
+            text, alphabet, min_length
+        )
+
+
 @pytest.mark.parametrize(
     ("ch", "breaks", "ends"),
     [
@@ -311,18 +389,23 @@ _WIDE_SLASH_CLOSER = f"<password>{PW}<\uff0fpassword>"
 
 
 @pytest.mark.parametrize("size", [1, 2, 3])
-def test_the_stream_matches_batch_for_a_full_width_slash_closing_tag(size: int) -> None:
+def test_a_full_width_slash_closing_tag_value_is_masked_alike_in_stream_and_batch(
+    size: int,
+) -> None:
     text = _WIDE_SLASH_CLOSER
+    out = redact(text)
+    assert out == f"<password>{TAG}<\uff0fpassword>"
     r = StreamRedactor()
-    out = "".join(r.feed(text[i : i + size]) for i in range(0, len(text), size)) + r.flush()
-    assert out == redact(text)
+    assert "".join(r.feed(text[i : i + size]) for i in range(0, len(text), size)) + r.flush() == out
 
 
-def test_the_stream_matches_batch_for_a_full_width_slash_closing_tag_cut_after_the_value() -> None:
+def test_a_full_width_slash_closing_tag_value_is_masked_in_a_stream_cut_after_the_value() -> None:
     text = _WIDE_SLASH_CLOSER
     cut = text.index(PW) + len(PW)
+    # A stream cut inside that closer is held, so the closer goes out with the value.
+    assert closer_end(text, cut) == len(text)
     r = StreamRedactor()
-    assert r.feed(text[:cut]) + r.feed(text[cut:]) + r.flush() == redact(text)
+    assert r.feed(text[:cut]) + r.feed(text[cut:]) + r.flush() == f"<password>{TAG}<\uff0fpassword>"
 
 
 def test_merging_the_cjk_pass_costs_linear_work() -> None:

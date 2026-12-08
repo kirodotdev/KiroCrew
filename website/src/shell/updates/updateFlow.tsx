@@ -5,12 +5,13 @@ import { useAppSelector } from '../../store'
 import { api } from '../../api/client'
 import { updateAffordance } from '../../utils/updateAffordance'
 import { baseRelease, compareVersions, isNewSection, notesPredateRunningRelease } from '../../utils/releaseVersion'
-import { safeSetItem } from '../../utils/safeStorage'
+import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import Clickable from '../../components/Clickable'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
 import ErrorNotice from '../../components/ErrorNotice'
+import { RELEASE_DIALOG_FRAME, ReleaseNotesBox } from '../../components/ReleaseNotesDialog'
 import { reportForError, type ErrorReport } from '../../utils/errorReport'
-import { InAppUpdateFlow } from '../../pages/settings/AboutPanelUpdateFlow'
+import { InAppUpdateFlow, InstalledRestartStep, useInstalledAndWaiting } from '../../pages/settings/AboutPanelUpdateFlow'
 import WhatsNewAutoUpdateToggle from '../../components/WhatsNewAutoUpdateToggle'
 import { i18nT } from '../../i18n/t'
 
@@ -31,6 +32,8 @@ export function useUpdateFlow() {
       || s.dashboard.status?.update_latest_version
       || '',
   )
+  // The raw build, for matching the status frame's installed or armed version.
+  const updateTargetRawVersion = useAppSelector(s => s.dashboard.status?.update_latest_version) || ''
   // Availability and capability are separate facts; `updateAffordance` is the one
   // place that combines them, so the modal and the nav badge cannot disagree.
   const affordance = updateAffordance({
@@ -62,7 +65,7 @@ export function useUpdateFlow() {
   // Show changelog on first load after version change (auto-update)
   useEffect(() => {
     if (!version || version === '—') return
-    const lastSeen = localStorage.getItem('mc-last-version')
+    const lastSeen = safeGetItem('mc-last-version')
     if (lastSeen === version) return
     // First visit — no baseline to diff, just record current version
     if (!lastSeen) { safeSetItem('mc-last-version', version); return }
@@ -141,7 +144,7 @@ export function useUpdateFlow() {
     updating, setUpdating, showUpdateModal, setShowUpdateModal, changes, staleNotesFrom, showChangelog, setShowChangelog,
     fullChangelog,
     setFullChangelog, showFull, setShowFull, updateError, setUpdateError, handleUpdate, version, affordance,
-    updateCommand, updateTargetVersion,
+    updateCommand, updateTargetVersion, updateTargetRawVersion,
   }
 }
 
@@ -168,8 +171,10 @@ function ChangelogDialog({ flow, updateAvailable }: { flow: ReturnType<typeof us
     changes, staleNotesFrom, setShowChangelog,
     fullChangelog, setFullChangelog, showFull, setShowFull, handleUpdate, version, affordance, updateCommand,
     updateTargetVersion,
+    updateTargetRawVersion,
   } = flow
   const close = useCallback(() => { setShowChangelog(false); setShowFull(false) }, [setShowChangelog, setShowFull])
+  const waiting = useInstalledAndWaiting(updateTargetRawVersion || updateTargetVersion)
   // Escape closes like the X button; Tab stays inside; focus returns on close.
   const dialogRef = useRef<HTMLDivElement>(null)
   useDialogFocusTrap(dialogRef, close)
@@ -216,7 +221,7 @@ function ChangelogDialog({ flow, updateAvailable }: { flow: ReturnType<typeof us
           inherits. `cursor-auto` gives the card the arrow and its notes the
           text cursor; its own buttons keep the pointer. */}
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- the handler only stops keystrokes reaching page shortcuts; it performs no action, so there is nothing for a keyboard user to reach */}
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={i18nT('app.changelog')} data-testid="changelog-modal" onKeyDown={isolateKeys} className="bg-card border border-border rounded-xl p-6 w-full mx-4 max-w-3xl max-h-[85vh] overflow-y-auto flex flex-col shadow-xl cursor-auto">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={i18nT('app.changelog')} data-testid="changelog-modal" onKeyDown={isolateKeys} className={`${RELEASE_DIALOG_FRAME} p-6 overflow-y-auto cursor-auto`}>
         <div className="flex justify-between items-center mb-4 shrink-0">
           <div className="text-sm font-bold text-text-strong"><Package className="lucide-inline" /> {i18nT('app.v')}{version}</div>
           <button aria-label={i18nT('app.close')} className="text-muted text-[13px] cursor-pointer hover:text-text" onClick={close}><X className="lucide-inline" /></button>
@@ -243,21 +248,22 @@ function ChangelogDialog({ flow, updateAvailable }: { flow: ReturnType<typeof us
             instead of leaving a line sliced mid-height; the padding lets the
             last line scroll clear of the fade. The fade sits on an inner
             scroller so the box's own border stays intact. */}
-        <div className={`bg-bg rounded-lg border border-border min-h-0 mb-4 flex flex-col transition-[max-height] duration-300 motion-reduce:transition-none ${showFull ? 'max-h-[30vh] shrink-0' : 'max-h-[60vh]'}`} data-testid="changelog-notes">
-          <div className="p-3 pb-6 min-h-0 overflow-y-auto [mask-image:linear-gradient(to_bottom,black_calc(100%-1.5rem),transparent)]" data-testid="changelog-notes-scroll">
-            <div className="text-[13px] text-text leading-relaxed"><MarkdownRenderer content={changes} /></div>
-          </div>
-        </div>
+        <ReleaseNotesBox testId="changelog-notes" className={`mb-4 transition-[max-height] duration-300 motion-reduce:transition-none ${showFull ? 'max-h-[30vh] shrink-0' : 'max-h-[60vh]'}`}>
+          <div className="text-[13px] text-text leading-relaxed"><MarkdownRenderer content={changes} /></div>
+        </ReleaseNotesBox>
         <div className="shrink-0">
         {updateAvailable ? (
           affordance === 'apply' ? (
             <button className="w-full py-2 rounded-lg text-[13px] font-medium cursor-pointer bg-accent text-accent-fg border-none hover:opacity-90 transition-opacity" onClick={handleUpdate}>
               {i18nT('app.update_when_i_restart')}
             </button>
+          ) : affordance === 'arm' && waiting ? (
+            // Installed, or armed for the next start: only a restart is left.
+            <InstalledRestartStep version={updateTargetVersion} onHandoff={() => setShowChangelog(false)} />
           ) : affordance === 'arm' ? (
             <InAppUpdateFlow
               version={updateTargetVersion}
-              manualCommand=""
+              rawVersion={updateTargetRawVersion}
               onHandoff={() => setShowChangelog(false)}
             />
           ) : affordance === 'command' ? (
@@ -285,11 +291,9 @@ function ChangelogDialog({ flow, updateAvailable }: { flow: ReturnType<typeof us
             <ErrorNotice variant="inline" className="mt-2" message={fullError.message} report={fullError.report} askAgent onHandoff={close} testId="changelog-full-error" />
           )}
           {showFull && fullChangelog && (
-            <div className="mt-2 bg-bg rounded-lg border border-border flex-1 min-h-0 flex flex-col" data-testid="changelog-full">
-              <div className="p-3 pb-6 min-h-0 overflow-y-auto [mask-image:linear-gradient(to_bottom,black_calc(100%-1.5rem),transparent)]" data-testid="changelog-full-scroll">
-                <div className="text-[13px] text-text leading-relaxed"><MarkdownRenderer content={fullChangelog} /></div>
-              </div>
-            </div>
+            <ReleaseNotesBox testId="changelog-full" className="mt-2 flex-1">
+              <div className="text-[13px] text-text leading-relaxed"><MarkdownRenderer content={fullChangelog} /></div>
+            </ReleaseNotesBox>
           )}
         </div>
       </div>

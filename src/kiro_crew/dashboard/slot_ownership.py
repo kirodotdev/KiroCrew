@@ -8,9 +8,13 @@ therefore decided once for the whole family rather than by each handler.
 :func:`slot_ownership_middleware` decides it once, at the route, for every handler
 registered under the family, whatever the slot segment is called:
 
-* A caller with no app claim (the dashboard user, an internal-secret call with no
-  derived app) is untouched here. Handlers keep their own owner and identity
-  checks for those callers.
+* A dashboard session (a present, empty app claim) passes only as the owner or an
+  admitted Shared Crew teammate (``require_owner_for_dashboard_caller``); any other
+  dashboard session is refused ``403 owner_only``, on this family and on the routes
+  in :data:`PERSON_CHECKPOINT_ROUTES` (``POST /api/chat``, whose slot is in the
+  body). An internal-secret call with no
+  derived app (the claim absent) is untouched here. Handlers keep their own owner
+  and identity checks on top.
 * An app caller passes only when it is the slot's OWNER app,
   ``slot._app == request["app"]``, AND the slot still runs on its own session and
   writes its own transcript (:func:`app_owns_slot_session`). Identity is positive:
@@ -56,6 +60,7 @@ from kiro_crew import mate_worker
 from kiro_crew import members as members_mod
 from kiro_crew.apps import permissions as app_permissions
 from kiro_crew.config.loader import KiroCrewConfig, resolve_agent_bindings
+from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 from kiro_crew.dashboard.chat_utils import (
     _history_key_for,
     effective_session_key,
@@ -107,6 +112,29 @@ SLOT_ROUTE_POLICIES: dict[tuple[str, str], tuple[SlotRoutePolicy, str]] = {
         "and the transcript it loads",
     ),
 }
+
+#: Routes outside the per-slot family that act on a slot named in the body or the
+#: query, or on every slot, so the checkpoint decides a dashboard session on them
+#: too: a chat send runs a turn, or a slash command, on the slot it names; the
+#: reply threads read a Bot chat's threads and run its crewmate's turn; the bulk
+#: writes reset, archive or import chats. App callers are judged by the handler.
+PERSON_CHECKPOINT_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/chat"),
+        # A named create reopens an existing chat and re-titles, re-files or
+        # re-binds it, so it acts on the owner's chat like the per-slot routes.
+        ("POST", "/api/chat/slots"),
+        ("GET", "/api/chat/threads"),
+        ("GET", "/api/chat/threads/{mid}"),
+        ("POST", "/api/chat/threads/{mid}/reply"),
+        # The bulk chat writes: each changes every chat, not one.
+        ("POST", "/api/chat/slots/model"),
+        ("POST", "/api/chat/slots/cleanup"),
+        ("GET", "/api/chat/slots/follow-default"),
+        ("POST", "/api/chat/slots/follow-default"),
+        ("POST", "/api/chat/slots/import"),
+    }
+)
 
 #: The SEL ``source`` every app-isolation decision is filed under, shared with the
 #: handler-level checks so one query finds all of them.
@@ -170,6 +198,11 @@ def slot_route_policy(method: str, canonical: str) -> SlotRoutePolicy | None:
 
 #: Why an app's request or turn that would run its session as a Bot is refused.
 BOT_IDENTITY_DENIED = "an app's session cannot run as a Bot"
+#: The refusal when an app's agent choice cannot be judged: the config that names the
+#: Bots was not read whole (:func:`bot_rows_unreadable`), or did not load at all.
+AGENT_CHECK_UNAVAILABLE = "app's agent choice could not be checked"
+#: The config sections whose loss hides a Bot's ``config.agents`` row.
+_BOT_ROW_SECTIONS = frozenset({"agents", DEGRADED_WHOLE_CONFIG})
 
 
 def slot_not_found() -> web.Response:
@@ -206,8 +239,56 @@ def selects_bot_identity(bindings: Any) -> bool:
     return store != DEFAULT_MEMORY_STORE or bindings.kiro_agent == MATE_CONDUCTOR_AGENT
 
 
+def bot_rows_unreadable(cfg: Any) -> bool:
+    """Whether the load that built *cfg* could not read the rows that name the Bots.
+
+    A Bot is a ``config.agents`` row. When ``config.json`` or ``config.local.json`` is
+    present but unparseable and loads as defaults (``_base_unreadable``,
+    ``_overlay_unreadable``; on a host where the loader serves the endorsed copy the
+    read succeeds and neither is set), or this read discarded the ``agents`` section,
+    that row is missing, and a Bot's name resolves as an agent nothing knows, which
+    :func:`selects_bot_identity` answers as no Bot. The per-read section marker is
+    asked, not the process-wide one, so a repaired file is judged again on its next
+    load. Strict ``is True`` reads, so a stand-in object answers False.
+    """
+    if getattr(cfg, "_base_unreadable", False) is True:
+        return True
+    if getattr(cfg, "_overlay_unreadable", False) is True:
+        return True
+    degraded = getattr(cfg, "_read_degraded_sections", None)
+    if not isinstance(degraded, (set, frozenset)):
+        degraded = getattr(cfg, "degraded_sections", None)
+    return isinstance(degraded, (set, frozenset)) and bool(degraded & _BOT_ROW_SECTIONS)
+
+
+def app_agent_refusal(cfg: Any, bindings: Any, *, named: bool = True) -> str:
+    """Why an app may not run its session on *bindings* resolved from *cfg*, or ``""``.
+
+    The one rule every path that lets an app name its session's agent asks: bindings
+    that run as a Bot's own (:func:`selects_bot_identity`) are
+    :data:`BOT_IDENTITY_DENIED`, and, for an agent the app *named*, a config that could
+    not say whether they do (none loaded, or :func:`bot_rows_unreadable`) is
+    :data:`AGENT_CHECK_UNAVAILABLE`, because a defaults-only answer is no evidence the
+    agent is not a Bot. *named* is False for an agent the app did not choose: the
+    default template a create or a switch stamps comes from the defaults themselves,
+    and the agent already on the app's own slot changes nothing. A caller with no app
+    does not ask it, so the owner's own choice is unchanged.
+    """
+    if bindings is not None and selects_bot_identity(bindings):
+        return BOT_IDENTITY_DENIED
+    if named and (cfg is None or bot_rows_unreadable(cfg)):
+        return AGENT_CHECK_UNAVAILABLE
+    return ""
+
+
 async def app_names_bot(
-    request_app: str, agent: object, agent_kind: object, operation: str, slot_key: str
+    request_app: str,
+    agent: object,
+    agent_kind: object,
+    operation: str,
+    slot_key: str,
+    *,
+    stamped_agent: object = "",
 ) -> bool:
     """True, audited, when *request_app* names a Bot as the agent of its session.
 
@@ -218,28 +299,33 @@ async def app_names_bot(
     it may not reach. Turn admission
     (``chat_turn.app_agent_binding.app_session_selects_bot``) refuses the same
     selection whichever route stamped it; this answers the request itself. A
-    dashboard caller (no app) and an empty name are never refused, and a
-    selection that cannot be resolved here is left to turn admission.
+    dashboard caller (no app) and an empty name are never refused. An app's name is
+    refused as :data:`AGENT_CHECK_UNAVAILABLE` when the config load or the resolution
+    raises, or the config loaded without the rows that name the Bots
+    (:func:`app_agent_refusal`), since resolving on its defaults would answer "no
+    Bot" for any name; unless it is *stamped_agent*, the agent already on the app's
+    own slot, which that half leaves alone because naming it changes nothing.
     """
     if not request_app or not isinstance(agent, str) or not agent:
         return False
+    named = agent != stamped_agent
 
-    def _selects_bot() -> bool:
+    def _refusal() -> str:
         kind = str(agent_kind) if agent_kind in ("member", "template") else ""
-        return selects_bot_identity(
-            resolve_agent_bindings(
-                KiroCrewConfig.load(), agent, validate_memory_files=False, selection_kind=kind
-            )
+        cfg = KiroCrewConfig.load()
+        bindings = resolve_agent_bindings(
+            cfg, agent, validate_memory_files=False, selection_kind=kind
         )
+        return app_agent_refusal(cfg, bindings, named=named)
 
     try:
-        selects_bot = await asyncio.to_thread(_selects_bot)
-    except Exception:  # noqa: BLE001 - turn admission still refuses the turn
+        refusal = await asyncio.to_thread(_refusal)
+    except Exception:  # noqa: BLE001 - an agent nobody could check is not admitted
         logger.warning("could not resolve the agent an app named for its session", exc_info=True)
-        return False
-    if selects_bot:
-        _record_isolation_denial(request_app, operation, f"slot={slot_key}", BOT_IDENTITY_DENIED)
-    return selects_bot
+        refusal = AGENT_CHECK_UNAVAILABLE if named else ""
+    if refusal:
+        _record_isolation_denial(request_app, operation, f"slot={slot_key}", refusal)
+    return bool(refusal)
 
 
 def _record_isolation_denial(caller: str, operation: str, resources: str, reason: str) -> None:
@@ -493,33 +579,50 @@ def app_new_key_refusal(
     return bool(alias), alias
 
 
+#: The creator a script cron's chat routes stamp on a slot they open (``cron:<job id>``).
+CRON_CREATOR_PREFIX = "cron:"
+
+
+def gateway_key_holder(slot: Any) -> tuple[str, str]:
+    """The app or script cron that holds *slot*, and why no binder adopts it.
+
+    ``("", "")`` for a missing slot and for one neither holds: the person's own
+    tab, a tab the gateway minted, a session an agent created. Only an app and a
+    script cron open a slot under a name they choose, so only theirs can sit
+    under a key the gateway mints for a job or a run.
+    """
+    app = getattr(slot, "_app", "") if slot is not None else ""
+    if isinstance(app, str) and app:
+        return app, "an app-owned slot holds a gateway-minted key"
+    creator = getattr(slot, "_created_by", "") if slot is not None else ""
+    if isinstance(creator, str) and creator.startswith(CRON_CREATOR_PREFIX):
+        return creator, "a slot a script cron opened holds a gateway-minted key"
+    return "", ""
+
+
 def app_holds_gateway_key(state: Any, name: str, operation: str, actor: str = "gateway") -> bool:
-    """Whether an app owns the live slot under a key the gateway mints for itself.
+    """Whether an app or a script cron holds the live slot under a key the gateway mints for itself.
 
     For the binders that find a ``cron-<job_id>`` or ``workflow-<run_id>`` slot
-    by name and link it to the job's or run's own transcript. An app-owned slot
-    under such a key is never adopted by them: linking it would hand the app
-    that transcript, and the binder's rows would land in the app's session. The
-    binder stands down instead, and its result stays in the job's or run's own
-    record. Apps cannot pick these names (:func:`app_reserved_key_reason`); this
-    covers a slot that holds one anyway.
+    by name and link it to the job's or run's own transcript. A slot an app owns,
+    or one a script cron opened, under such a key is never adopted by them:
+    linking it would hand that holder the transcript, and the binder's rows
+    would land in the holder's session. The binder stands down instead, and its
+    result stays in the job's or run's own record. Neither can pick these names
+    (:func:`app_reserved_key_reason`, ``cron_creator_admission``); this covers a
+    slot that holds one anyway.
 
     The refusal is recorded under *actor*, who asked for the bind (the gateway
-    for a run, the request's caller for a to-chat click), with the holder app in
+    for a run, the request's caller for a to-chat click), with the holder in
     the resources: the holder made no request, so it is not filed as the caller.
     """
     getter = getattr(state, "get_slot", None)
     slot = getter(name) if getter is not None else getattr(state, "_slots", {}).get(name)
-    holder = getattr(slot, "_app", "") if slot is not None else ""
-    if not isinstance(holder, str) or not holder:
+    holder, reason = gateway_key_holder(slot)
+    if not holder:
         return False
-    logger.warning("not adopting the app-owned slot %s for %s", name, operation)
-    _record_isolation_denial(
-        actor,
-        operation,
-        f"slot={name} holder={holder}",
-        "an app-owned slot holds a gateway-minted key",
-    )
+    logger.warning("not adopting the slot %s held by %s for %s", name, holder, operation)
+    _record_isolation_denial(actor, operation, f"slot={name} holder={holder}", reason)
     return True
 
 
@@ -692,13 +795,44 @@ def checkpoint_slot_replaced(request: web.Request, slot: Any) -> bool:
     return request[CHECKPOINT_SLOT_KEY] is not slot
 
 
+def _canonical(request: web.Request) -> str:
+    """The canonical template of the route *request* matched, or ``""``."""
+    resource = request.match_info.route.resource
+    return resource.canonical if resource is not None else ""
+
+
 async def slot_route_denial(request: web.Request) -> web.Response | None:
     """Apply the checkpoint to *request*: the refusal to send, or None to proceed."""
     request_app = request.get("app", "")
     if not request_app:
-        return None
-    resource = request.match_info.route.resource
-    canonical = resource.canonical if resource is not None else ""
+        canonical = _canonical(request)
+        # aiohttp's ``add_get`` also answers HEAD, which runs the GET handler.
+        method = "GET" if request.method == "HEAD" else request.method
+        if "app" not in request:
+            # An internal caller (no app claim) keeps its own controls, except
+            # that one off the host acts only on its own slot on a few routes.
+            # Imported here: it reaches ``token_auth_sessionless``.
+            from kiro_crew.dashboard.sandboxed_internal_caller import own_slot_route_refusal
+
+            return await own_slot_route_refusal(
+                request, method, canonical, slot_route_param(canonical)
+            )
+        if (
+            _route_decision(method, canonical) is None
+            and (method, canonical) not in PERSON_CHECKPOINT_ROUTES
+        ):
+            # A route outside the family is not this checkpoint's.
+            return None
+        # A dashboard session: the owner's chats are the owner's or a teammate's
+        # to act on. Another dashboard session holds the same empty app claim, so
+        # it is refused here, once for the whole family.
+        # Imported here: ``handlers._shared`` reaches back into this module.
+        from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+        return await require_owner_for_dashboard_caller(
+            request, f"slot_route {request.method} {canonical}"
+        )
+    canonical = _canonical(request)
     decision = _route_decision(request.method, canonical)
     if decision is None or decision[1] is SlotRoutePolicy.HANDLER:
         return None

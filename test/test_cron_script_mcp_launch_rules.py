@@ -67,7 +67,9 @@ def started(monkeypatch):
     names: list[str] = []
 
     class _Client:
-        def __init__(self, server_name: str, session_key: str = "") -> None:
+        def __init__(
+            self, server_name: str, session_key: str = "", answer_by: float | None = None
+        ) -> None:
             names.append(server_name)
 
         def call_tool(self, name: str, arguments: dict) -> str:
@@ -127,6 +129,39 @@ class TestUnlaunchableEntry:
         _write_servers(home["spec"], {"bare": "node"})
 
         assert _resolve_mcp_server("bare") is None
+
+    @pytest.mark.parametrize(
+        "args",
+        ["-y server", "", 8080, {"a": 1}, ["-y", 1]],
+        ids=["string", "empty-string", "number", "object", "non-string-item"],
+    )
+    def test_args_that_are_not_a_list_of_strings_are_refused_by_name(self, home, args):
+        _write_servers(home["spec"], {"half-args": {"command": "node", "args": args}})
+
+        with pytest.raises(
+            RuntimeError,
+            match="MCP server 'half-args' declares 'args' that is not a list of strings",
+        ):
+            _resolve_mcp_server("half-args")
+
+    def test_null_args_read_as_no_args(self, home):
+        _write_servers(home["spec"], {"nullargs": {"command": "node", "args": None}})
+
+        assert _resolve_mcp_server("nullargs") == (("node",), {})
+
+    def test_a_list_of_strings_or_no_args_resolves_as_before(self, home):
+        _write_servers(
+            home["spec"],
+            {
+                "listed": {"command": "node", "args": ["-y", "server"]},
+                "unlisted": {"command": "node"},
+                "emptied": {"command": "node", "args": []},
+            },
+        )
+
+        assert _resolve_mcp_server("listed") == (("node", "-y", "server"), {})
+        assert _resolve_mcp_server("unlisted") == (("node",), {})
+        assert _resolve_mcp_server("emptied") == (("node",), {})
 
 
 def test_env_placeholders_resolve_as_kiro_cli_resolves_them(home, monkeypatch):
@@ -361,6 +396,15 @@ class TestRemoteEntry:
         assert methods[:3] == ["initialize", "notifications/initialized", "tools/call"]
         posts = [r for r in handler.seen if r["method"] != "DELETE"]
         assert all(r["headers"]["Authorization"] == f"Bearer {TOKEN}" for r in posts)
+
+    def test_a_remote_call_is_not_held_to_a_local_server_s_answer_time(self, home, remote):
+        """``answer_by`` bounds a local server only; a remote one keeps its own bound."""
+        _, url = remote
+        _write_servers(home["spec"], {"remote": _remote_entry(url)})
+        servers = KeptMcpServers(answer_by=0.0)
+
+        assert servers.call_tool("remote", "echo", {"q": "hi"}) == 'echo {"q": "hi"}'
+        servers.close()
 
     def test_a_call_returns_when_answered_on_a_stream_the_server_keeps_open(self, home, remote):
         handler, url = remote

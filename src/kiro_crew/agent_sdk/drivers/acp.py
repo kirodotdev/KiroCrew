@@ -58,6 +58,7 @@ __all__ = [
     "context_provider_of",
     "crew_loads_spec_steering",
     "projected_session_mcp_servers",
+    "kas_session_spec",
     "spec_with_default_crew_servers",
     "spec_withholds_server_whole",
     "default_crew_servers_pass",
@@ -247,6 +248,7 @@ def build_acp_provider(
     disposable_work_dir: bool = False,
     side_read_only: bool = False,
     include_memory: bool = True,
+    clear_effort_overlay: bool = False,
 ) -> "AcpProvider":
     """Construct an ``AcpProvider`` from already-resolved session parameters.
 
@@ -305,6 +307,7 @@ def build_acp_provider(
         disposable_work_dir=disposable_work_dir,
         side_read_only=side_read_only,
         include_memory=include_memory,
+        clear_effort_overlay=clear_effort_overlay,
     )
 
 
@@ -423,6 +426,20 @@ def advertised_model_ids(entries: object) -> list[str]:
     from kiro_crew.acp.client import advertised_model_ids as _impl
 
     return _impl(entries)
+
+
+def pick_served_default(current: str, advertised: object) -> str:
+    """The served model a session on *current* must switch to, or ``""``.
+
+    Thin delegation to :func:`kiro_crew.acp.client.pick_served_default`, so the
+    Knowledge extraction pool (``knowledge/extraction_backend.py``) reaches it
+    through the SDK surface instead of importing the ACP layer (the
+    agent-sdk-boundary gate refuses a new edge). Function-local import for the
+    same reason as :func:`resolve_pin_spelling`.
+    """
+    from kiro_crew.acp.client import pick_served_default as _impl
+
+    return _impl(current, advertised)  # type: ignore[arg-type]
 
 
 def model_is_unusable(model_id: str, advertised: object) -> bool:
@@ -589,7 +606,8 @@ def backend_delivers_spec_servers(backend: str) -> bool:
 
     kiro-cli and KAS read the spec itself (``ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE``); a
     backend with a mirror (``providers.mirrors.has_mirror``) is handed them in its
-    ``session/new`` array. A broker-only backend runs only the pooled stubs. Asked here
+    ``session/new`` array. A broker-only backend (pi) runs the pooled stubs and, outside
+    crewmate sessions, only Crew's own control plane from the spec. Asked here
     so a caller above the boundary need not import the mirror registry.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SPEC_SERVERS_OFF_WIRE
@@ -739,6 +757,19 @@ def _with_default_crew_servers(agent: str, spec: dict[str, Any]) -> dict[str, An
 def spec_with_default_crew_servers(agent: str, spec: dict[str, Any]) -> dict[str, Any]:
     """*spec* with Crew's default servers added, for a read-only check; see :func:`_with_default_crew_servers`."""
     return _with_default_crew_servers(agent, spec)
+
+
+def kas_session_spec(agent: str, spec: dict[str, Any]) -> dict[str, Any]:
+    """*agent*'s user-level *spec* as a KAS spawn hands it to the session.
+
+    For a read-only check that must agree with the KAS spawn, such as whether the
+    session lists any tool. Never raises: see
+    :func:`kiro_crew.acp.default_crew_servers.session_spec_on`.
+    """
+    from kiro_crew.acp.default_crew_servers import session_spec_on
+    from kiro_crew.acp_backends import ACP_BACKEND_KAS
+
+    return session_spec_on(ACP_BACKEND_KAS, agent, spec)
 
 
 def default_crew_servers_pass() -> AbstractContextManager[None]:
@@ -1276,10 +1307,10 @@ def antigravity_cached_negative() -> bool:
 
 
 def antigravity_install_hint() -> str:
-    """The registry/version guidance shared with the spawn failure."""
-    from kiro_crew.acp.harness.antigravity import ANTIGRAVITY_INSTALL_HINT
+    """The install steps for this host's archive, with the verified-version rule."""
+    from kiro_crew.acp.harness.antigravity import antigravity_install_hint as _hint
 
-    return ANTIGRAVITY_INSTALL_HINT
+    return _hint()
 
 
 def self_served_cached_negative(backend: str) -> bool:
@@ -1320,23 +1351,44 @@ def self_served_wrong_version(backend: str) -> str:
     """The release *backend*'s binary would run, when it is not the one Crew verified.
 
     ``""`` when the binary does not resolve, when its release cannot be read, when it
-    is the verified one, and for every harness with no single verified release. Only
-    Copilot CLI has one (``COPILOT_VERIFIED_VERSION``): a session on any other release
-    is refused at the handshake, so an install row that only looked for the binary
-    would call a harness ready that refuses every chat. Read from the install's own
-    manifest, never by running it.
+    is the verified one, and for every harness with no verified release. Copilot CLI
+    has one release (``COPILOT_VERIFIED_VERSION``) and OpenCode one major line
+    (``OPENCODE_TESTED_RELEASE``): a session on any other is refused at the start, so
+    an install row that only looked for the binary would call a harness ready that
+    refuses every chat. Read from the install's own manifest, never by running it.
     """
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_COPILOT, COPILOT_VERIFIED_VERSION
+    from kiro_crew.agent_sdk.backends import (
+        ACP_BACKEND_COPILOT,
+        ACP_BACKEND_OPENCODE,
+        COPILOT_VERIFIED_VERSION,
+    )
 
-    if backend == ACP_BACKEND_COPILOT:
-        from kiro_crew.acp.client import _resolve_self_served_bin
-        from kiro_crew.acp.harness.copilot import copilot_installed_version
+    if backend not in (ACP_BACKEND_COPILOT, ACP_BACKEND_OPENCODE):
+        return ""
+    from kiro_crew.acp.client import _resolve_self_served_bin
 
-        binary, _searched_path = _resolve_self_served_bin(backend)
-        version = copilot_installed_version(binary) if binary else ""
-        if version and version != COPILOT_VERIFIED_VERSION:
-            return version
-    return ""
+    binary, _searched_path = _resolve_self_served_bin(backend)
+    if not binary:
+        return ""
+    if backend == ACP_BACKEND_OPENCODE:
+        from kiro_crew.acp.harness.opencode import opencode_wrong_major_version
+
+        return opencode_wrong_major_version(binary)
+    from kiro_crew.acp.harness.copilot import copilot_installed_version
+
+    version = copilot_installed_version(binary)
+    return version if version and version != COPILOT_VERIFIED_VERSION else ""
+
+
+def self_served_verified_release(backend: str) -> str:
+    """The release a wrong-version row of *backend* names as missing (Copilot or OpenCode)."""
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_OPENCODE, COPILOT_VERIFIED_VERSION
+
+    if backend == ACP_BACKEND_OPENCODE:
+        from kiro_crew.acp.harness.opencode import OPENCODE_TESTED_RELEASE
+
+        return OPENCODE_TESTED_RELEASE
+    return COPILOT_VERIFIED_VERSION
 
 
 def strands_wrong_version() -> str:

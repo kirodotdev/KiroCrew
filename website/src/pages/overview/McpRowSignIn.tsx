@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { KeyRound, ExternalLink, Loader2 } from 'lucide-react'
+import { Link } from 'react-router-dom'
 
+import { acpBackendName } from '../../api/acpBackend'
 import { api, type ConnectionMintState } from '../../api/client'
 import { queryClient } from '../../api/queryClient'
 import { i18nT } from '../../i18n/t'
-import type { McpKasChatSignIn, McpServer } from '../../types'
+import type { McpHarnessSignInUnused, McpKasChatSignIn, McpServer } from '../../types'
 import ErrorNotice from '../../components/ErrorNotice'
+import ShownLink from '../../components/ShownLink'
+import { settingsPath } from '../../components/settingsPath'
 import OAuthRelayAffordance, { isSafeOAuthUrl, type RelayStrings } from '../../components/OAuthRelayAffordance'
 import { OAUTH_ENDPOINT_ALLOWLIST_GUIDE_URL } from '../../utils/docsLink'
 import { useMcpHandoffHint, useMcpHandoffWouldLoseEdits } from '../connections/mcpStagedEditsContext'
@@ -101,6 +105,9 @@ type McpRowSignInProps = {
   /** The row's `kasChatSignIn`: chats run on KAS and do not use the sign-in this
    *  row holds or offers (#24693), so the row says where theirs comes from. */
   kasChatNote?: McpKasChatSignIn
+  /** The row's `harnessSignInUnused`: chats run on a harness that does not use
+   *  the sign-in this row holds or offers, so the row says so. */
+  harnessNote?: McpHarnessSignInUnused
 }
 
 /**
@@ -110,7 +117,7 @@ type McpRowSignInProps = {
  * is saved for KAS chats, but the one the row holds is kiro-cli's only. The control
  * itself is unchanged; the line only says where the sign-in a KAS chat uses happens.
  */
-export default function McpRowSignIn({ kasChatNote, ...props }: McpRowSignInProps) {
+export default function McpRowSignIn({ kasChatNote, harnessNote, ...props }: McpRowSignInProps) {
   // One wrapper, with the control always its first child, so a list refetch
   // that flips the line never remounts the control mid-sign-in.
   return (
@@ -123,7 +130,45 @@ export default function McpRowSignIn({ kasChatNote, ...props }: McpRowSignInProp
             : i18nT('pages.overview.mcpTab.sign_in_kas_chat_note')}
         </span>
       )}
+      {harnessNote && <HarnessSignInNote note={harnessNote} />}
     </span>
+  )
+}
+
+/**
+ * The line for a chat harness that does not use this row's sign-in: the row's
+ * Sign in runs on Kiro CLI and the grant it reads is Kiro CLI's or Kiro Agent's.
+ * It never says the chat has no tools: a sign-in made inside the harness itself
+ * may still work. Where the harness reaches MCP sign-in by Kiro Crew, the line
+ * also says turning it on gives those chats a sign-in that works, and links to it.
+ */
+function HarnessSignInNote({ note }: { note: McpHarnessSignInUnused }) {
+  const harness = acpBackendName({ id: note.backend })
+  return (
+    <span className="text-warn text-[12px]" data-testid="mcp-sign-in-harness-note">
+      {note.crewSignIn
+        ? i18nT('pages.overview.mcpTab.sign_in_harness_crew_note', { harness })
+        : i18nT('pages.overview.mcpTab.sign_in_harness_note', { harness })}
+      {note.crewSignIn && (
+        <>
+          {' '}
+          <CrewSignInSettingLink />
+        </>
+      )}
+    </span>
+  )
+}
+
+/** The link to the MCP sign-in by Kiro Crew switch under Settings → Developer →
+ *  Feature previews, highlighted on arrival. */
+export function CrewSignInSettingLink() {
+  return (
+    <Link
+      to={settingsPath({ tab: 'developer', sub: 'feature-previews', highlight: 'developer.mcp-sign-in-by-kiro-crew' })}
+      className="underline hover:text-accent transition-colors"
+    >
+      {i18nT('pages.connectionsPage.open_crew_sign_in_setting')}
+    </Link>
   )
 }
 
@@ -131,7 +176,7 @@ function McpRowSignInControl({
   target,
   serverName,
   again = false,
-}: Omit<McpRowSignInProps, 'kasChatNote'>) {
+}: Omit<McpRowSignInProps, 'kasChatNote' | 'harnessNote'>) {
   const [phase, setPhase] = useState<Phase>('idle')
   const [oauthUrl, setOauthUrl] = useState('')
   const [error, setError] = useState('')
@@ -324,6 +369,7 @@ function McpRowSignInControl({
         {i18nT('pages.overview.mcpTab.sign_in_authorize', { name: serverName })}
         <ExternalLink className="lucide-inline" size={13} aria-hidden="true" />
       </a>
+      <ShownLink url={oauthUrl} testId="mcp-row-sign-in-url" />
       <OAuthRelayAffordance serverName={serverName} strings={relayStrings()} onDeadEnd={onDeadEnd} />
       {/* The row's badge is the source of truth for success, not this component:
           after the relay delivers the code (or a local authorize completes) the

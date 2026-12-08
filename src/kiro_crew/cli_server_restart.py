@@ -34,9 +34,9 @@ from kiro_crew.cli_server_peer import (
     _owner_verified_secret_urlopen,
 )
 from kiro_crew.cli_server_stop import (
+    EXIT_HELD_OFF,
     _config_dir_owner,
     _force_stop_command,
-    _pid_exited,
     _refuse_desktop_supervised,
     _refuse_if_lock_held,
     _refuse_lock_holder,
@@ -45,6 +45,7 @@ from kiro_crew.cli_server_stop import (
     _stop,
     _terminal_safe_name,
     _verified_loopback_gateway_pids,
+    _wait_for_pids_exit,
 )
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.config.loader import config_dir, read_local_secret
@@ -69,41 +70,10 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 #: What :func:`_poll_until_serving` saw: the outcome, the child's exit status (for
-#: :data:`_POLL_EXITED`) and the whole seconds it waited (for :data:`_POLL_EXPIRED`;
-#: longer than the budget while a boot-time update apply ran).
+#: :data:`_POLL_EXITED`, and for :data:`_POLL_EXPIRED` after a Windows zero exit) and
+#: the whole seconds it waited (for :data:`_POLL_EXPIRED`; longer than the budget
+#: while a boot-time update apply ran).
 _PollResult = tuple[str, "int | None", int]
-
-
-def _wait_for_pids_exit(pids: list[int], timeout: float) -> list[int]:
-    """Block until every pid in *pids* is gone. Return the ones still alive.
-
-    An empty return means they all exited. :func:`_restart` uses this to keep a
-    replacement gateway from starting while the incumbent is still shutting down.
-
-    The incumbent holds an exclusive ``flock`` on ``<KIROCREW_HOME>/gateway.lock``
-    (see :mod:`kiro_crew.gateway_lock`) for its whole lifetime, and the release
-    happens only after ``asyncio.run(_gateway(...))`` returns — so the lock
-    outlives dashboard teardown, cron-scheduler stop, conversation-log flushes,
-    and MCP child reaping. The replacement's acquire is a single non-blocking
-    attempt that prints a refusal and exits 1, so spawning it too early leaves NO
-    gateway running at all. ``_stop`` waits at most 1s and reports nothing back,
-    which is why restart does its own bounded wait.
-
-    Pid reuse is possible but fails SAFE: the caller classifies the pids as
-    Kiro Crew gateways once, before the stop, and a pid recycled onto an unrelated
-    process only makes this wait time out. That produces a loud refusal, never a
-    premature "the incumbent is gone" all-clear. Re-classifying inside the loop
-    would invert that -- a recycled pid would read as "not a gateway" and let the
-    replacement spawn while the real incumbent still holds the lock.
-    """
-    if not pids:
-        return []
-    deadline = time.monotonic() + timeout
-    while True:
-        alive = [p for p in pids if not _pid_exited(p)]
-        if not alive or time.monotonic() >= deadline:
-            return alive
-        time.sleep(0.1)
 
 
 def _incumbent_from_lock_holder(port: int, *, shutdown_acknowledged: bool) -> list[int]:
@@ -210,6 +180,33 @@ def _own_console_script() -> str | None:
     if not path.is_file() or not os.access(path, os.X_OK):
         return None
     return str(path)
+
+
+def _launcher_in_current_tree(bin_path: str) -> str:
+    """*bin_path*, or the same-named launcher in the tree a restart now runs.
+
+    The replacement gateway outlives this CLI, and an agent's ``kirocrew`` (the crew
+    home's link, a run marker's launcher) names the tree its gateway runs, which an
+    update has since superseded: the installer's fixed ``crew-venv`` on a first update,
+    a versioned tree on later ones. Asks what the dashboard restart asks
+    (:func:`~kiro_crew.platform.wheel_engine.respawn_executable`). Unchanged for any
+    launcher outside the managed layout's trees and for a process those trees do not
+    serve, the retired in-data-home venv included.
+    """
+    if not platform_compat.IS_POSIX or not os.path.isabs(bin_path):
+        return bin_path
+    # deferred: only a restart needs the update engine, so every other CLI
+    # command keeps its import cost off its startup.
+    from kiro_crew.platform import wheel_engine
+
+    layout = wheel_engine.managed_venv_layout()
+    if not (
+        layout.is_managed_tree(Path(os.path.realpath(bin_path)).parent)
+        and layout.is_managed_tree(Path(sys.executable).parent)
+    ):
+        return bin_path
+    current = Path(wheel_engine.respawn_executable()).parent / Path(bin_path).name
+    return str(current) if current.is_file() and os.access(current, os.X_OK) else bin_path
 
 
 #: How much of a dead replacement's gateway.log a restart relays to the terminal.
@@ -372,6 +369,8 @@ def _spawn_detached_gateway(
     # Windows launcher shim exit at once, after the old gateway was stopped.
     bin_path = _own_console_script() or resolved_command_casing(shutil.which("kirocrew"))
     if bin_path:
+        bin_path = _launcher_in_current_tree(bin_path)
+    if bin_path:
         argv: list[str] = [bin_path, "gateway"]
     else:
         # Source-tree/editable-install fallback: run the module directly.
@@ -513,6 +512,9 @@ _READY_OK = "ready"
 
 _READY_DIED = "died"
 
+#: The replacement handed a verified desktop update to the installer helper.
+_READY_HANDED_OFF = "handed_off"
+
 
 _READY_TIMEOUT = "timeout"
 
@@ -520,7 +522,7 @@ _READY_TIMEOUT = "timeout"
 _READY_UNCONFIRMED = "unconfirmed"
 
 
-def _probe_gateway_ready(port: int, timeout: int = 3) -> int:
+def _probe_gateway_ready(port: int, timeout: int = 3, *, timed_out: int = 0) -> int:
     """HTTP status of ``GET /api/ready`` on the loopback gateway, ``0`` if unreachable.
 
     Same contract as :func:`kiro_crew.pod.runtime.health` (the status code, or
@@ -539,6 +541,12 @@ def _probe_gateway_ready(port: int, timeout: int = 3) -> int:
     is exactly the case this probe exists to survive: a wedged fork holding the
     port is the reason restart is being run at all, and it must produce a
     "not ready" verdict, never an uncaught traceback out of the CLI.
+
+    A probe that ran out of *timeout* returns *timed_out*: by
+    ``loopback_http.deadline_expired`` (a read timeout, or a connect timeout
+    inside ``URLError``) a gateway is listening and has not answered yet. The
+    default ``0`` keeps the restart callers reading it as unreachable;
+    ``kirocrew resume`` passes its own value, since ``0`` ends its wait at once.
     """
     url = f"http://{_CLI_LOOPBACK}:{port}/api/ready"
     try:
@@ -549,8 +557,12 @@ def _probe_gateway_ready(port: int, timeout: int = 3) -> int:
             return int(resp.status)
     except urllib.error.HTTPError as e:
         return int(e.code)
-    except (urllib.error.URLError, OSError, http.client.HTTPException):
-        return 0
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+        # Imported in-function: a module-scope import would surface on the
+        # ``cli_server`` star-import facade.
+        from kiro_crew.loopback_http import deadline_expired
+
+        return timed_out if deadline_expired(e) else 0
 
 
 def _replacement_is_serving(port: int, prior_pid: int | None) -> bool:
@@ -610,7 +622,8 @@ def _wait_gateway_ready(
     ``(_READY_DIED, exit_status)`` as soon as the child has exited, or, when the
     deadline passes with it still up, ``(_READY_UNCONFIRMED, None)`` if the last
     probe got a 200 that :func:`_replacement_is_serving` could not attribute to
-    the replacement and ``(_READY_TIMEOUT, None)`` otherwise.
+    the replacement and ``(_READY_TIMEOUT, None)`` otherwise. After a Windows zero
+    exit (below) those two carry ``0`` instead of ``None``.
 
     Two details earn their keep:
 
@@ -621,6 +634,9 @@ def _wait_gateway_ready(
       liveness probe because we are the child's parent, so it both detects the
       exit and yields the status the operator needs. (Same shape as ``pod``'s
       ``_wait_healthy`` bailing out on a dead unit instead of burning the wait.)
+      On Windows a zero status is not a death: a boot-time update apply re-execs,
+      and Windows ``os.execv`` ends the waited process with 0 while a successor
+      starts, so the wait keeps probing the port (:func:`_poll_until_serving`).
     * **A zero timeout still probes once.** The deadline is checked *after* the
       probe, so a collapsed timeout reports what is actually there instead of a
       reflexive failure.
@@ -654,14 +670,18 @@ def _wait_gateway_ready(
     )
     if outcome == _POLL_EXITED:
         return _READY_DIED, exit_status
+    if outcome == _POLL_HANDED_OFF:
+        return _READY_HANDED_OFF, None
     if outcome == _POLL_SERVED:
         return _READY_OK, None
-    return (_READY_UNCONFIRMED if answered else _READY_TIMEOUT), None
+    return (_READY_UNCONFIRMED if answered else _READY_TIMEOUT), exit_status
 
 
 #: Outcomes of :func:`_poll_until_serving`.
 _POLL_SERVED = "served"
 _POLL_EXITED = "exited"
+#: The replacement verified an update and handed its install to a helper.
+_POLL_HANDED_OFF = "handed_off"
 _POLL_EXPIRED = "expired"
 
 
@@ -679,7 +699,13 @@ def _poll_until_serving(
     then *serving* (``True`` ends it as :data:`_POLL_SERVED`). The deadline is
     checked only after that, so a zero *budget* still asks once. At the deadline
     *exited* is asked again, so a child that died during the last probe is not
-    reported as still running. One "still starting" line is printed on the first
+    reported as still running. On Windows a zero status is not an exit: Windows
+    implements ``os.execv`` by starting a successor and ending the caller with 0,
+    which is what a boot-time update apply's re-exec looks like, so the wait stops
+    asking *exited* and keeps probing until the deadline. POSIX ``execv`` keeps the
+    pid, and a non-zero status is a death on every platform. The cost: a Windows
+    replacement that exits 0 with no successor is reported at the deadline as not
+    ready rather than at once. One "still starting" line is printed on the first
     pass after :data:`_RESTART_READY_SOFT_CHECKPOINT` seconds while the deadline
     is still ahead.
 
@@ -691,15 +717,26 @@ def _poll_until_serving(
     waiters.
     """
     start = time.monotonic()
+    started_wall = update_next_start.wall_clock()
     deadline = start + budget
     checkpoint = start + _RESTART_READY_SOFT_CHECKPOINT
     checkpoint_printed = False
     applying_printed = False
+    exec_hands_off = platform_compat.IS_WINDOWS
+    exec_status: int | None = None
     while True:
         if exited is not None:
             status = exited()
             if status is not None:
-                return _POLL_EXITED, status, 0
+                if update_next_start.handed_off(apply_pid(), since=started_wall):
+                    # A Windows desktop install: the replacement handed the
+                    # installer to a helper and exited. The helper waits for
+                    # every process running from the install, this one included,
+                    # so this waiter must end rather than wait for the port.
+                    return _POLL_HANDED_OFF, None, 0
+                if status != 0 or not exec_hands_off:
+                    return _POLL_EXITED, status, 0
+                exited, exec_status = None, status
         if serving():
             return _POLL_SERVED, None, 0
         now = time.monotonic()
@@ -710,9 +747,17 @@ def _poll_until_serving(
             if exited is not None:
                 status = exited()
                 if status is not None:
-                    return _POLL_EXITED, status, 0
+                    if update_next_start.handed_off(apply_pid(), since=started_wall):
+                        return _POLL_HANDED_OFF, None, 0
+                    if status != 0 or not exec_hands_off:
+                        return _POLL_EXITED, status, 0
+                    exited, exec_status = None, status
             pid = apply_pid()
+            # By pid, or by a record written since this wait began: a replacement
+            # started through a launcher shim has a pid of its own.
             applying = update_next_start.applying_started(pid) if pid is not None else None
+            if applying is None:
+                applying = update_next_start.applying_started(None, since=started_wall)
             if applying is not None:
                 left = max(0.0, update_next_start.APPLY_BOUND_SECS - (time.time() - applying))
                 extended = now + left + extension
@@ -724,8 +769,15 @@ def _poll_until_serving(
                     time.sleep(_RESTART_READY_POLL_INTERVAL)
                     continue
             # The seconds waited: a slow last pass ends the wait past the deadline.
-            return _POLL_EXPIRED, None, int(now - start)
+            return _POLL_EXPIRED, exec_status, int(now - start)
         time.sleep(_RESTART_READY_POLL_INTERVAL)
+
+
+def _desktop_update_log() -> str:
+    from kiro_crew.config.paths import data_home
+    from kiro_crew.platform.desktop_installer_update import HELPER_LOG
+
+    return str(data_home() / HELPER_LOG)
 
 
 def _died_replacement_message(pid: int, exit_status: int | None, port: int) -> str:
@@ -972,6 +1024,29 @@ _RESTART_AUDIT_KIND = {
 }
 
 
+_now = time.time
+
+
+def _print_resume_hint(started: float, cli_port: int | None, port: int) -> None:
+    """Name ``kirocrew resume`` when this restart's stop recorded cut chats. Never resumes them.
+
+    Only a record written at or after *started* is this restart's: a crash, or a
+    restart with no gateway running, runs no graceful stop, and an older record
+    names another stop's chats. On a coarse-mtime filesystem that can drop a
+    real hint; on a local filesystem it cannot print a wrong one.
+    """
+    from kiro_crew.dashboard.restart_resume import last_stop_record
+
+    try:
+        record = last_stop_record()
+    except OSError:
+        return
+    if record is None or record[0] < started or not record[1]:
+        return
+    command = "kirocrew resume" if cli_port is None else f"kirocrew resume --port {port}"
+    print(f"   {len(record[1])} chat(s) were cut by the stop. To resume them, run: {command}")
+
+
 def _restart(cli_port: int | None = None) -> None:
     """Restart a running Kiro Crew gateway.
 
@@ -1012,12 +1087,18 @@ def _restart(cli_port: int | None = None) -> None:
     When ``cli_port is not None`` (user passed ``--port N``), branch (1) is
     bypassed: the systemd unit name is not bound to a specific port, so
     short-circuiting through it would target the wrong gateway.
+
+    After either path succeeds it names ``kirocrew resume`` when the
+    gateway's stop during this restart recorded cut chats (:func:`_print_resume_hint`).
+    It resumes nothing itself: a stop may have been the way to end those
+    turns, so resuming them is the operator's call.
     """
     from kiro_crew.cli_restart_headless import live_gateway_headless
     from kiro_crew.cli_restart_in_place import restart_in_place
     from kiro_crew.dashboard.headless import print_client_access
 
     port = resolve_client_port(cli_port)
+    started = _now()
     # Before either path signals or refuses anything: both stop the gateway's cron
     # runs, and the line stays true when a refusal below follows it.
     _print_running_cron_runs()
@@ -1041,6 +1122,7 @@ def _restart(cli_port: int | None = None) -> None:
                 print_client_access(port)
             else:
                 _print_token_url(port)
+            _print_resume_hint(started, cli_port, port)
             return
         if report.attempted or service_controller.is_service_active():
             # A managed unit was there and the restart did not take. An ATTEMPTED
@@ -1235,8 +1317,10 @@ def _restart(cli_port: int | None = None) -> None:
         try:
             _stop(cli_port)
             stop_returned = True
-        except SystemExit:
-            pass
+        except SystemExit as exc:
+            # A removal or a cutover held the stop off: nothing stopped, nothing to spawn.
+            if exc.code == EXIT_HELD_OFF:
+                raise
         wait_for_incumbents = True
         if not incumbents and stop_returned:
             # The stop returned while the argv filter named nobody to wait for:
@@ -1341,6 +1425,21 @@ def _restart(cli_port: int | None = None) -> None:
     # Report success only once the NEW gateway answers, and audit what happened.
     ready_timeout = _resolve_restart_ready_timeout()
     verdict, exit_status = _wait_gateway_ready(proc, port, prior_marker_pid, ready_timeout)
+    if verdict == _READY_HANDED_OFF:
+        sel().log_api_access(
+            caller="cli",
+            operation="gateway_restart",
+            outcome="allowed",
+            source="cli",
+            resources=f"port={port} via=fork pid={pid} handed_off=desktop_update",
+        )
+        print(
+            "⏳ The new gateway verified the armed update and handed it to the installer.\n"
+            f"   The gateway starts again on port {port} once the install finishes "
+            "(a few minutes).\n"
+            f"   Installer log: {_desktop_update_log()}"
+        )
+        return
     if verdict != _READY_OK:
         if verdict == _READY_DIED:
             reason = f"replacement_died exit={exit_status}"
@@ -1379,10 +1478,15 @@ def _restart(cli_port: int | None = None) -> None:
                 f"   To read its log, run: kirocrew logs -f"
             )
         else:
+            state = (
+                "It is still running but not"
+                if exit_status is None
+                else f"It exited with status {exit_status} to hand off to a new process, "
+                "which is not"
+            )
             print(
                 f"❌ Replacement gateway (pid {pid}) did not become ready within "
-                f"{ready_timeout}s. It is still running but not "
-                f"serving port {port}.\n"
+                f"{ready_timeout}s. {state} serving port {port}.\n"
                 f"   It may be slow to start or wedged during startup; nothing is "
                 f"serving {'the API' if headless else 'the dashboard'} yet.\n"
                 f"   To follow its startup, run: kirocrew logs -f"
@@ -1401,3 +1505,4 @@ def _restart(cli_port: int | None = None) -> None:
         print_client_access(port)
     else:
         _print_token_url(port)
+    _print_resume_hint(started, cli_port, port)

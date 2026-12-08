@@ -188,7 +188,9 @@ async def _resolve_dashboard_caller(
     """Vet the caller and resolve it to ``(slug, crew_name, slot)``.
 
     Through the SAME gate the publish route uses, so the dashboard surface inherits
-    every refusal that one earns: the internal-secret requirement, the app-caller
+    every refusal that one earns: the internal-secret requirement, the attested
+    session key (a declared ``X-Session-Key`` needs the Unix-socket peer check or a
+    verifying ``X-Session-Token``), the app-caller
     denial, the restricted-session block, the operator switch, and the rule that
     the crew comes from the session's own binding and never from the body.
 
@@ -338,9 +340,6 @@ def _folded_through(slot: str, unit: str) -> dict[str, int | None]:
 
     Every omission is deliberate and each is ``None`` rather than ``0``:
 
-    * ``radar`` is :data:`~kiro_crew.crew_log.projection.OWNER_SERVED_SLOT_PROJECTION`
-      -- its owner orders the slot's units itself and a generic read would serve part
-      of the record as the whole, so this route does not make one;
     * a caller with no slot, or whose slot has no live unit, has nothing to read the
       session folds against;
     * a fold whose read RAISES is logged and reported unread, because a catalog of
@@ -359,8 +358,6 @@ def _folded_through(slot: str, unit: str) -> dict[str, int | None]:
             logger.warning("dashboard types: session folds for %s are unreadable", unit)
     if slot:
         for name in projection.SLOT_PROJECTION_NAMES:
-            if name == projection.OWNER_SERVED_SLOT_PROJECTION:
-                continue
             try:
                 reached[name] = projection.read_slot_projection(slot, name).seq
             except Exception:

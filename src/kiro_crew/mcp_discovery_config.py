@@ -205,7 +205,8 @@ def _load_mcp_json_by_source(
         try:
             # JSONC-tolerant: Kiro itself reads these files with comments, so a
             # commented-out server must not drop every other server in the file.
-            data = loads_user_jsonc(safe_read_file(str(p)))
+            # canonical_gate: a stall off the loop cannot skip a readable file and drop its mutes.
+            data = loads_user_jsonc(safe_read_file(str(p), canonical_gate=True))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             # Bytes that are not UTF-8, or not JSON, are unusable: skip the file.
             # A UTF-16/UTF-32 file (a Windows redirect's default) fails one way or
@@ -220,8 +221,8 @@ def _load_mcp_json_by_source(
                 skipped.append((p, reason))
             continue
         except OSError as exc:
-            # PermissionError (subclass of OSError) is raised by
-            # safe_read_file when is_sensitive_path() blocks the read.
+            # PermissionError (subclass of OSError) is raised by safe_read_file
+            # when the sensitive-path gate refuses the read.
             logger.warning("Failed to load MCP config from %s: %s", p, exc)
             continue
         if not isinstance(data, dict):
@@ -646,14 +647,22 @@ def list_servers() -> list[McpServerInfo]:
         if cached is not None and cached.identity == identity:
             s.auth_challenge = cached.auth_challenge
             s.temp_refusals = [dict(r) for r in cached.temp_refusals]
-            # Crew custody is read live and is not part of the identity: once the
-            # flag is off or chats leave KAS, Crew's grant says nothing about the
-            # runtime's, so the row falls back to "Not verified" until a re-probe.
+            # Crew custody (the bridge's routing) and Crew's grant are read live, not
+            # part of the identity, so a deleted grant or a card taking the server
+            # over shows at once; once custody ends the row reads "Not verified"
+            # until a re-probe.
             from kiro_crew.connections import crew_oauth  # circular: crew_oauth reads list_servers
+            from kiro_crew.connections.oauth_clients import provider_for_server
 
-            if not cached.auth_crew_held or crew_oauth.manages(s.name):
+            if not cached.auth_crew_held:
                 s.auth_grant_present = cached.auth_grant_present
-                s.auth_crew_held = cached.auth_crew_held
+            elif key := crew_oauth.routed_slug(
+                s.name,
+                {"url": s.url, "headers": s.headers, "type": s.declared_type},
+                provider_for_server,
+            ):
+                s.auth_crew_held = True
+                s.auth_grant_present = crew_oauth.holds_grant(key)
         # A registry pointer never has a probe result of its own, so without this
         # it reads "unknown" until the first probe pass -- the same row the probe
         # reports, stated without waiting for one. See ``probe_server``.

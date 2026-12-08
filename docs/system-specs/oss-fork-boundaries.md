@@ -142,6 +142,14 @@ files whose job is to DETECT internal hosts, each with a reason and the exact
 digests that file may contain; any other denied host in the same file still
 fails the build.
 
+### The local home-folder check is not the gate either
+
+`scripts/check_home_folder_names.py` runs in the kirocrew-prepare-pr floor, never in
+CI. On a change's added lines it refuses one shape, a home folder named after a
+person, so a contributor hears about that shape before pushing. It reads nothing of
+the private ruleset, and its pass says nothing about the gate's verdict. It matches a
+shape rather than words, so the rule above against wordlists in `scripts/` holds.
+
 ### Three ways a scan passes without scanning
 
 The gate is built so that none of these can happen, and a change to it must keep

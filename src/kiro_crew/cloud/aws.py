@@ -229,6 +229,11 @@ class AWSError(Exception):
     Carries the failing ``action`` label and, when the failure is an
     authorization error, the ``missing_action`` the user must be granted so the
     caller can render a precise remediation hint (mirrors deploy-web).
+
+    ``summary`` is the plain sentence alone (the remedy, no AWS text, so no
+    account id or role ARN) and ``detail`` AWS's own text, whole, for a surface
+    that shows the sentence and folds the text under it. Both are "" when the
+    failure has no plain cause; the message is then all there is.
     """
 
     def __init__(
@@ -239,12 +244,16 @@ class AWSError(Exception):
         missing_action: Optional[str] = None,
         returncode: int = 1,
         stderr: str = "",
+        summary: str = "",
+        detail: str = "",
     ) -> None:
         super().__init__(message)
         self.action = action
         self.missing_action = missing_action
         self.returncode = returncode
         self.stderr = stderr
+        self.summary = summary
+        self.detail = detail
 
 
 def _build_argv(args: list[str], profile: str, region: str) -> list[str]:
@@ -321,7 +330,7 @@ def run_aws(
     on Ctrl+C — otherwise a long ``cloudformation deploy`` (up to 1800s) would be
     orphaned when the interrupt hits the main thread rather than this one.
 
-    NB: the sandbox scrubs ``AWS_SECRET*``/``AWS_SESSION*`` from the child env
+    NB: the sandbox scrubs the AWS key variables from the child env
     (deliberate credential-isolation floor, applied in all modes), so
     **env-var-only credentials are not supported** — auth must come from a
     profile / ``~/.aws`` (``aws configure`` or ``aws configure sso``).
@@ -357,7 +366,7 @@ def run_aws(
                 **UTF8_TEXT,
                 # The CLI runs ``credential_process`` by name on its OWN PATH,
                 # which a GUI-launched gateway leaves minimal. The sandbox's
-                # AWS_SECRET*/AWS_SESSION* scrub still applies: the wrapped argv
+                # scrub of the AWS key variables still applies: the wrapped argv
                 # runs it inside the child, on whatever env it is handed.
                 # aws-cli v1 is Python: the gateway's PYTHONPATH/PYTHONHOME
                 # would make it import the gateway's packages instead.
@@ -410,7 +419,7 @@ def run_aws(
 def env_credentials_hint() -> str:
     """A hint when the user relies on env-var creds the sandbox scrubs.
 
-    The sandbox strips ``AWS_SECRET*``/``AWS_SESSION*`` from every child env
+    The sandbox strips the AWS key variables from every child env
     (its credential-isolation floor — never weakened per-callsite), so
     env-var-only auth cannot work through the launcher. Detect that setup and
     say so explicitly instead of a generic "could not resolve credentials".
@@ -498,21 +507,27 @@ def checked(
     rc, out, err = run_aws(args, profile, region, timeout=timeout, **run_extra)
     if rc != 0:
         missing = map_missing_action(err)
-        # The remedy leads: the dashboard keeps a launch error's first 400
-        # characters, which a raw denial (role and resource ARNs) can fill.
+        # The remedy leads the message and stands alone as ``summary``: the
+        # dashboard shows that, and folds the raw denial (role and resource ARNs).
         cause = err.strip()[:400]
+        summary = ""
         if missing:
-            cause = f"grant `{missing}` (see `kirocrew cloud iam-policy`) and retry — {cause}"
+            summary = (
+                f"{action} failed: grant `{missing}` (see `kirocrew cloud iam-policy`) and retry"
+            )
         elif is_access_denied(err):
-            cause = (
-                f"add the missing permission (see `kirocrew cloud iam-policy`) and retry — {cause}"
+            summary = (
+                f"{action} failed: add the missing permission (see `kirocrew cloud iam-policy`) "
+                "and retry"
             )
         raise AWSError(
-            f"{action} failed: {cause}",
+            f"{summary} — {cause}" if summary else f"{action} failed: {cause}",
             action=action,
             missing_action=missing,
             returncode=rc,
             stderr=err,
+            summary=summary,
+            detail=err.strip() if summary else "",
         )
     return out
 

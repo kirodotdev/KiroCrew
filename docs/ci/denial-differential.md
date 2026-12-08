@@ -34,6 +34,17 @@ once as it exists at the head ref — and diffs the two verdicts:
 A loosening does not fail, because loosening is what a revert or a
 false-positive fix looks like.
 
+In CI the base ref is the head's **fork point**: the merge-base of the head and
+the base branch as the job's checkout fetched it. The pull request's `base.sha`
+can sit before or after that commit, and every base commit in between would read
+as this pull request's change. The corpus is read at that branch's tip instead:
+each row's verdict still compares only the fork point and the head, so reading
+the tip's rows charges no base commit to this pull request, and the tip holds
+every row the base has added. Both scope lanes' adjudication legs classify at the same fork point, and
+all three lanes fall back to `base.sha` when the checkout has no such branch. A
+branch that still carries commits the base has since squash-merged is charged
+with them until it is rebased.
+
 ### "Refused" means the whole composite, not just the rule catalog
 
 A shell command at `hooks.on_tool_call` is refused by three checks, and this gate

@@ -90,11 +90,13 @@ from kiro_crew.apps.manager import (
     refresh_app_config_keys,
     register_external_app,
     resolve_mcp_backend_url,
+    revoke_agent_tools,
     trust_grant_removal_blocked,
     uninstall_app,
     update_app,
 )
 from kiro_crew.apps.manifest import Dependencies, PlatformConfig, app_endpoint_allowed
+from kiro_crew.apps.manifest_agent_tools import MAX_AGENT_TOOLS_PER_APP  # noqa: F401
 from kiro_crew.apps.market_source import LISTING_REF_RE  # noqa: F401
 from kiro_crew.apps.marketplace_install import (  # noqa: F401
     MarketInstallError,
@@ -164,13 +166,14 @@ from kiro_crew.apps.registry import (
 from kiro_crew.apps.registry_pipeline.checkout import _HOOKS_NEUTRALIZER_ARGV
 from kiro_crew.apps.registry_pipeline.git_targets import _lfs_endpoint_pin_argv
 from kiro_crew.apps.registry_pipeline.subprocess_env import (
-    _git_network_env,
+    _git_network_step_env,
     _proxy_env_has_credentials,
 )
 from kiro_crew.apps.routes_art import handle_app_art_file, handle_blob_proxy
 from kiro_crew.apps.routes_bot_grants import handle_bot_grants
 from kiro_crew.apps.routes_enable import handle_disable_app, handle_enable_app, handle_open_app
 from kiro_crew.apps.routes_install import (
+    apply_app_update,
     handle_install_app,
     handle_register_external,
     handle_update_app,
@@ -187,6 +190,7 @@ from kiro_crew.apps.routes_market_install import register_market_install_routes
 from kiro_crew.apps.routes_market_registry import register_market_registry_routes
 from kiro_crew.apps.routes_proxy import handle_app_api_proxy
 from kiro_crew.apps.routes_registry import (
+    handle_app_store_search,
     handle_registries,
     handle_registries_refresh,
     handle_registry,
@@ -225,6 +229,7 @@ from kiro_crew.pinned_fs import (
     open_in_pinned_parent,
     supports_pinned_walk,
 )
+from kiro_crew.platform import redact_via_context  # noqa: F401
 from kiro_crew.publish_governance import DEPLOY_WEB_PROVIDER_ID, publish_denied_reason
 from kiro_crew.sandbox import (
     app_backend_secret_mask_targets,
@@ -274,6 +279,7 @@ def register_app_routes(app: web.Application) -> None:
     # `registry` implicit ownership of /api/apps/registry/* -- see the
     # handler's docstring.
     app.router.add_post("/api/app-store/refresh", handle_registry_refresh)
+    app.router.add_get("/api/app-store/search", handle_app_store_search)
     app.router.add_post("/api/apps/registry/install", handle_registry_install)
     app.router.add_post("/api/apps/registry/install-stream", handle_registry_install_stream)
     app.router.add_post("/api/apps/install", handle_install_app)
@@ -298,10 +304,22 @@ def register_app_routes(app: web.Application) -> None:
     app.router.add_put("/api/apps/{name}/bot-grants", handle_bot_grants)
     # An app's calls to its approved Kiro operations (`permissions.kiroOperations`).
     register_kiro_call_routes(app)
+    # An app's delete of an artifact its own token created.
+    from kiro_crew.apps.own_artifacts_routes import register_own_artifact_routes
+
+    register_own_artifact_routes(app)
     # The owner's edits of the pages the app's own agent may browse.
     from kiro_crew.apps.browser_sites_routes import register_browser_sites_routes
 
     register_browser_sites_routes(app)
+    # The owner turning off one watch recipe's run-by-itself yes.
+    from kiro_crew.apps.browser_recipes_routes import register_browser_recipes_routes
+
+    register_browser_recipes_routes(app)
+    # The owner's read and save of the ceiling files an app declares (``ownerCeilings``).
+    from kiro_crew.apps.owner_ceilings_routes import register_owner_ceiling_routes
+
+    register_owner_ceiling_routes(app)
     app.router.add_delete("/api/apps/{name}/migrate-cleanup", handle_migrate_cleanup)
     app.router.add_get("/apps/{name}/ui/{path:.*}", handle_app_ui_file)
     app.router.add_get("/apps/{name}/art/{path:.*}", handle_app_art_file)
@@ -359,13 +377,9 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
-    from kiro_crew.apps.bot_grant_store import (  # noqa: F401
-        MAX_BOT_GRANTS,
-    )
-    from kiro_crew.apps.bot_grants import (  # noqa: F401
-        app_granted_bots,
-        set_app_granted_bots,
-    )
+    from kiro_crew.apps import permissions_waiting_note  # noqa: F401
+    from kiro_crew.apps.bot_grant_store import MAX_BOT_GRANTS  # noqa: F401
+    from kiro_crew.apps.bot_grants import app_granted_bots, set_app_granted_bots  # noqa: F401
     from kiro_crew.apps.bridges import (  # noqa: F401
         _prune_stale_app_resources,
         _registration_source,
@@ -377,9 +391,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         call_kiro_operation,
         parse_json_body,
     )
-    from kiro_crew.apps.kiro_operations import (  # noqa: F401
-        MAX_KIRO_OPERATIONS,
-    )
+    from kiro_crew.apps.kiro_operations import MAX_KIRO_OPERATIONS  # noqa: F401
     from kiro_crew.apps.market_registries import (  # noqa: F401
         MAX_ADDED,
         NEEDS_SIGN_IN,
@@ -398,12 +410,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         sign_in_view,
         write_added_ids,
     )
-    from kiro_crew.apps.point_grants import (  # noqa: F401
-        point_grant_families,
-    )
-    from kiro_crew.apps.registry_pipeline.checkout import (  # noqa: F401
-        _mkdtemp_settled,
-    )
+    from kiro_crew.apps.point_grants import point_grant_families  # noqa: F401
+    from kiro_crew.apps.registry_pipeline.checkout import _mkdtemp_settled  # noqa: F401
     from kiro_crew.apps.routes_art import (  # noqa: F401
         _BLOB_FETCH_SEMAPHORE,
         _BLOB_FETCH_TIMEOUT,
@@ -418,25 +426,28 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _read_declared_art,
         _touch_served_blob,
     )
-    from kiro_crew.apps.routes_bot_grants import (  # noqa: F401
-        _not_installed,
-        _view,
-    )
+    from kiro_crew.apps.routes_bot_grants import _not_installed, _view  # noqa: F401
     from kiro_crew.apps.routes_enable import (  # noqa: F401
         _APP_STATE_BOOT,
         _APP_STATE_SEQ_LOCK,
         _BUILTIN_SERVICE_APPS,
         _OPEN_COMMAND_DESKTOP_ENV_KEYS,
+        MAX_AGENT_TOOLS_REVOKE,
         _announce_app_state,
         _app_state_last_seq,
         _end_turned_off_app_views,
         _next_app_state_seq,
         _notify_builtin_service,
+        _revoke_agent_tools,
         _sync_builtin_config,
     )
     from kiro_crew.apps.routes_install import (  # noqa: F401
+        _locked_preflight,
         _resync_app_crons_after_update,
+        _startup_refusal_body,
         _update_app,
+        _update_from_path,
+        _update_from_registry,
     )
     from kiro_crew.apps.routes_kiro import (  # noqa: F401
         _KIRO_READ_CHUNK,
@@ -449,6 +460,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.apps.routes_lifecycle import (  # noqa: F401
         _announce_app_ui_changed,
+        _announce_app_ui_changed_to,
         _app_may_enable_after_install,
         _app_may_run_after_install,
         _awaits_consent,
@@ -457,6 +469,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _client_install_manifest,
         _deregister_app_off_loop,
         _note_on_enable_failed_after_update,
+        _note_on_enable_failed_after_update_to,
         _prune_dropped_resources,
         _read_app_record,
         _redact_warning,
@@ -464,6 +477,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _register_app_off_loop,
         _reinstall_from_registry,
         _rerun_on_enable_after_update,
+        _rerun_on_enable_after_update_to,
         _restore_app_after_failed_update,
         _run_on_enable_script,
         _start_backend_after_install,
@@ -547,14 +561,26 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         invalidate_app_secret_cache,
     )
     from kiro_crew.apps.routes_registry import (  # noqa: F401
+        _STORE_SEARCH_DEFAULT,
+        _STORE_SEARCH_FIELDS,
+        _STORE_SEARCH_MAX,
+        _STORE_SEARCH_TEXT_MAX,
+        _STORE_SEARCH_USE_CASES_MAX,
         _announce_app_updates,
+        _clip_store_value,
         _derive_registry_name,
+        _discover_shows,
         _held_mcp_servers,
+        _hidden_builtin_names,
         _reach_bot_chats,
         _reach_open_chats,
         _registry_fetch_failures,
         _resolve_app_update_notes,
+        _store_row_words,
+        _store_search_words,
         _write_registries_config,
+        agent_tools_consent,
+        search_store_rows,
     )
     from kiro_crew.apps.routes_static import (  # noqa: F401
         _ALLOWED_EXTENSIONS,

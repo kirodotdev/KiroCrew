@@ -159,6 +159,31 @@ async def test_turn_gate_picks_up_admission_enabled_by_config(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_a_store_that_did_not_open_is_retried_with_the_limits_unchanged(
+    tmp_path, monkeypatch
+):
+    limits = _limits()
+    storeless = ag.AdmissionService(None, limits=limits, slices=SliceManager())
+    store = WorkStore(TaskStore(tmp_path / "retry.db").open())
+    opened: list[WorkStore | None] = [None, store]
+    monkeypatch.setattr(ag, "_load_limits", lambda: limits)
+    monkeypatch.setattr(ag, "_open_default_store", lambda: opened.pop(0))
+    monkeypatch.setattr(ag, "_start_ticker", lambda service: None)
+    monkeypatch.setattr(ag, "_SERVICE_LOOP", asyncio.get_running_loop())
+    ag.install_service(storeless)
+    try:
+        monkeypatch.setattr(ag, "_last_config_at", -1e9)
+        assert await ag.current_service() is storeless
+        monkeypatch.setattr(ag, "_last_config_at", -1e9)
+        reopened = await ag.current_service()
+        assert reopened is not storeless and reopened._store is store
+        assert reopened._slices is storeless._slices
+    finally:
+        ag.install_service(None)
+        store.tasks.close()
+
+
+@pytest.mark.asyncio
 async def test_turn_gate_without_a_gateway_service_stays_off(monkeypatch):
     monkeypatch.setattr(ag, "_SERVICE", None)
     assert await turn_gate.admission_on() is False

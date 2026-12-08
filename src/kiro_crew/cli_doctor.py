@@ -158,6 +158,7 @@ from kiro_crew.config.loader import (  # noqa: F401
     CRED_DISCORD_BOT_TOKEN,
     config_dir,
     env_path,
+    inject_kiro_cli_api_key,
     normalize_agent_model,
     resolve_agent_bindings,
     resolve_effective_model,
@@ -554,7 +555,35 @@ def _selected_roles_run_codex(cfg: KiroCrewConfig) -> bool:
 _KIRO_VERSION_TIMEOUT_SECS = 5
 
 
-def _kiro_cli_version_row(kiro: str, issues: list[str], *, required: bool) -> str:
+def _kiro_cli_tested_range_rows(ver: str, *, relay_kas: bool) -> str:
+    """What follows the version *ver* on the ``kiro-cli`` row, ``""`` when it does not parse.
+
+    The tested range, then on the KAS relay route (*relay_kas*) the engine that
+    kiro-cli unpacked for it, then the notice a new chat shows when *ver* is
+    outside the range. Never an issue: sessions still start on such a release.
+    """
+    from kiro_crew.agent_sdk import kiro_cli_release
+    from kiro_crew.mcp_hot_reload import parse_kiro_cli_version
+
+    version = parse_kiro_cli_version(ver)
+    if version is None:
+        return ""
+    rows = f" (tested range {kiro_cli_release.kiro_cli_tested_range_label()})"
+    if relay_kas:
+        engine = kiro_cli_release.kas_relay_engine_version(version)
+        shown = ".".join(str(part) for part in engine) if engine else "version not read"
+        rows += f"\n               KAS engine: {shown} (unpacked by this kiro-cli for its relay)"
+    notice = kiro_cli_release.kiro_cli_untested_version_notice(
+        ".".join(str(part) for part in version)
+    )
+    if notice:
+        rows += f"\n               ⚠  {notice}"
+    return rows
+
+
+def _kiro_cli_version_row(
+    kiro: str, issues: list[str], *, required: bool, relay_kas: bool = False
+) -> str:
     """The Connectivity ``kiro-cli`` row: the version ``kiro --version`` prints.
 
     A binary that hangs past the timeout or cannot be launched (a dangling
@@ -562,6 +591,7 @@ def _kiro_cli_version_row(kiro: str, issues: list[str], *, required: bool) -> st
     rows after it and its summary. That failure is an issue when *required*
     (a selected route starts sessions through this launcher) and a warning
     otherwise. A non-zero exit stays the warning row it has always been.
+    A version that answers is followed by :func:`_kiro_cli_tested_range_rows`.
     """
     failure = ""
     try:
@@ -587,7 +617,7 @@ def _kiro_cli_version_row(kiro: str, issues: list[str], *, required: bool) -> st
         return f"  kiro-cli:    ⚠  {failure} (optional backend)"
     if result.returncode == 0:
         ver = result.stdout.strip() or result.stderr.strip()
-        return f"  kiro-cli:    ✅ {ver}"
+        return f"  kiro-cli:    ✅ {ver}{_kiro_cli_tested_range_rows(ver, relay_kas=relay_kas)}"
     return "  kiro-cli:    ⚠  exits with error (optional backend)"
 
 
@@ -683,6 +713,11 @@ def _doctor(
         )
         if result.skipped:
             print(f"     skipped (not found): {', '.join(result.skipped)}")
+        refused_chat_log = diagnostics.refused_chat_log_override()
+        if refused_chat_log is not None:
+            print(f"     left out: KIRO_CHAT_LOG_FILE ({refused_chat_log}) is a sensitive path")
+        if result.login_residuals:
+            print(f"  ⚠️  {diagnostics.diagnostics_login.residual_warning(result.login_residuals)}")
         issue_url = diagnostics.terminal_issue_url(result)
         if issue_url:
             print("\n  Open a GitHub issue (then drag the zip in):")
@@ -701,6 +736,7 @@ def _doctor(
         mcp,
         render,
         resources,
+        scratch,
         services,
         workload,
     )
@@ -915,8 +951,10 @@ def _doctor(
     mcp._doctor_strict_identity(cfg)
     mcp._doctor_mcp_gateway_daemon(issues)
     mcp._doctor_mcp_share_refused(cfg, issues)
+    mcp._doctor_dropped_mcp_servers(issues)
     mcp._doctor_unresolved_mcp_refs()
     mcp._doctor_authored_agent_mcp_refs(cfg)
+    mcp._doctor_fork_edition_refs(cfg)
     mcp._doctor_template_mcp_additions()
     mcp._doctor_backend_ability_cards(cfg)
     mcp._doctor_selected_backend_projection(cfg)
@@ -959,6 +997,12 @@ def _doctor(
 
     # ── Runtime tmpfs headroom (sandbox mount-source roots; Linux only) ──
     resources._doctor_runtime_tmpfs(issues)
+
+    # ── Ownerless scratch folders the sweep keeps (silent unless one is on disk) ──
+    # Ahead of Temp directories, which always opens with its header: the rows printed
+    # after the installer residue section have no header of their own, so a section
+    # placed there would read as their heading.
+    scratch._doctor_unowned_scratch()
 
     # ── Temp directory in use (filesystem / tmpfs-no-swap / age-cleaned; advisory) ──
     resources._doctor_temp_directories(issues)
@@ -1070,6 +1114,7 @@ def _doctor(
 
     # ── Vector Memory (in-process embeddings) ──
     features._doctor_vector_memory(issues)
+    features._doctor_memory_index(cfg)
 
     # ── Speech-to-Text (optional) ──
     features._doctor_speech_to_text(cfg, issues)
@@ -1125,7 +1170,7 @@ def _doctor(
         # Relay KAS enters through the launcher unless Crew's vault names a
         # sibling chat binary for it (``relay_entry``).
         launcher_role = kiro_role or (relay_kas_role and relay_entry is None)
-        print(_kiro_cli_version_row(kiro, issues, required=launcher_role))
+        print(_kiro_cli_version_row(kiro, issues, required=launcher_role, relay_kas=relay_kas_role))
     else:
         print("  kiro-cli:    ⏭  skipped (not installed)")
     # The launcher answers ``--version`` itself; this row asks the chat binary

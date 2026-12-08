@@ -32,6 +32,7 @@ from kiro_crew.apps.manager_records import (
     InstalledRecordShapeError,
     _approved_grants_row,
     _is_sidecar_entry,
+    _manifest_reader,
     _read_installed,
     _recorded_app_names,
     _write_installed,
@@ -219,11 +220,15 @@ def app_command_agent_refusal(owner: str, agent: str) -> str | None:
     if registration == "unverifiable":
         return f"{app} can't run: {others[0]}"
     if registration == "ambiguous":
+        from kiro_crew.apps import bridges  # bridges imports this module
+        from kiro_crew.dashboard.side_readonly_spec import _home_relative
+
+        folder = _home_relative(bridges._kiro_agents_dir())
         where = ", ".join(others) if others else f'the other agent named "{agent}"'
         return (
-            f'{app} can\'t run: another agent in ~/.kiro/agents is also named "{agent}", '
+            f'{app} can\'t run: another agent in {folder} is also named "{agent}", '
             f"so {app}'s agent can't be told apart from it. Rename or remove {where} "
-            "in ~/.kiro/agents, then run the command again from the command palette."
+            f"in {folder}, then run the command again from the command palette."
         )
     if registration != "ok":
         return (
@@ -439,13 +444,27 @@ def missing_agent_reason(agent: str, *, member: str = "") -> str:
     )
 
 
-def list_apps() -> list[dict[str, Any]]:
-    """Return metadata for all installed apps."""
+def list_apps(*, grant_rows: bool = True) -> list[dict[str, Any]]:
+    """Return metadata for all installed apps.
+
+    ``grant_rows=False`` leaves out the per-family grant rows, for a caller that reads
+    only ``name``, ``enabled`` and ``manifest`` (the hook reconcile tick). The listing's
+    own record and manifest reads, the containment check and ``_approved_grants_row`` stay.
+    """
     # Deferred: frame_sources stays off an MCP server's pre-list import budget.
+    from kiro_crew.apps.agent_tool_grants import agent_tools_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.app_workflows import workflows_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.aws_cli_operations import aws_cli_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.browser_recipes import browser_recipes_grant_row  # noqa: PLC0415
     from kiro_crew.apps.browser_sdk import browser_grant_row  # noqa: PLC0415
     from kiro_crew.apps.browser_sites import browser_sites_grant_row  # noqa: PLC0415
     from kiro_crew.apps.frame_sources import frame_sources_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.github_cli_commands import github_cli_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.host_data_grants import host_data_grant_row  # noqa: PLC0415
     from kiro_crew.apps.kiro_operations import kiro_operations_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.slack_grant import slack_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.unattended_grant import unattended_grant_row  # noqa: PLC0415
 
     root = apps_dir()
     names = _recorded_app_names(root)
@@ -455,8 +474,10 @@ def list_apps() -> list[dict[str, Any]]:
     adoption_markers = _adoption_rows_context()
     result: list[dict[str, Any]] = []
     for entry in (root / name for name in names):
+        # The record's consent check and the row share one read of the manifest.
+        read_manifest = _manifest_reader(entry.name)
         try:
-            meta = _read_installed(entry.name)
+            meta = _read_installed(entry.name, manifest=read_manifest)
         except InstalledRecordShapeError as exc:
             # One damaged record must not take the whole listing down; it is left
             # on disk untouched and named in the log.
@@ -464,12 +485,10 @@ def list_apps() -> list[dict[str, Any]]:
             continue
         if not meta:
             continue
-        # Also load manifest for full info
-        manifest_path = entry / APP_MANIFEST_FILENAME
+        manifest = read_manifest()
         manifest_data: dict[str, Any] = {}
-        if manifest_path.is_file():
+        if manifest is not None:
             try:
-                manifest = AppManifest.from_json_file(manifest_path)
                 # A command may only name one of this app's own agents. Re-checked here,
                 # against the files, because a self-managed app's app.json never passes
                 # through install-time validation.
@@ -501,20 +520,34 @@ def list_apps() -> list[dict[str, Any]]:
         app_info: dict[str, Any] = {
             **meta.to_row_dict(),
             **_approved_grants_row(entry.name),
-            **link_preview_grant_row(entry.name, manifest_data),
-            **message_action_grant_row(entry.name, manifest_data),
-            **link_open_grant_row(entry.name, manifest_data),
-            **composer_action_grant_row(entry.name, manifest_data),
-            **selection_action_grant_row(entry.name, manifest_data),
-            **worker_auto_approve_grant_row(entry.name, manifest_data),
-            **user_session_reach_grant_row(entry.name, manifest_data),
-            **desktop_capabilities_grant_row(entry.name, manifest_data),
-            **frame_sources_grant_row(entry.name, manifest_data),
-            **browser_sites_grant_row(entry.name, manifest_data),
-            **kiro_operations_grant_row(entry.name, manifest_data),
-            **browser_grant_row(entry.name, manifest_data),
-            "manifest": manifest_data,
         }
+        if grant_rows:
+            app_info.update(
+                {
+                    **link_preview_grant_row(entry.name, manifest_data),
+                    **message_action_grant_row(entry.name, manifest_data),
+                    **link_open_grant_row(entry.name, manifest_data),
+                    **composer_action_grant_row(entry.name, manifest_data),
+                    **selection_action_grant_row(entry.name, manifest_data),
+                    **worker_auto_approve_grant_row(entry.name, manifest_data),
+                    **user_session_reach_grant_row(entry.name, manifest_data),
+                    **desktop_capabilities_grant_row(entry.name, manifest_data),
+                    **frame_sources_grant_row(entry.name, manifest_data),
+                    **browser_sites_grant_row(entry.name, manifest_data),
+                    **kiro_operations_grant_row(entry.name, manifest_data),
+                    **members_grant_row(entry.name, manifest_data),
+                    **unattended_grant_row(entry.name, manifest_data),
+                    **slack_grant_row(entry.name, manifest_data),
+                    **agent_tools_grant_row(entry.name, manifest_data),
+                    **github_cli_grant_row(entry.name, manifest_data),
+                    **aws_cli_grant_row(entry.name, manifest_data),
+                    **workflows_grant_row(entry.name, manifest_data),
+                    **host_data_grant_row(entry.name, manifest_data),
+                    **browser_grant_row(entry.name, manifest_data),
+                    **browser_recipes_grant_row(entry.name, manifest_data),
+                }
+            )
+        app_info["manifest"] = manifest_data
         # Include migratedTo if non-empty
         if meta.migratedTo:
             app_info["migratedTo"] = meta.migratedTo
@@ -531,19 +564,29 @@ def list_apps() -> list[dict[str, Any]]:
 def get_app(name: str) -> dict[str, Any] | None:
     """Return full metadata for a single installed app, or None."""
     # Deferred: frame_sources stays off an MCP server's pre-list import budget.
+    from kiro_crew.apps.agent_tool_grants import agent_tools_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.app_workflows import workflows_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.aws_cli_operations import aws_cli_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.browser_recipes import browser_recipes_grant_row  # noqa: PLC0415
     from kiro_crew.apps.browser_sdk import browser_grant_row  # noqa: PLC0415
     from kiro_crew.apps.browser_sites import browser_sites_grant_row  # noqa: PLC0415
     from kiro_crew.apps.frame_sources import frame_sources_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.github_cli_commands import github_cli_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.host_data_grants import host_data_grant_row  # noqa: PLC0415
     from kiro_crew.apps.kiro_operations import kiro_operations_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.slack_grant import slack_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.unattended_grant import unattended_grant_row  # noqa: PLC0415
 
-    meta = _read_installed(name)
+    # The record's consent check and the row share one read of the manifest.
+    read_manifest = _manifest_reader(name)
+    meta = _read_installed(name, manifest=read_manifest)
     if not meta:
         return None
-    manifest_path = app_dir(name) / APP_MANIFEST_FILENAME
+    manifest = read_manifest()
     manifest_data: dict[str, Any] = {}
-    if manifest_path.is_file():
+    if manifest is not None:
         try:
-            manifest = AppManifest.from_json_file(manifest_path)
             manifest_data = manifest.to_dict()
             # Reflect a self-managed app's own manifest version in the RETURNED
             # row only, as list_apps does. The record here was read before the
@@ -568,7 +611,16 @@ def get_app(name: str) -> dict[str, Any] | None:
         **frame_sources_grant_row(name, manifest_data),
         **browser_sites_grant_row(name, manifest_data),
         **kiro_operations_grant_row(name, manifest_data),
+        **members_grant_row(name, manifest_data),
+        **unattended_grant_row(name, manifest_data),
+        **slack_grant_row(name, manifest_data),
+        **agent_tools_grant_row(name, manifest_data),
+        **github_cli_grant_row(name, manifest_data),
+        **aws_cli_grant_row(name, manifest_data),
+        **workflows_grant_row(name, manifest_data),
+        **host_data_grant_row(name, manifest_data),
         **browser_grant_row(name, manifest_data),
+        **browser_recipes_grant_row(name, manifest_data),
         "manifest": manifest_data,
     }
     adoption_markers = _adoption_rows_context()

@@ -28,7 +28,9 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 import shlex
+import string
 import urllib.parse
 from typing import Any
 
@@ -80,6 +82,9 @@ SHARE_OFFER_FIELD = "share_offer"
 #: The change row that shows an Apply stops sharing a server. Drawn as an ordinary
 #: change line, unlike the offer row, so no unshare step is hidden from the person.
 SHARING_OFF_ROW = {"label": "Sharing", "before": "On", "after": "Off"}
+#: The row for a server that was not shared and stays per chat. Its step records
+#: that off, so the gateway's auto-share (``mcp_gateway.auto_share``) keeps it.
+SHARING_KEPT_OFF_ROW = {"label": "Sharing", "after": "Off"}
 #: Placeholders that stand for the chat's folder in an arg or env value.
 _FOLDER_PLACEHOLDERS = (
     "${workspacefolder}",
@@ -92,7 +97,7 @@ _FOLDER_PLACEHOLDERS = (
 )
 
 
-def _names_the_chat_folder(value: str) -> bool:
+def _names_the_chat_folder(value: str, *, filter_value: bool = False) -> bool:
     """Whether one arg or env value points at the folder the server runs in."""
     text = value.strip()
     if text.startswith("-") and "=" in text:
@@ -109,17 +114,51 @@ def _names_the_chat_folder(value: str) -> bool:
         return False
     if len(text) > 2 and text[1] == ":":  # a Windows drive path
         return False
+    if _is_time_zone_name(text):
+        # ``America/Chicago`` has a slash and names a zone, not a folder entry.
+        return False
+    if filter_value and not re.search(r"\s", text):
+        unescaped = re.sub(r"\\.", "_", text)
+        # A leading ! or ] belongs to the class. Beyond the last ] no class can
+        # close, and searching a long run of [ there would take quadratic time.
+        if re.search(r"[*?]", unescaped) or re.search(
+            r"\[(?>!?\]?)[^]]*\]", unescaped[: unescaped.rfind("]") + 1]
+        ):
+            return False
     return "@" not in text and ("/" in text or low.endswith((".js", ".mjs", ".cjs", ".ts", ".py")))
+
+
+#: An IANA time zone name: one of the fixed top-level areas, then a location, as
+#: in ``America/Chicago`` or ``America/Argentina/Buenos_Aires``. Matched in memory,
+#: since this runs on the event loop when a card is built.
+_TIME_ZONE_NAME = re.compile(
+    r"(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific|Etc)"
+    r"(?:/[A-Za-z][A-Za-z0-9_+\-]*){1,2}"
+)
+
+
+def _is_time_zone_name(text: str) -> bool:
+    """Whether *text* has the shape of an IANA time zone name (``Europe/Paris``)."""
+    return _TIME_ZONE_NAME.fullmatch(text) is not None
 
 
 def detects_chat_folder(name: str, entry: dict[str, Any] | None) -> bool:
     """Kiro Crew's own reading: does this server read or write the chat's folder?
 
     True when an arg or env value is ``.``, a relative path or a folder placeholder
-    (``${workspaceFolder}``, ``${PWD}`` and the like). The server's name and package
-    are not read: a name says nothing certain about the folder. A remote server
-    (``url``) runs no process here, so it has no folder to read. Anything this
-    cannot read is treated as using the folder.
+    (``${workspaceFolder}``, ``${PWD}`` and the like), or when the command itself is
+    a path relative to the folder (``./scripts/server``): a shared backend runs in
+    one fixed folder, where it is not found. A bare executable name (``npx``) is
+    looked up on ``PATH`` and says nothing about the folder. An IANA time zone name
+    (``America/Chicago``) has a slash but is not a path. Only a single-token glob
+    passed to a flag whose name contains ``filter`` (case-insensitive) is exempt:
+    ``--filter foo/*`` and ``--filter=foo/*``. Explicit relative roots and folder
+    placeholders still win. Other arguments and all env values keep the path rule.
+    The one shell script read word by word is ``sh`` or ``dash`` running
+    ``-c 'exec <fixed path> ...'`` (:func:`_sh_execs_a_fixed_path`). The server's
+    name and package are not read: a name says nothing certain about the folder. A
+    remote server (``url``) runs no process here, so it has no folder to read.
+    Anything this cannot read is treated as using the folder.
     """
     if not isinstance(entry, dict):
         return True
@@ -129,8 +168,79 @@ def detects_chat_folder(name: str, entry: dict[str, Any] | None) -> bool:
     env = entry.get("env") or {}
     if not isinstance(args, list) or not isinstance(env, dict):
         return True
-    values = [str(a) for a in args] + [str(v) for v in env.values()]
-    return any(_names_the_chat_folder(v) for v in values)
+    if _command_is_folder_relative(entry.get("command")):
+        return True
+    if _sh_execs_a_fixed_path(entry):
+        return any(_names_the_chat_folder(str(v)) for v in env.values())
+    options = True
+    next_is_filter_value = False
+    for arg in args:
+        text = str(arg)
+        if text == "--":
+            options = False
+        flag, equals, _ = text.partition("=")
+        is_flag = options and flag.startswith("-")
+        is_filter = is_flag and "filter" in flag.lower() and not re.search(r"\s", flag)
+        filter_value = (is_filter and bool(equals)) if is_flag else next_is_filter_value
+        if _names_the_chat_folder(text, filter_value=filter_value):
+            return True
+        next_is_filter_value = is_filter and not equals
+    return any(_names_the_chat_folder(str(v)) for v in env.values())
+
+
+#: Shells that read no startup file for a ``-c`` script; ``bash`` and ``zsh`` can.
+_PLAIN_SHELLS = ("sh", "dash")
+#: Path starts that resolve to the same place from every folder.
+_FIXED_PATH_STARTS = ("/", "~/", "$HOME/", "${HOME}/")
+#: Characters a POSIX shell neither expands, globs, quotes nor splits into a second command.
+_INERT = frozenset(string.ascii_letters + string.digits + "._/+-= ")
+
+
+def _sh_execs_a_fixed_path(entry: dict[str, Any]) -> bool:
+    """Whether *entry* is ``sh``/``dash`` ``-c 'exec <fixed path> [words]'`` and nothing else.
+
+    That script runs what a direct launch of the path runs, so it names no folder
+    unless one of its words does. The path is either the whole quoted rest of the
+    script, or unquoted and followed by plain words. Any other script keeps the
+    usual path rule.
+    """
+    command, args = entry.get("command"), entry.get("args")
+    if not isinstance(command, str) or os.path.basename(command.strip()) not in _PLAIN_SHELLS:
+        return False
+    if not isinstance(args, list) or len(args) != 2 or args[0] != "-c":
+        return False
+    # The server's own env could move ``$HOME`` and ``~`` or name a startup file.
+    if {"HOME", "ENV", "BASH_ENV"} & set(entry.get("env") or {}):
+        return False
+    script = str(args[1])
+    if not script.startswith("exec "):
+        return False
+    rest = script[len("exec ") :]
+    quoted = len(rest) > 1 and rest[0] == rest[-1] == '"'
+    body = rest[1:-1] if quoted else rest
+    start = next((s for s in _FIXED_PATH_STARTS if body.startswith(s)), None)
+    if start is None or (quoted and start == "~/"):  # a quoted ``~`` is not expanded
+        return False
+    tail = body[len(start) :]
+    if not set(tail) <= _INERT or (quoted and " " in tail):
+        return False
+    return not any(_names_the_chat_folder(word) for word in body.split()[1:])
+
+
+def _command_is_folder_relative(command: Any) -> bool:
+    """Whether *command* is a path resolved against the folder it runs in.
+
+    A path with a separator that is neither absolute nor home- or variable-based.
+    A bare name is looked up on ``PATH``, so it is not.
+    """
+    if not isinstance(command, str):
+        return False
+    text = command.strip()
+    if not text or ("/" not in text and "\\" not in text):
+        return False
+    if text.startswith(("/", "\\", "~", "$")) or (len(text) > 2 and text[1] == ":"):
+        return False
+    return "://" not in text
 
 
 #: Why :func:`share_refusal` keeps a server per-chat. Only
@@ -320,7 +430,9 @@ def _share_steps(
     answer is never rewritten. Every unshare step comes with the
     :data:`SHARING_OFF_ROW` change line, so the card shows all that Apply does. Any
     unshare step requires a session restart even when ``use_now`` is false, since
-    the old target is gone.
+    the old target is gone. On an add card for a server that was not shared,
+    unchecked or not safe to share, Apply records the off (:func:`_kept_off`, the
+    :data:`SHARING_KEPT_OFF_ROW` line), so the gateway's auto-share keeps it per chat.
     *at* is the plan index of the first step.
     """
     from kiro_crew.change_card_catalog_plans import _step_fill, _with_fills, step
@@ -334,7 +446,7 @@ def _share_steps(
     refusal = share_refusal(p, entry, snapshot)
     if refusal is not None:
         if not shared:
-            return [], []
+            return _kept_off(p, refusal, snapshot)
         # The operator's recorded answer is never rewritten; only a server with no
         # answer yet gets one.
         if refusal == REFUSED_USES_FOLDER and snapshot.get("cwd_use") is None:
@@ -347,7 +459,9 @@ def _share_steps(
         return ([dict(SHARING_OFF_ROW)], unshare) if shared and not share else ([], [])
     row = {"field": SHARE_OFFER_FIELD, "label": "Sharing", "after": share}
     if not share:
-        return ([dict(SHARING_OFF_ROW), row], unshare) if shared else ([row], [])
+        if shared:
+            return [dict(SHARING_OFF_ROW), row], unshare
+        return [row], _kept_off(p, None, snapshot)[1]
     launch = "/api/mcp-gateway/servers/launch?" + urllib.parse.urlencode({"name": name})
     steps = []
     if not snapshot.get("sharing_on"):
@@ -364,6 +478,28 @@ def _share_steps(
         fills,
     )
     return [row], [*steps, step("GET", launch), step("POST", stub_path, body, fill=fills)]
+
+
+def _kept_off(
+    p: dict[str, Any], refusal: str | None, snapshot: dict[str, Any]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The off an add card records for a new local server it keeps per chat.
+
+    *refusal* is why it is not safe to share, or None when the person unticked
+    the box. Without the record the gateway's auto-share would find the new
+    server undecided and share it. A folder signal also records the folder
+    answer when none is recorded yet. A remote server has no launch to share, a
+    name another declaration also carries is not this card's to decide, and a
+    change card keeps the server's current sharing, so those record nothing.
+    """
+    from kiro_crew.change_card_catalog_plans import step
+
+    if p["action"] != ACTION_ADD or refusal in (REFUSED_NOT_LOCAL, REFUSED_DECLARED_ELSEWHERE):
+        return [], []
+    body: dict[str, Any] = {"name": p["server"], "stub": False}
+    if refusal == REFUSED_USES_FOLDER and snapshot.get("cwd_use") is None:
+        body["cwd_use"] = CWD_USES
+    return [dict(SHARING_KEPT_OFF_ROW)], [step("POST", "/api/mcp-gateway/servers/stub", body)]
 
 
 def _launch(entry: dict[str, Any] | None) -> str | None:
@@ -509,7 +645,10 @@ def build_preview(p: dict[str, Any], snapshot: dict[str, Any], out: dict[str, An
     apply += share_steps
     rows += share_rows
     # The launch read is a GET whose body is None.
-    unshares = any((s.get("body") or {}).get("stub") is False for s in share_steps)
+    # Only a server that was shared loses a target; a kept-off record changes nothing running.
+    unshares = bool(snapshot.get("shared")) and any(
+        (s.get("body") or {}).get("stub") is False for s in share_steps
+    )
     if p.get(OPTION_USE_NOW, True) or unshares:
         apply.append(step("POST", "/api/sessions/restart", {}))
     out["title"] = _TITLES[action].format(name=name)

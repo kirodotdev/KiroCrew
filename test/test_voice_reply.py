@@ -21,11 +21,13 @@ from redaction_structured_cases import github_classic
 from voice_reply_helpers import _no_argv_prefixers  # noqa: F401
 from voice_reply_helpers import _mock_subprocess
 
+from kiro_crew import platform_compat
 from kiro_crew.voice_reply import (
     _SAY_VOICE_RE,
     DEFAULT_PITCH,
     DEFAULT_PROVIDER,
     DEFAULT_RATE,
+    MAX_CHARS,
     PROVIDER_POLLY,
     PROVIDER_SYSTEM,
     SYSTEM_ENGINE_ESPEAK,
@@ -299,6 +301,13 @@ class TestTextToSsml:
         # Should end with a period (sentence boundary truncation)
         assert result.endswith("</prosody></speak>")
 
+    def test_truncates_long_text_after_the_last_sentence_end_of_any_script(self) -> None:
+        for sentence, last_word in (("नमस्ते दुनिया। ", "दुनिया।"), ("Is it? ", "it?")):
+            result = text_to_ssml(sentence * 1000, engine="neural")
+            body = result.removeprefix("<speak>").removesuffix("</speak>")
+            assert body.endswith(last_word)
+            assert len(body) <= MAX_CHARS
+
     def test_adds_paragraph_breaks(self) -> None:
         result = text_to_ssml("para one\n\npara two")
         assert 'break time="600ms"' in result
@@ -354,6 +363,25 @@ class TestSplitSentences:
         assert split_sentences("**Bold sentence.** Another one.") == [
             "Bold sentence.",
             "Another one.",
+        ]
+
+    def test_splits_at_devanagari_danda_and_double_danda(self) -> None:
+        assert split_sentences("नमस्ते। आप कैसे हैं? मैं ठीक हूँ॥ धन्यवाद।") == [
+            "नमस्ते।",
+            "आप कैसे हैं?",
+            "मैं ठीक हूँ॥",
+            "धन्यवाद।",
+        ]
+
+    def test_splits_at_danda_with_no_following_space(self) -> None:
+        assert split_sentences("প্রথম।দ্বিতীয়।") == ["প্রথম।", "দ্বিতীয়।"]
+
+    def test_splits_at_arabic_question_mark_and_urdu_full_stop(self) -> None:
+        assert split_sentences("كيف حالك؟ أنا بخير. یہ پہلا ہے۔ یہ دوسرا ہے۔") == [
+            "كيف حالك؟",
+            "أنا بخير.",
+            "یہ پہلا ہے۔",
+            "یہ دوسرا ہے۔",
         ]
 
 
@@ -749,6 +777,36 @@ class TestListSystemVoices:
         ), patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
             with pytest.raises(asyncio.CancelledError):
                 await list_system_voices()
+
+    @pytest.mark.asyncio
+    async def test_the_sapi_listing_pins_utf8_so_a_non_ascii_voice_id_round_trips(self) -> None:
+        """Windows PowerShell 5.1 writes piped stdout in the console's OEM code
+        page unless the script sets the output encoding. The listing is decoded
+        as UTF-8, so without the pin an accented name, and the id that must
+        select it again, comes back corrupted."""
+        commands: list[tuple[str, ...]] = []
+        flags: list[object] = []
+
+        async def fake_exec(*cmd, **kw):
+            commands.append(cmd)
+            flags.append(kw.get("creationflags"))
+            return _mock_subprocess(stdout="Amélie|fr-CA\r\nA日本|ja-JP\r\n".encode())
+
+        with patch(
+            "kiro_crew.voice_reply.resolve_system_tts",
+            return_value=(SYSTEM_ENGINE_SAPI, "powershell.exe"),
+        ), patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
+            voices = await list_system_voices()
+
+        script = base64.b64decode(commands[0][-1]).decode("utf-16-le")
+        pin = "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
+        assert script.startswith(pin)
+        # The pin switches the code page of the console the child runs in.
+        assert flags == [platform_compat._SUBPROCESS_NO_WINDOW]
+        assert [(v["id"], v["name"]) for v in voices] == [
+            ("Amélie", "Amélie"),
+            ("A日本", "A日本"),
+        ]
 
 
 # ── resolve_polly_cli() ─────────────────────────────────────────

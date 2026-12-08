@@ -122,6 +122,7 @@ def _live_state(**overrides) -> SimpleNamespace:
         push_slots_update=lambda: None,
         push_refresh=MagicMock(),
         notify=MagicMock(),
+        _agent_folder_signatures={},
     )
     base.update(overrides)
     return SimpleNamespace(**base)
@@ -163,8 +164,9 @@ async def test_picking_kiro_cli_stores_kiro_and_the_response_says_kiro(tmp_confi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["agent.acp_backend", "knowledge.extraction_backend"])
 async def test_a_harness_the_launch_refuses_on_this_host_is_not_saved(
-    tmp_config, monkeypatch
+    tmp_config, monkeypatch, path
 ) -> None:
     """The save refuses an enforced harness with the launch's own sentence."""
     from kiro_crew import sandbox
@@ -174,12 +176,13 @@ async def test_a_harness_the_launch_refuses_on_this_host_is_not_saved(
     monkeypatch.setattr(sandbox, "credential_mask_applies", lambda _mode: False)
     app = _make_app()
     async with TestClient(TestServer(app)) as client:
-        response = await _patch(client, "agent.acp_backend", ACP_BACKEND_CODEX)
+        response = await _patch(client, path, ACP_BACKEND_CODEX)
         assert response.status == 409
         body = await response.json()
     assert body["code"] == "acp_backend_sandbox_refused"
     assert body["error"] == sandbox_floor_refusal(ACP_BACKEND_CODEX, "auto")
-    assert "acp_backend" not in json.loads(tmp_config.read_text(encoding="utf-8"))["agent"]
+    section, key = path.split(".")
+    assert key not in json.loads(tmp_config.read_text(encoding="utf-8")).get(section, {})
 
 
 @pytest.mark.asyncio
@@ -373,9 +376,8 @@ class TestRoleModels:
         """``ConfigWriteRefused`` is a ``ValueError``, but it is the operator's input
         being declined, not a server failure: it must be answered as a coded 400
         carrying the floor's one-line instruction, before the generic ``ValueError``
-        arm that reports a malformed section as a 500. The field is not editable
-        through this surface today, so the refusal is raised the way the floor
-        raises it rather than provoked through the body."""
+        arm that reports a malformed section as a 500. The refusal is raised the
+        way the floor raises it, so the test holds for any field it guards."""
         from kiro_crew.config import loader as loader_mod
         from kiro_crew.config.loader import ConfigWriteRefused
 

@@ -25,6 +25,7 @@ import { store } from '../store'
 import { setUpdateProgress, sseConnected, sseDisconnected, sseStatus } from '../store/dashboardSlice'
 import { MemoryRouter } from 'react-router-dom'
 import { AboutPanel } from '../pages/settings/AboutPanel'
+import { i18nT } from '../i18n/t'
 
 /** A minimal-but-valid status payload; `sseStatus` dereferences it, so never null. */
 const BLANK_STATUS = {
@@ -490,7 +491,12 @@ describe('AboutPanel gateway restart', () => {
     mountWeb()
 
     const row = await screen.findByTestId('gateway-restart-row')
-    expect(row).toBeTruthy()
+    // The restart execs in place, so a person who checks the PID afterwards
+    // must not read the unchanged number as a restart that never happened.
+    // Only POSIX keeps the PID: Windows' execv starts a new process.
+    expect(row.textContent).toContain(
+      'On macOS and Linux it starts fresh in the same process, so its process ID stays the same',
+    )
     // No update card at all in this state.
     expect(screen.queryByTestId('manual-update-command')).toBeNull()
 
@@ -561,6 +567,127 @@ describe('AboutPanel gateway restart', () => {
 
     await screen.findByTestId('gateway-restart')
     expect(screen.queryByTestId('gateway-restart-row')).toBeNull()
+  })
+
+  /** Every Restart control the Updates card body can draw, to count them. */
+  const restartButtons = () => ['gateway-restart', 'gateway-restart-installed', 'gateway-restart-armed',
+    'gateway-restart-standing'].filter(id => screen.queryByTestId(id))
+
+  /** An update to 9.9.9 offered to an install that cannot apply it itself. */
+  const OFFER = {
+    update_available: true,
+    update_check_status: 'succeeded',
+    update_can_apply: false,
+    update_latest_version: '9.9.9',
+    update_channel: 'stable',
+  }
+
+  // An update card that draws no Restart of its own leaves the standing row as
+  // the only way to restart from the panel, and restarting is the next step.
+  it.each([
+    {
+      name: 'the in-app update flow, even with an installer command in status',
+      status: {
+        update_can_arm: true,
+        update_managed_by: 'kirocrew',
+        update_command: 'curl -fsSL https://example.test/cli.sh | sh',
+      },
+      card: 'in-app-update',
+    },
+    { name: 'an installer card with no command', status: { update_can_arm: false }, card: 'manual-update-instructions' },
+    {
+      name: 'a policy-managed update',
+      status: { update_can_arm: false, update_managed_by: 'command' },
+      card: 'policy-managed-update-note',
+    },
+  ])('keeps the standing Restart beside $name', async ({ status, card }) => {
+    const posts = stubFetch()
+    seedStatus({ ...OFFER, ...status })
+    mountWeb()
+
+    await screen.findByTestId(card)
+    expect(restartButtons()).toEqual(['gateway-restart-standing'])
+    // Nothing is armed or staged, so this restart does not update.
+    expect(screen.getByTestId('gateway-restart-row-note').textContent)
+      .toBe(i18nT('pages.settings.aboutPanel.restart_row_note'))
+    expect(screen.getByTestId('gateway-restart-standing').textContent)
+      .toContain(i18nT('pages.settings.aboutPanel.restart_gateway'))
+    fireEvent.click(screen.getByTestId('gateway-restart-standing'))
+    fireEvent.click(screen.getByTestId('gateway-restart-standing'))
+    await waitFor(() => expect(posts.some(p => p.url.includes('/api/restart'))).toBe(true))
+  })
+
+  // The installed and armed steps draw their own Restart, so the standing row
+  // stands down there, as it does beside the installer command.
+  it.each([
+    {
+      step: 'installed',
+      status: { update_restart_ready: true, update_restart_ready_version: '9.9.9', update_restart_ready_reason: 'staged' },
+      button: 'gateway-restart-installed',
+    },
+    { step: 'armed', status: { update_armed_version: '9.9.9' }, button: 'gateway-restart-armed' },
+  ])('shows one Restart at the $step step', async ({ status, button }) => {
+    stubFetch()
+    seedStatus({ ...OFFER, update_can_arm: true, update_managed_by: 'kirocrew', ...status })
+    mountWeb()
+
+    await screen.findByTestId(button)
+    expect(restartButtons()).toEqual([button])
+  })
+
+  // A restart that starts an update must not be called one "without updating".
+  it.each([
+    {
+      // 9.9.8 was armed for the next start before the offer moved on to 9.9.9.
+      name: 'an update armed before the offer moved on',
+      status: { update_can_arm: true, update_managed_by: 'kirocrew', update_armed_version: '9.9.8' },
+      card: 'in-app-update',
+    },
+    {
+      name: 'the offered update installed beside a policy-managed install',
+      status: {
+        update_can_arm: false,
+        update_managed_by: 'command',
+        update_restart_ready: true,
+        update_restart_ready_version: '9.9.9',
+        update_restart_ready_reason: 'staged',
+      },
+      card: 'policy-managed-update-note',
+    },
+    {
+      // A restart starts the staged 9.9.8, so the card still offers 9.9.9.
+      name: 'an older build staged while a newer one is offered',
+      status: {
+        update_can_arm: true,
+        update_managed_by: 'kirocrew',
+        update_restart_ready: true,
+        update_restart_ready_version: '9.9.8',
+        update_restart_ready_reason: 'staged',
+      },
+      card: 'in-app-update',
+    },
+    {
+      // A restart picks up the new build that replaced the served bundle.
+      name: 'a served bundle gone from under the running process',
+      status: {
+        update_can_arm: true,
+        update_managed_by: 'kirocrew',
+        update_restart_ready: true,
+        update_restart_ready_version: '',
+        update_restart_ready_reason: 'assets_gone',
+      },
+      card: 'in-app-update',
+    },
+  ])('says what the standing Restart loads beside $name', async ({ status, card }) => {
+    stubFetch()
+    seedStatus({ ...OFFER, ...status })
+    mountWeb()
+
+    await screen.findByTestId(card)
+    expect(screen.getByTestId('gateway-restart-standing').textContent)
+      .toContain(i18nT('pages.settings.aboutPanel.restart_gateway'))
+    expect(screen.getByTestId('gateway-restart-row-note').textContent)
+      .toBe(i18nT('pages.settings.aboutPanel.restart_loads_waiting_update'))
   })
 
   it('treats the connection drop after a restart as success, not failure', async () => {

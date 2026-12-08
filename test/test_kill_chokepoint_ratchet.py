@@ -95,7 +95,6 @@ BYPASS_SITES: dict[str, int] = {
     "apps/builtins/aws_control/crew/runtime/container/supervisor/__main__.py": 1,
     "apps/builtins/aws_control/crew/runtime/container/supervisor/process.py": 1,
     "apps/builtins/aws_control/crew/runtime/container_tests/test_supervisor_process.py": 1,
-    "apps/builtins/design_tweak/backend/dev_preview.py": 2,
     "apps/builtins/dev_fleet/runtime.py": 2,
     "builtin_skills/ios-simulator-preview/scripts/sim_mirror.py": 1,
     "builtin_skills/security-conductor/scripts/verify_finding.py": 1,

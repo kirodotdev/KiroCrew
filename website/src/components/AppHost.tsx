@@ -10,11 +10,13 @@
  * The app is a normal React component in the same tree — no iframes,
  * no Web Components, no Shadow DOM.
  */
-import { Suspense, lazy, useMemo, useState, useCallback, useEffect } from 'react'
+import { Suspense, lazy, useMemo, useRef, useState, useCallback, useEffect } from 'react'
 import React from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ArrowLeft, RefreshCw, PowerOff, AlertTriangle, Package, Bot } from 'lucide-react'
 import { AppApiProvider, type AppUpdate } from '../app-sdk'
+import { KeepAliveContext, type KeepAliveControl } from '../app-sdk/keepAlive'
+import { useReloadHeldFor } from './keptAppReloadHold'
 import { Btn, PageHeader } from './ui'
 import AppLoadingFallback from './AppLoadingFallback'
 import { importAppBundle } from './appBundleImport'
@@ -26,7 +28,7 @@ import { errMessage } from '../utils/thunkError'
 import { i18nT } from '../i18n/t'
 import { appDisplayName, appDescription } from './appstore/appManifest'
 import { withBase } from '@/lib/basePath'
-import { useAppSlotPush } from '../utils/appSlotPush'
+import { grantedEvents, useAppSlotPush } from '../utils/appSlotPush'
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -38,6 +40,9 @@ export interface AppHostProps {
     frameSourcesGrant?: { approved: string[]; staged: string[] }
     /** `permissions.browser` verbs the owner approved; published to the page as `info.permissions.browser`. */
     browserGrant?: { approved: string[] }
+    /** The owner-approved grant set; absent when none is stored, which grants
+     *  every declared entry. */
+    approvedGrants?: { events?: string[] }
     name: string
     version?: string
     displayName?: string
@@ -79,9 +84,16 @@ export interface AppHostProps {
    *  entry through this host rather than the app's default page bundle. */
   entry?: string
   /** Whether this host is the visible surface. A body-owning host (a side-panel
-   *  tab) stays mounted while hidden, so it is handed `active` to pause polling
-   *  or release global keys; defaults to visible for the routed-page case. */
+   *  tab, or a routed page kept alive while hidden) stays mounted while hidden, so
+   *  it is handed `active` to pause polling or release global keys; defaults to
+   *  visible. */
   active?: boolean
+  /** Lets the app's `useKeepAlive` keep this page mounted, hidden, after the person
+   *  leaves it. Only the shell's routed pages pass one (`KeptAppPages`); without it
+   *  the hook answers `unsupported`. */
+  keepAlive?: KeepAliveControl
+  /** Called when the app throws, so the host that kept the page can release it. */
+  onCrash?: () => void
   /** The chat identity this host's requests act under, sent as `X-Session-Key` on
    *  every scoped call the app makes. Without it the backend's restricted-session
    *  guard fails open, so an app mounted inside an incognito chat would be allowed
@@ -114,6 +126,7 @@ interface EBProps {
   appName: string
   onReset: () => void
   onFailure?: (error: unknown) => void
+  onCrash?: () => void
   children: React.ReactNode
 }
 interface EBState { error: Error | null }
@@ -127,8 +140,9 @@ class AppErrorBoundary extends React.Component<EBProps, EBState> {
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
     // eslint-disable-next-line no-console -- surface app crashes for debugging
-    console.error(`[AppHost] ${this.props.appName} crashed:`, error, info.componentStack)
+    console.error('[AppHost] %s crashed:', this.props.appName, error, info.componentStack)
     this.props.onFailure?.(error)
+    this.props.onCrash?.()
   }
 
   render() {
@@ -207,6 +221,8 @@ function AppNotFound({ name }: { name: string }) {
   )
 }
 
+/** The button leads to the app's own page under Apps, where its Enable control is:
+ *  the Apps landing (Discover) has none, and a hidden builtin is not in Library. */
 function AppDisabled({ app }: { app: AppHostProps['app'] }) {
   const navigate = useNavigate()
   return (
@@ -216,7 +232,7 @@ function AppDisabled({ app }: { app: AppHostProps['app'] }) {
         <div className="text-center max-w-md">
           <PowerOff size={48} className="text-muted mx-auto mb-4 opacity-30" />
           <p className="text-sm text-muted mb-4">{i18nT('components.appHost.enable_this_app_from_apps_to_use_it')}</p>
-          <Btn onClick={() => navigate('/apps')}><ArrowLeft size={14} /> {i18nT('components.appHost.apps')}</Btn>
+          <Btn onClick={() => navigate(`/apps/detail/${encodeURIComponent(app.name)}`)}><ArrowLeft size={14} /> {i18nT('components.appHost.apps')}</Btn>
         </div>
       </div>
     </>
@@ -265,6 +281,26 @@ function AppNoUI({ app }: { app: AppHostProps['app'] }) {
   )
 }
 
+/** Terminal commands the person types verbatim, so they stay out of the catalog. */
+const startupApproveCommand = (name: string) => `kirocrew app startup ${name}`
+const startupRevokeCommand = (name: string) => `kirocrew app startup ${name} --revoke`
+
+/**
+ * Whether the gateway refuses `bundlePath` because the app's files no longer match
+ * its startup approval (`routes_static.handle_app_ui_file`). Read once after an
+ * import fails; any other answer, or no answer, keeps the import's own error.
+ */
+async function refusedByStartupApproval(bundlePath: string): Promise<boolean> {
+  try {
+    const res = await fetch(bundlePath)
+    if (res.status !== 409) return false
+    const body: unknown = await res.json()
+    return (body as { code?: unknown } | null)?.code === 'app_startup_approval_required'
+  } catch {
+    return false
+  }
+}
+
 /** Shown in place of an app whose bundle the gateway replaced after this page imported it. */
 function ReplacedBundleNotice() {
   return (
@@ -281,9 +317,15 @@ function ReplacedBundleNotice() {
 // AppHost
 // ---------------------------------------------------------------------------
 
-function AppHostInner({ app, entry: entryOverride, active = true, sessionKey, onFailure, suppressReload = false }: AppHostProps) {
+function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onCrash, sessionKey, onFailure, suppressReload = false }: AppHostProps) {
   const navigate = useNavigate()
   const [resetKey, setResetKey] = useState(0)
+  // Another app's page is kept running, hidden (`keptAppReloadHold.ts`): a window
+  // reload would end its work, so replaced files show the reload notice instead.
+  const holdReload = useReloadHeldFor(app.name)
+  const [replacedWhileHeld, setReplacedWhileHeld] = useState(false)
+  const holdReloadRef = useRef(holdReload)
+  holdReloadRef.current = holdReload
 
   // Live reload: the gateway broadcasts app_reload when an app's files are
   // replaced (an install, update or Sync, or a dev-flagged app's ui/ edit), and
@@ -294,11 +336,16 @@ function AppHostInner({ app, entry: entryOverride, active = true, sessionKey, on
   // edits confined to a chunk would stay stale. A page reload re-fetches every
   // module (the app's assets are revalidated on each load, and served no-store
   // in dev mode), guaranteeing the latest bytes across the whole graph.
+  // An automatic update (`unattended`) leaves a mounted app running: nobody asked
+  // for it, and both the reload and the notice would end what the page is doing.
+  // appBundleFreshness still records it, so the next mount loads the new files.
   useEffect(() => {
     if (suppressReload) return
     const handler = (e: Event) => {
-      const detail = (e as CustomEvent).detail as { app?: string } | undefined
-      if (detail?.app === app.name) window.location.reload()
+      const detail = (e as CustomEvent).detail as { app?: string; unattended?: boolean } | undefined
+      if (detail?.app !== app.name || detail.unattended === true) return
+      if (holdReloadRef.current) setReplacedWhileHeld(true)
+      else window.location.reload()
     }
     window.addEventListener('mc:app-reload', handler)
     return () => window.removeEventListener('mc:app-reload', handler)
@@ -345,10 +392,10 @@ function AppHostInner({ app, entry: entryOverride, active = true, sessionKey, on
   // re-approved module behind ReplacedBundleNotice with no reload to clear it.
   const bundleReplaced = useMemo(
     () => !suppressReload && appBundleReplacedSinceImport(app.name),
-    [bundlePath, resetKey, suppressReload] // eslint-disable-line react-hooks/exhaustive-deps
+    [bundlePath, resetKey] // eslint-disable-line react-hooks/exhaustive-deps
   )
   useEffect(() => {
-    if (suppressReload) return
+    if (suppressReload || holdReloadRef.current) return
     if (bundleReplaced) window.location.reload()
   }, [bundleReplaced, suppressReload])
 
@@ -356,13 +403,19 @@ function AppHostInner({ app, entry: entryOverride, active = true, sessionKey, on
   const LazyApp = useMemo(
     () => lazy(() => {
       noteAppBundleImport(app.name)
-      return importAppBundle(bundlePath).catch(err => {
+      // A startup mount never reloads the page, so a missing registry chunk must
+      // not either: it fails here instead and `onFailure` contains it.
+      return importAppBundle(bundlePath, { demanded: !suppressReload }).catch(async err => {
         // eslint-disable-next-line no-console -- surface bundle load failures for debugging
-        console.error(`[AppHost] Failed to load ${app.name} from ${bundlePath}:`, err)
+        console.error('[AppHost] Failed to load %s from %s:', app.name, bundlePath, err)
         if (onFailure) {
           onFailure(err)
           return { default: () => null }
         }
+        // A rejected import() carries no status or body, so the gateway's refusal
+        // of an app whose files changed since its startup approval (a 409 with a
+        // remedy) would reach the person as a bare import error.
+        const approvalRefused = await refusedByStartupApproval(bundlePath)
         // Return a module with a default export that shows the error
         return {
           default: () => (
@@ -375,7 +428,17 @@ function AppHostInner({ app, entry: entryOverride, active = true, sessionKey, on
                   askAgent
                   testId="app-host-load-error"
                   className="mb-4 text-left"
-                  message={errMessage(err) || String(err)}
+                  message={approvalRefused
+                    ? i18nT('components.appHost.startup_approval_changed', {
+                      approve: startupApproveCommand(app.name),
+                      revoke: startupRevokeCommand(app.name),
+                    })
+                    : errMessage(err) || String(err)}
+                  footer={approvalRefused
+                    // An approval reaches a tab only on its next load, and a failed
+                    // module import can stay in this document's module map.
+                    ? <Btn onClick={() => window.location.reload()}><RefreshCw size={14} /> {i18nT('components.appHost.reload_page')}</Btn>
+                    : undefined}
                 />
                 <Btn onClick={() => navigate('/apps')}><ArrowLeft size={14} /> {i18nT('components.appHost.apps')}</Btn>
               </div>
@@ -398,8 +461,11 @@ function AppHostInner({ app, entry: entryOverride, active = true, sessionKey, on
   }, [])
 
   const navigateFn = useCallback((path: string) => navigate(path), [navigate])
-  // Own-slot change signals from the dashboard socket (appSlotPush.ts).
-  const slotPush = useAppSlotPush(app.name)
+  // Signals only the slots the app's APPROVED event declarations admit.
+  const slotPush = useAppSlotPush(
+    app.name,
+    grantedEvents(allowedEvents, app.approvedGrants ? (app.approvedGrants.events ?? []) : null),
+  )
 
   // Kept explicit rather than relying on the SDK's default, which is byte-identical:
   // `AppHostCoverage` asserts this bridge's behaviour at the surface that owns it,
@@ -410,7 +476,7 @@ function AppHostInner({ app, entry: entryOverride, active = true, sessionKey, on
   }, [])
 
   return (
-    <AppErrorBoundary appName={app.name} onReset={() => setResetKey(k => k + 1)} onFailure={onFailure}>
+    <AppErrorBoundary appName={app.name} onReset={() => setResetKey(k => k + 1)} onFailure={onFailure} onCrash={onCrash}>
       <AppApiProvider
         appName={app.name}
         appDisplayName={appDisplayName(app)}
@@ -456,14 +522,16 @@ function AppHostInner({ app, entry: entryOverride, active = true, sessionKey, on
           {/* A replaced bundle is never imported again. The notice shows while the
               window reloads, and stays with a way to retry when a page's
               unsaved-changes prompt cancels that reload. */}
-          {bundleReplaced ? <ReplacedBundleNotice /> : <LazyApp />}
+          {bundleReplaced || replacedWhileHeld ? <ReplacedBundleNotice /> : (
+            <KeepAliveContext.Provider value={keepAlive ?? null}><LazyApp /></KeepAliveContext.Provider>
+          )}
         </Suspense>
       </AppApiProvider>
     </AppErrorBoundary>
   )
 }
 
-export default function AppHost({ app, entry, active, sessionKey, requestedName, onFailure, suppressReload }: AppHostProps) {
+export default function AppHost({ app, entry, active, keepAlive, onCrash, sessionKey, requestedName, onFailure, suppressReload }: AppHostProps) {
   // Guard: not installed
   if (!app) return <AppNotFound name={requestedName || 'unknown'} />
   // Guard: disabled
@@ -474,5 +542,5 @@ export default function AppHost({ app, entry, active, sessionKey, requestedName,
   // bundle, so it does not require the app to also declare a routed `ui.entry`.
   if (!entry && !app.manifest?.ui?.entry) return <AppNoUI app={app} />
 
-  return <AppHostInner app={app} entry={entry} active={active} sessionKey={sessionKey} onFailure={onFailure} suppressReload={suppressReload} />
+  return <AppHostInner app={app} entry={entry} active={active} keepAlive={keepAlive} onCrash={onCrash} sessionKey={sessionKey} onFailure={onFailure} suppressReload={suppressReload} />
 }

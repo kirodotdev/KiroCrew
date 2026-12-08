@@ -21,6 +21,7 @@ import asyncio
 import logging
 from typing import Any
 
+from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_AUTOMATION
 from kiro_crew.constants import (
     DENY_CAUSE_APPROVAL_NO_BUDGET,
     DENY_CAUSE_APPROVAL_OVERSIZE,
@@ -34,6 +35,7 @@ from kiro_crew.constants import (
     DENY_CAUSE_INVALID_NAME,
     DENY_CAUSE_POLICY,
     DENY_CAUSE_PROVENANCE_UNRETAINED,
+    DENY_CAUSE_REUSED_CALL_ID,
     DENY_CAUSE_SURFACE_POLICY,
     DENY_CAUSE_UNREADABLE_IDENTITY,
     STEER_NOTICE_BOUND_SECS,
@@ -173,6 +175,13 @@ _DENY_CAUSE_TEXT: dict[str, tuple[str, str]] = {
         "work into smaller calls. If it is refused again, say so and stop with the "
         "reason.",
     ),
+    DENY_CAUSE_REUSED_CALL_ID: (
+        "was refused by the Kiro Crew gateway because its call id was already used "
+        "by an earlier call with different arguments, so which call would run could "
+        "not be told",
+        "nothing judged the action itself. Reissue it as a new call; if it is "
+        "refused again, say so and stop with the reason.",
+    ),
 }
 
 #: Each check that marks a permission event's MCP identity unreadable
@@ -203,6 +212,17 @@ UNREADABLE_IDENTITY_REASONS: dict[str, str] = {
         "the remote workspace call's arguments carry a tool_id for a different call"
     ),
 }
+
+
+def cause_guidance(cause: str) -> str:
+    """What the model should do next after a refusal of *cause*, as a sentence.
+
+    The same guidance the in-band notice gives (:data:`_DENY_CAUSE_TEXT`), for the
+    recovery continuation that delivers a reason when no notice could. An unknown
+    cause gets the policy guidance, as the notice does.
+    """
+    _clause, guidance = _DENY_CAUSE_TEXT.get(cause, _DENY_CAUSE_TEXT[DENY_CAUSE_POLICY])
+    return guidance[:1].upper() + guidance[1:]
 
 
 def unreadable_identity_clause(reason: str) -> str:
@@ -344,6 +364,7 @@ async def steer_notice_into_refused_turn(
     notice: str,
     *,
     bound_secs: float = STEER_NOTICE_BOUND_SECS,
+    origin: str = STEER_ORIGIN_AUTOMATION,
 ) -> bool:
     """Send an already-built *notice* into the turn of a call being refused.
 
@@ -352,7 +373,8 @@ async def steer_notice_into_refused_turn(
     steers the person's typed reply this way. Same ordering contract -- await it
     while the ``session/request_permission`` is still unanswered -- and the same
     capability gate, ``supports_refusal_steer``. The caller owns redaction of
-    whatever it put in *notice*.
+    whatever it put in *notice*. *origin* says who wrote it: Crew's own notice
+    by default, ``STEER_ORIGIN_USER`` for text the person typed.
 
     True only when the provider accepted the write. No capability, an empty
     notice, a steer failure, or the bound expiring is False and swallowed at
@@ -362,7 +384,7 @@ async def steer_notice_into_refused_turn(
     if not notice or not getattr(provider, "supports_refusal_steer", False):
         return False
     try:
-        sent = await asyncio.wait_for(provider.steer(notice), timeout=bound_secs)
+        sent = await asyncio.wait_for(provider.steer(notice, origin=origin), timeout=bound_secs)
     except asyncio.CancelledError:
         raise
     except Exception:

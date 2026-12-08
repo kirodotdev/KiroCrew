@@ -172,6 +172,19 @@ describe('ProjectAwsProfileSection (the project picker row)', () => {
     expect(screen.getByText(/Run aws sso login --profile billing-prod/)).toBeTruthy()
   })
 
+  it('shows a cut-off project path in the tip on keyboard focus, never in a native title', async () => {
+    read.mockResolvedValue(unbound())
+    renderWithProviders(<ProjectAwsProfileSection project={PROJECT} />)
+    await open()
+    const line = screen.getByText(PROJECT)
+    expect(line.getAttribute('title')).toBe('')
+    expect(line.getAttribute('tabindex')).toBe('0')
+    fireEvent.focus(line)
+    expect(screen.getByRole('tooltip').textContent).toBe(PROJECT)
+    fireEvent.blur(line)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
   it('binds a picked profile and goes back to the default chain', async () => {
     read.mockResolvedValue(unbound())
     write.mockResolvedValue(bound('ok', { profile: 'ops' }))

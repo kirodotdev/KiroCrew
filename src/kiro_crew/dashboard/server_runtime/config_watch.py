@@ -217,7 +217,9 @@ def _register_config_watch(
             # otherwise an eager refetch can cache the old spec indefinitely.
             recovered = default_model_failure_notified
             default_model_failure_notified = False
-            state.push_refresh("agents")
+            from kiro_crew.dashboard import agent_folders
+
+            await agent_folders.announce_written(state)
             if recovered:
                 try:
                     state.notify(
@@ -295,11 +297,61 @@ def _register_config_watch(
         if change.touched("dashboard.command_bar_enabled"):
             state.push_refresh("config")
 
+    def _push_sandbox_posture(change: ConfigChange) -> None:
+        # Settings -> Security's Process Sandbox row is the posture answer's `sandbox`
+        # field, which these two keys decide. The row reads it from a query no config
+        # save invalidates, so a change from this dashboard, another one, the CLI or
+        # $EDITOR reaches every open one only through a refresh frame.
+        if change.touched(*sandbox_posture_keys):
+            state.push_refresh("config")
+
     def _push_channels_switch(change: ConfigChange) -> None:
         # Channels' sidebar row, its Search Everywhere result and its Settings row
         # read the shared config query, so a switch set from the CLI, $EDITOR or
         # another dashboard reaches every open one only through a refresh frame.
         if change.touched("dashboard.channels_enabled"):
+            state.push_refresh("config")
+
+    def _push_dashboard_language(change: ConfigChange) -> None:
+        # Settings -> Sessions previews the title prompt the gateway words in this
+        # language, from a query that never goes stale on its own, so a language set
+        # from any dashboard, the CLI or $EDITOR reaches every open one only through a
+        # refresh frame, sent once the new value is in force.
+        if change.touched("dashboard.language"):
+            state.push_refresh("config")
+
+    def _push_auto_update(change: ConfigChange) -> None:
+        # Settings -> About's auto-update switch reads the saved value off the shared
+        # config query, so a switch set from the CLI or $EDITOR reaches every open
+        # dashboard only through a refresh frame (the toggle route pushes its own).
+        if change.touched("auto_update"):
+            state.push_refresh("config")
+
+    def _push_update_reminders(change: ConfigChange) -> None:
+        # The update popup, the top-bar pill and Settings -> About's switch read the
+        # saved value off the shared config query, so a switch set from the CLI,
+        # $EDITOR, a change card or another dashboard reaches every open one only
+        # through a refresh frame.
+        if change.touched("dashboard.update_reminders"):
+            state.push_refresh("config")
+
+    sandbox_posture_keys = ("agent.sandbox", "agent.sandbox_allow_unsandboxed_exec")
+
+    sidebar_view_keys = (
+        "dashboard.folder_sort",
+        "dashboard.session_sort",
+        "dashboard.show_unread_dot",
+        "dashboard.recent_tint_count",
+        "dashboard.expand_linked_items",
+        "dashboard.unfiled_sessions_above_folders",
+    )
+
+    def _push_sidebar_view(change: ConfigChange) -> None:
+        # The sidebar's folder and session order, unread dot, recency tint, linked-items
+        # strip and unfiled-sessions placement (and the folder pickers) read the saved
+        # values off the shared config query. A value set from the CLI, $EDITOR, a change
+        # card or another dashboard reaches every open one only through a refresh frame.
+        if change.touched(*sidebar_view_keys):
             state.push_refresh("config")
 
     async def _sync_stale_wake(change: ConfigChange) -> None:
@@ -339,6 +391,14 @@ def _register_config_watch(
         # ``kirocrewConfig`` query, which only a refresh frame invalidates.
         if change.touched("apps"):
             state.push_refresh("config")
+
+    def _push_catalog_config(change: ConfigChange) -> None:
+        # The agent catalog lists the crewmates and reads these keys, and no writer
+        # of them announces itself (the CLI, $EDITOR, a turn's shell, the dashboard's
+        # crewmate routes), so this frame is what makes every open picker re-read it.
+        # ``agent.kas_bundle`` takes a restart, and a dashboard re-reads the catalog
+        # when its socket reconnects.
+        state.push_refresh("agents")
 
     def _push_bot_session_listing(change: ConfigChange) -> None:
         # Each Bot thread's row carries whether its sessions are listed
@@ -400,6 +460,12 @@ def _register_config_watch(
 
         await apply_voice_reply_change(change)
 
+    def _install_memory_index(change: ConfigChange) -> None:
+        # Turning the index on, from any writer, installs usearch in the background.
+        from kiro_crew.dashboard import memory_index_install
+
+        memory_index_install.schedule(state, change.new)
+
     subs = [
         live.subscribe(
             "agent.acp_backend",
@@ -415,6 +481,7 @@ def _register_config_watch(
             name="browser.settings",
         ),
         live.subscribe("agent.provider", callback=_apply_provider, name="agent.provider"),
+        live.subscribe("memory.index", callback=_install_memory_index, name="memory.index.install"),
         live.subscribe(
             "agent.role_models.background",
             callback=_apply_background_model,
@@ -464,6 +531,14 @@ def _register_config_watch(
         ),
         live.subscribe("apps", callback=_push_app_settings, name="apps"),
         live.subscribe(
+            "agents",
+            "agent.acp_backend",
+            "agent.member_acp_backend",
+            "agent.default_agent",
+            callback=_push_catalog_config,
+            name="agent_catalog.config",
+        ),
+        live.subscribe(
             "dashboard.show_bot_sessions_in_list",
             callback=_push_bot_session_listing,
             name="dashboard.show_bot_sessions_in_list",
@@ -480,6 +555,21 @@ def _register_config_watch(
             "dashboard.channels_enabled",
             callback=_push_channels_switch,
             name="dashboard.channels_enabled",
+        ),
+        live.subscribe(
+            "dashboard.language", callback=_push_dashboard_language, name="dashboard.language"
+        ),
+        live.subscribe("auto_update", callback=_push_auto_update, name="auto_update"),
+        live.subscribe(
+            "dashboard.update_reminders",
+            callback=_push_update_reminders,
+            name="dashboard.update_reminders",
+        ),
+        live.subscribe(
+            *sandbox_posture_keys, callback=_push_sandbox_posture, name="agent.sandbox.posture"
+        ),
+        live.subscribe(
+            *sidebar_view_keys, callback=_push_sidebar_view, name="dashboard.sidebar_view"
         ),
         # Slack's live voice state follows the file, so a CLI or hand edit of
         # voice_reply (enabled above all) reaches a running gateway.
@@ -570,12 +660,19 @@ def _kick_config_watch(app: web.Application, state: DashboardState) -> None:
         watcher.prime(initial)
 
     async def _start() -> None:
+        current = initial
         try:
             current = live.snapshot() or initial
             if current is not None:
                 state.set_dynamic_cards_enabled(current.dashboard.dynamic_dashboard_cards)
         except Exception:  # noqa: BLE001 — optional cards must not disable live configuration
             logger.warning("Automatic dashboard cards failed to start", exc_info=True)
+        if current is not None:
+            # An index that was already on gets its dependency now; a switch-on
+            # later comes through the `memory.index` applier.
+            from kiro_crew.dashboard import memory_index_install
+
+            memory_index_install.schedule(state, current)
         try:
             await live.watch().start(initial=initial)
         except Exception:  # noqa: BLE001 — a dead watcher must not take the gateway down

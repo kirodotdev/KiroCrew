@@ -74,7 +74,8 @@ def _resolve_real_kiro_cli(real_kiro_home: Path) -> str:
     if not resolved:
         _unresolved(
             "no real host kiro-cli found after excluding KIROCREW_KIRO_BIN; "
-            "install it and run `kiro-cli login`"
+            "install it and run `kiro-cli login` (tests do not see a kiro-cli "
+            "installed under your home: docs/ci/e2e-gate.md says how to run this)"
         )
     return resolved
 
@@ -169,12 +170,21 @@ def _native_transcript_count(home: Path) -> int:
             ), "native transcript is not a regular owned file"
             if info.st_size:
                 files.append(path)
+    # The KAS route keeps one record per session: sessions/<id>/sess_<uuid>/messages.jsonl.
+    for path in (home / "sessions").glob("*/sess_*/messages.jsonl"):
+        info = path.lstat()
+        owned = path.resolve() == home.resolve() / path.relative_to(home)
+        assert stat.S_ISREG(info.st_mode) and owned, "native transcript is not a regular owned file"
+        if info.st_size:
+            files.append(path)
     assert files, "no native transcripts appeared in private KIRO_HOME"
     return len(files)
 
 
 @contextlib.contextmanager
-def _booted_with_real_kiro(kiro_bin: str) -> Iterator[tuple[object, "_Client"]]:
+def _booted_with_real_kiro(
+    kiro_bin: str, project: Path | None = None, agent: dict | None = None
+) -> Iterator[tuple[object, "_Client"]]:
     from kiro_crew.testing.harness import spawn_feature_gateway
 
     private_home = None
@@ -196,6 +206,16 @@ def _booted_with_real_kiro(kiro_bin: str) -> Iterator[tuple[object, "_Client"]]:
         if payload.get("blockers"):
             _unresolved(f"private-home preflight blocked before boot: {payload['blockers']!r}")
         _probe_signed_in(kiro_bin, env, cwd)
+        if project is not None:
+            _set_smoke_project(data_home, project)
+        if agent is not None:
+            # User level: Crew drops a folder agent's mcpServers, so its tool would never start.
+            # Its servers keep their audit writes in this home, never the real one.
+            for server in agent["mcpServers"].values():
+                server.setdefault("env", {})["KIROCREW_HOME"] = str(data_home)
+            agents = expected / "agents"
+            agents.mkdir(parents=True, exist_ok=True)
+            (agents / f"{agent['name']}.json").write_text(json.dumps(agent), encoding="utf-8")
 
     try:
         with spawn_feature_gateway(
@@ -326,6 +346,15 @@ def _is_exact_nonce_read(raw: object, nonce_path: Path) -> bool:
     )
 
 
+def _is_read_call(raw: object) -> bool:
+    """A read names a file (``path`` or ``operations``); loading a tool names an ``id``."""
+    try:
+        params = json.loads(raw) if isinstance(raw, str) else None
+    except json.JSONDecodeError:
+        return False
+    return isinstance(params, dict) and bool({"path", "operations"} & set(params))
+
+
 def _verified_read_tool(
     messages: list[dict], tool_call_id: str, nonce_path: Path, *, allow_other: bool = False
 ) -> dict | None:
@@ -427,9 +456,15 @@ def _await_completed_turn(
             if not approved_id and require_manual:
                 raise AssertionError("turn completed without the required explicit read approval")
             if not approved_id:
-                reads = [m for m in messages if m.get("role") == "tool"]
+                # Count calls that name a file, once per call id: kiro-cli's tool-loading step
+                # names an id instead, and one call can leave more than one tool message.
+                reads = {
+                    str((m.get("meta") or {}).get("tool_call_id") or "")
+                    for m in messages
+                    if m.get("role") == "tool" and _is_read_call((m.get("meta") or {}).get("input"))
+                }
                 assert len(reads) == 1, "confined smoke must execute exactly one read"
-                approved_tool_call_id = str((reads[0].get("meta") or {}).get("tool_call_id") or "")
+                approved_tool_call_id = reads.pop()
             resolved = [
                 message
                 for message in messages
@@ -534,8 +569,11 @@ def _serve_confined_read() -> None:
     )
 
 
-def _confined_project(project: Path, nonce_path: Path) -> tuple[str, Path]:
-    """One private MCP read tool; no native filesystem, shell, or network tools."""
+def _confined_project(project: Path, nonce_path: Path) -> tuple[dict, Path]:
+    """One private MCP read tool; no native filesystem, shell, or network tools.
+
+    Returns the agent spec unwritten: the preflight installs it at user level.
+    """
     from kiro_crew.dashboard.side_readonly_spec import derive_readonly_spec
     from kiro_crew.platform.governance import parse_policy
 
@@ -559,9 +597,6 @@ def _confined_project(project: Path, nonce_path: Path) -> tuple[str, Path]:
         },
         base_name="real-smoke",
     )
-    directory = project / ".kiro" / "agents"
-    directory.mkdir(parents=True)
-    (directory / f"{spec['name']}.json").write_text(json.dumps(spec), encoding="utf-8")
     policy = {
         "version": 1,
         "boot": {"fail_closed": True},
@@ -574,11 +609,16 @@ def _confined_project(project: Path, nonce_path: Path) -> tuple[str, Path]:
     parse_policy(policy)  # Use the production schema before publishing the test-only ceiling.
     policy_path = project / "security_policy.json"
     policy_path.write_text(json.dumps(policy), encoding="utf-8")
-    return spec["name"], policy_path
+    return spec, policy_path
 
 
-def _set_smoke_project(handle, project: Path) -> None:
-    """Configure only the harness-owned home, before creating any test slot."""
+def _set_smoke_project(home: Path, project: Path) -> None:
+    """Configure only the harness-owned home, before its gateway boots.
+
+    The gateway's start takes this file as its approved config. Where the host seals
+    ``config.json``, this process's write after boot is never endorsed (its data home
+    is another one), so it stays pending review and a new slot would never see it.
+    """
     from kiro_crew.config.loader import update_config_locked
 
     def configure(data: dict) -> dict:
@@ -586,7 +626,7 @@ def _set_smoke_project(handle, project: Path) -> None:
         data.setdefault("dashboard", {})["default_project"] = str(project)
         return data
 
-    update_config_locked(handle.home / "config.json", mutate=configure)
+    update_config_locked(home / "config.json", mutate=configure)
 
 
 def _await_denied_read(client, slot: str, path: Path, marker: str, start: int) -> None:
@@ -636,11 +676,11 @@ def test_real_kiro_completes_one_approved_nonce_read(
     denied_marker = f"must-not-read-{uuid.uuid4().hex}"
     denied_path = tmp_path / "denied.txt"
     denied_path.write_text(denied_marker, encoding="utf-8")
-    agent_name, policy_path = _confined_project(tmp_path, nonce_path)
+    agent, policy_path = _confined_project(tmp_path, nonce_path)
+    agent_name = agent["name"]
     monkeypatch.setenv("KIROCREW_SECURITY_POLICY", str(policy_path))
 
-    with _booted_with_real_kiro(kiro_bin) as (handle, client):
-        _set_smoke_project(handle, tmp_path)
+    with _booted_with_real_kiro(kiro_bin, tmp_path, agent) as (handle, client):
         policy_status = client.get("/api/governance/policy")
         assert (
             policy_status.get("has_policy") is True

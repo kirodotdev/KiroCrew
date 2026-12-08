@@ -61,8 +61,11 @@ _WEBSITE = "website"
 # sequences across the phone breakpoint (chat-form-switch-anchor.spec.ts), and
 # one that keeps an SVG artifact's own stylesheet inside it, one that sizes
 # an SVG drawn from its view box alone (both artifacts.spec.ts), and one that
-# walks the transcript's speaker headings (chat-heading-walk.spec.ts).
-MIN_EXECUTED_SPECS = 254
+# walks the transcript's speaker headings (chat-heading-walk.spec.ts), and eight
+# that list what still needs an inline-permitting script policy
+# (strict-script-policy.spec.ts), and one that presses the scroll keys in a file
+# opened from a Bot's workspace (markdown-panel-scroll-keys.spec.ts).
+MIN_EXECUTED_SPECS = 263
 
 # Skips are silent passes. A spec should seed its preconditions rather than skip
 # when they are absent, so the intended steady state is zero. Specs excluded by
@@ -565,9 +568,15 @@ def _run_playwright(
 
 def _node_major(node_bin: str) -> int | None:
     """Return the major version of ``node_bin``, or None if it can't run."""
+    from kiro_crew.testing.wait import default_timeout
+
     try:
         out = subprocess.check_output(
-            [node_bin, "--version"], text=True, encoding="utf-8", stderr=subprocess.DEVNULL
+            [node_bin, "--version"],
+            text=True,
+            encoding="utf-8",
+            stderr=subprocess.DEVNULL,
+            timeout=default_timeout(),
         ).strip()
     except (OSError, subprocess.CalledProcessError):
         return None
@@ -827,10 +836,8 @@ def test_dashboard_playwright_suite() -> None:
             os.environ["KIROCREW_KIRO_BIN"] = prev_kiro_bin
 
 
-# --------------------------------------------------------------------------- #
 # Floor-helper unit tests. Ungated on purpose: these need no gateway and no
 # browser, and a silently broken floor would never fire when it matters.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_staged_preview_outlives_the_whole_browser_run() -> None:
@@ -926,10 +933,8 @@ def test_floor_fails_when_the_report_is_missing(tmp_path: Path) -> None:
         _assert_suite_not_darkened(tmp_path / "absent.json")
 
 
-# --------------------------------------------------------------------------- #
 # Shard tests. Ungated like the floor's: the division of the suite between two
 # CI jobs is checked by these functions and by nothing else.
-# --------------------------------------------------------------------------- #
 
 
 def test_an_unset_shard_keeps_the_unsharded_command() -> None:

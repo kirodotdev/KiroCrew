@@ -1,4 +1,5 @@
-"""A codex chat whose codex-acp lacks ``external-sandbox`` says that shell commands fail.
+"""A codex chat whose codex-acp lacks ``external-sandbox`` says what happens to its
+shell commands.
 
 The condition is the offer ``permission_value_for`` reads, so the notice shows
 exactly when the session keeps ``read-only`` (whose own OS sandbox Crew's sandbox
@@ -41,12 +42,13 @@ def _live_config_options() -> list[dict]:
 
 def test_an_adapter_without_external_sandbox_gets_the_notice():
     issue = known_limitation_issue(CODEX, _mode("read-only", "agent"))
-    assert "git included, fail" in issue
+    assert "outside its own sandbox" in issue
+    assert "inside Kiro Crew's sandbox" in issue
     assert "agentclientprotocol/codex-acp#732" in issue
 
 
 def test_the_released_adapter_crew_pins_gets_the_notice():
-    # codex-acp 2.3.0, the Real Adapter lane's pin, as recorded.
+    # codex-acp 2.12.1, the Real Adapter lane's pin, as recorded.
     assert known_limitation_issue(CODEX, _live_config_options())
 
 

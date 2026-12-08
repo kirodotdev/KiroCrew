@@ -127,7 +127,9 @@ from kiro_crew.messaging.queue_drain import (
     register_drain,
     tag_entry,
 )
+from kiro_crew.messaging.queue_receipt import MAX_COLLAPSE as _MAX_COLLAPSE
 from kiro_crew.messaging.queue_receipt import ReceiptQueue, ReceiptSurface, receipt_address_key
+from kiro_crew.messaging.turn_places import TurnPlaces
 from kiro_crew.mirror_admission import sign_mirror_admission
 from kiro_crew.safety_override import describe_grant_lifetime, safety_override
 from kiro_crew.sel import sel
@@ -170,6 +172,8 @@ from kiro_crew.webex.transport_dispatch_origin import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Sequence
+
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.context import ContextBuilder
     from kiro_crew.history import ConversationLog
@@ -178,12 +182,6 @@ if TYPE_CHECKING:
     from kiro_crew.webex.transport import WebexTransport
 
 logger = logging.getLogger(__name__)
-
-# How many queued messages collapse into one drained turn, so a burst gets one
-# coherent answer. The surplus waits in order (never dropped), keeping the
-# combined prompt bounded. Same value as the Telegram and Discord drains: one
-# person will not burst past it mid-turn.
-_MAX_COLLAPSE = 50
 
 # Bound on an in-place compaction so a backend that streams text without ever
 # reporting a compaction result cannot hold the session semaphore for the
@@ -274,6 +272,7 @@ class WebexDispatcher:
         # Per-conversation agent picked with /agent. Keyed by ROUTE (a DM or a
         # space), because the agent is part of the session key.
         self._agent_picks: ChannelAgentPicks[str] = ChannelAgentPicks()
+        self._turn_rooms = TurnPlaces()  # the room a held turn answers in
 
     # ── Turn dispatch (transport's dispatch callback) ──────────────────────
 
@@ -333,6 +332,7 @@ class WebexDispatcher:
         interpret_commands: bool = True,
         drain: bool = True,
         skill_trigger_text: str | None = None,
+        option_press: bool = False,
     ) -> None:
         """Drive one authorized inbound Webex message through TurnDriver.
 
@@ -347,6 +347,10 @@ class WebexDispatcher:
         The drain already loops, so letting the replayed turn start a drain of its
         own would nest one Python frame per burst — a sustained burst would grow
         the stack without bound. The outer loop owns the pumping.
+
+        ``option_press=True`` marks a card choice a person tapped, or a drained
+        turn whose first text is one: the label was model-authored, so a leading
+        quick-prompt token reaches the agent as written.
         """
         assert self.client is not None, "WebexDispatcher.client must be set"
         email = inbound.person_email
@@ -513,6 +517,30 @@ class WebexDispatcher:
         # path; ``on_busy`` captures what the shared owner cannot see. Keyed on the
         # ROUTE (``_route_of``), so a group space never lands in a private session.
         override_mode, body = parse_mid_turn_override(text) if interpret_commands else (None, text)
+        from kiro_crew.messaging.turn_ceiling import refuse_generated_turn
+
+        async def _on_busy(sk: str) -> None:
+            if refuse_generated_turn():
+                # A plain nudge that finds the session held skips its cycle, as on
+                # Discord: it never steers or queues itself into that turn.
+                return
+            await self._handle_busy(
+                inbound,
+                sk,
+                body,
+                override_mode,
+                option_press=option_press,
+                # A fallback re-entry keeps this call's flags, so a press or a
+                # drained "/new" that finds the lease free again stays turn content.
+                rerun=lambda: self.handle_message(
+                    inbound,
+                    interpret_commands=interpret_commands,
+                    drain=drain,
+                    skill_trigger_text=skill_trigger_text,
+                    option_press=option_press,
+                ),
+            )
+
         # ``resolve_pre_turn`` returns ``str | None`` (None = folded into a running
         # turn), so narrow before reusing ``session_key``.
         resolved_key = await resolve_pre_turn(
@@ -522,7 +550,7 @@ class WebexDispatcher:
             session_key_for=self._session_key,
             idle_minutes=int(self._live_cfg().messaging.idle_reset_minutes),
             daily_reset_hour=int(self._live_cfg().messaging.daily_reset_hour),
-            on_busy=lambda sk: self._handle_busy(inbound, sk, body, override_mode),
+            on_busy=_on_busy,
         )
         if resolved_key is None:
             return  # folded into the running turn
@@ -547,15 +575,26 @@ class WebexDispatcher:
             if self.approval_mode == APPROVAL_INTERACTIVE
             else None
         )
-        # Files become prompt material before the turn starts, so the agent sees
+        # Files become prompt material before the turn is sent, so the agent sees
         # them as context rather than as a separate event. A message carrying
         # files is never steered (steer forwards TEXT ONLY and would drop every
         # file), which the busy path above already guarantees by queueing it.
+        # The fetch runs once the turn holds the session (``prepare``): Webex
+        # scans a file before serving it, and a message sent while it downloads
+        # must find the session busy and queue behind it, not run ahead of it.
         temp_paths: list[str] = []
-        if inbound.file_urls:
-            ingested = await process_webex_attachments(self.client, inbound)
-            temp_paths = list(ingested.temp_paths)
-            body = append_attachment_context(body, ingested)
+        images: list[str] = []
+        fetched: list[Any] = []
+        client = self.client
+
+        async def _prepare(_provider: Any, prompt: str) -> str:
+            # Fetched once per message, so a second attempt reuses the files.
+            if not fetched:
+                ingested = await process_webex_attachments(client, inbound)
+                temp_paths.extend(ingested.temp_paths)
+                images.extend(ingested.image_paths)
+                fetched.append(ingested)
+            return append_attachment_context(prompt, fetched[0])
 
         renderer = WebexRenderer(
             self.client,
@@ -589,12 +628,31 @@ class WebexDispatcher:
 
             await surface_dispatcher_session(self)
 
+        def _answering() -> bool:  # this turn's token for the room record
+            return renderer._started and not renderer._finalized
+
+        def _bind_provider(provider: Any) -> None:
+            self._turn_rooms.hold(session_key, _answering, room_id, provider)
+            # The upload root has to be the provider's OWN resolved cwd, so extraction is
+            # confined to the directory this session actually works in. Read through the
+            # pipeline's hook rather than from the session map up here: on the FIRST turn of
+            # a generation no session exists yet, so reading it early leaves uploads off for
+            # exactly that turn. Without a root they stay off. The runtime's own
+            # `$KIROCREW_SCRATCH` goes beside it: that is where the agent is told to stage
+            # screenshots.
+            renderer.authorize_upload_root(
+                getattr(provider, "cwd", "") or "",
+                scratch_root=str(getattr(provider, "work_scratch_dir", None) or ""),
+            )
+
         _pick_before = self._model_pref.get(email)
         try:
             await drive_turn(
                 ChannelTurn(
                     start_priority=person_priority(inbound.person_origin),
                     channel_type="webex",
+                    # The token ``/stop`` and the queue name this sender by.
+                    owner=_entry_owner(inbound),
                     session_key=session_key,
                     inbound_route=inbound_route,
                     # Session-directive consumer: monitor_start / autonudge_stop /
@@ -607,7 +665,9 @@ class WebexDispatcher:
                     conversation_id=conversation_id,
                     agent=agent,
                     user_text=body,
+                    prepare=_prepare if inbound.file_urls else None,
                     skill_trigger_text=skill_trigger_text,
+                    quick_prompts=not option_press,
                     renderer=renderer,
                     # A GROUP space is a shared audience: the sender is allow-listed
                     # but the other members are not, and the operator's memory,
@@ -623,20 +683,9 @@ class WebexDispatcher:
                     # revoked mid-turn takes effect on the next tool.
                     auto_approve_session=lambda: safety_override().is_active(),
                     origin_conversation=self._origin_mirror_link(room_id),
-                    # The upload root has to be the provider's OWN resolved cwd, so
-                    # extraction is confined to the directory this session actually
-                    # works in. Read through the pipeline's hook rather than from
-                    # the session map up here: on the FIRST turn of a generation no
-                    # session exists yet, so reading it early leaves uploads off
-                    # for exactly that turn. Without a root they stay off. The
-                    # runtime's own `$KIROCREW_SCRATCH` goes beside it: that is
-                    # where the agent is told to stage screenshots.
-                    bind_provider=lambda p: renderer.authorize_upload_root(
-                        getattr(p, "cwd", "") or "",
-                        scratch_root=str(getattr(p, "work_scratch_dir", None) or ""),
-                    ),
+                    bind_provider=_bind_provider,
                     persist=lambda user_text, reply, is_new: self._persist_turn(
-                        session_key, user_text, reply, is_new, agent
+                        session_key, user_text, reply, is_new, agent, images
                     ),
                     notice=lambda sk, provider: self._maybe_notice(inbound, sk, provider),
                     model=_pick_before or None,
@@ -659,6 +708,7 @@ class WebexDispatcher:
                 before=_pick_before,
             )
         finally:
+            self._turn_rooms.release(session_key, _answering)
             # A reservation the driver never awaited (the prompt rendered, then the
             # turn failed before the decider) would otherwise outlive this turn and
             # be resolved by a stray answer to a later prompt.
@@ -678,11 +728,19 @@ class WebexDispatcher:
         session_key: str,
         text: str,
         override_mode: str | None = None,
+        *,
+        option_press: bool = False,
+        rerun: "Callable[[], Awaitable[None]] | None" = None,
     ) -> None:
         """A message arrived mid-turn: queue it for after, or steer the turn.
 
         ``override_mode`` (``"queue"`` / ``"steer"`` / ``None``) forces the path
         for THIS message, overriding ``messaging.queue_mode``.
+
+        ``option_press`` rides a queued entry, so its replay knows the text was
+        tapped. *rerun* is how a message that turns out not to be mid-turn after
+        all runs as a fresh turn; ``None`` re-enters :meth:`handle_message` with
+        its defaults.
 
         ``is_busy`` stays True through post-turn bookkeeping, so it alone cannot
         tell a live turn from one that just finished. Gate steer on
@@ -690,7 +748,7 @@ class WebexDispatcher:
         already ended would falsely acknowledge a merge.
         """
         if not self.sessions.is_busy(session_key):
-            await self.handle_message(inbound)
+            await (rerun() if rerun is not None else self.handle_message(inbound))
             return
         mode = override_mode or str(self._live_cfg().messaging.queue_mode)
         # Steer forwards TEXT ONLY, so steering a message that carries files would
@@ -705,7 +763,7 @@ class WebexDispatcher:
             has_active = getattr(provider, "has_active_turn", None)
             live = has_active is None or bool(has_active())
             steered = bool(
-                live
+                (live and self._turn_rooms.steers(session_key, inbound.room_id, provider))
                 and getattr(provider, "supports_steer", False)
                 and steer is not None
                 and await steer(text)
@@ -717,11 +775,13 @@ class WebexDispatcher:
         # its receipt happen atomically under the queue lock so the end-of-turn
         # drain — which takes the same lock to dequeue and flip — cannot
         # interleave and orphan a receipt bubble.
-        if not await self._enqueue_with_receipt(session_key, text, inbound):
+        if not await self._enqueue_with_receipt(
+            session_key, text, inbound, option_press=option_press
+        ):
             # The turn finished inside the window, so ``enqueue`` was a no-op.
             # Running it now is safe: is_busy is False, so there is no re-entry
             # loop, and stranding the message would lose it silently.
-            await self.handle_message(inbound)
+            await (rerun() if rerun is not None else self.handle_message(inbound))
         else:
             # A turn Webex did not start ends without draining this queue.
             drain_when_free(
@@ -774,6 +834,21 @@ class WebexDispatcher:
         allowed = {e.lower() for e in (getattr(section, "allowed_emails", None) or []) if e}
         return bool(email) and email.lower() in allowed
 
+    def _is_owner(self, email: str) -> bool:
+        """Whether *email* may change YOLO and answer approval prompts here.
+
+        ``webex.owner_email`` when it is set, else the only allow-listed email
+        (:func:`~kiro_crew.messaging.commands.is_channel_owner`). Read live.
+        """
+        from kiro_crew.messaging.commands import is_channel_owner
+
+        section = self._live_cfg().webex
+        return self._sender_allowed(email) and is_channel_owner(
+            (email,),
+            owner=getattr(section, "owner_email", ""),
+            allowed=getattr(section, "allowed_emails", None) or (),
+        )
+
     def _bot_name(self) -> str:
         """The bot's display name, for stripping its own @mention in a space."""
         client = self.client
@@ -823,7 +898,7 @@ class WebexDispatcher:
         return _Surface()
 
     async def _enqueue_with_receipt(
-        self, session_key: str, text: str, inbound: "WebexInbound"
+        self, session_key: str, text: str, inbound: "WebexInbound", *, option_press: bool = False
     ) -> bool:
         """Atomically enqueue a mid-turn message and create/grow its receipt.
 
@@ -837,6 +912,9 @@ class WebexDispatcher:
         it then. Ingesting here would hold temp files for the whole of the running
         turn and put their cleanup on every discard path (cancel, ``/stop``, the
         cancelled-skip inside ``dequeue``).
+
+        *option_press* rides the entry too: a tapped choice that becomes the first
+        text of a collapsed replay keeps its label from expanding there.
         """
         async with self._queue.lock:
             if not self.sessions.enqueue(
@@ -845,6 +923,7 @@ class WebexDispatcher:
                 text,
                 force=False,
                 webex_file_urls=list(inbound.file_urls),
+                webex_option_press=option_press,
                 # The room this message arrived in rides the entry, because the
                 # drain replays it and the reply goes wherever the replayed
                 # envelope points. Under ``dm_scope="unified"`` two allowed people
@@ -943,6 +1022,10 @@ class WebexDispatcher:
             place: _QueuedPlace | None = None
             # Whether a person sent any entry this turn collapses.
             person = False
+            # Whether the FIRST collapsed text was a tapped choice. Only the start of
+            # the joined text can expand as a quick prompt, so only its first entry
+            # decides; a foreign entry set aside first never becomes that text.
+            first_pressed = False
             # Latched the moment one owned entry does not fit, so everything behind it
             # defers too and the queue keeps exact arrival order. Mirrors the other three
             # drains; see the collapse test below for what its absence costs.
@@ -993,6 +1076,8 @@ class WebexDispatcher:
                         and len(texts) < _MAX_COLLAPSE
                         and item_sender == place.sender_key
                     ):
+                        if not texts:
+                            first_pressed = bool(item[2].get("webex_option_press"))
                         texts.append(item[1])
                         person = person or entry_person_origin(item[2])
                         # Collapsed messages contribute their attachments too, in
@@ -1057,7 +1142,9 @@ class WebexDispatcher:
             # interpret_commands=False: a queued "/new" reaches the model as text.
             # drain=False: this loop is the pump; a nested drain would re-read a
             # queue this iteration has already read.
-            await self.handle_message(drained, interpret_commands=False, drain=False)
+            await self.handle_message(
+                drained, interpret_commands=False, drain=False, option_press=first_pressed
+            )
 
     # ── Commands ───────────────────────────────────────────────────────────
 
@@ -1097,7 +1184,7 @@ class WebexDispatcher:
         # Recorded before the busy check, so a Stop landing while the session is
         # between an abandoned attempt and its replay still counts (see
         # ``note_user_stop``).
-        note_user_stop(self.sessions, session_key)
+        await note_user_stop(self.sessions, session_key, owner)
         cancelled_turn = False
         if force:
             try:
@@ -1288,11 +1375,18 @@ class WebexDispatcher:
         reply_text: str,
         is_new: bool,
         agent: str | None = None,
+        images: Sequence[str] = (),
     ) -> None:
-        """Record the turn to conversation_log (dashboard visibility + restart)."""
+        """Record the turn to conversation_log (dashboard visibility + restart).
+
+        *images* are the pictures downloaded for the message: the log keeps a copy
+        with the session, because the turn deletes their temp files when it ends.
+        """
         if self.conv_log is None:
             return
-        self.conv_log.append(session_key, "user", user_text, agent=agent, mid=mint_row_mid())
+        self.conv_log.append(
+            session_key, "user", user_text, agent=agent, mid=mint_row_mid(), ingested_images=images
+        )
         if reply_text:
             self.conv_log.append(
                 session_key, "assistant", reply_text, agent=agent, mid=mint_row_mid()

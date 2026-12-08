@@ -59,6 +59,19 @@ async def test_each_matching_message_is_listed_with_its_index_and_role(tmp_path)
     assert "retry budget" in row["hits"][1]["snippet"]
 
 
+async def test_a_hit_the_snippet_cap_cuts_still_ends_in_an_ellipsis(tmp_path):
+    phrase = "deploy the staging cluster then run the smoke tests against it"
+    log = ConversationLog(base_dir=tmp_path)
+    log.append("alpha", "user", "release notes. " * 6 + phrase + " before Friday." * 12)
+
+    _, body = await _get(log, "q=" + phrase.replace(" ", "+"))
+
+    snippet = body["results"][0]["hits"][0]["snippet"]
+    assert phrase in snippet
+    assert len(snippet) <= 240
+    assert snippet.endswith("…"), snippet[-30:]
+
+
 async def test_the_role_filter_keeps_only_that_speaker(tmp_path):
     log = ConversationLog(base_dir=tmp_path)
     log.append("alpha", "user", "what about kiwi")
@@ -142,17 +155,22 @@ async def test_excerpts_and_titles_are_redacted(tmp_path, monkeypatch):
     seen: list[str] = []
 
     def _fake(text):
+        # Wraps rather than replaces, so the query still matches the redacted
+        # text it is gated on and each output shows which input it came from.
         seen.append(text)
-        return "[REDACTED]"
+        return f"[R] {text}"
 
     monkeypatch.setattr("kiro_crew.dashboard.handlers.sessions.redact", _fake)
+    # Messages are redacted through the search memo, which the conftest floor
+    # empties before each test.
+    monkeypatch.setattr("kiro_crew.search_shown_text.redact", _fake)
 
     _, body = await _get(log, "q=guava")
 
-    assert body["results"][0]["hits"][0]["snippet"] == "[REDACTED]"
+    assert body["results"][0]["hits"][0]["snippet"].startswith("[R] guava")
     # The whole message is redacted before the excerpt is cut from it.
     assert content in seen
-    assert body["results"][0]["title"] == "[REDACTED]"
+    assert body["results"][0]["title"] == "[R] Guava title"
     assert "Guava title" in seen
 
 
@@ -377,8 +395,10 @@ async def test_a_word_only_the_rotated_archive_holds_finds_its_message(tmp_path,
     log = ConversationLog(base_dir=tmp_path)
     log.append("alpha", "user", "tamarind is the word only the first message holds")
     for i in range(20):
-        log.append("alpha", "user", f"filler message number {i:02d} with enough text to rotate")
-    log.append("alpha", "user", "jackfruit sits in the newest message")
+        await asyncio.to_thread(
+            log.append, "alpha", "user", f"filler message number {i:02d} with enough text to rotate"
+        )
+    await asyncio.to_thread(log.append, "alpha", "user", "jackfruit sits in the newest message")
     assert list((tmp_path / "archive").glob("alpha__*.jsonl")), "fixture must rotate"
     assert all("tamarind" not in m.get("content", "") for m in log.read_messages("alpha"))
 

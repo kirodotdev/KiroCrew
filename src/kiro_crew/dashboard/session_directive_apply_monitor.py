@@ -25,6 +25,7 @@ from kiro_crew.autonudge import (
     is_channel_key,
 )
 from kiro_crew.autonudge_judge import screen_phrase
+from kiro_crew.autonudge_judge_phrases import ungated_cost_phrase
 from kiro_crew.dashboard.session_directive_apply_outcome import (
     _describe_interval,
     _describe_next_wake,
@@ -353,8 +354,10 @@ async def _monitor_start(
             f"{screen_phrase()}, and a raised wake lands up to about one "
             "interval after the tick that saw it"
         )
+        cost = ""
     else:
         cadence = f"the message re-injects every {idle_secs}s"
+        cost = " " + ungated_cost_phrase()
     loop_id = str(getattr(loop, "id", "?"))
     first_wake = _describe_next_wake(loop)
     _surface_arm_success(
@@ -369,7 +372,9 @@ async def _monitor_start(
         f"(user messages defer a due fire "
         f"to their turn's end without restarting the countdown){cap}"
         + (f"; {first_wake}" if first_wake else "")
-        + ". Reply with one line saying the watch is armed, then end your turn — the "
+        + "."
+        + cost
+        + " Reply with one line saying the watch is armed, then end your turn — the "
         "loop wakes you. When live state shows the exit condition is met, "
         "send ONE final report, then call monitor_stop (or autonudge_stop) in a "
         "later step."
@@ -835,7 +840,11 @@ async def _structured_monitor_update(
     # holds no brief, so the field has nowhere to go here -- and an owner who is told
     # their criterion was armed, while every tick keeps firing on the typed probe
     # alone, has no way to discover that from the acknowledgement.
-    legacy_only = sorted(set(patch) & {"message", "max_cycles", "active", "banner", "judge"})
+    #
+    # ``watch`` names a prompt loop's subject (``work-ledger``); a structured monitor
+    # keeps its own kind and target, so this path never reads it either.
+    fields = set(patch)
+    legacy_only = sorted(fields & {"message", "max_cycles", "active", "banner", "judge", "watch"})
     if legacy_only:
         raise _DirectiveDenied(
             "monitor_update cannot apply legacy fields to a structured monitor: "

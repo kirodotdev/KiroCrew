@@ -31,7 +31,7 @@ load-bearing rather than stylistic:
   skip exits 0 -- a canary that quietly stopped running would leave the job green
   while the contract it proves went unverified.
 * It patches NEITHER ``sys.platform`` NOR the settings probe. The platform is real
-  and the probe reads the real absent file. ``_settings_probe_answers_false``
+  and the probe reads the real absent file. ``test_settings_probe_answers_false_on_this_host``
   asserts that precondition explicitly and SKIPS a host that happens to carry the
   file, so a developer machine cannot produce a misleading result either way.
 * The policy is flipped by WRITING ``config.json`` to disk, not by patching

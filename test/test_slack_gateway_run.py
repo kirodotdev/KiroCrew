@@ -12,6 +12,7 @@ import contextlib
 import gc
 import io
 import logging
+import sys
 import threading
 import time
 import weakref
@@ -209,13 +210,13 @@ class TestRunMethod:
         events = []
         seen = []
 
-        def slow_write_marker(port):
+        def slow_write_marker(port, **kwargs):
             seen.append(run_marker.published_listeners(port))
             events.append("write-start")
             # flake-ok: pre-existing sleep inside the slow marker-write stub, moved verbatim; tracked for a de-flake pass
             # nosemgrep: kirocrew.test-sleep-as-barrier -- stub that simulates a slow write, moved verbatim; tracked for a de-flake pass
             time.sleep(0.05)
-            original_write_marker(port)
+            original_write_marker(port, **kwargs)
             events.append("write-end")
 
         original_clear_marker = run_marker.clear_marker
@@ -310,7 +311,7 @@ class TestRunMethod:
         original_clear_marker = run_marker.clear_marker
         original_clear_late = run_marker.clear_late_marker_write
 
-        def stalled_write_marker(port):
+        def stalled_write_marker(port, **kwargs):
             events.append("write-start")
             write_started.set()
             # Held until the finally below releases it, so the shutdown finds the
@@ -320,7 +321,7 @@ class TestRunMethod:
             # arrives), and the finally always releases it.
             # flake-ok: pre-existing unbounded stall the finally always releases, moved verbatim; tracked for a de-flake pass
             stall.wait()
-            original_write_marker(port)  # late write republishes the marker
+            original_write_marker(port, **kwargs)  # late write republishes the marker
             events.append("write-end")
 
         def recording_clear_marker(port):
@@ -424,7 +425,7 @@ class TestRunMethod:
         monkeypatch.setattr(run_marker, "config_dir", lambda: tmp_path)
         run_marker.write_marker(orch._dashboard_port)  # pre-existing marker
 
-        def failing_write_marker(port):
+        def failing_write_marker(port, **kwargs):
             raise OSError("disk full")
 
         monkeypatch.setattr(run_marker, "write_marker", failing_write_marker)
@@ -1500,13 +1501,26 @@ class TestBgSessionDashboardBranch:
         ) in capsys.readouterr().out
 
     @pytest.mark.parametrize(
-        "tty", [pytest.param(False, id="service_log"), pytest.param(True, id="terminal")]
+        ("tty", "ssm"),
+        [
+            pytest.param(False, False, id="service_log"),
+            pytest.param(True, False, id="terminal"),
+            pytest.param(True, True, id="ssm_headless_skips_auto_open"),
+        ],
     )
     @pytest.mark.asyncio
-    async def test_the_login_link_is_printed_to_a_terminal_only(self, tty, monkeypatch):
+    async def test_the_login_link_is_printed_to_a_terminal_only(self, tty, ssm, monkeypatch):
         """A stdout that is not a terminal is a log a service manager keeps (the
         journal, the launchd file), where a reader could redeem a login link.
+
+        The ``ssm`` case pins the headless remote skip: a Session Manager shell
+        with no display prints the skip line and never calls ``webbrowser.open``.
         """
+        if ssm:
+            if sys.platform == "darwin":
+                pytest.skip("auto-open is never skipped on macOS")
+            monkeypatch.delenv("DISPLAY", raising=False)
+            monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
         orch = _make_orchestrator(no_dashboard=False, no_open=False)
         for name in (
             "_init_services",
@@ -1537,6 +1551,8 @@ class TestBgSessionDashboardBranch:
             opened.set()
 
         orch._auto_open_dashboard = _open
+        # A user's own lookup value keeps the faked opener in process on Windows too.
+        monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
         monkeypatch.delenv("SSH_CONNECTION", raising=False)
         monkeypatch.delenv("SSH_CLIENT", raising=False)
         stdout = io.StringIO()
@@ -1551,10 +1567,15 @@ class TestBgSessionDashboardBranch:
             stack.enter_context(
                 patch("kiro_crew.slack.gateway.resolve_dashboard_host", return_value="127.0.0.1")
             )
-            # The real formatter, kept off the host's own name and proxy.
+            # The real formatter, kept off the host's own name and proxy. The
+            # SSM pin keeps the boot path host independent: both the formatter
+            # and the auto-open skip read is_ssm_session from this module at
+            # call time, so one patch covers both and the test does not read the
+            # runner's real /proc ancestry.
             stack.enter_context(
                 patch("kiro_crew.dashboard.urls.machine_hostname", return_value="localhost")
             )
+            stack.enter_context(patch("kiro_crew.dashboard.urls.is_ssm_session", return_value=ssm))
             stack.enter_context(
                 patch("kiro_crew.dashboard.urls.devspaces_proxy_url", return_value=None)
             )
@@ -1580,9 +1601,15 @@ class TestBgSessionDashboardBranch:
                 patch("kiro_crew.slack.gateway.subprocess_executor", return_value=None)
             )
             await finished(orch.run(), "the gateway boot")
-            await await_until(opened, what="the browser auto-open")
+            if not ssm:
+                await await_until(opened, what="the browser auto-open")
 
         printed = stdout.getvalue()
+        if ssm:
+            assert "Headless remote session" in printed
+            assert not opened.is_set()
+            browser.assert_not_called()
+            return
         assert "Dashboard:\n" in printed
         assert "?token=" in browser.call_args.args[0]
         if tty:

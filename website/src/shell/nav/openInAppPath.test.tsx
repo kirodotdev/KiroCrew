@@ -214,6 +214,247 @@ describe('useOpenInAppPath', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
+  it('keeps a session resumed from Older Sessions when a closed-session lookup settles late', async () => {
+    const closedKey = 'chat-9-1785000000'
+    const pickedKey = 'chat-7-1785000000'
+    let resolveMeta!: (row: Awaited<ReturnType<typeof api.sessionMeta>>) => void
+    const pendingMeta = new Promise<Awaited<ReturnType<typeof api.sessionMeta>>>(resolve => { resolveMeta = resolve })
+    const meta = vi.spyOn(api, 'sessionMeta').mockReturnValue(pendingMeta)
+    const detail = vi.spyOn(api, 'chatSlotDetail').mockRejectedValue(new ApiError(404, 'not found'))
+    const resume = vi.spyOn(api, 'resumeChatSlot').mockImplementation(async key => ({ ok: true, key }) as never)
+    const store = mountWithRoster('/chat?sid=chat-1-1785000000', ['chat-1-1785000000'])
+
+    await act(async () => { open(`/chat?sid=${closedKey}`) })
+    expect(detail).toHaveBeenCalledWith(closedKey, expect.anything())
+    expect(meta).toHaveBeenCalledWith(closedKey)
+    await act(async () => {
+      const picked = await store.dispatch(chatActions.resumeFromHistory({ key: pickedKey, title: 'Picked' }))
+      expect(chatActions.resumeFromHistory.fulfilled.match(picked)).toBe(true)
+    })
+    expect(store.getState().chat.activeSlot).toBe(pickedKey)
+
+    await act(async () => { resolveMeta({ key: closedKey, title: 'Old run' }) })
+    expect(resume).toHaveBeenCalledTimes(1)
+    expect(resume).toHaveBeenCalledWith(pickedKey, 'Picked')
+    expect(store.getState().chat.activeSlot).toBe(pickedKey)
+    expect(store.getState().chat.agentSwitchNotice).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it("still resumes a linked closed session when the page's own create starts during the lookup", async () => {
+    const closedKey = 'chat-9-1785000000'
+    let resolveMeta!: (row: Awaited<ReturnType<typeof api.sessionMeta>>) => void
+    const pendingMeta = new Promise<Awaited<ReturnType<typeof api.sessionMeta>>>(resolve => { resolveMeta = resolve })
+    vi.spyOn(api, 'sessionMeta').mockReturnValue(pendingMeta)
+    vi.spyOn(api, 'chatSlotDetail').mockRejectedValue(new ApiError(404, 'not found'))
+    // The create never answers here, so only its start is in the picture.
+    vi.spyOn(api, 'dashboardConfig').mockReturnValue(new Promise(() => {}) as never)
+    vi.spyOn(api, 'createChatSlot').mockReturnValue(new Promise(() => {}) as never)
+    const resume = vi.spyOn(api, 'resumeChatSlot').mockImplementation(async key => ({ ok: true, key }) as never)
+    const store = mountWithRoster('/chat?sid=chat-1-1785000000', ['chat-1-1785000000'])
+
+    await act(async () => { open(`/chat?sid=${closedKey}`) })
+    // The chat page's own create for a list it may not open from.
+    act(() => { void store.dispatch(chatActions.createSlot({ mode: '', automatic: true, crewModeDefault: true })) })
+    expect(store.getState().chat.creatingSlot).toBe(true)
+
+    await act(async () => { resolveMeta({ key: closedKey, title: 'Old run' }) })
+    expect(resume).toHaveBeenCalledTimes(1)
+    expect(resume).toHaveBeenCalledWith(closedKey, 'Old run')
+  })
+
+  function holdLookup() {
+    let answer!: (row: Awaited<ReturnType<typeof api.sessionMeta>>) => void
+    vi.spyOn(api, 'sessionMeta').mockReturnValue(new Promise(resolve => { answer = resolve }))
+    return (row: Awaited<ReturnType<typeof api.sessionMeta>>) => act(async () => { answer(row) })
+  }
+
+  it("still resumes a linked closed session the chat page dropped and switched away from before the 404", async () => {
+    const closedKey = 'chat-9-1785000000'
+    const shownKey = 'chat-1-1785000000'
+    let refuse!: (error: unknown) => void
+    vi.spyOn(api, 'chatSlotDetail').mockImplementation(key => (key === closedKey
+      ? new Promise((_resolve, reject) => { refuse = reject })
+      : Promise.resolve({ messages: [], running: false })) as never)
+    const answer = holdLookup()
+    const resume = vi.spyOn(api, 'resumeChatSlot').mockImplementation(async key => ({ ok: true, key }) as never)
+    const store = mountWithRoster(`/chat?sid=${shownKey}`, [shownKey, 'chat-2-1785000000'])
+
+    act(() => { open(`/chat?sid=${closedKey}`) })
+    expect(store.getState().chat.activeSlot).toBe(closedKey)
+    // The chat page drops a session its list lacks, then its auto-select switches back.
+    await act(async () => {
+      store.dispatch(chatActions.dropActiveSlot())
+      await store.dispatch(chatActions.switchSlot({ key: shownKey, automatic: true }))
+    })
+    await act(async () => { refuse(new ApiError(404, 'not found')) })
+    expect(api.sessionMeta).toHaveBeenCalledWith(closedKey)
+
+    await answer({ key: closedKey, title: 'Old run' })
+    expect(resume).toHaveBeenCalledWith(closedKey, 'Old run')
+    expect(store.getState().chat.activeSlot).toBe(closedKey)
+  })
+
+  it.each([
+    ['drops the session again and its auto-select switches back', async (store: ReturnType<typeof createTestStore>, shownKey: string) => {
+      store.dispatch(chatActions.dropActiveSlot())
+      await store.dispatch(chatActions.switchSlot({ key: shownKey, automatic: true }))
+    }],
+    ['re-reads the session on screen', async (store: ReturnType<typeof createTestStore>, shownKey: string) => {
+      await store.dispatch(chatActions.switchSlot(shownKey))
+    }],
+  ])('still resumes a linked closed session when the chat page %s during the lookup', async (_move, pageMove) => {
+    const closedKey = 'chat-9-1785000000'
+    const shownKey = 'chat-1-1785000000'
+    vi.spyOn(api, 'chatSlotDetail')
+      .mockRejectedValueOnce(new ApiError(404, 'not found'))
+      .mockResolvedValue({ messages: [], running: false } as never)
+    const answer = holdLookup()
+    const resume = vi.spyOn(api, 'resumeChatSlot').mockImplementation(async key => ({ ok: true, key }) as never)
+    const store = mountWithRoster(`/chat?sid=${shownKey}`, [shownKey, 'chat-2-1785000000'])
+
+    await act(async () => { open(`/chat?sid=${closedKey}`) })
+    expect(api.sessionMeta).toHaveBeenCalledWith(closedKey)
+    await act(async () => { await pageMove(store, shownKey) })
+    expect(store.getState().chat.activeSlot).toBe(shownKey)
+
+    await answer({ key: closedKey, title: 'Old run' })
+    expect(resume).toHaveBeenCalledWith(closedKey, 'Old run')
+    expect(store.getState().chat.activeSlot).toBe(closedKey)
+  })
+
+  it("still resumes a linked closed session when the page's own create opens its chat during the lookup", async () => {
+    const closedKey = 'chat-9-1785000000'
+    const createdKey = 'chat-5-1785000000'
+    vi.spyOn(api, 'chatSlotDetail').mockRejectedValue(new ApiError(404, 'not found'))
+    const answer = holdLookup()
+    vi.spyOn(api, 'dashboardConfig').mockResolvedValue({} as never)
+    let land!: (slot: unknown) => void
+    vi.spyOn(api, 'createChatSlot').mockReturnValue(new Promise(resolve => { land = resolve }) as never)
+    const resume = vi.spyOn(api, 'resumeChatSlot').mockImplementation(async key => ({ ok: true, key }) as never)
+    const store = mountWithRoster('/chat?sid=chat-1-1785000000', ['chat-1-1785000000'])
+
+    await act(async () => { open(`/chat?sid=${closedKey}`) })
+    // The chat page's own create for a list it may not open from.
+    act(() => {
+      store.dispatch(chatActions.dropActiveSlot())
+      void store.dispatch(chatActions.createSlot({ mode: '', automatic: true, crewModeDefault: true }))
+    })
+    await act(async () => { land({ key: createdKey, title: '', messages: 0, running: false }) })
+    expect(store.getState().chat.activeSlot).toBe(createdKey)
+
+    await answer({ key: closedKey, title: 'Old run' })
+    expect(resume).toHaveBeenCalledWith(closedKey, 'Old run')
+    expect(store.getState().chat.activeSlot).toBe(closedKey)
+  })
+
+  it.each([['still pending', false], ['already open', true]])('keeps a New chat the person starts during a closed-session lookup, its create %s when the lookup answers', async (_when, landFirst) => {
+    const closedKey = 'chat-9-1785000000'
+    const createdKey = 'chat-5-1785000000'
+    vi.spyOn(api, 'chatSlotDetail').mockRejectedValue(new ApiError(404, 'not found'))
+    const answer = holdLookup()
+    vi.spyOn(api, 'dashboardConfig').mockResolvedValue({} as never)
+    let land!: (slot: unknown) => void
+    vi.spyOn(api, 'createChatSlot').mockReturnValue(new Promise(resolve => { land = resolve }) as never)
+    const resume = vi.spyOn(api, 'resumeChatSlot').mockImplementation(async key => ({ ok: true, key }) as never)
+    const store = mountWithRoster('/chat?sid=chat-1-1785000000', ['chat-1-1785000000'])
+
+    await act(async () => { open(`/chat?sid=${closedKey}`) })
+    // What the New chat entry points send.
+    act(() => { void store.dispatch(chatActions.createSlot({ mode: '', defaultFolder: true, crewModeDefault: true })) })
+    const created = () => act(async () => { land({ key: createdKey, title: '', messages: 0, running: false }) })
+    if (landFirst) await created()
+    await answer({ key: closedKey, title: 'Old run' })
+    if (!landFirst) await created()
+
+    expect(resume).not.toHaveBeenCalled()
+    expect(store.getState().chat.activeSlot).toBe(createdKey)
+  })
+
+  it("keeps a person's pending New chat when the page's own create starts after it during the lookup", async () => {
+    const closedKey = 'chat-9-1785000000'
+    vi.spyOn(api, 'chatSlotDetail').mockRejectedValue(new ApiError(404, 'not found'))
+    const answer = holdLookup()
+    vi.spyOn(api, 'dashboardConfig').mockResolvedValue({} as never)
+    vi.spyOn(api, 'createChatSlot').mockReturnValue(new Promise(() => {}) as never)
+    const resume = vi.spyOn(api, 'resumeChatSlot')
+    const store = mountWithRoster('/chat?sid=chat-1-1785000000', ['chat-1-1785000000'])
+
+    await act(async () => { open(`/chat?sid=${closedKey}`) })
+    // The person's New chat, then the page's own create once its wait for it lapsed.
+    act(() => {
+      void store.dispatch(chatActions.createSlot({ mode: '', defaultFolder: true, crewModeDefault: true }))
+      store.dispatch(chatActions.dropActiveSlot())
+      void store.dispatch(chatActions.createSlot({ mode: '', automatic: true, crewModeDefault: true }))
+    })
+    await answer({ key: closedKey, title: 'Old run' })
+    expect(resume).not.toHaveBeenCalled()
+  })
+
+  it("keeps a person's pending New chat when a later New chat of theirs fails during the lookup", async () => {
+    const closedKey = 'chat-9-1785000000'
+    vi.spyOn(api, 'chatSlotDetail').mockRejectedValue(new ApiError(404, 'not found'))
+    const answer = holdLookup()
+    vi.spyOn(api, 'dashboardConfig').mockResolvedValue({} as never)
+    let refuse!: (error: unknown) => void
+    vi.spyOn(api, 'createChatSlot')
+      .mockReturnValueOnce(new Promise(() => {}) as never)
+      .mockReturnValueOnce(new Promise((_resolve, reject) => { refuse = reject }) as never)
+    const resume = vi.spyOn(api, 'resumeChatSlot')
+    const store = mountWithRoster('/chat?sid=chat-1-1785000000', ['chat-1-1785000000'])
+
+    await act(async () => { open(`/chat?sid=${closedKey}`) })
+    act(() => {
+      void store.dispatch(chatActions.createSlot({ mode: '', defaultFolder: true, crewModeDefault: true }))
+      void store.dispatch(chatActions.createSlot({ mode: '', defaultFolder: true, crewModeDefault: true }))
+    })
+    await vi.waitFor(() => expect(api.createChatSlot).toHaveBeenCalledTimes(2))
+    await act(async () => { refuse(new Error('HTTP 500')) })
+    expect(store.getState().chat.foregroundCreateId).toBeNull()
+    await answer({ key: closedKey, title: 'Old run' })
+    expect(resume).not.toHaveBeenCalled()
+  })
+
+  it('keeps the session on screen when a later link names it during a closed-session lookup', async () => {
+    const closedKey = 'chat-9-1785000000'
+    const shownKey = 'chat-1-1785000000'
+    vi.spyOn(api, 'chatSlotDetail')
+      .mockRejectedValueOnce(new ApiError(404, 'not found'))
+      .mockResolvedValue({ messages: [], running: false } as never)
+    const answer = holdLookup()
+    const resume = vi.spyOn(api, 'resumeChatSlot')
+    const store = mountWithRoster(`/chat?sid=${shownKey}`, [shownKey])
+
+    await act(async () => { open(`/chat?sid=${closedKey}`) })
+    expect(store.getState().chat.activeSlot).toBe(shownKey)
+    await act(async () => { open(`/chat?sid=${shownKey}`) })
+
+    await answer({ key: closedKey, title: 'Old run' })
+    expect(resume).not.toHaveBeenCalled()
+    expect(store.getState().chat.activeSlot).toBe(shownKey)
+  })
+
+  it('keeps the session on screen when another window picks it during a closed-session lookup', async () => {
+    const closedKey = 'chat-9-1785000000'
+    const shownKey = 'chat-1-1785000000'
+    vi.spyOn(api, 'chatSlotDetail')
+      .mockRejectedValueOnce(new ApiError(404, 'not found'))
+      .mockResolvedValue({ messages: [], running: false } as never)
+    const answer = holdLookup()
+    const resume = vi.spyOn(api, 'resumeChatSlot')
+    const store = mountWithRoster(`/chat?sid=${shownKey}`, [shownKey])
+
+    await act(async () => { open(`/chat?sid=${closedKey}`) })
+    expect(store.getState().chat.activeSlot).toBe(shownKey)
+    await act(async () => {
+      await store.dispatch(chatActions.switchSlot({ key: shownKey, announceOnMissing: true, pick: true }))
+    })
+
+    await answer({ key: closedKey, title: 'Old run' })
+    expect(resume).not.toHaveBeenCalled()
+    expect(store.getState().chat.activeSlot).toBe(shownKey)
+  })
+
   it('shows the chip failure message when a closed-session lookup rejects, without reporting deletion', async () => {
     const meta = vi.spyOn(api, 'sessionMeta').mockRejectedValue(new Error('HTTP 503'))
     const resume = vi.spyOn(api, 'resumeChatSlot')

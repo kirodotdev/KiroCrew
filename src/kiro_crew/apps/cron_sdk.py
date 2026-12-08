@@ -313,6 +313,51 @@ class CronSDK:
             return f"{file_path}:{func_name}"
         return script
 
+    def _vet_agent(
+        self,
+        name: str,
+        agent: str,
+        agent_sequence: list[str] | None,
+        command: str,
+        script: str,
+    ) -> None:
+        """Refuse a job that starts a model turn and names none of the app's agents.
+
+        Such a job would run on the owner's default agent, with every tool the owner
+        has (``cron_service.identity.app_schedule_lacks_agent``). Raises
+        ``ValueError`` (SEL-audited) before anything is stored. In memory only.
+        """
+        from kiro_crew.cron_service.identity import APP_JOB_NEEDS_AGENT, app_schedule_lacks_agent
+
+        if app_schedule_lacks_agent(
+            agent or "", "", agent_sequence=agent_sequence, command=command, script=script
+        ):
+            sel().log_api_access(
+                caller="cron_sdk",
+                operation="cron_agent_vetted",
+                outcome="denied",
+                resources=f"app={self._owner_prefix} cron={name}",
+                error=APP_JOB_NEEDS_AGENT,
+            )
+            raise ValueError(APP_JOB_NEEDS_AGENT)
+
+    def _vet_update_agent(self, job_id: str, kwargs: dict[str, Any]) -> None:
+        """The :meth:`_vet_agent` rule for an update that changes ``agent_id``."""
+        if "agent_id" not in kwargs:
+            return
+        from kiro_crew.cron_service.identity import APP_JOB_NEEDS_AGENT, app_update_lacks_agent
+
+        job = self._find_owned_job(job_id)
+        if job is not None and app_update_lacks_agent(job, str(kwargs["agent_id"] or "")):
+            sel().log_api_access(
+                caller="cron_sdk",
+                operation="cron_agent_vetted",
+                outcome="denied",
+                resources=f"app={self._owner_prefix} job={job_id}",
+                error=APP_JOB_NEEDS_AGENT,
+            )
+            raise ValueError(APP_JOB_NEEDS_AGENT)
+
     def _add_job_kwargs(
         self,
         name: str,
@@ -336,6 +381,7 @@ class CronSDK:
         strict_schedule: bool = False,
         folder_id: str = "",
         app_manifest_digest: str = "",
+        auto_pause_after_failures: int | None = None,
     ) -> dict[str, Any]:
         """Build the kwargs common to the sync/async ``CronService.add_job``.
 
@@ -370,6 +416,7 @@ class CronSDK:
           30s for a script when it is unset, so without it an app cannot create
           a command job with a wake budget under 305s at all.
         """
+        self._vet_agent(name, agent, agent_sequence, command, script)
         # An app-created cron is NOT promoted to a member selection even when
         # ``agent`` names a crew member: apps are confined (as Spawn SDK confines
         # them with an agent-scope check) and must not reach a member's private
@@ -411,6 +458,9 @@ class CronSDK:
         # that asks for an exact start time.
         if strict_schedule:
             kwargs["strict_schedule"] = True
+        # Only when set, like the two above: a manifest entry's own failure limit.
+        if auto_pause_after_failures is not None:
+            kwargs["auto_pause_after_failures"] = auto_pause_after_failures
         return kwargs
 
     # ── Create ──
@@ -571,6 +621,7 @@ class CronSDK:
         strict_schedule: bool = False,
         folder_id: str = "",
         app_manifest_digest: str = "",
+        auto_pause_after_failures: int | None = None,
     ) -> Any:
         """Atomic add-if-absent by job name; returns None when already present.
 
@@ -617,6 +668,7 @@ class CronSDK:
                 strict_schedule=strict_schedule,
                 folder_id=folder_id,
                 app_manifest_digest=app_manifest_digest,
+                auto_pause_after_failures=auto_pause_after_failures,
             ),
         )
         if job is not None:
@@ -641,6 +693,36 @@ class CronSDK:
             for j in self._cron.list_jobs(include_disabled=True)
             if getattr(j, "created_by", "") == self._owner_prefix
         ]
+
+    async def list_jobs_async(self, include_disabled: bool = False) -> list[Any]:
+        """This app's own jobs, read fresh from the store (seam level 27).
+
+        The service's ``list_jobs_async``: the store is re-read under its lock on a
+        worker thread, so a pause the owner just made from the CLI or the dashboard
+        is seen, which :meth:`list_jobs`'s in-memory snapshot may miss for up to one
+        timer poll. Then held to the jobs this app owns (``created_by`` is
+        ``app:<name>``), like :meth:`list_jobs`. *include_disabled* keeps paused jobs,
+        as on the service, whose default leaves them out. A non-bool is
+        ``ValueError``. Follow it with :meth:`raise_if_store_unreadable` before
+        deciding there is nothing to change.
+        """
+        if type(include_disabled) is not bool:
+            raise ValueError("include_disabled must be a boolean")
+        jobs = await self._cron.list_jobs_async(include_disabled)
+        return [j for j in jobs if getattr(j, "created_by", "") == self._owner_prefix]
+
+    def raise_if_store_unreadable(self) -> None:
+        """Raise ``backend_sdk.CronStoreUnreadable`` when the last store load failed (level 27).
+
+        The service's own latch, read with no I/O, so it is safe on the event loop. An
+        unreadable ``crons.json`` loads as an EMPTY job list without raising, so an app
+        that compares its jobs with what it wants would otherwise report a no-op over a
+        corrupt store. Call it right after :meth:`list_jobs_async`, which refreshes the
+        latch under the store lock; asked first, it is one poll stale. It says only
+        whether the store this app's jobs live in could be read; the error is the
+        service's own, worded once for every caller.
+        """
+        self._cron.raise_if_store_unreadable()
 
     # ── Remove one ──
 
@@ -738,6 +820,7 @@ class CronSDK:
         self._assert_owned(job_id, "cron_update_job")
         if "enabled" in kwargs or "user_paused" in kwargs:
             raise ValueError("Use set_enabled or set_enabled_async to pause/resume a job")
+        self._vet_update_agent(job_id, kwargs)
         result = _run_sync_mutator(self._cron.update_job, job_id, _api="update_job", **kwargs)
         self._audit_update(job_id)
         return result
@@ -748,6 +831,7 @@ class CronSDK:
         self._assert_owned(job_id, "cron_update_job")
         if "enabled" in kwargs or "user_paused" in kwargs:
             raise ValueError("Use set_enabled or set_enabled_async to pause/resume a job")
+        self._vet_update_agent(job_id, kwargs)
         result = await self._cron.update_job_async(job_id, **kwargs)
         self._audit_update(job_id)
         return result

@@ -62,6 +62,7 @@ from kiro_crew.dashboard.handlers.core import _hot_apply_after_write
 from kiro_crew.dashboard.handlers.messaging import is_direct_local_request
 from kiro_crew.hidden_leaf_staging import EnvStagingRefused, publish_env
 from kiro_crew.weixin.client import ILINK_BASE_URL, WeixinClient
+from kiro_crew.weixin.client import _resolve_proxy as _resolve_weixin_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -427,7 +428,9 @@ async def weixin_qr_start(request: web.Request) -> web.Response:
             {"error": "read-only from remote sessions (local machine only)"}, status=403
         )
     _prune_sessions()
-    client = WeixinClient(token="", base_url=ILINK_BASE_URL)
+    # Reading the OS proxy settings blocks, so it runs off the loop.
+    proxy = await asyncio.to_thread(_resolve_weixin_proxy) or ""
+    client = WeixinClient(token="", base_url=ILINK_BASE_URL, proxy=proxy)
     try:
         await client.connect()
         resp = await client.get_bot_qrcode()
@@ -561,6 +564,12 @@ def setup_weixin_routes(app: web.Application) -> None:
 
 async def weixin_config_get(request: web.Request) -> web.Response:
     """GET /api/weixin/config — status + policy. Never returns the credential."""
+    # A channel's settings are the owner's: only the owner or a teammate reads them.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "weixin.config.read")
+    if owner_denied is not None:
+        return owner_denied
 
     def _load() -> tuple[Any, bool]:
         cfg = KiroCrewConfig.load()

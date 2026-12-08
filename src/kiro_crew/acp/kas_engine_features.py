@@ -29,8 +29,12 @@ what it was before the flag existed, so an older engine sees no difference.
   ``customAgents`` and the session ``mcpServers`` array (as ``_meta.kiro.type``).
   Crew then sends a user entry that carries the registry marker as a pointer
   that keeps its ``command`` and ``args`` (never its ``env``) instead of
-  withholding it. Crew's own servers are never pointers: they stay
-  stdio so the session-level hoist still stamps their session token.
+  withholding it. Crew's own servers are not pointers in ``customAgents``: they
+  stay stdio so the session-level hoist still stamps their session token. On a
+  host under an MCP registry the hoisted session-level elements themselves are
+  marked, by engine version and not by this flag, which neither the pinned
+  0.66.117 engine nor 0.66.145 announces though both read the mark
+  (:func:`kiro_crew.kas_registry_loopback.marks_pointers`).
 
 Only a literal ``True`` counts, like ``kas_wire.CAPABILITY_CHECKPOINTS``.
 """
@@ -96,6 +100,45 @@ def engine_sends_model_select_late(version: str | None) -> bool:
 
     parsed = parse_kiro_cli_version(version) if version else None
     return parsed is not None and parsed >= LATE_MODEL_SELECT_MIN_ENGINE_VERSION
+
+
+#: First engine release that copies every ``_meta.kiro`` key of a session-level
+#: ``mcpServers`` element into the server's config, ``timeout`` included; 0.66.102
+#: and older read only ``disabledTools``, ``waitForReady`` and ``versionNegotiation``.
+SESSION_MCP_TIMEOUT_MIN_ENGINE_VERSION: tuple[int, int, int] = (0, 66, 111)
+
+
+def engine_reads_session_mcp_timeout(harness: object) -> bool:
+    """Whether the engine *harness* last spawned is KNOWN to read that ``timeout``.
+
+    The engine is the bundle's or the relay's (``KasHarness.bundle_engine_version``,
+    ``relay_engine_version``). An unknown one, or another backend's harness, is False.
+    """
+    from kiro_crew.mcp_hot_reload import parse_kiro_cli_version  # noqa: PLC0415
+
+    version = getattr(harness, "bundle_engine_version", "") or getattr(
+        harness, "relay_engine_version", ""
+    )
+    parsed = parse_kiro_cli_version(version) if isinstance(version, str) and version else None
+    return parsed is not None and parsed >= SESSION_MCP_TIMEOUT_MIN_ENGINE_VERSION
+
+
+#: Oldest engine release measured to start its shell tool's PowerShell with
+#: ``-NoProfile`` on Windows: 0.66.33, 0.66.104 and 0.66.117, each with and
+#: without pwsh 7, ran no per-user profile.
+NO_PROFILE_SHELL_MIN_ENGINE_VERSION: tuple[int, int, int] = (0, 66, 33)
+
+
+def engine_shell_loads_no_profile(version: str | None) -> bool:
+    """Whether an engine at *version* is KNOWN to start its shell without a profile on Windows.
+
+    Only a readable version at or above :data:`NO_PROFILE_SHELL_MIN_ENGINE_VERSION`
+    counts; an unread, older or non-string one is False.
+    """
+    from kiro_crew.mcp_hot_reload import parse_kiro_cli_version  # noqa: PLC0415
+
+    parsed = parse_kiro_cli_version(version) if isinstance(version, str) and version else None
+    return parsed is not None and parsed >= NO_PROFILE_SHELL_MIN_ENGINE_VERSION
 
 
 def advertised(agent_capabilities: Any) -> frozenset[str]:

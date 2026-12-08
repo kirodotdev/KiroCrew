@@ -21,6 +21,7 @@ from kiro_crew.apps.routes import register_app_routes
 from kiro_crew.constants import env_flag_enabled
 from kiro_crew.dashboard import handlers
 from kiro_crew.dashboard.handlers import agent_plugins_list
+from kiro_crew.dashboard.handlers import gateway_cutover as gateway_cutover_handlers
 from kiro_crew.dashboard.handlers import redaction as redaction_handlers
 from kiro_crew.dashboard.handlers import restart_gate as restart_gate_handlers
 from kiro_crew.dashboard.handlers.remote_control import (
@@ -66,6 +67,8 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/notifications/push/subscribe", handlers.api_push_subscribe)
     app.router.add_post("/api/notifications/push/unsubscribe", handlers.api_push_unsubscribe)
     app.router.add_get("/api/update/check", handlers.api_update_check)
+    # A click in About: may fetch with the owner's own git config.
+    app.router.add_post("/api/update/check", handlers.api_update_check_now)
     app.router.add_get("/api/changelog", handlers.api_changelog)
     app.router.add_get("/api/releases", handlers.api_releases)
     app.router.add_post("/api/update", handlers.api_update_apply)
@@ -98,6 +101,10 @@ def register(app: web.Application) -> None:
     # The idle check `kirocrew restart --when-idle` asks before restarting.
     # Host-only: a strict internal path, re-asserted by the handler.
     app.router.add_post("/api/restart/when-idle", restart_gate_handlers.api_restart_when_idle)
+    # The live-target cutover and the pointer state and removal lease beside it
+    # (handlers/gateway_cutover.py). The cutover is the machine owner's alone; the
+    # other two answer only an app token holding the route's exact entry.
+    gateway_cutover_handlers.register(app)
     # Only expose the simulation endpoint in dev/debug environments. Both are local
     # developer switches, which an LTS build ignores (RFC D3).
     _is_dev_env = os.environ.get("KIROCREW_HOME", "").endswith("-dev")
@@ -141,6 +148,8 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/telemetry/ui-control", handlers.api_ui_control_clicked)
     # Owner-only, 256-byte closed body, no disk write (handlers/telemetry_app_view.py).
     app.router.add_post("/api/telemetry/app-view", handlers.api_app_view)
+    # Owner-only, closed two-field body, no disk write (handlers/telemetry_onboarding_step.py).
+    app.router.add_post("/api/telemetry/onboarding-step", handlers.api_onboarding_step)
     app.router.add_get("/api/tailnet/status", handlers.api_tailnet_status)
     # Mobile access: a LIVE probe (the status route above reports the startup
     # value) plus setup/publish/withdraw mutations and the QR mint. Registered
@@ -223,6 +232,9 @@ def register(app: web.Application) -> None:
     # set and is registered in ``_register_mcp_routes``.
     app.router.add_get("/api/computer-use/config", handlers.api_computer_use_config_get)
     app.router.add_put("/api/computer-use/config", handlers.api_computer_use_config_save)
+    # The setup document behind the first-use dialog: same trust model, owner only.
+    app.router.add_get("/api/computer-use/setup", handlers.api_computer_use_setup_get)
+    app.router.add_post("/api/computer-use/setup", handlers.api_computer_use_setup_post)
 
     # Paid-AWS-service consent (Settings > Voice). Browser-called and
     # cookie-authed like the computer-use pair above, and for the same reason:
@@ -235,6 +247,11 @@ def register(app: web.Application) -> None:
     # the handler: it names each plugin's stdio server commands. There is
     # no write route; turning a plugin on is held (agent-plugins spec §6).
     app.router.add_get("/api/agent-plugins", agent_plugins_list.api_agent_plugins_get)
+    # SSH_AUTH_SOCK forward consent: the same one-act grant / revoke shape as the
+    # AWS consent above, owner-gated in the handler.
+    app.router.add_get("/api/ssh-agent/consent", handlers.api_ssh_agent_consent_get)
+    app.router.add_post("/api/ssh-agent/consent", handlers.api_ssh_agent_consent_post)
+    app.router.add_delete("/api/ssh-agent/consent", handlers.api_ssh_agent_consent_delete)
     # Project AWS profile binding (the composer's project chip). Owner-gated in
     # the handler and browser-called like the consent pair: which account an
     # agent's AWS commands reach by default is the operator's choice.
@@ -295,6 +312,9 @@ def register(app: web.Application) -> None:
 
     # Session revocation (called by `kirocrew logout` CLI)
     app.router.add_post("/api/logout", handlers.api_logout)
+    # One link's revocation (`kirocrew logout --link`): its own route, so a gateway
+    # that predates it answers 404 instead of revoking every session.
+    app.router.add_post("/api/logout/link", handlers.api_logout_link)
     app.router.add_post("/api/shutdown", handlers.api_shutdown)
 
     # Webhook hooks (external triggers)

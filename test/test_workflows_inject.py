@@ -111,6 +111,37 @@ def test_collect_artifact_paths_finds_absolute_file_paths() -> None:
     assert all(p.startswith("/") and "." in p.rsplit("/", 1)[-1] for p in out)
 
 
+@pytest.mark.parametrize(
+    "template",
+    [
+        "wrote /home/u/c{c}{c}/report.md",
+        "wrote /c{c}{c}/src/report.md",
+        "wrote /home/u/a{c}b.md",
+        "wrote x{c}/home/u/a.md",
+        "wrote /home/u/a.md{c}x",
+        "{c} /home/u/a.md",
+    ],
+    ids=[
+        "folder-name",
+        "first-folder-name",
+        "file-name",
+        "glued-before",
+        "after-the-extension",
+        "list-marker",
+    ],
+)
+def test_collect_artifact_paths_reads_a_plus_exactly_like_a_hyphen(template: str) -> None:
+    # A temp dir or a C++ project folder holds `+`, so a file a run wrote there is
+    # listed like one under a folder that holds `-`.
+    with_hyphen: list[str] = []
+    _collect_artifact_paths(template.replace("{c}", "-"), with_hyphen)
+    with_plus: list[str] = []
+    _collect_artifact_paths(template.replace("{c}", "+"), with_plus)
+
+    assert with_hyphen
+    assert with_plus == [path.replace("-", "+") for path in with_hyphen]
+
+
 def test_collect_artifact_paths_ignores_non_paths() -> None:
     out: list[str] = []
     _collect_artifact_paths({"a": "hello world", "b": ["x/y", "relative/no.txt"]}, out)
@@ -188,6 +219,46 @@ def test_summary_marks_an_oversized_result_as_truncated(result: dict) -> None:
     assert "workflow_result('wf_big')" in body and "`result`" in body
 
 
+@pytest.mark.parametrize(
+    "text",
+    ["Résumé prêt", "日本語の回答です", "done — next", "shipped ✅", "“quoted”"],
+    ids=["accented", "japanese", "em-dash", "emoji", "curly-quotes"],
+)
+def test_summary_shows_a_non_ascii_result_as_written(text: str) -> None:
+    result = {"answer": text}
+    body = _summarize(_finished("wf_text", result))
+    assert text in body
+    assert "\\u" not in body
+    blocks = _json_blocks(body)
+    assert len(blocks) == 1 and json.loads(blocks[0]) == result
+
+
+@pytest.mark.parametrize("chars", [700, 1000, 3000])
+def test_summary_keeps_a_short_cjk_result_whole(chars: int) -> None:
+    """The cap counts the characters the reader sees, not their \\u escapes."""
+    result = {"k": "東" * chars}
+    body = _summarize(_finished("wf_cjk", result))
+    assert "truncat" not in body.lower()
+    assert _json_blocks(body) == [json.dumps(result, indent=2, ensure_ascii=False)]
+
+
+def test_summary_reports_a_long_cjk_result_by_its_own_size() -> None:
+    result = {"k": "東" * 5000}
+    shown = json.dumps(result, indent=2, ensure_ascii=False)
+    body = _summarize(_finished("wf_cjk_big", result))
+    assert f"first 4000 of {len(shown)} characters" in body
+    assert str(len(json.dumps(result, indent=2))) not in body
+    assert shown[:4000] in body
+
+
+def test_summary_keeps_escapes_for_a_result_with_a_lone_surrogate() -> None:
+    """A lone surrogate cannot be written as UTF-8, so that result stays escaped."""
+    result = {"k": "a\ud800b é"}
+    body = _summarize(_finished("wf_surrogate", result))
+    body.encode("utf-8")
+    assert _json_blocks(body) == [json.dumps(result, indent=2)]
+
+
 def test_summary_does_not_label_an_unserializable_result_as_json() -> None:
     body = _summarize(_finished("wf_odd", {("a", "b"): 1}))
     assert _json_blocks(body) == []
@@ -196,7 +267,7 @@ def test_summary_does_not_label_an_unserializable_result_as_json() -> None:
 
 def test_summary_header_format_is_pinned_for_frontend() -> None:
     """The dashboard's WorkflowCompletionCard detects/parses completions by
-    matching this exact header shape (regex in website/.../WorkflowCompletionCard.tsx):
+    matching this exact header shape (the frontend's ``WF_COMPLETION_RE``):
 
         [Workflow completion event]\\nWorkflow `<name>` (<run_id>) -> **<status>**
 
@@ -211,10 +282,8 @@ def test_summary_header_format_is_pinned_for_frontend() -> None:
     assert lines[1] == "Workflow `pizza` (wf_1) \u2192 **finished**"
 
 
-# --------------------------------------------------------------------------- #
 # Routing: result lands in the ORIGINATING chat slot, not a separate
 # workflow-<id> slot the user never sees.
-# --------------------------------------------------------------------------- #
 
 
 def test_slot_key_from_session_strips_prefix() -> None:
@@ -476,12 +545,10 @@ def test_inject_dedups_on_refire() -> None:
     assert len(origin.messages) == 1  # not double-injected
 
 
-# --------------------------------------------------------------------------- #
 # Auto-turn callback: on a finished chat-linked run, on_injected fires exactly
 # once for the LIVE ORIGINATING slot so the gateway can run an agent turn that
 # interprets the result. It must NOT fire for the workflow-<id> fallback slot,
 # a dedup re-fire, or a UI-only run (no session_key).
-# --------------------------------------------------------------------------- #
 
 
 def test_on_injected_fires_for_originating_slot() -> None:

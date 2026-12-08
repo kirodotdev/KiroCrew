@@ -5,10 +5,11 @@
  * the stack, holding the provision step `active` until AWS answers. The card must
  * say the launch was cancelled (never "Setting up"), keep re-reading the job
  * while that step is active, and stop once the removal has finished or failed,
- * so the reader learns whether the instance is still billing.
+ * so the reader learns whether the instance is still billing. The launch's row
+ * in My Crews must stay through the same removal and end on how it went.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { RemoteCrewPanel } from '../pages/settings/RemoteCrewPanel'
 
@@ -123,19 +124,22 @@ describe('a launch cancelled after its instance exists — the progress card', (
     serve(cancelledJob('active', REMOVING))
     renderWithProviders(<RemoteCrewPanel />)
     await openSetup()
+    const card = within(await screen.findByRole('dialog'))
 
-    expect(await screen.findByText(REMOVING)).toBeInTheDocument()
-    expect(screen.getByText('Cancelled')).toBeInTheDocument()
-    expect(screen.queryByText('Setting up')).toBeNull()
+    expect(await card.findByText(REMOVING)).toBeInTheDocument()
+    expect(card.getByText('Cancelled')).toBeInTheDocument()
+    expect(card.queryByText('Setting up')).toBeNull()
     // The removal does keep going on the gateway, so the footer still says so.
-    expect(screen.getByText(RUNS_ON_GATEWAY)).toBeInTheDocument()
+    expect(card.getByText(RUNS_ON_GATEWAY)).toBeInTheDocument()
+    // The launch's estimate and time do not describe the removal.
+    expect(card.queryByTestId('provision-elapsed')).toBeNull()
 
     vi.mocked(api.cloudLaunchStatus).mockResolvedValue(cancelledJob('done', REMOVED) as never)
     await act(() => vi.advanceTimersByTimeAsync(3_100))
-    expect(await screen.findByText(REMOVED)).toBeInTheDocument()
-    expect(screen.getByText('Cancelled')).toBeInTheDocument()
-    expect(screen.queryByText('Setting up')).toBeNull()
-    await waitFor(() => expect(screen.queryByText(RUNS_ON_GATEWAY)).toBeNull())
+    expect(await card.findByText(REMOVED)).toBeInTheDocument()
+    expect(card.getByText('Cancelled')).toBeInTheDocument()
+    expect(card.queryByText('Setting up')).toBeNull()
+    await waitFor(() => expect(card.queryByText(RUNS_ON_GATEWAY)).toBeNull())
 
     // Nothing is left to happen to the job: no further reads.
     const settled = vi.mocked(api.cloudLaunchStatus).mock.calls.length
@@ -147,10 +151,96 @@ describe('a launch cancelled after its instance exists — the progress card', (
     serve(cancelledJob('failed', REMOVING, UNCONFIRMED_ERROR))
     renderWithProviders(<RemoteCrewPanel />)
     await openSetup()
+    const card = within(await screen.findByRole('dialog'))
 
-    expect(await screen.findByText(/did NOT confirm/)).toBeInTheDocument()
-    expect(screen.getByText('Cancelled')).toBeInTheDocument()
-    expect(screen.queryByText('Setting up')).toBeNull()
-    expect(screen.queryByText(RUNS_ON_GATEWAY)).toBeNull()
+    expect(await card.findByText(/did NOT confirm/)).toBeInTheDocument()
+    expect(card.getByText('Cancelled')).toBeInTheDocument()
+    expect(card.queryByText('Setting up')).toBeNull()
+    expect(card.queryByText(RUNS_ON_GATEWAY)).toBeNull()
+  })
+})
+
+const NO_CREWS = 'No crews yet. Set one up, or add a machine you already have.'
+// The clock the row tests start at; a removal "ends" here.
+const T0 = Date.UTC(2026, 10, 30, 12, 0, 0)
+
+/** The same launch while its instance is still being created. */
+const provisioningJob = (extra: Record<string, unknown> = {}) => ({
+  ...cancelledJob('active', 'Creating the instance…'),
+  instance_id: undefined,
+  status: 'running' as const,
+  steps: [
+    { key: 'preflight', label: 'Check your AWS setup', state: 'done' as const },
+    { key: 'provision', label: 'Create the instance', state: 'active' as const, detail: 'Creating the instance…' },
+    { key: 'signin', label: 'Sign in to Kiro', state: 'pending' as const },
+    { key: 'connect', label: 'Connect', state: 'pending' as const },
+  ],
+  ...extra,
+})
+
+describe('a launch cancelled while it sets up — its row in My Crews', () => {
+  it('stays through the removal: Cancelling at once, then Removing, then Removed, then closes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(T0)
+    serve(provisioningJob())
+    let answerRereads = () => {}
+    vi.mocked(api.cloudLaunchCancel).mockImplementation(async () => {
+      const accepted = provisioningJob({ cancel_requested: true })
+      // The list's and the launch's re-reads after the cancel answer only when the
+      // test says so; until then any other read still sees the job from before.
+      let answerList = (_v: unknown) => {}
+      let answerStatus = (_v: unknown) => {}
+      vi.mocked(api.cloudLaunches).mockReturnValueOnce(new Promise(r => { answerList = r }) as never)
+      vi.mocked(api.cloudLaunchStatus).mockReturnValueOnce(new Promise(r => { answerStatus = r }) as never)
+      answerRereads = () => { serve(accepted); answerList({ jobs: [accepted] }); answerStatus(accepted) }
+      return accepted as never
+    })
+    renderWithProviders(<RemoteCrewPanel />)
+
+    const row = await screen.findByTestId('setting-up-row')
+    fireEvent.click(within(row).getByTestId('setting-up-status'))
+    fireEvent.click(within(row).getByRole('button', { name: /remove the crew/i }))
+    const reads = vi.mocked(api.cloudLaunches).mock.calls.length
+    fireEvent.click(within(row).getByRole('button', { name: /Yes, remove/i }))
+    // Accepted, and the re-reads still out: the row already says so and offers no second removal.
+    await waitFor(() => expect(vi.mocked(api.cloudLaunches).mock.calls.length).toBeGreaterThan(reads))
+    expect(api.cloudLaunchCancel).toHaveBeenCalledTimes(1)
+    await act(() => vi.advanceTimersByTimeAsync(50))
+    expect(within(row).getByRole('button', { name: 'Cancelling…' })).toBeDisabled()
+    // Both re-read, before any poll: the gateway's `cancel_requested` keeps it so until the launch acts.
+    await act(async () => { answerRereads() })
+    await act(() => vi.advanceTimersByTimeAsync(50))
+    expect(within(row).getByRole('button', { name: 'Cancelling…' })).toBeDisabled()
+    await act(() => vi.advanceTimersByTimeAsync(4_100))
+    expect(within(row).getByRole('button', { name: 'Cancelling…' })).toBeDisabled()
+
+    serve(cancelledJob('active', REMOVING))
+    await act(() => vi.advanceTimersByTimeAsync(4_100))
+    expect(await screen.findByText(REMOVING)).toBeInTheDocument()
+    expect(within(screen.getByTestId('setting-up-row')).getByText('Cancelled')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /remove the crew/i })).toBeNull()
+    expect(screen.queryByText(NO_CREWS)).toBeNull()
+
+    // Removed at T0, about 12 s ago on this clock: the row closes at T0 + 2 minutes.
+    serve({ ...cancelledJob('done', REMOVED), updated_at: T0 / 1000 })
+    await act(() => vi.advanceTimersByTimeAsync(4_100))
+    expect(await screen.findByText(REMOVED)).toBeInTheDocument()
+    expect(screen.queryByText(NO_CREWS)).toBeNull()
+
+    // It closes 2 minutes after its last write, and only then is the list empty.
+    await act(() => vi.advanceTimersByTimeAsync(120_000))
+    await waitFor(() => expect(screen.queryByTestId('setting-up-row')).toBeNull())
+    expect(screen.getByText(NO_CREWS)).toBeInTheDocument()
+  })
+
+  it('names the failure when the removal did not confirm', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(T0)
+    serve({ ...cancelledJob('failed', REMOVING, UNCONFIRMED_ERROR), updated_at: T0 / 1000 })
+    renderWithProviders(<RemoteCrewPanel />)
+
+    expect(await screen.findByTestId('setting-up-removal')).toHaveTextContent(/did NOT confirm/)
+    expect(screen.queryByText(REMOVING)).toBeNull()
+    expect(screen.queryByText(NO_CREWS)).toBeNull()
   })
 })

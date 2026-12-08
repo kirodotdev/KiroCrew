@@ -9,6 +9,7 @@ carve-out with its SEL audit records.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import re
@@ -357,6 +358,10 @@ def _pinned_registries() -> list[Any]:
     return pinned
 
 
+def _configured_rows(config: Any) -> tuple[Any, ...]:
+    return tuple(config.registries or ())
+
+
 def _effective_registries() -> list[Any]:
     """The external registries in force: edition defaults + operator config.
 
@@ -390,12 +395,16 @@ def _effective_registries() -> list[Any]:
     # Resolved at call time from the loader module (not the module-level import)
     # so this stays the single seam callers and tests already patch for the
     # config boundary — see test_catalog_inventory's registry-candidate tests.
+    from kiro_crew.config import load_memo
     from kiro_crew.config.loader import (
         KiroCrewConfig,  # circular import: loader.py imports from apps/ at module level; deferring avoids ImportError
     )
 
     try:
-        configured = list(KiroCrewConfig.load().registries or [])
+        # Asked once per clone-host check, so the config's rows are reused while its
+        # files are unchanged (``config.load_memo``); each caller gets its own copies.
+        rows = load_memo.memoized("registries", KiroCrewConfig.load, _configured_rows)
+        configured = [copy.copy(reg) for reg in rows]
     except Exception as exc:  # config load is best-effort for the security gates
         logger.debug("Could not load config for the registry list: %s", exc)
         configured = []
@@ -584,6 +593,49 @@ def _registry_trust_tier_of(reg: Any) -> str:
     if _operator_granted_owner(reg):
         return _TRUST_OWNER
     return _TRUST_INDEX
+
+
+def _registry_grantable(registry_name: str) -> bool:
+    """Whether a Settings grant would still lift *registry_name* to ``owner``.
+
+    True only for a served config row that is not granted yet and whose name and
+    repository are not a build-pinned registry's: those are the rows
+    :func:`_registry_trust_tier_of` lifts on an operator grant, and the ones the
+    Settings > Security > Registry trust panel can grant. Any lookup failure is
+    False, so a refusal that cannot tell names no grant.
+    """
+    if not registry_name:
+        return False
+    try:
+        wanted = _registry_identity_key(registry_name)
+        reg = next(
+            (
+                c
+                for c in _effective_registries()
+                if _registry_identity_key(c.name or c.repo) == wanted
+            ),
+            None,
+        )
+        if reg is None:
+            return False
+        pinned = _pinned_registries()
+        if wanted in {_registry_identity_key(p.name or p.repo) for p in pinned}:
+            return False
+        row_repo = _strip_git_target_userinfo(getattr(reg, "repo", "") or "")
+        if row_repo and any(
+            _same_git_target(row_repo, _strip_git_target_userinfo(p.repo)) for p in pinned
+        ):
+            return False
+        return not _operator_granted_owner(reg)
+    except PlatformCompositionError:
+        raise
+    except Exception:
+        logger.debug(
+            "grantable lookup failed for %r",
+            _strip_git_target_userinfo(registry_name),
+            exc_info=True,
+        )
+    return False
 
 
 def _sel_credential_decision(

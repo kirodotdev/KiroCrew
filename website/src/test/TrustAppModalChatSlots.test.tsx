@@ -42,7 +42,7 @@ describe('TrustAppModal chat slots disclosure', () => {
     expect(dialog.getByTestId('trust-chat-slots')).toBeTruthy()
     expect(dialog.getByText(`${K}.chat_slots_heading`)).toBeTruthy()
     expect(dialog.getByText(`${K}.chat_slots_desc`)).toBeTruthy()
-    expect(dialog.getByText(`${K}.capability_note`)).toBeTruthy()
+    expect(dialog.getByText(`${K}.capability_shell`)).toBeTruthy()
   })
 
   it('says the chats stay out of the session list when the app also hides them', () => {
@@ -66,15 +66,20 @@ describe('trustGrants', () => {
     expect(trustGrants({
       sessionApproval: true, memberThreads: true, workerAutoApprove: true, chatSlots: true,
       hiddenSessions: true, reachableByUserSessions: ['read'], webhookSource: true,
+      sandboxedChildren: true, members: true, unattended: true, slack: true,
     })).toEqual({
       sessionApproval: true, memberThreads: true, workerAutoApprove: true, chatSlots: true,
-      hiddenSessions: true, reachableByUserSessions: ['read'], webhookSource: true,
+      hiddenSessions: true, reachableByUserSessions: ['read'], webhookSource: true, mcpInventory: false,
+      sandboxedChildren: true, members: true, unattended: true, slack: true,
     })
-    const loose = { chatSlots: 'true', workerAutoApprove: 1 } as never
-    expect(trustGrants(loose)).toMatchObject({ chatSlots: false, workerAutoApprove: false })
+    const loose = { chatSlots: 'true', workerAutoApprove: 1, sandboxedChildren: 'true', members: 1, unattended: 'true', slack: 1 } as never
+    expect(trustGrants(loose)).toMatchObject({
+      chatSlots: false, workerAutoApprove: false, sandboxedChildren: false, members: false, unattended: false, slack: false,
+    })
     expect(trustGrants(undefined)).toEqual({
       sessionApproval: false, memberThreads: false, workerAutoApprove: false, chatSlots: false,
-      hiddenSessions: false, reachableByUserSessions: undefined, webhookSource: false,
+      hiddenSessions: false, reachableByUserSessions: undefined, webhookSource: false, mcpInventory: false,
+      sandboxedChildren: false, members: false, unattended: false, slack: false,
     })
   })
 })

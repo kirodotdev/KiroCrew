@@ -10,6 +10,7 @@ here, so the classes keep one identity whichever module a caller imports them fr
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from typing import Any
 from typing import List as _List
 
@@ -75,6 +76,18 @@ class ArtifactReplacedError(ArtifactError):
     generation now answers to the name. Distinct from the base error so a caller can
     separate "a replacement arrived, so I left it alone" from a real failure -- the
     replacement is a live artifact nobody asked to destroy.
+    """
+
+
+class CommentParentNotFoundError(ArtifactNotFoundError):
+    """Raised when a reply's parent comment is not in the artifact's comments."""
+
+
+class CommentsFullError(ArtifactError):
+    """Raised when an app's comment would push out a comment that is not its own.
+
+    The artifact holds the store's most comments, and none of the app's own can go
+    in its place; nothing was written.
     """
 
 
@@ -175,6 +188,23 @@ class ArtifactPublication:
     #: drift is detected remote-vs-remote against this hash — snapshot_seq bumps
     #: on mere viewing and is unreliable. Empty for mirror providers / legacy.
     last_synced_remote_hash: str = ""
+    #: When the destination deletes the published copy (ISO 8601, UTC): set by a first
+    #: publish to a destination that declares expiry choices, from the time the publish
+    #: returned plus the chosen period. Empty means no known expiry. Missing in meta.json
+    #: loads as ``""``.
+    expires_at: str = ""
+
+    def is_expired(self) -> bool:
+        """Whether ``expires_at`` has passed by this gateway's clock."""
+        if not self.expires_at:
+            return False
+        try:
+            at = datetime.fromisoformat(self.expires_at)
+        except ValueError:
+            return False
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) >= at
 
 
 @dataclass
@@ -210,6 +240,12 @@ class ArtifactComment:
     #: ``sync_state`` value because that field tracks provider push status, and a
     #: ``pending_push`` comment can be orphaned too.
     anchor_orphaned: bool = False
+    #: The grant of the app credential that wrote the comment through the Crew API;
+    #: empty for one a person, an agent or a provider wrote. Only that route sets it,
+    #: from the credential token auth verified. A comment carrying it is the app's
+    #: text, never the user's: it is labelled as from an app and never sent to a
+    #: chat as the user's feedback.
+    created_by_grant: str = ""
     created_at: str = ""
     updated_at: str = ""
     # Transient: set on inbound provider mirrors that came back as tombstones so
@@ -386,6 +422,19 @@ class Artifact:
     #: it only beside current store-owned content and echo it as ``expected_token``.
     #: ``None`` for untokened legacy records, versioned reads and live pointers.
     content_token: str | None = None
+    #: The Crew API grant whose app credential created this artifact, or ``""`` for
+    #: every other creator (the owner, the dashboard, an agent). Set only at create time
+    #: by :mod:`kiro_crew.dashboard.crew_api_artifacts`, from the credential token auth
+    #: verified, and kept across every later write. An app lists and reads only the
+    #: artifacts that carry its own grant. Records without the field load as ``""``.
+    created_by_grant: str = ""
+    #: The installed app whose own app token created this artifact, or ``""`` for every
+    #: other creator (the owner, the dashboard, an agent, the internal transport). Set
+    #: only at create time by ``POST /api/artifacts``, from the app claim token auth
+    #: verified, and kept across every later write. It is what lets that app delete the
+    #: artifact (``DELETE /api/apps/{name}/artifacts/{slug}``). Records without the field
+    #: load as ``""``, so an artifact made before it is no app's.
+    created_by_app: str = ""
 
     def to_dict(self, *, include_content: bool = False, persist: bool = False) -> dict[str, Any]:
         """Render as a JSON-friendly dict, optionally including the content blob.
@@ -406,6 +455,12 @@ class Artifact:
         # the key itself, and serializing it here would leak it into every later
         # GET as though the collision had just happened.
         d.pop("slug_collided_with", None)
+        # Only an artifact an app created carries its grant or its app name, so every
+        # other record and answer keeps the shape it had.
+        if not d.get("created_by_grant"):
+            d.pop("created_by_grant", None)
+        if not d.get("created_by_app"):
+            d.pop("created_by_app", None)
         if persist:
             # GET-time fields: a stored value goes stale as soon as the live state
             # changes through a path the store did not see (a stale

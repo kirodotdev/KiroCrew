@@ -117,8 +117,8 @@ def spec_denies_refusal(call: ToolCall, names: tuple[str, ...]) -> str | None:
 
     A chain is judged one command at a time (``allowed_commands.chain_commands``)
     and refused when a deny names any of them. A command that does not split there
-    (a quote, ``#`` or ``[[`` in a chain, a redirect, ``$(...)``, a backtick)
-    is not refused here."""
+    (a quote, a backslash, a non-ASCII character, PowerShell's ``--%``, ``#`` or
+    ``[[`` in a chain, a redirect, ``$(...)``, a backtick) is not refused here."""
     grant = call.spec_denied_grant
     if grant is None or call.mcp_server:
         return None
@@ -479,10 +479,13 @@ def denied_grant_applies(call: ToolCall, names: tuple[str, ...]) -> bool:
     shell = call.is_shell and bool(_SHELL_NAMES.intersection(names))
     by_name = bool(grant.builtins.intersection(names))
     if _WEB_FETCH in names:
-        # By name only when the URL is clear of every readable blocked entry; the
-        # projection lifts it only where its asks alone held the fetch back.
+        # By name only when the URL is clear of every blocked entry, so only when
+        # the record carries them all; the projection lifts it only where its asks
+        # alone held the fetch back.
         return _web_fetch_granted(call, grant) or (
-            _WEB_FETCH in grant.builtins and web_fetch_blocked_match(call, grant) is False
+            _WEB_FETCH in grant.builtins
+            and grant.web_fetch_blocked_complete
+            and web_fetch_blocked_match(call, grant) is False
         )
     by_command = (
         shell
@@ -495,6 +498,13 @@ def denied_grant_applies(call: ToolCall, names: tuple[str, ...]) -> bool:
         return False
     if shell and grant.denied_commands:
         if allowed_commands.denied_match(grant.denied_commands, call.command) is not False:
+            return False
+    if shell and grant.asked_commands:
+        # A scoped shell ask: only a command KAS matched to no rule on this request,
+        # and none of the asked globs may match, is answered; the rest keep the prompt.
+        if call.command != grant.kas_unmatched or (
+            allowed_commands.denied_match(grant.asked_commands, call.command) is not False
+        ):
             return False
     if _is_write(call, names) and grant.denied_write_paths:
         if _write_denied(call, grant) is not False:

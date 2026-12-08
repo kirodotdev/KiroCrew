@@ -25,7 +25,7 @@ would replay the secret to whatever host ``Location`` names.
 
 This module is a **stdlib-only leaf** and must stay one: it imports only
 standard-library modules (``urllib.request``, ``http.client``, ``json``,
-``os``, ``socket``) and nothing from ``kiro_crew``. That is what lets the cheapest
+``os``, ``socket``, ``ipaddress``) and nothing from ``kiro_crew``. That is what lets the cheapest
 callers use it -- ``cron_trigger`` imports nothing from ``kiro_crew`` at all,
 and the MCP stdio proxies deliberately avoid importing the gateway, since
 reaching ``parse_dashboard_url`` through ``dashboard.origin`` costs ~605 ms and
@@ -34,10 +34,12 @@ that pulls aiohttp in behind it would defeat the point.
 """
 
 import http.client
+import ipaddress
 import json
 import os
 import socket
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 
@@ -46,6 +48,7 @@ __all__ = [
     "deadline_expired",
     "http_error_reason",
     "loopback_urlopen",
+    "stale_socket_refused",
     "unix_socket_urlopen",
 ]
 # tcp_verified_urlopen is intentionally NOT exported: it has one in-tree caller
@@ -65,6 +68,44 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _is_loopback_host(host: "str | None") -> bool:
+    """Whether *host* (a URL's hostname, brackets stripped) names this machine."""
+    if not host:
+        return False
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+class _LoopbackOnly(urllib.request.HTTPSHandler):
+    """Refuse an ``https://`` URL or a non-loopback ``http://`` host before any connect.
+
+    Subclasses ``HTTPSHandler`` so ``build_opener`` drops its default one. That
+    default builds an SSL context in ``__init__`` (it loads the CA store: about
+    1.7 MB RSS on Python 3.12), and a plain-http loopback call never uses it.
+    Without it an ``https://`` URL would fall to ``UnknownHandler``; refusing it
+    here instead keeps the error explicit. The host check runs as an
+    ``http_request`` pre-processor, so a refused request never reaches a socket.
+    """
+
+    def __init__(self) -> None:  # noqa: D107 -- skip HTTPSHandler's SSL context
+        urllib.request.AbstractHTTPHandler.__init__(self)
+
+    def http_request(self, req):  # noqa: D102 -- contract inherited
+        host = urllib.parse.urlsplit(req.full_url).hostname
+        if not _is_loopback_host(host):
+            raise urllib.error.URLError(f"loopback opener refuses non-loopback host {host!r}")
+        return req
+
+    def https_request(self, req):  # noqa: D102 -- contract inherited
+        raise urllib.error.URLError("loopback opener speaks plain http only; refusing https://")
+
+    https_open = https_request
+
+
 def build_loopback_opener() -> urllib.request.OpenerDirector:
     """Build an opener that ignores proxy environment variables entirely.
 
@@ -74,8 +115,11 @@ def build_loopback_opener() -> urllib.request.OpenerDirector:
     ``<scheme>_open`` method at all -- so omitting it leaves the env-derived
     proxy live. This is exactly why ``kiro_usage_api._build_opener`` still
     proxies (correctly, for its external target) despite looking similar.
+    ``_LoopbackOnly`` displaces the default ``HTTPSHandler`` the same way.
     """
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), _NoRedirect(), _LoopbackOnly()
+    )
 
 
 class _UnixHTTPConnection(http.client.HTTPConnection):
@@ -152,6 +196,7 @@ def _build_unix_opener(
     return urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
         _NoRedirect(),
+        _LoopbackOnly(),
         _UnixHTTPHandler(socket_path, verify_peer),
     )
 
@@ -236,6 +281,7 @@ def tcp_verified_urlopen(
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
         _NoRedirect(),
+        _LoopbackOnly(),
         _TCPVerifyHTTPHandler(verify_peer),
     )
     return opener.open(req, timeout=timeout)
@@ -347,11 +393,24 @@ def loopback_urlopen(
                 # re-raise must precede the URLError arm below.
                 raise
             except urllib.error.URLError as exc:
-                if not isinstance(exc.reason, (FileNotFoundError, ConnectionRefusedError)):
+                if not stale_socket_refused(exc):
                     raise
                 # Stale socket file (gateway died / restarted TCP-only):
                 # connect never delivered anything, so TCP retry is safe.
     return build_loopback_opener().open(req, timeout=timeout)
+
+
+def stale_socket_refused(exc: BaseException) -> bool:
+    """Whether a unix-socket send failed at ``connect()``, so nothing was sent.
+
+    A socket file a dead gateway left behind refuses (``ConnectionRefusedError``)
+    or has vanished (``FileNotFoundError``) at connect time, before any byte of
+    the request is written. urllib wraps either in ``URLError.reason``; a bare
+    ``OSError`` of either type counts too. Any later failure -- an HTTP status,
+    a timeout, a reset mid-response -- is not this case.
+    """
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    return isinstance(reason, (FileNotFoundError, ConnectionRefusedError))
 
 
 def deadline_expired(exc: BaseException) -> bool:

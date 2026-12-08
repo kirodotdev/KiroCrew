@@ -19,7 +19,7 @@ import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../ErrorNotice'
 import BotChatStopActions from './BotChatStopActions'
-import { botChatStopFailedNotice, botChatStopFailedSlugs, botChatStopIncompleteSlugs } from './backendRefused'
+import { botChatStopBotName, botChatStopFailedNotice, botChatStopFailedSlugs, botChatStopIncompleteSlugs } from './backendRefused'
 
 export interface BotStopState {
   action: 'uninstall' | 'disable'
@@ -80,12 +80,7 @@ export function useBotChatStop(
   const qc = useQueryClient()
   const [botStop, setBotStop] = useState<BotStopState | null>(initial)
   const [retrying, setRetrying] = useState(false)
-  const botName = (slug: string): string => {
-    // A stop that raised names no Bot: the gateway sends this placeholder.
-    if (slug === 'unknown') return i18nT('pages.appsPage.bot_chat_stop_unknown_bot')
-    const row = (qc.getQueryData<MemberRosterRow[]>(MEMBERS_ROSTER_QUERY_KEY) ?? []).find(r => r.slug === slug)
-    return row?.display_name || row?.name || slug
-  }
+  const botName = (slug: string): string => botChatStopBotName(slug, qc.getQueryData<MemberRosterRow[]>(MEMBERS_ROSTER_QUERY_KEY))
   const show = (action: BotStopState['action'], app: string, display: string, slugs: string[]) =>
     setBotStop(slugs.length ? { action, app, display, slugs } : null)
   // The notice belongs to the disable or uninstall it reports: once the app turns

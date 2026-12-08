@@ -382,6 +382,7 @@ class TestUsernsReattach:
         the stable link the doctor predicate still reports the profile applying."""
         from kiro_crew.service import apparmor
         from kiro_crew.service import linux as service_linux
+        from kiro_crew.service.common import systemd_quote
 
         layout = wheel_engine.ManagedVenvLayout(
             legacy=tmp_path / "crew-venv", stable_link=tmp_path / "crew-venv-current"
@@ -398,7 +399,9 @@ class TestUsernsReattach:
             encoding="utf-8",
         )
         unit = tmp_path / "kirocrew.service"
-        unit.write_text(f"[Service]\nExecStart={launcher} gateway\n", encoding="utf-8")
+        unit.write_text(
+            f"[Service]\nExecStart={systemd_quote(str(launcher))} gateway\n", encoding="utf-8"
+        )
         monkeypatch.setattr(wheel_engine, "managed_venv_layout", lambda: layout)
         monkeypatch.setattr(wheel_apply.sys, "platform", "linux")
         monkeypatch.setattr(apparmor, "apparmor_is_active", lambda: True)

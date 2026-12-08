@@ -227,17 +227,51 @@ def test_atlassian_installs_the_ga_v2_endpoint():
     )
 
 
-def test_atlassian_requests_no_classic_oauth_scopes():
-    """Atlassian's endpoint is scope-gated by its own metadata, not by a grant.
+#: ``scopes_supported`` of Atlassian's resource document
+#: (https://mcp.atlassian.com/.well-known/oauth-protected-resource/v2/mcp).
+#: It is the list Kiro Crew's own sign-in falls back to when
+#: the card names none (``crew_oauth_dcr._discover``), so the card naming it
+#: keeps both sign-in routes asking for the same grant.
+ATLASSIAN_ADVERTISED_SCOPES = [
+    "read:me", "read:account", "offline_access", "email",
+    "read:jira:agent-interface", "write:jira:agent-interface",
+    "search:jira:agent-interface", "delete:jira:agent-interface",
+    "manage:jira:agent-interface", "read:confluence:agent-interface",
+    "write:confluence:agent-interface", "search:confluence:agent-interface",
+    "search:rovo:agent-interface", "search:code:agent-interface",
+    "read:jsm:agent-interface", "write:jsm:agent-interface",
+    "read:all:twg", "write:all:twg",
+    "read:goals:agent-interface", "write:goals:agent-interface",
+    "read:projects:agent-interface", "write:projects:agent-interface",
+    "read:bitbucket:agent-interface", "write:bitbucket:agent-interface",
+    "read:loom:agent-interface", "write:loom:agent-interface",
+    "read:talent:agent-interface", "write:talent:agent-interface",
+    "read:jira-align:agent-interface", "write:jira-align:agent-interface",
+    "read:teams:agent-interface", "write:teams:agent-interface",
+    "read:artifacts:agent-interface", "write:artifacts:agent-interface",
+    "read:capacity-planning:agent-interface", "write:capacity-planning:agent-interface",
+    "read:focus:agent-interface", "write:focus:agent-interface",
+    "read:assets:agent-interface", "write:assets:agent-interface",
+]  # fmt: skip
 
-    ``recommended_scopes`` is empty, so ``_registry_server_entry`` puts no
-    ``scopes`` on the entry and the flow takes the endpoint's advertised
-    defaults. Naming a classic scope here is what produced the mismatch, so an
-    empty list is the load-bearing value and is pinned against a future edit
-    that helpfully adds one.
-    """
+
+def test_atlassian_card_asks_for_every_scope_its_server_advertises():
+    """A card with no scopes lets the sign-in runtime ask for none, and that
+    grant lacks Bitbucket. An explicit list replaces the runtime's default
+    request, so a partial one would drop tools that work today; a classic scope
+    (``read:jira-work``) is refused by the v2 endpoint. So the card names exactly
+    the advertised list, and the entry the sign-in runs with carries it."""
+    from kiro_crew.connections.warm_runtime.spec_plan import _registry_server_entry
+    from kiro_crew.mcp_utils import kiro_entry_scopes
+
     (atlassian,) = [p for p in get_all_providers() if p["slug"] == "atlassian"]
-    assert atlassian["recommended_scopes"] == []
+    assert atlassian["recommended_scopes"] == ATLASSIAN_ADVERTISED_SCOPES
+    entry = _registry_server_entry(atlassian)
+    assert entry is not None
+    scopes = kiro_entry_scopes(entry)
+    assert scopes == ATLASSIAN_ADVERTISED_SCOPES
+    assert {"read:bitbucket:agent-interface", "write:bitbucket:agent-interface"} <= set(scopes)
+    assert "offline_access" in scopes
 
 
 def test_gitlab_card_copy_admits_its_only_scope_can_write():

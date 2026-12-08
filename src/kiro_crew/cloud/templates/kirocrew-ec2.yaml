@@ -96,6 +96,18 @@ Parameters:
     Default: main
     AllowedPattern: "^[A-Za-z0-9_./-]{1,128}$"
     Description: Git ref (branch/tag) to install when cloning.
+  DashboardWheelUrl:
+    Type: String
+    Default: ""
+    # Empty, or the canonical pure-wheel URL on the project CDN: release-grammar
+    # version characters only, so no shell metacharacter can reach the script.
+    AllowedPattern: "^$|^https://download\\.crew\\.kiro\\.dev/cli/[a-z]{1,16}/[A-Za-z0-9._+]{1,128}/kirocrew(_lts)?-[A-Za-z0-9._+]{1,128}-py3-none-any\\.whl$"
+    Description: Release wheel whose prebuilt dashboard the instance installs; the launcher fills it from the release's signed manifest.
+  DashboardWheelSha256:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^[0-9a-f]{64}$"
+    Description: SHA-256 of DashboardWheelUrl; the launcher fills it from the release's signed manifest.
   DashboardPort:
     Type: Number
     Default: 5476
@@ -364,7 +376,7 @@ Resources:
       # presigned URL alone is roughly 250 chars), so the script carries only
       # what the instance needs and the reasoning lives here, keyed by the
       # quoted names the script's short comments reference. The worst-case
-      # EXPANDED size is guarded by test_cloud_ec2.py's UserData size test;
+      # EXPANDED size is guarded by test_cloud_ec2_userdata_size.py's test;
       # when it trips, trim the script or move knowledge here, never delete it.
       #
       # "Reboot resume": State Manager runs wildcard associations when a new
@@ -377,7 +389,9 @@ Resources:
       #   signal-complete markers make the install idempotent while still
       #   retrying the WaitCondition handshake if the reboot lands between
       #   those phases. A partially written gateway install is stopped before
-      #   its checkout is replaced, avoiding a resume race with its own unit.
+      #   its checkout is replaced, avoiding a resume race with its own unit:
+      #   a reboot after the gateway unit was enabled but before checkpointing
+      #   can queue both units.
       # "Logging": log via a plain file redirect (NOT `tee` via process
       #   substitution) and do NOT set `pipefail` -- install.sh's progress
       #   spinner writes many \r updates through a pipe, and a tee+pipefail
@@ -458,17 +472,13 @@ Resources:
       #   AL2023's default AppStream nodejs is 18, on which the build dies
       #   with "SyntaxError: ... 'node:util' does not provide an export named
       #   'styleText'". Keep AppStream node only if it is already >= 22,
-      #   otherwise install Node 24 from the signed NodeSource repo. That path
-      #   does NOT pipe a remote script into bash (a supply-chain risk if
-      #   NodeSource were MITM'd): it imports NodeSource's GPG key over pinned
-      #   TLS and writes a signed dnf repo with gpgcheck=1, so every RPM is
-      #   signature-verified before install. NodeSource rotated its GPG key
-      #   URL once (the old nodesource-repo.gpg.key now 404s, which caused a
-      #   BOOTSTRAP FAILED); the current key is ns-operations-public.key. A
-      #   transient dnf cache/mirror race can drop a dependency RPM
-      #   mid-transaction ("No such file: .../libbrotli-...rpm"), hence the
-      #   clean-cache-and-retry on the first nodejs install failure.
-      #   --allowerasing lets NodeSource's nodejs replace an AppStream node 18.
+      #   otherwise fall back to a pinned official nodejs.org tarball -- the
+      #   script AVOIDS dnf/NodeSource because AL2023's modular filtering kept
+      #   reinstalling the distro node 18. /usr/local/bin precedes /usr/bin so
+      #   the tarball shadows it. The tarball's PINNED SHA-256 is verified before it
+      #   is extracted as root: TLS protects the transport, not the artifact, so
+      #   a tampered/compromised mirror must not get its Node extracted and run.
+      #   It fails closed on any mismatch.
       # "kiro-cli": AL2023 ships glibc 2.34; the standard kiro-cli build needs
       #   glibc 2.39+, so the musl build is REQUIRED (validated on AL2023).
       #   It is the packaging/kiro-cli-version release, SHA-256-checked before
@@ -488,7 +498,13 @@ Resources:
       #   emptied SourceBucket and took the git-clone branch. The `--` before
       #   the clone URL ends option parsing: defense-in-depth so a repo/ref
       #   value can't be interpreted as a git flag (both are AllowedPattern-
-      #   validated already; the separator costs nothing).
+      #   validated already; the separator costs nothing). sudo resets PATH to
+      #   secure_path, which can resolve node to the distro node 18 in /usr/bin
+      #   over the Node 22 tarball in /usr/local/bin -- so the vite build would
+      #   still fail; kcfetch.sh prepends /usr/local/bin so the build sees 22.
+      #   This phase runs 5-6 minutes, so it echoes that estimate and the
+      #   retry as `--- ` phase lines, and the launcher also streams
+      #   install.sh's `[n/m] <step>` headers: a user sees which step it is on.
       #   KIROCREW_REQUIRE_FRONTEND=1 makes install.sh exit non-zero on a
       #   failed frontend build (non-fatal by default, for local CLI users) --
       #   which is what lets the retry actually re-run it. install.sh is
@@ -503,6 +519,20 @@ Resources:
       #   `set -e` is relaxed only for the first attempt (the `if` guard); a
       #   failed retry still exits nonzero so the outer `|| fail` signals the
       #   WaitCondition.
+      # "Prebuilt dashboard": every release publishes its built dashboard inside
+      #   its pure wheel on the project CDN, under a per-version manifest signed
+      #   by the release key. A launch from a packaged install that pinned a
+      #   confirmed release tag of the public repository passes that wheel's URL
+      #   and SHA-256 as DashboardWheelUrl/DashboardWheelSha256 only after the
+      #   launcher validated the manifest and verified its signature
+      #   (release_dashboard.signed_wheel); the AllowedPatterns admit only the
+      #   canonical CDN URL and a hex digest. The instance checks the signed
+      #   SHA-256 before it uses a byte, takes ONLY the wheel's static/dist, and
+      #   exports KIROCREW_PREBUILT_FRONTEND=1 for this run; install.sh still
+      #   builds unless the bundle's build-id.json websiteTree equals the
+      #   clone's own HEAD:website. Any failure (an unreachable CDN -- curl is
+      #   bounded so it cannot stall the WaitCondition -- a checksum, unzip or
+      #   missing index.html) prints one phase line and builds as before.
       # "Dashboard build verification": install.sh treats a frontend build
       #   failure as a NON-FATAL warning (it falls back to a "legacy" page) --
       #   correct for a local CLI user who may not even have Node, wrong for a
@@ -533,16 +563,12 @@ Resources:
       UserData:
         Fn::Base64: !Sub |
           #!/bin/bash
-          # Kiro Crew EC2 bootstrap (cloud-init, first boot, root). EC2 caps
-          # decoded UserData at 16384 bytes AFTER !Sub expansion, so this
-          # script carries only what the instance needs: the rationale for
-          # every non-obvious choice lives in the template comments right
-          # above UserData, keyed by the section names quoted below.
+          # Kiro Crew EC2 bootstrap (first boot, root). Why each choice: the
+          # "Bootstrap script rationale" comments above, keyed by the names quoted.
           # No pipefail + plain-file logging: see "Logging" above.
           set -u
 
-          # cloud-init runs UserData once. Persist the already-rendered script and
-          # hand off immediately so a managed patch reboot can resume it on boot.
+          # Persist this script and hand off: see "Reboot resume" above.
           BOOTSTRAP_SCRIPT=/usr/local/sbin/kirocrew-bootstrap
           BOOTSTRAP_STATE=/var/lib/kirocrew-bootstrap
           INSTALL_DONE=$BOOTSTRAP_STATE/install-complete
@@ -593,16 +619,13 @@ Resources:
           }
 
           if [ ! -f "$INSTALL_DONE" ]; then
-            # A reboot after the gateway unit was enabled but before checkpointing
-            # can queue both units. Stop it before replacing the checkout.
+            # Stop a queued gateway unit first: see "Reboot resume" above.
             systemctl stop kirocrew.service 2>/dev/null || true
 
-            # The stock AL2023 reboot would SIGTERM the build mid-install: see
-            # "SELinux reboot" above. Best-effort, never fails the bootstrap.
+            # Best-effort, never fails the bootstrap: see "SELinux reboot" above.
           echo "--- suppressing AL2023 first-boot SELinux reboot ---"
           rm -f /run/cloud-init-selinux-reboot 2>/dev/null || true
           rm -f /etc/cloud/cloud.cfg.d/40_selinux-reboot.cfg 2>/dev/null || true
-          # Also cancel an already-SCHEDULED reboot; harmless if none is set.
           shutdown -c 2>/dev/null || true
 
           # Per-user tools: install as non-root; the systemd unit runs as it.
@@ -635,11 +658,7 @@ Resources:
           done
 
           echo "--- installing Node.js ---"
-          # The frontend build (vite 8 + rolldown) needs Node >=22; AL2023 ships
-          # node 18 (build dies with node:util/styleText). Try AppStream first, then
-          # fall back to a pinned official nodejs.org tarball -- we AVOID
-          # dnf/NodeSource because AL2023's modular filtering kept reinstalling the
-          # distro node 18. /usr/local/bin precedes /usr/bin so the tarball shadows it.
+          # Node >=22, AppStream or a pinned nodejs.org tarball: see "Node.js" above.
           # Full-version floor, as MIN_NODE_VERSION in constants.py.
           NODE_MIN=22.12.0
           node_floor_ok() { printf '%s\n' "v$NODE_MIN" "$(node --version 2>/dev/null)" | sort -V -C; }
@@ -654,9 +673,7 @@ Resources:
             NODE_TARB=node-$NODE_V-$NODE_ARCH
             echo "installing Node $NODE_V ($NODE_ARCH) from the official nodejs.org tarball"
             curl --proto '=https' --tlsv1.2 -fsSL "https://nodejs.org/dist/$NODE_V/$NODE_TARB.tar.gz" -o /tmp/node.tar.gz || fail "Node download failed"
-            # Verify the PINNED SHA-256 before extracting as root: TLS protects the
-            # transport, not the artifact, so a tampered/compromised mirror must not
-            # get its Node extracted and run. Fails closed on any mismatch.
+            # The PINNED SHA-256 before extracting as root: see "Node.js" above.
             echo "$NODE_SHA  /tmp/node.tar.gz" | sha256sum -c - || fail "Node tarball checksum mismatch (possible tampering)"
             tar -xzf /tmp/node.tar.gz -C /usr/local || fail "Node extract failed"
             ln -sf /usr/local/$NODE_TARB/bin/node /usr/local/bin/node
@@ -684,20 +701,17 @@ Resources:
             unzip -o -q kirocli.zip
             ./kirocli/install.sh --no-confirm || yes | ./kirocli/install.sh || true
           " || echo 'kiro-cli install returned nonzero (verifying the binary below)'
-          # The install tolerates nonzero exits, so verify the binary landed;
-          # without it every chat would error (see "kiro-cli" above).
+          # The install tolerates nonzero exits: verify it (see "kiro-cli" above).
           sudo -u $RUN_USER bash -lc 'command -v kiro-cli >/dev/null 2>&1 || [ -x "$HOME/.local/bin/kiro-cli" ] || [ -x /usr/local/bin/kiro-cli ]' \
             || fail "kiro-cli did not install (the chat backend would not work)"
 
           echo "--- fetching + installing KiroCrew ---"
-          # S3 source preferred, git clone fallback. Values are inlined into a
-          # script file to dodge sudo env_reset: see "Source fetch" above.
+          echo "--- this phase usually takes 5-6 min ---"
+          # S3 source, else a git clone, values inlined: see "Source fetch" above.
           cat > /tmp/kcfetch.sh <<KCFETCH
           #!/bin/bash
           set -e
-          # sudo resets PATH to secure_path, which can resolve node to the distro
-          # node 18 in /usr/bin over the Node 22 tarball in /usr/local/bin -- so the
-          # vite build would still fail. Prepend /usr/local/bin so the build sees 22.
+          # sudo's secure_path can put node 18 first: see "Source fetch" above.
           export PATH="/usr/local/bin:\$PATH"
           cd "$RUN_HOME"
           rm -rf kirocrew && mkdir kirocrew
@@ -712,11 +726,29 @@ Resources:
             git clone --depth 1 --branch "${KirocrewRef}" -- "${KirocrewRepo}" kirocrew
           fi
           cd kirocrew
+          # The release's signed prebuilt dashboard: see "Prebuilt dashboard" above.
+          if [ -n "${DashboardWheelSha256}" ]; then
+            W=$RUN_HOME/kcdash.whl D=$RUN_HOME/kcdash
+            rm -rf "\$D"
+            if curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 20 --max-time 300 \
+                -o "\$W" "${DashboardWheelUrl}" \
+              && echo "${DashboardWheelSha256}  \$W" | sha256sum -c --status - \
+              && unzip -q "\$W" 'kiro_crew/static/dist/*' -d "\$D" \
+              && [ -f "\$D/kiro_crew/static/dist/index.html" ] \
+              && rm -rf src/kiro_crew/static/dist \
+              && mv "\$D/kiro_crew/static/dist" src/kiro_crew/static/dist; then
+              export KIROCREW_PREBUILT_FRONTEND=1
+              echo "--- using the release's signed prebuilt dashboard ---"
+            else
+              echo "--- prebuilt dashboard not usable; building it on this instance ---"
+            fi
+            rm -rf "\$D" "\$W"
+          fi
           # Make a failed frontend build fatal so the retry below re-runs it.
           export KIROCREW_REQUIRE_FRONTEND=1
           # One retry on a cold first boot: see "Source fetch" above.
           if ! bash install.sh --voice; then
-            echo "install.sh failed on first attempt - settling then retrying once"
+            echo "--- install.sh failed once; retrying ---"
             sleep 20
             bash install.sh --voice
           fi
@@ -726,11 +758,8 @@ Resources:
           sudo -u $RUN_USER bash /tmp/kcfetch.sh || fail "kirocrew source fetch or install failed"
 
           echo "--- verifying the dashboard SPA was actually built ---"
-          # A missing SPA means a green stack serving a dead dashboard, so it
-          # is FATAL, with the real build error grepped from the setup log
-          # into the failure reason: see "Dashboard build verification" above.
-          # NB: plain "$var" only in this whole script; any dollar-brace token,
-          # even in a comment, is parsed by !Sub and breaks change-set creation.
+          # A missing SPA is FATAL: see "Dashboard build verification" above.
+          # NB: plain "$var" only; a dollar-brace token is !Sub's (see "Editing hazard").
           DIST_INDEX="$RUN_HOME/kirocrew/src/kiro_crew/static/dist/index.html"
           if [ ! -f "$DIST_INDEX" ]; then
             fe_err="$(grep -aiE 'npm error|npm ERR|error TS[0-9]|vite|Killed|Cannot find module|ENOSPC|no space left|out of memory|FATAL ERROR|Skipping frontend build' "$LOG" 2>/dev/null | tr -d '\r"\\' | tail -n 12 | tr '\n' '|' | tail -c 500)"

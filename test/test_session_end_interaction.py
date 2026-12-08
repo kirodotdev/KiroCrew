@@ -37,9 +37,7 @@ async def test_session_end_remove_exception_swallowed(_mock_owner):
     assert _dismissed_key(orch) == "dashboard:chat-1-100", "the dismissal still lands"
 
 
-# ---------------------------------------------------------------------------
 # The dismissal record: the half that makes End take the row off the list
-# ---------------------------------------------------------------------------
 
 
 def _dismissal(orch) -> dict:
@@ -194,8 +192,10 @@ async def test_resume_retracts_the_dismissal(_mock_owner, tmp_path):
 
     orch = _make_orch()
     orch.conv_log = ConversationLog(base_dir=tmp_path)
-    orch.conv_log.update_metadata(
-        "slack:C1.170000", {"title": "back", "closed": True, "closed_at": 100.0}
+    await asyncio.to_thread(
+        orch.conv_log.update_metadata,
+        "slack:C1.170000",
+        {"title": "back", "closed": True, "closed_at": 100.0},
     )
     assert orch.conv_log.get_metadata("slack:C1.170000")["closed"] is True
     orch.sessions.get_slack_link.return_value = ("", "")

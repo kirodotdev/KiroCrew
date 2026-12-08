@@ -367,7 +367,7 @@ async def test_stop_app_bot_chat_servers_is_not_called_when_uninstall_is_rejecte
     monkeypatch.setattr(tools, "stop_app_bot_chat_servers", _fake_stop)
     monkeypatch.setattr(tools, "after_app_change", _fake_after)
 
-    # Simulate _run_uninstall returning 409 (trust_grant_not_removed).
+    # A 409 leaves the app installed, so its Bot chats must stay.
     async def _rejected(*_a, **_k):
         return web.Response(
             status=409,
@@ -562,10 +562,10 @@ def test_revocation_generation_fences_a_cold_starting_projection(world, monkeypa
     Scenario:
     1. ``conductor_session_spec`` builds the spec (stamps _revoke_gen=0 into entries).
     2. ``revoke_app_generation`` bumps the generation to 1.
-    3. The harness calls ``filter_revoked_app_entries`` before ``record_mounted``.
+    3. The harness calls ``check_and_filter_projection`` before ``record_mounted``.
     4. The app's entries are discarded; ``_MOUNTED`` stays empty.
 
-    Remove the ``filter_revoked_app_entries`` call from the record path (or remove
+    Remove the ``check_and_filter_projection`` call from the record path (or remove
     the _revoke_gen stamp from ``conductor_session_spec``) and the entry survives
     revocation, so ``_MOUNTED`` contains the app server after the test."""
 
@@ -783,7 +783,6 @@ def test_pending_close_alias_not_in_unmounted_after_record_mounted(world, monkey
     """
     _SLUG = "atlas"  # from KEY's member-atlas segment
     SERVER_ALIAS = f"{APP}:team"
-    # Build the offer.
     tools.conductor_session_spec(dict(BASE), KEY)
     # Simulate gate: (slug, APP) is pending-close, alias stashed in _PENDING_CLOSE_WITHHELD.
     tools._PENDING_CLOSE_APPS.add((_SLUG, APP))
@@ -1243,7 +1242,7 @@ async def test_notify_app_disabled_runs_before_bot_stop_in_teardown(monkeypatch)
 
     order: list[str] = []
 
-    async def _fake_notify(name: str) -> None:
+    async def _fake_notify(name: str, **_: object) -> None:
         order.append("notify")
 
     async def _fake_stop(state, app_name):

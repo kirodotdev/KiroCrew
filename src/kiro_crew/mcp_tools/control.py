@@ -83,7 +83,14 @@ def task_run(name: str, args: dict[str, Any]) -> str:
     spec = args["spec"]
     task_name = args.get("name", "")
     _src = "cron" if mcp_core._resolve_session_key().startswith("cron:") else "mcp"
-    d = mcp_core._post("/api/taskrunner", {"spec": spec, "name": task_name, "source": _src})
+    body: dict[str, Any] = {"spec": spec, "name": task_name, "source": _src}
+    if isinstance(args.get("include_memory"), bool):
+        body["include_memory"] = args["include_memory"]
+    else:
+        # Left unset: agent.subagent_memory decides. A run a person starts never
+        # sends this, so it keeps memory as before.
+        body["memory_default"] = True
+    d = mcp_core._post("/api/taskrunner", body)
     if d.get("error"):
         return f"Error: {d['error']}"
 
@@ -104,7 +111,7 @@ def wait(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     Everything that decides HOW to sleep runs here, on the worker; the sleep
     itself is a :class:`_WaitStep` the dispatch loop times, so a thousand
     parked sessions cost no thread (see ``mcp_shared.DeferredTool``). Each step
-    is one keepalive POST, at most once per ``_ping_secs``.
+    is one keepalive POST, at most once per ``ping_secs``.
     """
     args = validate_tool_args(args, WAIT_SCHEMA)
 
@@ -146,7 +153,8 @@ class _WaitStep(DeferredTool):
         self.seconds = seconds
         self.reason_safe = reason_safe
         self.identified = identified
-        self.deadline = mcp_core.time.monotonic() + seconds
+        self.started = mcp_core.time.monotonic()
+        self.deadline = self.started + seconds
         # Identity for THIS sleep. The dashboard's "end wait now" button echoes
         # it back through the keepalive response, so a request left over from
         # an earlier sleep can never terminate the next one in the same
@@ -271,8 +279,10 @@ class _WaitStep(DeferredTool):
         )
 
     def _finish(self, *, ended_early: bool, ended_by: str) -> str:
-        seconds = self.seconds
-        waited = max(0, int(seconds - max(0.0, self.deadline - mcp_core.time.monotonic())))
+        # Measured on the same monotonic clock as the deadline, so the reply
+        # states the time that really passed, even when a step ran late.
+        waited = max(0.0, mcp_core.time.monotonic() - self.started)
+        elapsed = f"{waited:.1f}s of the requested {self.seconds}s"
         self._retire_card()
         # Deliberately a normal return, NOT ToolCancelled: the loop suppresses
         # the response of a cancelled call, so raising here would leave kiro-cli
@@ -281,14 +291,11 @@ class _WaitStep(DeferredTool):
         if ended_early and ended_by:
             return (
                 f"Wait ended early by session `{ended_by}` (session_end_wait) after "
-                f"{waited}s of {seconds}s. Resuming: {self.reason_safe}"
+                f"{elapsed}. Resuming: {self.reason_safe}"
             )
         if ended_early:
-            return (
-                f"Wait ended early by the user after {waited}s of {seconds}s. "
-                f"Resuming: {self.reason_safe}"
-            )
-        return f"Waited {seconds}s. Resuming: {self.reason_safe}"
+            return f"Wait ended early by the user after {elapsed}. Resuming: {self.reason_safe}"
+        return f"Waited {elapsed}. Resuming: {self.reason_safe}"
 
 
 #: Bound on one keepalive POST from a parked ``wait``. Loopback normally
@@ -696,6 +703,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _count,
         _McpWaitStep,
         _quoted,
+        _registry_mode,
     )
     from kiro_crew.mcp_tools.control_parts.monitor import (  # noqa: F401
         _arming_preflight_refusal,
@@ -720,6 +728,7 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
     from kiro_crew import autonudge, session_directive  # noqa: F401
     from kiro_crew.agent_sdk.mcp_problems import MCP_SERVER_WAIT_SECS  # noqa: F401
     from kiro_crew.autonudge_judge import ending_phrase, screen_phrase  # noqa: F401
+    from kiro_crew.autonudge_judge_phrases import ungated_cost_phrase  # noqa: F401
     from kiro_crew.config.loader import KiroCrewConfig  # noqa: F401
     from kiro_crew.mcp_tools._limits import _MONITOR_DEFAULT_MAX_CYCLES  # noqa: F401
     from kiro_crew.monitoring.also_wake import (  # noqa: F401

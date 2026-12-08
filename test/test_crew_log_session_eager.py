@@ -19,6 +19,7 @@ from kiro_crew.crew_log import checkpoint as savepoints
 from kiro_crew.crew_log import eager, emit
 from kiro_crew.crew_log import projection as crew_log
 from kiro_crew.dashboard.handlers import crew_log as routes
+from kiro_crew.testing.wait import async_wait_until
 
 GATEWAY = "gateway"
 SESSION = "s-session-eager"
@@ -83,9 +84,7 @@ def _memo_sessions() -> set[str]:
     return {key[1] for key in crew_log._session_memos}
 
 
-# --------------------------------------------------------------------------- #
 # The fold advances off the append path
-# --------------------------------------------------------------------------- #
 
 
 def test_a_wake_advances_the_units_session_folds_with_no_reader():
@@ -204,9 +203,7 @@ def test_the_disk_savepoint_is_brought_forward_by_the_warm_path():
     assert handle.last_seq - reloaded.saved_seq < savepoints.MIN_ADVANCE_ENTRIES
 
 
-# --------------------------------------------------------------------------- #
 # The byte budget
-# --------------------------------------------------------------------------- #
 
 
 def test_the_session_table_is_bounded_in_bytes_least_recently_advanced_first(monkeypatch):
@@ -247,9 +244,7 @@ def test_a_session_cell_is_charged_its_serialized_size():
     assert crew_log.session_fold_memo_bytes() == expected
 
 
-# --------------------------------------------------------------------------- #
 # The bus
-# --------------------------------------------------------------------------- #
 
 
 def test_the_bus_fans_out_in_registration_order_past_a_raising_subscriber():
@@ -262,9 +257,7 @@ def test_the_bus_fans_out_in_registration_order_past_a_raising_subscriber():
     assert bus.subscriber_count("k") == 3
 
 
-# --------------------------------------------------------------------------- #
 # The WS exporter and the route
-# --------------------------------------------------------------------------- #
 
 
 class _Sockets:
@@ -276,6 +269,30 @@ class _Sockets:
 
     def broadcast_ws_owners(self, frame: str, data: dict) -> None:
         self.frames.append((frame, data))
+
+
+async def _until_sent(state: _Sockets, publisher: routes.CrewLogPublisher, count: int) -> None:
+    """Wait for *count* session frames with no window armed and nothing held or in flight.
+
+    A send resolves the session's slot on an executor thread before it broadcasts, so a
+    fixed sleep bets on how fast a loaded runner's executor answers. Waiting for an idle
+    publisher, not for the first frame, keeps a second frame for one fold visible.
+    """
+
+    def frames() -> int:
+        return sum(1 for name, _ in state.frames if name == routes.FRAME)
+
+    def idle() -> bool:
+        return not (publisher._sessions_armed or publisher._pending or publisher._tasks)
+
+    await async_wait_until(
+        lambda: frames() >= count and idle(),
+        describe=lambda: (
+            f"{frames()} of {count} session frame(s) sent, "
+            f"window armed: {publisher._sessions_armed}, {len(publisher._pending)} held, "
+            f"{len(publisher._tasks)} send task(s) running"
+        ),
+    )
 
 
 def _session_event(fold: str, revision: int, value: dict | None = None) -> bus.FoldAdvanced:
@@ -300,7 +317,7 @@ async def test_the_exporter_sends_the_newest_value_per_fold_once_per_window(monk
     for revision in (5, 7, 6):
         publisher.on_fold_advanced(_session_event("status", revision))
     publisher.on_fold_advanced(_session_event("class", 8))
-    await asyncio.sleep(0.2)
+    await _until_sent(state, publisher, 1)
 
     frames = [data for name, data in state.frames if name == routes.FRAME]
     assert [(f["name"], f["revision"]) for f in frames] == [("status", 7)]
@@ -332,9 +349,9 @@ async def test_a_rebind_inside_the_window_delivers_held_values_on_the_new_loop(m
         retired.close()
 
     publisher.bind(asyncio.get_running_loop(), state)
-    await asyncio.sleep(0.2)
+    await _until_sent(state, publisher, 1)
     publisher.on_fold_advanced(_session_event("status", 4))
-    await asyncio.sleep(0.2)
+    await _until_sent(state, publisher, 2)
 
     frames = [data for name, data in state.frames if name == routes.FRAME]
     assert [(f["name"], f["revision"]) for f in frames] == [("status", 3), ("status", 4)]
@@ -395,9 +412,7 @@ def test_the_shutdown_barrier_waits_for_the_eager_folder(monkeypatch):
     assert settled[0] >= emit._EAGER_SETTLE_FLOOR_SECONDS
 
 
-# --------------------------------------------------------------------------- #
 # A removal never unlinks a file a fold has open
-# --------------------------------------------------------------------------- #
 
 
 def test_a_removal_waits_for_a_fold_that_has_the_log_open(monkeypatch):

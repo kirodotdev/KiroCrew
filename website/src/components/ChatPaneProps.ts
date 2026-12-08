@@ -21,6 +21,12 @@ export interface ChatPaneProps {
    *  the earlier-messages row is hidden rather than shown inert. The optional ts
    *  anchors the destination near the pane's oldest message, not the newest. */
   onOpenFull?: (slot: string, anchorTs?: string, anchorMid?: string) => void
+  /** Shows another session in this pane's place (split view's own leaf). Only
+   *  then does a new session offer the Memory mode chip: a memory-mode switch
+   *  replaces the session, and the replacement must take the pane's place. */
+  onReplaceSession?: (slot: string) => void
+  /** Moves the host page's own unsent draft of a session the pane replaces to its replacement. */
+  carryHostDraft?: (from: string, next: string) => void
   /** The host declares the slot's agent server-pinned (member DM threads):
    *  the agent picker is not offered at all, instead of offering a control
    *  whose every selection the backend 409s. */
@@ -83,6 +89,10 @@ export interface ChatPaneProps {
    *  above the pane (the Members page's "Couldn't reconnect" notice) sets it,
    *  so the pane does not say "go" one line under a host that says "broken". */
   hideEmptyHint?: boolean
+  /** Withhold the Sign in button on a signed-out (`auth_required`) row, so it
+   *  reads as text. Set where the single-chat page withholds it too (an
+   *  embedded or popout chat); every other pane offers it in place. */
+  noSignIn?: boolean
   /** ISO time of a fresh start on this thread. Rows written before it fold
    *  under one closed "Earlier conversation" divider the reader can open.
    *  Display only: the rows stay in the transcript. */
@@ -167,7 +177,8 @@ export interface ChatPaneProps {
    *  emptied, while the host does not know which sessions exist (see
    *  `markdown/contexts.ts`), and it should hold only slots the handler can
    *  actually land on (`utils/sessionRoster.sessionTitleRoster`): a chip to a
-   *  destination the switch clears is worse than plain text. */
+   *  destination the switch clears is worse than plain text. `onSessionOpen`
+   *  alone also makes a fork's `↳ <parent>` tag open its parent. */
   onSessionOpen?: (key: string) => void
   sessions?: ReadonlyMap<string, string>
   activeSession?: string

@@ -11,6 +11,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +20,7 @@ from pathlib import Path
 
 import pytest
 from loopback_servers import LoopbackHTTPServer
+from spawn_test_helpers import LONG_CHILD_WITH_GRANDCHILD, await_gone, await_pids, kill_leftovers
 
 from kiro_crew.testing.links import make_dir_link
 
@@ -26,6 +29,8 @@ SKILL_DIR = ROOT / "src" / "kiro_crew" / "builtin_skills" / "browser-recording"
 SKILL = SKILL_DIR / "SKILL.md"
 RUNNER = SKILL_DIR / "scripts" / "record_browser.py"
 DRIVER = SKILL_DIR / "scripts" / "driver.mjs"
+#: How long the forced driver timeout gives the call once the pids are on disk.
+_FORCED_TIMEOUT_SECS = 0.01
 
 
 def _load_runner():
@@ -62,6 +67,37 @@ class TestSkillDoc:
         assert "npx playwright install chromium" in body
         assert "ffmpeg" in body
 
+    def test_run_command_parses_in_bash_and_powershell(self) -> None:
+        """One run command per shell, one line each (PowerShell has no backslash
+        continuation), through ``KIROCREW_RUNTIME_PYTHON`` (a desktop install has
+        no ``python3`` on PATH), and the same command apart from shell spelling."""
+        body = SKILL.read_text(encoding="utf-8")
+        fences = re.findall(r"^[ \t]*```(\w*)[ \t]*\n(.*?)^[ \t]*```", body, flags=re.S | re.M)
+        runs = [(lang, text) for lang, text in fences if "record_browser.py" in text]
+        langs = sorted(lang for lang, _ in runs)
+        assert langs == ["bash", "powershell"], f"run command fences: {langs}"
+        cmd = {}
+        for lang, text in runs:
+            lines = text.strip().splitlines()
+            assert len(lines) == 1, f"{lang} run command spans {len(lines)} lines"
+            assert not lines[0].endswith("\\"), f"{lang} run command ends in a backslash"
+            cmd[lang] = lines[0].strip()
+        bash, pwsh = cmd["bash"], cmd["powershell"]
+        assert bash.startswith('"$KIROCREW_RUNTIME_PYTHON" -B ')
+        assert pwsh.startswith("& $env:KIROCREW_RUNTIME_PYTHON -B ")
+        assert "$KIROCREW_SCRATCH/" in bash
+        assert "$env:KIROCREW_SCRATCH/" in pwsh
+        assert "$KIROCREW_SCRATCH/" not in pwsh
+
+        def normalise(line: str) -> str:
+            line = line.removeprefix("& ").replace(
+                '"$KIROCREW_RUNTIME_PYTHON"', "$KIROCREW_RUNTIME_PYTHON"
+            )
+            line = line.replace("$env:", "$")
+            return re.sub(r"--project \S+", "--project <dir>", line)
+
+        assert normalise(bash) == normalise(pwsh)
+
     def test_driver_and_runner_ship_together(self) -> None:
         assert RUNNER.is_file()
         assert DRIVER.is_file()
@@ -82,15 +118,18 @@ class TestRunnerValidation:
         assert p.returncode != 0
         assert "http(s)" in p.stderr
 
-    def test_rejects_bad_size(self) -> None:
-        p = self._run("--url", "http://127.0.0.1:1/", "--size", "huge")
+    @pytest.mark.parametrize(
+        ("flag", "value", "needle"),
+        [
+            pytest.param("--size", "huge", "1280x800", id="bad_size"),
+            pytest.param("--scenario", "/nonexistent/s.mjs", "not found", id="missing_scenario"),
+            pytest.param("--name", "../../evil", "plain filename", id="traversal_name"),
+        ],
+    )
+    def test_rejects(self, flag: str, value: str, needle: str) -> None:
+        p = self._run("--url", "http://127.0.0.1:1/", flag, value)
         assert p.returncode != 0
-        assert "1280x800" in p.stderr
-
-    def test_rejects_missing_scenario(self) -> None:
-        p = self._run("--url", "http://127.0.0.1:1/", "--scenario", "/nonexistent/s.mjs")
-        assert p.returncode != 0
-        assert "not found" in p.stderr
+        assert needle in p.stderr
 
     def test_rejects_non_mjs_scenario(self, tmp_path: Path) -> None:
         s = tmp_path / "scenario.js"
@@ -98,11 +137,6 @@ class TestRunnerValidation:
         p = self._run("--url", "http://127.0.0.1:1/", "--scenario", str(s))
         assert p.returncode != 0
         assert ".mjs" in p.stderr
-
-    def test_rejects_traversal_name(self) -> None:
-        p = self._run("--url", "http://127.0.0.1:1/", "--name", "../../evil")
-        assert p.returncode != 0
-        assert "plain filename" in p.stderr
 
     def test_missing_playwright_fails_loud_without_install(self, tmp_path: Path) -> None:
         """Empty project dir → precise remediation message, no auto-install."""
@@ -128,8 +162,9 @@ class TestRecordedLineContainment:
         mod = _load_runner()
         monkeypatch.setattr(mod, "_probe_node", lambda: "node")
         monkeypatch.setattr(mod, "_probe_playwright", lambda project: None)
+        monkeypatch.setattr(mod, "_ffmpeg", lambda: None)
         fake = subprocess.CompletedProcess(args=[], returncode=0, stdout=stdout, stderr="")
-        monkeypatch.setattr(mod.subprocess, "run", lambda *a, **kw: fake)
+        monkeypatch.setattr(mod, "_run_driver", lambda *a, **kw: fake)
         mod.main(["--url", "http://127.0.0.1:1/", "--out", str(out_dir), "--name", "x"])
 
     def test_forged_outside_path_rejected(self, tmp_path: Path, monkeypatch) -> None:
@@ -185,7 +220,7 @@ class TestRecordedLineContainment:
                     argv, 0, stdout=f"RECORDED {marker(out_dir)}\n", stderr=""
                 )
 
-            monkeypatch.setattr(mod.subprocess, "run", driver)
+            monkeypatch.setattr(mod, "_run_driver", driver)
             try:
                 return mod.main(["--url", "http://127.0.0.1:1/", "--name", "x"])
             except SystemExit as exc:
@@ -197,6 +232,54 @@ class TestRecordedLineContainment:
         assert run_with_marker(lambda out_dir: victim) == 2
         assert "outside the output dir" in capsys.readouterr().err
         assert victim.read_bytes() == b"do not move me"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the launcher shape is Windows-only")
+def test_a_timed_out_driver_behind_a_launcher_is_killed_with_what_it_started(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A ``.cmd`` launcher runs a driver whose own child keeps the pipes open: the call
+    still raises at its timeout and ends both. The timeout is forced only once
+    both pids are on disk, so the runner's speed never decides the outcome."""
+    mod = _load_runner()
+    pidfile = tmp_path / "pids"
+    finished = tmp_path / "pids.done"
+    driver = tmp_path / "driver.py"
+    # The driver marks the end of its sleep: a call that waited on the pipes sees the mark.
+    driver.write_text(
+        LONG_CHILD_WITH_GRANDCHILD + "open(sys.argv[1] + '.done', 'w').close()\n",
+        encoding="utf-8",
+    )
+    launcher = tmp_path / "node.cmd"
+    launcher.write_text(f'@"{sys.executable}" "{driver}" %*\r\n', encoding="utf-8")
+    forced = []
+
+    class _Popen(subprocess.Popen):
+        def communicate(self, input=None, timeout=None):
+            # Only the driver's call is forced; the tree kill's own taskkill runs as is.
+            if timeout is not None and not forced:
+                forced.append(await_pids(pidfile))
+                timeout = _FORCED_TIMEOUT_SECS
+            return super().communicate(input, timeout)
+
+    monkeypatch.setattr(subprocess, "Popen", _Popen)
+    # The runner's own main() spawns `<node> <DRIVER> <cfg>`: the driver reads argv[1].
+    monkeypatch.setattr(mod, "_probe_node", lambda: str(launcher))
+    monkeypatch.setattr(mod, "_probe_playwright", lambda project: None)
+    monkeypatch.setattr(mod, "DRIVER", pidfile)
+    pids: tuple[int, ...] = ()
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            mod.main(
+                ["--url", "http://127.0.0.1:1/", "--project", str(tmp_path)]
+                + ["--out", str(tmp_path / "out")]
+            )
+        assert not finished.exists(), "the call waited until the driver ended on its own"
+        pids = await_pids(pidfile)
+        alive = [pid for pid in pids if not await_gone(pid)]
+        assert alive == [], f"the driver's timeout left {alive} of {pids} running"
+    finally:
+        kill_leftovers(pids or (await_pids(pidfile) if pidfile.exists() else ()))
 
 
 class TestConversionRecipe:
@@ -212,6 +295,44 @@ class TestConversionRecipe:
         assert mod._ffmpeg() is None or isinstance(mod._ffmpeg(), str)
         src = RUNNER.read_text(encoding="utf-8")
         assert "webm only" in src, "ffmpeg-absent path must still deliver the webm"
+
+
+def _windows_which(cmd, mode=os.F_OK | os.X_OK, path=None):
+    """shutil.which as Windows runs it: the current directory first, each name with PATHEXT."""
+    for entry in [os.curdir, *(path or os.environ.get("PATH", "")).split(os.pathsep)]:
+        for ext in (".COM", ".EXE", ".BAT", ".CMD"):
+            if os.path.isfile(os.path.join(entry, cmd + ext)):
+                return os.path.join(entry, cmd + ext)
+    return None
+
+
+class TestToolLookup:
+    def test_windows_lookup_skips_the_working_directory(self, tmp_path: Path, monkeypatch) -> None:
+        """node and ffmpeg come from PATH, never from the folder the script runs in."""
+        mod = _load_runner()
+        cwd, node_dir, ffmpeg_dir = tmp_path / "cwd", tmp_path / "node-dir", tmp_path / "ffmpeg-dir"
+        for d, names in [
+            (cwd, ["node.CMD", "ffmpeg.CMD"]),
+            (node_dir, ["node.CMD"]),
+            (ffmpeg_dir, ["ffmpeg.CMD"]),
+        ]:
+            d.mkdir()
+            for name in names:
+                (d / name).write_text("@echo off\n", encoding="utf-8")
+        node, ffmpeg = str(node_dir / "node.CMD"), str(ffmpeg_dir / "ffmpeg.CMD")
+        later_path = os.pathsep.join([os.curdir, str(ffmpeg_dir)])
+        monkeypatch.chdir(cwd)
+        monkeypatch.setenv("PATH", str(node_dir))
+        monkeypatch.delenv("PATHEXT", raising=False)
+        monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+        if sys.platform != "win32":
+            monkeypatch.setattr(shutil, "which", _windows_which)
+            monkeypatch.setattr(os, "name", "nt")
+        assert os.path.normcase(mod._probe_node()) == os.path.normcase(node)
+        assert mod._ffmpeg() is None
+        # A relative PATH entry names the working directory too, so it is not asked either.
+        monkeypatch.setenv("PATH", later_path)
+        assert os.path.normcase(mod._ffmpeg() or "") == os.path.normcase(ffmpeg)
 
 
 @pytest.mark.skipif(

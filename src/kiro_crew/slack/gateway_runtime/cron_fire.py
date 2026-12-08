@@ -45,6 +45,7 @@ if TYPE_CHECKING:
         data_home,
         effective_job_approval_mode,
         effective_wake_budget,
+        inject_cron_run_ending_to_dashboard,
         live,
         logger,
         provider_model_pin_refused,
@@ -71,6 +72,10 @@ class _CronCapture(NamedTuple):
     # The agent name the governance gate is handed: the alias a chat turn on
     # this agent hands it, read before a crewmate's worker swap. "" when unset.
     gate_agent: str = ""
+    # The Bot this job runs as, for the table of running Bot turns: the member id
+    # of a capture that selected a member, read before a crewmate's worker swap.
+    # "" for any other capture.
+    bot_member_id: str = ""
 
 
 def _cron_extra_env(job: CronJob) -> dict[str, str] | None:
@@ -172,6 +177,28 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
 
         cap = await self._cron_capture(job)
 
+        # ── A paused Bot's own schedule skips ──
+        # Every kind of job (message, script, command), before anything is
+        # dispatched, and after the capture, which freezes the job's selectors
+        # before any await. Not a failure and not a success: no alert, and the
+        # previous outcome and the failure count stand (`run_skipped`). The
+        # runtime-only denial mark makes a one-time `at` job park and keeps a
+        # delete-after-run one (`run_parks_one_shot`).
+        from kiro_crew import bot_pause
+
+        if await _skips_for_paused_bot(job, live.snapshot() or getattr(self, "_cfg", None)):
+            job.fire_time_denied = True
+            job.run_skipped = True
+            # A recurring persistent message job keeps `last_result`: the next
+            # run's do-not-repeat context, as `_defer_cron_before_dispatch` keeps
+            # it. With no result of its own it writes no row, or the row reads
+            # blank. A one-time job parks, so its result says why.
+            if job.command or job.script or not job.persistent_session or job.schedule.kind == "at":
+                job.set_run_result(bot_pause.PAUSED_SKIP)
+            else:
+                job.quiet_run = True
+            return bot_pause.PAUSED_SKIP
+
         # ── An app's job never runs as a Bot ──
         # Every kind of job, before anything is dispatched: a script or command
         # job's tool calls take the captured store too. A policy denial like the
@@ -193,6 +220,28 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             except Exception:
                 logger.debug("SEL logging failed in the app-job Bot deny path", exc_info=True)
             await self._alert_cron_failure(job, APP_JOB_BOT_REFUSAL, denied=True)
+            return None
+
+        # ── An app's model turn never falls back to the owner's default agent ──
+        # A job stored before its create was refused, or a manifest entry the
+        # bridge has not yet re-applied. Same policy-denial shape as above.
+        if _app_job_lacks_agent(self, job, cap):
+            from kiro_crew.cron_service.identity import APP_JOB_NEEDS_AGENT
+
+            job.last_status = "error"
+            job.last_error = APP_JOB_NEEDS_AGENT
+            job.fire_time_denied = True
+            try:
+                sel().log_tool_invocation(
+                    session_key=f"cron:{job.id}",
+                    tool_name="cron_dispatch",
+                    tool_kind="cron_message",
+                    outcome="denied",
+                    error=APP_JOB_NEEDS_AGENT,
+                )
+            except Exception:
+                logger.debug("SEL logging failed in the app-job agent deny path", exc_info=True)
+            await self._alert_cron_failure(job, APP_JOB_NEEDS_AGENT, denied=True)
             return None
 
         # ── Concurrent execution guard ──
@@ -276,7 +325,8 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         # caller_unidentified, and sub-agent/widget/question/approval routing
         # finds no surface row. The tab must exist DURING the run. Eligibility
         # lives in the helper. After the fire-time gate, since a denied run
-        # needs no tab; a run that then fails leaves an empty tab, accepted.
+        # needs no tab; a run that then fails gets its ending row
+        # (inject_cron_run_ending_to_dashboard).
         # The guarded wrapper keeps a failed mint from killing or consuming a
         # one-shot run (see _pre_create_cron_slot).
         if self.dashboard_state:
@@ -352,6 +402,8 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
 
     self._cron_reconciled = False
     self._cron_armed = False
+    # A store at the pre-directory location stays put here: readers resolve it
+    # through store_path, and the first writer moves it under the store lock.
     # An unparseable store refuses every write, and the app cron cleanup
     # below and in the dashboard's startup hooks writes to it, so the
     # gateway could not start. create() moves it aside instead.
@@ -389,6 +441,14 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         fut.add_done_callback(self._auto_pause_alerts.discard)
 
     _cron_svc.set_auto_pause_alert(_notify_auto_pause)
+
+    # The deadline-ended runs' tab rows, from the run's own state the service hands
+    # in. The dashboard is read when a run ends: the gateway boots it after this.
+    def _write_run_ending(run: CronJob, detail: str) -> None:
+        if self.dashboard_state is not None:
+            inject_cron_run_ending_to_dashboard(self.dashboard_state, run, detail)
+
+    _cron_svc.set_run_ending_alert(_write_run_ending)
     if self._no_crons:
         logger.info("Cron scheduler disabled (--no-crons)")
     else:
@@ -420,7 +480,7 @@ async def _record_bound_script_failure(self: GatewayOrchestrator, job: CronJob) 
     """
     import asyncio as _asyncio
 
-    from kiro_crew.dashboard.handlers.agent_panel_record import record_cron_failure
+    from kiro_crew.dashboard.handlers.agent_panel import record_cron_failure
 
     member_id = str(getattr(job, "member_id", "") or "")
     if not member_id:
@@ -456,6 +516,10 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
     # helper picks stable vs ephemeral session key; a persistent job's previous
     # result is carried separately, framed as data, ahead of the request.
     session_key, msg = build_cron_session_context(job)
+    # A single-agent retry runs on the key of the run it retries (``_cron_run_single``).
+    retry_key = getattr(job, "_cron_retry_session_key", None)
+    if isinstance(retry_key, str) and retry_key:
+        session_key = retry_key
     from kiro_crew.cron_service.identity import cron_prior_result_context
 
     prior_result = cron_prior_result_context(job)
@@ -560,6 +624,11 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
             _gate_alias = cron_execution.selection_name.strip()
     else:
         _gate_alias = (job.agent_id or "").strip()
+    _bot_member_id = (
+        cron_execution.member_id
+        if cron_execution.selection_kind == "member" and isinstance(cron_execution.member_id, str)
+        else ""
+    )
     if not agent_sequence_dispatches(cron_agents):
         # A crewmate's scheduled turn is work, so it runs on that crewmate's
         # worker (its kit, servers and permissions), never on the conductor its
@@ -675,6 +744,7 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
         _default_substituted,
         prior_result,
         _gate_alias or cron_agent,
+        _bot_member_id,
     )
 
 
@@ -687,6 +757,18 @@ APP_JOB_BOT_REFUSAL = (
 def _job_is_an_apps(job: CronJob) -> bool:
     """Whether *job* carries an app's creator tag."""
     return str(getattr(job, "created_by", "") or "").startswith("app:")
+
+
+async def _skips_for_paused_bot(job: CronJob, cfg: Any) -> bool:
+    """Whether *job* runs as one Bot alone whose thread is paused (``bot_pause``)."""
+    import asyncio
+
+    from kiro_crew import bot_pause, crew_pause
+
+    await crew_pause.ensure_loaded()
+    if cfg is None or not crew_pause.paused_roots():
+        return False
+    return bool(await asyncio.to_thread(bot_pause.paused_bot_for_job, job, cfg))
 
 
 def _app_job_runs_as_bot(
@@ -715,6 +797,71 @@ def _app_job_runs_as_bot(
     return is_bot_own_execution(cron_execution, cfg) or any(
         mate_worker.is_mate_owned_agent(str(name or "").strip()) for name in names
     )
+
+
+def _job_owning_app(
+    self: GatewayOrchestrator, job: CronJob, execution: ExecutionContext | None = None
+) -> str:
+    """The app that made *job*: its ``app:`` tag, the app its capture names, or the app
+    owning its maker session.
+
+    A job the ``cron_add`` tool made from an app's session carries no tag. Its capture
+    keeps the maker's app (*execution*, the record ``/api/spawn`` also reads app
+    identity from), including for a job made by such a job's own run. A job whose
+    maker was released keeps the app its maker chain resolved to in
+    ``released_app_origin``. Failing that, the stored maker key is resolved in its own namespace
+    (``token_auth_callers.app_owner_of_session_key``); a maker the registries no
+    longer hold (a deleted slot, a finished run) resolves to no app.
+    """
+    from kiro_crew.apps.cron_sdk import app_owner_name
+
+    owner = app_owner_name(getattr(job, "created_by", "") or "")
+    if not owner and execution is not None:
+        owner = str(getattr(execution, "app", "") or "")
+    released_origin = getattr(job, "released_app_origin", "")
+    if not owner and isinstance(released_origin, str):
+        owner = released_origin
+    maker = str(getattr(job, "session_key", "") or "")
+    if owner or not maker:
+        return owner
+    from kiro_crew.dashboard.token_auth_callers import app_owner_of_session_key
+
+    state = getattr(self, "dashboard_state", None)
+    if state is None:
+        return ""
+    return app_owner_of_session_key(
+        getattr(state, "_slots", None),
+        maker,
+        getattr(getattr(state, "crons", None), "_jobs", None),
+        getattr(getattr(state, "subagents", None), "_agents", None),
+    )
+
+
+def _app_job_lacks_agent(self: GatewayOrchestrator, job: CronJob, cap: _CronCapture) -> bool:
+    """Whether *job* is an app's model turn that would run on the owner's default agent.
+
+    That is the ``kirocrew`` floor the capture names when no agent was chosen, or the
+    configured ``agent.default_agent`` standing in for it
+    (``cron_service.identity.names_no_agent``), or a dispatching ``agent_sequence``
+    with a step that names no agent. A command or script job or a ``notify_only``
+    reminder runs no agent and a member capture runs its member's, so neither is
+    judged. The owner's own jobs are never judged.
+    """
+    from kiro_crew.cron_service.identity import agent_sequence_dispatches, names_no_agent
+
+    if job.script or job.command or job.notify_only is True:
+        return False
+    if agent_sequence_dispatches(cap.cron_agents):
+        # Each step dispatches as the agent it names; one naming none runs the floor.
+        if not any(names_no_agent(str(step or "")) for step in cap.cron_agents):
+            return False
+        return bool(_job_owning_app(self, job, cap.cron_execution))
+    execution = cap.cron_execution
+    if execution.member_id is not None or execution.selection_kind == "member":
+        return False
+    if not (cap.default_substituted or names_no_agent(cap.cron_agent)):
+        return False
+    return bool(_job_owning_app(self, job, execution))
 
 
 def _app_job_names_bot(job: CronJob, alias: str | None, cfg: Any) -> bool:
@@ -909,6 +1056,9 @@ async def _acquire_with_model_fallback(
         read_session_execution,
     )
 
+    # A stateless run's KAS record goes with its transcript.
+    from kiro_crew.kas_record_retirement import note_stateless_run_session
+
     bound_execution = execution if execution is not None else cron_execution
     if replace_execution:
         expected_execution = await asyncio.to_thread(read_session_execution, key)
@@ -979,6 +1129,7 @@ async def _acquire_with_model_fallback(
         # hard Stop and a successor claim during that await cannot make the token
         # name the successor. See spec_hooks re-projection.
         _token = _claim_token(self.sessions, key)
+        await asyncio.to_thread(note_stateless_run_session, key, client)
         await _rebind_prepared_execution(client)
         # A config-option backend refuses a pin without raising and
         # stays on its default: the same downgrade as the except
@@ -1017,6 +1168,7 @@ async def _acquire_with_model_fallback(
         )
         # Minted before the rebind await, as on the primary arm.
         _token = _claim_token(self.sessions, key)
+        await asyncio.to_thread(note_stateless_run_session, key, client)
         await _rebind_prepared_execution(client)
         return client, is_new, resumed, True, _token
 
@@ -1102,7 +1254,7 @@ def _announce_cron_quarantine(self: GatewayOrchestrator) -> None:
         "The schedule file was not a readable schedule (invalid JSON, or no jobs "
         f"list), so Kiro Crew moved it to {moved} and started with no scheduled "
         "tasks. Nothing was deleted. To restore: fix that copy, stop Kiro Crew, "
-        f"move it back to {data_home() / 'crons.json'}, and start again. "
+        f"move it back to {data_home() / 'cron-store' / 'crons.json'}, and start again. "
         "`kirocrew doctor` shows the same steps.",
     )
 

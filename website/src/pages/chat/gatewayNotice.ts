@@ -116,6 +116,7 @@ const NOTICE_FAMILIES = {
   harness_task_failed: { role: 'notice', card: 'notice', tone: 'warn' },
   harness_task_stopped: { role: 'notice', card: 'notice', tone: 'info' },
   harness_api_retry: { role: 'notice', card: 'notice', tone: 'warn' },
+  first_event_wait: { role: 'notice', card: 'notice', tone: 'info' },
   crew_name_undispatchable: { role: 'error', card: 'error' },
   code_channel_worktree_not_ready: { role: 'error', card: 'error' },
   remote_crew_read_only: { role: 'error', card: 'error' },
@@ -129,6 +130,7 @@ const NOTICE_FAMILIES = {
   local_command_failed_before_start: { role: 'error', card: 'error' },
   permission_auto_rejected_stranded: { role: 'notice', card: 'notice', tone: 'blocked' },
   permission_auto_rejected_no_security_context: { role: 'notice', card: 'notice', tone: 'blocked' },
+  turn_step_limit: { role: 'error', card: 'error' },
   turn_timeout: { role: 'error', card: 'error' },
   turn_timeout_native_pending: { role: 'error', card: 'error' },
   background_turn_abandoned: { role: 'error', card: 'error' },
@@ -138,7 +140,10 @@ const NOTICE_FAMILIES = {
   capability_tool_limits_unsupported: { role: 'error', card: 'error' },
   kas_signed_out: { role: 'error', card: 'error' },
   windows_spawn_blocked: { role: 'error', card: 'error' },
+  install_removed: { role: 'error', card: 'error' },
   tools_not_ready: { role: 'error', card: 'error' },
+  credentials_refused: { role: 'error', card: 'error' },
+  credentials_reload_failed: { role: 'error', card: 'error' },
   resource_wake_budget_paused: { role: 'notice', card: 'notice', tone: 'info' },
 } as const satisfies Record<string, Family>
 
@@ -219,6 +224,7 @@ const COPY_KEY = {
   harness_task_failed: 'pages.chat.gatewayNotice.harness_task_failed',
   harness_task_stopped: 'pages.chat.gatewayNotice.harness_task_stopped',
   harness_api_retry: 'pages.chat.gatewayNotice.harness_api_retry',
+  first_event_wait: 'pages.chat.gatewayNotice.first_event_wait',
   crew_name_undispatchable: 'pages.chat.gatewayNotice.crew_name_undispatchable',
   code_channel_worktree_not_ready: 'pages.chat.gatewayNotice.code_channel_worktree_not_ready',
   remote_crew_read_only: 'pages.chat.gatewayNotice.remote_crew_read_only',
@@ -232,6 +238,7 @@ const COPY_KEY = {
   local_command_failed_before_start: 'pages.chat.gatewayNotice.local_command_failed_before_start',
   permission_auto_rejected_stranded: 'pages.chat.gatewayNotice.permission_auto_rejected_stranded',
   permission_auto_rejected_no_security_context: 'pages.chat.gatewayNotice.permission_auto_rejected_no_security_context',
+  turn_step_limit: 'pages.chat.gatewayNotice.turn_step_limit',
   turn_timeout: 'pages.chat.gatewayNotice.turn_timeout',
   turn_timeout_native_pending: 'pages.chat.gatewayNotice.turn_timeout_native_pending',
   background_turn_abandoned: 'pages.chat.gatewayNotice.background_turn_abandoned',
@@ -241,7 +248,10 @@ const COPY_KEY = {
   capability_tool_limits_unsupported: 'pages.chat.gatewayNotice.capability_tool_limits_unsupported',
   kas_signed_out: 'pages.chat.gatewayNotice.kas_signed_out',
   windows_spawn_blocked: 'pages.chat.gatewayNotice.windows_spawn_blocked',
+  install_removed: 'pages.chat.gatewayNotice.install_removed',
   tools_not_ready: 'pages.chat.gatewayNotice.tools_not_ready',
+  credentials_refused: 'pages.chat.gatewayNotice.credentials_refused',
+  credentials_reload_failed: 'pages.chat.gatewayNotice.credentials_reload_failed',
   resource_wake_budget_paused: 'pages.chat.gatewayNotice.resource_wake_budget_paused',
 } as const satisfies Record<GatewayNoticeToken, string>
 
@@ -467,6 +477,10 @@ const LEGACY: readonly Legacy[] = [
   },
   { re: /^⟳ The agent could not load its cloud credentials — restarting it to load them again…$/u, token: 'credentials_reloading' },
   {
+    re: /^The agent still could not load its cloud credentials after a restart\. Fix them first\. The provider said: (?<detail>.+) Then send your message again\.$/u,
+    token: 'credentials_reload_failed',
+  },
+  {
     re: /^⟳ Preserved model reasoning no longer matches this conversation — rebuilding the model session from this chat and retrying once…$/u,
     token: 'reasoning_mismatch_rebuilding',
   },
@@ -618,6 +632,10 @@ const LEGACY: readonly Legacy[] = [
   {
     re: /^permission auto-rejected \(missing security context\): (?<tool>[\s\S]*)$/u,
     token: 'permission_auto_rejected_no_security_context',
+  },
+  {
+    re: /^\u26A0\uFE0F? This turn hit the agent's step limit \(the most model requests one turn can make\), so it stopped before it finished\. Send a message to continue from where it stopped — completed steps will not re-run\.$/u,
+    token: 'turn_step_limit',
   },
   {
     re: /^⏱\uFE0F? This turn hit the (?<limit>.+?) limit and was stopped\. Work already written to disk is still there — nothing was rolled back\. Send a message to continue from where it stopped\.(?<hint>.*)$/u,

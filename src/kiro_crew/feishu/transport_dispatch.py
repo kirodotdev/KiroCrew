@@ -61,6 +61,7 @@ from kiro_crew.messaging.commands import (
     note_user_stop,
     recycle_backend,
     recycle_warning_should_send,
+    start_compaction,
 )
 from kiro_crew.messaging.conversation import (
     ConversationState,
@@ -84,6 +85,7 @@ from kiro_crew.messaging.link import (
 )
 from kiro_crew.messaging.pre_turn import resolve_pre_turn
 from kiro_crew.messaging.queue_drain import entries_queued_by, owner_token
+from kiro_crew.messaging.turn_places import TurnPlaces
 from kiro_crew.messaging.upload_gate import uploads_restricted
 from kiro_crew.safety_override import safety_override
 from kiro_crew.session_lifecycle import (
@@ -158,6 +160,7 @@ class FeishuDispatcher:
         # Per-conversation agent picked with /agent, keyed by ROUTE like _conv,
         # because the agent is part of the session key.
         self._agent_picks: ChannelAgentPicks[tuple[str, str]] = ChannelAgentPicks()
+        self._turn_chats = TurnPlaces()  # the chat a held turn answers in
         # Held on self: the watcher holds the owner WEAKLY.
         self._config_sub = live.watch_section(
             self, "feishu", "messaging", target="transport", name="FeishuDispatcher"
@@ -327,6 +330,17 @@ class FeishuDispatcher:
         # download; the temp files go when the turn that reads them ends.
         temp_paths: list[str] = []
         images: list[str] = []
+
+        def _answering() -> bool:  # this turn's token for the chat record
+            return not renderer._finalized
+
+        def _bind_provider(provider: Any) -> None:
+            self._turn_chats.hold(session_key, _answering, route[1], provider)
+            renderer.authorize_upload_root(
+                getattr(provider, "cwd", "") or "",
+                scratch_root=str(getattr(provider, "work_scratch_dir", None) or ""),
+            )
+
         try:
             if inbound.resources:
                 ingested = await self._ingest(inbound)
@@ -338,6 +352,8 @@ class FeishuDispatcher:
                 ChannelTurn(
                     start_priority=person_priority(inbound.person_origin),
                     channel_type="feishu",
+                    # The token ``/stop`` names this sender by.
+                    owner=owner_token("feishu", (open_id,)),
                     session_key=session_key,
                     inbound_route=inbound_route,
                     # Session-directive consumer: monitor_start /
@@ -389,11 +405,9 @@ class FeishuDispatcher:
                     minimal_context=inbound.chat_type == CHAT_GROUP,
                     # Images upload only from the provider's OWN resolved cwd and its
                     # `$KIROCREW_SCRATCH`, read when the provider binds: on a session's
-                    # first turn there is no provider before this point.
-                    bind_provider=lambda p: renderer.authorize_upload_root(
-                        getattr(p, "cwd", "") or "",
-                        scratch_root=str(getattr(p, "work_scratch_dir", None) or ""),
-                    ),
+                    # first turn there is no provider before this point. It also records
+                    # this turn's route for the mid-turn steer check.
+                    bind_provider=_bind_provider,
                     persist=lambda user_text, reply, is_new: self._persist_turn(
                         session_key, user_text, reply, is_new, agent, images
                     ),
@@ -405,6 +419,7 @@ class FeishuDispatcher:
                 ctx_builder=self.ctx_builder,
             )
         finally:
+            self._turn_chats.release(session_key, _answering)
             if temp_paths:
                 # In a worker: one unlink per file, on a temp dir that may not be local.
                 await asyncio.to_thread(cleanup, temp_paths)
@@ -465,6 +480,9 @@ class FeishuDispatcher:
         steer = getattr(provider, "steer", None)
         steered = bool(
             live
+            # Under ``dm_scope = "unified"`` the running turn can be another person's
+            # chat: a message from another route gets the resend reply instead.
+            and self._turn_chats.steers(session_key, self._route(inbound)[1], provider)
             and not inbound.resources
             and getattr(provider, "supports_steer", False)
             and steer is not None
@@ -491,6 +509,7 @@ class FeishuDispatcher:
         assert self.client is not None
         client = self.client
         presser = inbound.open_id
+        owner = owner_token("feishu", (presser,))
         session_key = self._session_key(self._route(inbound))
         # Before the Stop record: a Stop the session's own automatic compaction
         # declines ends nothing and must record nothing.
@@ -506,7 +525,7 @@ class FeishuDispatcher:
                     lambda: client.send_reply(inbound.message_id, STOP_DECLINED_COMPACTING_TEXT),
                 )
                 return
-            note_user_stop(self.sessions, session_key)
+            await note_user_stop(self.sessions, session_key, owner)
             try:
                 # Through the queue-keeping helper: Feishu queues nothing, but
                 # under a unified ``dm_scope`` the key is shared with channels
@@ -515,7 +534,7 @@ class FeishuDispatcher:
                 forced = await force_stop_keeping_others(
                     self.sessions,
                     session_key,
-                    entries_queued_by(owner_token("feishu", (presser,))),
+                    entries_queued_by(owner),
                 )
             except Exception:
                 logger.warning("feishu /stop: force stop failed for %s", session_key, exc_info=True)
@@ -525,7 +544,7 @@ class FeishuDispatcher:
         # Recorded before the busy check, so a Stop landing while the session is
         # between an abandoned attempt and its replay still counts (see
         # ``note_user_stop``).
-        note_user_stop(self.sessions, session_key)
+        await note_user_stop(self.sessions, session_key, owner)
         ack = _NOTHING_RUNNING
         if self.sessions.is_busy(session_key):
             # Branch on the RETURNED outcome: ``cancel`` reports its own failures
@@ -586,7 +605,7 @@ class FeishuDispatcher:
                     compact_unsupported_reply_zh(unsupported),
                 )
                 return
-            await provider.compact()
+            await start_compaction(provider)
             # Failure and timeout come back as the result's ``type``, not as an
             # exception, so the receipt is read off it rather than assumed.
             cr = await provider.wait_for_compaction(
@@ -730,7 +749,7 @@ class FeishuDispatcher:
         if pct >= hard:
             self._conv.clear_awaiting(route)
             try:
-                await provider.compact()
+                await start_compaction(provider)
                 # A failed or timed-out compaction is a RETURNED result, not an
                 # exception, so the notice is posted only for a completed one.
                 cr = await provider.wait_for_compaction(

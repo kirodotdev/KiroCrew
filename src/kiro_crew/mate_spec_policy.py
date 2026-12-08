@@ -426,7 +426,11 @@ _CARRIED_WHOLE: dict[str, frozenset[str]] = {
 def _carried_whole(path: str) -> bool:
     """Whether the ``<tool>.<key>`` *path* names a list of :data:`_CARRIED_WHOLE`."""
     tool, sep, key = path.rpartition(".")
-    return bool(sep) and key in _CARRIED_WHOLE.get(tools_settings_family(tool), frozenset())
+    family = tools_settings_family(tool)
+    return bool(sep) and (
+        key in _CARRIED_WHOLE.get(family, frozenset())
+        or key in _CARRIED_INERT.get(family, frozenset())
+    )
 
 
 def unjudged_denies(spec: dict[str, Any]) -> list[str]:
@@ -460,10 +464,13 @@ def conditional_denies(spec: dict[str, Any]) -> list[str]:
 #: KAS session of the same agent. Crew's gate answers ``denyByDefault``,
 #: ``autoAllowReadonly``, the ``allowedPaths`` and the write tool's
 #: ``fallbackAction: "deny"``; KAS turns ``trustedAgents`` into a ``subagent``
-#: allow. A write ``fallbackAction`` value KAS's translation does not apply is
-#: still refused by name (:func:`_layer_tools_settings`), and so is every other
-#: key (``fallbackAction`` on another tool, ``web_fetch.trusted``, a key Crew does
-#: not know), in any form (owner decision, ``docs/decisions``).
+#: allow. ``use_aws.allowedServices`` and ``use_aws.autoAllowReadonly`` only let
+#: kiro-cli's AWS tool run unasked, a tool KAS does not have, so they are carried
+#: as written (:data:`_CARRIED_INERT`). A write ``fallbackAction`` value KAS's
+#: translation does not apply is still refused by name (:func:`_layer_tools_settings`),
+#: and so is every other key (``fallbackAction`` on another tool, ``web_fetch.trusted``,
+#: ``use_aws.deniedServices``, a key Crew does not know), in any form (owner
+#: decision, ``docs/decisions``).
 CARRIED_TOOLS_SETTINGS: dict[str, frozenset[str]] = {
     "shell": frozenset({"deniedCommands", "allowedCommands", "denyByDefault", "autoAllowReadonly"}),
     "read": frozenset({"deniedPaths", "allowedPaths"}),
@@ -471,7 +478,21 @@ CARRIED_TOOLS_SETTINGS: dict[str, frozenset[str]] = {
     "web_fetch": frozenset({"blocked"}),
     # KAS turns ``availableAgents`` into a ``subagent`` deny, and Crew's spawn gate
     # reads the worker's merged spec for it (``agent_policy.parent_template_allowlists``).
-    "subagent": frozenset({"availableAgents", "trustedAgents"}),
+    # ``autoAllow`` and ``defaultAgent`` are carried as written (:data:`_CARRIED_INERT`).
+    "subagent": frozenset({"availableAgents", "trustedAgents", "autoAllow", "defaultAgent"}),
+    "use_aws": frozenset({"allowedServices", "autoAllowReadonly"}),
+}
+
+#: Keys carried as written although no engine applies them, so an ordinary KAS
+#: session of the agent ignores them too, and the worker behaves exactly as that
+#: session does. The session-start notice still names them as not applied.
+#: Neither KAS nor kiro-cli's documented sub-agent settings read the two
+#: ``subagent`` keys. kiro-cli reads the two ``use_aws`` keys, but no engine on a
+#: Bot's worker does: its policy runs on KAS only, which has no AWS tool and no
+#: ``toolsSettings`` slot, and Crew's ``autoAllowReadonly`` readers are shell-only.
+_CARRIED_INERT: dict[str, frozenset[str]] = {
+    "subagent": frozenset({"autoAllow", "defaultAgent"}),
+    "use_aws": frozenset({"allowedServices", "autoAllowReadonly"}),
 }
 
 #: Families carried under one spelling only. The spawn gate reads

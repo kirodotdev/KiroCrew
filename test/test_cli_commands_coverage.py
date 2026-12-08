@@ -1387,10 +1387,13 @@ class TestAppCli:
             cc._handle_app(
                 _ns(app_action="init", name="a", dir=str(tmp_path), backend=False, ui=True)
             )
+        from kiro_crew.shell_quoting import shell_quoted
+
         out = capsys.readouterr().out
         lines = [line.strip() for line in out.splitlines()]
+        ui = f"{tmp_path / 'a'}/ui"
         assert "&&" not in out
-        assert f"cd {tmp_path / 'a'}/ui" in lines
+        assert f"cd {shell_quoted(ui)}" in lines
         assert "npm install" in lines and "npm run build" in lines
 
     def test_init_without_ui_skips_npm_hint(

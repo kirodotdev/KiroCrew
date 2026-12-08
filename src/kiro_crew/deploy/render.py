@@ -83,8 +83,8 @@ def _render_markdown(md: str) -> str:
             return f"\x00{len(placeholders) - 1}\x00"
 
         s = re.sub(r"`([^`]+)`", _code_placeholder, s)
-        s = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", s)
-        s = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"<em>\1</em>", s)
+        s = re.sub(r"\*\*(?!\s)([^*]+?)(?<!\s)\*\*", r"<strong>\1</strong>", s)
+        s = re.sub(r"(?<!\*)\*(?![\s*])([^*]+?)(?<!\s)\*(?!\*)", r"<em>\1</em>", s)
         s = _LINK_RE.sub(
             lambda m: f'<a href="{_html.escape(_html.unescape(m.group(2)))}">{m.group(1)}</a>', s
         )

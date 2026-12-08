@@ -18,6 +18,7 @@ from kiro_crew.acp.harness import kas as kas_harness
 from kiro_crew.acp.harness.base import SpawnContext
 from kiro_crew.acp.session_handle import AcpRuntimeDead, AcpRuntimeError
 from kiro_crew.config import loader_document
+from kiro_crew.config import paths as config_paths
 
 
 @pytest.fixture
@@ -31,7 +32,7 @@ def packaged(monkeypatch, tmp_path):
     monkeypatch.setattr(
         kas_route, "automatic_switch_allowed", lambda pin="": pin != kas_route.STORED_BACKEND_KIRO
     )
-    monkeypatch.setattr(kas_build_default, "_marker_path", lambda: tmp_path / "kas_engine_ran")
+    monkeypatch.setattr(config_paths, "data_home", lambda: tmp_path)
     monkeypatch.setattr(kas_route, "relay_can_run", lambda **_kw: state["relay"])
 
     def resolve(policy=None):
@@ -122,6 +123,50 @@ class TestTheSignInOncePrompt:
         packaged["vault"] = False
         monkeypatch.setattr(client_mod, "_resolve_kiro_bin", lambda **_kw: None)
         assert not kas_route.crew_sign_in_moves_to_bundle(environ={})
+
+
+class TestTheMarkerIsOutOfTheSandboxesReach:
+    """Only the gateway can say the engine ran here; sandboxed code cannot write that."""
+
+    def test_the_marker_lives_in_a_directory_every_sandbox_masks(self, packaged, tmp_path):
+        from kiro_crew.sandbox import _CREW_HIDDEN_LEAVES, _CREW_PRECREATE_HIDDEN_DIR_LEAVES
+        from kiro_crew.security.paths import _CREW_SECRET_LEAVES
+
+        kas_build_default.remember_engine_ran()
+        marker = (
+            tmp_path / kas_build_default.ENGINE_RAN_DIR_LEAF / kas_build_default.ENGINE_RAN_LEAF
+        )
+        assert marker.is_file()
+        leaf = kas_build_default.ENGINE_RAN_DIR_LEAF
+        assert leaf in _CREW_HIDDEN_LEAVES
+        assert leaf in _CREW_PRECREATE_HIDDEN_DIR_LEAVES
+        assert leaf in _CREW_SECRET_LEAVES
+
+    def test_a_marker_in_the_data_home_root_changes_no_route(self, packaged, tmp_path):
+        """The data-home root is writable in the sandbox; a file there is ignored."""
+        (tmp_path / "kas_engine_ran").write_text("1\n", encoding="utf-8")
+        assert not kas_build_default.engine_has_run()
+        packaged["vault"] = False
+        assert not kas_route.build_default_selects_bundle(environ={})
+        assert not kas_build_default.already_on_engine()
+
+    def test_a_marker_in_the_data_home_root_keeps_the_first_switch_fallback(
+        self, packaged, tmp_path
+    ):
+        (tmp_path / "kas_engine_ran").write_text("1\n", encoding="utf-8")
+        kas_build_default.note_first_switch_failed("node exited 1")
+        assert not kas_route.build_default_selects_bundle(environ={})
+
+    def test_a_linked_marker_directory_is_not_trusted(self, packaged, tmp_path):
+        from kiro_crew.testing.links import make_dir_link
+
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / kas_build_default.ENGINE_RAN_LEAF).write_text("1\n", encoding="utf-8")
+        make_dir_link(tmp_path / kas_build_default.ENGINE_RAN_DIR_LEAF, elsewhere)
+        assert not kas_build_default.engine_has_run()
+        kas_build_default.remember_engine_ran()
+        assert not kas_build_default.engine_has_run()
 
 
 def _ctx(tmp_path):

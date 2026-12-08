@@ -82,9 +82,7 @@ async def _slash(cmd, slack_client, sessions_double, *, user="U1", log=None, ses
     )
 
 
-# ──────────────────────────────────────────────────────────────────────
 # !yolo
-# ──────────────────────────────────────────────────────────────────────
 class TestYoloCommand:
     @pytest.mark.asyncio
     async def test_status_when_off(self, slack, sessions, owner):
@@ -203,9 +201,7 @@ class TestYoloCommand:
         assert so.safety_override().is_cli_launch is True
 
 
-# ──────────────────────────────────────────────────────────────────────
 # !stop
-# ──────────────────────────────────────────────────────────────────────
 class TestStopCommand:
     @pytest.mark.asyncio
     async def test_no_session(self, slack, sessions, owner):
@@ -246,9 +242,7 @@ class TestStopCommand:
         assert "Nothing running." in _texts(slack)
 
 
-# ──────────────────────────────────────────────────────────────────────
 # !voice
-# ──────────────────────────────────────────────────────────────────────
 class TestVoiceCommand:
     @pytest.mark.asyncio
     async def test_on_registers_session(self, slack, sessions, owner):
@@ -321,9 +315,7 @@ class TestVoiceCommand:
         assert "Voice:" in body and "Engine:" in body
 
 
-# ──────────────────────────────────────────────────────────────────────
 # !agent / !ta
-# ──────────────────────────────────────────────────────────────────────
 @pytest.fixture()
 def agents_dir(tmp_path, monkeypatch):
     """An isolated ``~/.kiro/agents`` holding one ``demo`` spec."""
@@ -413,9 +405,7 @@ class TestThreadAgentCommand:
         assert "Thread agent reset." in _texts(slack)
 
 
-# ──────────────────────────────────────────────────────────────────────
 # !project
-# ──────────────────────────────────────────────────────────────────────
 class TestProjectCommand:
     @pytest.mark.asyncio
     async def test_bare_without_project(self, slack, sessions, owner):
@@ -461,9 +451,7 @@ class TestProjectCommand:
         log.update_metadata.assert_called_once()
 
 
-# ──────────────────────────────────────────────────────────────────────
 # !dashboard / !link-to-dashboard / !allowlist / !title
-# ──────────────────────────────────────────────────────────────────────
 class TestMiscSlashCommands:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -558,9 +546,9 @@ class TestMiscSlashCommands:
         assert "Imported 3 messages" in body and "slot-3" in body
 
     @pytest.mark.asyncio
-    async def test_allowlist_is_disabled(self, slack, sessions, owner):
+    async def test_the_removed_allowlist_word_is_an_unknown_command(self, slack, sessions, owner):
         assert await _slash("!allowlist", slack, sessions) == ""
-        assert "Multi-user access is disabled" in _texts(slack)
+        assert "Unknown command `!allowlist`. In a thread: `!stop`" in _texts(slack)
 
     @pytest.mark.asyncio
     async def test_title_sets_thread_title(self, slack, sessions, owner):
@@ -588,9 +576,7 @@ class TestMiscSlashCommands:
         assert any(a[0] == "set_thread_title" for a in slack.actions)
 
 
-# ──────────────────────────────────────────────────────────────────────
 # !channel
-# ──────────────────────────────────────────────────────────────────────
 class TestChannelCommand:
     @pytest.mark.asyncio
     async def test_non_owner_denied(self, slack, sessions, owner):
@@ -645,6 +631,7 @@ class TestChannelCommand:
         await _slash("!channel agent research-bot", slack, sessions)
         assert "Unknown agent" in _texts(slack)
         assert "`research` (Research Bot)" in _texts(slack)
+        assert "`default`" not in _texts(slack).split("Crew Bots:")[1]
 
         slack.actions.clear()
         await _slash("!channel agent Research", slack, sessions)
@@ -673,10 +660,50 @@ class TestChannelCommand:
         saved = json.loads(config_path().read_text(encoding="utf-8"))
         assert saved["slack"]["channels"]["C1"]["agent"] == "research"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("typed", "saved_agent", "hinted"),
+        [("research", "research", True), ("demo", "demo", False), ("off", "", False)],
+    )
+    async def test_agent_subcommand_names_channel_bot_only_for_a_bot(
+        self, slack, sessions, owner, agents_dir, monkeypatch, typed, saved_agent, hinted
+    ):
+        """A Bot key's reply names `!channel bot`; a plain agent and `off` reply as before."""
+        from unittest.mock import MagicMock
 
-# ──────────────────────────────────────────────────────────────────────
+        from kiro_crew.config import live
+        from kiro_crew.config.loader import KiroCrewConfig, config_path
+        from kiro_crew.config.sections import KiroCrewAgentConfig
+
+        cfg = KiroCrewConfig.load()
+        cfg.agents["research"] = KiroCrewAgentConfig(kiro_agent="kirocrew")
+        monkeypatch.setattr(live, "snapshot", lambda: cfg)
+        audit = MagicMock()
+        monkeypatch.setattr(h, "sel", lambda: audit)
+        # The hint names `!channel bot`, which needs the dashboard (its Bot chat lives there).
+        monkeypatch.setattr(h, "_dashboard_state", MagicMock())
+
+        await _slash(f"!channel agent {typed}", slack, sessions)
+
+        label = f"*{saved_agent}*" if saved_agent else "default"
+        text = _texts(slack)
+        assert f"Agent for this channel: {label}" in text
+        assert ("`!channel agent off` and then `!channel bot research`" in text) is hinted
+        assert ("own session" in text) is hinted
+        if not hinted:
+            assert text.rstrip().endswith(f"Agent for this channel: {label}")
+        saved = json.loads(config_path().read_text(encoding="utf-8"))
+        assert saved["slack"]["channels"]["C1"]["agent"] == saved_agent
+        audit.log_api_access.assert_called_once_with(
+            caller="U1",
+            operation="slack.channel_agent",
+            outcome="allowed",
+            source="slack",
+            resources=f"C1:{saved_agent or 'default'}",
+        )
+
+
 # maybe_handle_keyword_command
-# ──────────────────────────────────────────────────────────────────────
 class TestKeywordCommands:
     @pytest.mark.asyncio
     async def test_plain_text_is_not_a_command(self, slack, sessions, owner):
@@ -693,7 +720,7 @@ class TestKeywordCommands:
             lambda s, limit=0, kind=None, include_ended=False: [],
         )
         handled = await h.maybe_handle_keyword_command(
-            "sessions", slack, sessions, "C1", "t1", "msg1", "t1", "U1"
+            "sessions", slack, sessions, "D1", "t1", "msg1", "t1", "U1"
         )
         assert handled is True
         assert "_No recent sessions._" in _texts(slack)
@@ -873,9 +900,7 @@ class TestKeywordCommands:
         assert "No cron jobs scheduled." in _texts(slack)
 
 
-# ──────────────────────────────────────────────────────────────────────
 # spawn helpers
-# ──────────────────────────────────────────────────────────────────────
 class TestSpawnHelpers:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -913,9 +938,7 @@ class TestSpawnHelpers:
         assert "capacity reached (3)" in _reply(await mc.spawn_task_reply("work", mgr))
 
 
-# ──────────────────────────────────────────────────────────────────────
 # cron helpers
-# ──────────────────────────────────────────────────────────────────────
 def _job(job_id: str = "j1", *, name: str = "nightly") -> CronJob:
     return CronJob(
         id=job_id,
@@ -1013,9 +1036,7 @@ class TestCronHelpers:
         assert out == "No cron jobs to remove."
 
 
-# ──────────────────────────────────────────────────────────────────────
 # task-runner helper
-# ──────────────────────────────────────────────────────────────────────
 class TestRunHelper:
     @pytest.mark.asyncio
     async def test_non_matching_text(self, slack):
@@ -1082,9 +1103,7 @@ class TestRunHelper:
         assert "Task started: `spec.md`" in out
 
 
-# ──────────────────────────────────────────────────────────────────────
 # sessions helper
-# ──────────────────────────────────────────────────────────────────────
 class TestSessionsHelper:
     @pytest.mark.asyncio
     async def test_collector_failure_is_audited(self, slack, monkeypatch):
@@ -1092,7 +1111,7 @@ class TestSessionsHelper:
             raise OSError("history unreadable")
 
         monkeypatch.setattr("kiro_crew.slack.sessions_view._collect_recent_sessions", _boom)
-        await h._handle_sessions_command("sessions", slack, "C1", "t1", "msg1", "t1", None)
+        await h._handle_sessions_command("sessions", slack, "D1", "t1", "msg1", "t1", None)
         assert "_Sessions unavailable._" in _texts(slack)
 
     @pytest.mark.asyncio
@@ -1102,13 +1121,11 @@ class TestSessionsHelper:
             lambda s, limit=0, kind=None, include_ended=False: [{"key": "s1"}],
         )
         monkeypatch.setattr(h, "_build_sessions_blocks", lambda rows: [{"type": "divider"}])
-        await h._handle_sessions_command("sessions", slack, "C1", "t1", "msg1", "t1", None)
+        await h._handle_sessions_command("sessions", slack, "D1", "t1", "msg1", "t1", None)
         assert [a for a in slack.actions if a[0] == "blocks"]
 
 
-# ──────────────────────────────────────────────────────────────────────
 # agent-name resolution
-# ──────────────────────────────────────────────────────────────────────
 class TestAgentResolution:
     def test_discover_without_project(self):
         assert h._discover_project_agents(None) == []
@@ -1206,9 +1223,7 @@ class TestAgentResolution:
         assert ch == {"activation": "always", "agent": "demo"}
 
 
-# ──────────────────────────────────────────────────────────────────────
 # thread-override hydration
-# ──────────────────────────────────────────────────────────────────────
 def _metadata_log(read) -> MagicMock:
     """A conversation-log mock whose metadata line is *read(key)*, reported readable.
 
@@ -1327,9 +1342,7 @@ class TestThreadOverrideHydration:
         assert "t1" not in h._thread_projects
 
 
-# ──────────────────────────────────────────────────────────────────────
 # !compact
-# ──────────────────────────────────────────────────────────────────────
 class TestCompactCommand:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

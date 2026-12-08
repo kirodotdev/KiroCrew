@@ -48,7 +48,7 @@
       "why": "",
       "doc": "",
       "cta_prompt": "",
-      "action": { "kind": "route", "label": "Open Interface setting", "route": "/settings/display/view?highlight=display.interface" }
+      "action": { "kind": "route", "label": "Open Interface setting", "route": "/settings/chat/transcript?highlight=chat.interface" }
     },
     {
       "id": "warm-pool",
@@ -157,7 +157,7 @@
       "why": "",
       "doc": "",
       "cta_prompt": "",
-      "action": { "kind": "route", "label": "Open Language setting", "route": "/settings/display/view?highlight=display.language" }
+      "action": { "kind": "route", "label": "Open Language setting", "route": "/settings/general?highlight=general.language" }
     },
     {
       "id": "auto-skills",

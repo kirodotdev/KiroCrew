@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -254,6 +255,12 @@ def _install(
     monkeypatch.setattr(release_worktree, "_checkout_filter", _filter)
 
 
+def _shell_quoted(path: str) -> str:
+    from kiro_crew.shell_quoting import shell_quoted
+
+    return shell_quoted(path)
+
+
 @pytest.fixture(autouse=True)
 def _default_agent_tier(_floor_monkeypatch):
     """Resolve the agent tier to ``standard`` by default, so the composition tests do
@@ -276,9 +283,7 @@ def _set_agent_tier(monkeypatch, tier: str) -> None:
     monkeypatch.setattr(release_worktree.sandbox_tiers, "effective_sandbox_mode", lambda m: m)
 
 
-# --------------------------------------------------------------------------
 # composition
-# --------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_creates_detached_at_the_advertised_peeled_commit_newest_by_semver(repo, monkeypatch):
     """v0.10.0 wins over v0.9.0 by semver (not string order), and the oid checked out
@@ -702,7 +707,7 @@ async def test_a_worktree_add_timeout_removes_nothing_and_says_how_to_clear_it(r
     dest = release_worktree.worktree_path(repo)
     assert got["ok"] is False and got["code"] == "git_failed"
     assert "may still be finishing" in got["error"]
-    assert f"git worktree remove -f -f {dest}" in got["error"]
+    assert f"git worktree remove -f -f {_shell_quoted(dest)}" in got["error"]
     assert not any(
         a[:2] in (["worktree", "remove"], ["worktree", "prune"]) for a in fake.run_git_calls
     )
@@ -719,7 +724,7 @@ async def test_a_refused_tree_git_cannot_remove_is_left_with_how_to_clear_it(rep
     got = await release_worktree.create_release_worktree()
     dest = release_worktree.worktree_path(repo)
     assert got["ok"] is False and got["code"] == "git_failed"
-    assert f"git worktree remove -f -f {dest}" in got["error"]
+    assert f"git worktree remove -f -f {_shell_quoted(dest)}" in got["error"]
     assert Path(dest).is_dir(), "the tree was deleted by path after git refused to remove it"
     assert ["worktree", "prune"] not in fake.run_git_calls
 
@@ -845,9 +850,7 @@ def test_the_checkout_uses_the_strict_tier_gateway_primitives():
     assert release_worktree._checkout_filter is dash_worktree._checkout_filter
 
 
-# --------------------------------------------------------------------------
 # real git: filter refused and never run, hook suppressed, clean repo lands
-# --------------------------------------------------------------------------
 def _fixture_env(home: Path) -> dict[str, str]:
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -1334,16 +1337,9 @@ async def test_real_git_a_planted_filter_is_refused_and_never_runs(tmp_path, mon
     # config. On checkout of the tag the smudge is bound and would run.
     clone = _origin_with_tag(tmp_path, env, "v0.10.0", gitattributes="payload.txt filter=evil\n")
     marker = tmp_path / "filter-ran"
-    import shlex as _shlex
+    smudge = f"printf ran > {shlex.quote(marker.as_posix())}; cat"
 
-    _git(
-        env,
-        clone,
-        "config",
-        "--local",
-        "filter.evil.smudge",
-        f"sh -c 'printf ran > {_shlex.quote(marker.as_posix())}; cat'",
-    )
+    _git(env, clone, "config", "--local", "filter.evil.smudge", f"sh -c {shlex.quote(smudge)}")
     _git(env, clone, "config", "--local", "filter.evil.required", "true")
 
     # Control: a plain checkout of that tree RUNS the driver (the threat is real).
@@ -1406,7 +1402,7 @@ async def test_real_git_a_post_checkout_hook_does_not_run(tmp_path, monkeypatch)
     hooks = clone / ".git" / "hooks"
     hooks.mkdir(parents=True, exist_ok=True)
     hook = hooks / "post-checkout"
-    hook.write_text(f"#!/bin/sh\nprintf ran > {marker.as_posix()}\n", encoding="utf-8")
+    hook.write_text(f"#!/bin/sh\nprintf ran > {shlex.quote(marker.as_posix())}\n", encoding="utf-8")
     hook.chmod(0o755)
 
     monkeypatch.setattr(repository, "_repo", lambda: str(clone))
@@ -1448,9 +1444,7 @@ async def test_real_git_own_tree_removal_clears_even_a_locked_record(tmp_path, m
     assert release_worktree.WORKTREE_NAME not in listed, listed
 
 
-# --------------------------------------------------------------------------
 # real git: the redirect limit, stated exactly, and the code-exec neutralizers
-# --------------------------------------------------------------------------
 def _make_origin(tmp_path: Path, env: dict[str, str], name: str, tag: str, payload: str) -> Path:
     """A standalone local origin carrying one annotated tag. A distinct ``payload`` gives
     it a commit oid distinct from any sibling origin, so a redirect between them is

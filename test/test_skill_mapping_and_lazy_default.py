@@ -106,6 +106,46 @@ class TestLazyLoadDefault:
         assert "## Available Skills" not in text
 
 
+class TestShortEntryStatesItsCount:
+    def test_short_entry_says_how_many_of_how_many(self, tmp_path, opened):
+        """Eight names of twelve: the entry says so, and points at skill_search.
+
+        Without the count the eight-name entry reads as the whole catalog, so a
+        skill it hides is never looked for.
+        """
+        skills_dir = tmp_path / "skills"
+        for n in range(12):
+            _skill(skills_dir, f"web-{n}")
+        loader = _loader(tmp_path, opened=opened)
+        text = loader.get_context(budget=4000, discovery_only=True)
+        assert "8 of 12 skills listed here; skill_search reaches the rest." in text
+        counts: dict[str, int] = {}
+        loader.get_context(budget=4000, discovery_only=True, index_counts_out=counts)
+        assert counts == {"listed": 8, "total": 12}
+
+    def test_short_entry_that_names_everything_states_no_count(self, tmp_path, opened):
+        skills_dir = tmp_path / "skills"
+        for n in range(3):
+            _skill(skills_dir, f"web-{n}")
+        loader = _loader(tmp_path, opened=opened)
+        counts: dict[str, int] = {}
+        text = loader.get_context(budget=4000, discovery_only=True, index_counts_out=counts)
+        assert "skills listed here" not in text
+        assert counts == {"listed": 3, "total": 3}
+
+    def test_count_outranks_the_family_hint_under_pressure(self, tmp_path, opened):
+        """A budget with room for one of the two keeps the count."""
+        skills_dir = tmp_path / "skills"
+        for n in range(12):
+            _skill(skills_dir, f"web-{n}")
+        loader = _loader(tmp_path, opened=opened)
+        full = loader.get_context(budget=4000, discovery_only=True)
+        assert "More families" in full
+        tight = loader.get_context(budget=len(full) - 10, discovery_only=True)
+        assert "More families" not in tight
+        assert "8 of 12 skills listed here" in tight
+
+
 class TestFamiliesInTheIndex:
     def test_truncated_index_names_the_families_it_drops(self, tmp_path, opened):
         """A count says how much is missing; a family says what it is about.
@@ -912,6 +952,28 @@ class TestAProjectAlwaysSkillCannotFailTheSession:
             ), "a skipped project skill left the directory"
             # Visible in the prompt itself, inside the required block.
             assert f"skill_search(action='read', key='big-{n}')" in "".join(required)
+
+    def test_a_raised_project_budget_still_reads_each_body_up_to_the_per_file_cap(
+        self, tmp_path, monkeypatch, opened
+    ):
+        """``skills.project_always_budget_chars`` raises the total, not the per-file read."""
+        loader, project = _project_loader(
+            tmp_path,
+            {"large": "a" * 30_000, "small": "b" * 1_000},
+            opened=opened,
+            monkeypatch=monkeypatch,
+        )
+        required: list[str] = []
+        context = loader.get_context(
+            budget=4000,
+            project_dir=project,
+            project_body_budget=60_000,
+            required_parts_out=required,
+        )
+        delivered = "".join(required)
+        assert "b" * 1_000 in delivered
+        assert "a" * 30_000 not in delivered
+        assert "skill_search('large')" in context
 
     def test_the_warning_names_the_skill_and_the_revocable_trust_grant(
         self, tmp_path, monkeypatch, opened, caplog

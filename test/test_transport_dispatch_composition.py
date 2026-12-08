@@ -15,10 +15,11 @@ each rule lives:
   name-mangled attribute;
 * a patch applied to the facade reaches the moved code reading it, shown by calling each
   owner that reads one of the four names the tests rebind there;
-* the owners follow the placement rules: imports between owners in one direction, one
-  logger, eager loading, call-time dashboard imports, a docstring naming the instance
-  fields each owner reads and changes, every coroutine in the sync-io gate's reach, and
-  none of the constructs ``_FACADE_PINNED`` keeps in the facade;
+* the owners follow the placement rules: imports between owners in one direction, no
+  import of an owner from outside the family, one logger, eager loading, call-time
+  dashboard imports, a docstring naming the instance fields each owner reads and changes,
+  every coroutine in the sync-io gate's reach, and none of the constructs
+  ``_FACADE_PINNED`` keeps in the facade;
 * the "Discord direct send" redaction sink names the owner that holds ``!compact``'s
   redaction pass.
 
@@ -41,7 +42,9 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
 
+import owner_import_scan
 import pytest
+import source_corpus
 from test_discord import _dispatcher, _drop_live_config_snapshot  # noqa: F401
 
 import kiro_crew.discord.transport_dispatch as td
@@ -149,6 +152,8 @@ BASE_NAMES = frozenset(
         "_origin_kwargs",
         "_queued_origin",
         "admit_inbound_callback",
+        # Added after the split, by the command-after-the-bot's-mention change.
+        "after_bot_mention",
         "annotations",
         "append_attachment_context",
         "asynccontextmanager",
@@ -288,6 +293,7 @@ MOVED_MEMBERS = {
         "_interaction_reply",
         "_on_autocomplete_interaction",
         "_on_command_interaction",
+        "_on_message_command",
         "on_interaction",
     ),
     "midturn": ("_handle_busy", "_handle_resumed_busy"),
@@ -443,6 +449,11 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         True,
         ("(self, itx: \"'DiscordInteraction'\") -> 'None'"),
     ),
+    "_on_message_command": (
+        "function",
+        True,
+        ("(self, itx: \"'DiscordInteraction'\") -> 'None'"),
+    ),
     "_origin_mirror_link": ("function", False, "(self, channel_id: 'str') -> 'ChannelLink'"),
     "_persist_turn": (
         "function",
@@ -540,10 +551,10 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         True,
         (
             "(self, msg: 'InboundMessage', *, drain: 'bool' = True, interpret_commands: "
-            "'bool' = True, origin_tag: 'str' = '', monitor_completion: "
-            "'MonitorCompletionHook | None' = None, monitor_session_key: 'str | None' = "
-            "None, skill_trigger_text: 'str | None' = None, reply: 'ReplyFn | None' = None) -> "
-            "'MonitorDispatchResult | None'"
+            "'bool' = True, origin_tag: 'str' = '', resume_routing: 'bool' = False, "
+            "monitor_completion: 'MonitorCompletionHook | None' = None, monitor_session_key: "
+            "'str | None' = None, skill_trigger_text: 'str | None' = None, reply: "
+            "'ReplyFn | None' = None) -> 'MonitorDispatchResult | None'"
         ),
     ),
     "is_authorized": ("function", False, "(self, user_id: 'str') -> 'bool'"),
@@ -839,6 +850,24 @@ def test_an_owner_imports_only_owners_below_it() -> None:
             if m.startswith(f"{FACADE}_")
         }
         assert siblings <= set(OWNERS[:position]), (stem, siblings)
+
+
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(f"{FACADE}_{stem}" for stem in OWNERS)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py" for name in (FACADE, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # An owner importing a lower owner proves the scan reads real imports.
+    assert "discord/transport_dispatch_interactions.py" in importers
+    assert importers - family == set()
 
 
 def test_every_owner_logs_under_the_facades_name() -> None:

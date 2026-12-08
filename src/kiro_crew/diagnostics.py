@@ -41,6 +41,7 @@ from kiro_crew import (
     agent_scratch,
     diagnostics_host_name,
     diagnostics_kiro_home_logs,
+    diagnostics_login,
     platform_compat,
     release_channel,
 )
@@ -137,11 +138,15 @@ class BundleResult:
     #: member name -> number of secret redactions applied (0 = clean)
     redaction_summary: dict[str, int] = field(default_factory=dict)
     #: Count of home/data-home path prefixes collapsed to ``~``, plus host-name
-    #: replacements, across all text members. Tracked apart from
+    #: and login replacements, across all text members. Tracked apart from
     #: :attr:`redaction_summary` because each hides a login or a machine name,
     #: not a secret -- folding it into the secret tally would overstate
     #: "N secret(s) auto-redacted" in the issue body.
     path_collapses: int = 0
+    #: member name -> occurrences of the OS login the scrub left in it, for the
+    #: warning the issue body and ``kirocrew doctor --bundle`` print (only members
+    #: that hold one).
+    login_residuals: dict[str, int] = field(default_factory=dict)
     github_issue_url: str = ""
     #: The ONE release-provenance resolution this bundle was written from.
     #: :func:`collect_bundle` takes it before the first member and hands it to
@@ -249,7 +254,7 @@ def _home_prefixes() -> list[str]:
     :func:`_prefix_spellings`): the native form, the forward-slash form, and the
     JSON-escaped backslash form on Windows. A symlinked home is also collapsed
     in its resolved spelling, which ``os.getcwd()`` and ``Path.resolve()``
-    write into logs.
+    write into logs, and a Windows home in its 8.3 short one (:func:`_login_homes`).
 
     The data-home prefix is emitted on its own ONLY when it is not nested under
     home. When it IS under home (the usual case -- ``<home>/.kiro/crew``),
@@ -264,7 +269,7 @@ def _home_prefixes() -> list[str]:
     data_home = str(config_dir())
     bases: list[str] = []
     if home and not _is_root_or_single_segment(home):
-        bases.append(home)
+        bases.extend(_login_homes(home))
         resolved = os.path.realpath(home)
         if not _is_root_or_single_segment(resolved):
             bases.append(resolved)
@@ -286,6 +291,18 @@ def _home_prefixes() -> list[str]:
             seen.add(p)
             prefixes.append(p)
     return prefixes
+
+
+def _login_homes(home: str) -> list[str]:
+    """*home* in the spellings whose last segment is the OS login.
+
+    As given, and its Windows 8.3 short spelling (``JONATH~1``), which a
+    ``%TEMP%`` path can carry; none for a root or single-segment home.
+    """
+    if _is_root_or_single_segment(home):
+        return []
+    short = platform_compat.short_path_name(home)
+    return [home] if _is_root_or_single_segment(short) else [home, short]
 
 
 # A home prefix only collapses when the login segment ENDS at the boundary --
@@ -333,7 +350,7 @@ def _collapse_home_prefixes(text: str) -> tuple[str, int]:
 
 
 def _scrub_bundle(text: str) -> tuple[str, int, int]:
-    """``_scrub`` plus a home-prefix collapse and the host-name replacement.
+    """``_scrub`` plus a home-prefix collapse, the host-name and login replacements.
 
     The bundle's stated destination is a public issue, so a text member must not
     carry the OS login: on Windows the login is embedded in nearly every
@@ -350,8 +367,8 @@ def _scrub_bundle(text: str) -> tuple[str, int, int]:
     and repo-relative frames are left intact.
 
     Returns ``(clean, secrets, path_collapses)``: the secret count and the
-    path-collapse count (host-name replacements included) are kept apart so the
-    issue body does not report either as a "secret".
+    path-collapse count (host-name and login replacements included) are kept
+    apart so the issue body does not report either as a "secret".
     """
     # The host pass runs only AFTER the credential scrub and the home collapse:
     # replaced first, a host name that is also a word a credential rule keys on
@@ -363,7 +380,15 @@ def _scrub_bundle(text: str) -> tuple[str, int, int]:
     text, secrets = _scrub(text)
     text, collapses = _collapse_home_prefixes(text)
     text, replaced = diagnostics_host_name.replace_host_names(text, names, joined)
-    return text, secrets, collapses + replaced
+    text, logins = diagnostics_login.replace_logins(text, _login_homes(str(Path.home())))
+    return text, secrets, collapses + replaced + logins
+
+
+def _tally_login_residuals(result: BundleResult, member: str, clean: str) -> None:
+    """Record how many OS logins :func:`_scrub_bundle` left in *member*'s text."""
+    left = diagnostics_login.count_logins(clean, _login_homes(str(Path.home())))
+    if left:
+        result.login_residuals[member] = left
 
 
 def _kiro_log_dirs() -> list[Path]:
@@ -445,19 +470,32 @@ def _kiro_log_levels(base: Path) -> list[Path]:
     return [base, nested] if _usable_dir(nested) else [base]
 
 
+def refused_chat_log_override() -> Path | None:
+    """``KIRO_CHAT_LOG_FILE`` when a bundle refuses it as a sensitive path, else ``None``.
+
+    The override names an arbitrary path, so it is the one input here that could
+    aim the collector at a credential store — `KIRO_CHAT_LOG_FILE=~/.netrc` would
+    copy plaintext logins into a bundle destined for a public issue. Redaction is
+    not a backstop for that: .netrc/.pem bodies do not match the credential
+    patterns. So the path is refused outright, and ``kirocrew doctor --bundle``
+    names it as left out.
+    """
+    override = os.environ.get("KIRO_CHAT_LOG_FILE")
+    if not override:
+        return None
+    p = Path(override)
+    return p if is_sensitive_path(str(p)) else None
+
+
 def _kiro_cli_chat_log() -> Path | None:
     """Locate the kiro-cli chat log (``<runtime-or-tmp>/kiro-log/kiro-chat.log``)."""
     override = os.environ.get("KIRO_CHAT_LOG_FILE")
     if override:
-        p = Path(override)
-        # The override names an arbitrary path, so it is the one input here that
-        # could aim the collector at a credential store — `KIRO_CHAT_LOG_FILE=
-        # ~/.netrc` would copy plaintext logins into a bundle destined for a
-        # public issue. Redaction is not a backstop for that: .netrc/.pem bodies
-        # do not match the credential patterns. Refuse the path outright.
-        if is_sensitive_path(str(p)):
-            logger.warning("ignoring KIRO_CHAT_LOG_FILE: %s resolves to a sensitive path", p)
+        refused = refused_chat_log_override()
+        if refused is not None:
+            logger.warning("ignoring KIRO_CHAT_LOG_FILE: %s resolves to a sensitive path", refused)
             return None
+        p = Path(override)
         return p if _usable_log(p) else None
     for base in _kiro_log_dirs():
         for level in _kiro_log_levels(base):
@@ -1321,11 +1359,16 @@ def _issue_url(result: BundleResult, note: str, *, prefill: bool = True) -> str:
                 f"{result.total_redactions} secret(s) auto-redacted"
                 + (
                     f" and {result.path_collapses} path(s) collapsed to `~`"
-                    " or host name(s) replaced"
+                    " or host name(s) or login(s) replaced"
                     if result.path_collapses
                     else ""
                 )
                 + " before packaging.",
+                *(
+                    [diagnostics_login.residual_warning(result.login_residuals)]
+                    if result.login_residuals
+                    else []
+                ),
                 "",
                 f"kiro-cli: `{_kiro_cli_version()}`",
                 f"Host: `{platform.platform()}`",
@@ -1571,6 +1614,7 @@ def collect_bundle(
         result.included.append("versions.txt")
         result.redaction_summary["versions.txt"] = versions_secrets
         result.path_collapses += versions_collapses
+        _tally_login_residuals(result, "versions.txt", versions)
 
         # Who holds the memory right now: host total and the biggest processes,
         # names and RSS only (memory_snapshot never writes a command line).
@@ -1583,6 +1627,7 @@ def collect_bundle(
         result.included.append("memory.txt")
         result.redaction_summary["memory.txt"] = memory_secrets
         result.path_collapses += memory_collapses
+        _tally_login_residuals(result, "memory.txt", memory)
 
         for member, src, _gated in text_sources:
             try:
@@ -1608,6 +1653,7 @@ def collect_bundle(
             result.included.append(member)
             result.redaction_summary[member] = secrets
             result.path_collapses += collapses
+            _tally_login_residuals(result, member, clean)
 
         # Manifest last so it reflects the final included/skipped/redaction state.
         # Its provenance keys are the machine-readable twin of ``versions.txt``,

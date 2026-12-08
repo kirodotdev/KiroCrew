@@ -53,6 +53,8 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
+import json
 import logging
 import re
 from pathlib import Path
@@ -140,6 +142,30 @@ def _is_secret_key(key: str) -> bool:
     return _CLIENT_SECRET_RE.match(key) is not None
 
 
+def _is_sign_in_key(key: str) -> bool:
+    """Whether *key* is a server's sign-in (``tokens`` or ``kiro-path-tokens``)."""
+    match = _KEY_RE.match(key)
+    return match is not None and match.group(1) in _TOKENS_KINDS
+
+
+def _token_pair_digest(value: str) -> str | None:
+    """sha256 of the access and refresh token a sign-in *value* carries, or ``None``.
+
+    A digest, so the server holds no token. A value that is not a JSON object
+    with both tokens as non-empty strings has none.
+    """
+    try:
+        doc = json.loads(value)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    pair = (doc.get("access_token"), doc.get("refresh_token"))
+    if not all(isinstance(token, str) and token for token in pair):
+        return None
+    return hashlib.sha256(json.dumps(pair).encode("utf-8")).hexdigest()
+
+
 def _log_subject(key: str) -> str | None:
     """What a log line calls an already-validated *key*, or ``None`` if it is not logged.
 
@@ -149,8 +175,7 @@ def _log_subject(key: str) -> str | None:
     """
     if _is_secret_key(key):
         return f"MCP client secret {key.rsplit('.', 1)[-1][:_SERVER_ID_CHARS]}"
-    match = _KEY_RE.match(key)
-    if match is not None and match.group(1) in _TOKENS_KINDS:
+    if _is_sign_in_key(key):
         return f"MCP sign-in for server {key[len(_KEY_PREFIX) :][:_SERVER_ID_CHARS]}"
     return None
 
@@ -266,12 +291,27 @@ class SecretStorageServer:
     revision this process last read or wrote (``None``: it read nothing), and a
     delete removes only that entry. A key this process never touched is deleted
     outright: it holds no copy that could be stale.
+
+    When it next authorizes after a read (before it refreshes), the engine
+    re-saves the sign-in it read: the same access and refresh token, new
+    timestamps. If another process refreshed in between, writing it would put a
+    spent refresh token back over the live one. So the server remembers, per
+    sign-in key, a digest of the token pair this process last read or wrote,
+    and a store of that same pair is answered as saved but not written: the
+    saved entry (or its absence) and its timestamps stay as they are, and so
+    does the revision a delete checks, the one this process last read or wrote.
+    Where the server takes a refresh token once, the engine's refresh with the
+    spent one is refused and it reads the saved sign-in again. Every other store
+    is written, the last writer winning.
     """
 
     def __init__(self, store: McpGrantStore | None = None) -> None:
         self._store = store if store is not None else default_grant_store()
         self._memory: dict[str, str] = {}
         self._seen: dict[str, str | None] = {}
+        # Per sign-in key, a digest of the token pair in the entry this process
+        # last read or wrote. Absent and ``None`` both mean nothing to compare.
+        self._seen_pair: dict[str, str | None] = {}
         # The reader loop answers each request in its own task, so two requests
         # for one key can overlap; each persisted key's read-or-write and the
         # revision it records happen under that key's lock. Bounded by the
@@ -352,19 +392,33 @@ class SecretStorageServer:
             raise
         if found is None:
             self._seen[key] = None
+            self._seen_pair.pop(key, None)
             self._log_read(key, "no saved sign-in, the server will ask to sign in", "none saved")
             return None
         value, self._seen[key] = found
+        if _is_sign_in_key(key):
+            self._seen_pair[key] = _token_pair_digest(value)
         self._log_read(key, "saved sign-in found", "found")
         return str(value)
 
     async def _store_value(self, key: str, value: str, persisted: bool) -> None:
-        if persisted:
-            self._seen[key] = await self._guarded(self._store.store(key, value))
-            if (subject := _log_subject(key)) is not None:
-                logger.info("%s: %s", subject, "saved" if _is_secret_key(key) else "sign-in saved")
+        if not persisted:
+            self._memory[key] = value
             return
-        self._memory[key] = value
+        subject = _log_subject(key)
+        pair = _token_pair_digest(value) if _is_sign_in_key(key) else None
+        if pair is not None and pair == self._seen_pair.get(key):
+            logger.info(
+                "%s: %s",
+                subject,
+                "sign-in not saved again: same tokens as this engine last read or saved",
+            )
+            return
+        self._seen[key] = await self._guarded(self._store.store(key, value))
+        if _is_sign_in_key(key):
+            self._seen_pair[key] = pair
+        if subject is not None:
+            logger.info("%s: %s", subject, "saved" if _is_secret_key(key) else "sign-in saved")
 
     async def _delete_persisted(self, key: str) -> None:
         if key not in self._seen:
@@ -384,6 +438,7 @@ class SecretStorageServer:
         # After a delete this process holds no copy: a repeat delete, before a
         # new read or write, is a no-op rather than an unconditional delete.
         self._seen[key] = None
+        self._seen_pair.pop(key, None)
         # The only record of a clear: the branch tells this engine's own clear
         # from one by an engine that never read the sign-in.
         if (subject := _log_subject(key)) is not None:

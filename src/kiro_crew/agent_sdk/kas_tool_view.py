@@ -186,6 +186,23 @@ def _pattern_contains(granted: str, wanted: str) -> bool:
     return bool(sep) and tool == "*" and wanted.startswith(server + "/")
 
 
+def write_fallback_reading(value: Any) -> str:
+    """How KAS's projection and Crew's gate read write ``fallbackAction`` *value*.
+
+    ``"deny"`` for any value ``kas_permissions._write_falls_back_to_deny`` reads as
+    deny (any case, or a value that is not a string); ``"interactive"`` for the
+    values the translation treats as the default (``None``, ``""``,
+    ``"interactive"``); otherwise *value* itself.
+    """
+    from kiro_crew.acp import kas_permissions
+
+    if kas_permissions._write_falls_back_to_deny({"fallbackAction": value}):
+        return "deny"
+    if value in (None, "", "interactive"):
+        return "interactive"
+    return str(value)
+
+
 def permission_allow_derivable(rule: dict[str, Any]) -> bool:
     """Whether KAS's projection treats ``permissions`` *rule* as an ``allowedTools``
     grant, which it drops from the block when the spec has that list."""
@@ -369,8 +386,13 @@ def split_deny_notices(keys: list[str]) -> tuple[list[str], list[str], list[str]
     return judged, unjudged, plain
 
 
-def deny_sentences(agent: str, judged: list[str], unjudged: list[str], worker: bool) -> list[str]:
+def deny_sentences(
+    agent: str, judged: list[str], unjudged: list[str], worker: bool, shell_refused: bool = False
+) -> list[str]:
     """The session-start notice's sentences for rendered deny records.
+
+    With *shell_refused* (the agent's own rules refuse every shell command) the
+    gate-only sentence does not go on to say what such a command does.
 
     *judged* are gate-only entries; *unjudged* are ones nothing checks, passed
     only for a Bot's *worker* (``kirocrew-mate-worker``, the agent the KAS
@@ -392,11 +414,16 @@ def deny_sentences(agent: str, judged: list[str], unjudged: list[str], worker: b
             "receive. Kiro Crew's own approval gate refuses a plain command they name, "
             "and each command of a plain chain (&&, ||, ;, |). It does not judge any "
             "other command, such as one with $(...), a backtick, a redirect, a newline, "
-            "a trailing &, a tab, a ( ) group, or a quote, # or [[ in a chain, so "
+            "a trailing &, a tab, a ( ) group, or a quote, a backslash, a non-ASCII "
+            "character, PowerShell's --%, # or [[ in a chain"
             + (
-                "this Bot's worker refuses such a command unless it is read-only."
-                if worker
-                else "such a command runs without a refusal."
+                "."
+                if shell_refused
+                else (
+                    ", so this Bot's worker refuses such a command unless it is read-only."
+                    if worker
+                    else ", so such a command runs without a refusal."
+                )
             )
         )
     return out

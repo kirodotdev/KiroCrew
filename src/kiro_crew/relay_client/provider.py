@@ -41,7 +41,7 @@ from kiro_crew.relay_client.lease import (
     TOKEN_TYPES,
     LeaseHostTokenSource,
     credential_reference_problem,
-    lease_url_problem,
+    lease_service_url_problem,
 )
 from kiro_crew.relay_client.protocol import (
     CREW_HOST_RE,
@@ -122,7 +122,8 @@ class RelaySettings:
         The host token rides in the dial's ``Authorization`` header, so the dial is
         ``wss://`` (TLS) unless it names this machine's loopback, which only a local
         test relay does. The lease credential rides the same way to the lease
-        service, under the same rule.
+        service, under the same rule, and only to a built-in Kiro lease service host
+        or loopback (:func:`~kiro_crew.relay_client.lease.lease_service_url_problem`).
 
         With a lease service the relay's names come from each lease answer
         (``hostUrl`` and ``crewUrl``), so ``host_url`` and ``crew_domain`` may stay
@@ -150,7 +151,7 @@ class RelaySettings:
                 f"the relay Crew domain is not a host name: {self.crew_domain!r}"
             )
         if self.lease_url:
-            problem = lease_url_problem(self.lease_url)
+            problem = lease_service_url_problem(self.lease_url)
             if problem is not None:
                 raise RelaySettingsError(f"tunnel.relay_lease_url: {problem}")
         if self.lease_url or self.uses_built_in_lease:
@@ -495,6 +496,14 @@ class RelayTunnelProvider:
 
     def public_url(self) -> str:
         return self._client.public_url if self._client is not None else ""
+
+    def own_endpoint_id(self) -> str:
+        """The endpoint ID this Crew hosts under, or "" before its first lease answer.
+
+        Kept while the host connection is down, unlike :meth:`public_url`. A token
+        source with no lease names none.
+        """
+        return getattr(self._tokens, "endpoint_id", "") or ""
 
     def status_snapshot(self) -> Optional[Dict[str, Any]]:
         if self._client is not None:

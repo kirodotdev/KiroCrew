@@ -28,19 +28,24 @@ from kiro_crew import subagent_standalone
 from kiro_crew.agent_discovery import (
     SCOPE_GLOBAL,
     _kiro_agents_dir,
-    _read_agent_spec,
     is_internal_agent_spec,
     list_agents,
+    parsed_agent_specs,
     spec_is_toolless,
 )
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.config.sections import SUBAGENT_MAX_TURNS_CEILING
 from kiro_crew.constants import DEFAULT_SUBAGENT_MAX_TURNS
 from kiro_crew.execution_context import read_session_execution
 from kiro_crew.mcp_core_parts.identity import _resolve_session_key
 from kiro_crew.mcp_listing_relay import built_for_a_tool_server
 from kiro_crew.mcp_tools.catalog import loaded_binding
 from kiro_crew.spawn_label import SPAWN_LABEL_MAX_CHARS
-from kiro_crew.validation import MAX_LONG_STRING
+from kiro_crew.validation import (
+    MAX_LONG_STRING,
+    SPAWN_STATUS_LIMIT_MAX,
+    SPAWN_STATUS_OFFSET_MAX,
+)
 
 # Roster carried in the spawn_run parameter descriptions. Kept small on purpose:
 # a tool description is always-on context in every session, so this buys
@@ -116,23 +121,24 @@ def _toolless_agent_names(rows: Iterable[Any]) -> set[str]:
 
     The spec judged is the one a spawn of that name runs: the declared-name resolver
     with ``agent.spec_pins`` applied (``declared_spec_claim``), not the file a roster
-    row kept, which may be another claimant's. Each file in the user-level folder is
-    read once through the hardened spec reader. A row with no file name, a name the
-    resolver refuses (an ambiguous or broken pin), or a spec that cannot be read, is
-    not tool-less (no mark is the safe answer). A name no file declares falls back to
-    the row's own file. A row of another scope is not judged and stays unmarked: the
-    rosters list the user-level folder only, and the resolver judges only specs in
-    that folder. Blocking: the caller holds the roster's own ``try``.
+    row kept, which may be another claimant's. The user-level specs come from the
+    hardened ``parsed_agent_specs`` snapshot, revalidated by the folder signature
+    ``list_agents`` uses, so a build while no spec changed opens no spec file. A row
+    with no file name, a name the resolver refuses (an ambiguous or broken pin), or a
+    spec that cannot be read, is not tool-less (no mark is the safe answer). A name no
+    file declares falls back to the row's own file. A row of another scope is not
+    judged and stays unmarked: the rosters list the user-level folder only, and the
+    resolver judges only specs in that folder. Blocking: the caller holds the roster's
+    own ``try``.
     """
     from kiro_crew.agent_discovery import (
         AgentSpecPinError,
         AmbiguousAgentSpecError,
         declared_spec_claim,
     )
-    from kiro_crew.agent_spec_format import iter_agent_spec_files
 
     agents_dir = _kiro_agents_dir()
-    parsed: list[tuple[Any, Any]] | None = None
+    parsed: list[tuple[dict[str, Any], Any]] | None = None
     by_file: dict[str, Any] = {}
     names: set[str] = set()
     for row in rows:
@@ -142,10 +148,7 @@ def _toolless_agent_names(rows: Iterable[Any]) -> set[str]:
         if getattr(row, "scope", SCOPE_GLOBAL) != SCOPE_GLOBAL:
             continue
         if parsed is None:
-            parsed = [
-                (_read_agent_spec(path, operation="spawn_roster", source="subagent"), path)
-                for path in iter_agent_spec_files(agents_dir)
-            ]
+            parsed = parsed_agent_specs(agents_dir, operation="spawn_roster", source="subagent")
             by_file = {path.name: spec for spec, path in parsed}
         try:
             claim = declared_spec_claim(
@@ -236,7 +239,7 @@ def _agent_roster_hint() -> str:
         # caller needs: naming any agent will be refused, so say so rather than
         # advertising nothing and letting it guess.
         return (
-            " This agent's toolsSettings.subagent.availableAgents allows none of the "
+            " This agent's availableAgents allows none of the "
             "installed agents, so every spawn is refused; ask the operator to widen the list."
             if restricted
             else ""
@@ -245,7 +248,7 @@ def _agent_roster_hint() -> str:
     if withheld:
         hint += f" (+{withheld} more)"
     if restricted:
-        hint += " (restricted by this agent's toolsSettings.subagent.availableAgents)"
+        hint += " (restricted by this agent's availableAgents)"
     return hint + "."
 
 
@@ -254,12 +257,13 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
 
     ``names_only`` is set by the in-process discovery read (via
     ``mcp_tools.build_tool_names``), which keeps only tool NAMES and discards
-    every description. Under it the two reads that exist solely to fill a
-    description -- the live sub-agent cap and the agents-directory roster scan --
-    are skipped, so a names-only caller never performs on-loop work for text it
-    throws away. The returned names and their order are unchanged; only the two
-    descriptions that would have carried those values are left without them.
-    This is why neither read needs a ``get_running_loop`` guard of its own.
+    every description. Under it the three reads that exist solely to fill a
+    description -- the live sub-agent cap, the agents-directory roster scan and
+    the cwd roots -- are skipped, so a names-only caller never performs on-loop
+    work for text it throws away. The returned names and their order are
+    unchanged; only the descriptions that would have carried those values are
+    left without them. This is why no read needs a ``get_running_loop`` guard of
+    its own.
     """
     # Advertise the concurrent sub-agent cap so the model fans out with
     # confidence instead of self-limiting. The cap IN FORCE is preferred:
@@ -286,13 +290,28 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
         "queues automatically; capacity is a ceiling, not a target. Keep dependent "
         "tasks for a later batch."
     )
-    # A names-only caller discards every description, so neither the live cap
-    # nor the roster scan below runs for it: the two values exist only to fill
-    # text it throws away. This is the whole reason those reads need no
-    # running-loop skip -- the names path never reaches them.
+    # A names-only caller discards every description, so none of the live cap,
+    # the cwd roots or the roster scan below runs for it: the three values exist
+    # only to fill text it throws away. This is the whole reason those reads need
+    # no running-loop skip -- the names path never reaches them.
     _cap_hint = ""
     _agent_hint = ""
+    _cwd_hint = ""
     if not names_only:
+        # Both spawn ``cwd`` descriptions end with the roots the admission gate hands
+        # ``validate_cwd``, so the model sees the rule before a refusal teaches it. An
+        # unreadable config names the setting and no roots: the gate then refuses
+        # every cwd too.
+        try:
+            _roots = list(KiroCrewConfig.load().agent.subagent_cwd_allowed_roots)
+        except Exception:
+            _cwd_hint = " Must be under an agent.subagent_cwd_allowed_roots entry."
+        else:
+            _cwd_hint = (
+                f" Must be under agent.subagent_cwd_allowed_roots: [{', '.join(_roots)}]."
+                if _roots
+                else " Disabled: agent.subagent_cwd_allowed_roots is empty."
+            )
         # A list the gateway builds for a tool server to relay reads as that server's
         # own, so it prints the ceiling sentence below, never the gateway's.
         _live_cap = 0 if built_for_a_tool_server() else host_status.adaptive_exec_cap()
@@ -323,12 +342,10 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
         "include_memory": {
             "type": "boolean",
             "description": (
-                "Default true. Set false when the task is FULLY specified by the text "
-                "you wrote — read these files, run this command, validate this finding, "
-                "summarize this log. This is the normal case for parallel fan-out. If "
-                "the sub-agent needs one fact from your memory, put that fact in the "
-                "task text instead of turning this back on. Keep true when the task is "
-                "open-ended about the user's own work or history."
+                "Unset follows the agent.subagent_memory setting (on by default). Set "
+                "false when your task text fully specifies the work; put any fact the "
+                "child needs from your memory in the task. Keep true for open-ended "
+                "work on the user's own history."
             ),
         },
         "include_lessons": {
@@ -465,9 +482,12 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     },
                     "max_turns": {
                         "type": "integer",
+                        "minimum": 0,
+                        "maximum": SUBAGENT_MAX_TURNS_CEILING,
                         "description": (
                             "Override tool-call budget for this spawn "
-                            f"(default: config or {DEFAULT_SUBAGENT_MAX_TURNS})"
+                            f"(0-{SUBAGENT_MAX_TURNS_CEILING}; 0 or omitted uses the "
+                            f"config default, {DEFAULT_SUBAGENT_MAX_TURNS} when unset)"
                         ),
                     },
                     "cwd": {
@@ -476,9 +496,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                             "Optional absolute path to launch the subagent subprocess in, "
                             "instead of the default sandbox. Enables cwd-relative resource globs "
                             "(.kiro/steering, AGENTS.md, CLAUDE.md) to resolve against this directory. "
-                            "Must be under a configured subagent_cwd_allowed_roots entry "
-                            "(default: [~/workspace, ~/workspaces, ~/workplace, "
-                            "~/workplaces]). Applies to all tasks in a batch spawn."
+                            "Applies to all tasks in a batch spawn." + _cwd_hint
                         ),
                     },
                     "isolate": {
@@ -613,7 +631,13 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     "agent": {"type": "string", "description": "Agent name override"},
                     "max_turns": {
                         "type": "integer",
-                        "description": "Override tool-call budget for this turn",
+                        "minimum": 0,
+                        "maximum": SUBAGENT_MAX_TURNS_CEILING,
+                        "description": (
+                            "Override tool-call budget for this turn "
+                            f"(0-{SUBAGENT_MAX_TURNS_CEILING}; 0 or omitted uses the "
+                            "config default)"
+                        ),
                     },
                     "model": {"type": "string", "description": "Model override"},
                 },
@@ -726,13 +750,22 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     },
                     "offset": {
                         "type": "integer",
-                        "description": "0-based start line for a paged read (default 0)",
+                        "minimum": 0,
+                        "maximum": SPAWN_STATUS_OFFSET_MAX,
+                        "description": (
+                            "0-based start line for a paged read "
+                            f"(0-{SPAWN_STATUS_OFFSET_MAX}, default 0)"
+                        ),
                     },
                     "limit": {
                         "type": "integer",
+                        "minimum": 0,
+                        "maximum": SPAWN_STATUS_LIMIT_MAX,
                         "description": (
-                            "Max lines to return (1-2000). Omit for the full transcript; "
-                            "use with offset to page through a large result."
+                            f"Max lines to return (0-{SPAWN_STATUS_LIMIT_MAX}). 0 or "
+                            "omitted returns the full transcript when offset and grep "
+                            f"are unset, else up to {SPAWN_STATUS_LIMIT_MAX} lines; use "
+                            "with offset to page through a large result."
                         ),
                     },
                     "grep": {
@@ -782,8 +815,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     "cwd": {
                         "type": "string",
                         "description": (
-                            "Optional absolute path to launch sub-agents in. "
-                            "Must be under a configured subagent_cwd_allowed_roots entry."
+                            "Optional absolute path to launch sub-agents in." + _cwd_hint
                         ),
                     },
                     "silent": {

@@ -17,7 +17,7 @@ import pytest
 from kiro_crew import deny_guidance as dg
 
 _AWS_REASON = "Blocked: command accesses sensitive credential path (.aws/credentials)"
-_VENDOR_HINT_MARK = "may vend credentials"
+_VENDOR_HINT_MARK = "commonly hides the owner's AWS files"
 
 
 class TestSnakeCaseServerKeywords:

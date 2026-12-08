@@ -101,6 +101,8 @@ def test_a_board_page_tells_the_conductor_not_to_draw_a_board():
     block = dashboard_agentic.session_turn_block(ROOT)
     assert dashboard_agentic.BOARD_IN_PANEL_LINE in block
     assert "Do not redraw the board or a per-task status list" in block
+    # A conductor mode chat shows the board on its Board tab and no Dashboard tab.
+    assert "call it the board in the side panel" in block
     # Narrowed so it does not read as "no pictures": other widgets still get drawn.
     assert "Other pictures" in block and "still get drawn as widgets" in block
 

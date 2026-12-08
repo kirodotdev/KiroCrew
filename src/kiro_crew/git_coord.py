@@ -18,6 +18,7 @@ except ImportError:  # pragma: no cover - POSIX
     msvcrt = None  # type: ignore[assignment]
 
 from kiro_crew import platform_compat
+from kiro_crew.git_worktree_scope import git_path_output
 from kiro_crew.sandbox import (
     create_subprocess_limited,
     sandboxed_spawn_argv,
@@ -57,8 +58,11 @@ async def init_workspace(run: Project) -> None:
         # General coding task on a non-git folder — run directly in it, no git.
         return
 
-    run.base_branch = (await _git(orig_dir, "rev-parse", "--abbrev-ref", "HEAD")).strip()
-    repo_root = (await _git(orig_dir, "rev-parse", "--show-toplevel")).strip()
+    base = (await _git(orig_dir, "rev-parse", "--abbrev-ref", "HEAD")).strip()
+    if base == "HEAD":  # detached: the word "HEAD" would compare the worktree with itself
+        base = (await _git(orig_dir, "rev-parse", "HEAD")).strip()
+    run.base_branch = base
+    repo_root = git_path_output(await _git(orig_dir, "rev-parse", "--show-toplevel"))
     wt_dir = str(Path(repo_root).parent / ".kirocrew-work" / run.task_id)
     if await _branch_exists(repo_root, branch):
         # This run's own branch already exists: an earlier start created the
@@ -228,8 +232,10 @@ async def get_state_summary(run: Project) -> str:
     if not _git_runs_in_own_worktree(run):
         return ""
     try:
-        log = await _git(run.work_dir, "log", "--oneline", f"{run.base_branch}..HEAD")
-        stat = await _git(run.work_dir, "diff", "--stat", run.base_branch)
+        log = await _git(
+            run.work_dir, "log", "--oneline", f"{run.base_branch}..HEAD", errors="replace"
+        )
+        stat = await _git(run.work_dir, "diff", "--stat", run.base_branch, errors="replace")
     except Exception:
         return ""
     parts = []
@@ -245,7 +251,7 @@ async def get_step_diff(run: Project) -> str:
     if not _git_runs_in_own_worktree(run):
         return ""
     try:
-        return await _git(run.work_dir, "diff", "HEAD~1")
+        return await _git(run.work_dir, "diff", "HEAD~1", errors="replace")
     except Exception:
         return ""
 
@@ -304,7 +310,7 @@ async def workspace_is_valid(run: Project) -> bool:
     if not expected:
         return False
     try:
-        toplevel = (await _git(run.work_dir, "rev-parse", "--show-toplevel")).strip()
+        toplevel = git_path_output(await _git(run.work_dir, "rev-parse", "--show-toplevel"))
     except (RuntimeError, OSError):
         # Non-zero exit (not a repo at all) or the directory being gone
         # outright -- both mean there is no worktree here to resume against.
@@ -867,8 +873,10 @@ async def _is_git_repo(path: str) -> bool:
             Path(cleanup).unlink(missing_ok=True)
 
 
-async def _git(work_dir: str, *args: str) -> str:
+async def _git(work_dir: str, *args: str, errors: str = "strict") -> str:
     # Agent-influenced git invocation: sandbox + scrubbed env.
+    # ``errors`` decodes stdout only. Output that is compared or reused as a path
+    # keeps "strict"; a read that only feeds a prompt passes "replace".
     argv, env, cleanup = await sandboxed_spawn_argv_async(
         ["git", *args], _prepare=sandboxed_spawn_argv
     )
@@ -886,4 +894,4 @@ async def _git(work_dir: str, *args: str) -> str:
             Path(cleanup).unlink(missing_ok=True)
     if proc.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} failed: {stderr.decode()}")
-    return stdout.decode()
+    return stdout.decode(errors=errors)

@@ -85,6 +85,13 @@ class TestClientAppend:
         )
         assert out == _base()
 
+    def test_a_zero_tool_spec_is_never_mounted(self):
+        """A Bot on a spec that declares ``"tools": []`` cannot set goals by chat."""
+        stub = _ClientStub()
+        stub._spec_zero_tools = True
+        spec = {"tools": [], "mcpServers": {}}
+        assert mount.append_member_goal_server(stub, _base(), spec) == _base()
+
     @pytest.mark.parametrize("spec", EXCLUDING_SPECS, ids=EXCLUDING_IDS)
     def test_a_spec_that_excludes_the_server_is_never_mounted(self, spec):
         assert mount.append_member_goal_server(_ClientStub(), _base(), spec) == _base()

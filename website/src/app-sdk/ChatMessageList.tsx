@@ -25,9 +25,10 @@ import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import CollapsibleToolGroup from '../pages/chat/CollapsibleToolGroup'
 import TurnBlock from '../pages/chat/TurnBlock'
 import { createDisplayItemReconciler, hasToolStep, isSynthesisInjection, opensDisplayTurn, REASONING_ROLES } from '../pages/chat/groupDisplayItems'
-import { isSubagentCompletionMessage } from '../pages/chat/subagentCompletion'
+import { isSubagentCompletionMessage } from '../lib/subagentCompletion'
 import { isHiddenSupersededSteer } from '../pages/chat/groupDisplayItems'
 import { isJumpTarget, useJumpReveal } from '../hooks/JumpRevealContext'
+import { quoteMarkRef } from '../pages/chat/quotedReply'
 import { MessageSearchScope } from '../hooks/SearchHighlightContext'
 import {
   type MessageRenderer,
@@ -84,7 +85,7 @@ export interface ChatMessageListProps {
   /** Whether error notices inside the list (a failed approval decision, a
    *  refused tool-output copy) offer the "Ask the agent" hand-off. The hand-off
    *  navigates to the main chat, so a host holding unsaved local state the
-   *  navigation would drop (ChatEmbed's composer draft) passes `false`.
+   *  navigation would drop (ChatEmbed's staged files) passes `false`.
    *  Default `true`. Renderers read it as `ctx.handOff`. */
   handOff?: boolean
   /** Whether a tool row opens its input/output panel on click. Default
@@ -113,6 +114,10 @@ export interface ChatMessageListProps {
    *  Host capability; absent, no sent quote card is a control (see
    *  `MessageRenderContext.onJumpToQuote`). */
   onJumpToQuote?: MessageRenderContext['onJumpToQuote']
+  /** The jump from a sent `>` quote back to the reply it quotes, in this
+   *  host's transcript. Host capability; absent, a sent `>` quote draws no jump
+   *  (see `MessageRenderContext.onJumpToQuotedText`). */
+  onJumpToQuotedText?: MessageRenderContext['onJumpToQuotedText']
   /** Reply threads on this transcript's messages (a crewmate's chat): footer
    *  data per `mid` and the open action. Absent on every other surface. */
   threads?: ThreadHooks
@@ -259,6 +264,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
   onQuoteMessage,
   onForkMessage,
   onJumpToQuote,
+  onJumpToQuotedText,
   threads,
   renderTool,
   hideCardOwnedOAuth = false,
@@ -385,24 +391,26 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
   // the same lookup serves a plain embed and a store-connected dashboard.
   const activeRenderers = useMemo(() => mergeRenderers(renderers), [renderers])
 
-  // The row the host's JumpRevealContext names wears the landing ring.
-  const { ts: revealTs, mid: revealMid } = useJumpReveal()
+  // The row the host's JumpRevealContext names wears the landing ring, and
+  // the words of the sent `>` quote that jumped there.
+  const { ts: revealTs, mid: revealMid, quoted: revealQuoted } = useJumpReveal()
   const renderMessage = useCallback((m: ChatMessage, i: number) => {
     const key = msgKey(m, i)
     const ring = isJumpTarget(m, revealTs, revealMid) ? ' animate-msg-highlight rounded-lg' : ''
     // What TurnBlock scrolls to once its step fold opens onto this row.
     const jumpTarget = ring ? m.ts : undefined
+    const markRef = ring && revealQuoted ? quoteMarkRef(revealQuoted) : undefined
     const wrapper = (children: React.ReactNode, isUser = false) => (
       <div key={key} className="px-4 mx-auto w-full py-1" style={{ maxWidth: `var(--mc-content-width, ${contentWidth})` }} data-chat-scope="">
-        <div data-jump-target={jumpTarget} className={`group flex flex-col min-w-0 ${isUser ? 'items-end has-[[data-user-side=start]]:items-start' : ''}${ring}`}>
-          <div className={`chat-message-body flex flex-col gap-0.5 min-w-0 overflow-hidden max-w-full ${isUser ? 'items-end has-[[data-user-side=start]]:items-start' : ''}`}>
+        <div ref={markRef} data-jump-target={jumpTarget} className={`group flex flex-col min-w-0 ${isUser ? 'items-end has-[[data-user-side=start]]:items-start' : ''}${ring}`}>
+          <div className={`chat-message-body flex flex-col gap-0.5 min-w-0 overflow-clip max-w-full pb-1 -mb-1 ${isUser ? 'items-end has-[[data-user-side=start]]:items-start' : ''}`}>
             {children}
           </div>
         </div>
       </div>
     )
     const row = (children: React.ReactNode, tight = false) => (
-      <div key={key} data-jump-target={jumpTarget} className={`px-4 mx-auto w-full ${tight ? 'py-0' : 'py-1'}${ring}`} style={{ maxWidth: `var(--mc-content-width, ${contentWidth})` }} data-chat-scope="">
+      <div key={key} ref={markRef} data-jump-target={jumpTarget} className={`px-4 mx-auto w-full ${tight ? 'py-0' : 'py-1'}${ring}`} style={{ maxWidth: `var(--mc-content-width, ${contentWidth})` }} data-chat-scope="">
         {children}
       </div>
     )
@@ -435,6 +443,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
       onQuoteMessage,
       onForkMessage,
       onJumpToQuote,
+      onJumpToQuotedText,
       threads,
       hideCardOwnedOAuth,
       handOff,
@@ -448,7 +457,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
     return searchRows && node != null
       ? <MessageSearchScope key={key} messageIdx={i}>{node}</MessageSearchScope>
       : node
-  }, [versioned, queued, running, contentWidth, onFileOpen, onFolderOpen, onArtifactOpen, onQuote, onAsk, onQuoteMessage, onForkMessage, onJumpToQuote, revealTs, revealMid, threads, renderTool, autoDeniedIds, hideCardOwnedOAuth, handOff, toolDetails, activeRenderers, unreadRun, searchRows])
+  }, [versioned, queued, running, contentWidth, onFileOpen, onFolderOpen, onArtifactOpen, onQuote, onAsk, onQuoteMessage, onForkMessage, onJumpToQuote, onJumpToQuotedText, revealTs, revealMid, revealQuoted, threads, renderTool, autoDeniedIds, hideCardOwnedOAuth, handOff, toolDetails, activeRenderers, unreadRun, searchRows])
 
 
   // Render a TurnItem (single or group)

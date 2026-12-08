@@ -54,6 +54,7 @@ const CREW_SIGN_IN_SETTING_ID = 'developer.mcp-sign-in-by-kiro-crew'
 import { isValidLoopbackReturnAddress, normalizeLoopbackReturnAddress } from '../../utils/loopbackReturnAddress'
 import { isElectron } from '../../lib/electron'
 import { useDocumentImeLatch, useImeGuard } from '../../hooks/useImeGuard'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import {
   errorIndicatesProviderRejection,
   type ConnectionAction,
@@ -262,10 +263,20 @@ function PrerequisiteTip({ label, heading, text, redirect, link, app }: {
     btnRef.current?.focus()
   }
 
+  // Escape dismisses the open bubble through the page-wide Escape stack
+  // (#25202), so one press closes the bubble and nothing under it. Gated on
+  // `open`, not `pinned`: a tip opened by keyboard focus alone must still
+  // dismiss on Escape (WCAG 1.4.13).
+  useEscapeLayer(open, () => {
+    if (tipRef.current?.contains(document.activeElement)) backToIcon()
+    setPinned(false)
+    setHovered(false)
+    return 'take'
+  }, ESCAPE_PRIORITY.menu)
+
   useEffect(() => {
-    // Gated on `open`, not `pinned`: a tip opened by keyboard focus alone must
-    // still dismiss on Escape (WCAG 1.4.13), and an outside click may as well
-    // clear a merely-hovered tip too. A press INSIDE the bubble neither passes
+    // Gated on `open`, not `pinned`: an outside click may as well clear a
+    // merely-hovered tip too. A press INSIDE the bubble neither passes
     // through (the bubble is pointer-eventful, so a control hidden beneath it —
     // worst case a sibling Connect starting an unchosen OAuth flow — is never
     // the target) nor dismisses, so the steps stay drag-selectable; dismissal
@@ -274,12 +285,6 @@ function PrerequisiteTip({ label, heading, text, redirect, link, app }: {
     const onDown = (e: MouseEvent) => {
       if (btnRef.current?.contains(e.target as Node)) return
       if (tipRef.current?.contains(e.target as Node)) return
-      setPinned(false)
-      setHovered(false)
-    }
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      if (tipRef.current?.contains(document.activeElement)) backToIcon()
       setPinned(false)
       setHovered(false)
     }
@@ -293,11 +298,9 @@ function PrerequisiteTip({ label, heading, text, redirect, link, app }: {
       setHovered(false)
     }
     document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
     document.addEventListener('scroll', onScroll, true)
     return () => {
       document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
       document.removeEventListener('scroll', onScroll, true)
     }
   }, [open])
@@ -1013,14 +1016,14 @@ function ConnectionCard({
             </span>
           )}
         </span>
-        <h3 className="m-0 min-w-0 flex-1 truncate text-[14px] font-semibold text-text-strong">
+        <h3 className="-m-1 min-w-0 flex-1 truncate p-1 text-[14px] font-semibold text-text-strong">
           {toggle ? (
             <button
               type="button"
               onClick={toggle.onToggle}
               aria-expanded={open}
               aria-controls={toggle.panelId}
-              className="inline-flex max-w-full items-center gap-1 border-none bg-transparent p-0 text-left font-semibold text-text-strong hover:text-accent"
+              className="inline-flex max-w-full items-center gap-1 border-none bg-transparent p-0 text-left font-semibold text-text-strong hover:text-accent focus-visible:rounded-md"
             >
               <span className="min-w-0 truncate">{provider.name}</span>
               <ChevronDown className={`h-3.5 w-3.5 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />

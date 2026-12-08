@@ -18,6 +18,7 @@ from kiro_crew.dashboard.cache_rewrite import (
     note_turn_cache,
 )
 from kiro_crew.dashboard.chat_utils import slot_history_key
+from kiro_crew.dashboard.cron_run_ending import record_continue_finished_run
 from kiro_crew.dashboard.state import row_mid
 from kiro_crew.dashboard.system_notices import is_system_notice
 from kiro_crew.llm_helpers import (
@@ -26,6 +27,7 @@ from kiro_crew.llm_helpers import (
     provider_active_model,
     usage_has_billing,
 )
+from kiro_crew.messaging.driver import strip_steering_markers
 from kiro_crew.metrics.events import TURN_TIMEOUT_CAUSE, emit_counter
 from kiro_crew.metrics.harness import HARNESS_UNKNOWN, harness_of
 from kiro_crew.metrics.turns import emit_turn_duration, emit_turn_usage, turn_outcome
@@ -69,10 +71,12 @@ if TYPE_CHECKING:
         _keep_background_open,
         _native_subagent_close_all,
     )
+    from kiro_crew.dashboard.chat_turn.recovery import _answer_text_only
     from kiro_crew.dashboard.chat_turn.stop_recovery import _stale_replay_vetoed
     from kiro_crew.dashboard.chat_turn.tool_rows import _MAX_TCID_SOURCES
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _report_consumed, _wt_collect
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
+    from kiro_crew.dashboard.chat_turn.turn_reply_seams import _turn_full_reply_text
 
 
 def _last_reply_row(
@@ -241,6 +245,7 @@ def _attach_turn_stats(
     retries: int = 0,
     cache_rewrite: bool = False,
     cache_likely: bool = False,
+    first_event_ms: int = 0,
 ) -> bool:
     """Attach per-turn stats to the turn's last reply row.
 
@@ -261,6 +266,9 @@ def _attach_turn_stats(
     is the whole of what can be said truthfully. ``ttft_ms`` is the turn's
     dispatch to first broadcast output latency (``_FirstVisibleClock``; queue
     wait excluded), stored so it is readable without telemetry on.
+    ``first_event_ms`` is the prompt stream's open to its first event of any
+    kind (a tool call counts), so a slow ``ttft_ms`` can be split into the
+    wait before the prompt went out and the wait for the model.
     Zero/empty fields are omitted so the frontend renders only what the
     provider actually reported.
 
@@ -287,6 +295,8 @@ def _attach_turn_stats(
         return False
     if ttft_ms > 0:
         stats["ttft_ms"] = int(ttft_ms)
+    if first_event_ms > 0:
+        stats["first_event_ms"] = int(first_event_ms)
     if retries > 0:
         stats["retries"] = int(retries)
     row = _completed_reply_row(slot, turn_boundary, turn_start_mid)
@@ -314,6 +324,8 @@ class _FirstVisibleClock:
     redactors can withhold a whole first chunk until a later chunk or a flush,
     so the receipt time would understate what the user waited. ``t0`` None
     (a synthetic or nested prompt) never measures, leaving ``ms`` at 0.
+    The runner starts a second one at the prompt stream's open and stops it at
+    the stream's first event, for ``first_event_ms``.
     ``clock`` must be the same clock ``t0`` was read from.
     """
 
@@ -1195,7 +1207,9 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
     # (which do not receive the event) can tell a turn that really
     # finished from one cut short by a timeout, cancel or stall.
     slot._last_stop_reason = _stop_reason or ""
-    if _stop_reason == STOP_REASON_TOOL_STALL:
+    # A stale-recover end names the stalled call when the stall's cancel went
+    # unanswered; a stale probe's names none and leaves these empty.
+    if _stop_reason in (STOP_REASON_TOOL_STALL, STOP_REASON_STALE_RECOVER):
         _stall_tool_title = event.title
         turn._stall_tool_title = _stall_tool_title
         _stall_command = event.tool_input
@@ -1280,6 +1294,12 @@ async def _turn_context_usage(turn: _ChatTurn) -> None:
             # revokes them and the completion is delivered. A recovery this
             # turn re-queues is its own claim, so it never confirms these.
             note_turn_landed(state.sessions, session_key)
+            # The whole reply (_answer_text keeps only the segment after the last
+            # tool call), without control notices or steering acks.
+            _whole_answer = strip_steering_markers(
+                _answer_text_only(_turn_full_reply_text(turn)[0], turn._compaction_notice_chunks)
+            )
+            record_continue_finished_run(state, session_key, slot.messages, _whole_answer)
         # Per-interaction telemetry (PlatformContext seam) — shared helper so
         # the payload shape and model reflection cannot drift across surfaces.
         record_interaction_event(client, session_key, "dashboard")

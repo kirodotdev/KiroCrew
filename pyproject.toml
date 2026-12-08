@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kirocrew"
-version = "0.15.0"
+version = "0.16.0"
 description = "Personal AI agent that runs locally — chat via CLI, dashboard, desktop app, or messaging channels like Slack and Discord"
 readme = "README.md"
 # macOS (x86_64 + arm64) and Linux (x86_64 + aarch64), CPython 3.12-3.13.
@@ -71,6 +71,13 @@ dev = [
     # runtime concern for the desktop bundle, NOT a core install_requires. Pinned to
     # the exact version the desktop matrix ships (packaging/build-desktop.sh).
     "imageio-ffmpeg==0.6.0",
+    # Same shape as PyJWT above. usearch ships in the optional `memory-index`
+    # extra, which CI never installs, so the memory index tests'
+    # `pytest.importorskip("usearch")` would skip the local backend, the change
+    # log and V2 recall through the index. Declared here so they run; the
+    # runtime dependency stays optional (no manylinux_2_17 wheel). Pinned to the
+    # extra's floor so CI tests the oldest release users can get.
+    "usearch==2.26.6",
     # Python vulnerability audit, pinned like every other tool here and installed
     # by the SAME `--group dev` step, which is what makes the audit reproducible:
     # the step this replaces ran `pip install pip-audit` with no version, so two
@@ -126,12 +133,7 @@ line-length = 100
 force-exclude = "/_vendor/|/test/workflows/malicious/"
 
 [tool.isort]
-# `tests` covers the builtin apps' own test packages (e.g.
-# src/kiro_crew/apps/builtins/code_review_sage/tests), imported as
-# `from tests.fixtures import ...` with the app dir as the sys.path root.
-# isort used to infer first-party from the repo-root tests/ directory; that
-# directory was removed in #6577, so the classification is pinned explicitly.
-known_first_party = ["kiro_crew", "tests"]
+known_first_party = ["kiro_crew"]
 
 # required for compatibility with black:
 profile = "black"

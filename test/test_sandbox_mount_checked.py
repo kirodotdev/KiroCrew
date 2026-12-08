@@ -188,9 +188,7 @@ def _staged(libc: _Libc, run: program.Launch) -> list[bytes]:
     ]
 
 
-# --------------------------------------------------------------------------
 # Behavioural assertions
-# --------------------------------------------------------------------------
 
 
 @_LINUX_ONLY
@@ -379,9 +377,7 @@ def test_a_window_no_one_vouched_for_is_skipped_not_refused(tmp_path: Path) -> N
     assert message is None, f"an unvouched window was refused: {message}"
 
 
-# --------------------------------------------------------------------------
 # No mount site skips the guard
-# --------------------------------------------------------------------------
 
 
 def _is_mount_call(node: ast.AST) -> bool:
@@ -469,10 +465,14 @@ _CHECKED_RAW_MOUNTS = {
 #: remount, the read-only remount of each mount below an operator read-only directory,
 #: credential dirs, the read-only seal on a windowless masked directory, the
 #: private window's two -- staging its real contents out before the parent is masked,
-#: then binding them onto the placeholder inside the stand-in -- the nested re-mask that
+#: then binding them onto the placeholder inside the stand-in -- the read-only remount
+#: of a read-only window, the nested re-mask that
 #: re-hides a masked leaf sitting INSIDE such a window, sensitive files and the read-only
-#: seal on an unreadable mask, ~/.ssh, and the self-bind that pins a seal's parent.
-_GUARDED_SITES = 13
+#: seal on an unreadable mask, ~/.ssh, the self-bind that pins a seal's parent, the
+#: recursive bind that puts a sealed root back on top of a mask that contains it, the
+#: read-only bind that closes a sealed root's stand-in entry on a host-visible root, and
+#: the bind that covers a staging mount the container will not detach.
+_GUARDED_SITES = 17
 
 _EXPECTED_SITES = (_PERMITTED_RAW_MOUNTS, _CHECKED_RAW_MOUNTS, _GUARDED_SITES)
 
@@ -547,9 +547,7 @@ def test_break_arm_reintroduce_raw_is_caught_by_the_tier_sweep() -> None:
     assert guarded == _GUARDED_SITES - 1
 
 
-# --------------------------------------------------------------------------
 # Seal before hide: a hidden leaf under a sealed parent
-# --------------------------------------------------------------------------
 
 
 def _nested_pair(tmp_path: Path) -> tuple[str, str]:
@@ -658,9 +656,7 @@ def test_break_arm_hide_before_seal_is_caught(tmp_path: Path) -> None:
     assert hide < self_bind < remount, "the composed stages did not reorder the mounts"
 
 
-# --------------------------------------------------------------------------
 # Write carve-out: the ONE access-WIDENING pair, and it fails OPEN
-# --------------------------------------------------------------------------
 
 
 def _carveout_home(tmp_path: Path) -> str:

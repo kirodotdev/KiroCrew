@@ -145,17 +145,25 @@ def _mention_in(channel: str, user: str) -> dict[str, Any]:
     }
 
 
-@pytest.mark.parametrize("user, text", [(SHARED, NOTICE), (STRANGER, routing.NOT_AUTHORIZED_TEXT)])
+#: What a stranger reads: who may use the bot, and where the owner adds a person.
+STRANGER_TEXT = (
+    "⛔ Only the Kiro Crew owner (<@U0OWNER>) and the people they share Slack access with can "
+    "use this bot. The owner adds people in the dashboard: Settings → Messaging Channels → "
+    "Slack → Share Slack access."
+)
+
+
+@pytest.mark.parametrize("user, text", [(SHARED, NOTICE), (STRANGER, STRANGER_TEXT)])
 def test_a_mention_in_a_code_channel_slacks_ui_opened_names_the_right_rule(
     env: Any, user: str, text: str
 ) -> None:
     # Unbound, opened by Slack's UI with us as its agent: the gate refuses anyone it
-    # was not told to admit. A shared user hears the owner-only rule, never the
-    # allowlist, which is inert for them; a stranger keeps the allowlist text.
+    # was not told to admit. A shared user hears the owner-only rule; a stranger
+    # hears who may use the bot and where the owner adds a person.
     unbound = "C0UNBOUND"
     env.info(unbound)
     a, b = _as_shared()
-    with a, b:
+    with a, b, patch.object(handler, "_owner_id", "U0OWNER"):
         result = asyncio.run(
             routing.inbound_gate(
                 env.orch,
@@ -786,7 +794,9 @@ def test_the_openers_inline_stop_is_judged_again_right_before_it_stops(
     stop_turn = AsyncMock(return_value="soft")
     orch = SimpleNamespace(
         slack=SimpleNamespace(update_message=update_then_remove, post_ephemeral=ephemeral),
-        sessions=SimpleNamespace(stop_turn=stop_turn),
+        sessions=SimpleNamespace(
+            stop_turn=stop_turn, detach_queue=lambda _key: (), restore_queue=lambda _key, _q: None
+        ),
     )
     # Through the facade: these names are shared by the interactions family.
     monkeypatch.setattr(interactions, "_orch", orch)

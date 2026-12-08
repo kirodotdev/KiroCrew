@@ -61,8 +61,12 @@ If your organisation's provider can sign a site in by itself, the browser never
 visits your organisation's sign-in page at all. When a site the agent opened sends
 the browser there, the gateway stops it, asks the provider to sign in for that one
 site, puts that site's cookies in, and opens the page again. The same happens when
-a site's sign-in runs out while a page is open. Another site gets nothing. If it
-cannot sign in, the agent is told why (for example, that you need to sign in again).
+a site's sign-in runs out while a page is open, when the page moves itself to
+another site that sends it there, and when a page calls a site that does. Each site
+is signed in for itself only, and gets only its own cookies; the sign-in sites
+setting does not limit which ones, so a page the agent opens can lead to another
+site being signed in. If it cannot sign in, the agent is told why (for example,
+that you need to sign in again).
 
 Your own Chrome is never filled this way: it already has your logins, and the
 gateway does not write into your profile. No tool result, page outline, log or

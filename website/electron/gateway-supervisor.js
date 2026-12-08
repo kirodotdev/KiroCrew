@@ -94,6 +94,7 @@ const { createReconnect } = require("./runtime/gateway/reconnect");
 const { createRemoteSwitch } = require("./runtime/gateway/remote-switch");
 const { createRespawnOwner, RESPAWN_SUPERSEDED } = require("./runtime/gateway/respawn-owner");
 const { createUserRestart } = require("./runtime/gateway/user-restart");
+const { createFallbackPageRestart } = require("./runtime/gateway/fallback-restart");
 const { fadeLoadingScreen: fadeBootReveal } = require("./boot-reveal");
 
 const DEFAULT_THEME_ACCENT = "#8E48FF";
@@ -162,6 +163,9 @@ function createGatewaySupervisor({
   // The active theme pack's splash art as a file: URL, "" for none
   // (themeSplashUrl in theme-splash.js); every loading.html paint carries it.
   currentThemeSplash = () => "",
+  // The X-Internal-Secret for a gateway URL, "" for none (main.js readInternalSecret).
+  readInternalSecret = () => "",
+  fetchFn = globalThis.fetch,
   fsMod = defaultFs,
   osMod = defaultOs,
   pathMod = defaultPath,
@@ -453,6 +457,7 @@ function createGatewaySupervisor({
   });
   const {
     isCurrentBundleGateway,
+    isCurrentBundleGatewayForUpdate,
     resolveUnresponsiveHolder,
     resolveGatewayConflict,
   } = createHolderDecision({
@@ -475,7 +480,7 @@ function createGatewaySupervisor({
     fs, path, http, processObj, port: PORT, backendUrl: BACKEND_URL, isWindows: IS_WIN, log: glog,
     setTimeoutFn, waitForPortFree, probeGatewayPortBinding, snapshotGatewayPortPids, psCommand,
     posixDescendantPids, isTrustedWindowsGatewayCommand, sameHomeGatewayPid, runGatewayStop,
-    isCurrentBundleGateway, getRunLocalGateway, getGatewayOwnership,
+    isCurrentBundleGateway: isCurrentBundleGatewayForUpdate, getRunLocalGateway, getGatewayOwnership,
     getGatewayProcess: () => gatewayProcess,
     setGatewayProcess: setOwnedChild,
     setSpawnedExecutablePaths: (paths) => { spawnedExecutablePaths = paths; },
@@ -525,6 +530,13 @@ function createGatewaySupervisor({
     setRestartingGateway: (value) => { restartingGateway = value; },
     setGatewayStartFailure: (failure) => { gatewayStartFailure = failure; },
     stopGatewayGracefully, respawnGateway, respawnSuperseded: RESPAWN_SUPERSEDED, showLoadingThenConnect,
+  });
+  const fallbackRestart = createFallbackPageRestart({
+    backendUrl: BACKEND_URL, mainWindow, quitting, getGatewayOwnership, canRestartGateway, restartGateway,
+    isInstallingUpdate: () => installingUpdate,
+    getGatewayProcess: () => gatewayProcess,
+    getSecret: () => readInternalSecret(BACKEND_URL),
+    fetchFn, log: glog,
   });
 
   function sendStatus(message) {
@@ -1183,6 +1195,8 @@ function createGatewaySupervisor({
       clearIntervalFn,
     });
     livenessMonitor.start();
+    // A dashboard load that got the gateway's fallback page instead (#46885).
+    fallbackRestart.watch(window);
   }
 
   /**

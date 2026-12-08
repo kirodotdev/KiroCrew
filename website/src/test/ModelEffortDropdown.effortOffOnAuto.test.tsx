@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest'
+import { beforeEach, describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -11,7 +11,9 @@ import notificationsReducer from '../store/notificationsSlice'
 import { api } from '../api/client'
 import { i18nT } from '../i18n/t'
 
-vi.spyOn(api, 'chatSlotReasoningEffort').mockResolvedValue({ ok: true } as never)
+beforeEach(() => {
+  vi.spyOn(api, 'chatSlotReasoningEffort').mockResolvedValue({ ok: true } as never)
+})
 
 /**
  * #11546: on `auto` the kiro backend refuses an effort level until a specific

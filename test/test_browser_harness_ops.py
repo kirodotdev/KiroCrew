@@ -142,6 +142,34 @@ def test_every_page_side_call_goes_through_the_walker(fake: FakeBrowser) -> None
     assert page_expr == ops.WALKER_SOURCE + ".consoleMessages(0)"
 
 
+@pytest.mark.parametrize("frame_refs", [False, True])
+def test_page_frame_refs_are_optional(fake: FakeBrowser, frame_refs: bool) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    frames = SimpleNamespace(
+        url_for_ref=AsyncMock(return_value="https://example.com/"),
+        call=AsyncMock(return_value={"ok": True, "frame": True}),
+    )
+    fake.page["recipeTarget"] = lambda selector: {"ok": True, "selector": selector}
+    ctx = fake.ctx()
+    ctx.frames = lambda: frames
+    if frame_refs:
+        assert run(ops._page(ctx, "recipeTarget", "f1e1")) == {"ok": True, "frame": True}
+        frames.call.assert_awaited_once_with(1, "recipeTarget", "e1")
+        assert fake.calls == []
+    else:
+        assert run(ops._page(ctx, "recipeTarget", "f1e1", frame_refs=False)) == {
+            "ok": True,
+            "selector": "f1e1",
+        }
+        frames.call.assert_not_called()
+        frames.url_for_ref.assert_not_called()
+        assert fake.calls == [
+            ("js_isolated", {"expression": ops.WALKER_SOURCE + '.recipeTarget("f1e1")'})
+        ]
+
+
 # --- dispatch ------------------------------------------------------------------
 
 
@@ -511,6 +539,44 @@ def test_type_by_ref_focuses_then_inserts_and_submits(fake: FakeBrowser) -> None
     ]
 
 
+def test_type_clears_a_rich_editor_selection_before_inserting(fake: FakeBrowser) -> None:
+    # Word on the web keeps only as many inserted characters as the selection
+    # held, so the selection is deleted first and the text goes in at a caret.
+    fake.page["activeField"] = {
+        "focused": True,
+        "password": False,
+        "tag": "div",
+        "selected": True,
+    }
+    out = run(ops.run_op("type", {"text": "users \u00d7 spend"}, fake.ctx()))
+    assert out["ok"] is True
+    assert fake.calls[-2:] == [
+        ("press_key", {"key": "Delete", "modifiers": 0}),
+        ("type_text", {"text": "users \u00d7 spend"}),
+    ]
+
+
+def test_type_at_a_caret_sends_no_delete(fake: FakeBrowser) -> None:
+    for active in (
+        {"focused": True, "password": False, "tag": "div", "selected": False},
+        {"focused": True, "password": False, "tag": "input"},
+        {"focused": True, "password": False, "tag": "div", "selected": "yes"},
+    ):
+        fake.calls.clear()
+        fake.page["activeField"] = active
+        assert run(ops.run_op("type", {"text": "abc"}, fake.ctx()))["ok"] is True
+        assert "press_key" not in fake.helper_names()
+
+
+def test_type_on_a_selected_password_field_is_refused_before_any_delete(
+    fake: FakeBrowser,
+) -> None:
+    fake.page["activeField"] = {"focused": True, "password": True, "tag": "div", "selected": True}
+    assert run(ops.run_op("type", {"text": "x"}, fake.ctx()))["code"] == "password_field"
+    assert "press_key" not in fake.helper_names()
+    assert "type_text" not in fake.helper_names()
+
+
 def test_type_refuses_a_password_field_by_ref(fake: FakeBrowser) -> None:
     fake.page["focus"] = {"ok": False, "code": "password_field"}
     out = run(ops.run_op("type", {"ref": "e2", "text": "hunter2"}, fake.ctx()))
@@ -570,6 +636,22 @@ def test_type_steps_run_text_and_keys_in_order_and_stop_at_the_first_refusal(
         ("press_key", {"key": "Tab", "modifiers": 0}),
     ]
     assert "2,500" not in json.dumps(fake.calls)
+
+
+def test_type_steps_clear_a_rich_editor_selection_before_each_text_step(
+    fake: FakeBrowser,
+) -> None:
+    # A text step goes through the plain `type` path, so a selection held when the
+    # step runs is deleted first, exactly as for a single `type`.
+    fake.page["activeField"] = {"focused": True, "password": False, "tag": "div", "selected": True}
+    steps = [{"key": "Home"}, {"text": "users \u00d7 spend"}]
+    out = run(ops.run_op("type", {"steps": steps}, fake.ctx()))
+    assert out["ok"] is True
+    assert _inputs(fake) == [
+        ("press_key", {"key": "Home", "modifiers": 0}),
+        ("press_key", {"key": "Delete", "modifiers": 0}),
+        ("type_text", {"text": "users \u00d7 spend"}),
+    ]
 
 
 def test_type_steps_are_all_checked_before_anything_runs(fake: FakeBrowser) -> None:

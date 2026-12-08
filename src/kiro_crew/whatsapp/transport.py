@@ -274,6 +274,10 @@ class WhatsAppTransport(MessagingTransport):
         #: The inbound messages that were voice notes, so the dispatcher can answer
         #: one in kind. Same keying and lifetime as the tables above.
         self.pending_voice_note: set[int] = set()
+        #: The pictures ingestion downloaded for the message (``IngestResult.image_paths``),
+        #: so the dispatcher's persist step keeps a copy with the session before the
+        #: cleanup in ``receive`` deletes them. Same keying and lifetime as the tables above.
+        self.pending_images: dict[int, tuple[str, ...]] = {}
         client.on_message = self.receive
 
     # -- Tier-1 core ---------------------------------------------------
@@ -448,8 +452,9 @@ class WhatsAppTransport(MessagingTransport):
         """Send one extracted image after the renderer's own decode screen.
 
         A picture the screen refuses (undecodable, past the pixel budget) answers
-        False rather than reaching :meth:`send_image`, whose image build would
-        fail on it.
+        False, so the caller names it as not sent. :meth:`send_image` screens
+        nothing: it would upload an undecodable picture broken, with no preview,
+        and decode an oversized one to build its preview.
         """
         from kiro_crew.whatsapp.files import _decode_refusal
 
@@ -728,7 +733,7 @@ class WhatsAppTransport(MessagingTransport):
             user_id=user_id,
             conversation_id=chat,
             text=text,
-            is_mention=bool(verdict and not verdict.unprompted and is_group),
+            is_mention=bool(verdict and not verdict.unprompted),
         )
 
         # 5. Authorize. A DM is judged by dm_policy. A group message is judged
@@ -783,6 +788,7 @@ class WhatsAppTransport(MessagingTransport):
         elif desc.has_media:
             result = await ingest_media(self._client, inner, desc, message_id)
             temp_paths = list(result.temp_paths)
+            self.pending_images[id(msg)] = tuple(result.image_paths)
             msg.text = append_attachment_context(msg.text, result)
             # Populated because downstream readers gate on it (the shared
             # cancellation exemption among them), and a field that is always empty
@@ -808,6 +814,7 @@ class WhatsAppTransport(MessagingTransport):
             self.pending_message_id.pop(id(msg), None)
             self.pending_original.pop(id(msg), None)
             self.pending_voice_note.discard(id(msg))
+            self.pending_images.pop(id(msg), None)
             # The shared ingest hands path ownership to the caller. Unlinked in a
             # worker, last, so a cancel arriving during the await cannot skip the
             # side-table pops above: TMPDIR is not guaranteed to be local disk.

@@ -87,19 +87,18 @@ def schemas() -> list[dict[str, Any]]:
                             "Optional title for the fallback `workflow-<run_id>` session this "
                             "run gets when its originating chat is gone (e.g. a webhook-driven "
                             "run). Lets many runs of one workflow be told apart in the sidebar. "
-                            "Ignored when the originating chat is still live. Omit to keep the "
-                            "default `Workflow: <name>`."
+                            "Ignored when the originating chat is still live. Omit to keep its "
+                            "saved title, else `Workflow: <name>`."
                         ),
                     },
                     "folder": {
                         "type": "string",
                         "description": (
-                            "Optional EXISTING sidebar folder (id or '/'-separated path, "
-                            "like session_create's `folder`) for the fallback "
-                            "`workflow-<run_id>` session. Must already exist — nothing is "
-                            "created; a missing or ambiguous folder rejects the run. "
-                            "Ignored when the originating chat is still live. Omit to leave "
-                            "the fallback unfiled."
+                            "Optional EXISTING sidebar folder (id or '/'-separated path) "
+                            "for the fallback "
+                            "`workflow-<run_id>` session. Nothing is created; a missing or "
+                            "ambiguous folder rejects the run. Ignored when the originating "
+                            "chat is still live. Omit to keep its saved folder, else unfiled."
                         ),
                     },
                 },

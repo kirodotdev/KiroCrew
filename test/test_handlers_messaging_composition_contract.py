@@ -322,6 +322,7 @@ _PACKAGE_REEXPORTS = (
     "api_delete_message",
     "api_discord_config_get",
     "api_discord_config_save",
+    "api_discord_intents_get",
     "api_feishu_config_get",
     "api_feishu_config_save",
     "api_feishu_sdk_install",

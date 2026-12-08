@@ -479,15 +479,19 @@ def _pinned_replace(
             except _ChangedOnDisk as stale:
                 return str(stale)
             except PermissionError as exc:
-                # A Windows sharing or lock violation (ERROR_SHARING_VIOLATION 32,
-                # ERROR_LOCK_VIOLATION 33) that outlasts the retry is another handle
-                # on the file (an editor, an indexer, an AV scan), not a check that
-                # failed: every check above already passed. It answers "busy" so a
-                # caller can say "try again" instead of naming a security refusal.
-                # Any other denial, and every PermissionError on POSIX, is genuine
-                # and stays "refused". The codes are literals because this body runs
-                # on the composed ``kiro_crew.hooks`` namespace.
-                if platform_compat.IS_WINDOWS and getattr(exc, "winerror", None) in (32, 33):
+                # On Windows a handle another program holds on the destination (an
+                # editor, an indexer, an AV scan) fails this replace with WinError 32
+                # or 33, or with 5 (access denied); every check above already passed.
+                # It answers "busy" so a caller can say "try again" instead of naming
+                # a security refusal. A 5 counts only when a no-sharing open of the
+                # file confirms that handle. Every other denial, and every POSIX
+                # PermissionError, stays "refused". The codes are literals because
+                # this body runs on the composed ``kiro_crew.hooks`` namespace.
+                winerror = getattr(exc, "winerror", None)
+                if platform_compat.IS_WINDOWS and (
+                    winerror in (32, 33)
+                    or (winerror == 5 and platform_compat.file_held_open_elsewhere(path))
+                ):
                     logger.warning("could not replace %r: another process has the file open", path)
                     return "busy"
                 raise

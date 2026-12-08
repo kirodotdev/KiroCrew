@@ -212,7 +212,7 @@ of `persona.md`. A `branding.botName` (Level 1) is truncated to 48 characters.
 
 ## Validate and install
 
-**Install IS the validator.** Install via Settings → Display → Install theme
+**Install IS the validator.** Install via Settings → Display → Appearance → Install Theme
 (local folder path or a `github.com` repo URL). A refusal message names exactly
 what to change; re-install overwrites, which is the update path. Iterate by
 editing the pack source and re-installing — do not hand-edit the installed copy

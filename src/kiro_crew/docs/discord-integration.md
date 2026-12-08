@@ -41,6 +41,11 @@ token only once; treat it like a password.
 
 Kiro Crew requests the guild/message-content Gateway intents when either `allowed_thread_ids` or `allowed_channel_ids` is configured, so DM-only installs keep the narrower intent set.
 
+Once a token is saved, **Settings → Messaging Channels → Discord** asks Discord whether Message
+Content Intent is on and shows the answer under the setup guide. When a server
+thread or channel is allowed and the intent is off, it says so and links to the
+app's **Bot** page. The check runs again when you return to the tab.
+
 ### 3. Install the bot
 
 On **Installation**, enable **Guild Install** and select the **`bot`** and
@@ -63,6 +68,8 @@ For DMs only, no guild permissions are required. For server threads, grant:
 - **Create Public Threads** (only if you use `allowed_channel_ids`, which answers
   in a thread opened from your message)
 
+Once the bot is connected, Settings -> Messaging Channels -> Discord shows both invite
+links (DMs only, and with thread access) with your application id filled in.
 A manual thread-capable install URL is:
 
 ```text
@@ -124,7 +131,7 @@ work at all. `soft_threshold_pct` defaults to `80` and is clamped to 1-100; `rea
 A running gateway applies Discord settings when you save them in Settings, or
 when you edit `config.json` or `.env`, with no restart:
 
-- The allow-lists, `auto_thread`, the reaction and thinking toggles, the
+- The allow-lists, `auto_thread`, the reaction, thinking and footer toggles, the
   threshold and the session folder apply to the next message.
 - A new bot token for the same bot reconnects the running bot with it. The
   token is checked with Discord first. Settings does not save one Discord
@@ -259,6 +266,29 @@ you send is checked as usual.
 are message prefixes rather than commands, so they are deliberately absent from
 the `/` menu: a menu tap sends the bare word, which has no message to act on.
 
+### Ask Kiro about a message
+
+Right-click a message (long-press on mobile), choose **Apps**, then **Ask Kiro
+about this**, the Discord counterpart of Slack's message shortcut. Kiro answers
+in the same DM or approved thread: first a line linking the message, which
+everyone there can see, then the reply, which streams below it as usual. If a
+reply is already running, the request is steered into it or queued, the way a
+typed message is.
+
+- **The message is quoted as data.** Anyone can have written it: another member,
+  a bot or a webhook. The agent is told it is someone else's text, so a `!new` or
+  any other command inside it is read as words and never runs. Credentials in it
+  are redacted.
+- **Only the text is sent.** Attachments and embeds are not read; Kiro is told
+  how many there were.
+- **Gated like a `/` command.** It works for people in `allowed_user_ids`, in a
+  DM or an approved thread. Anyone not in `allowed_user_ids` gets no reply at
+  all; in a channel that is not an approved thread you get a private refusal.
+  Neither starts a turn.
+- It appears with the `/` menu, once the `applications.commands` scope is
+  installed. Slack's comment box is not offered; send a follow-up message to add
+  your own question.
+
 ### Private conversations
 
 These work as Slack's `!temporary` and `!incognito` do, with the same limits.
@@ -368,8 +398,9 @@ never listed, and session titles plus replayed messages are scrubbed of
 credentials, inside URLs too, before they reach Discord.
 
 Each reply ends with a small "Finished in 12s · ctx 8%" line showing how long the
-turn took and how full the context is. Set `discord.show_timing_footer` to `false`
-to hide it from the next reply on; choice buttons still post.
+turn took and how full the context is. Turn off **Reply time and context line**
+in Settings -> Messaging Channels -> Discord (or set `discord.show_timing_footer` to
+`false`) to hide it from the next reply on; choice buttons still post.
 
 While a reply is running, prefix a message with `!steer` to fold it into the
 running turn or `!queue` to answer it afterward. The reply being written carries a
@@ -377,7 +408,11 @@ running turn or `!queue` to answer it afterward. The reply being written carries
 goes away when the reply finishes, and a press on an old one stops nothing. The button
 arrives with the reply's first text or tool line, so while the agent is still thinking
 before either, send `!stop`. `[OPTIONS:]` choices render as
-buttons, and interactive tool approvals render as Approve/Deny buttons under
+buttons, with a "Choose several…" menu under them that sends every choice you
+tick as one answer. A list of more than 20 choices shows as menus of 25 instead
+(up to 125), and you can tick one or several in a menu. A menu answers once and
+only for the latest question, so an older one, or one from before a restart,
+sends nothing. Interactive tool approvals render as Approve/Deny buttons under
 the tool's name, its MCP server when it has one, its stated purpose, and its
 input, each shown as code so Discord formatting in them never renders.
 Credentials are redacted from what the prompt shows. A field is shown only if

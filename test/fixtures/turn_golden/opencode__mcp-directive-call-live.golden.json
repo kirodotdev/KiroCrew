@@ -39,6 +39,7 @@
             "welcome_message": "",
             "running": false,
             "admission_queued": false,
+            "run_started_ts": null,
             "wake_starting": false,
             "turn": 0,
             "turn_gen": "<turn_gen:1>",
@@ -59,6 +60,7 @@
             "unread_ts": "",
             "unread_failed": false,
             "waiting_for_input": false,
+            "last_conv_role": "",
             "needs_input": false,
             "needs_full_chat": false,
             "interrupted": false,
@@ -100,6 +102,9 @@
             "theme_consent_sha": null,
             "memory_mode": "persistent",
             "forked_from": null,
+            "fork_point_mid": null,
+            "fork_point_ts": null,
+            "fork_direction": null,
             "linked_session_key": "",
             "history_key": "dashboard:chat-golden-1",
             "app": "",
@@ -303,6 +308,7 @@
             "welcome_message": "",
             "running": false,
             "admission_queued": false,
+            "run_started_ts": null,
             "wake_starting": false,
             "turn": 0,
             "turn_gen": "<turn_gen:1>",
@@ -323,6 +329,7 @@
             "unread_ts": "<stamp>",
             "unread_failed": false,
             "waiting_for_input": true,
+            "last_conv_role": "assistant",
             "needs_input": false,
             "needs_full_chat": false,
             "interrupted": false,
@@ -364,6 +371,9 @@
             "theme_consent_sha": null,
             "memory_mode": "persistent",
             "forked_from": null,
+            "fork_point_mid": null,
+            "fork_point_ts": null,
+            "fork_direction": null,
             "linked_session_key": "",
             "history_key": "dashboard:chat-golden-1",
             "app": "",
@@ -423,6 +433,14 @@
         "data": {
           "kinds": [
             "turn_end"
+          ]
+        }
+      },
+      {
+        "type": "refresh",
+        "data": {
+          "kinds": [
+            "agents"
           ]
         }
       }

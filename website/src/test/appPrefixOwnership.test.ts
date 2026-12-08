@@ -19,6 +19,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { wheelCopyDrift } from './shippedWheelCopies'
 
 const SRC = resolve(__dirname, '..')
 
@@ -34,7 +35,7 @@ interface SourceFile {
  *
  * `'/aws-control': { component: lazy(() => import('./aws-control/AwsControlPage')),
  * appId: 'aws-control' }` yields `apps/aws-control`; a page filed outside `apps/`
- * (`import('../pages/WorldsPage')`) yields `pages`. Deriving ownership from the
+ * (`import('../pages/SomePage')`) yields `pages`. Deriving ownership from the
  * registry rather than a hand-written list is the point — a new app is covered
  * the moment it is registered, with nothing to remember to update.
  */
@@ -143,11 +144,9 @@ describe('app key-prefix ownership', () => {
   it('derives an owner for every registered app', () => {
     // If the registry's shape changes and this parse silently yields nothing, the
     // scan below would pass by having no appIds to check — the classic vacuous
-    // ratchet. Pinning the count and one known-awkward case closes that.
-    expect(owners.size).toBeGreaterThan(15)
-    // The route and the app name differ here, which is why ownership is read from
-    // the registry rather than from the URL.
-    expect(owners.get('agent-worlds')).toBe('pages')
+    // ratchet. Holding the parse to every shipped wheel copy by name, and pinning one
+    // known case, closes that.
+    expect(wheelCopyDrift(owners.keys())).toEqual({ added: [], dropped: [] })
     expect(owners.get('aws-control')).toBe('apps/aws-control')
   })
 
@@ -185,7 +184,7 @@ describe('app key-prefix ownership', () => {
   it('ignores tests, which may assert on any app key', () => {
     const inTest: SourceFile[] = [
       { path: 'test/somewhere.test.tsx', text: "queryKey: ['aws-control', 'drive']" },
-      { path: 'apps/aws-control/DrivePage.test.tsx', text: "queryKey: ['issue-radar', 'x']" },
+      { path: 'apps/aws-control/DrivePage.test.tsx', text: "queryKey: ['dev-fleet', 'x']" },
     ]
     expect(findForeignPrefixUses(owners, inTest)).toEqual([])
   })
@@ -258,7 +257,7 @@ describe('apps on the host query seam', () => {
     // still to do, not a failure of this file, and a scan that flagged it would
     // be red for reasons no one can fix in one change.
     const elsewhere: SourceFile[] = [
-      { path: 'apps/issue-radar/IssueRadarPage.tsx', text: "queryKey: ['issue-radar', 'repos']" },
+      { path: 'apps/dev-fleet/DevFleetPage.tsx', text: "queryKey: ['dev-fleet', 'fleet']" },
     ]
     expect(findOwnPrefixUses(owners, elsewhere, SEATED_ON_THE_SEAM)).toEqual([])
   })

@@ -97,6 +97,7 @@ from kiro_crew.dashboard.handlers.artifacts import (  # noqa: F401
     api_artifact_delete,
     api_artifact_delete_comment,
     api_artifact_detail,
+    api_artifact_docx,
     api_artifact_edit_comment,
     api_artifact_events,
     api_artifact_folder_create,
@@ -396,6 +397,7 @@ from kiro_crew.dashboard.server_runtime.security_middleware import (  # noqa: F4
     _make_deny_audit_middleware,
     _make_host_validation_middleware,
     _mixed_internal_api_paths,
+    _strict_internal_api_paths,
     _would_soften_a_strict_path,
     audit_actor,
     build_host_canonical_redirect,
@@ -705,7 +707,7 @@ _APP_WINDOWS_SUBDIR = "src/apps"
 _TIME_WAIT_BUDGET_SECS = 240
 
 
-SECONDARY_LOOPBACK_FOR = {"127.0.0.1": "::1", "::1": "127.0.0.1"}
+SECONDARY_LOOPBACK_FOR = {"127.0.0.1": "::1", "::1": "127.0.0.1", "0.0.0.0": "::1"}
 
 #: Hostnames that name a SET of loopback listeners rather than one, so reaching
 #: them can land on either family. The client side keeps the same list
@@ -729,7 +731,8 @@ _CREWMATE_PRUNE_GATE_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 #: pure read either: it calls ``MemberEventLogService.ensure`` for every row
 #: and ``reconcile_member_config`` appends to the member log. Every
 #: ``/api/members`` route (and its Crew API twin) reaches the same rows, so both wait.
-_CREWMATE_PRUNE_GATE_HELD_PREFIXES = ("/api/members", "/v1/crew/owner/bots")
+#: ``/v1/crew/bots`` lists the same rows to an app and waits for the same reason.
+_CREWMATE_PRUNE_GATE_HELD_PREFIXES = ("/api/members", "/v1/crew/owner/bots", "/v1/crew/bots")
 
 
 # Strong references to in-flight warm tasks, so the loop cannot collect one
@@ -804,6 +807,9 @@ async def start_dashboard(
 
     state._hook_store = ScriptHookStore()
     set_global_hook_store(state._hook_store)
+    from kiro_crew.dashboard.handlers._shared import install_hook_scope_projects
+
+    install_hook_scope_projects(state)
 
     # Credit the skill-usage ledger for skill bodies the model reads directly
     # (a file-read tool or `cat`), which bypass the loader entirely.
@@ -1039,9 +1045,8 @@ async def start_dashboard(
     # boot-spawned backend gets the true origin, fixed and auto alike.
     from kiro_crew.dashboard.headless import bind_address
 
-    _dashboard_sock = await _reserve_dashboard_port(
-        bind_address(headless, bind_address_for(local_only)), port
-    )
+    state._bind_asked = bind_address(headless, bind_address_for(local_only))
+    _dashboard_sock = await _reserve_dashboard_port(state._bind_asked, port)
     runner: web.AppRunner | None = None
     try:
         _bind_ip = _export_reserved_bind_evidence(_dashboard_sock)
@@ -1107,6 +1112,11 @@ async def start_dashboard(
         app.on_startup.append(_contrib_startup)
         app.on_cleanup.append(_contrib_shutdown)
 
+        # The registry loopback site has its own runner, stopped with this app.
+        from kiro_crew.dashboard import registry_loopback_boot as registry_loopback
+
+        registry_loopback.register_shutdown(app)
+
         # Static files — the React dist/ build, registered whether or not it is
         # built yet (each route resolves static/dist per request), then static/.
         _register_dist_static_routes(app, _DIST_DIR)
@@ -1134,6 +1144,7 @@ async def start_dashboard(
         # validated.
         _ts_cfg = _cfg.dashboard.tailscale
         _tailnet_host = await tailnet.resolve_tailnet_host(_ts_cfg.enabled)
+        _tailnet_https_port = _ts_cfg.https_port
         _tailnet_trust = await _resolve_tailnet_trust(_cfg)
         # Shared Crew: record the tailnet path. The middleware chain carries an
         # empty holder for the direct tailnet listener's gate (off by default);
@@ -1161,8 +1172,8 @@ async def start_dashboard(
                 )
         if _tailnet_host:
             logger.info(
-                "tailnet access enabled: trusting origin https://%s (bind and auth unchanged)",
-                _tailnet_host,
+                "tailnet access enabled: trusting origin %s (bind and auth unchanged)",
+                tailnet.tailnet_https_origin(_tailnet_host, _tailnet_https_port),
             )
         # Keep the initial snapshot on both startup surfaces for compatibility.
         # Runtime-aware handlers read the mutable state installed below, which can
@@ -1185,13 +1196,21 @@ async def start_dashboard(
             handle_email_domains=_cfg.tunnel.relay_handle_email_domains,
         )
         app["allowed_origins"] = build_allowed_origins(
-            port, local_only, configured_host, tailnet_host=_tailnet_host
+            port,
+            local_only,
+            configured_host,
+            tailnet_host=_tailnet_host,
+            tailnet_https_port=_tailnet_https_port,
         )
         if _served_port != port:
             # Added to the requested port's set, never in place of it, so nothing
             # the set admitted before is dropped.
             app["allowed_origins"] |= build_allowed_origins(
-                _served_port, local_only, configured_host, tailnet_host=_tailnet_host
+                _served_port,
+                local_only,
+                configured_host,
+                tailnet_host=_tailnet_host,
+                tailnet_https_port=_tailnet_https_port,
             )
         # Exposed to handlers (e.g. knowledge.pick_folder) that only make sense when
         # the browser and gateway are co-located on localhost.
@@ -1254,6 +1273,7 @@ async def start_dashboard(
             local_only=local_only,
             tailnet_trust=_tailnet_trust,
             tailnet_host=_tailnet_host,
+            tailnet_https_port=_tailnet_https_port,
             configured_host=configured_host,
             dashboard_url=dashboard_url,
             tailnet_direct=_direct,
@@ -1269,6 +1289,7 @@ async def start_dashboard(
             enabled=_ts_cfg.enabled,
             initial_host=_tailnet_host,
             load_enabled=_tailnet_origin_enabled,
+            https_port=_tailnet_https_port,
         )
 
         # ── Loop stall watchdog and diagnostic recorder shutdown ─────────────────
@@ -1303,6 +1324,10 @@ async def start_dashboard(
         # ``_register_instances_hooks`` for why ordering matters.
         _register_instances_hooks(app, state, _dashboard_sock.getsockname()[1])
         _register_browser_harness_lifecycle(app, state)
+        # The computer-use driver child stops with the gateway and before a restart.
+        from kiro_crew.computer_use.driver_runtime import lifecycle as _cu_driver_lifecycle
+
+        _cu_driver_lifecycle.register(app)
         _register_connections_warm_lifecycle(app, state)
         _register_workflow_lifecycle(app, state)
         _register_crewmate_prune_gate(app, state)
@@ -1357,7 +1382,7 @@ async def start_dashboard(
     # After the bind, never on the boot path (no-new-work-on-gateway-boot-path):
     # from here an app cron naming a missing folder creates it through the
     # dashboard's own folder service. Boot-time registration stays read-only.
-    from kiro_crew.dashboard.handlers.cron_board import wire_app_cron_folder_creator
+    from kiro_crew.dashboard.handlers.cron import wire_app_cron_folder_creator
 
     wire_app_cron_folder_creator(state)
     # The listener is up -- keep it up. One failed accept() on Windows would
@@ -1392,6 +1417,10 @@ async def start_dashboard(
         raise entry_gate.EntryPortError(
             "an entry port listener closed before the gateway finished starting"
         )
+    # The start is past the entry port: a note an earlier run left, saying the
+    # port is closed, is untrue. After the check above, so nothing is
+    # awaited between a listener's start and the question about it.
+    await entry_gate.clear_closed_note(state)
     start_shared_crew_maintenance()
     # One-time prune of the crewmates an enrol-on-mount agent sync generated
     # from the user's own specs (see crewmate_prune_migration). Kicked here,
@@ -1446,6 +1475,10 @@ async def start_dashboard(
         await ssm_gate.start_after_bind(
             app, runner, _cfg.dashboard.shared_crew, _bound_port, _ssm_ref
         )
+    # The loopback site an MCP-registry account's catalog points Crew's servers
+    # at, imported and bound only where registry mode is declared; a held port
+    # is logged and only costs governed KAS sessions those servers.
+    await registry_loopback.start_if_declared(_cfg)
 
     # Port bind succeeded — now safe to write the secret file. Offloaded:
     # _write_secret_file does blocking fs I/O (os.open/os.close, plus the
@@ -1602,8 +1635,7 @@ async def start_dashboard(
     async def _refresh_meta_stamp() -> None:
         try:
             async with handlers._get_config_lock():
-                if await asyncio.to_thread(refresh_config_meta_stamp):
-                    logger.info("config.json meta stamp refreshed to the running version")
+                await asyncio.to_thread(refresh_config_meta_stamp)  # logs its own rewrite
         except Exception:
             logger.debug("config meta stamp refresh failed", exc_info=True)
 
@@ -1678,6 +1710,12 @@ async def start_dashboard(
     from kiro_crew.dashboard.handlers.models_cold_probe import MODELS_CHANGED_EVENT
 
     kas_model_catalog.on_hidden_models_changed(
+        functools.partial(state.broadcast_ws, MODELS_CHANGED_EVENT, {})
+    )
+    # A per-chat session's capture filled or changed a harness's list.
+    from kiro_crew import model_registry
+
+    model_registry.on_advertised_models_changed(
         functools.partial(state.broadcast_ws, MODELS_CHANGED_EVENT, {})
     )
 

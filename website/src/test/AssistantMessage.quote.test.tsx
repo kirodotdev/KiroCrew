@@ -85,6 +85,8 @@ describe('AssistantMessage row with Quote offered', () => {
     openMore()
     expect(screen.getAllByRole('menuitem')[0]).toHaveTextContent('Quote message')
     fireEvent.click(screen.getByTestId('quote-message-menu-item'))
+    // Quote runs once the menu has closed and released focus (useMenuOpensDialog).
+    act(() => { vi.advanceTimersByTime(0) })
     expect(onQuote).toHaveBeenCalledTimes(1)
   })
 
@@ -119,6 +121,13 @@ describe('AssistantMessage quotes what the reader sees', () => {
     fireEvent.click(screen.getByLabelText('Previous version'))
     fireEvent.click(screen.getByTestId('quote-message'))
     expect(onQuote).toHaveBeenCalledWith('first answer, long enough to keep')
+  })
+
+  it('quotes a reply without its trailing option-action close tag', () => {
+    const onQuote = vi.fn()
+    render(<AssistantMessage content={`${LONG}\n<!-- option-action:close=Done -->`} isStreaming={false} slotRunning={false} onQuoteMessage={onQuote} />)
+    fireEvent.click(screen.getByTestId('quote-message'))
+    expect(onQuote).toHaveBeenCalledWith(LONG)
   })
 
   it('offers no Quote at all on a reply whose text parsing consumed entirely (options-only)', () => {
@@ -284,6 +293,8 @@ describe('AssistantMessage Quote done state', () => {
     render(<AssistantMessage content={LONG} isStreaming={false} slotRunning={false} messageTs="t1" slotKey="chat-1" onRegenerate={() => {}} onQuoteMessage={() => {}} />)
     openMore()
     fireEvent.click(screen.getByTestId('quote-message-menu-item'))
+    // Quote runs once the menu has closed and released focus (useMenuOpensDialog).
+    act(() => { vi.advanceTimersByTime(0) })
     expect(screen.getByTestId('quote-done')).toHaveTextContent('Quoted')
     act(() => { vi.advanceTimersByTime(2000) })
     expect(screen.queryByTestId('quote-done')).toBeNull()
@@ -305,6 +316,8 @@ describe('AssistantMessage Quote done state', () => {
     render(<AssistantMessage content={LONG} isStreaming={false} slotRunning={false} messageTs="t1" slotKey="chat-1" onRegenerate={() => {}} onQuoteMessage={() => {}} />)
     openMore()
     fireEvent.click(screen.getByTestId('quote-message-menu-item'))
+    // Quote runs once the menu has closed and released focus (useMenuOpensDialog).
+    act(() => { vi.advanceTimersByTime(0) })
     const done = screen.getByTestId('quote-done')
     expect(done.tagName).toBe('SPAN')
     expect(done.className).not.toMatch(/\b(absolute|fixed)\b/)

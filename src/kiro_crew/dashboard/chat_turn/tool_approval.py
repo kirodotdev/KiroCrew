@@ -27,6 +27,7 @@ from kiro_crew.deny_guidance import (
     classify_deny,
     resolve_credential_tool_hint,
 )
+from kiro_crew.deny_notice import REFUSED_TURN_RESUME_MAX
 from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.hooks import (
     HOOK_EVENT_PRE_TOOL_USE,
@@ -480,12 +481,13 @@ def _operator_confirms_call(state: Any, event: Any) -> bool:
 
     The gate's own grants withhold on the same match (``gate_tiers._operator_confirms``);
     this rung runs after the gate, so it asks again. Every call is matched on its
-    title, normalized title and tool name; an MCP call also on its MCP identity
-    spellings. Fails CLOSED: no hooks config, or a confirm list the load could not
-    read, names every call.
+    title, normalized title and tool name, a shell call also on each command segment,
+    an MCP call also on its MCP identity spellings. Fails CLOSED: no hooks config, or
+    a confirm list the load could not read, names every call.
     """
     from kiro_crew.hooks import _normalize_tool_name, _tool_matches, mcp_identity_ref
     from kiro_crew.platform.governance import confirm_tools_unknown_now
+    from kiro_crew.shell_grant_match import event_confirm_targets
 
     builder = getattr(state, "context_builder", None)
     config = getattr(getattr(builder, "hooks", None), "_config", None)  # noqa: SLF001
@@ -497,7 +499,7 @@ def _operator_confirms_call(state: Any, event: Any) -> bool:
     # Every spelling the gate's matcher tries (the title and its normalized form
     # included), plus the tool name. Extra spellings can only make this ask more,
     # never less.
-    targets = [title, _normalize_tool_name(title), tool]
+    targets = [title, _normalize_tool_name(title), tool, *event_confirm_targets(event)]
     if not server and tool:
         from kiro_crew.platform.tool_names import builtin_names
 
@@ -564,7 +566,9 @@ async def _name_grant_refusal_for(event: object) -> Refusal | None:
     command = shell_command_for_event(event)
     if command is None:
         return None
-    return await _name_grant_refusal_off_loop(command)
+    return await _name_grant_refusal_off_loop(
+        command, shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True
+    )
 
 
 def _audit_name_grant_refusal(
@@ -621,8 +625,9 @@ def _audit_card_turn_decline(
         )
         reason = "bot_limit_held"
     elif web_term:
-        error = "the organization's policy asks before this web tool, so a person must approve it"
-        reason = "web_ask_rule"
+        from kiro_crew.person_ask import decline_audit
+
+        error, reason = decline_audit(web_term)
     else:
         error = "the turn was started by a Dashboard card, which never inherits an auto-approval"
         reason = "card_origin_turn"
@@ -773,11 +778,11 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     _held = await asyncio.to_thread(
         mate_held_rules.held_for, event, session_key=session_key, agent=slot.agent or ""
     )
-    # An LTS organisation's ``ask`` rule on the web term this KAS request is for
-    # (``web_ask_rule``): KAS asks so a person answers, so it takes the same path.
-    from kiro_crew import web_ask_rule
+    # A call only a person may approve (``person_ask``): an LTS organisation's ``ask``
+    # rule on a KAS web term, or the AWS access tool. It takes the same path.
+    from kiro_crew import person_ask
 
-    _web_ask = web_ask_rule.needs_person(event)
+    _web_ask = await person_ask.needs_person(event)
     turn._web_ask = _web_ask
     _card_turn = _card_turn or bool(_held) or bool(_web_ask)
     # Read by _on_permission_prompt's timeout note: no auto-approve, YOLO included,
@@ -824,7 +829,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     _declined_grant_notices: dict[str, str] = {}
     turn._declined_grant_notices = _declined_grant_notices
     if _web_ask:
-        _declined_grant_notices["web_ask_rule"] = web_ask_rule.card_notice(_web_ask)
+        _declined_grant_notices["web_ask_rule"] = person_ask.card_notice(_web_ask)
     if _held:
         # Redact complete texts before card_notice can truncate a credential.
         _declined_grant_notices["bot_limit_held"] = _redact_display_text(
@@ -1462,7 +1467,10 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             # canonical `mcp-trust:v1:...` identity rather than a
             # command. There is no program name to vouch for there,
             # so that tier stays unchanged.
-            _tp_shim = await _name_grant_refusal_off_loop(_tp_command)
+            _tp_shim = await _name_grant_refusal_off_loop(
+                _tp_command,
+                shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True,
+            )
             if _tp_shim:
                 # The CODE, not the detail and not the pattern: both
                 # are derived from user/agent input, and a log sink is
@@ -1495,9 +1503,27 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             else None
         )
         # A host grant: the op route checks the tab is still on that host. A note that
-        # cannot be kept leaves the call to the card instead.
-        if matched and not _browser_host_trust.note_host_approval(
-            session_key, _tp_command, event.raw_tool_params
+        # cannot be kept leaves the call to the card instead. A call that session trust
+        # or a live YOLO would approve anyway runs on any host, so it is not noted; a
+        # host grant is never timed, so this rung answers it and the trust rung never
+        # reads that trust a second time.
+        _tp_any_host = bool(
+            matched
+            and _browser_host_trust.is_host_key(_tp_command)
+            and (
+                _slot_is_trusted(slot)
+                or (
+                    state.is_yolo_active()
+                    and state.yolo_reaches(slot, channel_origin=turn._directive_channel_origin)
+                )
+            )
+        )
+        if (
+            matched
+            and not _tp_any_host
+            and not _browser_host_trust.note_host_approval(
+                session_key, _tp_command, event.raw_tool_params
+            )
         ):
             matched = None
         if matched:
@@ -1622,7 +1648,13 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         # / ``core.hooksPath`` name a program there that no text
         # classifier sees. A git command falls through to the card.
         _tr_read_only = is_read_only_bash(cmd) and not command_invokes_git(cmd)
-        _tr_shim = await _name_grant_refusal_off_loop(cmd) if _tr_read_only else None
+        _tr_shim = (
+            await _name_grant_refusal_off_loop(
+                cmd, shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True
+            )
+            if _tr_read_only
+            else None
+        )
         if _tr_shim is not None:
             logger.warning("trust-reads not applied: %s", _tr_shim.log_text)
             _audit_name_grant_refusal(
@@ -1888,6 +1920,69 @@ async def _refuse_overridden_call(turn: _ChatTurn, event: Any, reason: str, *, w
         {"slot": slot.key, "kind": "permission", "text": f"Blocked: {title} — {shown_reason}"},
     )
     _refusal_reasons.append((title, shown_reason))
+
+
+def _fold_host_refusals(turn: _ChatTurn) -> None:
+    """Take over the refusals the transport made itself and could not explain in-band.
+
+    The session handle refuses some requests before this turn sees them (a reused
+    call id, a zero-tool spec, an unreadable MCP identity). On a backend with no
+    refusal steer (codex) the model then reads a user's denial, and codex ends the
+    turn ``cancelled``, so without this the person sees an idle turn and the model
+    is told nothing. Each refusal gets the same refused row a policy refusal gets,
+    and its reason joins ``_refusal_reasons``, so the existing refusal recovery
+    delivers it. Bounded: a turn that is already the ``REFUSED_TURN_RESUME_MAX``-th
+    refusal recovery in a row shows the rows and owes no further recovery. Its
+    reasons still join ``_refusal_reasons``, because every automatic retry reads
+    that list to tell a refused turn from an empty one; ``_unowed_refusals`` is
+    what keeps them out of the recovery (:func:`_owed_refusal_reasons`).
+    """
+    refusals = getattr(turn.client, "undelivered_host_refusals", ())
+    if not isinstance(refusals, tuple) or not refusals:
+        return
+    slot = turn.slot
+    owed = slot._refusal_recovery_depth < REFUSED_TURN_RESUME_MAX
+    for title, reason, cause in refusals:
+        shown_title = _redact_display_text(title) or "unnamed tool call"
+        shown_reason = _redact_display_text(reason)
+        slot.append("tool", tool_row("refused", f"{shown_title} — {shown_reason}"), "msg msg-tool")
+        turn.state.broadcast_ws(
+            "activity_event",
+            {
+                "slot": slot.key,
+                "kind": "permission",
+                "text": f"Blocked: {shown_title} — {shown_reason}",
+            },
+        )
+        turn._refusal_reasons.append((shown_title, shown_reason))
+        # The recovery says what this cause means, not the policy wording.
+        turn._refusal_causes[(shown_title, shown_reason)] = cause
+        if not owed:
+            turn._unowed_refusals.append((shown_title, shown_reason))
+    if not owed:
+        logger.info(
+            "slot %s: %d host refusal(s) shown without a recovery: %d refusal recoveries in a row",
+            slot.key,
+            len(refusals),
+            slot._refusal_recovery_depth,
+        )
+
+
+def _owed_refusal_reasons(turn: _ChatTurn) -> list[tuple[str, str]]:
+    """The ``_refusal_reasons`` entries a refusal recovery is owed for.
+
+    That is every entry except the ones ``_fold_host_refusals`` recorded past the
+    recovery cap, each removed once, so a policy refusal is never dropped for
+    sharing its text with one of them.
+    """
+    unowed = list(turn._unowed_refusals)
+    owed = []
+    for entry in turn._refusal_reasons:
+        if entry in unowed:
+            unowed.remove(entry)
+        else:
+            owed.append(entry)
+    return owed
 
 
 def _note_override_used(slot: Any, offer: DenyOverrideOffer) -> None:

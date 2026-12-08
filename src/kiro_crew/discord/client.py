@@ -45,7 +45,6 @@ import importlib as _importlib
 import json
 import logging
 import math
-import os
 import random
 import re
 import sys as _sys
@@ -63,6 +62,7 @@ from kiro_crew import _facade_mirror
 from kiro_crew.discord import client_gateway as _client_gateway
 from kiro_crew.discord import client_recheck as _client_recheck
 from kiro_crew.discord import client_rest as _client_rest
+from kiro_crew.discord.client_gateway import DiscordTargetMessage  # noqa: F401
 from kiro_crew.discord.client_gateway import DiscordInbound, DiscordInteraction
 from kiro_crew.discord.client_recheck import SendPermission
 from kiro_crew.discord.client_rest import (
@@ -71,6 +71,7 @@ from kiro_crew.discord.client_rest import (
     _classify_edit,
     _remember,
 )
+from kiro_crew.http_proxy import env_or_system_proxy
 from kiro_crew.http_proxy import proxy_for_url as _proxy_for_url
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.identity import channel_outbound_permitted
@@ -199,6 +200,11 @@ _CALLBACK_DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE = 5
 #: before it is sent rather than discovered by a 400.
 _APP_COMMAND_NAME_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
 _APP_COMMAND_DESC_LIMIT = 100
+#: A MESSAGE command (right-click a message -> Apps) follows its own rule: its
+#: name is the menu label, which may hold capitals and spaces, up to 32
+#: characters, and it carries no description.
+_APP_COMMAND_MESSAGE = 3
+_APP_MESSAGE_COMMAND_NAME_MAX = 32
 
 #: Upper bound on remembered ``DM channel id -> user id`` pairings. One entry per
 #: distinct peer this process has opened a DM with, so an operator-sized roster
@@ -250,7 +256,8 @@ class DiscordClient:
         self._on_message = on_message
         self._on_interaction = on_interaction
         self._intents = _INTENT_DIRECT_MESSAGES | (_THREAD_INTENTS if enable_guild_threads else 0)
-        self._proxy = proxy or _resolve_proxy()
+        # ``""`` is a proxy the caller resolved off the loop as "connect directly".
+        self._proxy = _resolve_proxy() if proxy is None else proxy or None
         self._session: aiohttp.ClientSession | None = None
         self._session_lock: asyncio.Lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
@@ -825,6 +832,12 @@ class DiscordClient:
         for cmd in commands:
             name = str(cmd.get("name", "") or "")
             desc = str(cmd.get("description", "") or "")
+            if cmd.get("type") == _APP_COMMAND_MESSAGE:
+                if name != name.strip() or not 1 <= len(name) <= _APP_MESSAGE_COMMAND_NAME_MAX:
+                    logger.warning("Discord: skipping malformed message command %r", name)
+                    continue
+                rows.append({k: v for k, v in cmd.items() if k != "description"})
+                continue
             if not _APP_COMMAND_NAME_RE.match(name) or not desc:
                 logger.warning("Discord: skipping malformed application command %r", name)
                 continue
@@ -1001,7 +1014,7 @@ class DiscordClient:
             resp.raise_for_status()
             fh = await asyncio.to_thread(open, dest, "wb")
             try:
-                async for chunk in resp.content.iter_chunked(8192):
+                async for chunk in resp.content.iter_chunked(65536):
                     await asyncio.to_thread(fh.write, chunk)
             finally:
                 await asyncio.to_thread(fh.close)
@@ -1308,19 +1321,8 @@ def _build_upload_form(
 
 
 def _resolve_proxy() -> str | None:
-    """Resolve outbound proxy from environment."""
-    for var in (
-        "HTTPS_PROXY",
-        "HTTP_PROXY",
-        "ALL_PROXY",
-        "https_proxy",
-        "http_proxy",
-        "all_proxy",
-    ):
-        val = os.environ.get(var)
-        if val:
-            return val
-    return None
+    """Resolve outbound proxy from the environment, then the OS proxy settings."""
+    return env_or_system_proxy()
 
 
 #: BASE imports this module binds for its importers and for the patches the mirror
@@ -1359,6 +1361,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.discord.client_gateway import (  # noqa: F401
+        _COMMAND_TYPE_MESSAGE,
         _DEFAULT_HEARTBEAT_SECS,
         _GATEWAY_URL,
         _HANDLED_INTERACTIONS,
@@ -1366,6 +1369,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _INTERACTION_AUTOCOMPLETE,
         _INTERACTION_MESSAGE_COMPONENT,
         _MAX_HEARTBEAT_SECS,
+        _MAX_SELECT_VALUES,
         _MIN_HEALTHY_CONN_SECS,
         _MIN_HEARTBEAT_SECS,
         _OP_DISPATCH,
@@ -1384,6 +1388,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _focused_option,
         _heartbeat_interval_secs,
         _reply_message_id,
+        _select_values,
+        _snowflake,
+        _target_message,
     )
     from kiro_crew.discord.client_recheck import (  # noqa: F401
         _REVOKED_DETAIL,

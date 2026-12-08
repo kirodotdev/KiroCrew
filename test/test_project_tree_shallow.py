@@ -197,6 +197,63 @@ class TestShallowGit:
         assert data["repo"] is False
         assert sorted(data["paths"]) == ["src/kept.py", "src/mod.py"]
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("query", [{}, {"dir": "src"}], ids=["root", "folder"])
+    async def test_a_listing_starts_one_git_run(
+        self, repo, mock_sel, monkeypatch, query  # noqa: F811
+    ):
+        """Each git run costs a sandbox start, paid on every folder a user opens.
+
+        ``ls-files`` alone: no ``rev-parse`` probe before it.
+        """
+        from kiro_crew.dashboard.handlers import files as files_mod
+
+        if not (
+            files_mod._PROJECT_TREE_SCANDIR_TAKES_FD and files_mod.pinned_fs.supports_pinned_walk()
+        ):
+            pytest.skip("a folder listing walks where folders cannot be pinned")
+        real = files_mod._run_git_bounded
+        seen: list[list[str]] = []
+
+        def spy(cmd, **kwargs):
+            seen.append(list(cmd))
+            return real(cmd, **kwargs)
+
+        monkeypatch.setattr(files_mod, "_run_git_bounded", spy)
+        status, data = await _get(repo, shallow="1", **query)
+        assert status == 200
+        assert data["repo"] is True
+        assert len(seen) == 1
+        assert "ls-files" in seen[0]
+
+    @pytest.mark.asyncio
+    async def test_a_folder_of_a_project_that_becomes_a_repository_lists_from_git(
+        self, plain_project, mock_sel  # noqa: F811
+    ):
+        """No answer about the repository is kept between requests.
+
+        Where folders cannot be pinned (Windows) the folder is walked, git still
+        deciding what it ignores, so only ``repo`` differs there.
+        """
+        from kiro_crew.dashboard.handlers import files as files_mod
+
+        pinnable = (
+            files_mod._PROJECT_TREE_SCANDIR_TAKES_FD and files_mod.pinned_fs.supports_pinned_walk()
+        )
+        (plain_project / "src").mkdir(parents=True)
+        (plain_project / "src" / "a.txt").write_text("x")
+        (plain_project / "src" / "skip.log").write_text("x")
+        status, data = await _get(plain_project, shallow="1", dir="src")
+        assert status == 200
+        assert data["repo"] is False
+        assert sorted(data["paths"]) == ["src/a.txt", "src/skip.log"]
+        _git(plain_project, "init", "-q", "-b", "trunk")
+        (plain_project / ".gitignore").write_text("*.log\n")
+        status, data = await _get(plain_project, shallow="1", dir="src")
+        assert status == 200
+        assert data["repo"] is pinnable
+        assert data["paths"] == ["src/a.txt"]
+
     def test_split_keeps_direct_files_and_first_segments(self, tmp_path):
         (tmp_path / "src").mkdir()
         (tmp_path / "docs").mkdir()

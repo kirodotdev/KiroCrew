@@ -23,6 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 from closed_peer_helpers import refused_peer_connects  # noqa: F401
+from spawn_test_helpers import unblocked_signals
 
 from kiro_crew.dashboard import handlers_instances as handlers
 from kiro_crew.dashboard import server
@@ -261,9 +262,10 @@ def _child_tunnel(cwd):
         proc: asyncio.subprocess.Process | None = None
 
         async def start(self):
-            self.proc = await asyncio.create_subprocess_exec(
-                sys.executable, "-c", "import time; time.sleep(300)", cwd=str(cwd)
-            )
+            with unblocked_signals():
+                self.proc = await asyncio.create_subprocess_exec(
+                    sys.executable, "-c", "import time; time.sleep(300)", cwd=str(cwd)
+                )
             self.pid = self.proc.pid
             return await super().start()
 

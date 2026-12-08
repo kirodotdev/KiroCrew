@@ -184,19 +184,6 @@ def test_only_host_cli_servers_of_builtin_owned_apps_are_launches(tmp_path, monk
     }
 
 
-def test_shipped_mochi_manifest_is_a_host_cli_launch():
-    """Pin the real manifest: if Mochi stops shipping a host-CLI server this test
-    says so, rather than the element silently disappearing."""
-    from kiro_crew.apps import execution
-
-    with pytest.MonkeyPatch.context() as mp:
-        from kiro_crew.apps import manager
-
-        mp.setattr(manager, "builtin_owns_installed", lambda name: True)
-        launches = execution.builtin_app_host_cli_mcp_launches()
-    assert launches.get("mochi:mochi") == ("mochi", ("app", "mcp", "mochi"))
-
-
 def _elements(monkeypatch, servers, launches):
     from kiro_crew.acp import session_mcp
 

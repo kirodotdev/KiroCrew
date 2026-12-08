@@ -125,11 +125,16 @@ denied. Please check your authentication." is fixed there; then send the message
 again. A company (IAM Identity Center) sign-in that can use several Kiro profiles
 asks in the dashboard which profile, and so which credit pool, to use.
 `kirocrew kas login` does not ask: it keeps the profile you are already signed in
-with when it is offered, else the first, and names the one it used.
+with when it is offered, else the first, and names the one it used. To switch
+later, press **Change Kiro profile** on the **Kiro account** tab: no new sign-in
+is needed, and a chat on this sign-in starts a new agent on the new profile
+before its next turn.
 
 Already a kiro-cli user? [Coming from kiro-cli](coming-from-kiro-cli.md) covers
 what carries over (agents, MCP servers, steering, your login), why a Crew chat
 behaves differently from `kiro-cli chat`, and how to get CLI-style behaviour.
+Coming from Claude Code? [Coming from Claude Code](coming-from-claude-code.md)
+says what Kiro Crew adds around it and how to run Claude Code as the harness.
 
 ## First-Time Setup
 
@@ -200,6 +205,8 @@ is at `http://localhost:5476`.
 kirocrew chat                            # interactive REPL
 kirocrew chat -m "what's the weather like?"   # single message
 kirocrew chat --continue                 # reopen your last chat in this folder
+kirocrew chat --resume <id>              # reopen one of the chats --list shows
+kirocrew chat --continue --or-new -m "next step"   # continue, or start a chat if there is none
 kirocrew chat --list                     # your recent terminal chats
 ```
 

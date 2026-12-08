@@ -94,7 +94,9 @@ def _iter_repo_runs(
     and it is logged rather than recorded. Opt-in per call site on purpose:
     truncating the recovery pass is normal and its docstring says so, and a
     ``pending`` listing hides nothing a heal could act on, while an unread tail on an
-    ACTIONABLE status means the tick could not look where orphans are.
+    ACTIONABLE status means the tick could not look where orphans are. A shortfall
+    recorded in ``truncated`` is not warned here: the caller knows whether a later
+    window reads those runs.
     """
     fetch = get or api.get
     page = 1
@@ -147,9 +149,10 @@ def _iter_repo_runs(
             truncated.append(message)
         return
     if hit_cap or at_ceiling:
-        log(f"::warning::{message}; the oldest were not read")
         if truncated is not None:
             truncated.append(message)
+            return
+        log(f"::warning::{message}; the oldest were not read")
         return
     log(f"::warning::{message}; the set moved during the walk, and every page was delivered")
 
@@ -222,6 +225,8 @@ def _iter_actionable_runs(
     Truncation is recorded only for the LAST window, and only when it still hit a
     nameable cause: the window cap ran out, or a full window made no progress
     (every run in it shares one ``created_at``), so narrowing cannot reach further.
+    Only that window's shortfall is warned as unread; an earlier one is logged as a
+    plain line with the narrowing, since the next window reads its older runs.
     """
     upper: str | None = initial_upper
     for window in range(1, REPO_LISTING_MAX_WINDOWS + 1):
@@ -244,9 +249,12 @@ def _iter_actionable_runs(
         if not sink:
             return
         if oldest is None or oldest == upper or window == REPO_LISTING_MAX_WINDOWS:
+            for message in sink:
+                log(f"::warning::{message}; the oldest were not read")
             truncated.extend(f"{message} after {window} created window(s)" for message in sink)
             return
-        log(f"{status} run listing: narrowing to runs created at or before {oldest}")
+        for message in sink:
+            log(f"{message}; narrowing to runs created at or before {oldest}")
         upper = oldest
 
 
@@ -719,7 +727,8 @@ def unjudged_queued_runs(
 def unjudged_line(unjudged: list[dict[str, Any]], policy: Policy) -> str:
     """The one log line a tick prints about ``unjudged_queued_runs``, also when there are none.
 
-    Printed on every tick so the count can be read across ticks; it carries no outcome.
+    Printed on every tick so the count can be read across ticks. The line carries no
+    outcome; ``unjudged_past_cap_note`` is what a tick says when one of them does.
     """
     named = ", ".join(str(int(run["id"])) for run in unjudged[:UNJUDGED_IDS_NAMED])
     more = len(unjudged) - UNJUDGED_IDS_NAMED
@@ -729,6 +738,20 @@ def unjudged_line(unjudged: list[dict[str, Any]], policy: Policy) -> str:
         "(their jobs were not read, so each may be an orphan or a slow start)"
         + (f": {named}" if named else "")
         + (f" and {more} more" if more > 0 else "")
+    )
+
+
+def unjudged_past_cap_note(unjudged: list[dict[str, Any]], policy: Policy) -> str:
+    """What a tick says, as its error, about unjudged runs whose attempt started past the cap."""
+    named = ", ".join(str(int(run["id"])) for run in unjudged[:UNJUDGED_IDS_NAMED])
+    more = len(unjudged) - UNJUDGED_IDS_NAMED
+    return (
+        f"{len(unjudged)} listed run(s) in status queued whose attempt started "
+        f"{_fmt_delta(policy.exempt_saturation_cap)} or more ago got no verdict this tick, "
+        f"because the job-read bound went to other runs: {named}"
+        + (f" and {more} more" if more > 0 else "")
+        + ". Each may be lost, waiting on its concurrency group or only slow; look at it with "
+        "`gh run view <id>`"
     )
 
 

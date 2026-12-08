@@ -15,7 +15,9 @@ that the sleep inhibitor registers its release the same way (the stop cancels
 the poll and releases the block, and a restart reaches the exec released),
 that the skill-usage ledger's debounced hits reach disk before the exec,
 that a real child is reaped through the seam on each path and left running when
-the path skips it, that an SSM forwarder's tree kill never blocks the loop, and
+the path skips it, that the manager stops all its forwarders at once, so the
+one bound covers every forwarder that ignores SIGTERM, that an SSM forwarder's
+tree kill never blocks the loop, and
 that a fresh manager over the same registry (the new image) reconnects on the
 recorded port.
 """
@@ -34,6 +36,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from closed_peer_helpers import refused_peer_connects  # noqa: F401
+from spawn_test_helpers import unblocked_signals
 
 from kiro_crew import platform_compat, pre_exec_stops
 from kiro_crew.dashboard.handlers import updates
@@ -104,6 +107,36 @@ class TestTheSeam:
     async def test_an_empty_registry_is_a_no_op(self):
         assert pre_exec_stops._stops == {}
         await run_pre_exec_stops()
+
+    @pytest.mark.asyncio
+    async def test_a_run_logs_its_stops_sorted_and_each_one_that_finished(self, caplog):
+        cancelled = asyncio.Event()
+        register_pre_exec_stop("Sleep inhibitor", _recorder([], "sleep"))
+        register_pre_exec_stop("Hung", _hang(cancelled))
+        register_pre_exec_stop("Browser Harness", _recorder([], "browser"))
+
+        with caplog.at_level(logging.DEBUG, logger="kiro_crew.pre_exec_stops"):
+            await run_pre_exec_stops(
+                timeout=0.05, occasion="exit"  # flake-ok: the hung stop's timeout is the subject
+            )
+
+        records = [r for r in caplog.records if r.name == "kiro_crew.pre_exec_stops"]
+        assert [r.getMessage() for r in records if r.levelno == logging.INFO] == [
+            "pre-exec stops before exit: running 3: Browser Harness, Hung, Sleep inhibitor"
+        ]
+        finished = sorted(
+            r.getMessage().split(" finished in ")[0] for r in records if r.levelno == logging.DEBUG
+        )
+        assert finished == ["Browser Harness stop before exit", "Sleep inhibitor stop before exit"]
+
+    @pytest.mark.asyncio
+    async def test_an_empty_run_still_logs_its_count(self, caplog):
+        with caplog.at_level(logging.INFO, logger="kiro_crew.pre_exec_stops"):
+            await run_pre_exec_stops()
+
+        assert [r.getMessage() for r in caplog.records if r.name == "kiro_crew.pre_exec_stops"] == [
+            "pre-exec stops before restart: running 0: "
+        ]
 
     @pytest.mark.asyncio
     async def test_a_registered_stop_runs_until_it_is_unregistered(self):
@@ -550,9 +583,10 @@ def _child_tunnel_factory(cwd):
         proc: asyncio.subprocess.Process | None = None
 
         async def start(self):
-            self.proc = await asyncio.create_subprocess_exec(
-                sys.executable, "-c", "import time; time.sleep(300)", cwd=str(cwd)
-            )
+            with unblocked_signals():
+                self.proc = await asyncio.create_subprocess_exec(
+                    sys.executable, "-c", "import time; time.sleep(300)", cwd=str(cwd)
+                )
             self.pid = self.proc.pid
             return await super().start()
 
@@ -638,6 +672,47 @@ class TestARealForwarderChildIsReaped:
         finally:
             await manager.shutdown()
         assert proc.returncode is not None
+
+
+class TestTheForwardersStopTogether:
+    """A forwarder that ignores SIGTERM is killed only after its stop's 5 s wait,
+    under the restart's one 10 s bound, so a teardown that stops them one after
+    another is cut before the second one's SIGKILL. Each stop here waits for the
+    other to start, so a teardown that runs them in turn never finishes."""
+
+    @pytest.fixture(autouse=True)
+    def _free_ports(self, _floor_monkeypatch):
+        _pin_port_probe(_floor_monkeypatch)
+
+    @pytest.mark.asyncio
+    async def test_every_forwarder_stop_is_under_way_at_once(self, tmp_path):
+        from kiro_crew.instances.registry import InstancesRegistry
+        from kiro_crew.instances.ssh_tunnel_manager import SshTunnelManager
+
+        started = {"a": asyncio.Event(), "b": asyncio.Event()}
+
+        class _WaitsForTheOther(_FakeTunnel):
+            async def stop(self):
+                own = self.status.instance_id
+                started[own].set()
+                await started["b" if own == "a" else "a"].wait()
+                await super().stop()
+
+        reg = InstancesRegistry(path=tmp_path / "instances.json")
+        reg.add(name="A", ssh_host="a-alias", instance_id="a")
+        reg.add(name="B", ssh_host="b-alias", instance_id="b")
+        manager = SshTunnelManager(
+            reg, base_port=53900, mint_token=_mint, tunnel_factory=_WaitsForTheOther
+        )
+        await manager.connect("a")
+        await manager.connect("b")
+        tunnels = dict(manager._tunnels)
+        register_pre_exec_stop("Instance tunnels", manager.shutdown)
+
+        await run_pre_exec_stops()
+
+        assert {iid: t.stopped for iid, t in tunnels.items()} == {"a": True, "b": True}
+        assert manager.status_all() == {}
 
 
 # ── the SSM tree kill runs off the loop ───────────────────────────────────

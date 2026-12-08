@@ -13,19 +13,21 @@ import json
 import logging
 import os
 import re
-import shlex
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Callable, NoReturn
+from typing import Callable, Iterator, NoReturn
 
+from kiro_crew import platform_compat, pod_host_sign_in
 from kiro_crew.pod import env_overrides as pod_env_overrides
 from kiro_crew.pod import limits as pod_limits
 from kiro_crew.pod import provision as prov
+from kiro_crew.pod import read_json
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod.config import POD_HEALTH_WAIT_SECS_DEFAULT, PodConfig
 from kiro_crew.sel import sel
+from kiro_crew.shell_quoting import shell_quoted
 from kiro_crew.tips_text import truncate_summary
 
 logger = logging.getLogger(__name__)
@@ -58,13 +60,23 @@ def _die(msg: str) -> NoReturn:
     sys.exit(1)
 
 
-def _shell_quoted(path: Path) -> str:
-    """*path* as one argument of the operator's shell: POSIX quoting, else Windows'."""
-    # Same rule as ``cli_commands_app._shell_quoted``; importing that module would
-    # pull the whole app CLI into ``pod`` for one printed hint.
-    if rt.IS_WINDOWS:
-        return subprocess.list2cmdline([str(path)])
-    return shlex.quote(str(path))
+@contextlib.contextmanager
+def _provision_lock(cfg: PodConfig, name: str) -> Iterator[None]:
+    """Exclude overlapping builds without holding the pod's lifecycle mutex."""
+    cfg.pods_dir.mkdir(parents=True, exist_ok=True)
+    # Keep the file: unlinking it lets contenders lock different inodes.
+    with platform_compat.open_lock_file(cfg.pods_dir / f"{name}.provision.lock") as fd:
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(platform_compat.file_lock(fd, exclusive=True, wait=False))
+            except BlockingIOError:
+                message = (
+                    f"another provision of {name} is already running; "
+                    "wait for it to finish, then run it again"
+                )
+                _audit("pod.provision", "denied", f"name={name}", error=message)
+                _die(message)
+            yield
 
 
 # The default health-wait budget for `pod up` is POD_HEALTH_WAIT_SECS_DEFAULT
@@ -195,7 +207,9 @@ def _wait_healthy(
     *owner_proof*, set for a pod this command started, makes a ready pod also wait,
     within the same budget, for the mint's ownership proof (``port_owner``
     answering ``OWNER_POD``): that proof reads the gateway's pid record, which the
-    gateway writes off its readiness path and which can land after the credential.
+    gateway writes before its credential, best-effort; when that early write is
+    skipped (the lock was busy or the write failed), ``write_marker`` may write it
+    after readiness, so it can still land after the credential.
     A pod whose ownership is still unproven when the budget ends is returned as
     ready, and the mint says why.
 
@@ -479,15 +493,16 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
     # idempotent so we build it on demand; the dist is the slow SPA build, so we
     # only run it under explicit --provision consent and otherwise fail loud.
     if getattr(args, "provision", False):
-        if not prov.provision(checkout, build=True):
-            _die(f"provisioning {name!r} failed (see output above)")
+        with _provision_lock(cfg, name):
+            if not prov.provision(checkout, build=True):
+                _die(f"provisioning {name!r} failed (see output above)")
     else:
         if not prov.has_venv(checkout) and not prov.ensure_venv(checkout):
             _die(f"could not build venv for {name!r} (see output above)")
         if not prov.has_dist(checkout):
             _die(
                 f"no built dist for {name!r}.\n"
-                f"  Build it (slow, one-time):  cd {_shell_quoted(checkout / 'website')}\n"
+                f"  Build it (slow, one-time):  cd {shell_quoted(checkout / 'website')}\n"
                 f"                              npm run build\n"
                 f"  Or let pod do the full chain: kirocrew pod up {name} --provision"
             )
@@ -544,6 +559,18 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
         # probing would find it taken and move a running pod out from under every
         # reader. Only a pod that is not running is choosing a port at all.
         was_active = rt.is_active(cfg, name)
+        if not was_active and rt.IS_WINDOWS and rt.win_backend.pid_record_present(cfg, name):
+            # A record that reads as no process may still be a running pod's (held
+            # by another program, or mid-rewrite), and `start` refuses it anyway.
+            _audit("pod.up", "denied", f"name={name}", error="pid record unproven")
+            _die(
+                f"refusing: pod {name!r} may be running, but its pid record "
+                f"{rt.win_backend.pid_record_path(cfg, name)} cannot be read, is empty "
+                f"or names no live gateway, so :{port} was left as it is. If the pod "
+                "still answers there, another program may be holding that file: retry "
+                f"`kirocrew pod up {name}`. If nothing answers, retiring the pod deletes "
+                f"its home. {_retire_hint(name)}"
+            )
         home_was_populated = _home_holds_state(cfg, name)
         # Empty on the already-active path and set only where a gateway is really
         # started (see the capture beside `start_pod`). An already-active pod is not
@@ -599,6 +626,9 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
                 # and it degrades gracefully, since the formula still chooses the
                 # first-preference port for every pod that has never come up.
                 env_updates["PORT"] = str(port)
+                # The unit boots with a clean environment, so the boot reads this
+                # host's data home from here to decide whether to lend its sign-in.
+                env_updates[pod_host_sign_in.HOST_HOME_KEY] = pod_host_sign_in.host_home_for_pod()
                 if operator_pin:
                     # CLEAR any marker left from an earlier automatic allocation.
                     # Without this the stale value outlives the pin it described, and
@@ -1029,6 +1059,12 @@ def _down(cfg: PodConfig, args: argparse.Namespace) -> None:
     # and then judged a REAL failure against that stale answer — swallowing it and
     # deleting the live pod's checkout pin.
     with rt.pod_name_mutex(cfg, name):
+        expected = getattr(args, "expect_checkout", None)
+        if expected is not None:
+            refusal = read_json.pin_refusal(cfg, name, expected)
+            if refusal:
+                _audit("pod.down", "denied", f"name={name}", error=refusal)
+                _die(f"{name}: {refusal}; nothing was stopped")
         was_up = rt.is_active(cfg, name)
         # Whether there is residue to reclaim is a separate question from whether
         # the pod is running: `down` is also the documented way to reclaim an
@@ -1108,6 +1144,7 @@ def _ls(cfg: PodConfig, args: argparse.Namespace) -> None:
                     "port": p,
                     "health": rt.health(cfg, n, p),
                     **_limits_of(cfg, n).as_json(),
+                    **read_json.identity(cfg, n),
                 }
             )
         print(json.dumps(rows))
@@ -1244,7 +1281,7 @@ def _parse_older_than(spec: str) -> float:
     """``"3d"`` → seconds. Raises :class:`rt.PodError` for anything else, so the
     caller can audit the refusal and the dispatch layer still renders the
     documented one-line ``pod: …`` message."""
-    m = _OLDER_THAN_RE.match(spec.strip())
+    m = _OLDER_THAN_RE.fullmatch(spec.strip())
     if not m:
         raise rt.PodError(
             f"invalid --older-than {spec!r} "
@@ -1555,6 +1592,9 @@ def _status(cfg: PodConfig, args: argparse.Namespace) -> None:
     code = rt.health(cfg, name, port) if up else 0
     limits = _limits_of(cfg, name)
     if args.json:
+        pinned = read_json.pin(cfg, name)
+        if pinned["pin"] == read_json.PIN_UNREADABLE:
+            _audit("pod.status", "denied", f"name={name}", error="checkout pin unreadable")
         print(
             json.dumps(
                 {
@@ -1563,6 +1603,9 @@ def _status(cfg: PodConfig, args: argparse.Namespace) -> None:
                     "port": port,
                     "health": code,
                     **limits.as_json(),
+                    **read_json.identity(cfg, name),
+                    **pinned,
+                    "build": read_json.build(cfg, name, pinned),
                 }
             )
         )
@@ -1586,7 +1629,8 @@ def _token(cfg: PodConfig, args: argparse.Namespace) -> None:
 
 def _url(cfg: PodConfig, args: argparse.Namespace) -> None:
     name = rt.validate_name(args.name)
-    print(f"http://127.0.0.1:{rt.derive_port(cfg, name)}")
+    document = read_json.url(name, rt.derive_port(cfg, name))
+    print(json.dumps(document) if getattr(args, "json", False) else document["base_url"])
 
 
 def _exec(cfg: PodConfig, args: argparse.Namespace) -> None:
@@ -1701,6 +1745,9 @@ def _logs(cfg: PodConfig, args: argparse.Namespace) -> None:
     # Gate before exec'ing the log mechanism — on an unsupported host this would
     # otherwise raise a bare FileNotFoundError instead of the documented refusal.
     rt.require_backend()
+    if getattr(args, "json", False):
+        print(json.dumps(read_json.logs(cfg, name, args.lines)))
+        return
     if rt.IS_MACOS or rt.IS_WINDOWS:
         # Neither launchd nor Task Scheduler has a journal; the plist / the .cmd
         # wrapper route stdout/stderr to files and recent_journal tails them.
@@ -1739,8 +1786,9 @@ def _provision(cfg: PodConfig, args: argparse.Namespace) -> None:
     name = rt.validate_new_name(args.name)
     checkout = _resolve_or_die(cfg, name)
     build = not getattr(args, "venv_only", False)
-    if not prov.provision(checkout, build=build):
-        _die(f"provisioning {name!r} failed (see output above)")
+    with _provision_lock(cfg, name):
+        if not prov.provision(checkout, build=build):
+            _die(f"provisioning {name!r} failed (see output above)")
     # Pin so a subsequent `up` (and the systemd boot) resolves the same checkout.
     # Under the per-name mutex: unlocked, a concurrent `down` finishing its
     # teardown could unlink this fresh pin.

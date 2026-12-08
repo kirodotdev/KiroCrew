@@ -1,4 +1,4 @@
-"""Deliver a single-agent cron result to where the job belongs.
+"""Deliver an agent cron result to where the job belongs.
 
 The duplicate and silent paths, the dashboard tab and bell, the channel the job was
 scheduled from, and the Slack post with its uploads; the dedup anchor advances only
@@ -46,11 +46,20 @@ async def _deliver_cron_agent_result(
     rh: str,
     _ctx_reading: Any,
     _turn_stats: dict[str, Any] | None,
+    *,
+    mcp_report: dict[str, Any] | None = None,
 ) -> str:
-    """Deliver a single-agent cron result: dedup, silent, dashboard, channel, Slack.
+    """Deliver an agent cron result: dedup, silent, dashboard, channel, Slack.
 
-    Runs inside the turn's ``try``, so a delivery error reaches the turn's
-    failure handler as before. Returns the result the job stores.
+    The result of a single-agent run, or of a multi-agent run's last agent, with
+    *session_key* and *client* that agent's. On the single-agent path this runs
+    inside the turn's ``try``, so a delivery error reaches the turn's failure
+    handler as before. Returns the result the job stores.
+
+    *mcp_report* is that session's MCP report payload, read while the session was
+    live by a caller that delivers after its reset (a multi-agent run, whose last
+    step resets its session first), since the reset clears the report. ``None``
+    reads it from *client* here.
     """
     if rh != job.last_posted_hash and self.dashboard_state:
         # A changed result of a crewmate's scheduled turn reaches that crewmate's
@@ -64,7 +73,7 @@ async def _deliver_cron_agent_result(
             job,
             session_key,
             result_text,
-            mcp_report=provider_mcp_payload(client),
+            mcp_report=provider_mcp_payload(client) if mcp_report is None else mcp_report,
         )
     if rh == job.last_posted_hash:
         job.consecutive_dupes += 1
@@ -145,9 +154,12 @@ async def _deliver_cron_agent_result(
             )
         return result_text
 
+    # A one-shot is removed after a run that did not fail, so its notes offer Done:
+    # an Acknowledge has no later run to apply to. A failed one is kept.
+    one_shot = {"one_shot": True} if job.delete_after_run and job.last_status != "error" else {}
     if self.dashboard_state:
-        # The folder a tab closed mid-run was filed in, which a re-mint files it back in.
-        from kiro_crew.dashboard.cron_inject import stored_cron_folder
+        # The line of a tab closed mid-run, whose folder and marks a re-mint restores.
+        from kiro_crew.dashboard.cron_inject import stored_cron_line
 
         # Inject into slot BEFORE notification so has_slot() is true for notify_meta.
         # hide_in_chat=True keeps the cron out of the active session list — the
@@ -182,7 +194,7 @@ async def _deliver_cron_agent_result(
                 ),
                 context_reading=_ctx_reading,
                 turn_stats=_turn_stats,
-                stored_folder=await stored_cron_folder(self.dashboard_state, job.id),
+                stored_line=await stored_cron_line(self.dashboard_state, job.id),
             )
         run_tab = ""
         if job.new_chat_per_run and not job.persistent_session and not job.hide_in_chat:
@@ -224,7 +236,7 @@ async def _deliver_cron_agent_result(
         redacted_for_dash, _ = redact_credentials(redacted_for_dash)
         safe_name, _ = redact_exfiltration_urls(job.name)
         safe_name, _ = redact_credentials(safe_name)
-        notify_meta: dict[str, str | float] = {"job_id": job.id}
+        notify_meta: dict[str, str | float | bool] = {"job_id": job.id, **one_shot}
         # `result_ts` names the stored result this note carries, so the dashboard
         # can tell whether the job's current `last_result` is still that one. A
         # 24h repeat reminder carries a rewritten text, so it names none.
@@ -251,6 +263,8 @@ async def _deliver_cron_agent_result(
             redacted_for_dash,
             meta=notify_meta,
         )
+    # The job's own caption replaces the default one on both chat legs ("" = none).
+    caption = job.header if isinstance(job.header, str) else None
     # A job belongs to ONE surface: the conversation that scheduled
     # it. Delivering to both would notify an operator twice for one
     # run, which is how notifications become noise people stop
@@ -264,12 +278,14 @@ async def _deliver_cron_agent_result(
     # this is inert for current installs.
     channel_delivered = False
     if not job.channel:
+        channel_caption = f"Cron: {job.name}" if caption is None else caption
         try:
             channel_delivered = await self._deliver_cron_to_channel(
                 job.session_key,
-                f"Cron: {job.name}\n\n{result_text}",
+                f"{channel_caption}\n\n{result_text}" if channel_caption else result_text,
                 actor_key=session_key,
                 pin=(job.channel_type, job.target_id),
+                markdown=True,
             )
         except Exception:
             # The job SUCCEEDED. Letting a delivery error reach the
@@ -349,11 +365,20 @@ async def _deliver_cron_agent_result(
                 # agent can create crons via cron_add), and the
                 # hand-rolled version of this had already forgotten to
                 # redact it once.
+                #
+                # A table here stays bullets, on purpose, unlike an
+                # uncaptioned reply (post_reply_text): the mrkdwn caption
+                # and the ack button share the first part's section.
+                default_header = f"⏰ *Cron: {job.name}*\n\n"
+                if caption is None:
+                    slack_header = default_header
+                else:
+                    slack_header = f"{caption}\n\n" if caption else ""
+                # With no caption, a result that was only images has no text
+                # left, so the default caption gives the ack button its message.
                 parts = render_for_slack(
-                    _cron_body,
-                    limit=_CRON_MSG_LIMIT,
-                    header=f"⏰ *Cron: {job.name}*\n\n",
-                )
+                    _cron_body, limit=_CRON_MSG_LIMIT, header=slack_header
+                ) or render_for_slack(_cron_body, limit=_CRON_MSG_LIMIT, header=default_header)
                 # First part as Block Kit message with ack button
                 blocks: list[dict] = [
                     {
@@ -435,7 +460,7 @@ async def _deliver_cron_agent_result(
                     "cron",
                     f"Cron: {job.name}",
                     f"Warning: Job completed but Slack delivery failed: {exc_msg}",
-                    meta={"job_id": job.id},
+                    meta={"job_id": job.id, **one_shot},
                 )
     return result_text
 
@@ -478,7 +503,13 @@ async def _deliver_cron_reminder(self: GatewayOrchestrator, job: CronJob) -> str
     if self.dashboard_state:
         title, _ = redact_exfiltration_urls(f"Reminder: {job.name}")
         title, _ = redact_credentials(title)
-        self.dashboard_state.notify("cron", title, text, meta={"job_id": job.id})
+        # A one-time reminder is not run again, so its note offers Done. The note is
+        # the reminder delivered, so it keeps Done when a failed Slack send below
+        # fails the run.
+        meta: dict[str, str | bool] = {"job_id": job.id}
+        if job.delete_after_run:
+            meta["one_shot"] = True
+        self.dashboard_state.notify("cron", title, text, meta=meta)
         bell = True
     delivered = False
     if not job.channel:
@@ -499,6 +530,7 @@ async def _deliver_cron_reminder(self: GatewayOrchestrator, job: CronJob) -> str
             if not channel and dm_user:
                 channel = await self._open_dm_with_retry(dm_user, job.name)
             if channel:
+                # A table stays bullets here too: the mrkdwn caption leads the post.
                 parts = render_for_slack(
                     text, limit=_CRON_MSG_LIMIT, header=f"⏰ *Reminder: {job.name}*\n\n"
                 )

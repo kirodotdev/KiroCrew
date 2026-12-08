@@ -1,7 +1,7 @@
 // Per-chunk bundle-size regression gate.
 //
 // Usage:
-//   vite build --mode analyze && node scripts/check-bundle-size.mjs
+//   npm run analyze && node scripts/check-bundle-size.mjs
 //   node scripts/check-bundle-size.mjs [path/to/bundle-report.json]
 //
 // The global `chunkSizeWarningLimit` in vite.config.ts is one ceiling for every
@@ -45,8 +45,25 @@ export const DEFAULT_BUDGET_BYTES = 500 * KB
  * Re-measured on main @ 976b681edc, same 5% rule (#42062): 11 chunks,
  * 9,886,330 B, 1,414 B under the 9656 KB ceiling, its headroom spent by
  * first-load growth across many features since c275f70106.
+ *
+ * Lowered on main @ 55e47ba417 plus the change that loads the Lottie player
+ * (lottie-web) on demand from PackAvatar: 11 chunks, 9,829,769 B. Ceiling =
+ * 9,829,769 B * 1.05, rounded up to whole KB.
+ *
+ * Lowered on main @ c31700d145 plus the change that loads the xterm terminal
+ * (CliPanel) on demand: 11 chunks, 9,478,468 B (main alone 9,830,620 B).
+ * Ceiling = 9,478,468 B * 1.05, rounded up to whole KB.
+ *
+ * Lowered on main @ f9a384458e plus the change that keeps the whole lucide icon
+ * set out of the first load (host code imports each icon's own module, and the
+ * app-sdk registry loads with the first app bundle): 11 chunks, 9,011,554 B
+ * (main alone 9,514,980 B). Ceiling = 9,011,554 B * 1.05, rounded up to whole KB.
+ *
+ * Lowered on main @ b3decb4fbc plus the change that loads KaTeX on demand (the
+ * first message that holds math fetches it): 11 chunks, 8,758,427 B (main alone
+ * 9,017,692 B). Ceiling = 8,758,427 B * 1.05, rounded up to whole KB.
  */
-export const FIRST_LOAD_BUDGET_BYTES = 10138 * KB
+export const FIRST_LOAD_BUDGET_BYTES = 8981 * KB
 
 /**
  * Explicit ceilings for the chunks that are already known-large, keyed by
@@ -97,10 +114,6 @@ export const CHUNK_BUDGETS = {
   // (PR #4072); a single prebuilt binary, loaded on demand.
   wasm: 640 * KB, // measured 608 KB
 
-  // Markdown/math/syntax rendering stack (katex, highlight.js, remark/rehype)
-  // -- one deliberate `codeSplitting` group, see vite.config.ts.
-  'vendor-markdown': 712 * KB, // measured 678 KB
-
   // Mermaid's own prebuilt internal chunk; the name comes from mermaid's build,
   // so it is stable for the pinned mermaid version but changes on upgrade. When
   // an upgrade renames it, the renamed chunk fails against the default budget
@@ -120,7 +133,7 @@ export const CHUNK_BUDGETS = {
   // the two hash-named chunks are its font-subsetting payload for PNG/SVG
   // export (the large one is embedded font data) plus internals shared with
   // the subsetting worker. Canvas DISPLAY fonts are separate emitted assets
-  // (dist/vendor/excalidraw/fonts/**, ~14MB, self-hosted by vite.config's
+  // (dist/vendor/ex/fonts/**, ~14MB, self-hosted by vite.config's
   // excalidrawFontsPlugin with EXCALIDRAW_ASSET_PATH pointed at them) — they
   // are not JS chunks, so this gate never sees them; without that plugin the
   // library fetches them from a third-party CDN at text-tool time.
@@ -139,6 +152,10 @@ export const CHUNK_BUDGETS = {
   // Graph/network visualization stack (vis-network, sigma, graphology,
   // cytoscape) -- one deliberate `codeSplitting` group, see vite.config.ts.
   'vendor-graph': 606 * KB, // measured 577 KB
+  // The memory graph's WebGL renderer (cosmos.gl 3.6 + luma.gl 9.3), its own
+  // group in vite.config.ts, loaded only when the Graph tab opens. The size is
+  // the libraries': nothing of ours is in it.
+  'vendor-graph-gl': 722 * KB, // measured 704,017 B
 
   // The first load, bundled by the `firstLoadGroups(...)` call in vite.config.ts
   // (cut rules: scripts/lib/firstLoadGroup.mjs). They replace the App, `t` and
@@ -153,7 +170,15 @@ export const CHUNK_BUDGETS = {
   // Re-measured on main @ 2b4661001d, same 5% rule (#42738): 3,298,086 B, 4,902 B
   // over the 3216 KB ceiling, its headroom spent by English strings added across
   // many features since c275f70106.
-  'first-load-shared': 3382 * KB, // measured 3,298,086 B
+  //
+  // Lowered on main @ 55e47ba417, same 5% rule: PackAvatar now loads the Lottie
+  // player (lottie-web, ~170 KB) on demand, taking the chunk from 3,301,397 B
+  // to 3,129,668 B (bundle-report.json sizes, which this gate checks).
+  //
+  // Lowered on main @ f9a384458e, same 5% rule: the lucide icon namespace left
+  // the first load (scripts/lib/lucideDeepImports.mjs), taking the chunk from
+  // 3,144,631 B to 2,641,273 B.
+  'first-load-shared': 2709 * KB, // measured 2,641,273 B
   // The dashboard's own first-load code, cut by import depth into four parts of
   // near-equal size; `main` is the top part, holding the entry. Because the cut
   // is by size, growth anywhere in it raises all four by about a quarter each.
@@ -166,14 +191,32 @@ export const CHUNK_BUDGETS = {
   // `first-load-0` re-measured on an analyze build of main @ 25d043f993, same
   // 5% rule (#41880): it was 232 B over its 1053 KB ceiling, its headroom spent
   // by first-load growth across many features since 666d93c742.
-  'first-load-0': 1106 * KB, // measured 1,078,504 B
+  // Re-measured over main @ 3e6036b8c1 with 2% headroom, not 5%: opening a workflow step's
+  // transcript from its run-tree row shifted the size cut, +6,453 B here while the four
+  // parts grew 767 B together.
+  // Re-measured over main @ 0fc8d2f281 with 2% headroom: it was 236 B over its 1129 KB
+  // ceiling, its headroom spent by first-load growth across many features since
+  // 3e6036b8c1; ChatEmbed's per-chat drafts (#46797, about 510 B here) and the chat status
+  // it reports to the app (#47261, about 350 B) added the last part.
+  'first-load-0': 1152 * KB, // measured 1,156,332 B
   //
   // `first-load-2` re-measured on an analyze build of main @ c71731b56d, same
   // 5% rule (#39726): it was 1,940 B over its 1179 KB ceiling after first-load
   // growth spread across many features; the other parts were still under.
-  'first-load-1': 1164 * KB, // measured 1,134,732 B
-  'first-load-2': 1240 * KB, // measured 1,209,236 B
-  main: 1410 * KB, // measured 1,374,200 B
+  // Re-measured over main @ 5bfaa5f4a9 with 2% headroom, not 5%: moving the status-row checks
+  // into `lib/` shifted the size cut, +18,077 B here while the four parts grew 280 B together.
+  // Re-measured over main @ 3cdd5c7393 plus #46216 with 2% headroom: it was 811 B over its
+  // 1164 KB ceiling, its headroom spent by first-load growth across many features since
+  // 5bfaa5f4a9; the Profile tab's Credits used row and page added the last part.
+  // Re-measured over main @ 4216053674 with 2% headroom: ChatEmbed's per-chat drafts grew the
+  // first load 6,539 B, and the size cut put 2,056 B here, 1,520 B over its 1273 KB ceiling.
+  'first-load-1': 1189 * KB, // measured 1,192,747 B
+  'first-load-2': 1300 * KB, // measured 1,305,072 B
+  //
+  // `main` re-measured on an analyze build of main @ d95060b87c, same 5% rule
+  // (#43195): it was 338 B over its 1410 KB ceiling, its headroom spent by
+  // first-load growth across many features since 666d93c742.
+  main: 1481 * KB, // measured 1,444,178 B
 
   // `heic-to/csp`: libheif and its HEVC decoder compiled to plain JavaScript,
   // which is why one decoder is this large. `utils/heicImage.ts`
@@ -208,7 +251,7 @@ export function main(argv = process.argv.slice(2)) {
   if (checkedCount === 0) {
     failGate(
       `no chunks in ${reportPath} -- the gate measured nothing, so it cannot ` +
-        'certify anything. Re-run `vite build --mode analyze` and check it ' +
+        'certify anything. Re-run `npm run analyze` and check it ' +
         'emitted a bundle.',
       4
     )

@@ -46,6 +46,7 @@ from kiro_crew.cli_logging import _fd_is_regular_file as _real_fd_is_regular_fil
 from kiro_crew.cli_logging import _rotate_boot_logs, _start_gateway_log_after_lock
 from kiro_crew.config import config_dir, loader_credentials, loader_pipeline
 from kiro_crew.dashboard import token_secret
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 @pytest.fixture(autouse=True)
@@ -1126,18 +1127,25 @@ class TestGatewayConsoleEchoOffLoop:
         def _spy(timeout=None):
             # The file listener is already retired when the console's turn comes.
             calls.append((cli_mod._LOG_QUEUE_LISTENER is None, timeout))
+            # The file has drained; unstick the console so its stop does not wait on it.
+            self.console.release.set()
             real_stop(timeout)
 
+        # Above the stop's budget: a console handed its default, not the remainder, fails below.
+        _floor_monkeypatch.setattr(
+            "kiro_crew.cli._CONSOLE_DRAIN_TIMEOUT", 2 * FALLBACK_TIMEOUT_SECS, raising=False
+        )
         _setup_cli_logging("gateway", 1)
         _floor_monkeypatch.setattr("kiro_crew.cli._stop_console_queue_listener", _spy)
         log = logging.getLogger("kiro_crew.test_console")
         log.warning("stuck-record")
         assert self.console.entered.wait(10)
         log.warning("file-record")
-        _stop_log_queue_listener(0.2)
+        # The file's join rides on this budget: a slow runner's write must land inside it.
+        _stop_log_queue_listener(FALLBACK_TIMEOUT_SECS)
         ((file_first, budget),) = calls
         assert file_first
-        assert budget is not None and 0.0 <= budget <= 0.2
+        assert budget is not None and 0.0 <= budget <= FALLBACK_TIMEOUT_SECS
         text = (config_dir() / "gateway.log").read_text(encoding="utf-8")
         assert text.count("file-record") == 1
 
@@ -1271,6 +1279,112 @@ class TestChatConsoleShowsErrorsOnly:
         _setup_cli_logging("chat", 0)
         logging.getLogger("kiro_crew.test_chat").warning("kc-warn-record")
         assert "kc-warn-record" in self.console.getvalue()
+
+
+class _ReportConsole:
+    """A terminal console handler, and one record of each kind a report command sees."""
+
+    @pytest.fixture(autouse=True)
+    def _console(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr("kiro_crew.cli._fd_targets_file", lambda fd, path: False)
+        self.console = io.StringIO()
+
+        def _basic_config(**_kwargs):
+            logging.getLogger().addHandler(logging.StreamHandler(self.console))
+
+        _floor_monkeypatch.setattr(logging, "basicConfig", _basic_config)
+
+    @staticmethod
+    def _log_one_of_each() -> None:
+        logging.getLogger("kiro_crew.sandbox").warning("kc-sandbox-warn")
+        logging.getLogger("kiro_crew.mcp_discovery").warning("kc-mcp-warn")
+        logging.getLogger("kiro_crew.sandbox").error("kc-error-record")
+        logging.getLogger("kiro_crew.cli_doctor").warning("doctor-warn-record")
+        logging.getLogger("kiro_crew.sandbox").warning("SECURITY: sandbox-security-record")
+        logging.getLogger("third_party_lib").warning("lib-warn-record")
+
+
+class TestDoctorConsoleShowsErrorsOnly(_ReportConsole):
+    """``kirocrew doctor`` without ``-v`` keeps internal records below ERROR off its
+    terminal, and its last line says how many went only to ``gateway.log``."""
+
+    def test_doctor_warnings_reach_the_log_file_only_and_its_last_line_counts_them(self, capsys):
+        _setup_cli_logging("doctor", 0)
+        self._log_one_of_each()
+        console = self.console.getvalue()
+        assert "kc-sandbox-warn" not in console
+        assert "kc-mcp-warn" not in console
+        for shown in ("kc-error-record", "doctor-warn-record", "sandbox-security-record"):
+            assert shown in console
+        assert "lib-warn-record" in console
+        text = (config_dir() / "gateway.log").read_text(encoding="utf-8")
+        assert text.count("kc-sandbox-warn") == 1
+        assert text.count("kc-mcp-warn") == 1
+        cli_mod.print_doctor_held_back_line()
+        assert capsys.readouterr().out == (
+            "2 log record(s) went only to gateway.log; `kirocrew -v doctor` shows them\n"
+        )
+
+    def test_doctor_names_vv_when_it_held_back_a_debug_record(self, capsys):
+        """Under ``agent.log_level`` DEBUG, ``-v`` (INFO) would not show a held-back DEBUG record."""
+        _setup_cli_logging("doctor", 0)
+        logging.getLogger("kiro_crew").setLevel(logging.DEBUG)  # what agent.log_level DEBUG sets
+        logging.getLogger("kiro_crew.sandbox").debug("kc-sandbox-debug")
+        assert "kc-sandbox-debug" not in self.console.getvalue()
+        cli_mod.print_doctor_held_back_line()
+        assert capsys.readouterr().out == (
+            "1 log record(s) went only to gateway.log; `kirocrew -vv doctor` shows them\n"
+        )
+
+    @pytest.mark.parametrize(
+        "verbose, log_file_opens", [(1, True), (0, False)], ids=["verbose", "no-log-file"]
+    )
+    def test_doctor_echoes_every_record_with_v_or_without_a_log_file(
+        self, verbose, log_file_opens, _floor_monkeypatch, capsys
+    ):
+        if not log_file_opens:
+
+            def _deny(*_a, **_k):
+                raise PermissionError(1, "Operation not permitted")
+
+            _floor_monkeypatch.setattr("kiro_crew.cli._AppendOnlyLogFileHandler", _deny)
+        _setup_cli_logging("doctor", verbose)
+        self._log_one_of_each()
+        cli_mod.print_doctor_held_back_line()
+        console = self.console.getvalue()
+        assert "kc-sandbox-warn" in console
+        assert "kc-mcp-warn" in console
+        assert capsys.readouterr().out == ""
+
+
+class TestCloudConsoleShowsErrorsOnly(_ReportConsole):
+    """``kirocrew cloud`` without ``-v`` keeps internal records below ERROR off its
+    terminal, and its last line, on stderr, names the file they went to."""
+
+    def test_cloud_warnings_reach_the_log_file_only_and_its_last_line_counts_them(self, capsys):
+        _setup_cli_logging("cloud", 0)
+        self._log_one_of_each()  # doctor's own logger is internal here
+        logging.getLogger("kiro_crew.cloud.ec2").warning("kc-cloud-warn")
+        console = self.console.getvalue()
+        for held in ("kc-sandbox-warn", "kc-mcp-warn", "doctor-warn-record", "kc-cloud-warn"):
+            assert held not in console
+        for shown in ("kc-error-record", "sandbox-security-record", "lib-warn-record"):
+            assert shown in console
+        assert "kc-cloud-warn" in (config_dir() / "gateway.log").read_text(encoding="utf-8")
+        cli_mod.print_cloud_held_back_line()
+        out = capsys.readouterr()
+        assert out.out == ""  # `iam-policy`'s stdout stays a document
+        assert out.err == (
+            f"4 log record(s) went only to {config_dir() / 'gateway.log'}; "
+            "with `kirocrew -v cloud` they also show on the terminal\n"
+        )
+
+    def test_cloud_echoes_every_record_with_v(self, capsys):
+        _setup_cli_logging("cloud", 1)
+        self._log_one_of_each()
+        cli_mod.print_cloud_held_back_line()
+        assert "kc-sandbox-warn" in self.console.getvalue()
+        assert capsys.readouterr().err == ""
 
 
 def _overlay_world_writable() -> None:
@@ -1580,7 +1694,7 @@ class TestQueueOffLoop:
         """The force-exit path (timeout=) must still flush a healthy queue."""
         _setup_cli_logging("gateway", 1)
         logging.getLogger("kiro_crew.bounded").warning("bounded-record")
-        _stop_log_queue_listener(timeout=5.0)
+        _stop_log_queue_listener(timeout=FALLBACK_TIMEOUT_SECS)
         text = (config_dir() / "gateway.log").read_text(encoding="utf-8")
         assert "bounded-record" in text
         assert cli_mod._LOG_QUEUE_LISTENER is None
@@ -1650,7 +1764,7 @@ class TestDrainBeforeHardExit:
         post-mortem actually needs - are on disk when the drain returns."""
         _setup_cli_logging("gateway", 1)
         logging.getLogger("kiro_crew.shutdown").warning("shutdown-tail-record")
-        await drain_log_queue_before_hard_exit()
+        await drain_log_queue_before_hard_exit(timeout=FALLBACK_TIMEOUT_SECS)
         text = (config_dir() / "gateway.log").read_text(encoding="utf-8")
         assert "shutdown-tail-record" in text
         assert cli_mod._LOG_QUEUE_LISTENER is None

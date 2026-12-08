@@ -55,3 +55,27 @@ library directories also carry the GNU OpenMP runtime (libgomp), licensed
 under the GNU General Public License v3 with the GCC Runtime Library
 Exception 3.1. Their notices and license texts are under "Vendored
 Libraries" in THIRD-PARTY-NOTICES.
+
+Desktop releases also bundle a Python runtime and the Python packages the
+backend installs into it. THIRD-PARTY-NOTICES.txt at the root of each bundled
+backend lists every one of them with the license files that ship with it, or
+with its license text when its package ships none, and the native libraries
+the runtime links into its own modules (such as OpenSSL and SQLite) with
+their license texts, unless the runtime's own LICENSE.txt carries them. It
+also carries the texts of the code from other projects that Python's license
+documentation and software bill of materials list as part of the runtime,
+and of the code from other projects its Tcl/Tk libraries compile in.
+
+Desktop releases and the per-platform Python wheels also carry the KAS
+engine with the Node.js runtime it runs on and the npm packages it uses.
+THIRD-PARTY-NOTICES.txt in the engine's version directory lists Node.js and
+every one of those packages the same way.
+
+The computer-use feature can run the open-source cua-driver by Cua AI, Inc.
+(https://github.com/trycua/cua, MIT License, Copyright (c) 2025 Cua AI, Inc.),
+pinned to release 0.47.8. It is not bundled or redistributed: when the owner
+installs it, the gateway downloads the official release archive for the host,
+checks its size and sha256 against the pin in
+src/kiro_crew/computer_use/driver_runtime/pin.py, and keeps upstream's own
+license and notice files inside that archive. "Cua Driver" is a trademark of
+Cua AI, Inc.; Kiro Crew refers to it only descriptively.

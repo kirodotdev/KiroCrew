@@ -40,6 +40,7 @@ from dataclasses import replace
 from typing import Callable
 
 from kiro_crew import platform_compat
+from kiro_crew.computer_use import floors
 from kiro_crew.computer_use import index as snapshot_index
 from kiro_crew.computer_use import render
 from kiro_crew.computer_use.backend import ComputerUseBackend, get_shared_backend
@@ -55,6 +56,7 @@ from kiro_crew.computer_use.types import (
     MAX_TREE_DEPTH_LIMIT,
     MAX_TREE_NODES_LIMIT,
     MIN_SCREENSHOT_MAX_PX,
+    OMITTED_CAPTURE_FAILED,
     SCREENSHOT_DIR_NAME,
     SCREENSHOT_FILE_PREFIX,
     SCREENSHOT_FILE_SUFFIX,
@@ -76,9 +78,9 @@ from kiro_crew.computer_use.types import (
 logger = logging.getLogger(__name__)
 
 # Screenshot spool. ``tempfile.gettempdir()`` (never a hardcoded ``/tmp`` or a
-# raw ``TMPDIR`` read) is the exact idiom ``mcp_playwright_proxy`` uses and the
-# one the repo pins by source text: it honors the platform's real temp location,
-# including the per-user private dir macOS hands a sandboxed process.
+# raw ``TMPDIR`` read) is the idiom the repo pins by source text: it honors the
+# platform's real temp location, including the per-user private dir macOS hands a
+# sandboxed process.
 _SHOT_DIR_MODE = 0o700
 # Millisecond resolution in the spooled filename: two captures inside the same
 # second are routine (a get_state followed by a mutating action's re-snapshot), and
@@ -199,7 +201,25 @@ class ComputerUseService:
         snap = result.snapshot
         if snap is None:
             raise ComputerUseError(f"the driver returned no state for '{app.label}'")
+        # The always-on floors, whatever backend produced the walk: secure values
+        # dropped, ``has_secure`` recomputed, and pixels withheld from a window
+        # holding a secure field or walked incompletely. Before the spool, so a
+        # withheld frame never reaches the disk.
+        snap = floors.harden_snapshot(snap)
         snap = self._persist_image(snap)
+        if req.want_image and not snap.image_path and not snap.image_omitted:
+            if floors.screenshot_permitted(snap):
+                # A requested, PERMITTED capture came back with no image and no
+                # reason. The backends that know why stamp a specific code; this is
+                # the seam every backend passes, so the generic reason is filled in
+                # here and no backend can hand the model a permitted capture with
+                # no screenshot and no explanation. A withheld frame is left alone:
+                # the renderer announces the secure and truncated refusals from the
+                # flags, and the no-window refusal stays unannounced as before.
+                snap = replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
+        # The dashboard live view mirrors the spooled frame from here, once, for
+        # every backend; nothing captures a second time for it.
+        floors.emit_live_frame(snap)
         # Stamp the budget this walk actually used, so the drift-verification
         # re-walk can reproduce the SAME tree rather than the config default. See
         # ``Snapshot.walk_budget`` and :meth:`verify_fingerprint`.
@@ -299,14 +319,17 @@ class ComputerUseService:
         dispatch chokepoint, and the pointer-moving method has already cleared both
         of its permits there. This layer only forwards.
         """
+        if req.point is not None:
+            self._confine(app, (req.point,))
         return self._act(self.backend.click(app, rec, req))
 
     def drag(self, app: AppRef, req: DragRequest) -> str:
         """Drag between *req*'s two screen points inside *app*."""
+        self._confine(app, (req.start, req.end))
         return self._act(self.backend.drag(app, req))
 
     def type_text(self, app: AppRef, rec: "ElementRec | None", text: str) -> str:
-        """Type *text* into *rec*, or into whatever *app* has focused."""
+        """Type *text* into *rec* (``tools`` refuses an indexless call before this)."""
         return self._act(self.backend.type_text(app, rec, text))
 
     def press_key(self, app: AppRef, rec: "ElementRec | None", key: str) -> str:
@@ -330,6 +353,15 @@ class ComputerUseService:
         self.index.end_turn(session_key=session_key)
 
     # ── internals ──
+
+    def _confine(self, app: AppRef, points: "tuple[tuple[float, float], ...]") -> None:
+        """Pointer confinement for a backend without a native hit test (fail closed)."""
+        backend = self.backend
+        if backend.confines_points_natively:
+            return
+        refusal = floors.check_point_in_window(app, backend.window_bounds(app), points)
+        if refusal:
+            raise ComputerUseError(refusal)
 
     @staticmethod
     def _require_ok(result: DriverResult) -> None:
@@ -409,8 +441,16 @@ class ComputerUseService:
         except Exception:
             logger.debug("computer-use screenshot spool failed", exc_info=True)
             # Drop the bytes as well as the path: keeping them would make
-            # ``render`` report a size for an image that exists nowhere.
-            return replace(snap, image_jpeg=b"", image_width=0, image_height=0)
+            # ``render`` report a size for an image that exists nowhere. Stamp the
+            # reason, so the result says the capture failed instead of showing the
+            # tree with no image and no explanation.
+            return replace(
+                snap,
+                image_jpeg=b"",
+                image_width=0,
+                image_height=0,
+                image_omitted=OMITTED_CAPTURE_FAILED,
+            )
 
 
 def _shot_dir() -> str:

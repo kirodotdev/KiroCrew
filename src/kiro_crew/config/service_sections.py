@@ -12,7 +12,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from kiro_crew.config.fields import _meta, field_default
-from kiro_crew.monitoring.limits import DEFAULT_RUNTIME_CEILING_SECS, MAX_RUNTIME_CEILING_SECS
+from kiro_crew.monitoring.limits import (
+    DEFAULT_RUNTIME_CEILING_SECS,
+    MAX_BUDGET_NOTICE_PCT,
+    MAX_RUNTIME_CEILING_SECS,
+)
 from kiro_crew.work_vocab import (
     WORK_MAX_DEPTH_DEFAULT,
     WORK_MAX_DEPTH_MAX,
@@ -215,6 +219,37 @@ class MonitoringConfig:
             "retained USER_STOP outcome that refuses a re-arm, so moving such a "
             "session to the prompt loop needs its owner to clear that record in "
             "the dashboard's monitor popover first.",
+        ),
+    )
+
+    budget_notice_pct: int = field(
+        default=0,
+        metadata=_meta(
+            "Budget notice on a watch's wake (percent)",
+            "When a structured watch's wake arrives with this share or more of its agent "
+            "turns, tokens or runtime used, the wake carries one extra line stating the "
+            "used and the total of each bound, so the agent can ask for a larger budget "
+            "with monitor_update before the watch stops. 0 turns it off and the wake is "
+            "unchanged. Accepts 1 to 99; any other value reads as 0. Read on every wake, "
+            "so no restart is needed.",
+            min=0,
+            max=MAX_BUDGET_NOTICE_PCT,
+        ),
+    )
+
+    require_system_cli: bool = field(
+        default=False,
+        metadata=_meta(
+            "Monitors run only system-installed gh, glab and az",
+            "Which gh, glab and az the pull request and workflow-run monitors may "
+            "run with the owner's sign-in. Off, the default: the copy the gateway "
+            "user could run in a terminal, under the rule Issue Radar and the pull "
+            "request sidebar use, so a user-owned install (Homebrew, a package "
+            "manager's own bin directory) works. On: only a copy owned by root, "
+            "unwritable by this account through every parent, at a path with no "
+            "symbolic links. Set it with kirocrew "
+            "config set or config.json; KIROCREW_PROVIDER_BIN_STRICT=1 also turns "
+            "it on. Read on every probe, so no restart is needed.",
         ),
     )
 

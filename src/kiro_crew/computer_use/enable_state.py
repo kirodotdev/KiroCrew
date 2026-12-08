@@ -25,6 +25,7 @@ contract and the identical failure posture.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import logging
@@ -33,10 +34,14 @@ from typing import Any
 
 from kiro_crew.atomic_write import atomic_write, text_bytes
 from kiro_crew.computer_use.types import (
+    DRIVER_AUTO,
+    DRIVER_CHOICES,
     STATE_FILE_NAME,
+    STATE_KEY_DRIVER,
     STATE_KEY_ENABLED,
     PolicyConfig,
 )
+from kiro_crew.config import live as config_live
 from kiro_crew.config import loader as config_loader
 from kiro_crew.config import loosening_provenance
 from kiro_crew.user_json import loads_user_json
@@ -186,6 +191,18 @@ def locked_by_edition() -> bool:
     return scope_locked_by_edition(_GOVERNANCE_SCOPE)
 
 
+def driver_choice(state: "dict | None" = None) -> str:
+    """Which desktop driver the owner chose: ``auto``, ``native`` or ``upstream``.
+
+    Kept in the keystone (not ``config.json``) because ``upstream`` runs a
+    downloaded third-party binary, which is the owner's call, not the agent's. An
+    absent or unknown value reads as ``auto``, the per-platform default.
+    """
+    data = load_state() if state is None else state
+    value = data.get(STATE_KEY_DRIVER)
+    return value if value in DRIVER_CHOICES else DRIVER_AUTO
+
+
 def load_policy_config(state: "dict | None" = None) -> PolicyConfig:
     """Operator target policy (allow-list / extra denials) from the keystone.
 
@@ -201,7 +218,15 @@ def load_policy_config(state: "dict | None" = None) -> PolicyConfig:
     Note that an ABSENT ``allowed_apps`` is still the documented "no allow-list"
     case and is not an error.
     """
-    return PolicyConfig.from_state(load_state() if state is None else state)
+    keystone = PolicyConfig.from_state(load_state() if state is None else state)
+    return dataclasses.replace(keystone, bot_name=dashboard_bot_name())
+
+
+def dashboard_bot_name() -> str:
+    """The ``dashboard.bot_name`` in force, as the branding route serves it; ``""`` if unset."""
+    cfg = config_live.snapshot() or config_loader.KiroCrewConfig.load()
+    name = cfg.dashboard.bot_name
+    return name if isinstance(name, str) else ""
 
 
 def save_state(state: dict, *, resolving_pending: bool = False) -> None:

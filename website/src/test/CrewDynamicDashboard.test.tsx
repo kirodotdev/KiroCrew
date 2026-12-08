@@ -20,6 +20,7 @@ import CrewDynamicDashboard, {
   DASHBOARD_FALLBACK_REFETCH_MS,
   DATA_MESSAGE_TYPE,
   READY_MESSAGE_TYPE,
+  READY_TIMEOUT_MS,
 } from '../pages/members/CrewDynamicDashboard'
 
 /** A composed body carrying its read in the data island, as `compose_body` builds it. */
@@ -30,7 +31,9 @@ function withIsland(credits: number): string {
   )
 }
 import { handleDashboardMoved } from '../hooks/useWebSocket'
+import { focusEntry, frameInputs, hostInput } from '../hooks/useFrameLinkBridge'
 import { LANG_STORAGE_KEY } from '../i18n/detect'
+import { i18nT } from '../i18n/t'
 
 /**
  * Every srcdoc the component minted, newest LAST, and a url that CHANGES on each
@@ -388,6 +391,36 @@ describe('CrewDynamicDashboard', () => {
       expect(screen.queryByTestId('crew-dashboard-card-send-badge')).toBeNull()
     })
 
+    it('offers Refresh on a bot\'s live page, with when the bot last wrote it', async () => {
+      vi.spyOn(api, 'memberDashboard').mockResolvedValue(page({
+        rendered_html: '<script type="application/json" id="kirocrew-dashboard-data">{"written_at":{"summary":"2026-12-07T11:57:00+00:00"}}</script><p>hello</p>',
+      }))
+      const onSend = vi.fn().mockResolvedValue('sent')
+      renderWithProviders(
+        <CrewDynamicDashboard target={{ kind: 'member', slug: 'oncall', member: 'oncall' }} displayName="On Call" onAct={vi.fn()} onSend={onSend} />,
+      )
+      fireEvent.click(await screen.findByTestId('crew-dashboard-refresh'))
+      expect(onSend).toHaveBeenCalledWith(i18nT('pages.membersPage.dashboard_refresh_request'))
+      // The line sits above the page, and the button names it as its description.
+      const line = screen.getByTestId('crew-dashboard-updated').textContent ?? ''
+      expect(line).toMatch(/\S/)
+      expect(screen.getByTestId('crew-dashboard-refresh')).toHaveAccessibleDescription(line)
+    })
+
+    it('clears a refused send\'s notice when the next Refresh is sent', async () => {
+      vi.spyOn(api, 'memberDashboard').mockResolvedValue(page())
+      const onSend = vi.fn().mockResolvedValueOnce('refused').mockResolvedValueOnce('sent')
+      renderWithProviders(
+        <CrewDynamicDashboard target={{ kind: 'member', slug: 'oncall', member: 'oncall' }} displayName="On Call" onAct={vi.fn()} onSend={onSend} />,
+      )
+      fireEvent.click(await screen.findByTestId('crew-dashboard-refresh'))
+      expect(await screen.findByTestId('crew-dashboard-send-error')).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('crew-dashboard-refresh')).not.toHaveAttribute('aria-disabled'))
+      fireEvent.click(screen.getByTestId('crew-dashboard-refresh'))
+      await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2))
+      await waitFor(() => expect(screen.queryByTestId('crew-dashboard-send-error')).toBeNull())
+    })
+
     it('hides the one-click-send badge for good once dismissed, on every bot', async () => {
       localStorage.removeItem('mc-dashboard-card-send-badge-dismissed')
       onTestFinished(() => localStorage.removeItem('mc-dashboard-card-send-badge-dismissed'))
@@ -445,6 +478,70 @@ describe('CrewDynamicDashboard', () => {
     expect(mints[mints.length - 1]).toContain('kirocrew-dashboard:open')
     // The grant set is unchanged: the bridge is the way out, not a wider sandbox.
     expect(screen.getByTestId('crew-dashboard-iframe')).toHaveAttribute('sandbox', 'allow-scripts')
+  })
+
+  describe('a page\'s open message', () => {
+    const post = (frame: HTMLIFrameElement, url: string) =>
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { type: 'kirocrew-dashboard:open', url }, source: frame.contentWindow,
+      }))
+    const activation = (isActive: boolean) =>
+      Object.defineProperty(navigator, 'userActivation', { value: { isActive }, configurable: true })
+    // A click the dashboard can tie to the frame: focus came in from the dashboard
+    // and no input outside the frame is live (the bridge's `tiedToFrame`).
+    const tie = (frame: HTMLIFrameElement) => {
+      hostInput.lastAt = -Infinity
+      frameInputs.clear()
+      focusEntry.frame = frame
+      focusEntry.pointer = null
+      vi.spyOn(document, 'activeElement', 'get').mockReturnValue(frame)
+    }
+    afterEach(() => {
+      Reflect.deleteProperty(navigator, 'userActivation')
+      focusEntry.frame = null
+      vi.restoreAllMocks()
+    })
+
+    async function mountOpen(onOpenLink?: (url: string) => boolean) {
+      vi.spyOn(api, 'memberDashboard').mockResolvedValue(page())
+      renderWithProviders(
+        <CrewDynamicDashboard target={{ kind: 'member', slug: 'oncall', member: 'oncall' }} displayName="On Call" onOpenLink={onOpenLink} />,
+      )
+      return (await screen.findByTestId('crew-dashboard-iframe')) as HTMLIFrameElement
+    }
+
+    it('hands a link clicked in the page to the host\'s opener, resolved against the dashboard', async () => {
+      activation(true)
+      const onOpenLink = vi.fn(() => true)
+      const opened = vi.spyOn(window, 'open').mockReturnValue(null)
+      const frame = await mountOpen(onOpenLink)
+      tie(frame)
+      post(frame, '/artifacts/task-receipt')
+      expect(onOpenLink).toHaveBeenCalledWith(`${window.location.origin}/artifacts/task-receipt`)
+      expect(opened).not.toHaveBeenCalled()
+    })
+
+    it('opens nothing for a post with no click in the frame, or from another window', async () => {
+      const onOpenLink = vi.fn(() => true)
+      const frame = await mountOpen(onOpenLink)
+      activation(false)
+      tie(frame)
+      post(frame, '/artifacts/task-receipt')
+      activation(true)
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { type: 'kirocrew-dashboard:open', url: '/artifacts/task-receipt' }, source: window,
+      }))
+      expect(onOpenLink).not.toHaveBeenCalled()
+    })
+
+    it('opens outside the app when the host claims nothing', async () => {
+      activation(true)
+      const opened = vi.spyOn(window, 'open').mockReturnValue(null)
+      const frame = await mountOpen()
+      tie(frame)
+      post(frame, 'https://example.com/docs')
+      expect(opened).toHaveBeenCalledWith('https://example.com/docs', '_blank', 'noopener,noreferrer')
+    })
   })
 
   it('mounts the gateway-composed page and never the stored copy', async () => {
@@ -564,6 +661,55 @@ describe('CrewDynamicDashboard', () => {
     expect(mints.length).toBeGreaterThanOrEqual(minted)
     expect(mints.some((m) => m.includes('v2'))).toBe(true)
   }, 20000)
+
+  it('drops the kept-page band once a read names the page on screen again (#47940)', async () => {
+    // A rollback to the page on screen reads as that page's version, so nothing is on
+    // probation and the band has no newer page left to be about. A newer page that is
+    // still failing keeps it, and after the rollback the next newer page earns it again
+    // on its own lapse.
+    vi.spyOn(api, 'memberDashboard')
+      .mockResolvedValueOnce(page({ instance_version: 1 }))
+      .mockResolvedValueOnce(page({ instance_version: 2, rendered_html: '<!doctype html><p>v2</p>' }))
+      .mockResolvedValueOnce(page({ instance_version: 2, rendered_html: '<!doctype html><p>v2 again</p>' }))
+      .mockResolvedValueOnce(page({ instance_version: 1 }))
+      .mockResolvedValue(page({ instance_version: 3, rendered_html: '<!doctype html><p>v3</p>' }))
+    const { queryClient } = mount()
+    await screen.findByTestId('crew-dashboard-frame')
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    onTestFinished(() => { vi.useRealTimers() })
+    const band = () => screen.queryByTestId('crew-dashboard-kept-band')
+    const reread = () => act(async () => {
+      await queryClient.invalidateQueries({ queryKey: DASHBOARD_KEY })
+    })
+    // The read has landed once the off-screen frame holds the document minted from it.
+    const probing = (body: string) => waitFor(() => {
+      const at = mints.findIndex((m) => m.includes(body))
+      expect(at).toBeGreaterThanOrEqual(0)
+      expect(screen.getByTestId('crew-dashboard-probe').getAttribute('src')).toBe(`/sandbox-doc/${at}-0`)
+    })
+    const lapse = () => act(async () => {
+      await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS + 100)
+    })
+
+    await reread()
+    await probing('<p>v2</p>')
+    await lapse()
+    expect(band()).toBeInTheDocument()
+
+    await reread()
+    await probing('<p>v2 again</p>')
+    expect(band()).toBeInTheDocument()
+
+    await reread()
+    await waitFor(() => expect(band()).not.toBeInTheDocument())
+    expect(screen.queryByTestId('crew-dashboard-probe')).not.toBeInTheDocument()
+
+    await reread()
+    await probing('<p>v3</p>')
+    expect(band()).not.toBeInTheDocument()
+    await lapse()
+    expect(band()).toBeInTheDocument()
+  })
 
   it('says the read failed, with a way to try again', async () => {
     vi.spyOn(api, 'memberDashboard').mockRejectedValue(new Error('gateway hiccup'))

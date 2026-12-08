@@ -7,8 +7,11 @@ Pinned:
   names that run's commit, holds every table and is fresh.
 * FAIL CLOSED -- every other answer is verdict `full` with the reason, in at
   most three requests, none repeated, and the token goes to the API alone.
-* SHADOW -- the steps run on pull requests only, come last, set no output,
-  cannot fail the job, and write a verdict the miss ledger reads.
+* SHADOW -- the steps run on pull requests only, come after every step that
+  sets an output but the test-selection one, set no output, cannot fail the
+  job, and write a verdict the miss ledger reads. Only that step reads the
+  upload's outcome, and only Backend Tests reads the verdict, both while the
+  TEST_SELECTION variable is `enforce` (test/test_ci_test_selection_enforce.py).
 """
 
 from __future__ import annotations
@@ -315,12 +318,15 @@ def test_no_request_is_made_without_a_repository_and_no_scoring_without_time(
         assert verdict["verdict"] == "full" and "GITHUB_REPOSITORY" in verdict["reason"]
     assert api.sent == []
     # The fetch used the step's time: what is left is below the scorer's least.
-    ticks = iter([0.0, step.BUDGET_SECS - step.MIN_SCORE_SECS + 1])
+    late = step.BUDGET_SECS - step.MIN_SCORE_SECS + 1
+    ticks = iter([0.0, late, late])
     verdict = _score(repo, tmp_path, api, clock=lambda: next(ticks))
     assert verdict["verdict"] == "full" and "were left to score in" in verdict["reason"]
+    # What the fetch took is in the verdict, and nothing else is: the diff was not scored.
+    assert verdict["timings"] == {"fetch": late}
     # The scorer gets what is left, never the whole budget again.
     seen: list[float] = []
-    ticks = iter([0.0, 20.0])
+    ticks = iter([0.0, 20.0, 20.0])
     real = cts.run
 
     def run(args: Any) -> dict[str, Any]:
@@ -328,8 +334,11 @@ def test_no_request_is_made_without_a_repository_and_no_scoring_without_time(
         return real(args)
 
     monkeypatch.setattr(step.selection, "run", run)
-    _score(repo, tmp_path, Api(_archive(_bundle(repo))), clock=lambda: next(ticks))
+    verdict = _score(repo, tmp_path, Api(_archive(_bundle(repo))), clock=lambda: next(ticks))
     assert seen == [step.BUDGET_SECS - 20.0]
+    # The step's fetch time leads the scorer's own timings, which are kept as the scorer wrote them.
+    assert set(verdict["timings"]) == {*step.TIMED, "modified_py"}
+    assert verdict["timings"]["fetch"] == 20.0
 
 
 def test_main_writes_what_the_ledger_reads_and_never_fails(
@@ -355,12 +364,21 @@ def test_main_writes_what_the_ledger_reads_and_never_fails(
     verdict = json.loads(written.read_text(encoding="utf-8"))
     for part in ("verdict `select`", "reason: None", "bundle 5.0 h old"):
         assert part in line
+    # The line ends with the verdict's own timings, in the order the step names them, and the count.
+    timings = verdict["timings"]
+    assert set(step.TIMED) | {"modified_py"} == set(timings)
+    took = ", ".join(f"{name} {timings[name]:.1f} s" for name in step.TIMED)
+    assert line.rstrip().endswith(f"Took: {took}; {timings['modified_py']} modified .py files.")
+    assert timings["modified_py"] == 1
     assert f"{verdict['would_run_share']:.1%}" in line
     # With no bundle the line says so, and the verdict is still the ledger's to read.
     api.runs = (500, {}, b"")
     assert step.main(env, repo, api) == 0
     assert "verdict `full`" in summary.read_text(encoding="utf-8").splitlines()[-1]
     assert "no bundle" in summary.read_text(encoding="utf-8").splitlines()[-1]
+    # A diff that was not scored names the fetch alone.
+    last = summary.read_text(encoding="utf-8").splitlines()[-1]
+    assert re.search(r"Took: fetch \d+\.\d s\.$", last), last
     # A long reason is cut in the line, never in the file.
     long = cts.unscored({}, "x" * (step.SUMMARY_REASON_CHARS + 50))
     assert "x" * step.SUMMARY_REASON_CHARS + "," in step.summary_line(long, None)
@@ -436,6 +454,26 @@ def test_the_archive_redirect_is_followed_without_the_token() -> None:
         step.http_get(f"http://127.0.0.1:{front.server_port}/zip", TOKEN)
 
 
+def test_an_archive_damaged_anywhere_is_its_member_or_no_bundle() -> None:
+    body = b"bundle " * 200
+    held = io.BytesIO()
+    with zipfile.ZipFile(held, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(step.MEMBER, body)
+    sound = held.getvalue()
+    damaged = [sound[:at] + bytes([sound[at] ^ 0xFF]) + sound[at + 1 :] for at in range(len(sound))]
+    damaged += [sound[:size] for size in range(len(sound))]
+    said = set()
+    for archive in damaged:
+        # One changed byte or a cut-short archive gives the member as uploaded or
+        # `NoBundle`; nothing else escapes to the caller.
+        try:
+            assert step.member(archive) == body
+        except step.NoBundle as error:
+            said.add(str(error))
+    # Among them, compressed data that does not inflate (`zlib.error`).
+    assert "unreadable archive: error" in said
+
+
 # -- the workflow wiring ----------------------------------------------------
 
 
@@ -459,19 +497,31 @@ def test_the_shadow_steps_cannot_change_the_job_or_any_other() -> None:
     # and unable to fail the job. A job's outputs are published when it ends, so
     # the time these steps take is added to every job that waits on this one:
     # the bounds below are that cost.
-    last_with_an_id = max(i for i, s in enumerate(steps) if "id" in s)
-    assert last_with_an_id < steps.index(score) < steps.index(upload)
+    (enforce,) = [s for s in steps if s.get("id") == "selection"]
+    last_with_an_id = max(
+        i for i, s in enumerate(steps) if "id" in s and s not in (upload, enforce)
+    )
+    assert last_with_an_id < steps.index(score) < steps.index(upload) < steps.index(enforce)
     for shadow in (score, upload):
         assert shadow["if"] == "github.event_name == 'pull_request'"
         assert shadow["continue-on-error"] is True
-        # No id: no output expression, here or in another job, can name the step.
-        assert "id" not in shadow
         assert "secrets." not in json.dumps(shadow)
+    # The scorer has no id: no output expression, here or in another job, can
+    # name it. The upload's id is read by the test-selection step alone.
+    assert "id" not in score
+    assert [s for s in steps if "steps.verdict-upload" in json.dumps(s)] == [enforce]
+    assert "verdict-upload" not in json.dumps(changes["outputs"])
     ids = {s["id"] for s in steps if "id" in s}
     for name, value in changes["outputs"].items():
         assert value.split(".")[1] in ids, name
+    readers = {"Download the test-selection verdict", "Select test scope"}
     for name, job in ci["jobs"].items():
-        if name != "changes":
+        if name == "backend-test":
+            named = {s.get("name") for s in job["steps"] if "test-selection" in json.dumps(s)}
+            assert named == readers
+            outside = {key: value for key, value in job.items() if key != "steps"}
+            assert "test-selection" not in json.dumps(outside)
+        elif name != "changes":
             assert "test-selection" not in json.dumps(job), name
     # The script bounds itself well inside the step's timeout, which is seconds of the job's.
     assert step.BUDGET_SECS + step.REQUEST_TIMEOUT <= score["timeout-minutes"] * 60

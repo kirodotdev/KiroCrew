@@ -179,22 +179,27 @@ def _source_rows(store, uri_filter: str | None) -> list:
     and the LEFT JOIN aggregates over ``items``, which grows without bound.
     The caller dispatches this to a worker thread; ``store.db`` is
     thread-local, so the thread gets its own connection.
+
+    ``item_count`` is the distinct items a source holds, owned or through a
+    ``source_locations`` row (a duplicate collapse leaves the source a location
+    of the surviving copy): the union ``source_counts`` and the items list use,
+    with no status filter, so an item held both ways counts once.
     """
+    head = (
+        "SELECT s.*, COALESCE(c.cnt, 0) AS item_count FROM sources s "
+        "LEFT JOIN (SELECT sid, COUNT(*) AS cnt FROM ("
+        "SELECT source_id AS sid, id AS item_id FROM items WHERE source_id IS NOT NULL "
+        "UNION SELECT sl.source_id, sl.item_id FROM source_locations sl "
+        "JOIN items i ON i.id = sl.item_id) GROUP BY sid) c ON s.id = c.sid "
+    )
     if uri_filter:
         resolved_filter = (
             str(Path(uri_filter).resolve()) if uri_filter.startswith("/") else uri_filter
         )
         return store.db.execute(
-            "SELECT s.*, COALESCE(c.cnt, 0) AS item_count "
-            "FROM sources s LEFT JOIN (SELECT source_id, COUNT(*) AS cnt FROM items GROUP BY source_id) c "
-            "ON s.id = c.source_id WHERE s.uri = ? ORDER BY s.updated_at DESC",
-            (resolved_filter,),
+            head + "WHERE s.uri = ? ORDER BY s.updated_at DESC", (resolved_filter,)
         ).fetchall()
-    return store.db.execute(
-        "SELECT s.*, COALESCE(c.cnt, 0) AS item_count "
-        "FROM sources s LEFT JOIN (SELECT source_id, COUNT(*) AS cnt FROM items GROUP BY source_id) c "
-        "ON s.id = c.source_id ORDER BY s.updated_at DESC"
-    ).fetchall()
+    return store.db.execute(head + "ORDER BY s.updated_at DESC").fetchall()
 
 
 def _mark_bedrock_searchable(sources: list[dict]) -> None:
@@ -866,10 +871,10 @@ async def add_source(request: web.Request) -> web.Response:
                     uri,
                     spelling,
                 )
-                # The row's id under "id" too, the key every caller reads: the
-                # md-notebook app confirms the id it gets back, as it does for a
-                # 409, and the Knowledge tab's add form names the row it holds
-                # under that id.
+                # The row's id under "id" too, the key every caller reads: an
+                # app that registers a folder (Notes does) confirms the id it gets
+                # back, as it does for a 409, and the Knowledge tab's add form
+                # names the row it holds under that id.
                 return web.json_response(
                     {
                         "id": same["id"],
@@ -886,10 +891,11 @@ async def add_source(request: web.Request) -> web.Response:
     # source "Bedrock KB <kb id>" instead. Cutting it here keeps the stored name
     # the one every result names. Every other type stores the name as sent:
     # its readers (the Markdown panel's file basename, the Knowledge tab's
-    # typed name or folder path, md-notebook's vault name) can send longer
-    # names, and a cut or a refusal would change what they get back. The
-    # bedrock_kb name is redacted whole before the cut: a credential clipped
-    # at the cap leaves a fragment no redactor recognizes later.
+    # typed name or folder path, an app's own label such as a Notes vault's
+    # name) can send longer names, and a cut or a refusal would change what
+    # they get back. The bedrock_kb name is redacted whole before the cut: a
+    # credential clipped at the cap leaves a fragment no redactor recognizes
+    # later.
     stored_name = name or uri
     if source_type == "bedrock_kb":
         from kiro_crew.platform import redact_via_context

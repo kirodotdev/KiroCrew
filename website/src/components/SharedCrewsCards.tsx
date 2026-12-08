@@ -22,10 +22,11 @@ import { useInRouterContext } from 'react-router-dom'
 import { ArrowRight, ExternalLink, Users } from 'lucide-react'
 import type { RelayCrewEntry } from '../api/client'
 import {
-  clearRelayCrewsUnseen, isRelayCrewOnline, isSignedOutRefusal, openRelayCrewTab, recordRelayCrewsSeen, relayCrewStatusText, relayRefusalText, useRelayViewerCrews,
-  RELAY_DOMAIN_SETTING,
+  clearRelayCrewsUnseen, isRelayCrewOnline, isSignedOutRefusal, noteRelayCrewsWatched, openRelayCrewTab, recordRelayCrewsSeen, relayCrewStatusText, relayRefusalText,
+  useRelayViewerCrews, RELAY_DOMAIN_SETTING,
 } from '../hooks/useRelayViewerCrews'
 import { useAppDispatch } from '../store'
+import { isEmbeddedPane } from '../lib/embedded'
 import { relayPaneBridge } from '../lib/relayCrewPanes'
 import { Card, PanelSectionHeader } from './ui'
 import ErrorNotice from './ErrorNotice'
@@ -117,7 +118,8 @@ function SharedCrewRow({ crew, refusal, onOpen }: {
 
 export default function SharedCrewsCards() {
   const { t } = useTranslation()
-  const { hidden, crews, account, failed, offDomain } = useRelayViewerCrews()
+  // An embedded pane shows no list, so it reads none, like the list's other mounts.
+  const { hidden, crews, account, failed, offDomain } = useRelayViewerCrews(!isEmbeddedPane())
   // Which account the list was read for: said here, not in the Crew switcher,
   // whose Remote Crews group lists every remote Crew. Left out for an account
   // with no label; no e-mail, the gateway sends none.
@@ -131,6 +133,7 @@ export default function SharedCrewsCards() {
       return rest
     })
     const name = crews.find(c => c.endpointId === endpointId)?.name ?? ''
+    noteRelayCrewsWatched(queryClient)
     void openRelayCrewTab(endpointId, name, dispatch).then(res => {
       if (!res.ok) {
         setRefusals(prev => ({ ...prev, [endpointId]: { text: relayRefusalText(res.error), code: res.error } }))

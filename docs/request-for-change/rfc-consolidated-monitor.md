@@ -168,7 +168,7 @@ This builds on [#8936](https://github.com/kirodotdev/KiroCrew/pull/8936), which 
 
 Sequencing constraint: the surface ships in the same step as batching, never later. A step that makes watches invisible while they run is not acceptable even briefly.
 
-Named deviation, approved by the [maintainer ruling](https://github.com/kirodotdev/KiroCrew/issues/40070#issuecomment-7135711606) behind the decision [a pull-request watch can also wake on a few other pull requests](../decisions/2026-11-24-a-pull-request-watch-also-wakes-on-a-few-other-pull-requests.md): the dashboard monitor row does not draw a watch's `also_wake_on` extras in their first version. The watch itself stays on its row; its extras are listed by `monitor_inspect` and `/api/monitors`; a dashboard restart drops them. Drawing them on the row is the follow-up.
+Named deviation, approved by the [maintainer ruling](https://github.com/kirodotdev/KiroCrew/issues/40070#issuecomment-7135711606) behind the decision [a pull-request watch can also wake on a few other pull requests](../decisions/2026-11-24-a-pull-request-watch-also-wakes-on-a-few-other-pull-requests.md): its drawing half is closed, because the chat composer's monitor popover lists a watch's `also_wake_on` extras with their state, as `monitor_inspect` and `/api/monitors` do. A dashboard restart still drops them, and the popover now says so on a stopped watch.
 
 ## Three gaps neither side closes today
 

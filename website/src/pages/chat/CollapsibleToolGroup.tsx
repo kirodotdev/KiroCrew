@@ -130,6 +130,8 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
   const [expanded, setExpanded] = useRowDisclosure(disclosureKey, restingExpanded)
   const userToggled = useRef(false)
   const buttonsRef = useRef<HTMLDivElement | null>(null)
+  // The approval on screen now; a press that settles for another one is stale.
+  const shownApprovalId = useRef(permissionMeta?.approval_id)
   const [submitting, setSubmitting] = useState(false)
   const [localResolved, setLocalResolved] = useState<string | null>(null)
   const [failure, setFailure] = useState<{ terminal: boolean; message: string; attempted: string } | null>(null)
@@ -151,6 +153,7 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
   // Reset approval state when permission props change (new approval arrives),
   // including a new approval at the same count: a gone one must not hide it.
   useEffect(() => {
+    shownApprovalId.current = permissionMeta?.approval_id
     setLocalResolved(null)
     setSubmitting(false)
     setFailure(null)
@@ -208,8 +211,14 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
   // When more than one approval is pending in this group AND the host supplied a
   // batch resolver, one click applies the decision to every pending call (Req 4.1-4.4);
   // otherwise the id-scoped single-approval path is used unchanged.
+  // A first-use AWS card is never approved in a batch, whose rows show two lines of each input.
   const isBatch = !!onApproveBatch && !!pendingPermCount && pendingPermCount > 1
+    && !permissionMetas?.some(m => m.aws_first_use === '1')
+  // A security-rule override card takes only its own allow choices or a
+  // rejection, and this row offers no allow choice: it keeps Reject alone.
+  const overrideCard = !isBatch && !!permissionMeta?.deny_override_rule
   const submitDecision = (decision: string) => {
+    const askedFor = permissionMeta?.approval_id
     setFailure(null)
     setSubmitting(true)
     setLocalResolved(decision)
@@ -223,6 +232,9 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
         // Intentional error diagnostic: surfaces a failed approval round-trip.
         // eslint-disable-next-line no-console
         console.error('Approval failed:', err)
+        // Another approval has taken this one's place: the refusal is about the
+        // first, and the reset above already cleared its press.
+        if (shownApprovalId.current !== askedFor) return
         setLocalResolved(null)
         setSubmitting(false)
         const refusal = err instanceof ApiError ? err : null
@@ -317,8 +329,8 @@ const CollapsibleToolGroup = memo(function CollapsibleToolGroup({ count, reasoni
       )}
       {needsAttention && (onApprove || onApproveBatch) && !failure?.terminal && (
         <div ref={buttonsRef} className="mt-1 ml-4 pl-3 flex gap-2 flex-wrap">
-          <button disabled={submitting} className="px-3 py-1 rounded-md border border-border bg-transparent text-muted text-[13px] leading-5 cursor-pointer font-body hover:text-text hover:border-border-strong hover:bg-bg-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed" onClick={e => { e.stopPropagation(); submitDecision('approved') }}><CheckCircle className="lucide-inline" /> {isBatch ? i18nT('pages.chat.collapsibleToolGroup.approve_all', { count: pendingPermCount }) : i18nT('pages.chat.collapsibleToolGroup.approve')}</button>
-          {canTrust && !isBatch && <button disabled={submitting} className="px-3 py-1 rounded-md border border-border bg-transparent text-muted text-[13px] leading-5 cursor-pointer font-body hover:text-text hover:border-border-strong hover:bg-bg-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed" onClick={e => { e.stopPropagation(); submitDecision('trust') }}><Handshake className="lucide-inline" /> {i18nT('pages.chat.collapsibleToolGroup.trust')}</button>}
+          {!overrideCard && <button disabled={submitting} className="px-3 py-1 rounded-md border border-border bg-transparent text-muted text-[13px] leading-5 cursor-pointer font-body hover:text-text hover:border-border-strong hover:bg-bg-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed" onClick={e => { e.stopPropagation(); submitDecision('approved') }}><CheckCircle className="lucide-inline" /> {isBatch ? i18nT('pages.chat.collapsibleToolGroup.approve_all', { count: pendingPermCount }) : i18nT('pages.chat.collapsibleToolGroup.approve')}</button>}
+          {canTrust && !isBatch && !overrideCard && <button disabled={submitting} className="px-3 py-1 rounded-md border border-border bg-transparent text-muted text-[13px] leading-5 cursor-pointer font-body hover:text-text hover:border-border-strong hover:bg-bg-hover transition-all disabled:opacity-50 disabled:cursor-not-allowed" onClick={e => { e.stopPropagation(); submitDecision('trust') }}><Handshake className="lucide-inline" /> {i18nT('pages.chat.collapsibleToolGroup.trust')}</button>}
           <button disabled={submitting} className="px-3 py-1 rounded-md border border-border bg-transparent text-muted text-[13px] leading-5 cursor-pointer font-body hover:text-danger hover:border-danger transition-all disabled:opacity-50 disabled:cursor-not-allowed" onClick={e => { e.stopPropagation(); submitDecision('rejected') }}><Ban className="lucide-inline" /> {isBatch ? i18nT('pages.chat.collapsibleToolGroup.reject_all', { count: pendingPermCount }) : i18nT('pages.chat.collapsibleToolGroup.reject')}</button>
         </div>
       )}

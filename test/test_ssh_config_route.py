@@ -414,12 +414,14 @@ def test_an_include_inside_a_block_is_inlined_into_that_block(config_dir, ssh_g,
 def test_the_stock_red_hat_system_config_does_not_refuse(config_dir, ssh_g):
     system = config_dir.parent / "system"
     (system / "ssh_config.d").mkdir()
+    # The stock lines name /etc/ssh unquoted; moved under tmp_path, each path is
+    # double-quoted, because ssh_config ends an unquoted value at the first space.
     (system / "ssh_config").write_text(
-        "Include /etc/ssh/ssh_config.d/*.conf\n".replace("/etc/ssh", str(system))
+        'Include "/etc/ssh/ssh_config.d/*.conf"\n'.replace("/etc/ssh", str(system))
     )
     (system / "crypto.config").write_text("Ciphers aes256-gcm@openssh.com\nMACs hmac-sha2-256\n")
     (system / "ssh_config.d" / "50-redhat.conf").write_text(
-        f"Match final all\n\tInclude {system / 'crypto.config'}\n"
+        f"Match final all\n\tInclude \"{system / 'crypto.config'}\"\n"
         "\tGSSAPIAuthentication yes\n\tForwardX11Trusted yes\n"
     )
     ssh_g.stdout = _effective(proxyjump="jump.example")
@@ -529,7 +531,7 @@ def test_an_include_the_sandbox_hides_never_reaches_a_snapshot(config_dir, ssh_g
     secret = config_dir.parent / "crew" / ".env"
     secret.parent.mkdir()
     secret.write_text(f"Host *\n  User {SECRET}\n")
-    (config_dir / "config").write_text(f"Include {secret}\n")
+    (config_dir / "config").write_text(f'Include "{secret}"\n')
     ssh_g.hidden = {str(secret): how}
     ssh_g.stdout = _effective()
     assert ssh_config_route.route_is_not_self(HOST) is False
@@ -541,7 +543,7 @@ def test_an_include_glob_lists_only_what_the_sandbox_shows(config_dir, ssh_g):
     masked = config_dir.parent / "masked"
     masked.mkdir()
     (masked / "a.conf").write_text(f"Host *\n  User {SECRET}\n")
-    (config_dir / "config").write_text(f"Include {masked}/*\nHost a.example\n  User u\n")
+    (config_dir / "config").write_text(f'Include "{masked}/*"\nHost a.example\n  User u\n')
     # The whole tree is hidden: inside the sandbox the glob matches nothing.
     ssh_g.hidden = {str(masked): "missing"}
     ssh_g.stdout = _effective()
@@ -584,6 +586,8 @@ def test_each_form_uses_the_live_address_guard(
 ):
     if reason == "unpublished":
         monkeypatch.setattr(argv_floor_hosts, "_NETLINK_ADDRS_PUBLISHED", False)
+        # No worker to wait for: a neighbour's resolver thread must not open a wait.
+        monkeypatch.setattr(argv_floor_hosts, "_OWN_HOST_RESOLVE_IN_FLIGHT", False)
     elif reason == "kernel-own":
         monkeypatch.setattr(argv_floor_hosts, "_kernel_says_own_address", lambda *_a: True)
     elif reason == "host-block":

@@ -23,9 +23,9 @@ from aiohttp import web
 from kiro_crew import beacon
 from kiro_crew.config import session_environments as _session_environments
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.config.sections import merge_strands_env_patch
+from kiro_crew.config.sections import DASHBOARD_KEYED_ENV_MAPS, merge_env_patch
 from kiro_crew.config.sections_tailnet import TAILNET_OPENING_PATHS
-from kiro_crew.config.superseded_defaults import ack_explicit_write
+from kiro_crew.config.superseded_defaults import ack_explicit_write_tree
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.config_all_settings import generic_value_error
@@ -79,15 +79,18 @@ _MOVED_CONFIG_FIELDS: dict[str, str] = {
 def _acp_backend_sandbox_refusal(stored: str) -> str:
     """The launch's refusal of the harness *stored* names, or ``""`` (blocking).
 
-    ``tool_gate.sandbox_floor_refusal`` at the configured tier, the predicate a
-    session start runs. Runs in a worker thread: it can probe for a sandbox backend.
+    ``tool_gate.sandbox_floor_refusal`` at the tier a session of that harness starts
+    at, the predicate a session start runs. Runs in a worker thread: it can probe for
+    a sandbox backend.
     """
-    from kiro_crew import sandbox
     from kiro_crew.agent_sdk.backends import backend_from_stored
-    from kiro_crew.agent_sdk.tool_gate import sandbox_floor_refusal
+    from kiro_crew.agent_sdk.tool_gate import (
+        configured_harness_sandbox_mode,
+        sandbox_floor_refusal,
+    )
 
     backend = str(backend_from_stored(stored))
-    return sandbox_floor_refusal(backend, sandbox.configured_sandbox_mode())
+    return sandbox_floor_refusal(backend, configured_harness_sandbox_mode(backend))
 
 
 def _beacon_governance_pinned_off() -> bool:
@@ -383,11 +386,11 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
     # ``unset`` removes the stored value so the field reads its default again,
     # including a later release's default. Only a schema-derived rule allows it: a
     # curated key may carry guards (an enable refused under policy) that a removal
-    # would step around.
+    # would step around, unless its entry says ``resettable``.
     unset = body.get("unset", False)
     if not isinstance(unset, bool):
         return _deny("unset must be a boolean")
-    if unset and (if_unset or not spec.get("generic")):
+    if unset and (if_unset or not (spec.get("generic") or spec.get("resettable"))):
         return _deny(f"unset is not allowed for {path_key}", path_key)
     if spec.get("generic") and not unset:
         reason = await asyncio.to_thread(generic_value_error, path_key, value)
@@ -603,8 +606,9 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
 
     # A harness every session start refuses on this host (an enforced harness whose
     # credential mask cannot apply here) is refused with the launch's own sentence,
-    # so a save cannot store a choice that fails only at the next session.
-    if path_key == "agent.acp_backend" and value:
+    # so a save cannot store a choice that fails only at the next session (or, for
+    # the extraction harness, at every extraction worker's start).
+    if path_key in ("agent.acp_backend", "knowledge.extraction_backend") and value:
         refusal = await asyncio.to_thread(_acp_backend_sandbox_refusal, value)
         if refusal:
             _log_sel("denied", f"{path_key}={value}")
@@ -711,18 +715,18 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
     # switch and the trust settings give an overlay-owned key. A whole-section
     # (object) value is left alone: the overlay merges INTO it key by key, so the
     # keys it does not name still take effect.
-    # The Strands provider map is a keyed change (see
-    # ``validate_strands_env_patch``), so the overlay question is asked per key it
-    # names: a reference config.local.json supplies would win over the base file
-    # and keep pointing at whatever the change removed or replaced.
-    if path_key == "agent.strands_env" and isinstance(value, dict):
+    # A harness env map is a keyed change (see ``_validate_env_patch``), so the
+    # overlay question is asked per key it names: a reference config.local.json
+    # supplies would win over the base file and keep pointing at whatever the
+    # change removed or replaced.
+    if path_key in DASHBOARD_KEYED_ENV_MAPS and isinstance(value, dict):
         for env_name in value:
-            if await asyncio.to_thread(overlay_pins, "agent", "strands_env", env_name):
+            if await asyncio.to_thread(overlay_pins, *path_key.split("."), env_name):
                 _log_sel("denied", f"{path_key}.{env_name}=overlay_owned")
                 return web.json_response(
                     {
                         "error": (
-                            f"agent.strands_env entry {env_name!r} is set in "
+                            f"{path_key} entry {env_name!r} is set in "
                             "config.local.json, which overrides this setting. Change "
                             "or remove it there."
                         ),
@@ -801,9 +805,9 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
                 _check_default_profile_is_saved(
                     {**section, parts[-1]: value}, section.get("default_profile")
                 )
-            if path_key == "agent.strands_env":
+            if path_key in DASHBOARD_KEYED_ENV_MAPS:
                 # A keyed change, merged under the lock with the map saved now.
-                stored = merge_strands_env_patch(section.get(parts[-1]), value)
+                stored = merge_env_patch(section.get(parts[-1]), value)
             if path_key == "dashboard.update_nudge":
                 # This host's clock beside the browser's ``snoozed_until``: the
                 # unattended-apply hold counts from it (update_deferral.py).
@@ -830,8 +834,9 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
             # (a 7200 turn limit) is an explicit choice. Ack it here, under the
             # config lock and before the write, so the reload this write triggers
             # does not adopt it away. A failed ack raises OSError and aborts the
-            # write, rather than saving a value the next load would delete.
-            ack_explicit_write(path_key, value)
+            # write, rather than saving a value the next load would delete. A whole
+            # section acks each key in it (``memory`` carries ``memory.index.mode``).
+            ack_explicit_write_tree(path_key, value)
             return data
 
         try:

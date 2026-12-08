@@ -478,6 +478,19 @@ describe('BrowserPanel - sign-in for Kiro’s Chromium', () => {
     expect(await screen.findByText('The sign-in from Acme SSO has run out. Renew it there.')).toBeTruthy()
   })
 
+  it('an apply that set no cookie leaves the row with no status line; a count above zero keeps one', async () => {
+    mocked.getBrowserStatus.mockResolvedValue(status({ credentials: cred({ applied: 0 }) }))
+    const none = renderWithProviders(<BrowserPanel />)
+    const bare = await screen.findByRole('switch', { name: 'Use Acme SSO sign-in' })
+    expect(bare).toHaveAttribute('aria-checked', 'true')
+    expect(bare).not.toHaveAttribute('aria-describedby')
+    none.unmount()
+    mocked.getBrowserStatus.mockResolvedValue(status({ credentials: cred({ applied: 2 }) }))
+    renderWithProviders(<BrowserPanel />)
+    const counted = await screen.findByRole('switch', { name: 'Use Acme SSO sign-in' })
+    expect(counted).toHaveAttribute('aria-describedby')
+  })
+
   it('an unset switch reads the edition default the status reports', async () => {
     mocked.kirocrewConfig.mockResolvedValue(config({ browser: { choice: 'auto', credentials: { enabled: null, domains: [] } } }))
     mocked.getBrowserStatus.mockResolvedValue(status({ credentials: cred({ enabled: true, state: 'pending' }) }))

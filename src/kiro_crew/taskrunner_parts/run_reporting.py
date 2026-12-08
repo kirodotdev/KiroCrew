@@ -20,8 +20,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.memory_sections import lesson_extraction_enabled
+from kiro_crew.context_assembly import inclusion
 from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.learn import Lesson
 from kiro_crew.llm_helpers import stream_and_collect_json
@@ -69,6 +71,13 @@ async def decompose_recording_refusal(
     its stack trace to DEBUG. A plain function rather than a ``TaskRunner`` member: the
     runner's member set is frozen.
     """
+    # The planning and replan turns get the run's memory scope, like its steps. Named
+    # only when it is not the default, so a full-memory run calls exactly as before.
+    groups, shadow = inclusion.run_scope(run.include_memory, run.memory_default)
+    if groups is not None:
+        kwargs.setdefault("context_groups", groups)
+    if shadow:
+        kwargs.setdefault("memory_shadow", shadow)
     try:
         return await runner._decompose(*args, **kwargs)
     except (SandboxCeilingUnsealable, SandboxUnavailableError) as exc:
@@ -131,6 +140,11 @@ def _log_task(self: TaskRunner, history_key: str, run: Project, task: Task) -> N
     loop.run_in_executor(None, _do).add_done_callback(_report)
 
 
+def _log_refused_lesson(task_index: int, reason: str | None) -> None:
+    """One line naming why a store refused a task's lesson; never the rule text."""
+    logger.info("Lesson from task %d refused: %s", task_index, reason or "refused")
+
+
 async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = None) -> None:
     # Global persistence switch (memory.persistence_enabled), plus
     # memory.writes_enabled and memory.lesson_extraction_enabled:
@@ -160,6 +174,8 @@ async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = No
             if run is not None:
                 await self._bind_run_execution(run, runtime_key)
             private_vectors = await context.ensure_store(private_store)
+        from kiro_crew.constants import MAX_SHORT_STRING
+
         prompt = (
             "A task failed after multiple attempts.\n\n"
             f'Task: "{task.title}"\n'
@@ -168,6 +184,8 @@ async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = No
             '{"rule": "what to always do", '
             '"negative": "what to never do", '
             '"category": "tool"}\n\n'
+            f'"rule" and "negative" are each at most {MAX_SHORT_STRING} characters: '
+            "a longer lesson is refused whole, so state it briefly.\n\n"
             "Respond with ONLY valid JSON."
         )
         agent = run.agent if run else ""
@@ -210,6 +228,7 @@ async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = No
                 private_vectors.write_lesson, rule, category, negative, "task_runner"
             )
             if write_result.outcome.value == "refused":
+                _log_refused_lesson(task.index, write_result.reason)
                 return
         elif self._consolidator and self._consolidator._vector_store:
             # write_lesson embeds via blocking urllib (Ollama); offload to
@@ -223,6 +242,7 @@ async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = No
                 "task_runner",
             )
             if write_result.outcome.value == "refused":
+                _log_refused_lesson(task.index, write_result.reason)
                 return
         else:
             if lesson_store is None:
@@ -243,6 +263,7 @@ async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = No
                 ),
             )
             if outcome == "refused":
+                _log_refused_lesson(task.index, None)
                 return
         logger.info("Lesson extracted from task %d: %s", task.index, rule)
         if run:
@@ -274,8 +295,12 @@ async def _call_llm_for_lesson(
         # the JSON text is left as it is, so the refusal lives in its SEL row.
         from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
 
+        # The agent spec's own PreToolUse hooks first, as on a step's turn.
         return await stream_and_collect_json(
-            client, prompt, on_event=person_only_directive_refuser(session_key, [])
+            client,
+            prompt,
+            on_event=person_only_directive_refuser(session_key, []),
+            spec_hooks=SessionSpecGate(client, session_key),
         )
     except Exception:
         logger.debug("LLM lesson extraction call failed", exc_info=True)

@@ -419,8 +419,13 @@ def test_a_real_pause_past_the_backstop_still_ends_it_with_a_dump(tmp_path: Path
 
     Every thread wakes at once then, and the alarm's GIL-free dump can walk a
     frame that a waking thread is changing, so the child may die by
-    ``SIGSEGV`` part way through the dump instead of by ``SIGALRM`` after it.
-    Either way the process ends, which is what this pins."""
-    line, status, _dump = _run_paused(tmp_path, _REAL_LONG_PAUSE)
+    ``SIGSEGV`` or ``SIGBUS`` (the same bad read, reported by another signal)
+    part way through the dump instead of by ``SIGALRM`` after it.
+    faulthandler writes a thread's header before it reads that thread's
+    frames, so all three statuses count only with a ``Thread 0x`` or
+    ``Current thread 0x`` header in the file: the backstop's dump started."""
+    line, status, dump = _run_paused(tmp_path, _REAL_LONG_PAUSE)
     assert line == ""
-    assert status in (-signal.SIGALRM, -signal.SIGSEGV)
+    assert status in (-signal.SIGALRM, -signal.SIGSEGV, -signal.SIGBUS)
+    text = dump.read_text(encoding="utf-8", errors="replace")
+    assert "Thread 0x" in text or "Current thread 0x" in text

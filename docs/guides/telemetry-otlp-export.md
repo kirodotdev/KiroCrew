@@ -132,7 +132,7 @@ as above; the list adds to it.
 | `enabled` | no | `false` turns the entry off. A disabled entry is not checked. |
 | `headers_env` | no | Header name -> environment variable name. The value is read from the gateway's environment when the exporter is built, so a secret is never in `config.json`. If the variable is unset or blank, that entry sends nothing and a warning names the variable. There is no key for a literal header value: an entry with a `headers` key is skipped with a warning that points here. |
 | `temporality` | no | `""` (the default described in [Temporality](#temporality-the-setting-that-decides-whether-your-backend-accepts-the-data)), `"cumulative"` or `"delta"`. A value here pins every instrument kind for this entry only, and `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` does not move it. `"delta"` is the OpenTelemetry delta preset: counters and histograms delta, up-down counters cumulative. |
-| `allow` | no | A list of full metric names, or the preset name `"PRODUCT_METRICS"` (the reviewed list in `src/kiro_crew/metrics/product_metrics.py`). Without it the entry gets every metric. An unknown preset name refuses the entry rather than sending everything. |
+| `allow` | no | A list of full metric names, or the preset name `"PRODUCT_METRICS"` (the reviewed list in `src/kiro_crew/metrics/product_metrics.py`). Without it the entry gets every metric except a held one: a name in `HELD_FROM_EXPORT` (`src/kiro_crew/metrics/product_metrics.py`) reaches no destination, whatever its `allow` says. An unknown preset name refuses the entry rather than sending everything. |
 | `point_attributes` | no | Fixed labels added to every data point of this entry. Keys come from a reviewed set (`ClientType` and `machineId` today); values are short constants (letters, digits, `.`, `_`, `-`). |
 | `resource_allow` | no | Keep only these resource keys on this entry's batches. |
 
@@ -457,7 +457,7 @@ is what this guide is about.
 A destination is also allowed to receive only PART of that. `OtlpDestination`
 carries three optional fields. An `otlp_endpoints` entry sets them with the keys
 of the same names, and a build that assembles its own destination can set them
-too:
+too (a build can also set a fourth, `named_entity_namespaces`, below):
 
 - `allow` -- only metrics whose name is in this set are sent. Unset means
   everything, which is what your endpoint gets.
@@ -466,6 +466,19 @@ too:
 - `resource_allow` -- that destination's batches carry a resource reduced to these
   keys, so a destination that may see only `service.name` and `service.version`
   does not receive `service.instance.id`.
+
+A build can name the apps of a registry it ships, as `<namespace>.<name>` in `Entity`.
+A destination receives those values only when it lists the namespace in
+`named_entity_namespaces`; a destination that says nothing is sent `private`. Your
+`otlp_endpoints` entries and the local JSONL sink see every name. Nothing is named
+unless the build declares the registry.
+
+A personal app (one with no store id) is `private` too, unless the build's own
+destination lists `personal` in `named_entity_namespaces`. Then that destination,
+and only that one, receives `personal.<16 hex>`: a random id made on your machine
+the first time the app is seen, never derived from its name, path or URL. Your
+`otlp_endpoints` entries get `private`. At most 50 ids a day are sent; the rest are
+`personal.other`. Turn it off with `telemetry.personal_app_ids: false`.
 
 Three things to take from this if you operate a collector:
 
@@ -484,14 +497,17 @@ Three things to take from this if you operate a collector:
 `"allow": "PRODUCT_METRICS"` sends only the reviewed names below, from
 `src/kiro_crew/metrics/product_metrics.py`. Each is a counter or a gauge, and
 every attribute value on it comes from a closed set. Histograms,
-`kirocrew.process.*` and `kirocrew.turn.tokens` are not in it.
+`kirocrew.process.*`, `kirocrew.turn.tokens` and `kirocrew.feature.used` are not in
+it. The last, a once-a-day count per feature, is also held from every destination,
+your own entries included, until a privacy sign-off: only the local JSONL sink
+records it ([metrics spec](../system-specs/modules/metrics.md#feature-days-held-from-export)).
 
 | Group | Metrics (`kirocrew.` prefix omitted) |
 |---|---|
 | Sessions and turns | `session.started`, `session.idle_expired`, `subagent.spawned`, `subagent.completed`, `context.compactions`, `turn.completed`, `turn.timeout.cause` |
 | Crew sessions | `crew.session.started`, `crew.turn.started`, `crew.session.tree.depth`, `crew.session.tree.child`, `crew.session_control.calls` |
 | Work ledger and conductor mode | `work.created`, `work.item_closed`, `work.dispatches`, `work.reports`, `crew_mode.turned_on`, `crew_mode.new_chats`, `crew_mode.runs_finished`, `crew_mode.steers_per_run`, `crew_mode.worker_waits` |
-| Features | `cron.fires`, `artifact.created`, `workflow.runs`, `approval.decisions`, `autonudge.loops.started`, `autonudge.loops.stopped`, `autonudge.ticks`, `monitor.decisions`, `webhook.requests`, `memory.recalled`, `lesson.injected`, `skill.lazy_load.count`, `app.installed`, `app.updated`, `app.uninstalled`, `app.session_started`, `app.run_time`, `app.credits`, `app.present`, `app.opened`, `app.foreground_time`, `channel.message.received`, `ui.control.clicked` |
+| Features | `cron.fires`, `artifact.created`, `workflow.runs`, `approval.decisions`, `autonudge.loops.started`, `autonudge.loops.stopped`, `autonudge.ticks`, `monitor.decisions`, `webhook.requests`, `memory.recalled`, `lesson.injected`, `skill.lazy_load.count`, `app.installed`, `app.updated`, `app.uninstalled`, `app.session_started`, `app.run_time`, `app.credits`, `app.present`, `app.opened`, `app.foreground_time`, `channel.message.received`, `ui.control.clicked`, `onboarding.step` |
 | Inventory (gauges) | `inventory.crons.active`, `inventory.monitor_loops.active`, `inventory.skills.installed`, `inventory.memory.migrated`, `inventory.knowledge.documents`, `inventory.lessons`, `inventory.mcp.servers`, `inventory.config.toggle`, `inventory.probe.failures`, `inventory.members`, `inventory.voice.provider` |
 | Voice | `voice.stt.started`, `voice.stt.ended`, `voice.stt.errors`, `voice.unavailable`, `voice.tts.replies` |
 | Recommendations | `tips.feedback`, `feature_video.status`, `milestone.panel_opened`, `milestone.starter_clicked`, `milestone.reached`, `milestone.skipped`, `milestone.mark_all_done`, `milestone.notice_shown`, `milestone.features_completed` |
@@ -517,7 +533,7 @@ These nine are the behavioral metrics (`BEHAVIORAL_METRICS` in
 group, `kirocrew.app.installed`, `kirocrew.app.updated`,
 `kirocrew.app.uninstalled`, `kirocrew.app.session_started`, `kirocrew.app.run_time`,
 `kirocrew.app.credits`, `kirocrew.app.present`, `kirocrew.app.opened` and `kirocrew.app.foreground_time`: `Feature` = `app`, `Activity` = the last name segment,
-`Entity` (a shipped built-in's or a store app's name, else `private`),
+`Entity` (a shipped built-in's or a store app's name, `<namespace>.<name>` for an app from a registry the build names, else `private`),
 `entity_version` (that app's version when it is `N.N.N`, `other` for a pre-release
 or build suffix, `private` for a private app), and `via` (`store` / `default` /
 `other`) on `installed` and `updated`, `keep_data` (`true` / `false`) on
@@ -531,12 +547,13 @@ each finished turn's credits in a session an app owns, with no other
 attribute; a turn that billed no credits (zero, or a backend that bills in
 dollars) adds nothing. `present` counts each installed
 app once per UTC day, with `status` (`enabled` / `disabled` / `other`) and
-`backend` (`none` / `running` / `stopped` / `other`). `opened` carries `surface` (`page` / `popout` / `desktop` / `other`), and
+`backend` (`none` / `running` / `stopped` / `other`). `opened` carries `surface` (`page` / `popout` / `desktop` / `shortcut` / `other`), and
 `surface` (`page` / `popout` / `other`) and `duration` (`le_10s`, `le_1m`, `le_5m`,
 `le_15m`, `le_1h`, `le_4h`, `gt_4h`, `other`) on `foreground_time`, whose value is
 the seconds an app page was visible (unit `s`, spans under 1 s not counted, one
 span cut to 24 h). `opened` and `foreground_time` count **owner views only**: the
-dashboard sends them through the owner-only `POST /api/telemetry/app-view`, so a
+dashboard sends them (and the desktop app sends `opened` for a press of an app's
+desktop shortcut) through the owner-only `POST /api/telemetry/app-view`, so a
 non-owner's or a Shared Crew teammate's tabs add nothing, while `session.started` and the turn metrics count
 every session. Do not divide one population by the other. Each records one thing a person
 or an app did. They are exported under the instrumentation scope `kiro.crew`, so a
@@ -544,6 +561,22 @@ collector can admit user behavior by scope without taking the inventory gauges.
 Every other metric uses the scope `kiro_crew`. `Feature` and `Activity` are
 constants or values the emit site already closed; `Entity` carries the closed
 target id that earlier releases sent as `feature` or `milestone`.
+
+`kirocrew.onboarding.step`, from the features group, is a behavioral metric too.
+It counts each first-run step a person finished: `Feature` = `onboarding`,
+`Entity` (the step: `start` / `import` / `tour` / `first_message` / `other`) and
+`Activity` (how it ended: `sign_in` / `kiro_cli` / `own_harness` / `skip` on
+`start`; `done` / `skip` on `import` and `tour`; `done` on `first_message`; else
+`other`). On `import`, `done` means the person ran an import, whatever it brought
+in, and `skip` means they left without running one. `start` is first run's first page, shown only where first run asks for
+a sign-in or a harness. The dashboard owner's tab reports the first three steps
+through the owner-only `POST /api/telemetry/onboarding-step`, and the gateway
+counts `first_message` when the install's first message is sent, except where a
+policy denies `capabilities.milestones`. An Import setup that passes by itself
+because nothing was found to import is not counted. Each step is counted once per
+install, with one exception: a skipped first page saves nothing, so it is asked
+again on the next load and counted again until first run is finished. Like every
+metric here it is recorded only while recording is on.
 
 The voice group (`src/kiro_crew/metrics/voice.py`) answers what a speech
 provider's own backend cannot: which provider each install uses, and how

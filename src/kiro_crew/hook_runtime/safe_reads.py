@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import enum
 import errno
+import logging
 import os
 import stat as _stat
 import tempfile
@@ -18,6 +19,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from kiro_crew.hooks import (
+        _VALIDATED_READ_REFUSALS_LOGGED,
         MAX_FILE_BYTES,
         FileTooLargeError,
         _fd_real_path,
@@ -28,12 +30,14 @@ if TYPE_CHECKING:
         _opened_path_within_root,
         _screen_windows_links,
         bounded_read,
+        caller_canonicalised,
         canonical_path_refusal,
         is_sensitive_canonical_path,
         is_sensitive_path,
         is_unc_shape,
         is_unverifiable_path_refusal,
         jsonl_util,
+        logger,
         platform_compat,
         sensitive_path_refusal,
         unc_probe_allowed,
@@ -49,6 +53,21 @@ class PathDecline(enum.Enum):
 
     REFUSED = "refused"
     UNCHECKED = "unchecked"
+
+
+def _own_realpath(target: str) -> tuple[str, contextlib.AbstractContextManager[None]]:
+    """``os.path.realpath(target)``, and the block that marks it for the gate when that is sound.
+
+    Only a strict resolution that completes is marked. A link loop or a part that cannot be read
+    stops a non-strict ``realpath`` early, and what it returns can still hold a link (on POSIX
+    ``ws/loop/../d/f`` comes back as ``ws/d/f`` with ``d`` never followed), so that result is
+    returned unmarked and the gate resolves it again, as it did before the mark existed.
+    """
+    try:
+        resolved = os.path.realpath(target, strict=True)
+    except OSError:
+        return os.path.realpath(target), contextlib.nullcontext()
+    return resolved, caller_canonicalised(resolved)
 
 
 def screen_file_path(
@@ -136,17 +155,20 @@ def screen_file_path(
         target = screened
     # `realpath` consumes the SAME string the walk inspected -- resolving a
     # different form would traverse a chain the walk never saw.
-    path = os.path.realpath(target)
-    if (is_sensitive_canonical_path if canonical_gate else is_sensitive_path)(path):
-        if not classify_sensitive:
-            return PathDecline.REFUSED
-        # The refusal stands. Its wording says which kind it is: only a
-        # confirmed match is lasting. A stall, or no refusal at all on this
-        # second reading, means the first check did not complete.
-        reason = (canonical_path_refusal if canonical_gate else sensitive_path_refusal)(path)
-        if reason is not None and not is_unverifiable_path_refusal(reason):
-            return PathDecline.REFUSED
-        return PathDecline.UNCHECKED
+    path, own = _own_realpath(target)
+    # When this thread's strict resolution of *path* completed, the gate matches
+    # it without a second resolution and resolves only its anchors.
+    with own:
+        if (is_sensitive_canonical_path if canonical_gate else is_sensitive_path)(path):
+            if not classify_sensitive:
+                return PathDecline.REFUSED
+            # The refusal stands. Its wording says which kind it is: only a
+            # confirmed match is lasting. A stall, or no refusal at all on this
+            # second reading, means the first check did not complete.
+            reason = (canonical_path_refusal if canonical_gate else sensitive_path_refusal)(path)
+            if reason is not None and not is_unverifiable_path_refusal(reason):
+                return PathDecline.REFUSED
+            return PathDecline.UNCHECKED
     return path
 
 
@@ -225,10 +247,11 @@ def safe_read_file(path: str, *, canonical_gate: bool = False) -> str:
     so the many callers that already wrap this in ``except OSError`` degrade
     rather than crash.
     """
-    resolved = os.path.realpath(os.path.expanduser(path))
-    refusal = (
-        canonical_path_refusal(resolved) if canonical_gate else sensitive_path_refusal(resolved)
-    )
+    resolved, own = _own_realpath(os.path.expanduser(path))
+    with own:
+        refusal = (
+            canonical_path_refusal(resolved) if canonical_gate else sensitive_path_refusal(resolved)
+        )
     if refusal:
         # {resolved!r}, not {resolved}: the resolved target is caller/attacker
         # influenced (a symlink target is chosen by whoever wrote the link) and
@@ -246,8 +269,12 @@ def safe_read_file(path: str, *, canonical_gate: bool = False) -> str:
         fd_real = _fd_real_path(fd)
         # The gate the read chose: the canonical gate answers inline, off the pool.
         gate = is_sensitive_canonical_path if canonical_gate else is_sensitive_path
-        if fd_real is not None and gate(fd_real):
-            raise PermissionError(f"Blocked: opened sensitive path: {fd_real!r}")
+        if fd_real is None:
+            return
+        # The kernel's name for the open inode has no link left to follow.
+        with caller_canonicalised(fd_real):
+            if gate(fd_real):
+                raise PermissionError(f"Blocked: opened sensitive path: {fd_real!r}")
 
     try:
         with jsonl_util.open_regular_nofollow(
@@ -433,6 +460,19 @@ def stat_identity(raw: str) -> tuple[int, int] | None:
     return (st.st_dev, st.st_ino)
 
 
+def _note_validated_read_refusal(reason: str, nlink: int) -> None:
+    """Log which test of :func:`safe_read_file_bytes_nolink` refused the opened file.
+
+    Once per *reason* per process, since the read floor runs per file, and counted only
+    while DEBUG is on, so turning it on later still shows each reason. The reason word
+    and the link count only: never the path, a name or the content.
+    """
+    if reason in _VALIDATED_READ_REFUSALS_LOGGED or not logger.isEnabledFor(logging.DEBUG):
+        return
+    _VALIDATED_READ_REFUSALS_LOGGED.add(reason)
+    logger.debug("validated read refused: reason=%s nlink=%d", reason, nlink)
+
+
 def safe_read_file_bytes_nolink(
     raw: str,
     within_root: str | None = None,
@@ -515,17 +555,30 @@ def safe_read_file_bytes_nolink(
     try:
         st = os.fstat(fd)
         hardlinked = st.st_nlink > 1
-        if (hardlinked and admit_hardlinked is None) or not _stat.S_ISREG(st.st_mode):
+        if not _stat.S_ISREG(st.st_mode):
+            _note_validated_read_refusal("not_regular", st.st_nlink)
+            return None
+        if hardlinked and admit_hardlinked is None:
+            _note_validated_read_refusal("hardlink_not_admitted", st.st_nlink)
             return None
         if canonical_gate:
             matched = _opened_file_matches_validated_path(fd, path, canonical_gate=True)
         else:
             matched = _opened_file_matches_validated_path(fd, path)
         if not matched:
+            if logger.isEnabledFor(logging.DEBUG):
+                # The check folds three tests into one answer; ask the kernel's name
+                # again, only for the log line, to say which one refused.
+                opened = _fd_real_path(fd)
+                reason = "fd_path_unknown" if opened is None else "name_mismatch"
+                if opened is not None and sensitive(opened):
+                    reason = "sensitive"
+                _note_validated_read_refusal(reason, st.st_nlink)
             return None
         if within_root is not None:
             fd_real = _fd_real_path(fd)
             if fd_real is None:
+                _note_validated_read_refusal("fd_path_unknown", st.st_nlink)
                 return None  # cannot verify containment -> fail closed
             if hardlinked and _hardlink_alias_matches(fd, path, fd_real):
                 # The kernel named a sibling link (outside the root, for an
@@ -533,13 +586,16 @@ def safe_read_file_bytes_nolink(
                 # proved *path* holds this inode, so containment is judged on it.
                 # A sibling under a sensitive path still refuses the read.
                 if sensitive(fd_real):
+                    _note_validated_read_refusal("sensitive", st.st_nlink)
                     return None
                 fd_real = path
             if not _opened_path_within_root(
                 fd_real, within_root, root_is_canonical=within_root_is_canonical
             ):
+                _note_validated_read_refusal("outside_root", st.st_nlink)
                 return None  # opened inode escapes the approved tree
             if sensitive(fd_real):
+                _note_validated_read_refusal("sensitive", st.st_nlink)
                 return None
         with os.fdopen(fd, "rb") as fh:
             data = bounded_read(fh, read_limit + 1)
@@ -560,6 +616,7 @@ def safe_read_file_bytes_nolink(
                 f"File is {size:,} bytes, over the {read_limit:,}-byte safety cap", size=size
             )
         if hardlinked and not (admit_hardlinked is not None and admit_hardlinked(path, data)):
+            _note_validated_read_refusal("hardlink_not_admitted", st.st_nlink)
             return None
         return data
     except OSError:
@@ -573,9 +630,13 @@ def safe_read_file_bytes_nolink(
 
 
 def safe_read_prefix(
-    raw: str, n: int, *, refuse: Callable[[str], bool] | None = None
+    raw: str,
+    n: int,
+    *,
+    refuse: Callable[[str], bool] | None = None,
+    canonical_gate: bool = False,
 ) -> bytes | None:
-    """Read the first *n* bytes of a file through is_sensitive_path enforcement.
+    """Read the first *n* bytes of a file through the sensitive-path gate.
 
     Like :func:`safe_read_file_bytes` but reads only a bounded prefix, for
     magic-byte / format sniffing of large binaries that exceed
@@ -591,11 +652,19 @@ def safe_read_prefix(
     open, so a caller's own fence judges the file actually read, never an
     earlier resolution a link swap could have moved.
 
+    *canonical_gate* judges the realpath this function computes and the opened
+    descriptor's kernel path with :func:`security.is_sensitive_canonical_path`,
+    as :func:`safe_read_file_bytes_nolink` does.
+
     Returns up to *n* bytes, or None if the path is rejected or unreadable.
     """
     if n <= 0:
         return b""
-    path = validate_file_path(raw)
+    # As in validate_file_path, the keyword is passed only when set.
+    if canonical_gate:
+        path = validate_file_path(raw, canonical_gate=True)
+    else:
+        path = validate_file_path(raw)
     if path is None:
         return None
     try:
@@ -603,7 +672,11 @@ def safe_read_prefix(
     except OSError:
         return None
     try:
-        if not _opened_file_matches_validated_path(fd, path):
+        if canonical_gate:
+            matched = _opened_file_matches_validated_path(fd, path, canonical_gate=True)
+        else:
+            matched = _opened_file_matches_validated_path(fd, path)
+        if not matched:
             return None
         if refuse is not None:
             opened = _fd_real_path(fd)
@@ -675,7 +748,10 @@ def safe_copy_file_nolink(
         fd_real = _fd_real_path(fd)
         if fd_real is None:
             return None  # cannot verify what was opened -> fail closed
-        if is_sensitive_path(fd_real) or (refuse is not None and refuse(fd_real)):
+        with caller_canonicalised(fd_real):
+            if is_sensitive_path(fd_real):
+                return None
+        if refuse is not None and refuse(fd_real):
             return None
         tmp_fd, tmp_path = tempfile.mkstemp(
             prefix=".safe-copy-", suffix=os.path.splitext(fd_real)[1], dir=dest_dir

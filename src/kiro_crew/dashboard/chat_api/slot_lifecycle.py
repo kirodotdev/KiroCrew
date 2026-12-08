@@ -32,6 +32,8 @@ if TYPE_CHECKING:
         _unblock_pending_waits,
         body_int,
         close_in_flight,
+        cron_creator_admission,
+        cron_slot_creator,
         deny_app_slot_access,
         effective_session_key,
         load_window_off_loop,
@@ -1314,6 +1316,9 @@ async def api_chat_slot_delete(request: web.Request) -> web.Response:
 
     A ``?incarnation=`` that does not name the slot holding the key answers 409
     ``target_replaced`` before any teardown step, so the slot is untouched.
+
+    A script cron (``ScriptContext.close_session``) closes only a slot it created;
+    any other slot answers 403 ``not_creator`` and stays open.
     """
     state: DashboardState = request.app["state"]
     name = request.match_info["slot"]
@@ -1328,6 +1333,15 @@ async def api_chat_slot_delete(request: web.Request) -> web.Response:
     denied = deny_app_slot_access(request_app, slot, name, "slot_delete")
     if denied is not None:
         return denied
+    # A script cron closes only a slot it created, the fence its other chat routes keep.
+    cron_creator = await cron_slot_creator(request)
+    if cron_creator:
+        refusal, _, _ = await cron_creator_admission(request, state, name, cron_creator)
+        if refusal is not None:
+            return refusal
+    if state._slots.get(name) is not slot:
+        # The creator read awaits: the slot it judged is the one closed below.
+        return slot_not_found()
 
     # Read while the slot is still live, with no await before the close: its stamps
     # need it in the slot table, and the tree membership must be the one it closes.
@@ -1339,9 +1353,25 @@ async def api_chat_slot_delete(request: web.Request) -> web.Response:
             {"error": "the target session was replaced", "code": "target_replaced"},
             status=409,
         )
+    from kiro_crew.dashboard.sandboxed_internal_caller import OWN_SESSION_KEY, rebound_refusal
+
+    def _still_own_session() -> None:
+        # A sandboxed caller admitted on its own session: re-checked at the pop.
+        if rebound_refusal(request, effective_session_key(slot), slot) is not None:
+            raise SlotCloseError(
+                "the slot was rebound to another session", code="owner_only", status=403
+            )
+
     try:
-        await close_slot(state, slot, name)
+        await close_slot(
+            state,
+            slot,
+            name,
+            pre_pop_check=_still_own_session if request.get(OWN_SESSION_KEY) else None,
+        )
     except SlotCloseError as exc:
+        if exc.status == 403:
+            return web.json_response({"error": exc.message, "code": exc.code}, status=403)
         # A slot replaced while the close waited is a 409 (`slot_replaced`); every
         # other failure `close_slot` raises is a server-side 500 (history write
         # running / nudge retire / app hook / history save). Literal statuses keep

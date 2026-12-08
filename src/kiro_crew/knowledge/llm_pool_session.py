@@ -17,6 +17,7 @@ import logging
 from typing import Any
 
 from kiro_crew.agent_spec_injections import WRITE_BACK_CAUSE
+from kiro_crew.knowledge import extraction_backend
 from kiro_crew.knowledge import llm_pool as _pool
 
 logger = logging.getLogger("kiro_crew.knowledge.llm_pool")
@@ -78,6 +79,11 @@ def _kas_signed_out(exc: BaseException) -> bool:
 
     if any(cls.__name__ == "AcpAuthRequired" for cls in type(exc).__mro__):
         return True
+    # A KAS model-gateway error keeps KAS's words (``acp/kas_gateway_errors.py``): an
+    # ``HTTP 401`` the gateway answered is not a Kiro sign-in.
+    error_type = getattr(exc, "kas_gateway_error", "")
+    if isinstance(error_type, str) and error_type:
+        return False
     return is_auth_failure_output(str(exc))
 
 
@@ -180,10 +186,19 @@ class SessionWorker(_pool.Worker):
     the ingest (:class:`~kiro_crew.knowledge.llm_pool.KnowledgeSpecUnconfirmed`).
     """
 
-    def __init__(self, sessions: Any, *, backend: str, effort: str | None = None) -> None:
+    def __init__(
+        self,
+        sessions: Any,
+        *,
+        backend: str,
+        effort: str | None = None,
+        backend_key: str | None = None,
+    ) -> None:
         self._sessions = sessions
         self._backend = backend
         self._effort = effort
+        # The pool's own harness key, which also decides the model (``worker_model``).
+        self._backend_key = backend_key
         self._closed = False
         # Set by a spec refusal during a call: the worker then reports dead, so the
         # pool replaces it, and the refusal the pool recorded (``LLMPool.send``)
@@ -249,7 +264,7 @@ class SessionWorker(_pool.Worker):
         from kiro_crew.agent import _KNOWLEDGE_SYSTEM_PROMPT
         from kiro_crew.llm_helpers import run_bg_oneliner
 
-        model = await asyncio.to_thread(_pool._knowledge_spec_model)
+        model = await asyncio.to_thread(extraction_backend.worker_model, self._backend_key)
         # kirocrew-lite carries no prompt of the knowledge agent's, so its system
         # prompt leads the message. Each extraction prompt is self-contained.
         call = asyncio.ensure_future(

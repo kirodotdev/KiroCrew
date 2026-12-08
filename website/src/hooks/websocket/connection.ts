@@ -6,6 +6,8 @@ import type { AppDispatch } from '../../store'
 import type { OfflineCause } from '../../store/dashboardSlice'
 import { markGatewayDisconnected } from './gatewayConnectivity'
 import { chunkScopeCapability } from '../../lib/chunkScopeCapability'
+import { TAB_ID } from '../../api/tabId'
+import { paneLog } from '../../lib/paneLog'
 import { jittered, provedHealthy } from '../../utils/reconnectBackoff'
 import { CLOSE_CREW_NOT_CONNECTED, QUIET_RECONNECT_GRACE_MS, classifyClose, isQuietClose, nextOfflineCause, type SocketCloseKind } from './relayClose'
 
@@ -78,8 +80,11 @@ export interface SocketConnection {
    *  A relay token-expiry or drain close (`relayClose.ts`) of a socket that
    *  had opened reconnects at once and stays connected for up to
    *  `QUIET_RECONNECT_GRACE_MS`; only a reconnect that fails to open in that
-   *  time marks it disconnected, as `session_ended` after a token expiry. */
-  handleClose(ws: WebSocket, dispatch: AppDispatch, releaseVoice: () => void, reconnect: () => void, code?: number): void
+   *  time marks it disconnected, as `session_ended` after a token expiry.
+   *  The live socket's close writes one `[pane] ws-close` console line (code,
+   *  reason, `wasClean`, the classified kind, how long it was open), which the
+   *  desktop app copies into gateway-launch.log. */
+  handleClose(ws: WebSocket, dispatch: AppDispatch, releaseVoice: () => void, reconnect: () => void, code?: number, reason?: string, wasClean?: boolean): void
   /** Replace the live socket now. With none, bring the backed-off reconnect
    *  forward, unless the last socket opened and dropped before it proved
    *  healthy. */
@@ -163,7 +168,9 @@ export function useSocketConnection(): SocketConnection {
       // instead of the whole list on each coalesced push. `chunk_scope.1`:
       // stream frames only for the slots this tab names in `chunk_watch` (see
       // `chunkWatch.ts`); an older gateway sends them all.
-      const ws = new WebSocket(`${proto}//${location.host}/api/ws?caps=slot_patch,slot_diff.1,${foldDeltaCapability},${foldApplyCapability},${chunkScopeCapability}`)
+      // `tab`: this page's id, so a guide link opens only in the tab that
+      // pressed it (`guide_tab.py` on the gateway).
+      const ws = new WebSocket(`${proto}//${location.host}/api/ws?caps=slot_patch,slot_diff.1,${foldDeltaCapability},${foldApplyCapability},${chunkScopeCapability}&tab=${encodeURIComponent(TAB_ID)}`)
       wsRef.current = ws
       openedAtRef.current = 0
       return ws
@@ -185,11 +192,12 @@ export function useSocketConnection(): SocketConnection {
         this.noteHostSilent(ctx.dispatch, ctx.releaseVoice, ctx.reconnect)
       }, HOST_FIRST_FRAME_MS)
     },
-    handleClose(ws, dispatch, releaseVoice, reconnect, code) {
+    handleClose(ws, dispatch, releaseVoice, reconnect, code, reason, wasClean) {
       // Stale WS (e.g. from StrictMode cleanup) — ignore entirely.
       if (wsRef.current !== ws) return
       wsRef.current = null
-      const opened = openedAtRef.current !== 0
+      const openedAt = openedAtRef.current
+      const opened = openedAt !== 0
       // Settled on every path below, the quiet reconnect and the token-renewal
       // stop included: `forceReconnect` reads what this socket's close left.
       droppedYoungRef.current = settleBackoff(openedAtRef, reconnectRef)
@@ -198,6 +206,13 @@ export function useSocketConnection(): SocketConnection {
       const failedQuiet = quietRef.current
       endQuiet(quietRef)
       const kind = classifyClose(code)
+      paneLog('ws-close', {
+        code,
+        reason: reason || undefined,
+        wasClean,
+        kind,
+        age: opened ? `${((Date.now() - openedAt) / 1000).toFixed(1)}s` : 'not-opened',
+      })
       // A relay that closes every fresh socket quietly would otherwise get a
       // reconnect at 0 ms forever: past the limit the close takes the backoff
       // below, which never stops retrying. A healthy socket starts the count over.

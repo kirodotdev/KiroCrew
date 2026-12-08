@@ -83,14 +83,12 @@ describe('ChatInput inlineToolbarWhileFits: the one-row shape', () => {
     expect(inline()).toBe(true)
   })
 
-  it('shows the list-indent hint under the text once the draft no longer fits one row', () => {
+  it('keeps the list-indent hint screen-reader only once the draft no longer fits one row', () => {
     renderWithProviders(<ChatInput value={'- item\n- next'} onChange={vi.fn()} onSend={vi.fn()} inlineToolbarWhileFits />)
     const ta = screen.getByRole('textbox')
     fireEvent.focus(ta)
     expect(inline()).toBe(false)
-    const hint = screen.getByTestId('list-indent-hint')
-    expect(hint.className).not.toContain('sr-only')
-    expect(hint.parentElement?.className).toContain('text-[12px]')
+    expect(screen.getByTestId('list-indent-hint').className).toBe('sr-only')
   })
 
   it('opens to two rows while a file is staged: the file strip has no place on one line', () => {
@@ -172,6 +170,20 @@ describe('ChatInput inlineToolbarWhileFits: the one-row shape', () => {
     // The touch font floor (16px, keyed on this attribute) must reach the
     // probe too, or it measures at 14px while the textarea wraps at 16px.
     expect(probe.hasAttribute('data-composer-typo')).toBe(true)
+  })
+
+  // The probe holds the whole draft. A long one (Quote on a long reply)
+  // wrapped it a thousand pixels tall inside the box, so revealing the caret
+  // scrolled the box itself and left it blank. Zero height keeps it out of
+  // the box's scrollable area; the fit is read from `scrollHeight`, which
+  // still reports the wrapped height. The real-layout half is the
+  // `capture-bot-chat-long-quote.mjs` harness.
+  it('gives the fit probe no height of its own, so a long draft cannot scroll the box', () => {
+    renderWithProviders(<ChatInput value={'word '.repeat(400)} onChange={vi.fn()} onSend={vi.fn()} inlineToolbarWhileFits />)
+    const probe = screen.getByTestId('composer-one-row-probe')
+    expect(probe.className.split(/\s+/)).toContain('h-0')
+    expect(probe.className).toContain('overflow-y-auto')
+    expect(probe.className).toContain('absolute')
   })
 
   // One row centres the text line on the buttons: equal padding above and

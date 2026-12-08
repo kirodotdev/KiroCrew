@@ -36,9 +36,7 @@ CORE = "kirocrew-core"
 DASHBOARD = "kirocrew-dashboard"
 
 
-# --------------------------------------------------------------------------- #
 # The ``tools`` reader
-# --------------------------------------------------------------------------- #
 
 
 class TestPerToolGrants:
@@ -81,9 +79,7 @@ class TestPerToolGrants:
         assert per_tool_grants(tools, CORE) is None
 
 
-# --------------------------------------------------------------------------- #
 # The gateway's policy read
-# --------------------------------------------------------------------------- #
 
 
 def _policy_for(tmp_path: Path, spec: dict[str, Any]) -> dict[str, Any] | None:
@@ -193,9 +189,7 @@ class TestGatewayPolicyAnswer:
             )
 
 
-# --------------------------------------------------------------------------- #
 # The managed server's reading of the answer
-# --------------------------------------------------------------------------- #
 
 
 def _reset_policy_state() -> None:
@@ -379,9 +373,7 @@ class TestManagedServerHonoursInclude:
             loop.close()
 
 
-# --------------------------------------------------------------------------- #
 # ``excludeServers``: a managed server withheld whole
-# --------------------------------------------------------------------------- #
 
 
 class TestExcludeServers:
@@ -431,3 +423,90 @@ class TestExcludeServers:
         assert policy.unresolved == ""
         assert policy.include_for("kirocrew-cron") == frozenset()
         assert policy.include_for(CORE) is None
+
+
+# ``excludedTools``: managed tools withheld on every harness
+
+
+class TestExcludedToolsJoinExclude:
+    """A harness that mounts a server whole applies no per-tool ``excludedTools`` entry,
+    so the gateway hands each entry that can reach an MCP tool to the managed servers,
+    which match it against their own ``@<server>/<tool>`` ids as KAS does."""
+
+    def test_each_entry_that_can_reach_an_mcp_tool_joins_the_written_exclude(
+        self, tmp_path: Path
+    ) -> None:
+        policy = _policy_for(
+            tmp_path,
+            {
+                "tools": ["*"],
+                "excludedTools": [
+                    f"@{CORE}/spawn_run",
+                    "@kirocrew-*/cron_add",
+                    "*artifact_list",
+                    "fs_write",
+                    3,
+                ],
+                "managedToolPolicy": {"exclude": ["x", f"@{CORE}/spawn_run"]},
+            },
+        )
+        assert policy == {
+            "exclude": ["x", f"@{CORE}/spawn_run", "@kirocrew-*/cron_add", "*artifact_list"]
+        }
+
+    def test_a_spec_with_no_managed_tool_policy_gets_the_entries(self, tmp_path: Path) -> None:
+        policy = _policy_for(tmp_path, {"tools": ["*"], "excludedTools": [f"@{CORE}/spawn_run"]})
+        assert policy == {"exclude": [f"@{CORE}/spawn_run"]}
+
+    @pytest.mark.parametrize("excluded", [["fs_write", "[x]*"], f"@{CORE}/spawn_run", None])
+    def test_an_entry_that_reaches_no_mcp_tool_adds_nothing(
+        self, tmp_path: Path, excluded: Any
+    ) -> None:
+        assert _policy_for(tmp_path, {"tools": ["*"], "excludedTools": excluded}) == {}
+
+    def test_a_malformed_written_exclude_is_left_as_written(self, tmp_path: Path) -> None:
+        policy = _policy_for(
+            tmp_path,
+            {
+                "tools": ["*"],
+                "excludedTools": [f"@{CORE}/spawn_run"],
+                "managedToolPolicy": {"exclude": "browser"},
+            },
+        )
+        assert policy == {"exclude": "browser"}
+
+    def test_only_the_server_an_entry_names_lists_and_runs_less(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        excluded = frozenset({f"@{CORE}/spawn_*", "@kirocrew-cron/skill_search"})
+        for server, listed in ((CORE, ["skill_search"]), ("kirocrew-cron", ["spawn_run"])):
+            ran: list[str] = []
+            loop = _Loop(monkeypatch, server, mcp_shared.ToolPolicy(excluded, ""), ran)
+            try:
+                assert loop.listed(1) == listed
+                hidden = "spawn_run" if server == CORE else "skill_search"
+                assert "not available for this agent" in loop.call(2, hidden)
+                assert "ok" in loop.call(3, listed[0])
+                assert ran == listed
+            finally:
+                loop.close()
+
+    @pytest.mark.parametrize(
+        ("entry", "server", "tool", "hit"),
+        [
+            (f"@{CORE}/spawn_run", CORE, "spawn_run", True),
+            (f"@{CORE}/spawn_?un", CORE, "spawn_run", True),
+            (f"@{CORE}/spawn_run", "kirocrew-cron", "spawn_run", False),
+            (f"@{CORE}/cron_list", "kirocrew-cron", "cron_list", False),
+            ("@kirocrew-*/cron_list", "kirocrew-cron", "cron_list", True),
+            ("*cron_list", "kirocrew-cron", "cron_list", True),
+            ("@*", "kirocrew-cron", "cron_list", True),
+            (f"@{CORE}", CORE, "spawn_run", False),
+            (f"@{CORE}/[s]pawn_run", CORE, "spawn_run", False),
+        ],
+    )
+    def test_an_entry_matches_the_id_as_kas_matches_it(
+        self, entry: str, server: str, tool: str, hit: bool
+    ) -> None:
+        """``*`` and ``?`` only, across the ``/``; ``[`` is literal, as in KAS."""
+        assert mcp_shared.ToolPolicy(frozenset({entry}), "").excludes(server, tool) is hit

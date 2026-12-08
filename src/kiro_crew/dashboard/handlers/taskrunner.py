@@ -15,6 +15,7 @@ from aiohttp import web
 
 from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
+from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
     require_owner_for_dashboard_caller,
@@ -25,7 +26,7 @@ from kiro_crew.dashboard.slot_ownership import TASK_REVIEW_SLOT_PREFIX, task_rev
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.execution_context import ExecutionContext, bind_session_execution
 from kiro_crew.hooks import FileTooLargeError, validate_file_path
-from kiro_crew.llm_helpers import _steer_host_deny, unfinished_turn_error
+from kiro_crew.llm_helpers import RefusalHopText, _steer_host_deny, unfinished_turn_error
 from kiro_crew.messaging.driver import strip_steering_markers
 from kiro_crew.security import (
     is_sensitive_path,
@@ -236,6 +237,10 @@ async def _gate_auto_approve(
 
 async def api_taskrunner_status(request: web.Request) -> web.Response:
     """GET /api/taskrunner — current task runner status."""
+    # Each run's task bodies and lessons are the owner's, as its plan is.
+    denied = await require_owner_for_dashboard_caller(request, "taskrunner.status")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
     if not state.task_runner:
         return web.json_response({"running": False, "available": False})
@@ -442,6 +447,9 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
 
     Body: ``{"spec": "path/to/file.md"}`` or ``{"spec": "__inline__:# Task content..."}``
     Inline specs are written to a temp file in the work directory.
+    Every step gets the memory group unless the body sends ``"include_memory":
+    false``. ``"memory_default": true`` (sent only by the model's ``task_run``
+    when the call named no include_memory) lets ``agent.subagent_memory`` decide.
     """
     owner_denied = await require_owner_for_dashboard_caller(request, "taskrunner.start")
     if owner_denied is not None:
@@ -494,6 +502,9 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
     from kiro_crew.shared_crew.admission_run_link import link_run
     from kiro_crew.shared_crew.containment import principal_scope
 
+    # Only an explicit false withholds memory; absent, null or any other value keeps it.
+    include_memory = body.get("include_memory") is not False
+    memory_default = body.get("memory_default") is True
     runner = state.task_runner
     run_admission = await admit_background_run(
         request,
@@ -508,6 +519,8 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
             body.get("workspace_dir", ""),
             body.get("source"),
             body.get("auto_approve") is True,
+            include_memory,
+            memory_default,
         ),
     )
     if run_admission.rejected:
@@ -565,6 +578,8 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
                 auto_approve=auto_approve,
                 session_key=origin,
                 execution_context=execution,
+                include_memory=include_memory,
+                memory_default=memory_default,
                 **({"input_content": inline_content} if inline_content is not None else {}),
                 **({"task_id": run_id} if run_id else {}),
             )
@@ -866,6 +881,9 @@ async def api_taskrunner_retry(request: web.Request) -> web.Response:
 
 async def api_taskrunner_plan_context(request: web.Request) -> web.Response:
     """GET /api/taskrunner/{task_id}/plan-context — return plan text for chat pre-fill."""
+    denied = await require_owner_for_dashboard_caller(request, "taskrunner.plan_context")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
     if not state.task_runner:
         return web.json_response({"error": "task runner not available"}, status=400)
@@ -883,6 +901,9 @@ async def api_taskrunner_export_yaml(request: web.Request) -> web.Response:
     Serializes the run's tasks to the ``agents:`` schema so the file round-trips
     back through the "From YAML" import path.
     """
+    denied = await require_owner_for_dashboard_caller(request, "taskrunner.plan_yaml")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
     if not state.task_runner:
         return web.json_response({"error": "task runner not available"}, status=400)
@@ -942,13 +963,26 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
         if not fresh:
             return web.json_response({"ok": True, "slot": slot.key, "task_id": task_id})
         slot.title = f"Plan: {run.task_id}"
-        slot.append("user", summary, "msg msg-u")
+        # Pinned as a reload restores a saved title, so the end of the first turn
+        # does not hand the name to the auto-titler, whose fallback echoes the summary.
+        slot._titled = True
+        slot._title_origin = "user"
+        slot.append("user", summary, "msg msg-u", meta={TEXT_INJECTED_META_KEY: True})
         from kiro_crew.dashboard.chat import _run_chat  # noqa: F811
 
         # The summary is composed by the task runner, not typed by anyone, so the
-        # session ledger records the gateway as the actor rather than the user.
+        # session ledger records the gateway as the actor rather than the user, and
+        # it goes out as context, so a picture it names stays a path. The row keeps
+        # the mark, so a regenerate re-runs it as context too.
         task = asyncio.create_task(
-            _run_chat(state, slot, summary, _directive_user_origin=False, _turn_actor="gateway")
+            _run_chat(
+                state,
+                slot,
+                summary,
+                _directive_user_origin=False,
+                _turn_actor="gateway",
+                _text_injected=True,
+            )
         )
         slot.task = task
         state._background_tasks.add(task)
@@ -1018,14 +1052,25 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
         # The open review tab already holds this summary and its turn.
         return web.json_response({"ok": True, "slot": slot.key})
     slot.title = f"Review: {spec_name}"
-    slot.append("user", summary, "msg msg-u")
+    # Pinned like the plan chat's name above.
+    slot._titled = True
+    slot._title_origin = "user"
+    slot.append("user", summary, "msg msg-u", meta={TEXT_INJECTED_META_KEY: True})
 
     # Auto-trigger LLM response so user doesn't have to send a message
     from kiro_crew.dashboard.chat import _run_chat  # noqa: F811
 
-    # Runner-composed text, so the ledger records the gateway rather than a user.
+    # Runner-composed text, so the ledger records the gateway rather than a user,
+    # and it goes out as context, as the plan summary does.
     task = asyncio.create_task(
-        _run_chat(state, slot, summary, _directive_user_origin=False, _turn_actor="gateway")
+        _run_chat(
+            state,
+            slot,
+            summary,
+            _directive_user_origin=False,
+            _turn_actor="gateway",
+            _text_injected=True,
+        )
     )
     slot.task = task
     state._background_tasks.add(task)
@@ -1305,6 +1350,9 @@ async def api_taskrunner_from_chat(request: web.Request) -> web.Response:
         else:
             new_id, task_dir = await _claim_plan_dir(state.task_runner._work_dir)
             original_input = str(body.get("original_input", ""))
+            from kiro_crew.taskrunner_parts.run_inputs import start_folder
+
+            origin_project = await start_folder(origin, "")
             run = Project(
                 spec_path="",
                 spec_content="",
@@ -1315,12 +1363,12 @@ async def api_taskrunner_from_chat(request: web.Request) -> web.Response:
                 work_dir=str(task_dir),
                 name=state.task_runner._auto_name(original_input),
                 execution_context=execution,
+                origin_project=origin_project,
             )
             state.task_runner._runs[new_id] = run
             try:
+                state.task_runner._register_run_origin(new_id, origin)
                 await state.task_runner._bind_run_execution(run, f"taskrunner:{new_id}:runtime")
-                if origin:
-                    state.task_runner._run_session_keys[new_id] = origin
                 await state.task_runner._workflow_begin(run)
                 run = await state.task_runner.update_plan(new_id, steps)
             except BaseException:
@@ -1426,8 +1474,9 @@ async def _run_refine(
         client, _is_new, _resumed = await state.sessions.get_or_create(
             session_key, start_priority=start_priority
         )
-
+        refusal = RefusalHopText()
         async for event in client.stream(prompt):
+            state._refine_text = refusal.fold(event, state._refine_text)
             if event.kind == EVENT_TEXT_CHUNK:
                 state._refine_text += event.text
                 now = _time.monotonic()
@@ -1548,6 +1597,9 @@ async def api_taskrunner_refine(request: web.Request) -> web.Response:
 
 async def api_taskrunner_refine_status(request: web.Request) -> web.Response:
     """GET /api/taskrunner/refine — poll refine progress."""
+    denied = await require_owner_for_dashboard_caller(request, "taskrunner.refine_status")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
     return web.json_response(
         {

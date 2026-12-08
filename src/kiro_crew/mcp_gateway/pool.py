@@ -16,12 +16,11 @@ fields labeled "security boundary" are in that class and are not key
 dimensions: ``sandbox_mode``, ``autoapprove_set_hash``, ``approval_mode``
 and ``trust_all_tools``.
 
-* **The sandbox is not applied to a pooled backend at all.** ``gatewayd``
-  spawns backends outside any mount namespace by design (see the security
-  boundary note in ``backend.spawn_backend``); the per-session sandbox wraps
-  kiro-cli, not a gateway-spawned server. Two sessions configured for
-  different sandbox tiers therefore get processes confined identically --
-  partitioning them buys a second unsandboxed process, not a second sandbox.
+* **A pooled backend has one tier whatever the session's.** ``gatewayd``
+  spawns it in the global ``standard`` sandbox (see the security boundary note
+  in ``backend.spawn_backend``), and a session confined beyond that tier never
+  attaches to it (``session_confinement.uses_shared_backends``: its stubs run
+  each server per chat). Partitioning by tier would buy a second process confined the same.
 * **Approval is decided before a call reaches the gateway.** Tool visibility,
   the ``allowedTools`` grants (a verb a server's autoApprove keeps among them, as
   an entry of the agent's skill view: kiro-cli has no autoApprove field), the
@@ -195,9 +194,12 @@ def _resolve_spill_threshold(*, read_config: bool = True) -> int:
     if not read_config:
         return _DEFAULT_SPILL_THRESHOLD
     try:
-        from kiro_crew.config.loader import _raw_config
+        from kiro_crew.config.loader import _raw_config, config_local_path, read_merged_config_files
+        from kiro_crew.config.resolution import _deep_merge
 
-        cfg_val = (_raw_config().get("mcp_gateway") or {}).get("response_spill_threshold_bytes")
+        # config.local.json merged over config.json, as the loader reads them.
+        merged = _deep_merge(_raw_config(), read_merged_config_files(config_local_path()))
+        cfg_val = (merged.get("mcp_gateway") or {}).get("response_spill_threshold_bytes")
         if isinstance(cfg_val, int) and not isinstance(cfg_val, bool) and cfg_val >= 0:
             return cfg_val
     except Exception:
@@ -215,8 +217,12 @@ def backend_rss_kb(pid: Optional[int]) -> int:
     :meth:`BackendPool.metrics_snapshot_async` and the exported pool gauges
     (``metrics/mcp_gateway_gauges.py``), with
     :meth:`BackendPool.live_pooled_backends` as the shared population, so both
-    report the same memory figure. Linux only (the subtree walk reads
-    ``/proc``); elsewhere it returns -1. Blocking: call it off the event loop.
+    report the same memory figure. Linux walks ``/proc``; Windows sums the
+    lineage-validated tree (``platform_compat.proc_rss_tree_mb_for_pid``) and
+    macOS the footprint tree (``platform_compat.darwin_footprint_tree_mb``,
+    which counts compressed and swapped pages), so a macOS figure is not a
+    Linux RSS.
+    Blocking: call it off the event loop.
 
     A pooled MCP backend is frequently a thin launcher (e.g.
     a ``slack-mcp`` launcher or an ``example-mcp`` shim) whose real
@@ -234,7 +240,16 @@ def backend_rss_kb(pid: Optional[int]) -> int:
     the summed KiB (descendants that vanish mid-walk are simply skipped, so the
     result degrades gracefully to parent-only when ``children`` is unreadable).
     """
-    return platform_compat.proc_subtree_sample(pid, jiffies=False, counts=False).rss_kb
+    rss_kb = platform_compat.proc_subtree_sample(pid, jiffies=False, counts=False).rss_kb
+    if rss_kb >= 0 or not pid or platform_compat.IS_LINUX:
+        return rss_kb
+    # No ``/proc``: the Windows lineage-validated walk, or the macOS footprint
+    # walk (a backend is a session leader, so its session is its own tree).
+    if platform_compat.IS_WINDOWS:
+        mb = platform_compat.proc_rss_tree_mb_for_pid(pid)
+    else:
+        mb = platform_compat.darwin_footprint_tree_mb(pid)
+    return -1 if mb is None else int(mb * 1024)
 
 
 # --- PoolKey ----------------------------------------------------------------
@@ -767,6 +782,7 @@ class BackendPool:
             return (
                 backend.is_alive
                 and not backend.quarantined
+                and not backend.unshareable_reason
                 and (reusable is None or reusable(backend))
             )
 

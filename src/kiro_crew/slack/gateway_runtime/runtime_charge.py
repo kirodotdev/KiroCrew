@@ -4,7 +4,9 @@ A death on a shared runtime is a process event: the session that saw it did not
 necessarily cause it. The cron gate verdict, the cron failure attribution with
 the substitute streak's hand-over, the charge itself, and the death arms of a
 completion's injection all ask ``runtime_death.caused_by_this_session`` here,
-beside ``note_shared_death``.
+beside ``note_shared_death``. The verdict of a run the engine stopped early sits
+beside the gate verdict it calls, and so does the success a run records after its
+delivery returns.
 
 Orchestrator fields read: ``sessions``, ``subagent_mgr``.
 Orchestrator fields written: none.
@@ -22,6 +24,7 @@ if TYPE_CHECKING:
 
     from kiro_crew.slack.gateway import (
         _AUTO_PAUSE_THRESHOLD,
+        _CRON_FAILURE_DETAIL_CAP,
         SESSION_NOT_FOUND_GIVE_UP_TEXT,
         SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
         AcpError,
@@ -46,11 +49,11 @@ if TYPE_CHECKING:
 
 
 def _apply_gate_verdict(job: CronJob, tally: _GateTally) -> bool:
-    """Record a finished cron run's success or failure from its gate outcomes.
+    """Record a finished cron run's failure from its gate outcomes, if it failed.
 
     Shared by both cron agent paths so their verdicts cannot drift. Mutating
     ``last_status`` is how the non-raising cron paths signal failure:
-    ``CronScheduler._execute`` keeps an explicit "error" rather than
+    ``CronService._execute`` keeps an explicit "error" rather than
     overwriting it with "ok".
 
     Returns whether this call counted a failure, because a run must increment
@@ -60,7 +63,7 @@ def _apply_gate_verdict(job: CronJob, tally: _GateTally) -> bool:
     failed would otherwise reach the auto-pause threshold in three runs rather
     than five — pausing on arithmetic instead of on evidence.
 
-    Four outcomes, not two. A run with every call security-blocked is a
+    Five outcomes, not two. A run with every call security-blocked is a
     failure and is counted. A run with SOME call security-blocked keeps
     ``last_status = "error"`` with the refusal as its reason but is counted in
     neither direction: the approved calls prove the job can work, so it must
@@ -69,9 +72,14 @@ def _apply_gate_verdict(job: CronJob, tally: _GateTally) -> bool:
     failure-alert dedup the way a success does. A run with no approved call and
     no security block, but at least one call refused another way, is recorded
     the same way: nothing ran, so it did not succeed, and a policy state or an
-    absent approver is not evidence the job is broken. Only a run with at least
-    one approved call and no security block, or no tool call at all, records a
-    success.
+    absent approver is not evidence the job is broken. A run with an approved
+    call and no security block, but at least one call blocked because a policy
+    refused to run a spec hook, is recorded the same way: that hook never ran,
+    so its calls are lost on every run however the model adapts. Only a run
+    with at least one approved call, no security block and no such call, or no
+    tool call at all, is a success. Its shared-death streak ends here, before
+    the delivery; both paths record the success itself with
+    :func:`_record_delivered_success` once the delivery returns.
     """
     if tally.all_blocked:
         # Nothing the model attempted was permitted, so the run accomplished
@@ -88,9 +96,10 @@ def _apply_gate_verdict(job: CronJob, tally: _GateTally) -> bool:
                 job.consecutive_failures,
             )
         return True
-    if tally.partially_blocked or tally.none_approved:
+    if tally.partially_blocked or tally.none_approved or tally.hook_refused_some:
         # The run did work AND lost work, or every call it tried was refused
-        # by policy or left unapproved. "error" is the one non-ok status the
+        # by policy or left unapproved, or a policy refused to run a hook that
+        # guards some of its calls. "error" is the one non-ok status the
         # row, cron_list and the history record understand, and the reason
         # names the refused calls. Neither counter moves: not record_failure(),
         # because approved calls, a policy state or an absent approver are not
@@ -100,18 +109,68 @@ def _apply_gate_verdict(job: CronJob, tally: _GateTally) -> bool:
         job.last_status = "error"
         job.last_error = tally.refusal_summary()
         return False
-    # Clear failure dedup on any success, regardless of whether the success
-    # result itself is a dup. A successful run means the job recovered — next
-    # failure should always alert fresh. record_success() owns the reset now, so
-    # every kind's success path gets it rather than only this one.
-    job.record_success()
-    # Same reason record_success resets consecutive_failures: a run that
-    # worked proves the job can work, so the shared-death streak that
-    # substitutes for that counter is reset with it. Without this the
-    # streak is a LIFETIME total, so after enough deaths the bound is
-    # permanently tripped and the exemption silently stops applying.
+    # Only a clean tally of a run the engine did not stop early reaches this arm:
+    # _apply_stopped_early_verdict calls this function only for a tally that is not
+    # clean. The shared-death streak ends here, before the delivery, whether or not
+    # the delivery then fails: the streak counts deaths of the runtime the job
+    # shares, and the delivery runs no turn on it. Without this the streak is a
+    # lifetime total: after enough deaths the bound stays tripped and the
+    # exemption silently stops applying.
     runtime_death.clear_shared_deaths(f"cron:{job.id}")
     return False
+
+
+def _apply_stopped_early_verdict(job: CronJob, tally: _GateTally, stopped: str) -> bool:
+    """Record a run whose turn the engine stopped early (*stopped*) as a failure.
+
+    A tally that is not clean (``_GateTally.clean``) goes through
+    ``_apply_gate_verdict`` as on any run, so its refusal summary and its
+    count stand, the governance-denial and partial-block exemptions included;
+    the run then reads as stopped early, with the refused calls after the
+    reason. Only a clean tally skips it: its one arm is a success, and the stop
+    is the failure, counted here. Returns whether the run was counted, as
+    ``_apply_gate_verdict`` does.
+    """
+    if not tally.clean:
+        counted = _apply_gate_verdict(job, tally)
+        job.last_error = f"{stopped} Refused calls: {job.last_error}"[:_CRON_FAILURE_DETAIL_CAP]
+    else:
+        job.last_error = stopped[:_CRON_FAILURE_DETAIL_CAP]
+        job.record_failure()
+        counted = True
+        if job.auto_paused:
+            logger.warning(
+                "Cron '%s': auto-paused after %d consecutive failures",
+                job.name,
+                job.consecutive_failures,
+            )
+    job.last_status = "error"
+    return counted
+
+
+def _record_delivered_success(job: CronJob, tally: _GateTally, stopped: str) -> None:
+    """Record a cron agent run's success once its delivery returns.
+
+    Both cron agent paths call this after ``_deliver_cron_agent_result``
+    returns, never before, and the single-agent path only once its closing
+    session reset returned too, as a sequence's resets come before it delivers:
+    a delivery or reset error that escapes reaches the run's
+    failure handler, which charges it by its usual rules, and a success
+    recorded first would reset the streak that charge adds to. A job whose
+    delivery failed that way on every run would then read one failure forever
+    and never reach an auto-pause limit above one. The Slack and channel legs
+    catch their own errors, so a run in which only those legs failed still
+    returns here. A run the engine stopped early (*stopped*), or whose *tally*
+    is not clean, is no success: its verdict was recorded before delivery. The
+    shared-death streak is not the job's own counter: on a success,
+    :func:`_apply_gate_verdict` already ended it, before the delivery.
+    """
+    if stopped or not tally.clean:
+        return
+    # A success clears the failure-alert dedup with the streak, whether or not
+    # its result repeats the last one, so the next failure alert of a job that
+    # recovered is not suppressed as a repeat of the old one.
+    job.record_success()
 
 
 def _cron_auth_expiry(job: CronJob, exc: BaseException) -> bool:
@@ -265,7 +324,8 @@ async def _inject_with_retry(
     Cancels any orphaned prompt between attempts so the next
     retry doesn't hit 'Prompt already in progress'. A live backend
     that lost the parent's session is answered once by a reset and a
-    fresh claim, which re-loads the same backend id; the caller's
+    fresh claim, which re-loads the same backend id, claimed with the ended
+    session's ``allocation_identity`` minus its approval policy; the caller's
     single ``release(parent_key)`` balances against that claim. A
     ``cron:`` parent is given up on instead: its key is stateless, so
     the fresh claim would start a session holding none of the run.
@@ -281,11 +341,15 @@ async def _inject_with_retry(
     stream, so a directive only a person's turn may issue (``set_project``, ...)
     is refused and audited (``person_only_directive_refuser``, as on a cron
     turn). Every refusal of the call, a retried attempt's included, leads the
-    reply.
+    reply. For the same reason every attempt sends *msg* as injected context, so a
+    picture its text names stays a path (:mod:`kiro_crew.prompt_segments`).
     """
+    from kiro_crew.agent_sdk.spec_hooks import live_session_entry
     from kiro_crew.channel_spec_hooks import SessionSpecGate
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
+    from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
     from kiro_crew.session_directive import strip_quoted_markers
+    from kiro_crew.session_lifecycle import allocation_identity
 
     refusals: list[str] = []
     _refuse_person_only = person_only_directive_refuser(parent_key, refusals)
@@ -302,7 +366,7 @@ async def _inject_with_retry(
         try:
             response = await stream_and_collect(
                 client,
-                msg,
+                SegmentedPrompt([(SOURCE_INJECTED, msg)]),
                 retry_transient=False,
                 on_complete=_note_complete,
                 on_event=_refuse_person_only,
@@ -415,8 +479,21 @@ async def _inject_with_retry(
                 # so it gets an attempt of its own: the first attempt ended
                 # without landing, and what it received inline is revoked now.
                 settle_turn(self.sessions, parent_key)
+                # Rebuilt as the session the reset ends, like the other
+                # successors: a later claim takes a live session as it is, so an
+                # agentless claim would answer the thread as the default agent.
+                # The approval policy is not passed, as a fresh claim passes
+                # none; a successor the reset starts for queued follow-ups
+                # keeps its own.
+                ended = live_session_entry(self.sessions, parent_key)
+                identity = (
+                    {} if ended is None else allocation_identity(self.sessions, parent_key, ended)
+                )
+                identity.pop("approval_policy", None)
                 await self.sessions.reset(parent_key)
-                client, _is_new, _resumed = await self.sessions.get_or_create(parent_key)
+                client, _is_new, _resumed = await self.sessions.get_or_create(
+                    parent_key, **identity
+                )
                 if delivery is not None:
                     full_msg = delivery.get("full_msg")
                     if isinstance(full_msg, str) and getattr(

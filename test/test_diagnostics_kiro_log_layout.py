@@ -243,3 +243,18 @@ def test_a_linked_kiro_home_logs_root_is_never_walked(tmp_path, monkeypatch):
     out = diagnostics.read_kiro_cli_logs()
     assert "OFFTREE" not in out
     assert "No kiro-cli protocol logs found" in out and "~/.kiro/logs/" in out
+
+
+def test_the_refused_chat_log_override_is_the_one_the_picker_skips(tmp_path, monkeypatch):
+    """`refused_chat_log_override` names exactly the override the chat-log picker refuses."""
+    netrc = Path.home() / ".netrc"
+    monkeypatch.setenv("KIRO_CHAT_LOG_FILE", str(netrc))
+    # Only the refusal may make the picker answer None, not a missing file.
+    monkeypatch.setattr(diagnostics, "_usable_log", lambda p: True)
+    assert diagnostics.refused_chat_log_override() == netrc
+    assert diagnostics._kiro_cli_chat_log() is None
+
+    ordinary = tmp_path / "kiro-chat.log"
+    monkeypatch.setenv("KIRO_CHAT_LOG_FILE", str(ordinary))
+    assert diagnostics.refused_chat_log_override() is None
+    assert diagnostics._kiro_cli_chat_log() == ordinary

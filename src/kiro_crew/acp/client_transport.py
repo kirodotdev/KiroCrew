@@ -13,7 +13,7 @@ Instance fields written: ``_activated_model``, ``_drain_mode_reports``, ``_last_
 ``_mode_frame_superseded``, ``_next_id``, ``_oauth_emitted_servers``,
 ``_pending_oauth_requests``, ``_stale_eligible``, ``_stdin_lock``, ``_stdin_stalled``.
 
-Instance fields read: ``_active_tool_calls``, ``_buffer``, ``_cancel_grace_secs``, ``_cancel_ts``,
+Instance fields read: ``_active_tool_calls``, ``_agent``, ``_buffer``, ``_cancel_grace_secs``, ``_cancel_ts``,
 ``_cancelled``, ``_kill_sent``, ``_mcp_report``, ``_mode_frame_awaited``,
 ``_native_skill_projection``, ``_process``, ``_session_id``, ``_stderr_lines``,
 ``_stderr_task``, ``_turn_done``, ``memory_mode``.
@@ -30,7 +30,7 @@ from contextlib import aclosing
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Awaitable, Callable, TypeVar
 
 from kiro_crew import kiro_sandbox_conflict
-from kiro_crew.acp import raw_sdk_tasks, transport_framing
+from kiro_crew.acp import kas_wire, raw_sdk_tasks, transport_framing
 from kiro_crew.acp._dispatch import DRAIN_YIELD_AFTER_S, _loggable_request_id
 from kiro_crew.acp._frame_record import record_frame, record_sent_frame
 from kiro_crew.acp.client_spawn_env import _exit_origin
@@ -47,6 +47,7 @@ from kiro_crew.acp.runtime_models import (
     _substitute_model_from_advisory,
 )
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
+from kiro_crew.acp.structured_error_data import frame_is_unknown_session
 from kiro_crew.acp.transport_errors import AcpError, AcpProcessDied, AcpTimeoutError
 from kiro_crew.acp.transport_framing import (
     RequestWriteResult,
@@ -59,6 +60,7 @@ from kiro_crew.acp.transport_framing import (
 from kiro_crew.acp.types import (
     METHOD_AGENT_SWITCHED,
     METHOD_MCP_OAUTH_REQUEST,
+    METHOD_SESSION_FORK,
     METHOD_SESSION_LOAD,
     METHOD_SESSION_NEW,
     METHOD_SESSION_RESUME,
@@ -81,10 +83,14 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_FORBIDDEN_MODES,
+    ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS,
     ACP_BACKENDS_HARNESS_NOTICES,
     ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS,
+    ADVERTISED_PROMPT_TYPE,
 )
 from kiro_crew.json_line import parse_json_object_line
+from kiro_crew.mcp_gateway.claim import send_agent_binding, stub_entry_agents
+from kiro_crew.mcp_gateway.runtime_confinement import confinement_mode
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 if TYPE_CHECKING:
@@ -127,6 +133,9 @@ _AGENT_STARTED_REQUEST_ID = -1
 # `_meta["_claude/origin"].kind` values claude-agent-acp puts on the closing
 # usage_update of a cycle Claude Code ran on its own (its AUTONOMOUS_RESULT_ORIGINS).
 # A user turn's closing usage_update carries {"kind": "human"}, outside this set.
+# A scheduler fire (a ScheduleWakeup or cron prompt) has no origin, so its closing
+# usage_update has no `_claude/origin` key; it is still the only one in its cycle
+# that carries `cost`, which mid-turn usage_updates never do.
 _CLAUDE_AUTONOMOUS_ORIGIN_KINDS = frozenset(
     {"task-notification", "peer", "coordinator", "observer", "observer-activity"}
 )
@@ -182,7 +191,8 @@ def _starts_agent_turn(msg: JsonRpcMessage, backend: str) -> bool:
 def _ends_agent_started_turn(msg: JsonRpcMessage) -> bool:
     """True for a frame that closes the cycle an agent-started turn is reading.
 
-    The usage_update that closes a cycle Claude Code ran on its own, or a
+    The usage_update that closes a cycle Claude Code ran on its own (an
+    autonomous origin, or a scheduler fire's: ``cost`` and no origin), or a
     response. No request is sent under that turn's id, so a response to a
     request sent before the turn began answers a wait that already ended,
     usually a prompt whose turn ended here, and the frames read were that
@@ -195,7 +205,9 @@ def _ends_agent_started_turn(msg: JsonRpcMessage) -> bool:
     if kind != UPDATE_USAGE:
         return False
     meta = update.get("_meta")
-    origin = meta.get("_claude/origin") if isinstance(meta, dict) else None
+    if not isinstance(meta, dict) or "_claude/origin" not in meta:
+        return "cost" in update
+    origin = meta["_claude/origin"]
     return isinstance(origin, dict) and origin.get("kind") in _CLAUDE_AUTONOMOUS_ORIGIN_KINDS
 
 
@@ -226,6 +238,42 @@ def _next_req_id(self: AcpClient) -> int:
 # ── JSON-RPC Transport ──
 
 
+async def _bind_stub_agents(client: AcpClient, params: dict) -> None:
+    """Tell gatewayd which agents' stubs a ``session/new``, ``/load`` or ``/resume`` starts.
+
+    Awaited before the request is written, because the harness starts the stubs
+    while it serves that request and gatewayd serves each one with the declared
+    env of an agent bound to this client's stub session token only. The token
+    reaches every stub through the child's environment (``client_spawn_env``),
+    so every stub entry counts, including the ones nested in a KAS session's
+    custom agents and the ones a launch harness (Strands, pi, claude) mounts
+    through its launch file rather than the wire array, which is left empty.
+    No-op without a token, a gateway socket or a live process, and without a
+    stub entry unless the runtime is confined (``claim.send_agent_binding``).
+    """
+    token = getattr(client, "_stub_session_token", "")
+    socket_path = getattr(client, "_mcp_gateway_socket", None)
+    process = getattr(client, "_process", None)
+    if not token or not socket_path or process is None:
+        return
+    agents = stub_entry_agents(params)
+    # A launch harness puts its stubs in the launch file and sends an empty wire
+    # array, so the agents are not in ``params``; read them off the launch roster.
+    launched = getattr(client, "_launch_mcp_servers", None)
+    if launched:
+        agents = agents | stub_entry_agents({"mcpServers": launched})
+    # Sent with no agents too: ``send_agent_binding`` then names only a
+    # confined runtime, and sends nothing for any other.
+    await send_agent_binding(
+        socket_path,
+        process.pid,
+        token,
+        agents,
+        acp_backend=getattr(client, "_acp_backend", ""),
+        sandbox_mode=confinement_mode(client),
+    )
+
+
 async def _send_request(
     self: AcpClient,
     method: str,
@@ -245,9 +293,20 @@ async def _send_request(
     if not self._process or not self._process.stdin:
         raise AcpError("ACP process not running")
 
+    if method in {
+        METHOD_SESSION_NEW,
+        METHOD_SESSION_LOAD,
+        METHOD_SESSION_RESUME,
+        METHOD_SESSION_FORK,
+    }:
+        from kiro_crew.agent_sdk.project_mcp_holds import hold_session_params
+
+        params = await hold_session_params(self.backend, self._agent, params)
     projection = getattr(self, "_native_skill_projection", None)
     if projection is not None:
         params = projection.request(method, params)
+    if method in (METHOD_SESSION_NEW, METHOD_SESSION_LOAD, METHOD_SESSION_RESUME):
+        await _bind_stub_agents(self, params)
     req_id = self._next_req_id()
     if on_id is not None:
         on_id(req_id)
@@ -852,7 +911,7 @@ async def _read_message(
                 detail = f" — {stderr_tail}" if stderr_tail else ""
                 code = self._process.returncode
                 origin = _exit_origin(code, self._kill_sent)
-                raise AcpError(f"ACP process exited (code={code}{origin}){detail}")
+                raise AcpProcessDied(f"ACP process exited (code={code}{origin}){detail}")
             await asyncio.sleep(0.1)
             return None
 
@@ -900,7 +959,10 @@ async def _read_message(
                 last_yield = time.monotonic()
             continue
         self._last_activity = time.monotonic()
-        if self.backend in ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS:
+        if (
+            self.backend in ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS
+            or self.backend in ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS
+        ):
             self._note_advertised_commands(msg)
         return msg
 
@@ -908,7 +970,8 @@ async def _read_message(
 #: Bounds on a kept command list, every field it retains: the commands kept, each
 #: name and description, and the session id it is kept under. A description is cut
 #: to its bound; a command whose name is over its bound is dropped whole, since a
-#: cut name would send one the backend never advertised.
+#: cut name would send one the backend never advertised. A KAS prompt row's
+#: ``originalName`` takes the name's bound and is left out when over it.
 ADVERTISED_COMMANDS_MAX = 256
 ADVERTISED_COMMAND_NAME_MAX_CHARS = 128
 ADVERTISED_COMMAND_DESCRIPTION_MAX_CHARS = 1024
@@ -920,13 +983,27 @@ def bounded_commands(session_id: str, commands: Any) -> list[dict[str, str]]:
     bounds.
 
     Both strings go to the dashboard, so they get the same two scrubs as every other
-    string the harness reports back (``client_permissions._scrub_observed``). What a
-    bound leaves out is counted and logged once per list.
+    string the harness reports back (``client_permissions._scrub_observed``). A row
+    KAS marks ``_meta.kiro.type: "prompt"`` also keeps ``type`` and, when it is a
+    string within the name's bound, its ``originalName`` as ``original_name``, which
+    the slash gate matches a typed ``/<name>`` against. What a bound leaves out is
+    counted and logged once per list.
     """
+    rows = commands if isinstance(commands, list) else []
+    # Read over the whole list, before any bound drops a row: KAS looks a prompt up
+    # by its kebab-cased name, so one a skill, steering file or agent also lists
+    # under that name is not kept as a prompt.
+    shadowed = {
+        command.get("name")
+        for command in rows
+        if isinstance(command, dict)
+        and isinstance(command.get("name"), str)
+        and _kas_row_type(command) != ADVERTISED_PROMPT_TYPE
+    }
     kept: list[dict[str, str]] = []
     omitted = 0
     overlong = 0
-    for command in commands if isinstance(commands, list) else []:
+    for command in rows:
         name = command.get("name") if isinstance(command, dict) else None
         if not isinstance(name, str) or not name:
             continue
@@ -939,15 +1016,16 @@ def bounded_commands(session_id: str, commands: Any) -> list[dict[str, str]]:
         description = command.get("description")
         text = description if isinstance(description, str) else ""
         # Scrubbed whole, then cut: a credential the cut splits would pass the scrub.
-        kept.append(
-            {
-                "name": _scrubbed(name),
-                "description": _scrubbed(text)[:ADVERTISED_COMMAND_DESCRIPTION_MAX_CHARS],
-            }
-        )
+        row = {
+            "name": _scrubbed(name),
+            "description": _scrubbed(text)[:ADVERTISED_COMMAND_DESCRIPTION_MAX_CHARS],
+        }
+        if name not in shadowed:
+            row.update(_prompt_fields(command))
+        kept.append(row)
     if omitted:
         logger.warning(
-            "session %s advertised %d command(s) past the %d kept; the slash menu omits them",
+            "session %s advertised %d command(s) past the %d kept; the kept list omits them",
             session_id[:ADVERTISED_COMMANDS_SESSION_ID_MAX_CHARS],
             omitted,
             ADVERTISED_COMMANDS_MAX,
@@ -955,12 +1033,30 @@ def bounded_commands(session_id: str, commands: Any) -> list[dict[str, str]]:
     if overlong:
         logger.warning(
             "session %s advertised %d command(s) with a name over %d characters; the "
-            "slash menu omits them",
+            "kept list omits them",
             session_id[:ADVERTISED_COMMANDS_SESSION_ID_MAX_CHARS],
             overlong,
             ADVERTISED_COMMAND_NAME_MAX_CHARS,
         )
     return kept
+
+
+def _kas_row_type(command: dict) -> object:
+    """The ``_meta.kiro.type`` of an advertised command row, or None."""
+    kiro = kas_wire.kiro_meta(command)
+    return kiro.get("type") if kiro is not None else None
+
+
+def _prompt_fields(command: dict) -> dict[str, str]:
+    """``type`` and ``original_name`` for a row KAS marks as a prompt; empty otherwise."""
+    kiro = kas_wire.kiro_meta(command)
+    if kiro is None or kiro.get("type") != ADVERTISED_PROMPT_TYPE:
+        return {}
+    fields = {"type": ADVERTISED_PROMPT_TYPE}
+    original = kiro.get("originalName")
+    if isinstance(original, str) and 0 < len(original) <= ADVERTISED_COMMAND_NAME_MAX_CHARS:
+        fields["original_name"] = _scrubbed(original)
+    return fields
 
 
 def _note_advertised_commands(self: AcpClient, msg: JsonRpcMessage) -> None:
@@ -989,7 +1085,8 @@ def _scrubbed(text: str) -> str:
 
 
 def advertised_commands(self: AcpClient) -> list[dict[str, str]]:
-    """The commands this session last advertised: name and description, scrubbed.
+    """The commands this session last advertised: name and description, scrubbed, plus
+    a KAS prompt row's ``type`` and ``original_name`` (:func:`bounded_commands`).
 
     Empty before the first ``available_commands_update``, and when the list names a
     session other than the one this process runs.
@@ -1058,7 +1155,9 @@ async def _wait_for_response(
         remaining = min(deadline, hard_deadline) - time.monotonic()
         if remaining <= 0:
             break
-        msg = await self._read_message(timeout=min(remaining, _READ_TIMEOUT))
+        # The cancel flag belongs to a turn that ended before this request, and a
+        # request has its own deadline, so that turn's grace window does not apply.
+        msg = await self._read_message(timeout=min(remaining, _READ_TIMEOUT), check_cancel=False)
         if msg is None:
             continue
         # Activity-based deadline: extend on any received frame, capped by
@@ -1104,7 +1203,9 @@ async def _wait_for_response(
                     )
                     if _hint:
                         _err_text = f"{_err_text}. {_hint}"
-                raise AcpError(_err_text, code=_jsonrpc_error_code(msg.error))
+                _err = AcpError(_err_text, code=_jsonrpc_error_code(msg.error))
+                _err.session_unknown = frame_is_unknown_session(msg.error)
+                raise _err
             return msg.result or {}
         # Notification (has method, no id) — buffer for drain.
         if msg.method and msg.id is None:
@@ -1160,13 +1261,14 @@ async def _drain_notifications(
     duration: float = _DRAIN_DURATION,
     idle_exit: float = _DRAIN_IDLE_EXIT,
     *,
-    until_declared: bool = False,
+    until_declared: tuple[str, ...] = (),
 ) -> None:
     """Drain init notifications (buffered + live) and log MCP servers.
 
     ``until_declared`` is the unattended-run wait (see
-    ``wait_for_declared_mcp``): quiet does not end the drain, it ends as soon as
-    every server the agent spec declares has reported, or at ``duration``.
+    ``wait_for_declared_mcp``): the declared servers it waits for. Quiet does
+    not end the drain, it ends as soon as none of them is still starting
+    (``McpSessionReport.still_starting``), or at ``duration``.
 
     Captures `_kiro.dev/mcp/oauth_request` into `_pending_oauth_requests` so
     callers can surface an Authorize prompt after `ensure_ready()` returns.
@@ -1217,7 +1319,13 @@ async def _drain_notifications(
         params = msg.params or {}
         update = params.get("update", {})
         if isinstance(update, dict) and update.get("sessionUpdate") == UPDATE_CONFIG_OPTION:
-            self._handle_config_option_update(msg)
+            # A report naming another session is not stored, but the drift check
+            # below still reads it, as it reads the mode reports (H13: membership).
+            if (
+                not self._handle_config_option_update(msg)
+                and self.backend in ACP_BACKEND_FORBIDDEN_MODES
+            ):
+                self._drain_mode_reports.append(update)
         elif (
             isinstance(update, dict)
             and update.get("sessionUpdate") == UPDATE_CURRENT_MODE
@@ -1242,9 +1350,9 @@ async def _drain_notifications(
         _capture_config_update(msg)
         _capture_agent_switched(msg)
         # Frames below the floor were buffered by an EARLIER session attempt
-        # (a session/load that failed before the fallback session/new). The
-        # OAuth and config captures above still want them — the user must
-        # answer that authorization either way — but the report must not
+        # (a session/load that failed before the fallback session/new). OAuth
+        # still wants them (the user must answer either way; the config handler
+        # skips them, as they name the failed session), but the report must not
         # credit this session with a server that reported to another attempt.
         if idx >= self._mcp_report_frame_floor:
             # Owned by construction: this transport runs one session per
@@ -1273,7 +1381,7 @@ async def _drain_notifications(
         if remaining <= 0:
             break
         if until_declared:
-            if not self._mcp_report.declared_unreported():
+            if not self._mcp_report.still_starting(until_declared):
                 break
             # No idle exit: a slow server is quiet while it boots.
             idle_remaining = remaining

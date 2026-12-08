@@ -73,6 +73,7 @@ taskrunner.py        (orchestrator: the TaskRunner class)
 ├── task_models.py   (data models + constants)
 ├── task_planner.py  (LLM decomposition + task parsing + parallel grouping)
 ├── task_executor.py (task execution + retries + tests + self-review)
+├── task_test_program.py (how the test command's program is found)
 └── task_reporter.py (status + notifications + progress checkpoints + resume context)
 ```
 
@@ -83,6 +84,7 @@ taskrunner.py        (orchestrator: the TaskRunner class)
 | `task_models.py` | `TaskStatus`, `Task`, `WorkingMemory`, `Project`, constants | Shared data types and configuration constants |
 | `task_planner.py` | `decompose()`, `parse_tasks()`, `normalize_cross_group_deps()`, `group_parallel_tasks()`, `plan_to_chat_context()`, `update_plan_tasks()`, `auto_name()` | LLM spec decomposition, task parsing, dependency normalization, parallel grouping, plan-to-chat formatting |
 | `task_executor.py` | `execute_task()`, `build_task_prompt()`, `self_review()`, `run_tests()`, `check_context()` | Task execution with retry/recovery budgets, prompt building, context compaction, test running, self-review |
+| `task_test_program.py` | `_test_command_start_problem()`, `windows_batch_argv()` | The test command's pre-spawn check (the work directory; on POSIX also the program) and its Windows batch-file lookup (see Test verification) |
 | `task_reporter.py` | `NotifyCallback`, `notify()`, `build_status()`, `save_progress()`, `load_checkpoint()`, `build_resume_context()`, `format_completion_summary()` | Notification contract, status reporting, TASK_PROGRESS.md checkpointing, resume context |
 | `taskrunner.py` | `TaskRunner` | Orchestrator — the class, its constructor and properties; its run lifecycle, `_try_replan`, watchdog and run persistence (`_persist_runs`/`_load_runs`) are bound from the `taskrunner_parts/` owners below; delegates decomposition/execution/reporting to the helper modules |
 
@@ -110,7 +112,7 @@ member inventory, the binding and the reach.
 
 | TaskRunner owner | Owns |
 |---|---|
-| `taskrunner_parts/run_inputs.py` | what a run is started from: the `workspace_dir` gate, the spec read gate (`_read_spec_text`, `_read_spec_prefix`), audited YAML decomposition and the unattended sources that may not fall back from it, and the live `taskrunner.*` config each run entry adopts (`_refresh_from_config`, `_clamp_parallel_steps`) |
+| `taskrunner_parts/run_inputs.py` | what a run is started from: the `workspace_dir` gate, the spec read gate (`_read_spec_text`, `_read_spec_prefix`), audited YAML decomposition and the unattended sources that may not fall back from it, and the live `taskrunner.*` config each run entry adopts (`_refresh_from_config`, `_clamp_parallel_steps`, `_live_config_with_cap`) |
 | `taskrunner_parts/run_scope.py` | what belongs to one run: its session namespace, execution identity and history key, the per-run auto-approve grant, and teardown of its sessions and runtime |
 | `taskrunner_parts/workflow_port.py` | the shared workflow-history port: `WorkflowRunPublisher`, `WorkflowInitializing`, the attach/defer gate, and begin, plan, rebind, finalize and delete publication |
 | `taskrunner_parts/taskq_bridge.py` | the durable task queue: attaching admission, adopting orphaned rows, the run's container row and each step's admission |
@@ -571,11 +573,14 @@ Inside a step (`task_executor.execute_task(..., taskq=handle)`):
   `reclaim`s the row under a NEW generation -- the interrupted turn's late
   writes are fenced as `stale_result` -- and re-runs the turn with a prompt that
   names the stall. A turn that ends because a call's own silence timer ran
-  out never reaches this arm while its continuation budget lasts: the step's
-  stream runs through `continue_timed_out_calls`, which tells the same session
-  the call timed out and goes on with the model's answer inside the same turn,
-  at most `STOP_RECOVERY_MAX_RETRIES` times, the completion's usage summed over
-  both prompts. `execute_task` is a coroutine on the gateway loop, so every
+  out never reaches this arm while its continuation budget lasts, unless the
+  engine leaves the stall's cancel unanswered: that turn ends `stale_recover`,
+  so the step resets the session and re-runs as after any stall (see
+  [acp-client](acp-client.md), "The stall end waits for the cancel's answer").
+  Otherwise `continue_timed_out_calls`, which the step's stream runs through,
+  tells the same session the call timed out and goes on with the model's answer
+  inside the same turn, at most `STOP_RECOVERY_MAX_RETRIES` times, the
+  completion's usage summed over both prompts. `execute_task` is a coroutine on the gateway loop, so every
   handle write it makes goes through an `*_async` seam (`recovering_async`,
   `running_async`) and every answer read through `recorded_answer_async` /
   `consume_answer_async`: the DB half runs on the store's writer thread, the
@@ -712,7 +717,7 @@ A graceful gateway stop or restart ends active runs the same way a crash does. `
 
 `task_executor.execute_single_task()` evaluates task-level approval before agent execution.
 
-- With an `on_approval` callback, either `requires_approval` or `force_approval` prompts the owning surface; a denial pauses the project for editing.
+- With an `on_approval` callback, either `requires_approval` or `force_approval` prompts the owning surface; a denial pauses the project for editing, and `_try_replan` plans nothing for a `paused` run.
 - `on_approval` is called as `on_approval(task)`. Before the call the executor sets `task.run_task_id` to its run's `task_id`, so a gate can name which run it holds: up to three runs execute at once and their task indexes overlap.
 - Without that callback, `requires_approval` logs a warning and continues, while `force_approval` fails closed and prevents replanning around the gate: it fails the run, and `_try_replan` plans nothing for a run that is already `failed`.
 - `cli_server.py` constructs the standalone `kirocrew run TASK.md` runner without an approval callback. Use `force_approval`, not `requires_approval`, for an action that must not execute unattended.
@@ -721,6 +726,11 @@ A graceful gateway stop or restart ends active runs the same way a crash does. `
 ## Parallel Execution
 
 Parallel groups are throttled to prevent resource exhaustion from simultaneous kiro-cli cold starts. Each kiro-cli cold start spawns MCP server child processes, so concurrent tasks multiply startup pressure.
+
+A parsed plan (LLM or YAML) goes through `task_planner.normalize_cross_group_deps`: a
+step that depends on any member of an earlier wave also gets that wave's other members
+whose index is below its own, and keeps every dependency it declared. A wave member at
+or after the step's own index is never added (pinned by `test/test_plan_mode.py`).
 
 Every resolved task in a parallel group is dispatched at once and an
 `asyncio.Semaphore` caps how many run simultaneously, so a slot freed by a
@@ -732,6 +742,8 @@ sem = asyncio.Semaphore(max_parallel_steps)
 
 async def _run_bounded(t: Task) -> bool:
     async with sem:
+        if run.status != "running":  # a sibling paused or failed the run
+            return False
         return await self._execute_single_task(run, t, history_key, session_key=...)
 
 results = await asyncio.gather(
@@ -771,7 +783,26 @@ runs) to the workspace. So a write from any writer takes effect on the NEXT run
 without a restart. Before the watcher has primed there is no snapshot and the
 refresh is skipped -- a `load()` there would parse and validate the file on the
 event loop these entry points run on -- so the constructor's values stand until
-the first run after priming. Three rules keep this predictable:
+the first run after priming.
+
+Sizing the ceiling reads the host's available memory and the sub-agent cost log
+(`cost_samples.jsonl`), and those three entries run on the gateway's event loop,
+where a read that an on-access scanner or a saturated disk holds stalls every
+session. So an entry does not let the refresh size it: it awaits
+`_live_config_with_cap()`, which reads the snapshot and sizes the ceiling for it
+on a worker thread, and hands both to `_refresh_from_config(cfg, auto_cap)` with
+no await in between. When a reload lands during the hop the helper sizes the
+ceiling again for the new snapshot, so the pair it returns is always the live
+snapshot and that snapshot's own ceiling: the entry adopts what a refresh reading
+the snapshot itself would, and an entry whose read was slow never puts an older
+config back over the one a later entry adopted. With no config baseline or no
+snapshot the helper returns `None` without reading anything and the entry skips
+the refresh. `execute_plan()` awaits it directly after reserving the start, ahead
+of the checks it makes under that reservation, so the hop adds no yield between
+one of those checks and the refresh. The synchronous form
+(`_refresh_from_config()` with no arguments, and the constructor's clamp, which
+runs once per gateway start) still sizes the ceiling
+on the calling thread. Three rules keep this predictable:
 
 - **A running execution keeps its values.** `_execute_tasks` binds the cap into a
   local before its first group and every group of that run uses it; the work dir
@@ -860,7 +891,7 @@ The `/api/projects` alias (list, get, rename, delete) answers only the owner and
 | POST | `/api/taskrunner/{task_id}/retry` | Retry from step N (`{from_step}` in body) |
 | POST | `/api/taskrunner/{task_id}/pause` | Pause a running project |
 | POST | `/api/taskrunner/{task_id}/execute` | Execute or resume a planned project |
-| POST | `/api/taskrunner/{task_id}/to-chat` | Open task results in a chat slot for manual review: `task-review-<token>`, linked to the `taskrunner:<task_id>:chat:<token>` session minted for it and owned by the app the task ran for, which passes the per-slot checkpoint on it ([App Kit platform §13](app-kit-platform.md)); export and rewind still refuse an app any slot with a linked session, this one included. Reopened from History by the dashboard user, its transcript comes back as a tab named by its transcript stem and bound to that session (`metadata_codec.slot_args`), so new turns keep landing in it; an incognito or temporary transcript's mode is admitted for that session key (`_read_memory_mode`), so the tab keeps that mode's limits. An app's resume stays unbound. The first POST for a completion appends the run summary (`Plan: <task_id>` for a planned run, `# Task Review` otherwise) and starts an agent turn on it. A completion is one run attempt in one state, keyed on the task id, the run's start time, its status and the branch (plan or review). A status the run settles out of during cleanup (`cancelling`, `pausing`) counts as the one it settles on, and the finish time is left out because the runner stamps it again after announcing the completion. An in-memory map on the dashboard state records the slot each one opened. While that slot is open, a repeat POST returns it with no second summary and no new turn; a concurrent POST waits for the first one's slot. Executing, resuming or retrying a run stamps a new start time and opens a new slot, as does the run reaching its outcome after a POST while it was going, and a POST after the slot was closed or the gateway restarted |
+| POST | `/api/taskrunner/{task_id}/to-chat` | Open task results in a chat slot for manual review: `task-review-<token>`, linked to the `taskrunner:<task_id>:chat:<token>` session minted for it and owned by the app the task ran for, which passes the per-slot checkpoint on it ([App Kit platform §13](app-kit-platform.md)); export and rewind still refuse an app any slot with a linked session, this one included. Reopened from History by the dashboard user, its transcript comes back as a tab named by its transcript stem and bound to that session (`metadata_codec.slot_args`), so new turns keep landing in it; an incognito or temporary transcript's mode is admitted for that session key (`_read_memory_mode`), so the tab keeps that mode's limits. An app's resume stays unbound. The first POST for a completion appends the run summary (`Plan: <task_id>` for a planned run, `# Task Review` otherwise) and starts an agent turn on it. The summary is the task runner's text, so it goes out as injected context and a picture it names reaches the model as its path; its row carries `TEXT_INJECTED_META_KEY`, so a regenerate re-runs it the same way. The chat is named `Plan: <task_id>` or `Review: <spec>` and pinned as a reload restores a saved title (`_titled`, origin `user`), so the end of that turn never hands the name to the auto-titler. A completion is one run attempt in one state, keyed on the task id, the run's start time, its status and the branch (plan or review). A status the run settles out of during cleanup (`cancelling`, `pausing`) counts as the one it settles on, and the finish time is left out because the runner stamps it again after announcing the completion. An in-memory map on the dashboard state records the slot each one opened. While that slot is open, a repeat POST returns it with no second summary and no new turn; a concurrent POST waits for the first one's slot. Executing, resuming or retrying a run stamps a new start time and opens a new slot, as does the run reaching its outcome after a POST while it was going, and a POST after the slot was closed or the gateway restarted |
 | GET | `/api/taskrunner/{task_id}/plan-context` | Return plan text for chat pre-fill |
 | GET | `/api/taskrunner/{task_id}/plan.yaml` | Export the plan as YAML |
 | POST | `/api/taskrunner/refine` | Start background user-input → task-spec refinement; progress arrives via `refine` WS events or GET polling |
@@ -869,7 +900,8 @@ The `/api/projects` alias (list, get, rename, delete) answers only the owner and
 | POST | `/api/taskrunner/refine/answer` | Legacy answer hook; current refine never enters a question wait, so ordinary calls return 409 |
 | POST | `/api/reveal` | Reveal a path in the host file manager for a direct-local caller; remote or launcher-less cases return a clipboard-copy fallback |
 
-The mutating task-runner routes pass `require_owner_for_dashboard_caller`: a dashboard-user
+The mutating task-runner routes, and its reads (the status, `plan-context`, `plan.yaml` and the
+refine status), pass `require_owner_for_dashboard_caller`: a dashboard-user
 request (`app == ""`) must be the dashboard owner (`require_owner_dashboard_request`,
 403 `owner_only`); an internal-secret loopback caller (the `task_run` MCP tool) and an
 app token keep the controls that already govern them (the app is confined to its
@@ -879,8 +911,8 @@ loop): a traversal, a missing file or a UNC/laundered link answers
 `400 invalid_spec_path`, and a sensitive credential path answers `403 access_denied`.
 
 Starting is refused while Task Runner is turned off (`taskrunner.enabled`,
-Settings > Display > View): `POST /api/taskrunner` answers 409 `app_disabled`
-("Task Runner is turned off. Turn it on in Settings > Display > View to start
+Settings > Display > Sidebar): `POST /api/taskrunner` answers 409 `app_disabled`
+("Task Runner is turned off. Turn it on in Settings > Display > Sidebar to start
 tasks.") before any inline spec is written. The code is still `app_disabled`, the
 answer these starts gave while Task Runner was the built-in app `projects`, whose
 record's off state the boot cleanup carried into the setting
@@ -945,7 +977,7 @@ A partial example; each run also carries `name`, `auto_approve`,
 
 `task_models.py` owns retry, recovery, replan, total-task, timeout, token-budget, progress-file, and session-prefix constants; `TaskRunner` owns the persistence filename (`_RUNS_FILE`); the concurrent-run fallback (`_MAX_CONCURRENT_TASKS`) lives in `taskrunner_parts/run_lifecycle.py` and the parallel-step fallback (`_MAX_PARALLEL_TASKS`) in `taskrunner_parts/run_inputs.py`, both still importable from `kiro_crew.taskrunner`. `task_executor.execute_task()`, `TaskRunner._try_replan()`, `TaskRunner._watchdog_loop()`, and `task_executor.run_tests()` consume those bounds. `test_scenarios_v2_logic.py` pins retry exhaustion and `test_taskrunner_planning.py::test_replan_blocked_by_step_limit` pins the total-task boundary, so documentation names the enforcement seams instead of copying tunables.
 
-The global timeout and the watchdog's stall bounds compare a run's AGE, not two wall-clock readings. `started_at` and `last_task_time` stay wall-clock for display and `runs.json`; `_MonotonicAge` keeps a monotonic reading of each. The one for `started_at` is taken where the run is stamped (a new run, a restart, a retry) and shared by `_execute_tasks` and `_watchdog_loop`, so the executor and the watchdog cannot disagree, and a wall-clock step neither times out or stall-cancels a healthy run nor spares one past its bound. The age is awake time, like the steps' own `asyncio` deadlines: `time.monotonic()` stops while the host is suspended on Linux and macOS, so a suspend there is neither timeout nor stall time, and it keeps counting on Windows. `test_taskrunner_run_steps.py::TestGlobalTimeoutClock` and `TestWatchdog::test_watchdog_measures_stalls_on_the_monotonic_clock` pin the step cases; a suspend on Linux or macOS reads as their forward step, the wall clock moving while the monotonic clock does not.
+The global timeout and the watchdog's stall bounds compare a run's AGE, not two wall-clock readings. `started_at` and `last_task_time` stay wall-clock for display and `runs.json`; `_MonotonicAge` keeps an awake-clock reading (`platform_compat.awake_now()`) of each. The one for `started_at` is taken where the run is stamped (a new run, a restart, a retry) and shared by `_execute_tasks` and `_watchdog_loop`, so the executor and the watchdog cannot disagree, and a wall-clock step neither times out or stall-cancels a healthy run nor spares one past its bound. The age is awake time: the awake clock stands still while the host is suspended, so a suspend is neither timeout nor stall time on Linux, macOS or Windows. The steps' own `asyncio` deadlines stay on the event loop's clock, `time.monotonic()`, which counts a sleep on Windows through Python 3.12. `test_taskrunner_run_steps.py::TestGlobalTimeoutClock` and `TestWatchdog::test_watchdog_measures_stalls_on_the_monotonic_clock` pin the step cases; a suspend on Linux or macOS reads as their forward step, the wall clock moving while the awake clock does not, and their `windows_sleep` rows pin a Windows sleep, where the wall clock and `time.monotonic()` both move while the awake clock does not.
 
 ## Declared step status
 
@@ -978,7 +1010,9 @@ directory: a sensitive path (`~/.aws/credentials` in a work directory that is th
 home directory), a hardlinked inode, or a FIFO or other non-regular file is refused
 without being read or opened for blocking, and that refusal (`could not be read
 safely`) fails the step too. Any other status, or none,
-lets the step go on to verification and review unchanged. The file is read as
+lets the step go on to verification and review unchanged, unless its reply ends with
+an `[OPTIONS:]` ask (below) or an unattended run refused one of its calls (Scope
+limitation, below). The file is read as
 found: a file an earlier run left in the same work directory counts.
 
 A failure the step declared is not retried and not re-planned around. It also
@@ -988,6 +1022,30 @@ dependents never start and the DAG does not continue on the data the step said
 is incomplete. The usual `Error: Task N/M failed` notice and failure lesson follow. A
 resume (`execute_plan`) runs the step again. Pinned by
 `test/test_taskrunner_status_file.py`.
+
+A step whose final reply ends with a complete `[OPTIONS: ...]` trailer (the shared
+`messaging.renderer.split_options_trailer` parse) asked the user to choose, and no one
+reads a step's turn live, so it has not finished. `task_executor.execute_task` reads the
+result right after the declared status file, before verification, so a test command
+never runs for it, and this covers the review-rejected retry too: the step returns to
+`PENDING` with `task.error` = `Waiting on input: <question>` (the reply's last paragraph
+and its choices) plus "Edit this step with your answer, then Resume.", which the Task
+Runner page shows on the step; a `running` run turns `paused` with the question in
+`run.error` (`kirocrew run` prints it and exits 1); and a `Task N needs input` notice
+names the question. No failure notice or lesson follows, and, as for a denied approval,
+the workflow run gets no finish for the step: Resume runs it again under the same agent
+id, so it reads as a step a pause cut (`workflows.md`). `_try_replan` plans
+nothing for a `paused` run (a denied approval's pause included), so the steps after it
+never start, and a sibling still queued behind `taskrunner.max_parallel_steps`, or still
+waiting for its runner-lane slot, does not start once the run has left `running`
+(paused, or failed by a declared status file): the run is checked again when the slot
+is granted, the sibling's admitted row is cancelled, and it stays `PENDING`. The step's
+edits are not committed for it: they go with the worktree when the run ends, unless a
+sibling in the same wave passes and commits the worktree. A step with a `status_file`
+that asks instead of writing it fails the run through that check, which reads first.
+Resume runs the step again from its description, so the person edits it with the answer
+first. Only the trailer is read: a step that says in prose that it is blocked still
+passes. Pinned by `test/test_taskrunner_planning.py` and `test/test_taskrunner_taskq.py`.
 
 ## Test verification
 
@@ -1004,8 +1062,9 @@ command proved it, as a `VerificationStatus` value (`task_models.py`):
 | `""` | no verdict yet. `Task.__setattr__` (`task_models.py`) clears the verdict whenever a step's status is set to `pending` or `in_progress`. That one rule covers every reset (`retry_from_task`, a resume or restart through `execute_plan`, a pause, crash recovery, an approval denial) and each attempt's start, so a pending or running step never reports an earlier verdict, in memory, in `runs.json` or in the status payload. A step that finished keeps its verdict while it waits for review |
 
 The command comes only from `taskrunner.test_command` in `config.json`: an argv
-list, run without a shell through the same sandboxed, process-group-reaped
-spawn as before (`task_executor.run_tests`). Nothing infers a command from the
+list, run without a shell (on Windows a `.cmd` or `.bat` program runs through
+`cmd.exe`, below) through the same sandboxed, process-group-reaped spawn as
+before (`task_executor.run_tests`). Nothing infers a command from the
 project, and an in-sandbox agent cannot write one, because `config.json` is a
 read-only sandbox leaf (security.md). Both keys are `restart=True`: the gateway
 and `kirocrew run` pass them to `TaskRunner(test_cmd=..., require_verification=...)`
@@ -1029,7 +1088,14 @@ resolves it: a bare name on the child's `PATH` with the spawn's own resolver
 program is exec'd in the child, by the spawn shim or by a sandbox wrapper, so a
 missing one would otherwise be only an exit status (the shim's 127) and read
 `failed`. On Windows the parent's `CreateProcess` resolves the program and raises
-`FileNotFoundError`, which maps to `None` too. An exec that fails in the child
+`FileNotFoundError`, which maps to `None` too. It appends only `.exe` to a bare
+name, so after that error `task_test_program.windows_batch_argv` looks the name
+up with PATHEXT on the gateway's `PATH` and, when it finds an absolute `.cmd` or
+`.bat` file (npm's `npm.cmd`, for example), `run_tests` runs again with that
+path in place of the name, through the same sandboxed spawn. Windows runs a
+batch file through `cmd.exe`, which reads the arguments after it as a terminal
+does; they are the operator's own, as in `["cmd", "/c", ...]`. A command that
+starts by name is never looked up. An exec that fails in the child
 after the check (a script whose `#!` interpreter is missing, for example) still
 exits non-zero and reads `failed`.
 
@@ -1059,11 +1125,12 @@ Notifications with a run are prefixed with `[run.name]`, falling back to the spe
 | Plan ready | Plan ready | Step list |
 | Task passed | Done: Task N/M | Title + bounded result preview |
 | Task failed | Error: Task N/M failed | Title + error |
+| Step asked the user | Task N needs input | Title + the question + "Edit this step with your answer, then Resume." |
 | Task completed | Task completed | Steps passed/failed, elapsed, tokens, work dir, full step list |
 | Task error | Error: Task error | Exception message |
 | Stall warning | Warning: Task may be stalled | Minutes since last activity |
 | Session reset | Watchdog: cancelling stalled task | Minutes + resetting |
-| Process died | Error: Task N: process died | Recovery count |
+| Process died | Error: Task N: process died | Recovery count; for the death that fails the step, the give-up reason |
 | Resumed after a restart | Resumed after a gateway restart | The run continues from its checkpoint |
 | Lesson learned | Lesson learned | Rule text |
 | Replan started | Re-planning (attempt N/2) | Failed step title + error |
@@ -1082,8 +1149,13 @@ written before the words, by U+2705. Pinned by
 
 ### Where a notification lands: the originating conversation
 
-`start_background(..., session_key=)` records the conversation the run was
-started FROM in `TaskRunner._run_session_keys` (task_id → key). `runs.json`
+Each place that makes a run (`start_background`, `plan`, the dashboard's
+new-from-steps route, and `_load_runs` for a restored run) records the
+conversation the run was started FROM in `TaskRunner._run_session_keys`
+(task_id → key) through `_register_run_origin`, before it binds the run's
+execution and so before any turn runs under the run's keys; `plan` drops it again
+when the plan fails. `_register_run_origin` is the only writer
+(`test_run_origin_is_registered_at_mint`). `runs.json`
 carries it as the run's `origin_session_key`, and `_load_runs` puts it back, so a
 run a restart recovered still knows its conversation. `_notify` resolves it from
 `run.task_id` and hands it to `task_reporter.notify`, which forwards it to the
@@ -1276,6 +1348,8 @@ when a mode switch changes whose spec hooks gate the turn). In order:
 
 A mid-step agent switch (`EVENT_AGENT_SWITCHED`) rebuilds the ladder for the new agent's spec hooks and calls `spec_hooks.refuse_stale_switch`: when the switched-to agent auto-approves a capability a PreToolUse hook covers, those calls would never reach the permission request, so the turn is cancelled (`StaleProjectionError`) and the next claim resets the stale session.
 
+The run's planning (`task_planner.decompose`), self-review (`task_executor.self_review`) and lesson (`run_reporting._call_llm_for_lesson`) turns have no step ladder. Each asks its session's `channel_spec_hooks.SessionSpecGate` first on every permission request, so on a backend that never receives the spec's hooks the agent's own PreToolUse hooks refuse a call before the turn's other checks and its approval, through an empty store (a Hooks-page hook does not refuse there). The planning turn writes the step's refusal row (`outcome=rejected`, `metadata.reason=spec_hook_deny`) and steers the deny notice; the review and lesson turns refuse through `stream_and_collect`'s `spec_hooks` (`outcome=denied`, the hook's reason in `error`, `mechanism=spec_hook`, or `spec_hook_refused` when a policy refused to run the hook). A lesson turn with no runtime key runs on the background session's own agent, so that agent's spec is the one asked.
+
 The SEL row is written before any wire I/O for a refusal, and a refusal row that cannot be written is raised before the wire rather than delivered unaudited, as is an exception from the interactive handler; an approval is audited after the wire answered (`approved`, or `rejected_transport_floor` when the transport floor turned it into a rejection). A HOST refusal steers the in-band deny notice before the reject; the interactive handler's no and the compaction reject stay bare. The ladder's stages, the shared adapters and this surface's SEL rows (`TaskrunnerRows`) live in `tool_permission.py`; what reads or moves the run's own state (its trust grant `_RunTrust`, its log lines, the watchdog's activity stamp) stays in `task_executor.py`.
 
 **Person-only directives are refused out loud.** A task runner turn is not a
@@ -1362,7 +1436,7 @@ rule mandates, with no independent approval state living on the run:
 
 ### Scope limitation (cron / MCP unattended runs)
 
-Per-run trust is reachable only through the dashboard launch endpoints' `_gate_auto_approve()` check. `cli_server.py` does not request it when it constructs the standalone runner, so `kirocrew run TASK.md` cannot turn on run-scoped tool approval. With no `on_tool_approval` callback, the step's permission ladder rejects every tool request that lacks explicit hook approval; `test_taskrunner_autoapprove.py::test_headless_no_authorization_rejects` pins this fail-closed posture.
+Per-run trust is reachable only through the dashboard launch endpoints' `_gate_auto_approve()` check. `cli_server.py` does not request it when it constructs the standalone runner, so `kirocrew run TASK.md` cannot turn on run-scoped tool approval. With no `on_tool_approval` callback, the step's permission ladder rejects every tool request that lacks explicit hook approval; `test_taskrunner_autoapprove.py::test_headless_no_authorization_rejects` pins this fail-closed posture. A step that had any call refused on that rung, in any attempt, fails at the end of its first completed turn and fails its run, unless that turn ends with an `[OPTIONS:]` ask, which pauses the run as before (`task_unattended.fail_on_unattended_refusals`), like a declared status-file failure: it is not retried or re-planned around, because the run's authorization is fixed and another turn would be refused alike. The error names how many calls were refused and the `hooks.auto_approve_tools` remedy, so `kirocrew run` exits 1 instead of reporting the step passed. Pinned by `test_taskrunner_autoapprove.py::test_headless_refused_call_fails_the_step_and_its_run` and `::test_a_refusal_in_an_abandoned_attempt_still_fails_the_step`.
 
 This tool-authorization default does not convert `requires_approval` into an unattended task gate: `execute_single_task()` continues a `requires_approval` task when no `on_approval` callback exists. A spec that needs an attended task boundary uses `force_approval`; the standalone CLI then stops as failed rather than proceeding.
 
@@ -1390,7 +1464,7 @@ Only fires when there is truly ZERO activity for the stall period.
   - Returns `{"steps": [...]}` (or `{"tasks": [...]}`) or a bare JSON array of steps
 - Self-review: `taskrunner:{task_id}:review` (separate session, reset in finally) (owned by `task_executor.py`)
 - Context compaction between steps routes through `SessionManager.compact_if_needed(key)`, preserving the gateway's deduplication, cooldown, turn-semaphore exclusion, and skills reinjection. A `"busy"` decline is retried later with no direct `provider.compact()` fallback. Its shared post-check uses the attempt's immediate effect verdict (`_POST_COMPACT_RESET_PCT`) and awaits a reset before the next step cold-starts; deferred readings only damp later growth, while the mid-stream overflow guard covers the interim.
-- The mid-stream overflow handler compacts in place and resets the session if that does not complete. On a backend `messaging.commands.compact_unsupported_backend(client)` names, it skips the `/compact` call and its wait and resets the session straight away, since the wait could only time out.
+- The mid-stream overflow handler compacts in place and resets the session if that does not complete. On a backend `messaging.commands.compact_unsupported_backend(client)` names, it skips the `/compact` call and its wait and resets the session straight away, since the wait could only time out. The `/compact` prompt turn is bounded by `messaging.commands.start_compaction` (`COMPACT_PROMPT_TIMEOUT_SECS`), as on the chat channels; a turn that outlives it resets the session like a failed compaction.
 
 Every step gets `is_new=True` on its first message, which triggers full `ContextBuilder` injection: user preferences, active projects, recent history, semantic memory, lessons, episodic memory queried by the step prompt, and triggered skills. The budget matches a normal chat session.
 
@@ -1429,6 +1503,7 @@ The page uses a left run rail plus a detail/compose area. The rail defaults to
 - **Project detail** (`ProjectDetailPage`): Idea/Tasks tab bar.
   - **Idea tab**: read-only spec content + **Edit in Chat**.
   - **Tasks tab**: DAG/Phased view toggle with `DagView` and `PhasedView`.
+    Typed task edits (`pendingEdits`) stay unsaved until Save, so opening another run or New task from the rail, a run's Chat or Edit in Chat, an in-app route change or a reload asks first through the shared confirm dialog; Discard drops the edits.
 - **Run actions**: planned runs offer Execute/Chat/Discard; running runs offer Pause/Cancel; paused runs offer Resume; terminal runs offer the applicable Chat/Restart/Schedule actions.
 - **Updates**: `push_refresh("taskrunner")` on notifications plus 3s polling.
 

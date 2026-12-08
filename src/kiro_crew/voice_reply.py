@@ -248,6 +248,15 @@ OUTPUT_FORMAT = "mp3"
 OGG_OPUS_FORMAT = "ogg_opus"
 MAX_CHARS = 2900  # Polly SSML limit ~3000 chars, leave margin
 
+#: A Latin mark ends a sentence only before whitespace, so "3.5" stays whole.
+_LATIN_SENTENCE_ENDS = ".!?"
+#: CJK 。！？；, the Devanagari and Bengali danda ।॥, the Arabic question mark ؟ and
+#: the Urdu full stop ۔ never occur inside a word, so they need no following space.
+_SPACELESS_SENTENCE_ENDS = "。！？；।॥؟۔"
+_SENTENCE_SPLIT_RE = re.compile(
+    rf"(?<=[{re.escape(_LATIN_SENTENCE_ENDS)}])\s+|(?<=[{_SPACELESS_SENTENCE_ENDS}])\s*|\n+"
+)
+
 VALID_ENGINES = frozenset({"neural", "generative", "long-form", "standard"})
 _RATE_RE = re.compile(r"^\d{1,3}%$")
 _PITCH_RE = re.compile(r"^[+-]\d{1,2}%$")
@@ -554,8 +563,9 @@ def text_to_ssml(
         return ""
     if len(clean) > MAX_CHARS:
         # Truncate at last sentence boundary before limit
-        trunc = clean[:MAX_CHARS].rsplit(".", 1)[0]
-        clean = (trunc or clean[:MAX_CHARS]) + "."
+        head = clean[:MAX_CHARS]
+        end = max(head.rfind(mark) for mark in _LATIN_SENTENCE_ENDS + _SPACELESS_SENTENCE_ENDS)
+        clean = head[: end + 1] if end > 0 else head + "."
     # Escape XML entities
     clean = clean.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     # Natural pauses
@@ -873,7 +883,11 @@ def _sapi_encoded_command(out_path: str, text_path: str, voice_path: str, rate: 
 # like `0_0_0_`, and the resulting backtracking is exponential in its length.
 _SAY_VOICE_RE = re.compile(r"^(?P<name>\S.*?)\s{2,}(?P<locale>[A-Za-z]{2}(?:[-_][A-Za-z0-9]+)*)\s")
 
+# Windows PowerShell 5.1 writes piped stdout in the console's OEM code page, so
+# a voice name outside ASCII would not survive the UTF-8 decode below and its
+# id would not select the voice again. Pin UTF-8 (no BOM) before any output.
 _SAPI_LIST_VOICES = (
+    "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);"
     "$ErrorActionPreference='Stop';"
     "Add-Type -AssemblyName System.Speech;"
     "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;"
@@ -931,6 +945,10 @@ async def list_system_voices() -> list[dict[str, str]]:
             env=probe_env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            # A console of its own: the SAPI script's encoding pin switches the
+            # code page of the console it runs in, which must not be the
+            # gateway's or the terminal it was started from. 0 on POSIX.
+            creationflags=platform_compat._SUBPROCESS_NO_WINDOW,
         )
     except Exception as exc:
         logger.exception("system voice enumeration failed to spawn")
@@ -1272,7 +1290,7 @@ async def _synthesize_polly(
                     if classified is not None:
                         raise classified
                 return None
-            if os.path.getsize(path) < 100:
+            if await asyncio.to_thread(os.path.getsize, path) < 100:
                 logger.error("Polly output too small")
                 return None
             succeeded = True
@@ -1356,11 +1374,11 @@ async def upload_voice_to_slack(
 
 
 def split_sentences(text: str) -> list[str]:
-    """Split speakable text at Latin/CJK sentence and paragraph boundaries."""
+    """Split speakable text at sentence and paragraph boundaries in any supported script."""
     clean = strip_markdown(text)
     if not clean:
         return []
-    parts = re.split(r"(?<=[.!?])\s+|(?<=[。！？；])\s*|\n+", clean)
+    parts = _SENTENCE_SPLIT_RE.split(clean)
     return [s.strip() for s in parts if s.strip()]
 
 

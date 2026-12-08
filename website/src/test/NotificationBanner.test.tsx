@@ -470,8 +470,8 @@ describe('NotificationBanner: auto-hide', () => {
     const dismissals = screen.getAllByTestId('notification-banner-dismiss')
     expect(dismissals).toHaveLength(2)
     act(() => { dismissals[1].focus() })
-    // Escape dismisses the TOP card; focus is in the second one, which stays.
-    fireEvent.keyDown(document, { key: 'Escape' })
+    // The TOP card's close goes; focus is in the second one, which stays.
+    fireEvent.click(dismissals[0])
     expect(cards()).toHaveLength(1)
     act(() => { vi.advanceTimersByTime(BANNER_AUTO_HIDE_MS * 2) })
     expect(cards()).toHaveLength(1)
@@ -484,7 +484,7 @@ describe('NotificationBanner: auto-hide', () => {
     arrive(mkN({ title: 'Newest' }))
     const stack = cards()[0].parentElement!
     fireEvent.pointerEnter(stack)
-    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.click(screen.getByTestId('notification-banner-dismiss'))
     // The container's box did not move, so the pointer still rests on it and
     // its hold is still owned. Only a real pointerleave releases it.
     expect(cards()).toHaveLength(1)
@@ -633,13 +633,18 @@ describe('NotificationBanner: stack and interaction', () => {
     expect(cards()).toHaveLength(0)
   })
 
-  it('Escape dismisses the topmost card only', () => {
+  it('Escape dismisses the whole stack, so the page under it is reachable at once', () => {
+    // Dismissing only the top card would let the next one take its place over
+    // the page's own controls; one press clears every card, critical included.
     renderBanner()
-    arrive(mkN({ title: 'First' }))
+    arrive(mkN({ title: 'First', priority: 'critical' }))
     arrive(mkN({ title: 'Second' }))
+    arrive(mkN({ title: 'Third' }))
+    arrive(mkN({ title: 'Fourth' }))
+    const region = screen.getByTestId('notification-banner-region')
+    expect(region.getAttribute('data-banner-count')).toBe('4')
     fireEvent.keyDown(document, { key: 'Escape' })
-    expect(cards()).toHaveLength(1)
-    expect(cards()[0].textContent).toContain('First')
+    expect(region.getAttribute('data-banner-count')).toBe('0')
   })
 
   it('an Escape pressed the moment a card appears still dismisses it', async () => {

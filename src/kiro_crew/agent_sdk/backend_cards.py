@@ -543,6 +543,13 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "command with no context, or hands one of its own commands to the model as "
         "text, which is a defect"
     ),
+    "ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS": (
+        "whether a message that is only a prompt the session advertised, such as an "
+        "agent SOP's /<name>, reaches the harness raw so the harness runs it. It "
+        "selects a dispatch path for the harness's own prompts, not a feature a reader "
+        "picks a harness by. A wrong membership either sends a prompt name to the model "
+        "as text, or hands the harness a command it has no prompt for, which is a defect"
+    ),
     "ACP_BACKENDS_NATIVE_WORKFLOWS": (
         "whether workflows run on the harness's own engine instead of Crew's. "
         "Workflows run on every harness either way, and while the native route is "
@@ -603,7 +610,8 @@ OFF_CARD_SETS: Mapping[str, str] = {
     ),
     "ACP_BACKENDS_NATIVE_PROJECT_AGENTS_MD": (
         "who reads the project's AGENTS.md on a harness Crew loads steering for: the "
-        "harness from its working directory, or Crew's load. The file arrives either "
+        "harness from its working directory, or Crew's load (on claude, Claude Code "
+        "itself when the project's CLAUDE.md imports it). The file arrives either "
         "way, so a reader choosing a harness loses nothing; a wrong membership sends "
         "it twice or not at all, which is a defect"
     ),
@@ -629,6 +637,12 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "offered and the same switch works. The agent file's own `availableModels` is a "
         "different question, and it is on the card as an ineffective setting where it "
         "holds"
+    ),
+    "ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE": (
+        "how soon Crew's saved model list drops a model the harness stopped "
+        "advertising. A wrong membership offers a model the account is not served, or "
+        "drops one on a single cut-down answer, so it is a defect rather than a "
+        "feature a user would choose a harness by"
     ),
     "ACP_BACKENDS_ACP_RUNTIME": (
         "which transport starts a session: one shared process demuxed by AcpRuntime, or "
@@ -698,10 +712,11 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "silent compaction dropped would be withheld"
     ),
     "ACP_BACKENDS_COMPACTION_REPORTED": (
-        "whether the engine is sent the reply-format rules once per conversation and "
-        "again after a compaction, or with every message. The model has the rules "
-        "either way; outside the set each message carries one more copy, and a wrong "
-        "membership is a defect -- rules a silent compaction dropped would not return"
+        "whether the engine is sent the reply-format rules and the unchanged [RUNTIME] "
+        "and [PROJECT] lines once per conversation and again after a compaction, or "
+        "with every message. The model has them either way; outside the set each "
+        "message carries one more copy, and a wrong membership is a defect -- rules "
+        "a silent compaction dropped would not return"
     ),
     "ACP_BACKENDS_HARNESS_MANAGED_COMPACTION": (
         "what answers a full context on a harness Crew cannot hand /compact to. The "
@@ -820,6 +835,13 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "row once this is right, so a reader choosing a harness loses nothing; a "
         "wrong membership either shows a failure as an answer or an answer as a "
         "failure, which is a defect"
+    ),
+    "ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR": (
+        "whether the text a harness sends just before a credential error is shown "
+        "as a reply or kept on the error row. It decides where a failure's text is "
+        "drawn, not what a harness can do, so a reader choosing a harness loses "
+        "nothing; a wrong membership either shows a failure twice or delays a reply's "
+        "first chunk by one frame"
     ),
     "ACP_BACKENDS_REPORT_USAGE": (
         "whether a turn that reports no usage billed nothing, read by memory consolidation "

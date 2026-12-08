@@ -14,7 +14,9 @@
  *
  * A row that arrives already finished has no transition: a Telegram or Discord
  * turn is appended whole, and a turn can fail before it streams. Such a row is
- * spoken when it is a new tail row by identity. The transcript a session shows
+ * spoken when it is a new tail row by identity, and so is a new message above
+ * the tail, or a turn's last reply, that a polling host passes, ahead of the
+ * tail. The transcript a session shows
  * when its host says it has loaded, or when the reader sends before that, is
  * its baseline and is never spoken, so first load and a session switch stay
  * silent with no clock involved: the gateway's timestamps and the browser's
@@ -31,22 +33,25 @@
  * Both are prefixed with the same speaker label the transcript's offscreen
  * headings use, so what is heard matches what H navigation lands on.
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { fmtList } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import { isInvisibleOnly } from '../utils/invisibleText'
 import { isSystemNoticeKind } from '../lib/systemNotice'
-import { pathBasename, stripTrailingSeparators } from '../utils/pathBasename'
+import { displayBasename, stripTrailingSeparators } from '../utils/pathBasename'
 import { resolveGatewayNotice } from '../pages/chat/gatewayNotice'
+import { readPinnedMemoryRef } from '../cards/ConversationCard'
+import { pinnedMemoryText } from '../cards/LessonSavedRow'
 import type { ChatMessage } from '../types'
 import { messageAnnouncementText } from '../utils/messageAnnouncement'
 import { extractInlineThinking } from '../app-sdk/protocol/inlineThinking'
 import { extractSteeringAcks, parseOptions } from '../app-sdk/protocol'
 import { parseGrill } from '../app-sdk/protocol/grillMarker'
 import { isNoteRow } from '../lib/noteContract'
+import { isStopEvent } from '../lib/stopEvent'
 import { resolveInjectCard } from '../pages/chat/RecoveryCard'
-import { stripAppEnvelope } from '../pages/chat/groupDisplayItems'
+import { isEnvelopeRow, isTurnEnd, opensRunTurn, stripAppEnvelope } from '../pages/chat/groupDisplayItems'
 
 /**
  * How long the region keeps a settled reply before releasing it, in ms.
@@ -77,14 +82,22 @@ export interface AnnouncementTail {
  * The transcript's last row as the live region should read it. A gateway
  * status row (a timeout, a retry) is drawn from localized copy keyed on its
  * notice token rather than from its English `content`, so its spoken text is
- * that same copy (`resolveGatewayNotice`); every other row is passed through.
+ * that same copy (`resolveGatewayNotice`); a pinned-memory change is drawn from
+ * localized copy keyed on its status, and is spoken as that copy too
+ * (`pinnedMemoryText`); every other row is passed through.
  */
 export function announcementTail(messages: readonly ChatMessage[]): ChatMessage | undefined {
   const index = messages.length - 1
   const last = messages[index]
   if (!last) return undefined
   const notice = resolveGatewayNotice(last, messages, index)
-  return notice ? { ...last, content: notice.text } : last
+  return notice ? { ...last, content: notice.text } : withPinnedText(last)
+}
+
+/** *row* with a pinned-memory change's content in the reader's language; any other row as it is. */
+function withPinnedText<T extends { role?: string, content?: string, meta?: Record<string, unknown> | null }>(row: T): T {
+  const pinned = readPinnedMemoryRef({ role: row.role ?? '', meta: row.meta ?? undefined } as Pick<ChatMessage, 'role' | 'meta'>)
+  return pinned ? { ...row, content: pinnedMemoryText(pinned) } : row
 }
 
 /** Ids minted for rows that carry none of their own (`rowIdentity`). */
@@ -172,7 +185,7 @@ export function sentSpokenSource(markdown: string): string {
   return markdown.replace(/^\[attached_(?:file|dir) \d+\] (.+)$/gm, (_m, path: string) => {
     // The shared path helpers: a backslash separates segments only in a
     // Windows-shaped path, so a POSIX file named `foo\bar` keeps its name.
-    const name = pathBasename(stripTrailingSeparators(path.trim()))
+    const name = displayBasename(stripTrailingSeparators(path.trim()))
     return name || path.trim()
   })
 }
@@ -213,6 +226,79 @@ function spoken(speaker: string, markdown: string): string {
   })
 }
 
+/** A row above the tail, with the speaker its heading resolves (`useUserRowSpeaker`). */
+export interface PriorRow {
+  row: AnnouncementTail
+  speaker: { speaker: string; own: boolean }
+  /** The identity of the superseded steer this row replaces: the same
+   *  message, which is not spoken again once that steer was heard. */
+  supersedes?: string
+}
+
+/** What a row above the tail would speak: nothing, or a text; `wait` when it
+ *  cannot be judged yet and is left unseen. */
+interface PriorJudgement { text: string; wait: boolean }
+
+/** The role a row is announced as: a pinned-memory change is a `card` row drawn as a
+ *  quiet line, spoken as a notice is. Shared by the tail and the rows above it. */
+function announcedRole(row: AnnouncementTail | undefined): string | undefined {
+  return row?.role === 'card' && (row.meta?.card as { surface?: unknown } | undefined)?.surface === 'pinned' ? 'notice' : row?.role
+}
+
+function priorJudgement({ row, speaker }: PriorRow, assistantName: string | undefined, next: RowKind, running: boolean): PriorJudgement {
+  const silent = (wait = false): PriorJudgement => ({ text: '', wait })
+  // `speaker` empty: a notice, whose text is spoken alone.
+  const said = (who: string, source: string): PriorJudgement => isInvisibleOnly(messageAnnouncementText(source))
+    ? silent()
+    : { text: who ? spoken(who, source) : messageAnnouncementText(source), wait: false }
+  const inject = injectSpoken(row)
+  if (inject) return said(inject.speaker, inject.source)
+  const role = announcedRole(row)
+  // The reader's own row may yet resolve to a teammate's, as the tail's does.
+  if (role === 'user') return speaker.own ? silent(true) : said(speaker.speaker, sentSpokenSource(row.content ?? ''))
+  if (isSystemNoticeKind(row.kind ?? (row.meta?.kind as string | undefined))) return silent()
+  // A reply is spoken once it has settled; a row above a later turn's tail has.
+  if (role === 'streaming') return silent(true)
+  // A turn is spoken by its last reply, as on the chat page. A reply that more
+  // of its turn, or the error or stop it ended in, follows is not that (a
+  // segment, one per model call, or text a failed or stopped turn left), and is
+  // never spoken; one that the next turn follows, or that ends a turn no longer
+  // running, is. Until then it waits.
+  if (role === 'assistant' && (next === 'more' || next === 'end')) return silent()
+  if (role === 'assistant' && next === '' && running) return silent(true)
+  if (role !== 'assistant' && role !== 'error' && role !== 'notice') return silent()
+  if (role === 'notice') return said('', withPinnedText(row).content ?? '')
+  const source = role === 'assistant' ? assistantSpokenSource(row.content ?? '') : (row.content ?? '')
+  return said(assistantName || i18nT('pages.chat.assistantMessage.speaker_heading'), source)
+}
+
+type RowKind = 'turn' | 'more' | 'end' | ''
+
+/** The roles that are a turn's own work: its text, a tool call, an approval
+ *  request. */
+const TURN_WORK_ROLES = new Set(['assistant', 'streaming', 'tool', 'permission'])
+
+/** A row above the tail as the transcript's own predicates read it. */
+const asMessage = (row: AnnouncementTail): ChatMessage =>
+  ({ role: row.role ?? '', content: row.content ?? '', cls: '', kind: row.kind, meta: row.meta ?? undefined })
+
+/** What a row says about a reply above it: it opens the next run turn
+ *  (`opensRunTurn`), it is more of the reply's own turn (its work), it reports
+ *  how that turn ended (an error, a stop), or neither (a notice, a card, a
+ *  steer, another writer's envelope). The reader's own send not yet on the
+ *  server opens none while the page reads a turn running: it is a steer, or a
+ *  send made during a stall. */
+function rowKind(row: AnnouncementTail | undefined, running: boolean): RowKind {
+  if (!row) return ''
+  const msg = asMessage(row)
+  if (opensRunTurn(msg)) return running && row.meta?.optimistic === true ? '' : 'turn'
+  // A workflow result or a sub-agent completion is appended under the
+  // assistant role by another writer, never as the turn's reply (`isEnvelopeRow`).
+  if (isSystemNoticeKind(row.kind ?? (row.meta?.kind as string | undefined)) || isEnvelopeRow(msg)) return ''
+  if (msg.role === 'error' || isStopEvent(msg)) return 'end'
+  return TURN_WORK_ROLES.has(msg.role) ? 'more' : ''
+}
+
 export interface TranscriptAnnouncement {
   /** The text the live region should hold right now. */
   announcement: string
@@ -244,6 +330,15 @@ export function useTranscriptAnnouncement(
    *  still being fetched. The first render it is true takes the baseline,
    *  unless a send already has. */
   loaded: boolean,
+  /** The rows above the tail, oldest first, each with the speaker its heading
+   *  resolves. A polling host (the app embed) can receive several rows in one
+   *  page, and passes them so each new message not the reader's own, and
+   *  each turn's last reply, is spoken ahead of the tail. The first loaded
+   *  render that passes them takes their baseline. */
+  priorRows?: readonly PriorRow[],
+  /** The identity of the superseded steer the tail replaces (`PriorRow`'s
+   *  `supersedes`, for the tail). */
+  tailSupersedes?: string,
 ): TranscriptAnnouncement {
   const [announcement, setAnnouncement] = useState('')
   const releaseRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -261,7 +356,11 @@ export function useTranscriptAnnouncement(
   // the region when the streaming clear runs. Both belong to the session that
   // raised them and are dropped on a switch.
   const holdingThroughTurnRef = useRef(false)
-  const hold = useCallback((text: string, sent: boolean, throughTurn = false) => {
+  // The row above the tail spoken on this commit, which a hold later in the
+  // same commit (its reply, an approval) is spoken after rather than over.
+  const priorHeardRef = useRef('')
+  const hold = useCallback((said: string, sent: boolean, throughTurn = false) => {
+    const text = priorHeardRef.current ? `${priorHeardRef.current}\n${said}` : said
     clearTimeout(releaseRef.current)
     holdingSentRef.current = sent
     holdingThroughTurnRef.current = throughTurn
@@ -282,6 +381,9 @@ export function useTranscriptAnnouncement(
   // spoken once without reading history back, and keep a row that becomes the
   // tail again from being spoken twice.
   const seenTailsRef = useRef<Set<string>>(new Set())
+  // The messages this session has spoken, so a superseded steer that was heard
+  // is not heard again through its successor.
+  const heardRef = useRef<Set<string>>(new Set())
   const tailBaselineRef = useRef(false)
   const lastSpokenTailRef = useRef({ said: '', mid: '', count: -1 })
   // The settled tail this render shows, for a send that starts the baseline.
@@ -301,7 +403,7 @@ export function useTranscriptAnnouncement(
     sentListeners.add(listener)
     return () => { sentListeners.delete(listener) }
   }, [announceSent])
-  const role = lastMsg?.role
+  const role = announcedRole(lastMsg)
   // A system notice (compaction, a session reload) is an assistant row the
   // transcript draws as a status card, not a reply, so it is never spoken as one.
   const systemNotice = isSystemNoticeKind(lastMsg?.kind ?? (lastMsg?.meta?.kind as string | undefined))
@@ -315,6 +417,20 @@ export function useTranscriptAnnouncement(
   const inject = injectSpoken(lastMsg)
   const injectSpeaker = inject?.speaker ?? ''
   const injectSource = inject?.source ?? ''
+  const tailKind = rowKind(lastMsg, isStreaming)
+  // The effect reads the rows themselves; their identities and speakers are
+  // what makes it run again.
+  const priorRowsRef = useRef(priorRows)
+  priorRowsRef.current = priorRows
+  const priorsPassed = priorRows !== undefined
+  // Whether the rows above the tail took their baseline from a loaded page,
+  // and the rows left waiting to be judged again (`priorJudgement`'s `wait`).
+  const priorBaselineRef = useRef(false)
+  const waitingRef = useRef<Set<string>>(new Set())
+  const priorKey = useMemo(
+    () => (priorRows ?? []).map(p => [rowIdentity(p.row), p.row.role, p.speaker.own, p.speaker.speaker].join('\u0001')).join('\u0000'),
+    [priorRows],
+  )
   useEffect(() => {
     // A session switch starts a new baseline. A held sent message is kept only
     // when it was sent from a chat with no session yet, which gets its key on
@@ -324,6 +440,9 @@ export function useTranscriptAnnouncement(
       sessionKeyRef.current = sessionKey
       tailBaselineRef.current = false
       seenTailsRef.current = new Set()
+      heardRef.current = new Set()
+      priorBaselineRef.current = false
+      waitingRef.current = new Set()
       lastSpokenTailRef.current = { said: '', mid: '', count: -1 }
       if (!keepSent) {
         clearTimeout(releaseRef.current)
@@ -338,11 +457,59 @@ export function useTranscriptAnnouncement(
     if (baseline) tailBaselineRef.current = true
     const seenTails = seenTailsRef.current
     const newTail = tailBaselineRef.current && !baseline && tailId !== '' && !seenTails.has(tailId)
+    // A row above the tail is new when it was never seen, as the tail or above
+    // it, since the baseline: rows that arrived in one page with the tail. New
+    // ones are spoken first, in transcript order, held through the turn, and
+    // whatever the tail speaks on this commit follows them. A row still waiting
+    // (read as the reader's own, a reply still streaming, or a reply whose turn
+    // still runs with nothing of it or the next turn after it yet) is judged
+    // again.
+    // Only rows after the newest one already seen arrived since: rows above it
+    // are older history (a wider window, or the first loaded page after a send
+    // took the baseline) and are recorded silently, as the loaded page is.
+    const priorBaseline = loaded && priorsPassed && !priorBaselineRef.current
+    if (priorBaseline) priorBaselineRef.current = true
+    const priors = priorBaselineRef.current ? priorRowsRef.current ?? [] : []
+    // A tail already seen sits after every row above it.
+    let newestSeen = tailId !== '' && seenTails.has(tailId) ? priors.length : -1
+    if (newestSeen < 0) priors.forEach((p, i) => { if (seenTails.has(rowIdentity(p.row))) newestSeen = i })
+    // For each row above the tail, the kind of the next row after it that has
+    // one, the tail included (`rowKind`): the next turn, more of its own, or
+    // how it ended.
+    const nextKind: RowKind[] = []
+    priors.reduceRight((next, p, i) => { nextKind[i] = next; return rowKind(p.row, isStreaming) || next }, tailKind)
+    // A send parked behind a running turn (`queuedEntryId`) opens the next turn
+    // when that turn ends: at the first stamped reply below it (`isTurnEnd`)
+    // that more work follows, not the error or stop the turn ended in.
+    let parked = false
+    priors.forEach((p, i) => {
+      if (rowKind(p.row, isStreaming) === 'turn') parked = false
+      else if (p.row.meta?.queuedEntryId) parked = true
+      else if (parked && nextKind[i] === 'more' && isTurnEnd(asMessage(p.row))) { parked = false; nextKind[i] = 'turn' }
+    })
+    const heard: string[] = []
+    priors.forEach((p, i) => {
+      const id = rowIdentity(p.row)
+      if (id === '' || id === tailId || seenTails.has(id)) return
+      if (p.supersedes && heardRef.current.has(p.supersedes)) { seenTails.add(id); return }
+      const old = priorBaseline || (i < newestSeen && !waitingRef.current.has(id))
+      const judged = old ? null : priorJudgement(p, assistantName, nextKind[i], isStreaming)
+      if (judged?.wait) { waitingRef.current.add(id); return }
+      waitingRef.current.delete(id)
+      seenTails.add(id)
+      if (judged?.text) { heard.push(judged.text); heardRef.current.add(id) }
+    })
+    if (heard.length) {
+      hold(heard.join('\n'), false, true)
+      priorHeardRef.current = heard.join('\n')
+    }
     // A streaming tail is not seen yet, so its settled form remains new even when
     // both forms carry the same identity; an inbound row is seen once judged,
     // except a new user row still read as the reader's own, whose heading may
-    // yet name a teammate.
-    if ((!isStreaming || role === 'user' || injectSpeaker) && !(newTail && role === 'user' && tailOwn) && tailId !== '') seenTails.add(tailId)
+    // yet name a teammate. A notice or gateway status row in the loaded page is
+    // history, as the mid-turn branch below records it once spoken.
+    const loadedNotice = baseline && (role === 'notice' || (role === 'error' && tailGatewayNotice))
+    if ((!isStreaming || role === 'user' || injectSpeaker || loadedNotice) && !(newTail && role === 'user' && tailOwn) && tailId !== '') seenTails.add(tailId)
 
     // A new teammate, app, or relayed row, or an app's or scheduled task's
     // labelled `inject` row, can arrive while an assistant turn is still
@@ -350,7 +517,7 @@ export function useTranscriptAnnouncement(
     // clear. The reader's own send was already spoken by `announceSent` and is
     // identified by the same heading attribution.
     if (role === 'user' || injectSpeaker) {
-      if (newTail && !(role === 'user' && tailOwn)) {
+      if (newTail && !(role === 'user' && tailOwn) && !(tailSupersedes && heardRef.current.has(tailSupersedes))) {
         const source = role === 'user' ? sentSpokenSource(content ?? '') : injectSource
         if (!isInvisibleOnly(messageAnnouncementText(source))) {
           const said = `${role}\n${source}`
@@ -359,6 +526,7 @@ export function useTranscriptAnnouncement(
             && (tailMid === last.mid || (!last.mid && tailMid !== ''))
           if (!sameCopy) {
             lastSpokenTailRef.current = { said, mid: tailMid, count: rowCount }
+            heardRef.current.add(tailId)
             hold(spoken(role === 'user' ? userSpeaker : injectSpeaker, source), false, true)
           }
         }
@@ -412,13 +580,14 @@ export function useTranscriptAnnouncement(
     lastSpokenTailRef.current = { said, mid: tailMid, count: rowCount }
     const speaker = assistantName || i18nT('pages.chat.assistantMessage.speaker_heading')
     hold(spoken(speaker, source), false)
-  }, [isStreaming, role, systemNotice, content, tailId, tailMid, tailGatewayNotice, userSpeaker, tailOwn, injectSpeaker, injectSource, rowCount, hold, assistantName, sessionKey, loaded])
+  }, [isStreaming, role, systemNotice, content, tailId, tailMid, tailGatewayNotice, userSpeaker, tailOwn, injectSpeaker, injectSource, rowCount, hold, assistantName, sessionKey, loaded, priorKey, priorsPassed, tailKind, tailSupersedes])
   // Approvals. The scroller's old live region read a permission row as it
   // appeared; without it, and with the banner suppressed for the chat on
   // screen, the agent would sit blocked with nothing said. Each request is
-  // spoken once. Requests in a session's first non-empty transcript (first
-  // load, a switch) are recorded silently, as an old reply is: the approvals
-  // ride the same rows as the tail, so that render is the load.
+  // spoken once. Requests in a session's loaded transcript (first load, a
+  // switch) are recorded silently, as an old reply is: the approvals ride the
+  // same rows as the tail, so that render is the load. An empty loaded
+  // transcript arms them too, so a request that comes with its first row is new.
   const seenApprovalsRef = useRef<Set<string>>(new Set())
   const approvalsSessionRef = useRef<string | null | undefined>(undefined)
   const approvalsArmedRef = useRef(false)
@@ -441,7 +610,7 @@ export function useTranscriptAnnouncement(
     const fresh = list.filter(a => !seen.has(a.id))
     for (const a of fresh) seen.add(a.id)
     if (!approvalsArmedRef.current) {
-      if (hasRows) approvalsArmedRef.current = true
+      if (hasRows || loaded) approvalsArmedRef.current = true
       return
     }
     if (!fresh.length) return
@@ -453,6 +622,9 @@ export function useTranscriptAnnouncement(
       operation: fmtList(fresh.map(a => a.label)),
     }), false, true)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- approvalKey stands in for the list identity
-  }, [approvalKey, sessionKey, hasRows, hold, assistantName])
+  }, [approvalKey, sessionKey, hasRows, loaded, hold, assistantName])
+  // Runs after both effects above on every commit, so a later hold (a send,
+  // the next page) does not repeat the row above the tail.
+  useEffect(() => { priorHeardRef.current = '' })
   return { announcement, announceSent }
 }

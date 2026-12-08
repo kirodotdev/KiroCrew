@@ -317,6 +317,7 @@ _OWNER_CONFIG_IMPORTS = {
     },
     "kiro_crew.config.sections_dashboard": {
         "kiro_crew.config.fields",
+        "kiro_crew.config.sections_limits",
         "kiro_crew.config.sections_shared_crew",
         "kiro_crew.config.sections_tailnet",
     },
@@ -371,6 +372,7 @@ _OWNER_CONFIG_IMPORTS = {
         "kiro_crew.config.paths",
         "kiro_crew.config.resolution",
         "kiro_crew.config.sections",
+        "kiro_crew.config.superseded_defaults",
         "kiro_crew.config.validation",
         "kiro_crew.config.write_provenance",
     },

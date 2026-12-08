@@ -39,6 +39,9 @@ export interface MemoryStoreSummary {
   owner_member?: string
   /** The owner's validated avatar override; use owner_member as its exact seed. */
   owner_avatar?: unknown
+  /** The owner's `display_name` from config, read on every listing; `''` when
+   *  the bot has none or no such bot exists. Name a store with `storeDisplayName`. */
+  owner_display_name?: string
   memory_version?: number | null
   is_default: boolean
   /** `'v1'` is the shared schema every install starts on; `'crew'` is the
@@ -55,6 +58,8 @@ export interface MemoryStoreSummary {
   backup_count: number | null
   /** ISO-8601 UTC, or null when the store has never been backed up. */
   newest_backup: string | null
+  /** A memory provider replaces this store's own memory, so a copy into it is refused. */
+  provider_replaces?: boolean
 }
 
 /** One row of `GET /api/memory/retired` — an episode a semantic write superseded.
@@ -144,6 +149,9 @@ export interface Skill {
    *  SKILL.md path.  Empty list means no agent loads it via kiro-cli's
    *  native ``skill://`` loader (it may still load via Kiro Crew text-injection). */
   loaded_by_agents?: string[]
+  /** Other keys the catalog resolves to this row (a qualified `kiro-user/` spelling, or
+   *  the key of a duplicate row folded into it). Absent when there are none. */
+  aliases?: string[]
 }
 
 /** Response shape for GET /api/skills/budget — the control-plane cost data. */
@@ -172,7 +180,21 @@ export interface SkillBudgetResponse {
   window_days: number
   total_chars: number
   rows: SkillBudgetRow[]
+  /** The startup `[Skills:]` index, computed for the default agent with no
+   *  project open: its character allowance, and how many on-demand skills it
+   *  names of how many. Both counts are null when the index could not be
+   *  rendered; all three are absent from an older gateway. */
+  index_budget_chars?: number
+  index_listed?: number | null
+  index_total?: number | null
+  /** Where the index allowance and the project always-on budget come from:
+   *  the security policy, the config, or the built-in default. Absent from an
+   *  older gateway. */
+  index_budget_source?: SkillAllowanceSource
+  project_always_budget_chars?: number
+  project_always_budget_source?: SkillAllowanceSource
 }
+export type SkillAllowanceSource = 'default' | 'config' | 'policy'
 
 /** A single entry in a skill folder's tree listing. */
 export interface SkillTreeEntry {
@@ -421,6 +443,12 @@ export interface McpTempRefusal {
  *  is kiro-cli's only, so signing in again here is what reaches them. */
 export type McpKasChatSignIn = 'chat' | 'again'
 
+/** A row's `harnessSignInUnused`: chats run on `backend`, a harness that does not
+ *  read the sign-in this row holds or offers (not KAS, and not Kiro CLI).
+ *  `crewSignIn`: that harness reaches MCP sign-in by Kiro Crew and this build can
+ *  turn it on, so the row links to that setting. */
+export type McpHarnessSignInUnused = { backend: string; crewSignIn: boolean }
+
 export interface McpServer {
   name: string; command: string; args?: string[]
   url?: string
@@ -470,6 +498,10 @@ export interface McpServer {
    *  OAuth whose sign-in a KAS chat would not use (see `McpKasChatSignIn`).
    *  Absent: no caveat. */
   kasChatSignIn?: McpKasChatSignIn
+  /** Set by the gateway only while chats run on a harness that does not use this
+   *  row's sign-in (see `McpHarnessSignInUnused`), on a row that asked for OAuth
+   *  whose sign-in Kiro Crew does not hold. Absent: no line. */
+  harnessSignInUnused?: McpHarnessSignInUnused
   /** Spec-declared temp keys the probe refused (path already redacted); the
    *  probe ran with the managed temp instead. Absent when nothing was refused. */
   tempRefusals?: McpTempRefusal[]
@@ -483,6 +515,11 @@ export interface McpServer {
    *  The table locks its Kiro Crew switch on and offers no Uninstall, and the
    *  backend refuses turning it off or removing it. */
   builtin?: boolean
+  /** The installed app whose manifest declares this server (`{app}:{server}`).
+   *  The agent rebuild re-derives it from the manifest, so Uninstall cannot
+   *  stick and the row has none; its Kiro Crew switch still works. Absent on
+   *  every other row. */
+  app?: string
   /** Which config switched the row off, from the backend — never inferred from
    *  `enabled` + `kirocrewManaged`. `kirocrew`: a disable in Kiro Crew's own
    *  store, which the Kiro Crew scope badge + Apply lifts (the consent step).
@@ -490,6 +527,10 @@ export interface McpServer {
    *  shared Kiro MCP config the IDE edits, or a provider global), so the row is
    *  inert here; a row disabled in both reads `shared`. `null` when enabled. */
   disabledIn?: 'shared' | 'kirocrew' | null
+  /** On a `kirocrew` row only: the list switched this server off while it ran and its
+   *  launch (command, arguments, env, URL) is unchanged since, so All on may turn it
+   *  back on. A registry install or custom add nobody switched on never has it. */
+  switchedOffWhileOn?: boolean
   /** The file to edit to re-enable a `shared` row, home collapsed to `~`, when
    *  the backend can name it; `null` when it cannot. */
   disabledInFile?: string | null

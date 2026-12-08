@@ -14,11 +14,12 @@ clone-setup/commit/driver sites, the dev-fleet status refresher, and
 ``platform/update_fetch.fetch_and_pin_upstream`` (the update check's 12-hourly
 fetch and the unattended apply's, both into the operator's checkout), and
 ``cli_server_update._update``'s fetch (``kirocrew update``, whose retries after a
-killed fetch would otherwise pile orphans into the same checkout). The PR
-watcher's base-ref fetch does not call it: its clone is rebuilt right before
-the fetch, so nothing there can be older than the threshold. The tree's remaining fetch sites do NOT call it
-(``ops_mission_control``'s ledger sync, ``md_notebook``,
-``registry_pipeline``, the sync/rebase fetches inside ``dev_fleet`` itself,
+killed fetch would otherwise pile orphans into the same checkout). The Notes
+app's auto-sync fetch reaps with its own copy of this module, in its repository.
+The PR watcher's base-ref fetch does not call it: its clone is rebuilt right
+before the fetch, so nothing there can be older than the threshold. The tree's
+remaining fetch sites do NOT call it (``registry_pipeline``, the sync/rebase
+fetches inside ``dev_fleet`` itself,
 and the ``kirocrew-prepare-pr`` builtin scripts): dev-fleet's two land in the
 operator's checkout whose object store the refresher sweeps every cycle
 regardless, and the rest are one-shot, user-triggered paths a reader should

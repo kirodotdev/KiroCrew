@@ -26,7 +26,7 @@ import { deriveToolCallTitle } from '../utils/toolCallTitle'
 import { isSafePath } from '../utils/safePath'
 import { pathBasename } from '../utils/pathBasename'
 import { isHiddenInvisibleAssistantRow } from '../utils/invisibleText'
-import AssistantMessage, { type TurnStats } from '../pages/chat/AssistantMessage'
+import AssistantMessage from '../pages/chat/AssistantMessage'
 import { type FileChangeEntry } from '../components/FileChangeChips'
 import { FileCard } from '../components/FileCard'
 import { parseFileRecord } from '../lib/fileRecord'
@@ -45,7 +45,8 @@ import SpecHooksRunNowhereNotice, {
   projectHookFilesNoticeDismissed,
   specHooksRunNowhereDismissed,
 } from '../pages/chat/SpecHooksNotice'
-import { SystemNoticeRow, isSystemNoticeRow } from '../pages/chat/CompactionCard'
+import { SystemNoticeRow } from '../pages/chat/CompactionCard'
+import { isSystemNoticeRow } from '../lib/systemNotice'
 import { replyShowsFooter, replyTurnStats } from '../pages/chat/replyFooter'
 import { toolRailColor } from '../utils/toolRailColor'
 import SkillLoadCard, { isSkillLoadRow } from '../pages/chat/SkillLoadCard'
@@ -59,7 +60,7 @@ import { warmBriefBodyOf } from '../components/chat/WarmBriefCard'
 import { grillRowId } from '../components/chat/GrillCard'
 import { grillKeysSentAfter } from './protocol/grillMarker'
 import { ToolDetails } from '../pages/chat/ToolDetails'
-import { isSubagentCompletionMessage } from '../pages/chat/subagentCompletion'
+import { isSubagentCompletionMessage } from '../lib/subagentCompletion'
 import { REASONING_ROLES, stripAppEnvelope } from '../pages/chat/groupDisplayItems'
 import MarkdownRenderer from '../components/MarkdownRenderer'
 import MessageErrorBoundary from '../components/MessageErrorBoundary'
@@ -133,6 +134,10 @@ export interface MessageRenderContext {
    *  transcript. A host capability: absent, a sent quote card is a plain
    *  card, not a control. */
   onJumpToQuote?: (quote: MessageQuote) => void
+  /** The jump from a `>` quote in a sent message back to the reply it was
+   *  selected from (the message sent at `fromTs`), or null when no reply holds
+   *  its words. A host capability: absent, a sent `>` quote draws no jump. */
+  onJumpToQuotedText?: (quoted: string, fromTs: string) => (() => void) | null
   /** Drop mcp_oauth banners a Connections card already owns. */
   hideCardOwnedOAuth: boolean
   /** Whether a row's error notice may offer the "Ask the agent" hand-off.
@@ -502,7 +507,7 @@ export const ToolCallPill = memo(function ToolCallPill({ message, running, onFil
               unsaved input, and the agent has a real recovery to offer (re-emit
               the output the copy failed to take), so it is on by default.
               No hand-off when the host passes `askAgent={false}`: the navigation
-              would drop the host's own unsaved composer draft (ChatEmbed).
+              would drop the host's own staged files (ChatEmbed).
               ErrorNotice is safe in this module: it reaches no store and no
               router, only lucide, `AskAgentButton` and `i18nT`. */}
           {copyOutcome === 'failed' && (
@@ -551,10 +556,13 @@ export interface AssistantBubbleOptions {
    *  crewmate's chat: its notes, scripts and page writes) sets it. Off
    *  (default) the chips draw as on every other surface. */
   hideFileChanges?: boolean
-  /** The stats this surface resolved for the row. Omitted, the renderer reads
-   *  them from `ctx.messages`; a host whose drawn transcript omits hidden rows
-   *  can resolve them against its unfiltered transcript instead. */
-  turnStats?: TurnStats
+  /** Never draw the turn stats line (model, credits, elapsed), whatever the
+   *  turn's `meta.turn_stats` holds. A host whose drawn transcript omits the
+   *  work those figures describe (a crewmate's chat: tool steps, quiet wakes
+   *  and say-nothing replies are filtered out) sets it, since there the
+   *  figures read as wrong next to the short reply the reader sees. Off
+   *  (default) the line draws as on every other surface. */
+  hideTurnStats?: boolean
   /** Session routing for the reply's markdown: open a session chip, plus the
    *  roster and the active key the chip resolver needs. All three or none — the
    *  renderer gates on (`onSessionOpen` AND `sessions`), so a half-wired host
@@ -595,6 +603,16 @@ export interface AssistantBubbleOptions {
   /** Who the reply's offscreen speaker heading names (a crewmate's chat: the
    *  crewmate). Absent: the product name, as on the main chat. */
   speakerName?: string
+  /** Draw no time in the reply's action row: the host shows time elsewhere
+   *  (a Bot's chat draws a time line between messages). Absent: shown. */
+  hideTimestamp?: boolean
+  /** Put the action row to the right of the bubble on a wide screen
+   *  (a Bot's chat). Absent: under the bubble. */
+  actionsBeside?: boolean
+  /** The selection toolbar's Quote hint, for a host whose `ctx.onQuote` fills
+   *  a composer other than the main chat's (the Side Chat). Absent: the
+   *  main-chat hint. */
+  quoteHint?: string
 }
 
 /**
@@ -655,7 +673,7 @@ export function renderAssistantBubble(
     <AssistantMessage
       content={m.content}
       isStreaming={isStreaming}
-      timestamp={formatTs(m.ts)}
+      timestamp={opts.hideTimestamp ? undefined : formatTs(m.ts)}
       timestampTitle={fmtMessageTimeFull(m.ts)}
       showFooter={showFooter}
       slotRunning={ctx.running}
@@ -664,6 +682,7 @@ export function renderAssistantBubble(
       onArtifactOpen={ctx.onArtifactOpen}
       onQuote={ctx.onQuote}
       onAsk={ctx.onAsk}
+      quoteHint={opts.quoteHint}
       // Session routing, from the host or absent. `MarkdownRenderer` gates on
       // (`onSessionOpen` AND `sessions`), so a host that wires neither keeps the
       // plain navigating link it has today.
@@ -673,7 +692,7 @@ export function renderAssistantBubble(
       messageTs={opts.messageTs}
       variants={m.variants}
       variantIdx={m.variant_idx}
-      turnStats={'turnStats' in opts ? opts.turnStats : replyTurnStats(m, ctx.messages, ctx.index)}
+      turnStats={opts.hideTurnStats ? undefined : replyTurnStats(m, ctx.messages, ctx.index)}
       decisionsStrip={decisionStripFieldOf(m)}
       fileChanges={opts.hideFileChanges ? undefined : (m.meta as Record<string, unknown> | undefined)?.file_changes as FileChangeEntry[] | undefined}
       fileChangesOmittedFiles={opts.hideFileChanges ? undefined : (m.meta as Record<string, unknown> | undefined)?.file_changes_omitted_files}
@@ -690,6 +709,7 @@ export function renderAssistantBubble(
       blockedLinks={(m.meta as Record<string, unknown> | undefined)?.link_blocks}
       redactionSlot={opts.redactionSlot}
       speakerName={opts.speakerName}
+      actionsBeside={opts.actionsBeside}
       suppressSteerAck={suppressSteerAck}
       bubbleClassName={bubbleClassName}
       onReplyInThread={isStreaming ? undefined : replyInThreadFor(m, ctx)}
@@ -774,9 +794,12 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
           timestampTitle={fmtMessageTimeFull(m.ts)}
           renderContent={(c, mt) => renderUserContent({ content: c, meta: mt, onFileOpen: ctx.onFileOpen, onFolderOpen: ctx.onFolderOpen, onArtifactOpen: ctx.onArtifactOpen })}
           continuesRun={continuesAuthorRun(ctx.messages, ctx.index)}
+          messageIndex={ctx.index}
+          messageTs={m.ts}
           onReplyInThread={replyInThreadFor(m, ctx)}
           onQuoteMessage={quoteMessageFor(m, ctx, 'user')}
           onJumpToQuote={ctx.onJumpToQuote}
+          onJumpToQuotedText={ctx.onJumpToQuotedText}
         />
       )
       // The bubble alone on every surface without a thread footer to draw, so
@@ -947,6 +970,14 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
       if (notice?.card === 'notice') return ctx.row(<NoticeCard content={notice.text} tone={notice.tone} />)
       return ctx.row(<NoticeCard content={m.content} />)
     },
+  },
+  {
+    // A pinned-memory change is a `card` row; a host without the card stores
+    // draws its one-line text the way a notice is drawn.
+    id: 'pinned_memory_card',
+    roles: ['card'],
+    match: m => (m.meta?.card as { surface?: unknown } | undefined)?.surface === 'pinned' && !!m.content,
+    render: (m, ctx) => ctx.row(<NoticeCard content={m.content} />),
   },
   {
     // Grouped and lifecycle-only roles have no row of their own: a thinking or

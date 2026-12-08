@@ -19,7 +19,9 @@ dashboard (``app_state``).
 
 from __future__ import annotations
 
+import asyncio
 import os
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -150,6 +152,35 @@ async def test_a_persons_own_chat_and_an_on_app_are_not_affected(app_on: dict[st
         for key in (OWN_CHAT, APP_SLOT):
             status, body = await _post(client, "/api/browser/input/claim", {"session_key": key})
             assert status == 200 and body["in_control"] is True
+
+
+async def test_only_an_app_chat_reads_its_app_on_a_worker_thread(
+    app_on: dict[str, bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ack comes once per frame per open tab. A person's own chat has no app to read,
+    so its acks make no worker-thread hop for the app check; an app's chat still reads
+    its record off the loop on every ack, so a turn-off from elsewhere is caught."""
+    await _live(OWN_CHAT)
+    await _live(APP_SLOT)
+    app_on["bvtest"] = True
+    hops: Counter[str] = Counter()
+    real = asyncio.to_thread
+
+    async def counting(func: Any, /, *args: Any, **kwargs: Any) -> Any:
+        hops[getattr(func, "__name__", "")] += 1
+        return await real(func, *args, **kwargs)
+
+    async with TestClient(TestServer(_app())) as client:
+        monkeypatch.setattr(asyncio, "to_thread", counting)
+        acks: dict[str, int] = {}
+        for key in (OWN_CHAT, APP_SLOT):
+            for seq in (1, 2, 3):
+                status, body = await _post(
+                    client, "/api/browser/live/ack", {"session_key": key, "seq": seq}
+                )
+                assert status == 200, body
+            acks[key] = hops.pop("_turned_off_app", 0)
+    assert acks == {OWN_CHAT: 0, APP_SLOT: 3}
 
 
 async def test_turning_the_app_off_ends_its_views_and_tells_every_dashboard(

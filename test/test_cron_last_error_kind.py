@@ -1,11 +1,12 @@
-"""A failed cron run records which model failure it was, not only its text.
+"""A failed cron run records which kind of failure it was, not only its text.
 
 ``last_error_kind`` sits next to ``last_error`` in the job's ``crons.json`` entry and
 on the run's history row: ``throttle`` or ``capacity`` from the tags the ACP
-transport set from the raw error frame, empty for any other failure. The entry
+transport set from the raw error frame, ``never_started`` for a run whose callback
+returned marked ``run_never_started``, empty for any other failure. The entry
 writes the key only when it is set. These tests drive a real run through
-``CronService.run_job`` with an error the transport itself built, and read both
-records off disk.
+``CronService.run_job`` with an error the transport itself built, or the
+gateway's own refusal, and read both records off disk.
 """
 
 from __future__ import annotations
@@ -20,6 +21,8 @@ import pytest
 
 from kiro_crew.acp.client import AcpError, _raise_acp_error
 from kiro_crew.cron import CronJob, CronService, _RunClaim
+from kiro_crew.cron_service.store import _CRONS_FILE
+from kiro_crew.slack.gateway_runtime.cron_dispatch import _defer_cron_before_dispatch
 from kiro_crew.testing.wait import await_until
 
 _ADVERTISED = ["claude-haiku-5.5", "gpt-5.6-terra"]
@@ -57,7 +60,7 @@ async def _run(svc: CronService, job_id: str) -> None:
 
 
 def _stored_entry(tmp_path: Path, job_id: str) -> dict:
-    jobs = json.loads((tmp_path / "crons.json").read_text(encoding="utf-8"))["jobs"]
+    jobs = json.loads((tmp_path / _CRONS_FILE).read_text(encoding="utf-8"))["jobs"]
     (entry,) = [j for j in jobs if j["id"] == job_id]
     return entry
 
@@ -132,6 +135,33 @@ async def test_a_success_after_a_throttle_clears_the_kind(tmp_path: Path) -> Non
     assert entry.get("last_error_kind", "") == ""
     rows = _history_rows(tmp_path, job.id)
     assert [r.get("last_error_kind") for r in rows] == ["throttle", ""]
+
+
+@pytest.mark.asyncio
+async def test_a_run_refused_before_it_started_stores_never_started_until_a_run_starts(
+    tmp_path: Path,
+) -> None:
+    refusing = True
+
+    async def refused_then_run(job: CronJob) -> None:
+        if refusing:
+            _defer_cron_before_dispatch(job, "gateway admission is closed")
+
+    svc = CronService(base_dir=tmp_path, on_job=refused_then_run)
+    job = svc.add_job(name="digest", message="summarise", every_secs=600)
+
+    await _run(svc, job.id)
+    entry = _stored_entry(tmp_path, job.id)
+    assert entry["last_status"] == "error"
+    assert entry.get("last_error_kind") == "never_started"
+    refusing = False
+    await _run(svc, job.id)
+
+    entry = _stored_entry(tmp_path, job.id)
+    assert entry["last_status"] == "ok"
+    assert entry.get("last_error_kind", "") == ""
+    rows = _history_rows(tmp_path, job.id)
+    assert [r.get("last_error_kind") for r in rows] == ["never_started", ""]
 
 
 @pytest.mark.asyncio

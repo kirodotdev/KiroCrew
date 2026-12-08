@@ -18,6 +18,7 @@ import { createTestStore, renderHookWithProviders } from '../test/helpers'
 import { closeCrewWindow, currentCrewWindow, openCrewWindow } from '../pages/chat/crew-window/crewWindowStore'
 import { recallActivePane, rememberActivePane } from './activePaneMemory'
 import {
+  PANE_OPEN_MEMBER_TYPE,
   PANE_OPEN_SLOT_TYPE,
   parseCrewDeepLink,
   useCrewAddressLink,
@@ -275,6 +276,25 @@ describe('useDeliverPendingPaneSlot (hub)', () => {
     expect(store.getState().instances.pendingPaneSlot).toBeNull()
   })
 
+  it('posts a held bot by its name alone, as its own message', () => {
+    const store = createTestStore()
+    store.dispatch(setWarm({ id: 'dev-box', conn: { port: 5480, token: 't' } }))
+    store.dispatch(setActiveId('dev-box'))
+    store.dispatch(setPaneReady('dev-box'))
+    store.dispatch(setPendingPaneSlot({ id: 'dev-box', member: 'Review & QA' }))
+    const postMessage = vi.fn()
+    const frames = { current: new Map([['dev-box', { contentWindow: { postMessage } } as unknown as HTMLIFrameElement]]) }
+    renderHookWithProviders(() => {
+      const s = store.getState().instances
+      useDeliverPendingPaneSlot(frames, s.warm, s.ready)
+    }, { store })
+    expect(postMessage).toHaveBeenCalledWith(
+      { type: PANE_OPEN_MEMBER_TYPE, v: 1, name: 'Review & QA' },
+      paneOriginFor(5480),
+    )
+    expect(store.getState().instances.pendingPaneSlot).toBeNull()
+  })
+
   it('a pane whose tunnel died is reconnected and gets the key only after the reload', async () => {
     // The link's own read says the tunnel is down; the pane still reads ready.
     listInstances.mockResolvedValue({ instances: [crew('dev-box', { status: { state: 'error' } as InstanceView['status'] })] } as never)
@@ -330,6 +350,35 @@ describe('usePaneOpenSlot (pane)', () => {
     send(window.parent, { type: PANE_OPEN_SLOT_TYPE, v: 1, key: 'k1' })
     expect(navigate).toHaveBeenCalledWith('/chat')
     expect(store.getState().chat.slotSwitchTarget).toBe('k1')
+    expect(store.getState().chat.pickedOpens).toBe(1)
+  })
+
+  it('opens a posted bot on its own page, only from its own parent, switching no session', () => {
+    vi.mocked(isEmbeddedPane).mockReturnValue(true)
+    const navigate = vi.fn()
+    const store = createTestStore()
+    renderHookWithProviders(() => usePaneOpenSlot({ navigate, mayLeave: () => true }), { store, route: '/chat' })
+    const send = (source: MessageEventSource | null, data: unknown) =>
+      act(() => { window.dispatchEvent(new MessageEvent('message', { data, source })) })
+    send({} as MessageEventSource, { type: PANE_OPEN_MEMBER_TYPE, v: 1, name: 'scout' })
+    send(window.parent, { type: PANE_OPEN_MEMBER_TYPE, v: 1, name: '' })
+    send(window.parent, { type: PANE_OPEN_MEMBER_TYPE, v: 1, name: 'x'.repeat(129) })
+    send(window.parent, { type: PANE_OPEN_MEMBER_TYPE, v: 2, name: 'scout' })
+    expect(navigate).not.toHaveBeenCalled()
+    // A bot's name is free text: it reaches the page whole, `&` included.
+    send(window.parent, { type: PANE_OPEN_MEMBER_TYPE, v: 1, name: 'Review & QA' })
+    expect(navigate).toHaveBeenLastCalledWith('/members?member=Review%20%26%20QA')
+    send(window.parent, { type: PANE_OPEN_MEMBER_TYPE, v: 1, name: '审阅助手' })
+    expect(navigate).toHaveBeenLastCalledWith(`/members?member=${encodeURIComponent('审阅助手')}`)
+    expect(store.getState().chat.slotSwitchTarget).toBeFalsy()
+  })
+
+  it('does not leave a page that asks to stay', () => {
+    vi.mocked(isEmbeddedPane).mockReturnValue(true)
+    const navigate = vi.fn()
+    renderHookWithProviders(() => usePaneOpenSlot({ navigate, mayLeave: () => false }), { route: '/settings' })
+    act(() => { window.dispatchEvent(new MessageEvent('message', { data: { type: PANE_OPEN_MEMBER_TYPE, v: 1, name: 'scout' }, source: window.parent })) })
+    expect(navigate).not.toHaveBeenCalled()
   })
 
   it('does nothing outside a pane', () => {

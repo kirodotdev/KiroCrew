@@ -45,7 +45,12 @@ from kiro_crew.user_json import MAX_DOCUMENT_NESTING, exceeds_nesting
 
 logger = logging.getLogger("kiro_crew.cron")
 
-_CRONS_FILE = "crons.json"
+#: The directory that holds the job store. The sandbox seals this DIRECTORY read-only: a
+#: bind on the file itself is detached by the gateway's temp-file-and-rename save, a
+#: bind on the directory is not (``sandbox_leaves``).
+STORE_DIR = "cron-store"
+#: The store's path under the data home. Joins like a file name: ``base / _CRONS_FILE``.
+_CRONS_FILE = f"{STORE_DIR}/crons.json"
 
 
 #: 3: an empty job zone under an empty config zone is the host's zone, not UTC
@@ -135,6 +140,8 @@ def cron_store_lock(
     on Windows does not crash at open() before the spin starts.
     """
     store_dir.mkdir(parents=True, exist_ok=True)
+    # Beside the store's directory, not in it: that directory is read-only in the
+    # sandbox, and a sandboxed reader still takes this lock for a fresh read.
     lock = store_dir / ".crons.lock"
     deadline = time.monotonic() + timeout
     with platform_compat.open_lock_file(lock) as lock_fd:
@@ -378,8 +385,10 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         managed_by=_guard_str("managed_by"),
         app_manifest_digest=_guard_str("app_manifest_digest"),
         silent=j.get("silent", False),
+        header=_guard_opt_str("header"),
         session_key=_guard_str("session_key"),
         person_owner_key=_guard_str("person_owner_key"),
+        released_app_origin=_guard_str("released_app_origin"),
         owner_member_id=_guard_str("owner_member_id"),
         owner_approval_mode=_guard_str("owner_approval_mode"),
         last_posted_hash=_guard_str("last_posted_hash"),
@@ -616,6 +625,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
         record["app_manifest_digest"] = j.app_manifest_digest
     if j.person_owner_key:
         record["person_owner_key"] = j.person_owner_key
+    if j.released_app_origin:
+        record["released_app_origin"] = j.released_app_origin
     if j.owner_member_id or j.owner_approval_mode:
         record["owner_member_id"] = j.owner_member_id
         record["owner_approval_mode"] = j.owner_approval_mode
@@ -636,12 +647,15 @@ def job_record(j: CronJob) -> dict[str, Any]:
         record["secret_env_resurfaced_pin"] = j.secret_env_resurfaced_pin
     if j.on_tab_close == "fresh":
         record["on_tab_close"] = "fresh"
+    # ``""`` (no caption) is a setting, unlike ``None`` (the default caption).
+    if j.header is not None:
+        record["header"] = j.header
     # The pinned channel destination, as a pair, by the same rule.
     if j.channel_type or j.target_id:
         record["channel_type"] = j.channel_type
         record["target_id"] = j.target_id
-    # The last run's error kind, by the same rule: a job that never failed on a
-    # model throttle or capacity rejection saves to the bytes an older build wrote.
+    # The last run's error kind, by the same rule: a job whose last run stored no
+    # kind saves to the bytes an older build wrote.
     if j.last_error_kind:
         record["last_error_kind"] = j.last_error_kind
     return record
@@ -650,11 +664,11 @@ def job_record(j: CronJob) -> dict[str, Any]:
 #: Every key :func:`job_record` can write, read off the encoder itself so the two
 #: cannot drift: a job that sets each conditionally written key
 #: (``user_pause_generation``, ``user_pause_requested``, ``managed_by``, ``app_manifest_digest``,
-#: ``person_owner_key``, ``owner_member_id`` with ``owner_approval_mode``,
+#: ``person_owner_key``, ``released_app_origin``, ``owner_member_id`` with ``owner_approval_mode``,
 #: ``acked_item_ids`` with ``acked_item_ids_digest``,
 #: ``project_path``, ``new_chat_per_run``, ``notify_only``, ``secret_env_resurfaced_pin``,
-#: ``on_tab_close``, ``channel_type`` with ``target_id``, ``last_error_kind``, and a non-default
-#: ``auto_pause_after_failures`` and ``alert_after_failures``, which are omitted
+#: ``on_tab_close``, ``header``, ``channel_type`` with ``target_id``, ``last_error_kind``, and a
+#: non-default ``auto_pause_after_failures`` and ``alert_after_failures``, which are omitted
 #: at the default). A record key outside this set came from a newer build. A key
 #: inside it is this build's to write or to omit, so a value this build cleared
 #: stays cleared.
@@ -670,12 +684,14 @@ _KNOWN_JOB_KEYS = frozenset(
             managed_by="-",
             app_manifest_digest="-",
             person_owner_key="-",
+            released_app_origin="-",
             owner_member_id="-",
             project_path="-",
             new_chat_per_run=True,
             notify_only=True,
             secret_env_resurfaced_pin="-",
             on_tab_close="fresh",
+            header="-",
             channel_type="-",
             target_id="-",
             last_error_kind="-",
@@ -964,7 +980,8 @@ def quarantine_dir(store: Path) -> Path:
     hidden as the store was, and an agent cannot plant a copy for doctor to
     tell the user to restore.
     """
-    return store.parent / "cron-history" / "quarantine"
+    home = store.parent.parent if store.parent.name == STORE_DIR else store.parent
+    return home / "cron-history" / "quarantine"
 
 
 def quarantine_copies(store: Path) -> list[Path]:

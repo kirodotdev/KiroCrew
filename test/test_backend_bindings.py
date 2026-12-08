@@ -49,7 +49,7 @@ SHARED_BINDINGS_CHECKS = ("the_class_only_scan_can_fail",)
 #: A dataclass field is "data" when it has a plain default (a class attribute) and
 #: "annotation" when it has none or a ``default_factory``.
 _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
-    "__init__": ("function", False, "b0b5bdb3423d", "backend"),
+    "__init__": ("function", False, "d2c78f883fff", "backend"),
     "__post_init__": ("function", False, "b60c5fea256e", "backend"),
     "_apply_inflight_report": ("function", False, "44c5cabfd721", "backend_routing"),
     "_apps_declared_uris": ("annotation", False, "", ""),
@@ -87,6 +87,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_init_first_id": ("data", False, "", ""),
     "_init_first_stub": ("data", False, "", ""),
     "_init_pending": ("annotation", False, "", ""),
+    "_init_refused": ("data", False, "", ""),
     "_init_result": ("data", False, "", ""),
     "_init_state": ("data", False, "", ""),
     "_isolate_stdout_line": ("function", True, "8429f76851d1", "backend_routing"),
@@ -107,8 +108,9 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_parse_ui_contents": ("function", False, "cfabfdc984f2", "backend_mcp_apps"),
     "_pending_requests": ("annotation", False, "", ""),
     "_read_ui_resource": ("function", True, "ad837865fef2", "backend_mcp_apps"),
-    "_record_hazard": ("function", False, "bdef4dec7d1f", "backend_routing"),
+    "_record_hazard": ("function", False, "398422c29dc6", "backend_routing"),
     "_rekey_generation": ("annotation", False, "", ""),
+    "_reply_to_server_request": ("function", True, "5635e4d22766", "backend_routing"),
     "_release_upstream_subscriptions": ("function", True, "cc3d421ddfc2", "backend_leases"),
     "_reply_locally": ("function", True, "f8a4fcb66c0f", "backend_stubs"),
     "_report_backend_exit": ("function", True, "4decff571a3a", "backend_liveness"),
@@ -119,10 +121,12 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_route_backend_message": ("function", True, "90b4f8210134", "backend_routing"),
     "_served_tool_surfaces": ("annotation", False, "", ""),
     "_settle": ("function", True, "54ff2e0a03d4", "backend_routing"),
+    "_settling": ("data", False, "", ""),
     "_shutdown_lock": ("annotation", False, "", ""),
     "_spawn_metric_task": ("function", False, "13f007277a39", "backend_routing"),
     "_stderr_tail": ("annotation", False, "", ""),
     "_stderr_task": ("data", False, "", ""),
+    "_sandbox_cleanup_task": ("data", False, "", ""),
     "_stdout_task": ("data", False, "", ""),
     "_stub_agents": ("annotation", False, "", ""),
     "_stub_inboxes": ("annotation", False, "", ""),
@@ -142,7 +146,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "detach_stub": ("function", True, "b2d36fe0080b", "backend_stubs"),
     "evict_stub_subscriptions": ("function", True, "b2d36fe0080b", "backend_leases"),
     "exclusive_token": ("data", False, "", ""),
-    "forward_from_stub": ("function", True, "99b43ef920a3", "backend_stubs"),
+    "forward_from_stub": ("function", True, "e2972ae48d4d", "backend_stubs"),
     "initialize_timeout_secs": ("data", False, "", ""),
     "is_alive": ("property", False, "a6632a57e602", "backend"),
     "last_used_at": ("annotation", False, "", ""),
@@ -170,6 +174,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "storage_digest": ("property", False, "bb418bb7ece8", "backend"),
     "supports_caller_identity": ("data", False, "", ""),
     "touch": ("function", False, "ffb9b3a10afb", "backend"),
+    "unshareable_reason": ("data", False, "", ""),
 }
 
 _PACKAGE = "kiro_crew.mcp_gateway"
@@ -178,7 +183,8 @@ _FACADE = backend_mod.__name__
 #: What ``from kiro_crew.mcp_gateway.backend import *`` bound before the split: every
 #: public name of the unsplit module's namespace.
 _BASE_STAR_NAMES = frozenset("""
-    Any Awaitable Backend BackendGone CALLER_CAPABILITY_KEY CALLER_META_KEY
+    Any Awaitable Backend BackendGone BackendSandboxRefused CALLER_CAPABILITY_KEY CALLER_META_KEY
+    ForwardWithdrawn
     CANONICAL_TEMP_KEYS CallerContext HARD_WEDGE_CEILING_SECS HEARTBEAT_PING_ID
     HEARTBEAT_TIMEOUT_SECS ID_PROBE_BYTES INFLIGHT_CAPABILITY_KEY INFLIGHT_NOTIFICATION
     INITIALIZE_DEADLINE_REASON INTERNAL_STUB_PREFIXES KIROCREW_SPAWNED_ENV

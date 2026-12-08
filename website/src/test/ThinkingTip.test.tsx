@@ -1,10 +1,10 @@
-import { describe, it, expect, afterEach, vi } from 'vitest'
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import type { ReactNode, SetStateAction } from 'react'
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import '../i18n/all'
 import ChatFooter from '../pages/chat/ChatFooter'
-import { pickExploratoryTip, ThinkingTipController, uniformIndex, useThinkingTip, useThinkingTipEnv, type ExploratoryTip, type ThinkingTipRowFn } from '../pages/chat/ThinkingTip'
+import { pickExploratoryTip, ThinkingTipController, TIP_DELAY_MS, uniformIndex, useThinkingTip, useThinkingTipEnv, type ExploratoryTip, type ThinkingTipRowFn } from '../pages/chat/ThinkingTip'
 import { ThinkingTipRow, tipRuns } from '../pages/chat/ThinkingTipView'
 import { api } from '../api/client'
 
@@ -14,6 +14,9 @@ vi.mock('../hooks/useIsMobile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../hooks/useIsMobile')>()),
   useIsMobile: () => viewport.phone,
 }))
+// A touch screen (coarse pointer or no hover), switched per test.
+const pointer = vi.hoisted(() => ({ touch: false }))
+vi.mock('../hooks/useIsTouchDevice', () => ({ useIsTouchDevice: () => pointer.touch }))
 // The recorder module the microphone check loads lazily; `fail` makes that
 // load reject, as a chunk that cannot be fetched does.
 const voice = vi.hoisted(() => ({ fail: false }))
@@ -41,7 +44,7 @@ const tipRow = ({ tip = null, loadError = null, onShown = () => {}, onDismiss = 
   <ThinkingTipRow statusRow={statusRow} tip={tip} loadError={loadError} onShown={onShown} onDismiss={onDismiss} dismissError={null} />
 )
 
-afterEach(() => { vi.restoreAllMocks(); viewport.phone = false; lang.resolved = 'en'; voice.fail = false })
+afterEach(() => { vi.restoreAllMocks(); viewport.phone = false; pointer.touch = false; lang.resolved = 'en'; voice.fail = false })
 
 describe('tipRuns', () => {
   it('splits bold and code runs and keeps the words', () => {
@@ -87,8 +90,14 @@ describe('ChatFooter thinking tip', () => {
     expect(screen.getByText('Thinking…')).toBeInTheDocument()
     const text = screen.getByTestId('thinking-tip-text')
     expect(text.textContent).toBe('Tip: Side question? Type /side or /btw.')
-    expect(text.querySelector('strong')?.textContent).toBe('Side question?')
-    expect([...text.querySelectorAll('code')].map(c => c.textContent)).toEqual(['/side', '/btw'])
+    // 2-A: a bold accent "Tip:" label, and no divider between the row and the tip.
+    const label = screen.getByTestId('thinking-tip-label')
+    expect(label.textContent).toBe('Tip:')
+    expect(label.className).not.toContain('font-bold')
+    expect(label.className).toContain('text-accent')
+    expect(screen.getByTestId('thinking-tip').querySelector('.w-px')).toBeNull()
+    expect(text.querySelector('strong:not([data-testid])')?.textContent).toBe('Side question?')
+    expect([...text.querySelectorAll('kbd')].map(c => c.textContent)).toEqual(['/side', '/btw'])
     // A long tip is never cut off: the row wraps it onto its own line.
     expect(text.className).not.toContain('truncate')
     expect(screen.getByTestId('thinking-tip').parentElement?.className).toContain('flex-wrap')
@@ -143,13 +152,28 @@ const ENV: ReadonlySet<string> = new Set(['desktop'])
 // enabled and settles, then the turn and pick effects run. A loaded worker can
 // take that past waitFor's one-second default.
 const CHAIN_TIMEOUT = { timeout: 5000 }
+// A turn shows its tip only after TIP_DELAY_MS. The hook tests run on a fake
+// clock that also follows real time, so the queries still settle, and move it
+// past the delay themselves: no test waits on the delay for real.
+const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+// The turn's delay starts once tips are known to be on, the render that also
+// enables the bank read; wait for that read, then let the effects run.
+const loaded = async () => { await waitFor(() => expect(api.tipsExploratory).toHaveBeenCalled(), CHAIN_TIMEOUT); await advance(0) }
+const pastDelay = async () => { await loaded(); await advance(TIP_DELAY_MS) }
+const fakeClock = () => {
+  beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true }) })
+  afterEach(() => { vi.useRealTimers() })
+}
 
 describe('useThinkingTip', () => {
+  fakeClock()
+
   it('picks one tip per turn, reports it shown once, and drops it at turn end', async () => {
     const { feedback, next } = mockApi()
     const { result, rerender } = renderHook(({ running }) => useThinkingTip(running, 's1', false, ENV), {
       initialProps: { running: true }, wrapper: wrapper(),
     })
+    await pastDelay()
     await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
     act(() => { result.current.onShown(); result.current.onShown() })
     expect(feedback).toHaveBeenCalledTimes(1)
@@ -165,13 +189,14 @@ describe('useThinkingTip', () => {
     const { result, rerender } = renderHook(({ running }) => useThinkingTip(running, 's1', false, ENV), {
       initialProps: { running: true }, wrapper: wrapper(),
     })
+    await pastDelay()
     await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
     await act(async () => { result.current.dismiss() })
     expect(feedback).toHaveBeenCalledWith(SIDE.id, 'dismiss')
     expect(result.current.tip).toBeNull()
     rerender({ running: false })
     rerender({ running: true })
-    await act(async () => {})
+    await pastDelay()
     expect(result.current.tip).toBeNull()
   })
 
@@ -186,6 +211,7 @@ describe('useThinkingTip', () => {
     const { result, rerender } = renderHook(({ env }) => useThinkingTip(true, 's1', false, env), {
       initialProps: { env: withMic }, wrapper: wrapper(),
     })
+    await pastDelay()
     await waitFor(() => expect(result.current.tip?.id).toBe(VOICE.id), CHAIN_TIMEOUT)
     rerender({ env: ENV })
     await act(async () => {})
@@ -208,10 +234,11 @@ describe('useThinkingTip', () => {
     await waitFor(() => expect(api.tipsExploratory).toHaveBeenCalled(), CHAIN_TIMEOUT)
     await act(async () => {})
     rerender({ running: true, turnId: 'g:1' })
-    await act(async () => {})
+    await pastDelay()
     // Still the last turn's id: no pick for it.
     expect(result.current.tip).toBeNull()
     rerender({ running: true, turnId: 'g:2' })
+    await pastDelay()
     await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
     act(() => { result.current.onShown() })
     rerender({ running: true, turnId: 'g:2' })
@@ -224,13 +251,17 @@ describe('useThinkingTip', () => {
     const { feedback } = mockApi()
     const { result, rerender } = renderTurns({ running: false, turnId: 'g:1' })
     await waitFor(() => expect(api.tipsStatus).toHaveBeenCalled(), CHAIN_TIMEOUT)
+    // Let the read's reply land inside act: on the fake clock it waits for a timer.
+    await advance(0)
     rerender({ running: true, turnId: 'g:1' })
     rerender({ running: true, turnId: 'g:2' })
+    await pastDelay()
     await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
     act(() => { result.current.onShown() })
     // The queued send starts the next turn without the chat ever going idle.
     rerender({ running: true, turnId: 'g:3' })
-    await act(async () => {})
+    await pastDelay()
+    await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
     act(() => { result.current.onShown() })
     expect(result.current.tip?.id).toBe(SIDE.id)
     expect(shownCount(feedback)).toBe(2)
@@ -240,8 +271,10 @@ describe('useThinkingTip', () => {
     const { feedback } = mockApi()
     const { result, rerender } = renderTurns({ running: false, turnId: 'g:1' })
     await waitFor(() => expect(api.tipsStatus).toHaveBeenCalled(), CHAIN_TIMEOUT)
+    await advance(0)
     // Another tab starts the chat: running and the new id arrive together.
     rerender({ running: true, turnId: 'g:2' })
+    await pastDelay()
     await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
     act(() => { result.current.onShown() })
     rerender({ running: true, turnId: 'g:3' })
@@ -253,10 +286,12 @@ describe('useThinkingTip', () => {
   it('treats the first id change as the next turn when it opens on a chat already running', async () => {
     const { feedback } = mockApi()
     const { result, rerender } = renderTurns({ running: true, turnId: 'g:5' })
+    await pastDelay()
     await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
     act(() => { result.current.onShown() })
     rerender({ running: true, turnId: 'g:6' })
-    await act(async () => {})
+    await pastDelay()
+    await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
     act(() => { result.current.onShown() })
     expect(result.current.tip?.id).toBe(SIDE.id)
     expect(shownCount(feedback)).toBe(2)
@@ -266,6 +301,7 @@ describe('useThinkingTip', () => {
     const { feedback } = mockApi()
     feedback.mockRejectedValueOnce(new Error('gateway unreachable'))
     const { result } = renderHook(() => useThinkingTip(true, 's1', false, ENV), { wrapper: wrapper() })
+    await pastDelay()
     await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
     await act(async () => { result.current.onShown() })
     expect(result.current.dismissError).toBe('gateway unreachable')
@@ -286,6 +322,7 @@ describe('useThinkingTip', () => {
     mockApi()
     vi.spyOn(api, 'kirocrewConfig').mockRejectedValue(new Error('HTTP 500'))
     const { result } = renderHook(() => useThinkingTip(true, 's1', false, ENV), { wrapper: wrapper() })
+    await pastDelay()
     await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
     await waitFor(() => expect(result.current.loadError).toBe('HTTP 500'), CHAIN_TIMEOUT)
   })
@@ -310,10 +347,12 @@ describe('useThinkingTip', () => {
     const { result, rerender } = renderHook(({ slot }) => useThinkingTip(true, slot, false, ENV), {
       initialProps: { slot: 's1' }, wrapper: wrapper(),
     })
+    await pastDelay()
     await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
     act(() => { result.current.dismiss() })
     rerender({ slot: 's2' })
     // The only tip is picked again for the new chat's turn.
+    await pastDelay()
     await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
     await act(async () => { resolve({ ok: true }) })
     expect(result.current.tip).toBeNull()
@@ -323,6 +362,7 @@ describe('useThinkingTip', () => {
     const { feedback } = mockApi()
     feedback.mockRejectedValueOnce(new Error('gateway unreachable'))
     const { result } = renderHook(() => useThinkingTip(true, 's1', false, ENV), { wrapper: wrapper() })
+    await pastDelay()
     await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
     await act(async () => { result.current.dismiss() })
     expect(result.current.tip?.id).toBe(SIDE.id)
@@ -335,11 +375,13 @@ describe('useThinkingTip', () => {
     const { result, rerender } = renderHook(({ running }) => useThinkingTip(running, 's1', false, ENV), {
       initialProps: { running: true }, wrapper: wrapper(),
     })
+    await pastDelay()
     await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
     await act(async () => { result.current.dismiss() })
     expect(result.current.dismissError).toBe('gateway unreachable')
     rerender({ running: false })
     rerender({ running: true })
+    await pastDelay()
     await waitFor(() => expect(result.current.tip?.id).toBe(SIDE.id), CHAIN_TIMEOUT)
     expect(result.current.dismissError).toBeNull()
   })
@@ -388,7 +430,60 @@ describe('useThinkingTip', () => {
   })
 })
 
+describe('thinking tip timing', () => {
+  // A plain fake clock: only the test moves it, so each step stops exactly
+  // where it says, however slow the host is. The mocked reads settle on it
+  // through zero-length steps, so the turn's delay starts at fake time 0.
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+  const settled = async () => {
+    for (let i = 0; i < 50 && !vi.mocked(api.tipsExploratory).mock.calls.length; i++) await advance(0)
+    expect(api.tipsExploratory).toHaveBeenCalled()
+    await advance(0)
+  }
+
+  it('shows nothing before the turn has run TIP_DELAY_MS, then the tip', async () => {
+    mockApi()
+    const { result } = renderHook(() => useThinkingTip(true, 's1', false, ENV), { wrapper: wrapper() })
+    await settled()
+    await advance(TIP_DELAY_MS - 1)
+    expect(result.current.tip).toBeNull()
+    await advance(1)
+    expect(result.current.tip?.id).toBe(SIDE.id)
+  })
+
+  it('reports no shown event for a turn that ends before TIP_DELAY_MS', async () => {
+    const { feedback } = mockApi()
+    const { result, rerender } = renderHook(({ running }) => useThinkingTip(running, 's1', false, ENV), {
+      initialProps: { running: true }, wrapper: wrapper(),
+    })
+    await settled()
+    await advance(TIP_DELAY_MS - 1)
+    rerender({ running: false })
+    await advance(TIP_DELAY_MS)
+    expect(result.current.tip).toBeNull()
+    expect(feedback).not.toHaveBeenCalled()
+  })
+
+  it('starts TIP_DELAY_MS again for the next turn', async () => {
+    mockApi()
+    const { result, rerender } = renderHook(({ turnId }) => useThinkingTip(true, 's1', false, ENV, turnId), {
+      initialProps: { turnId: 'g:1' }, wrapper: wrapper(),
+    })
+    await settled()
+    await advance(TIP_DELAY_MS)
+    expect(result.current.tip).not.toBeNull()
+    rerender({ turnId: 'g:2' })
+    await advance(TIP_DELAY_MS - 1)
+    expect(result.current.tip).toBeNull()
+    await advance(1)
+    expect(result.current.tip?.id).toBe(SIDE.id)
+  })
+})
+
 describe('ThinkingTipController', () => {
+  fakeClock()
+
   it('hands the running turn\'s tip up, and none once the turn ends', async () => {
     mockApi()
     let row: ThinkingTipRowFn | null = null
@@ -396,6 +491,7 @@ describe('ThinkingTipController', () => {
     const Wrap = wrapper()
     const props = { slotKey: 's1', localKey: 's1', blocked: false, turnId: null, projectDir: null, splitSend: true, onChange }
     const { rerender } = render(<Wrap><ThinkingTipController running {...props} /></Wrap>)
+    await pastDelay()
     await waitFor(() => expect(row).not.toBeNull(), CHAIN_TIMEOUT)
     const drawn = render(<>{row!(<span>Thinking…</span>)}</>)
     expect(drawn.getByTestId('thinking-tip-text').textContent).toContain('Side question?')
@@ -421,6 +517,23 @@ describe('useThinkingTipEnv', () => {
     ).result.current
     expect(run(true).has('local_session')).toBe(true)
     expect(run(false).has('local_session')).toBe(false)
+  })
+
+  it('offers the Focus mode tip only where the shell offers focus mode', () => {
+    const run = () => renderHook(
+      () => useThinkingTipEnv({ projectDir: null, localSession: true, splitSend: true }), { wrapper: wrapper() },
+    ).result.current
+    expect(run().has('focus_mode')).toBe(true)
+    // A touch screen at desktop width: still the desktop form, but no focus mode.
+    pointer.touch = true
+    const touch = run()
+    expect(touch.has('desktop')).toBe(true)
+    expect(touch.has('focus_mode')).toBe(false)
+    const focusTip: ExploratoryTip = { id: 'e14-focus-mode', body: 'x', requires: ['focus_mode'] }
+    expect(pickExploratoryTip([focusTip, SIDE], touch, new Set(), () => 0)).toBe(SIDE)
+    pointer.touch = false
+    viewport.phone = true
+    expect(run().has('focus_mode')).toBe(false)
   })
 })
 

@@ -219,7 +219,7 @@ describe('classifyManifestArt', () => {
     expect(clientLocalArt('/api/tips/next')).toBe('')
     // The allowlist: shipped client assets, and the installed-art route the
     // resolvers themselves emit (the #6864 gates re-classify those outputs).
-    expect(classifyManifestArt('/app-assets/worlds/hero-light.svg')).toBe('same-origin')
+    expect(classifyManifestArt('/app-assets/fixture-app/hero-light.svg')).toBe('same-origin')
     expect(classifyManifestArt('/apps/demo-app/art/assets/hero.png')).toBe('same-origin')
     // A bare prefix with no child asset names nothing servable.
     expect(classifyManifestArt('/app-assets/')).toBe('refused')

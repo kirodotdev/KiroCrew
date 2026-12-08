@@ -73,6 +73,7 @@ import logging
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Coroutine
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 import aiohttp
 from aiohttp import web
@@ -85,6 +86,8 @@ RELAY_ID_BASE = 1_000_000_000
 
 #: How long one relay-owned CDP request may wait for its reply.
 SEND_TIMEOUT_SECS = 15.0
+#: Most hosts one tab's document remote addresses are kept for; the oldest go first.
+DOC_REMOTE_HOSTS_MAX = 64
 
 #: The commands :meth:`CdpRelay.emulate` sends: the ``set_appearance`` and ``resize`` ops.
 EMULATE_METHODS = frozenset(
@@ -276,7 +279,8 @@ class CdpRelay:
         self.on_tab_adopted: Callable[[str, str], Awaitable[None]] | None = None
         self.on_tab_event: Callable[[str, str, dict[str, Any]], Awaitable[None]] | None = None
         #: Called with each ``Fetch.requestPaused`` on the browser target itself (no
-        #: session): the guard's browser-wide block of sign-in hosts. Never forwarded.
+        #: session): the guard answers those sign-in-host requests (each goes on,
+        #: never signed). Never forwarded.
         self.on_browser_paused: EventCallback | None = None
         self._secret = secrets.token_urlsafe(_SECRET_BYTES)
         self._up: Upstream | None = None
@@ -301,6 +305,10 @@ class CdpRelay:
         #: The one adopting task per ledgered target, so two callers never attach two
         #: sessions (an override set on one could not be cleared from the other).
         self._adopting: dict[str, asyncio.Task[None]] = {}
+        #: Agent tab -> host -> ``(remote address, remote port)`` of the tab's last
+        #: document response from that host (any frame), from ``Network.responseReceived``
+        #: on the relay's own session.
+        self._doc_remote: dict[str, dict[str, tuple[str, int]]] = {}
         self._agent_targets: list[str] = []
         #: Ledgered target -> the browser context it opened in ("" is the default).
         self._target_contexts: dict[str, str] = {}
@@ -435,6 +443,10 @@ class CdpRelay:
             reply = await asyncio.wait_for(fut, SEND_TIMEOUT_SECS)
         finally:
             self._pending.pop(mid, None)
+            if fut.done() and not fut.cancelled():
+                # A hang-up or close() can fail the request while its send is still in
+                # flight; read that failure, or asyncio logs it as never retrieved.
+                fut.exception()
         if "error" in reply:
             if quiet:
                 return {}
@@ -445,10 +457,13 @@ class CdpRelay:
     async def attach(self, target_id: str, on_event: EventCallback) -> str:
         """Attach a relay-owned flat session to *target_id*; events go to *on_event*.
 
-        The session id is returned. Nothing on it ever reaches a daemon client.
+        The session id is returned. Nothing on it ever reaches a daemon client. A
+        reply that names no session raises :class:`CdpError` and registers nothing.
         """
         res = await self.send("Target.attachToTarget", {"targetId": target_id, "flatten": True})
-        sid = str(res["sessionId"])
+        sid = res.get("sessionId")
+        if not isinstance(sid, str) or not sid:
+            raise CdpError("Target.attachToTarget", {"message": "the reply named no session"})
         self._own_sessions[sid] = on_event
         return sid
 
@@ -513,6 +528,7 @@ class CdpRelay:
             self._agent_targets.remove(target_id)
         self._adopted.pop(target_id, None)
         self._adopting.pop(target_id, None)
+        self._doc_remote.pop(target_id, None)
         self._target_contexts.pop(target_id, None)
 
     # ── per-chat browser contexts ──
@@ -573,6 +589,10 @@ class CdpRelay:
             sid = await self.attach(target_id, self._tab_events(target_id))
             self._adopted[target_id] = sid
             await self.send("Emulation.setFocusEmulationEnabled", {"enabled": True}, sid)
+            # The address each document came from, for the landing check
+            # (``host_vet.remote_is_inward``). A tab without it is judged by URL alone.
+            with contextlib.suppress(CdpError, asyncio.TimeoutError):
+                await self.send("Network.enable", {}, sid)
             if self.on_tab_adopted is not None:
                 await self.on_tab_adopted(target_id, sid)
         except (CdpError, RelayClosed, asyncio.TimeoutError) as exc:
@@ -583,11 +603,41 @@ class CdpRelay:
 
     def _tab_events(self, target_id: str) -> EventCallback:
         async def deliver(msg: dict[str, Any]) -> None:
+            if msg.get("method") == "Network.responseReceived":
+                self._note_document(target_id, msg.get("params"))
+                return
             sid, hook = self._adopted.get(target_id), self.on_tab_event
             if sid is not None and hook is not None:
                 await hook(target_id, sid, msg)
 
         return deliver
+
+    def _note_document(self, target_id: str, params: Any) -> None:
+        """Keep, per host, the remote address of *target_id*'s document responses."""
+        if not isinstance(params, dict) or params.get("type") != "Document":
+            return
+        response = params.get("response")
+        if not isinstance(response, dict):
+            return
+        try:
+            host = (urlsplit(str(response.get("url") or "")).hostname or "").rstrip(".")
+        except ValueError:
+            return
+        if not host:
+            return
+        port = response.get("remotePort")
+        hosts = self._doc_remote.setdefault(target_id, {})
+        if host not in hosts and len(hosts) >= DOC_REMOTE_HOSTS_MAX:
+            hosts.pop(next(iter(hosts)))
+        hosts.pop(host, None)
+        hosts[host] = (
+            str(response.get("remoteIPAddress") or ""),
+            port if isinstance(port, int) and not isinstance(port, bool) else 0,
+        )
+
+    def document_remote(self, target_id: str, host: str) -> tuple[str, int] | None:
+        """``(remote address, remote port)`` of the tab's last document from *host*, or ``None``."""
+        return self._doc_remote.get(target_id, {}).get(host.lower().rstrip("."))
 
     def adopted_sessions(self) -> dict[str, str]:
         """Agent tab -> the relay's own session on it."""
@@ -677,7 +727,12 @@ class CdpRelay:
             raw = json.dumps(msg)
         if self._up is None or self._closed:
             return
-        await self._send_upstream(raw)
+        try:
+            await self._send_upstream(raw)
+        except RelayClosed:
+            # The browser hung up mid-send or the relay is closing; either way the reader
+            # or close() closes every client.
+            return
         self.forwarded_up += 1
 
     # ── the browser side ──
@@ -686,7 +741,17 @@ class CdpRelay:
         if self._up is None or self._up_lock is None:
             raise RelayClosed("relay is not connected")
         async with self._up_lock:
-            await self._up.send(raw)
+            if self._closed or self._up is None:
+                # A send queued on the lock can outlast the relay: close() marks it closed,
+                # fails the waiting replies and only later clears the upstream, all without
+                # the lock. A send that went out now would run in a browser its caller was
+                # told never got it.
+                raise RelayClosed("relay is not connected")
+            try:
+                await self._up.send(raw)
+            except OSError as exc:
+                # A browser that hung up mid-send, before the reader saw it go.
+                raise RelayClosed("browser connection closed") from exc
 
     async def _read_upstream(self) -> None:
         assert self._up is not None
@@ -808,6 +873,14 @@ class CdpRelay:
             tid = params.get("targetId")
             if isinstance(tid, str):
                 self.forget_target(tid)
+            return
+        if method == "Target.detachedFromTarget":
+            # The browser detaches a relay-owned session when its tab closes; the
+            # session's callback and its children leave the table with it.
+            sid = params.get("sessionId")
+            if isinstance(sid, str) and sid in self._own_sessions:
+                self._own_sessions.pop(sid, None)
+                self._drop_children(sid)
             return
         if method in ("Target.targetCreated", "Target.targetInfoChanged"):
             await self._observe_popup(params.get("targetInfo") or {})

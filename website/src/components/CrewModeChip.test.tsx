@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { act, render, screen, fireEvent, within } from '@testing-library/react'
 import { CrewModeChip } from './CrewModeChip'
 import { CONDUCTOR_MODE_EFFECT_EVENT } from '../lib/conductorModeEffect'
@@ -101,7 +103,7 @@ describe('CrewModeChip', () => {
     expect(chip).not.toBeDisabled()
     expect(chip).toHaveAttribute('aria-disabled', 'true')
     // Busy reads as unavailable, never as pressed: dimmed like a disabled chip
-    // (the accent border and fill leave through crew-mode.css).
+    // (the accent edge and fill leave through crew-mode.css).
     expect(chip).toHaveClass('aria-disabled:opacity-60')
     expect(chip).toHaveClass('aria-disabled:cursor-not-allowed')
     expect(chip).toHaveAttribute('title', 'Available after the reply.')
@@ -127,6 +129,17 @@ describe('CrewModeChip', () => {
     expect(bolt()).toHaveClass('conductor-mode-accent')
   })
 
+  it('draws no border of its own, so the glass edge is its only line', () => {
+    render(<CrewModeChip onTurnOn={vi.fn()} />)
+    expect(screen.getByTestId('crew-mode-chip')).toHaveClass('border', 'border-transparent')
+    // A border colour in crew-mode.css would beat the utility class and draw a
+    // second line beside the glass edge.
+    const css = readFileSync(join(__dirname, '..', 'styles', 'crew-mode.css'), 'utf8')
+    const chipRules = css.match(/[^{}]*\.crew-chip[^{}]*\{[^}]*\}/g) ?? []
+    expect(chipRules.length).toBeGreaterThan(0)
+    for (const rule of chipRules) expect(rule).not.toMatch(/border(-color)?\s*:/)
+  })
+
   it('keeps the accessible name conductor mode', () => {
     render(<CrewModeChip onTurnOn={vi.fn()} />)
     expect(screen.getByRole('button', { name: 'Conductor mode', pressed: false })).toBeInTheDocument()
@@ -140,6 +153,45 @@ describe('CrewModeChip', () => {
   it('fades when disabled for any other reason', () => {
     render(<CrewModeChip onTurnOn={vi.fn()} disabled />)
     expect(screen.getByTestId('crew-mode-chip')).toHaveClass('disabled:opacity-60')
+  })
+
+  describe('as the bolt alone, beside the permission button', () => {
+    it('shows the bolt and no text, and keeps its name, state and hint', () => {
+      render(<CrewModeChip iconOnly onTurnOn={vi.fn()} />)
+      const sw = screen.getByRole('button', { name: 'Conductor mode', pressed: false })
+      expect(sw.textContent).toBe('')
+      expect(sw.querySelector('.lucide-zap')).not.toBeNull()
+      expect(sw).toHaveAttribute('title', 'Turn on conductor mode: each task runs in its own chat and reports back here.')
+    })
+
+    it('wears the permission button\'s box, not the glass chip', () => {
+      render(<CrewModeChip iconOnly onTurnOn={vi.fn()} />)
+      const sw = screen.getByTestId('crew-mode-chip')
+      expect(sw).toHaveClass('h-7', 'px-2', 'rounded-lg', 'bg-transparent', 'border-none', 'shrink-0', 'enabled:hover:bg-bg-hover')
+      expect(sw).not.toHaveClass('crew-chip')
+      expect(sw).not.toHaveClass('liquid-glass')
+    })
+
+    it('fills the bolt in the accent while on', () => {
+      render(<CrewModeChip iconOnly onTurnOn={vi.fn()} onTurnOff={vi.fn()} pressed />)
+      const bolt = screen.getByRole('button', { name: 'Conductor mode', pressed: true }).querySelector('.lucide-zap')
+      expect(bolt).toHaveAttribute('fill', 'currentColor')
+      expect(bolt).toHaveClass('conductor-mode-accent')
+    })
+
+    it('dims, drops its hover and ignores clicks while a reply runs', () => {
+      const onTurnOn = vi.fn()
+      render(<><CrewModeChip iconOnly onTurnOn={onTurnOn} busy describedBy="note" /><span id="note">Available after the reply.</span></>)
+      const sw = screen.getByTestId('crew-mode-chip')
+      expect(sw).not.toBeDisabled()
+      expect(sw).toHaveAttribute('aria-disabled', 'true')
+      expect(sw).toHaveClass('aria-disabled:opacity-60')
+      expect(sw).not.toHaveClass('enabled:hover:bg-bg-hover')
+      expect(sw).toHaveAttribute('title', 'Available after the reply.')
+      expect(sw).toHaveAccessibleDescription('Available after the reply.')
+      fireEvent.click(sw)
+      expect(onTurnOn).not.toHaveBeenCalled()
+    })
   })
 })
 

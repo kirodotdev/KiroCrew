@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import CommandBarOverlay from './CommandBarOverlay'
+import { pressMouse } from '../../test/mousePress'
 
 /**
  * The launcher rows an installed app contributes (`contributes.commands`), rendered.
@@ -173,7 +174,7 @@ describe('CommandBarOverlay contributed commands', () => {
     screen.getAllByRole('option').find(el => re.test(el.textContent ?? '')) as HTMLElement
 
   function enterCommand(title: RegExp) {
-    fireEvent.mouseDown(optionByTitle(title))
+    pressMouse(optionByTitle(title))
     return screen.getByRole('combobox') as HTMLInputElement
   }
 
@@ -945,7 +946,7 @@ describe('CommandBarOverlay contributed commands', () => {
         <CommandBarOverlay open onClose={onClose} />
       </QueryClientProvider>,
     )
-    fireEvent.mouseDown(optionByTitle(/Approve all PRs/))
+    pressMouse(optionByTitle(/Approve all PRs/))
     fireEvent.change(screen.getByRole('combobox'), { target: { value: LINK } })
     fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
     view.rerender(

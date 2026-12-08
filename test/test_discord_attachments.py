@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from discord_helpers import _drop_live_config_snapshot  # noqa: F401
 from discord_helpers import _PNG, FakeClient, FakeCtx, FakeSessions, _cfg, _prime_live
+from image_destination_helpers import md_image_dest
 
 from kiro_crew.discord.transport_dispatch import DiscordDispatcher
 from kiro_crew.history import ConversationLog
@@ -95,7 +96,7 @@ class TestAPictureOutlivesTheTurn:
         assert store.is_dir(), user_text
         (stored,) = store.iterdir()
         stored_dest = str(stored).replace(os.sep, "/")
-        assert user_text.splitlines() == ["look", f"![image]({stored_dest})"]
+        assert user_text.splitlines() == ["look", f"![image]({md_image_dest(stored_dest)})"]
         assert projected == [user_text]
         assert downloaded and not os.path.exists(downloaded[0])
 

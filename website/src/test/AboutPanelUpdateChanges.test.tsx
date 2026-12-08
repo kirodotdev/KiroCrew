@@ -71,6 +71,42 @@ describe('changeEntries', () => {
     expect(changeEntries('')).toEqual([])
     expect(changeEntries('Just a summary paragraph.\nThat wraps.')).toEqual([])
   })
+
+  it('keeps an underscore inside a word, as in a config key or a platform tag', () => {
+    expect(changeEntries('- one x86_64 and mcp.honour_auto_approve in `last_run_ts`'))
+      .toEqual(['one x86_64 and mcp.honour_auto_approve in last_run_ts'])
+    expect(changeEntries('**Cron.** A job whose `last_run_ts` never ran now fires once.'))
+      .toEqual(['Cron: A job whose last_run_ts never ran now fires once.'])
+  })
+
+  it.each([
+    ['a_b', 'a_b'],
+    ['1_2', '1_2'],
+    ['a_2', 'a_2'],
+    ['1_b', '1_b'],
+    ['größe_wert', 'größe_wert'],
+    ['ends with x_y', 'ends with x_y'],
+    ['_a_b_', 'a_b'],
+  ])('keeps the underscore between a letter or digit on each side in %s', (text, expected) => {
+    expect(changeEntries(`- ${text}`)).toEqual([expected])
+  })
+
+  it.each([
+    ['_italic_', 'italic'],
+    ['__bold__', 'bold'],
+    ['__init__', 'init'],
+    ['_lead', 'lead'],
+    ['trail_', 'trail'],
+    ['one _ two', 'one two'],
+    ['a _b and c_ d', 'a b and c d'],
+  ])('still drops an underscore that is not inside a word in %s', (text, expected) => {
+    expect(changeEntries(`- ${text}`)).toEqual([expected])
+  })
+
+  it('still removes stars and backticks and unwraps links', () => {
+    expect(changeEntries('- a *b* and `c` and [de](https://example.com/f_g) end'))
+      .toEqual(['a b and c and de end'])
+  })
 })
 
 describe('notesSince', () => {
@@ -256,31 +292,31 @@ describe('AboutPanelUpdateChanges', () => {
   it('says the notes are not shown, and links the release, when the update carries none', () => {
     render(<AboutPanelUpdateChanges notes="" version="0.13.0" />)
     expect(screen.queryByTestId('update-changes')).toBeNull()
-    expect(screen.getByTestId('update-changes-empty')).toHaveTextContent("This update's notes aren't shown here.")
-    expect(screen.getByRole('link', { name: /Read them on GitHub/ }))
+    expect(screen.getByTestId('update-changes-empty')).toHaveTextContent(/^Release notes$/)
+    expect(screen.getByRole('link', { name: /Release notes/ }))
       .toHaveAttribute('href', 'https://github.com/kirodotdev/KiroCrew/releases/tag/v0.13.0')
   })
 
   it('links an LTS update to its lts-v tag, not the open-source release of the same number', () => {
     render(<AboutPanelUpdateChanges notes="" version="0.3.0" />, { releases: [], edition: 'lts' })
-    expect(screen.getByRole('link', { name: /Read them on GitHub/ }))
+    expect(screen.getByRole('link', { name: /Release notes/ }))
       .toHaveAttribute('href', 'https://github.com/kirodotdev/KiroCrew/commits/lts-v0.3.0')
   })
 
   it('links a desktop update by the desktop\u2019s own line, not the gateway\u2019s edition', () => {
     // An open-source app on an LTS gateway: its update is an open-source release.
     render(<AboutPanelUpdateChanges notes="" version="0.14.0" runningVersion="0.13.0" />, { releases: [], edition: 'lts' })
-    expect(screen.getByRole('link', { name: /Read them on GitHub/ }))
+    expect(screen.getByRole('link', { name: /Release notes/ }))
       .toHaveAttribute('href', 'https://github.com/kirodotdev/KiroCrew/releases/tag/v0.14.0')
     cleanup()
     render(<AboutPanelUpdateChanges notes="" version="0.3.0" runningVersion="0.2.0" desktopLts />, { releases: [] })
-    expect(screen.getByRole('link', { name: /Read them on GitHub/ }))
+    expect(screen.getByRole('link', { name: /Release notes/ }))
       .toHaveAttribute('href', 'https://github.com/kirodotdev/KiroCrew/commits/lts-v0.3.0')
   })
 
   it('links the release list for a version with no tag of its own', () => {
     render(<AboutPanelUpdateChanges notes="" version="0.13.0-nightly.20261120t010101" />)
-    expect(screen.getByRole('link', { name: /Read them on GitHub/ }))
+    expect(screen.getByRole('link', { name: /Release notes/ }))
       .toHaveAttribute('href', 'https://github.com/kirodotdev/KiroCrew/releases')
   })
 

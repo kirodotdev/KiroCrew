@@ -9,14 +9,21 @@
  * replace it with an empty canvas.
  */
 
+import { chordCode } from '../../lib/shortcutRegistry'
+
+import type { CanvasDefaults } from './canvasDefaults'
 import { toHex } from './colorMath'
 import { fromJsonCanvas, toJsonCanvas } from './jsonCanvas'
 
 export const CANVAS_KIND = 'kirocrew-canvas'
 export const CANVAS_SCHEMA = 1
 
-/** A `section` is a FigJam section: a titled container that carries what sits in it. */
-export type ShapeKind = 'sticky' | 'rect' | 'ellipse' | 'diamond' | 'text' | 'section'
+/**
+ * A `section` is a FigJam section: a titled container that carries what sits in it.
+ * An `image` is a picture stored beside the canvas (`file`), resized only with its
+ * aspect ratio kept.
+ */
+export type ShapeKind = 'sticky' | 'rect' | 'ellipse' | 'diamond' | 'text' | 'section' | 'image'
 export type Swatch =
   | 'black' | 'dark' | 'red' | 'orange' | 'yellow' | 'green' | 'teal' | 'blue' | 'violet' | 'magenta' | 'white'
   | 'silver' | 'smoke' | 'rose' | 'peach' | 'cream' | 'mint' | 'ice' | 'sky' | 'lavender' | 'blush'
@@ -37,7 +44,7 @@ export const DEFAULT_TEXT_SIZE = TEXT_SIZES.medium
 export const defaultFontSize = (kind: ShapeKind): number => (kind === 'text' ? DEFAULT_TEXT_SIZE : TEXT_SIZES.small)
 /** A stored text size, clamped and kept only when it differs from the kind's default. */
 export function fontSizeOf(kind: ShapeKind, v: unknown): { fontSize?: number } {
-  if (kind === 'section' || typeof v !== 'number' || !Number.isFinite(v)) return {}
+  if (kind === 'section' || kind === 'image' || typeof v !== 'number' || !Number.isFinite(v)) return {}
   const px = Math.round(Math.min(MAX_TEXT_SIZE, Math.max(MIN_TEXT_SIZE, v)))
   return px === defaultFontSize(kind) ? {} : { fontSize: px }
 }
@@ -73,10 +80,17 @@ export interface Shape {
   inkHex?: string
   /** The text's size in canvas units; unset is the kind's default (see `defaultFontSize`). */
   fontSize?: number
+  /** Whole-box text styles, applied to every word in the box; unset is off. */
   bold?: boolean
+  italic?: boolean
+  underline?: boolean
   strike?: boolean
   /** How the text lines up; unset is the kind's own default (see `defaultAlign`). */
   align?: TextAlign
+  /** An image only: where its file is, relative to the canvas. Never rewritten when the file is missing. */
+  file?: string
+  /** An image only: its text description. */
+  alt?: string
 }
 
 /** Where a kind's text lines up when nothing says otherwise: shapes centre it, as in FigJam. */
@@ -84,17 +98,46 @@ export const defaultAlign = (kind: ShapeKind): TextAlign => (kind === 'rect' || 
 
 /** A stored alignment, kept only when it differs from the kind's default. */
 export function alignOf(kind: ShapeKind, v: unknown): { align?: TextAlign } {
-  return (v === 'left' || v === 'center' || v === 'right') && v !== defaultAlign(kind) && kind !== 'section' ? { align: v } : {}
+  return (v === 'left' || v === 'center' || v === 'right') && v !== defaultAlign(kind) && kind !== 'section' && kind !== 'image' ? { align: v } : {}
 }
 
-/** A text box's style fields to spread onto a shape: only those valid and not the default. */
-export function textStyleOf(o: Record<string, unknown>): Partial<Pick<Shape, 'ink' | 'inkHex' | 'bold' | 'strike' | 'align'>> {
+/** A text box's colour fields to spread onto a shape: only those valid and not the default. */
+export function textStyleOf(o: Record<string, unknown>): Partial<Pick<Shape, 'ink' | 'inkHex'>> {
   const ink = toSwatch(o.ink)
   const inkHex = toHex(o.inkHex)
   return {
     ...(ink ? { ink } : {}),
     ...(inkHex ? { inkHex } : {}),
+  }
+}
+
+/** The four whole-box text styles, named by their `Shape` field. */
+export type EmphasisStyle = 'bold' | 'italic' | 'underline' | 'strike'
+
+/**
+ * The text style a key chord toggles: Cmd/Ctrl+B, +I, +U, and Cmd/Ctrl+Shift+X
+ * (Cmd+Shift+L is already Lock). Matched on the letter typed, as the dashboard's
+ * other shortcuts are, so on Dvorak Ctrl+C stays Copy; the key's position is the
+ * fallback only for non-Latin input.
+ */
+export function emphasisChord(e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; key: string; code: string }): EmphasisStyle | null {
+  if (!(e.metaKey || e.ctrlKey) || e.altKey) return null
+  const code = chordCode(e.key, e.code)
+  if (e.shiftKey) return code === 'KeyX' ? 'strike' : null
+  return code === 'KeyB' ? 'bold' : code === 'KeyI' ? 'italic' : code === 'KeyU' ? 'underline' : null
+}
+
+/** An empty text box or sticky: a placeholder that goes when its edit ends. */
+export function isPlaceholder(s: Shape): boolean {
+  return (s.kind === 'text' || s.kind === 'sticky') && !s.text.trim()
+}
+
+/** The stored bold, italic, underline and strikethrough of a shape's text: only those switched on. */
+export function emphasisOf(o: Record<string, unknown>): Partial<Pick<Shape, 'bold' | 'italic' | 'underline' | 'strike'>> {
+  return {
     ...(o.bold === true ? { bold: true } : {}),
+    ...(o.italic === true ? { italic: true } : {}),
+    ...(o.underline === true ? { underline: true } : {}),
     ...(o.strike === true ? { strike: true } : {}),
   }
 }
@@ -104,14 +147,19 @@ export type ConnectorLine = 'elbow' | 'straight' | 'curve'
 export type ConnectorArrows = 'end' | 'both' | 'none'
 
 /**
- * A line between two shapes. Everything past from/to is optional: an unpinned
- * side faces the other shape, the line is an elbow, the colour is the canvas's
- * ink, solid, with an arrow at the end.
+ * A line. Each end is on a shape (`from` / `to`, the shape's id) or free at a
+ * point on the canvas (`fromPt` / `toPt`), never both; `connectorEnds.ts` reads
+ * and changes ends. Everything else is optional: an unpinned side faces the
+ * other end, the line is an elbow, the colour is the canvas's ink, solid, with
+ * an arrow at the end.
  */
 export interface Connector {
   id: string
-  from: string
-  to: string
+  from?: string
+  to?: string
+  fromPt?: Pt
+  toPt?: Pt
+  /** Only on an end that is on a shape. */
   fromSide?: ConnectorSide
   toSide?: ConnectorSide
   line?: ConnectorLine
@@ -120,6 +168,8 @@ export interface Connector {
   arrows?: ConnectorArrows
   /** An elbow's corners once someone has dragged its segments; unset, it routes itself. */
   route?: Pt[]
+  /** Text drawn on the middle of the line, as JSON Canvas's edge label. */
+  label?: string
 }
 
 export type Obj = Readonly<Record<string, unknown>>
@@ -129,12 +179,17 @@ export interface Canvas {
   schema: typeof CANVAS_SCHEMA
   shapes: Shape[]
   connectors: Connector[]
+  /** The look new objects start with, per group of kinds; unset, the built-in look. */
+  defaults?: CanvasDefaults
   /** Frozen file values and stacking order, shared by every edit and undo snapshot. */
   source?: Readonly<{
     nodes: Readonly<Record<string, Obj>>
     edges: Readonly<Record<string, Obj>>
+    /** Lines with a free end, kept outside `edges` (see jsonCanvas.ts). */
+    freeLines: Readonly<Record<string, Obj>>
     nodeOrder: readonly string[]
     edgeOrder: readonly string[]
+    freeOrder: readonly string[]
     top: Obj
   }>
 }
@@ -196,6 +251,7 @@ export const DEFAULT_SIZE: Record<ShapeKind, { w: number; h: number }> = {
   diamond: { w: 170, h: 150 },
   text: { w: 220, h: 40 },
   section: { w: 300, h: 360 },
+  image: { w: 320, h: 200 },
 }
 
 export const emptyCanvas = (): Canvas => ({ kind: CANVAS_KIND, schema: CANVAS_SCHEMA, shapes: [], connectors: [] })

@@ -6,7 +6,8 @@ through the relay (``kiro_relay.limits`` refuses everything under
 ``/api/relay-viewer``).
 
 * ``GET /api/relay-viewer/crews``: the owner's dashboard reads the Crews this
-  person can open. The answer carries no token, and names the kind of account
+  person can open, without the personal Crew this gateway itself hosts. The
+  answer carries no token, and names the kind of account
   it was listed for only when the vault proves it unchanged across the call. A
   read that succeeded also rings the bell once for a team Crew new to this
   person (``relay_viewer.crew_notices``).
@@ -352,8 +353,31 @@ def _account(before: str, after: str, fields: dict[str, object]) -> Optional[dic
     return account
 
 
+def _own_endpoint_id() -> str:
+    """The endpoint ID this Crew itself hosts under on the Kiro relay, or "".
+
+    "" on a Crew that does not host, under an edition's own tunnel, and until this
+    run's first lease answer.
+    """
+    from kiro_crew.platform.context import current_context, safe_context_call
+
+    def _read() -> str:
+        own = getattr(current_context().tunnel, "own_endpoint_id", None)
+        return own() if own is not None else ""
+
+    return safe_context_call(
+        _read,
+        fallback="",
+        log_message="relay viewer: this Crew's own endpoint ID could not be read",
+    )
+
+
 async def api_relay_viewer_crews(request: web.Request) -> web.Response:
-    """GET /api/relay-viewer/crews: the Crews this person can open, with no token."""
+    """GET /api/relay-viewer/crews: the remote Crews this person can open, with no token.
+
+    The personal Crew this gateway hosts is this machine, not a remote one, so it
+    is left out. The list read on another machine still names it.
+    """
     settings = await _settings()
     if settings is None:
         return _off()
@@ -385,6 +409,16 @@ async def api_relay_viewer_crews(request: web.Request) -> web.Response:
     except cps.CpsRefused as exc:
         logger.info("relay viewer: crews -> %s", exc.code)
         return _refused(exc)
+    # Matched by endpoint ID alone: two machines can share a name. A Shared Crew's
+    # own row stays, as its host's list always showed it.
+    # shortcut: a list read before this run's first lease answer still names this
+    # Crew until the next read; keep the ID in the data home if that shows.
+    own = _own_endpoint_id()
+    if own:
+        crews = cps.CrewList(
+            (c for c in crews if c.endpoint_id != own or c.crew_type != "PERSONAL"),
+            crews.off_domain,
+        )
     logger.info("relay viewer: crews -> %d listed", len(crews))
     after = await vault_identity_snapshot() if before else None
     unseen = await _announce(request, crews)

@@ -7,6 +7,9 @@ the suite exercises for real. These tests drive the other two routes on any host
 prefixes, and ``fcntl.F_GETPATH`` on macOS. They stand in only the platform calls,
 through ``sys.modules`` and the facade's ``os`` binding, so the function body runs as
 written. Every failure must come back as ``None`` and never as a guessed path.
+
+The last tests cover ``open_fenced_for_read`` when another writer renames a file onto
+the name between its open and its ``fstat``.
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ from __future__ import annotations
 import os
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -182,3 +186,68 @@ def test_a_posix_host_with_no_route_that_answers_gets_none(
 def test_the_default_skip_reporter_records_nothing() -> None:
     """The reporter a caller gets when it passes none: a skip is accepted and dropped."""
     assert pinned_fs._noop_skip("symlink", "/srv/data/link") is None
+
+
+#: Windows refuses a rename onto a file this reader holds open (its handle shares no
+#: delete access), so the race below cannot happen there.
+_POSIX_RENAME = pytest.mark.skipif(os.name == "nt", reason="needs POSIX rename semantics")
+
+
+def _replace_after_each_open(
+    monkeypatch: pytest.MonkeyPatch, target: Path, *, times: int
+) -> list[bytes]:
+    """Rename a new file onto *target* right after each of its first *times* opens.
+
+    The descriptor just opened is then on an inode with no link left, which is what a
+    tool that saves by temp file and rename leaves when it lands between the open and
+    the ``fstat``. Returns the bytes of each replacement.
+    """
+    real_open = pinned_fs.open_file_no_reparse
+    written: list[bytes] = []
+
+    def open_then_replace(path, **kwargs):
+        fd = real_open(path, **kwargs)
+        if len(written) < times:
+            data = f"replacement {len(written) + 1}".encode()
+            staged = target.with_name(target.name + ".tmp")
+            try:
+                staged.write_bytes(data)
+                os.replace(staged, target)
+            except BaseException:
+                os.close(fd)
+                raise
+            written.append(data)
+        return fd
+
+    monkeypatch.setattr(pinned_fs, "open_file_no_reparse", open_then_replace)
+    return written
+
+
+@_POSIX_RENAME
+def test_a_name_replaced_after_the_open_is_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file now at the name is read, not refused as a hardlink."""
+    target = tmp_path / "spec.json"
+    target.write_bytes(b"original")
+    written = _replace_after_each_open(monkeypatch, target, times=1)
+
+    try:
+        fd = pinned_fs.open_fenced_for_read(target, fence=lambda _p: False, refusal=PermissionError)
+    except PermissionError as exc:
+        pytest.fail(f"a name replaced after the open was refused: {exc}")
+    with os.fdopen(fd, "rb") as fh:
+        assert fh.read() == written[0]
+
+
+@_POSIX_RENAME
+def test_a_name_replaced_after_every_open_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "spec.json"
+    target.write_bytes(b"original")
+    written = _replace_after_each_open(monkeypatch, target, times=sys.maxsize)
+
+    with pytest.raises(PermissionError, match="replaced on every open"):
+        pinned_fs.open_fenced_for_read(target, fence=lambda _p: False, refusal=PermissionError)
+    assert len(written) == pinned_fs._REPLACED_OPENS

@@ -24,8 +24,14 @@ kirocrew restore --list-components                    # show component names
 
 Stop the gateway before restoring. `kirocrew restore` refuses to run while a
 gateway is listening, because a live gateway holds the memory database open and
-would write over what was just restored. Pass `--force` only if you know the
-gateway on that port is not this instance.
+would write over what was just restored. The port it checks is the one every
+client command talks to: `KIROCREW_PORT` if set, else `KIROCREW_BOUND_PORT`, else
+the port written in `dashboard.url`, else, on Linux and macOS, the running
+gateway's verified run marker, else 5476; so a gateway on the port your config
+names is seen without exporting `KIROCREW_PORT`. When that port is not the
+default, the guard also checks the default (5476, or `KIROCREW_PORT` as read when
+the command started), so a gateway still on the default port is seen too. Pass
+`--force` only if you know the gateway on those ports is not this instance.
 
 Both commands refuse to run on a platform that cannot open a directory relative to a file descriptor, because every component would then be re-opened by name and an ancestor swapped mid-walk could redirect the copy into a credential store. `--allow-unpinned-staging` accepts that by-name traversal instead; a snapshot taken that way records the weaker staging mode in its `MANIFEST.json`.
 
@@ -51,12 +57,13 @@ declares more than the free space where it extracts.
 | Component | Files |
 |-----------|-------|
 | memory | `memory.db`, `memory_index.db`, `workspace/memory/`, `workspace/knowledge/`, `memory_stores/` |
-| crons | `crons.json` |
+| crons | `cron-store/crons.json` (named `crons.json` inside the bundle) |
 | config | `config.json`, `config.local.json`, `session_map.json`, `hooks.json`, `ui-prefs.json` (the dashboard's browser-held settings), `notification_settings.json` (notification mutes and priorities), `mcp.json` (the servers added on the MCP Servers page), `project_dir`, `workspace_dir` |
 | skills | `skills/` directory |
 | crew-teams | `crew-teams/teams.json` (the Bot team list) |
 | workspace | `workspace/`, `plan_memory/` directories |
 | notifications | `notifications.jsonl` |
+| dashboard | `folders.json` (sidebar folders), `tags.json` (the tag list), `tag_boards.json`, `recent_projects.json` — a merge installs each only where this install has none |
 | security | `telemetry_salt` |
 | artifacts | `artifacts/` directory — `--mode replace` only (folder assignments not captured yet) |
 | uploads | `uploads/` directory — `--mode replace` only |
@@ -71,7 +78,7 @@ rather than risk the 4 GiB limit. Name the component to carry them, together wit
 rest of a complete snapshot:
 
 ```bash
-kirocrew snapshot --components memory,crons,config,skills,crew-teams,workspace,notifications,security,artifacts,uploads,members,named-workspaces
+kirocrew snapshot --components memory,crons,config,skills,crew-teams,workspace,notifications,dashboard,security,artifacts,uploads,members,named-workspaces
 ```
 
 It carries each workspace in `config.json` whose folder is `workspace-<name>/` directly
@@ -106,10 +113,14 @@ No component carries chat history (`sessions/*.jsonl`, the dashboard's chats).
 Restoring `config` prints a warning that chats from the source machine will not
 appear.
 
-Crew agent templates in `<kiro home>/agents` (`~/.kiro/agents`) are not carried
-either, by `kirocrew snapshot` or by the dashboard export. The dashboard names
-the templates your crews use that the export leaves out, and on import names the
-ones this machine is missing.
+`kirocrew snapshot` does not carry the crew agent templates in `<kiro home>/agents`
+(`~/.kiro/agents`) either. The dashboard export carries the ones your crews use when
+its "Include agent templates" box is on. Keys and passwords in their tool settings
+(environment values, headers, sign-in secrets) are blanked out, so fill them in after
+you import; anything inside a command or web address is copied as is. After an
+export the dashboard names the templates your crews use that it left out (all of
+them with the box off), and on import it names the ones this machine is missing.
+A memory-only export carries none and names none.
 
 The servers you add on the MCP Servers page are kept in `mcp.json` in the data
 home, which rides in `config`. The dashboard export does not carry that file, and
@@ -324,7 +335,10 @@ In `replace` mode the state being overwritten is saved first. Named stores go
 into `memory_stores/.member-backups/pre-restore-<timestamp>/` inside the data home,
 where agents cannot read them. Other components go into `pre-restore-<timestamp>/`
 at the data-home root. The saved paths are printed, so a wrong-snapshot restore
-is recoverable. If rollback cannot finish, the failure report names both locations.
+is recoverable. A core database such as `memory.db` moves aside together with its
+`-wal`, `-shm` and `-journal` files, so the installed copy is never replayed over by
+the old database's log; rollback removes any such file the failed run left and puts
+the saved ones back. If rollback cannot finish, the failure report names both locations.
 A replace refused while the state is still being saved changes nothing and removes
 its partial saved copy; if that copy cannot be removed, its path is printed.
 Rollback restores only paths whose mutation actually began. A phase-one copy of a
@@ -375,7 +389,7 @@ So a merge never destroys anything on the receiving machine. If you want the
 snapshot to win, use `--mode replace`.
 
 **The dashboard's import follows the same rule for settings.** The import on
-Settings > Import / Export (a `.zip` from the dashboard's export) defaults to
+Settings > General > Back up & restore configuration (a `.zip` from the dashboard's export) defaults to
 Merge too, and its Merge never overwrites a settings document: `config.json`,
 `ui-prefs.json` (the browser-held settings) and `notification_settings.json` are
 installed only where this install has none, and one this install already has is

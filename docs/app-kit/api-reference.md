@@ -95,7 +95,12 @@ The path matcher uses the backend's declared-pattern semantics: `/api/example`
 matches itself and slash-delimited children; `/api/example/*` also includes the
 base path; `/api/example*` includes any string prefix match; `=/api/example`
 matches that one path and no child, and reads no wildcard (seam level 7: an older
-host matches such an entry to nothing, so the request is refused there). Blank
+host matches such an entry to nothing, so the request is refused there); a `*` part
+before the entry's last part stands for exactly one non-empty segment, so
+`/api/crons/*/enable` admits `/api/crons/<id>/enable` and refuses `/api/crons/<id>`
+and `/api/crons/<id>/run` (seam level 23: an older host reads that `*` as a literal,
+so the request is refused there); such an entry also refuses a path with an
+escaped `/` (`%2F`) in a segment. Blank
 entries match nothing, surrounding whitespace is stripped, and request paths are
 normalized before matching. A bare trailing slash is literal, not shorthand for `/*`.
 
@@ -148,6 +153,12 @@ with a `403` whose body carries `app_chat_launch_refused`:
   only when you create one.
 - `folderId`: the id of a folder named your declared `folder`, to file the chat in.
 - `memoryMode`: one of your declared `memoryModes`; `'persistent'` when omitted.
+- `resume` (level 40): the id your backend's
+  [`ctx.chat_launch.prepare`](#chat-launch-ctxchat_launch) answered, so the NEW chat
+  starts from that pooled turn of your app's. It is applied only to a chat this create
+  makes, in persistent memory, and a key that holds anything (a chat, a saved
+  conversation, a running session) is refused; send it only when your backend got one,
+  since an older host refuses the field.
 
 The chat is the person's: it records no owning app and runs under their own approval
 rules, exactly like one they opened. `createChat` does not navigate; pass the key to
@@ -204,9 +215,11 @@ text }], key_results: [{ id, text, target, current, updated_at, goal_ids, histor
 A wake sends no text. `ref` is an opaque id your app minted (1 to 64 of
 `A-Z a-z 0-9 _ . : -`). The Bot reads a line the gateway writes, naming your app and
 the ref, and fetches the message through your app's own tools if it has them. A busy
-Bot gets the wake when its current turn ends. Each app may wake one Bot at most 20 times
-in 5 minutes, and at most 10 refs from one app wait on a busy Bot; past either limit the
-call fails with a 429 and a `Retry-After` header.
+Bot gets the wake when its current turn ends. A Bot a person stopped in its chat answers
+`queued` and gets the wake after the next turn that starts in that chat, for instance
+the person's next message. Each app may wake one Bot at most 20 times in 5 minutes,
+and at most 10 refs from one app wait on a busy Bot; past either limit the call fails
+with a 429 and a `Retry-After` header.
 
 No scope reaches a Bot's chats, briefing or rules. A Bot that is not ticked answers 404,
 the same as one that does not exist.
@@ -255,7 +268,13 @@ holding their Kiro token. Name each operation in the manifest:
 ```
 
 Installing approves none of them: the trust prompt lists the names, and the owner
-approves them on the app's detail page. An update that adds a name holds it there too;
+approves them on the app's detail page (`/apps/detail/<name>`) while the app is enabled:
+its notice lists the waiting names, and its button reads **Approve these Kiro
+operations**. When other permissions an install leaves off wait too and nothing of
+these kinds, Kiro operations included, is approved yet, it reads **Approve these
+permissions**; when some are approved already, or an update widened another
+permission, **Approve new permissions**. An
+update that adds a name holds it there too;
 the names already approved keep working. The gateway forwards only a name that is declared and approved, by exact match.
 
 From your backend, with your app token (no `permissions.api` entry is needed):
@@ -305,6 +324,15 @@ Show the sign-in codes to the person as they are: the message already says to si
 to Kiro in Settings. None of them is a 401, so your client's app-token renewal does not
 fire on them.
 
+**Moving from your own `/kiro/` routes.** Before level 12 an app could serve `/kiro/...`
+from its own `backend.hooks.routes`. From level 12 the gateway answers every
+`POST /api/apps/<name>/kiro/<operation>` itself, so an app's own POST routes there are
+no longer reached at that path, and the gateway logs a warning naming each one when it
+wires the app up.
+Declare the operations in `permissions.kiroOperations` and have the owner approve them,
+then read the gateway's error body: `error` is the message text and `code` sits beside
+it, not inside an `error` object.
+
 ## Embedded Chat
 
 `ChatEmbed` mounts Kiro Crew's native transcript and compact composer for an
@@ -327,6 +355,12 @@ app's page, so uninstalling the app gives it a fresh start: the agent does not r
 it. Its transcript stays, as for every conversation an app leaves behind, and the
 session stays the person's: the record grants your app nothing.
 
+While the embed is on screen in a focused window, the rows it shows count as
+read, so the session's unread badge clears on every device up to the newest of
+those rows. A newer row, such as a tool approval the embed has not loaded yet,
+keeps its badge. An embed out of sight (`display: none`, collapsed,
+scrolled out of view, or in a host tab that is not active) reads nothing.
+
 | Prop | Type | Default | What it does |
 |---|---|---|---|
 | `slotKey` | `string` | required | The chat slot (session) the embed reads and sends to. |
@@ -342,6 +376,31 @@ session stays the person's: the record grants your app nothing.
 | `hide` | `readonly ChatEmbedHideKey[]` | none | Parts of the embed not to mount (see [Hiding parts](#hiding-parts)). |
 | `renderers` | `readonly MessageRenderer[]` | none | Transcript row renderers, handed to the embed's `ChatMessageList` and merged over the built-ins (see [Restyling rows](#restyling-rows)). |
 | `proseFences` | `readonly string[]` | none | Fence tags the transcript draws wrapped, as it draws `markdown` and `text` fences. The tag is the first word of the info string, matched without regard to case. Use it for a fence your app defines for prose or a record, such as a proposed reply. Other fences keep their horizontal scroll. |
+| `onRead` | `(read: ChatEmbedRead) => void` | none | Called once for each read of the session that lands, from a push signal or a poll, and never for a failed read (see [Knowing a read landed](#knowing-a-read-landed)). |
+| `onStatus` | `(status: ChatPanelStatus) => void` | none | Told what the embed's chat shows, with the same states as [`ChatPanel`'s `onStatus`](#native-chat-panel): `opening` until a page for the slot has loaded, `shown` with the `meta.mid` of each row handed to the transcript, `failed` with the load error the embed shows, `gone` when a first read answers 404 or a held page's active query, including a wider history read, has answered 404 for the embed's stall window (`EMBED_STALL_MS`). `failed` and `gone` hold while the next read is out, until one succeeds. Reported from an effect, so the rows have committed. A host before `APP_SDK_LEVEL` 47 never calls it (level 47). |
+
+### Knowing a read landed
+
+A host that keeps embeds mounted but hidden, and shows one when a card opens,
+can tell whether what the embed shows is newer than the moment the card opened.
+`onRead` receives `{ at, running }` for each read that lands: `at` is when the
+read landed, in epoch milliseconds, and `running` is that read's own running
+flag. A failed read reports nothing, so the last `at` stays the time of the
+newest page on screen. A page the embed shows from cache when it mounts reports
+that page's own, older `at`.
+
+```tsx
+const openedAt = useRef(Date.now())
+const [fresh, setFresh] = useState(false)
+
+<ChatEmbed
+  slotKey={slotKey}
+  onRead={({ at }) => { if (at >= openedAt.current) setFresh(true) }}
+/>
+```
+
+The embed calls `onRead` once per read, whatever callback identity the host
+passes on a later render.
 
 ### Restyling rows
 
@@ -413,7 +472,7 @@ const HIDE: ChatEmbedHideKey[] = ['header', 'stop', 'toolDetails']
 | `stop` | The Stop button and its hints. Send stays in its place: it is disabled while the draft is empty and queues a typed draft. The user then has no way to halt a running turn from the embed, so hide it only where the host offers its own stop or turns are short. |
 | `queue` | The queued-message cards above the composer. A message sent while the agent works is still queued; it shows once the turn reaches it. Until then nothing in the embed shows it was kept, so a user may send it again; hide it only where the host shows its own pending state or sends while idle. The sub-agent delivery progress line ("N sub-agent results ready") sits in the same strip, so it goes away too. |
 | `toolDetails` | The panel a tool row opens on click. Each tool row stays as a status pill. An open panel closes when the key is added and stays closed when the key is removed. |
-| `followUps` | The follow-up suggestion chips above the composer. |
+| `followUps` | The follow-up suggestion chips above the composer, the note chip included. |
 
 Any other string is a type error. Hiding only removes: it never shows a part
 the app has no grant for (`attach` still needs `/api/upload/file`, approvals
@@ -442,6 +501,10 @@ API-path check for each of these calls:
   the answer back to the message box.
 - `POST /api/chat/slots/{slot}/question/dismiss` — retire a native card's
   `needs_input` status without answering it (`{card_id}`).
+- `POST /api/chat/slots/{slot}/note` — a reply's note chip ("Add to chat as a
+  note"), with `optionAction: "note"`. It writes the label as the person's note
+  and starts no turn, so it never calls `onSend`. A refused post (a 409, a missing
+  grant, a network error) shows the chip's failure notice and keeps the offer.
 
 File attachments upload to `POST /api/upload/file`, which `/api/chat` does not
 cover: it is a separate, optional grant (see [Attachments](#attachments)).
@@ -491,6 +554,18 @@ answer like `/clear` is sent as the literal words. When no turn is running the
 steer replies `unavailable` and the typed answer is put back in the message box,
 unsent, rather than dropped.
 
+The embed cannot show or answer a change card, a guide offer or a browser `ask`
+(sign-in, a code, taking over), and draws an MCP server's question read-only.
+While the session waits on one, it shows one text notice above the composer.
+While the transcript read's `needs_full_chat` is true (a change card the person
+can still act on, a live guide offer or a browser `ask`), it reads "This session
+is waiting on something this view can't show or answer. Open it in Sessions to
+respond." When only an MCP server's question in the read has no answer while a
+turn runs, it reads "This question can't be answered here. Answer it in
+Sessions." The notice is text only, with no button or link; the person answers in
+Sessions. The slot read (`GET /api/chat/slots/<key>`) carries `needs_full_chat`
+as the slot list does.
+
 What the embed does not do, one line each:
 
 - No frame stream of its own. Every row comes from the transcript read, which
@@ -499,13 +574,19 @@ What the embed does not do, one line each:
   When the host passes `slotPush` (below), a change to the slot triggers the
   read at once; otherwise the embed polls every 1 s while a turn runs and every
   5 s when idle. After 10 s of failed reads it backs off, up to 30 s between
-  attempts.
+  attempts; after 10 s of reads answering 404 in a row it re-checks on a
+  back-off counted from the first 404, up to 30 s apart, since a restarted
+  gateway answers 404 for a tab it has not restored yet, and stops polling
+  once the 404s have lasted 2 minutes.
 - No reasoning display. Model thinking is sent only as the `chat_thinking`
   WebSocket event, which the poll never sees.
 - Trust is a lasting grant, not a one-shot approval. Choosing Trust on an
   approval card approves the call and sets the session's approval policy to
   auto-approve, so later tool calls in that session run without asking until
   the policy is changed.
+- No way to answer those waits in a hidden chat. A chat your app keeps out of
+  the session lists (`permissions.hiddenSessions`) is not listed in Sessions, so
+  an app whose hidden chats can hold these waits shows them with `ChatPanel`.
 
 ### Composer
 
@@ -594,12 +675,22 @@ described below.
 The signal carries no rows and no text, so the transcript read stays the only
 way content reaches the app and its `permissions.api` grant and the gateway's
 slot checks still apply. The dashboard's hosts (`AppHost` and the builtin
-pages) pass one that signals only for slots the app owns -- the slots an app
-token receives slot events for with no `slots:*` declaration. A slot the app
-does not own, such as one the generic `POST /api/chat` created, is not signalled
-and the embed keeps polling it at the full pace: `connected(slotKey)` is
-`false` for such a slot even while the socket is up. An app needs no new
-permission for this.
+pages) pass one that signals the slots the gateway sends the app's token slot
+events for:
+
+| Slot | Signalled when |
+|---|---|
+| One the app owns | always; no declaration needed |
+| A person's own tab (origin `user`) | the app's approved `permissions.events` holds `slots:user` |
+| Any listed slot | the approved events hold `slots:all` (or `*`) |
+
+A `slots:*` entry an app update added counts only once the owner approves it.
+`slots:app:<name>` is not signalled, because it also needs `<name>`'s
+`exposeToApps` opt-in, which the dashboard page does not hold. Any slot not in
+the table, such as one the generic `POST /api/chat` created for another app, is
+not signalled, and the embed keeps polling it at the full pace:
+`connected(slotKey)` is `false` for such a slot even while the socket is up.
+An app needs no new permission for its own slots.
 
 ```ts
 interface SlotPush {
@@ -621,7 +712,16 @@ lost), the transcript stays on its last update, the header stops showing the
 session as running and its dot turns muted, a half-written reply loses its live
 caret, and a notice with a Reconnect button appears above the composer. The poll
 then backs off, waiting as long as the outage has lasted, up to 30 seconds
-between reads. Reconnect reads the session at once: the button is disabled and
+between reads. Once reads have answered 404 for 10 seconds in a row (the gateway
+does not list the session: it was removed, or a restarted gateway has not
+restored it yet) the poll re-checks it on a back-off counted from the first
+404, up to 30 seconds between reads, and stops once the 404s have lasted 2
+minutes; another failure or a success in between starts that
+count again. With a page shown and every failed
+read a 404, that is the moment `onStatus` reports `gone`. A push signal, a reconnect of the
+channel, Reconnect or a send still
+reads, and the first one that succeeds starts the poll again. Reconnect reads
+the session at once: the button is disabled and
 marked busy while that read is in flight, and a read that fails announces the
 notice again. The first successful read clears the notice. Sending stays
 available during the outage, since the gateway may be back before the next
@@ -801,6 +901,10 @@ logs a console warning and stops switching back, showing no chat, until it gets 
 <ChatPanel slotKey="coder-abc123" conversationOnly />
 ```
 
+A mounted panel keeps its session from being badged unread only while the panel can be seen.
+While your page keeps it hidden (for example under `display: none`, to load a chat ahead of
+time), the session is badged for replies not yet read, as if the panel were not mounted.
+
 Set `expandSteps` when the user watches a long run and the agent's work should be readable
 without a click per row. The panel's transcript then reads as if the user had turned on **Show
 Thinking Inline**, **Tool calls start expanded** and **Reasoning starts expanded** in Settings:
@@ -813,11 +917,58 @@ its steps toggle. An older host ignores the prop and keeps its rows collapsed.
 <ChatPanel slotKey="coder-abc123" conversationOnly expandSteps />
 ```
 
+Set `hide` to remove parts of this panel's chat, for an app that draws them itself. It takes
+`ChatPanelHideKey` values, the keys of [`ChatEmbed`'s `hide`](#hiding-parts) the full chat
+honors; any other string is a type error. A hidden part is not mounted, and only this panel
+changes: the chat page and other panels keep theirs.
+
+| Key | What goes away |
+|---|---|
+| `followUps` | The follow-up option chips above the composer, and the grey suggestion of the first option that Tab writes into an empty box. The reply's options are unchanged, so the app can read them from the transcript and draw its own. |
+
+An older host ignores `hide` and keeps showing the chips, so an app that draws its own options
+checks the level before it does: a host at `APP_SDK_LEVEL` 42 or later honors `followUps`.
+
+```tsx
+import * as sdk from '@kirocrew/app-sdk'
+
+const ownOptions = sdk.APP_SDK_LEVEL >= 42
+<sdk.ChatPanel slotKey="coder-abc123" conversationOnly hide={ownOptions ? ['followUps'] : undefined} />
+{ownOptions && <MyOptionBar slotKey="coder-abc123" />}
+```
+
+Set `onStatus` to learn what the panel's chat shows, for an app that keeps its own cover up
+until the chat has caught up with a session it read itself. It is called once the panel is on
+screen and again whenever that changes, with a `ChatPanelStatus`:
+
+| `state` | Meaning |
+|---|---|
+| `opening` | The panel's session is not on screen yet |
+| `shown` | The chat drew the session; `mids` are the server row ids (`meta.mid`) of its transcript, oldest first |
+| `failed` | The session failed to open; `error` is the message the panel shows |
+| `gone` | The session no longer exists |
+
+`shown` is reported after the chat page has committed and while no session switch is in
+flight, so the ids describe what is on screen. Compare them with your own read's newest
+`meta.mid` rather than matching the drawn text, which differs from the source for markdown,
+tables and diff cards. A host before `APP_SDK_LEVEL` 45 never calls it.
+
+```tsx
+const [caughtUp, setCaughtUp] = useState(sdk.APP_SDK_LEVEL < 45)
+<sdk.ChatPanel
+  slotKey="coder-abc123"
+  conversationOnly
+  onStatus={s => setCaughtUp(s.state !== 'opening' && (s.state !== 'shown' || s.mids.includes(newestMid)))}
+/>
+```
+
 | Prop | Type | Required | Purpose |
 |---|---|---|---|
 | `slotKey` | `string` | yes | Select the Kiro Crew session rendered by the panel |
 | `conversationOnly` | `boolean` | no | Hide ChatPage's sessions rail and disable ChatPage URL synchronization |
 | `expandSteps` | `boolean` | no | Show the transcript's reasoning and tool steps expanded in this panel, without changing the user's settings |
+| `hide` | `readonly ChatPanelHideKey[]` | no | Parts of this panel's chat not to mount (level 42) |
+| `onStatus` | `(status: ChatPanelStatus) => void` | no | Told what the panel's chat shows: opening, shown with its row ids, failed or gone (level 45) |
 
 ## Pull Request Panel
 
@@ -840,7 +991,11 @@ export the host does not provide fails your whole bundle at load time.
 
 The panel reads and writes through your app's scoped client, and needs
 `/api/source/pull-request` in your manifest's `permissions.api`. Without it the panel
-renders a refusal naming the path, with the **Ask the agent** hand-off, and sends nothing.
+renders the refusal "This app can't show pull requests. Only its developer can turn this
+on. Developer: add `/api/source/pull-request` to the app's permissions.", with the
+**Ask the agent to explain this** hand-off, and sends nothing. The hand-off opens a chat
+whose draft asks the agent to explain the refusal and change nothing; the `IssueList`
+and `SessionChanges` refusals offer the same one.
 With it, the panel uses every endpoint below:
 
 | Endpoint | What it backs |
@@ -895,10 +1050,13 @@ manifest's `permissions.api`:
 | `/api/project/session-file-diff` | The diff of the file picked in the list |
 
 The two are siblings, not parent and child, so declaring one does not declare the
-other. Without the list's path, or outside an app, `SessionChanges` renders a refusal
-naming it, with the **Ask the agent** hand-off, and sends nothing. With the list's path
-alone, the list shows and picking a file renders a refusal naming the diff's path in
-the diff's place, sending nothing. The diff is the change the session recorded; when
+other. Without the list's path, or outside an app, `SessionChanges` renders the refusal
+"This app can't show this chat's changes. Only its developer can turn this on.
+Developer: add `/api/project/session-files` to the app's permissions.", with the
+**Ask the agent to explain this** hand-off, and sends nothing. With the list's path
+alone, the list shows and picking a file renders "This app can't show this file's
+changes." with the diff's path in the diff's place, with the same hand-off, sending
+nothing. The diff is the change the session recorded; when
 its record holds no whole before-and-after copy, the pane says so. Both reads are
 read-only. A built-in page keeps the dashboard's client. The list draws no **Browse**
 hand-off and picking a row does not open the file in a tab: those belong to the chat
@@ -978,7 +1136,8 @@ instance can limit the key to the Table API and `GET`.
   `=`, `!=`, `<`, `<=`, `>`, `>=`, `LIKE`, `NOT LIKE` (or `NOTLIKE`), `STARTSWITH`, `ENDSWITH`, `IN`,
   `NOT IN`, `ISEMPTY`, `ISNOTEMPTY`, `BETWEEN`. It cannot use `^OR` (use `IN`),
   `^NQ`, `^EQ`, `ORDERBY`, `GROUPBY`, related-list or sub-queries, `DYNAMIC`, a
-  `javascript:` value, `%`, or an empty term; a field starting with `or`, `nq`,
+  `javascript:` value (also spelled with HTML entities, such as `javascript&colon;`),
+  `%`, or an empty term; a field starting with `or`, `nq`,
   `eq`, `ir_` or `goto` (such as `order`) is refused for the same reason.
 - **Rows.** `key` is the record number (`INC0010001`) and `number` its digits;
   `title` is `short_description`; open or closed is `active`, which means the same
@@ -1002,8 +1161,10 @@ returns, through one query (`IssueSearchRequest`) and one result shape
 (`IssueSummary`). The views draw all five providers the route serves (GitHub, GitLab,
 Jira, Linear and ServiceNow) from that shape. They need
 `APP_SDK_LEVEL >= 6` and `/api/source/issues` in your manifest's `permissions.api`.
-Without the declaration, or outside an app, the components render a refusal naming
-the path and send nothing; the hook reports an `AppApiPermissionError`. Declaring
+Without the declaration, or outside an app, the components render the refusal "This app
+can't show issues. Only its developer can turn this on. Developer: add
+`/api/source/issues` to the app's permissions.", with the **Ask the agent to explain
+this** hand-off, and send nothing; the hook reports an `AppApiPermissionError` with the same text. Declaring
 `/api/source/issue` (one issue) does not cover the list. A built-in page keeps the
 dashboard's client. [issues-guide.md](issues-guide.md) walks through a first list.
 
@@ -1028,6 +1189,7 @@ page.
 | `error` | `Error \| null` | The last failure, or the refusal |
 | `hasNextPage`, `fetchNextPage` | `boolean`, `() => void` | Paging |
 | `isFetchingNextPage` | `boolean` | A next page is loading |
+| `isFetchNextPageError` | `boolean` | The last failure was a next-page read; absent on an older host |
 | `refetch` | `() => void` | Read every loaded page again |
 
 | `IssueList` prop | Type | Required | Purpose |
@@ -1074,7 +1236,9 @@ The picker needs every path it sends in your manifest's `permissions.api`:
 a favourite). Declare the three bare families `/api/browse-dirs`,
 `/api/recent-projects` and `/api/favorite-projects`: a bare entry covers its children,
 while an exact `=/api/browse-dirs` leaves **New folder** out and the picker refuses.
-With any path missing, or outside an app, it renders a refusal naming the first
+With any path missing, or outside an app, it renders the refusal "This app can't show
+the project picker. Only its developer can turn this on. Developer: add `<path>` to the
+app's permissions." naming the first
 missing path, with no **Ask the agent** hand-off (it would leave your page and lose
 what the form had not saved), and sends nothing. Declaring them is a real
 grant: **New folder** creates a directory on the gateway's disk, and a favourite is
@@ -1090,6 +1254,69 @@ it.
 | `anchorRect` | `DOMRect \| null` | no | An anchor rectangle, when there is no element |
 | `startPath` | `string` | no | Where **Browse** opens; empty opens at the gateway user's home |
 
+## File Tree
+
+`FileTree` is the dashboard's own project file tree, the one the chat window's **Files**
+rail draws: expandable folders read one level at a time, changed files coloured, and a
+filter over the names it has listed. An app that shows a project's files renders it
+instead of restating it. It needs `APP_SDK_LEVEL >= 19`.
+
+```tsx
+import * as sdk from '@kirocrew/app-sdk'
+
+sdk.APP_SDK_LEVEL >= 19 && sdk.FileTree
+  ? <sdk.FileTree projectDir={dir} onOpenFile={openInMyViewer} searchQuery={filter} />
+  : null
+```
+
+The tree reads through your app's scoped client and needs `/api/project/tree` in your
+manifest's `permissions.api`. Without it, or outside an app, the tree renders a refusal
+naming the path and sends nothing. `/api/project/git/status` is a separate entry:
+declare it to colour changed files, or leave it out and the rows are drawn plain and no
+status request is sent. Left out, nothing says the marks are missing: the tree looks the
+same as one where nothing changed, so tell your users if your page relies on them. Declare the two exact entries; the `/api/project` prefix would cover
+both, but it also grants the diff, log and session file reads. When a declared status read
+fails, a notice above the rows says why the colours are missing. A failed tree read takes the
+tree's place only before anything is listed; a failed refresh keeps the listed tree, its open
+folders and selection under an inline "Couldn't refresh the file list; showing the last one."
+with a Retry beside it. A failed status read's notice carries a Retry too. No notice in your app's tree
+offers **Ask the agent**, including the tree's own notices for unreadable or failed folders: it
+would leave your page and lose what the page had not saved. The
+`permissions.api` check runs in the page, like every scoped request: it is a frontend
+guardrail, not a server boundary, and the gateway's own checks below are what confine the
+read.
+
+The gateway lists only a directory it knows as a project (a chat's project folder), and
+keeps its sensitive-path refusals: any other `projectDir` shows "Folder not found",
+and a refused one "No access to this folder". Pick one with [`ProjectPicker`](#project-picker) or take it from a chat you
+show. The tree reads no file contents: clicking a file hands its absolute path to
+`onOpenFile`, and showing it is your page's job; reading the file through your scoped
+client needs `/api/file-read` declared too. The person's **Show hidden files** setting
+in the Files rail carries over, so with it on the tree also lists the names (never the
+contents) of git-ignored dot-files, still behind the sensitive-path refusals. The row menu's **Add to chat**,
+**Upload files…**, **New file…** and **Download**, the drag onto the composer, and the
+rows other installed apps contribute are not offered, so the rows carry no menu: those
+act on the dashboard's composer and dialogs, or send requests outside the tree's two
+reads. A built-in page
+keeps the tree as the dashboard has it.
+
+| Prop | Type | Required | Purpose |
+|---|---|---|---|
+| `projectDir` | `string` | yes | The project directory listed; empty renders nothing |
+| `onOpenFile` | `(path: string) => void` | no | Called with a file's absolute path once each time the opened file changes (see below) |
+| `selectedPath` | `string \| null` | no | Absolute path of the file your page shows, echoed as the selection; a project file you set here becomes the opened file |
+| `searchQuery` | `string \| null` | no | Shows only the rows whose names match; empty shows all. Opening a match closes the filter and shows the file in place, as the Files rail does; a new query filters again |
+
+`onOpenFile` fires once per change of the opened file: the first file the user opens, then
+each different one. The opened file is the last one the tree reported, or a project file
+you set as `selectedPath`. A listing refresh, a filter change, the second notification of a
+click on a filtered row, a multi-selection, re-clicking the opened file and the tree
+adjusting its rows to a `selectedPath` you set never fire it.
+Limits: setting `selectedPath` to `null` or to a file outside the project leaves the tree's
+row selected, as in the Files rail, so picking the file you just closed fires only after
+another file has been opened. A refresh that leaves exactly one file of a multi-selection
+(the others were deleted) reports that file as opened, as the Files rail does.
+
 ## Host Sessions
 
 `useHostSessions()` gives your page the person's own sessions as the dashboard's session
@@ -1100,7 +1327,8 @@ message, a pending approval). `needsFullChat` is true while the session waits on
 `ChatEmbed` cannot show or answer: a change card, a guide offer, or a browser sign-in or
 other `ask`. Send the person to the session for those, with
 `useChatLauncher().openChat({ slotKey })`. A page reading `/api/chat/slots` itself finds the
-same answer in each slot's `needs_full_chat`. It needs `APP_SDK_LEVEL >= 8`, and since a host can report 8
+same answer in each slot's `needs_full_chat`. It turns false soon after the wait ends,
+also when a card, offer or `ask` expires with nobody acting. It needs `APP_SDK_LEVEL >= 8`, and since a host can report 8
 before it has this hook, read it off a namespace import:
 
 ```tsx
@@ -1134,10 +1362,19 @@ and the install prompt says so.
   `refused` with the server's reason, `unknown` when it was accepted but its answer could
   not be read (it may be running, so do not resend), `response-late` when no answer came in
   time (check the session before sending again) and `transport-error` when it never left.
+  The message shows at once in every dashboard tab that has the session open, as one typed
+  in the composer does. Its text is your app's, not words the person typed, so it goes out
+  as context: a picture path it names reaches the model as its path, naming an MCP server
+  offers no sign-in, and a steer leaves a pending approval open for `decide`.
 - `decide` takes the `pendingApproval` object from `sessions` and resolves to
   `{ outcome: 'decided' }`, or `settled` (someone else decided it first), `gone` (it is no
   longer pending) or `failed`, each with the sentence the dashboard's approval card shows.
   An approval object you built yourself decides nothing.
+- A `pendingApproval` with `rejectOnly: true` is a first-use AWS card, whose account and
+  role only the chat's own card shows. Offer Reject only, and send the person to the
+  session to approve it: an approve sends nothing and resolves to `reject-only`, with a
+  sentence that says so, while a reject is sent as usual. An older host's approval has no
+  `rejectOnly`, so test `rejectOnly === true`.
 - `create` resolves to `{ key }`; the new session is the person's, as **New session** in
   the sidebar makes it, and appears in `sessions` when the list updates.
 
@@ -1192,6 +1429,98 @@ The dialog is a guardrail, not a security boundary: your page runs in the dashbo
 document with the owner's session, and a backend that mints an owner token through the
 local owner mint reaches the `POST` too, as it reaches `/enable` (see the
 [trust model](../architecture/app-platform-trust-model.md)).
+
+## Keep Alive
+
+`useKeepAlive(busy)` keeps your routed page running, hidden, when the person opens
+another dashboard page, for as long as `busy` is true: a recording, an upload, anything
+that must not stop when the page closes. It needs `APP_SDK_LEVEL >= 16` and no
+`permissions.api` entry.
+
+```tsx
+import * as sdk from '@kirocrew/app-sdk'
+
+const status = sdk.useKeepAlive?.(recording) ?? 'unsupported'
+// 'off' | 'on' | 'refused' | 'unsupported'
+```
+
+It is never on by default. Set `busy` true only while the work runs, and back to false
+as soon as it ends: a hidden page closes once no caller is busy.
+
+You may call it from several components. The page stays while any of them passes
+`busy` true; one caller going false, or unmounting, ends only its own hold.
+
+- While your page is hidden, every dashboard page shows a bar naming your app, with
+  **Open** (back to your page, the same instance) and **Stop** (the page closes, as it
+  would without keep-alive). `useAppInfo().active` is `false` while hidden.
+- At most two apps hold a keep-alive at once. A third gets `refused`; ask again by
+  setting `busy` false and then true.
+- A hidden page also closes when your app throws, or is turned off or uninstalled from
+  this dashboard.
+- `unsupported` means the surface cannot keep the page: a side-panel tab, a desktop
+  window, or a popped-out page.
+- Moving the page in and out of view moves its elements, so an `<iframe>` in it
+  reloads each time.
+- While hidden, the SDK leaves the dashboard the person is using alone: `useNavigate`
+  and `useChatLauncher().openChat` do nothing (a console warning says so), and a
+  `ChatPanel` neither opens its session nor shows its chat until the page is shown
+  again. Your own timers, sockets and microphone keep running. Read
+  `useAppInfo().active` to hold back anything else of yours that touches the page
+  around it.
+
+## Session Title Ready
+
+A [`contributes.sessionCreateItems`](manifest-reference.md) row whose route answers
+without a `title` leaves the session to be named from the person's first message. To
+hear that name, declare `backend.hooks.on_session_title_ready` and list
+`session_title_ready` in `permissions.events`. The gateway calls the hook once for each
+session one of your rows created, and only while the owner has approved that entry (`"*"`
+counts too). An update that adds the entry waits for the owner's approval, like every new
+permission.
+
+```json
+{ "backend": { "hooks": { "routes": "backend.routes:register_routes",
+                          "on_session_title_ready": "backend.routes:on_title_ready" } },
+  "permissions": { "events": ["session_title_ready"] } }
+```
+
+```python
+async def on_title_ready(ctx, event):
+    # event == {"event": "session_title_ready", "item_id": "new-workspace",
+    #           "project_dir": "/home/me/ws/feature-x", "title": "Fix the flaky upload test"}
+    await asyncio.to_thread(label_workspace, event["project_dir"], event["title"])
+```
+
+| Field | Value |
+|---|---|
+| `event` | always `"session_title_ready"` |
+| `item_id` | the `id` of your row that created the session |
+| `project_dir` | the directory the session was created on: your route's `project_dir` as the gateway resolved it, so compare a symlinked path through its `realpath` |
+| `title` | the session's automatic title, with credentials masked |
+
+**Which title.** The automatic title that stands once the first turn's titling has
+finished. When that title only echoes a link, a ticket key or the start of the first
+message, its immediate refresh may rename it first, and what stands after that refresh
+is sent. A later refresh is never sent. No call is made when, before that moment, the
+person or the agent renamed the session or its title was regenerated, when the title
+stayed the "New Session" placeholder, or when the session was moved to another project.
+A title call paused under a rate limit waits for a later turn, and a restart keeps a
+call that is still owed.
+
+**Once.** The gateway saves that the call is spent before it makes it, so it never
+comes twice, also across a restart. When that save does not land, no call is made then
+and a later turn checks again. A fork of the session is never called for.
+
+**Redacted.** The title can quote the start of the person's first message, so it runs
+through the credential pass every text the gateway hands an app gets, whatever the
+owner's redaction setting.
+
+**Async.** The hook runs on the gateway's event loop with the same `ctx` as your other
+hooks, as `on_browser_media_ended` does: declare it `async def` and move slow or
+blocking work to `asyncio.to_thread`. Nothing waits for it: the session and its title
+are final by then, a hook that fails or hangs changes neither, and an app that is turned
+off, uninstalled or untrusted is not called. A host that predates the hook ignores the
+key, so a manifest that declares it still installs there.
 
 ## Browser Media
 
@@ -1286,6 +1615,48 @@ browser's autoplay rule; the route then clicks the element once, which counts as
 gesture. The hook draws nothing, so the buttons are yours. Only the dashboard owner's own
 page can call it: the agent's tools and app tokens are refused.
 
+### Browser recipes
+
+`runRecipe(name)` (`APP_SDK_LEVEL >= 15`) runs one of your approved
+[`permissions.browserRecipes`](manifest-reference.md) on the same tab: fixed clicks on
+CSS selectors, with no agent turn and no guessed wait. It resolves to `{ ok: true }`, or
+`{ ok: false, code, step }` naming the step that failed (from 0), so your page can ask its
+agent instead. A click is `el.click()` on the matched element (`"click": "script"` in the
+answer): the site sees `isTrusted` false, and one that ignores such clicks does nothing
+while the answer is still `ok: true`. Check the effect (for play, `state`) and fall back to
+your agent then too.
+
+```tsx
+const { runRecipe } = sdk.useBrowserMedia(sessionKey)
+const played = await runRecipe('play')
+if (!played.ok) chat.send('The play button did not work. Press play on the video.')
+```
+
+The route is the same `POST /api/browser/media`, with every gate above, and body
+`{"session_key", "action": "recipe", "recipe": "<name>"}` (success adds `"click":
+"script"`). Recipes sit behind the
+`app_browser_sdk` Feature Preview (Settings > Developer > Feature previews), off by
+default. Answers: `{"ok": true, "session_key", "recipe", "steps"}`; HTTP 403
+`preview_off` while that preview is off; HTTP 403 `recipe_not_approved` for a name that is
+not an approved recipe (undeclared, waiting for the owner, or changed since approval); or
+`{"ok": false, "code", "error", "recipe", "step"}` with `code` one of `not_found` (no
+element matches), `hidden` (it matches but is not shown in the viewport), `covered` (something else is
+drawn over it),
+`wait_timeout`, `bad_selector`, `password_field`, `wrong_site` (the page is not the
+recipe's `site`) or `redirect_refused` (the page left your approved sites).
+
+A recipe with `"watch": true` can also run by itself, once the owner turns on its own
+"runs by itself" switch on your app's page (approving the recipe alone lets your page run
+it, nothing more). The owner can turn that switch off again; the recipe then runs only
+when your page asks. Then, while the gateway watches your agent's
+tab (above), each 3-second tick while the media plays (never while it is paused or has ended) runs it when its first click's element is shown, so
+`{"name": "skip_ad", "watch": true, "steps": [{"click": "button.ytp-skip-ad-button"}]}`
+presses "Skip ad" with nobody in a turn. Each run writes an audit row. It is skipped while
+the person has taken the tab over, and stops when the tab closes, the app is turned off or
+untrusted, the preview is turned off, or the recipe is no longer approved. Every click lands in the owner's own
+signed-in browser; it is bounded to the selectors the owner approved, on your approved
+sites.
+
 ## Browser View
 
 `BrowserView` shows the live browser of one of your app's own chat slots, and lets the
@@ -1378,6 +1749,7 @@ website/src/app-sdk/protocol/
   optionMarker.ts   the marker pattern (in-tree only) + stripPartialOptionMarker
   options.ts        parseOptions, deriveFollowUpOptions
   steering.ts       extractSteeringAcks
+  statusRow.ts      isStatusRow
   grillMarker.ts    the `[GRILL:]` card parser (in-tree only, not exported from the package)
 ```
 
@@ -1422,6 +1794,18 @@ const { followUpOptions } = deriveFollowUpOptions(messages, running)
 
 When nothing is on offer, every call returns the same shared empty array, so identity comparison works for that case; non-empty results are fresh arrays. Treat it as read-only and copy it before mutating.
 
+To find the agent's last reply in a transcript you read yourself, skip the rows the gateway wrote
+with `isStatusRow(message)`. It is true for a system notice (compaction, session reload and the
+like), a workflow completion whose header parses, and a sub-agent completion envelope, in every role
+the gateway writes them under. A malformed envelope is false, because the chat draws it as text.
+The crewmate chat uses the same verdict, so an app that calls it follows new notice kinds without a
+copy of its own. It does not skip an empty reply (the invisible one a quiet turn ends on); check the
+text yourself when that matters:
+
+```tsx
+const lastReply = [...messages].reverse().find(m => m.role === 'assistant' && !isStatusRow(m))
+```
+
 The module imports no React and no dashboard component, so it is also usable from a worker, a test,
 or a non-React renderer.
 
@@ -1450,6 +1834,7 @@ marker — the exact failure the module exists to prevent. Apps get functions; t
 | `deriveFollowUpOptions(messages, isStreaming)` | function | the choices that still apply to the conversation |
 | `extractSteeringAcks(content)` | function | pull `[STEERING …]` out, returning `{ cleaned, acks }` |
 | `stripPartialOptionMarker(text)` | function | hide a half-streamed marker |
+| `isStatusRow(message)` | function | true for a row the gateway wrote (a notice or a completion envelope), not the agent; seam level 15 |
 | `ParsedOptions` | type | `{ text, options, multi }` |
 | `FollowUpDerivation` | type | `{ followUpOptions, followUpSourceKey }`; `followUpSourceKey` names the row the options came from, or `null` when none are on offer |
 | `ChatMessage` | type | the message shape `deriveFollowUpOptions` consumes |
@@ -1553,8 +1938,10 @@ A failed approval decision, a refused tool-output copy and a failed MCP sign-in 
 navigation would drop passes `handOff={false}` to `ChatMessageList`: those notices then render
 without the button, and renderers see `ctx.handOff === false`. The failed sign-in banner then
 names where to sign in again (MCP Servers) as plain text, not a link,
-so it still offers a next step without navigating away. `ChatEmbed` does this because its
-composer draft lives only in the embed; `ChatPane` does too, for its staged message quote. `ToolCallPill` takes the same switch as `askAgent`.
+so it still offers a next step without navigating away. `ChatEmbed` does this because staged
+files live only in the embed (its draft text and paste chips are parked per slot in the same
+stores the full chat uses, so `ChatPanel` or a re-mounted embed on that slot shows them);
+`ChatPane` does too, for its staged message quote. `ToolCallPill` takes the same switch as `askAgent`.
 Default is `true`, so a host with nothing to lose keeps the hand-off.
 
 ### Exports
@@ -1629,8 +2016,29 @@ applies to both HTTP requests and WebSocket handshakes created by `create_ws()`.
 | `create_slot(name, agent="")` | the slot's row (`dict`) | Create a new chat session |
 | `list_slots()` | a `list` of slot rows | List all active sessions |
 | `delete_slot(slot_id)` | `—` (no body) | Remove a session |
-| `get_slot_history(slot_id, limit=50)` | `{messages, total}` | Get slot message history |
+| `get_slot_history(slot_id, limit=50)` | the slot read (`dict`: `messages`, `total`, `running`, `activity`, ...) | Get slot message history and state |
 | `send_message(slot_id, message)` | `—` (no body) | Send a message (validates length, auto-flushes pending context) |
+
+`get_slot_history` returns the slot read (`GET /api/chat/slots/{slot}`). Its
+`running` is `true` while a turn of the session is in flight, a turn still waiting
+to start (`admission_queued`) and a linked channel's turn included. A turn can end
+while the sub-agents it started keep working, so the read also carries `activity`,
+the list of work the session still owns that the `session_status` agent tool
+returns for it (its kinds are in `docs/system-specs/modules/session-control.md`;
+`subagents` includes a finished sub-agent whose report has not reached the
+session yet). With `running` false, the session is not finished while `activity`
+holds any kind but `automation` (a loop between its checks), `unknown` (a probe
+that could not answer) included, or `queue` holds an entry without `meta.held`
+(a held entry waits for a person). Limits: the queued kind follows the queue depth
+the Gateway last published, so it can trail a start or a cancel by a moment; a
+sub-agent spawn parked on a person's approval is not in `activity`; a sub-agent
+counts on the session that started it, so a cron job's tab does not count one that
+a stateless or sequence run of the job started under the run's own key;
+`activity` names only the work `session_status` reports, so neither the agents of
+a Claude Code Workflow run (the backend's own tool) nor a Crew workflow's result
+between the end of its run and its delivery is in it; and the rows are read before
+`running` and `activity`, so read once more when a read first looks finished, in
+case the last reply landed in between. An older Gateway omits `activity`.
 
 ### WebSocket Events
 
@@ -1716,6 +2124,20 @@ app stamp is owner-only. A create whose `agent` or `member_id` names one of the
 owner's Bots that has memory of its own or a chat of its own answers the same
 403 and stores nothing; the `cron_add` tool answers an agent in your app's
 sessions with an error for the same create. Name an agent of your own instead.
+A job that runs a model turn must also name an agent; name one of your app's
+own agents. A create with no `agent`, or with `kirocrew` (the template a job with
+no agent runs on), answers 400
+`app_cron_agent_required` and stores nothing, and so does an update that clears
+the agent of such a job. Without an agent the job would run on the owner's default
+agent with all of the owner's tools. `ctx.cron.add_job` and `ctx.cron.update_job`
+raise `ValueError` for the same job. A `cron_add` call that names no agent uses
+the agent the app session runs on, and is refused if that is `kirocrew`;
+name one of your app's own agents for the session or the job. The `cron_update`
+tool refuses an update that clears the agent of a model-turn job.
+A `command` or `script` job or a `notify_only` reminder runs no agent and needs
+none. Only the `cron_add` tool accepts `notify_only`; `POST /api/crons`, the App
+Kit SDK and the manifest do not expose it. A model-turn job your app stored
+before this rule is refused when it fires until you give it an agent.
 `POST /api/spawn` holds the same rule: `crew` or `target_member` naming such a
 Bot answers 404 `unknown_member`, and a `parent_session` that is such a Bot's
 answers 409 `member_identity_unavailable`. An acknowledgement's `ts` must name a cron
@@ -1855,8 +2277,9 @@ publish(result.text)          # only the scrubbed text may leave
 A credential is masked at its value, inside a URL too. A link the dashboard would
 draw as a Blocked link chip (its query carries data out, and its host is not one the
 owner allowed) is replaced whole with `[REDACTED: suspicious URL to <host>]` and
-counted in `urls_removed`, because your page has no chip to hold it back. Every
-other link leaves as written.
+counted in `urls_removed`, because your page has no chip to hold it back. A fixed
+reason for the rule that blocked it follows in parentheses, such as `(credential)`
+or `(long query)`; it never carries URL text. Every other link leaves as written.
 
 You get **counts, not descriptions**, and there is deliberately no way to learn
 which value was removed. That is not an omission to be filled in later: the
@@ -1898,6 +2321,14 @@ ctx.audit.record("publish", "denied", resources=doc_id, error="no edit access")
 
 `record(operation, outcome, *, resources="", error="")` **never raises** — an audit
 sink that is unwritable must not fail the user's publish.
+
+`record_or_raise(operation, outcome, *, resources="", error="")` (level 17) is the
+fail-closed form, for an action that must not run unrecorded (an unattended agent
+launch, a tool call no person sees): it writes the same row synchronously and raises
+when it did not land, so write it first and refuse the action when it raises. It
+blocks on the write, so call it with `asyncio.to_thread` from a handler. It is a level
+17 method, so look it up with `getattr(ctx.audit, "record_or_raise", None)` and refuse
+the action when it is `None`.
 
 `outcome` is a short verb you choose (`success`, `denied`, `error`, `completed`, …).
 It is not checked against a vocabulary — a spelling of your own is kept, because
@@ -1973,6 +2404,8 @@ Both calls raise `SpawnError` instead of returning an empty id. `declined` is
 again. `code` is `CONVERSATION_GONE` when the conversation can no longer be
 resumed, and `CONVERSATION_BUSY` when a run is still in flight on it. Answer
 either one with a fresh `run` that carries a summary of the earlier result.
+From level 22 the class is also the [backend SDK](#backend-sdk-kiro_crewappsbackend_sdk)'s
+`SpawnError`, the same class under a spelling that does not move between releases.
 
 ### Durable Jobs (`ctx.job`)
 
@@ -2026,6 +2459,11 @@ keeps working on a run after its runner returns, such as posting its results
 later. A capped kind refuses a `dedupe_key` longer than 512 characters: `start`
 raises `ValueError` and the start route answers 400 `invalid_dedupe_key`. A host
 older than this option raises `TypeError` on the unknown keyword.
+
+A refused start raises `JobError`, and a kind with no registered runner raises
+`UnknownJobKind`, a `JobError`. From level 22 both are
+[backend SDK](#backend-sdk-kiro_crewappsbackend_sdk) names, the same classes under a
+spelling that does not move between releases.
 
 ### Bot proposals (`ctx.crewmate`)
 
@@ -2133,6 +2571,613 @@ if gate is None:
     return web.json_response({"error": "owner authorization required", "code": "owner_only"}, status=403)
 ```
 
+### Restricted session (`ctx.is_restricted_session`)
+
+Level 22. A coroutine: whether a request's session must not leave a durable trace. It
+runs the host's own memory write check, both halves in its order. First the session must
+be one the host recognises: a request with no `X-Session-Key`, or a key no live chat,
+session, channel conversation or saved transcript owns, answers `True`. Then its mode: an
+incognito or guest chat, one that inherited a non-persistent memory mode, a restricted
+slot, or a channel conversation marked private answers `True` too.
+
+```python
+async def save_note(request, ctx):
+    restricted = getattr(ctx, "is_restricted_session", None)
+    if restricted is None or await restricted(request):
+        return web.json_response({"error": "not saved from this session"}, status=403)
+    ...
+```
+
+A request with no dashboard state, and a check that fails, answer `True`. Each answer is
+recorded in the Security Event Log as operation `<app>.session_check`, and every `True`
+leaves a denial row, as the host's own memory routes record theirs. No permission gates
+it, because it only removes access. On a host without it, refuse the write, as above.
+
+### Local internal caller (`ctx.is_local_internal_caller`)
+
+Level 31. Whether a request to one of your in-process routes came from a local Kiro Crew
+process, such as the gateway's MCP servers acting for an agent's tool call, and not from
+a person or another app. It answers `True` only when the gateway itself verified the
+caller's internal secret, the request did not come through a Session Manager port
+forward, and it arrived on the dashboard's local socket or from a loopback address. A
+loopback address alone is never enough, since anything on the machine can connect from
+there. It reads what the gateway recorded on the request, never a header, so a caller
+cannot claim it. A route that starts a
+process or deletes data for an agent asks it first.
+
+```python
+async def handle_pod_up(request, ctx):
+    local = getattr(ctx, "is_local_internal_caller", None)
+    if local is None or not local(request):
+        return web.json_response({"error": "local callers only"}, status=403)
+    ...
+```
+
+Every `False` is recorded in the Security Event Log as a denial, operation
+`<app>.local_internal_caller`, naming the path and which condition failed. A request it cannot
+read answers `False`. No permission gates it, because it only refuses. A spawned backend
+has no such check: the request it sees is the gateway's proxied copy, not the one the
+gateway verified. On a host without it, refuse, as above.
+
+### Agent refresh (`ctx.refresh_agents`)
+
+Level 22. A coroutine that rewrites your app's own declared agents now, instead of at the
+next restart. Call it after you change something those agents are built from, such as
+your app's MCP reach policy.
+
+```python
+async def apply_policy(ctx):
+    refresh = getattr(ctx, "refresh_agents", None)
+    if refresh is None:
+        return False  # an older host: the change applies at the next restart
+    result = await refresh()
+    return not result.refused and len(result.refreshed) == result.declared
+```
+
+The answer has `refreshed` (the agents rewritten, as `<app>/<agent>`), `declared` (how
+many your manifest declares) and `refused`: `""` when the rewrite ran, `"not_enabled"`
+when the owner has not enabled your app (or disabled it while the rewrite ran, in which
+case the rewritten agents are removed again), or `"timed_out"` when it did not finish
+within 30 seconds, which is also the answer from your own enable or disable hook. Each
+refusal is recorded in the Security Event Log as an `app_execution_admission` denial
+naming your app. A
+rewrite that is still running at 30 seconds is not cut short: it finishes on its own, and a
+disable of your app waits for it, so nothing it writes outlives the disable. Only your own
+declared agents are rewritten. No permission gates it.
+
+### MCP inventory (`ctx.mcp_inventory`)
+
+Level 25. The person's MCP servers, as names, and a way to list one server's tools, for
+an app that lets the person choose which servers its own agents may use. Declare
+[`permissions.mcpInventory`](manifest-reference.md) as `true`; the trust prompt and the
+CLI's install summary show it, and `ctx.mcp_inventory` is `None` without it. Every call
+checks the declaration and the owner's enable again, so a disabled app or a manifest that
+dropped it gets a refusal, never data.
+
+```python
+async def list_servers(request, ctx):
+    inventory = getattr(ctx, "mcp_inventory", None)
+    if inventory is None:
+        return web.json_response({"servers": []})  # an older host, or not declared
+    result = await inventory.servers()
+    if result.refused:
+        return web.json_response({"error": result.refused}, status=403)
+    return web.json_response(
+        {"servers": [{"name": s.name, "tools": list(s.tools)} for s in result.servers]}
+    )
+```
+
+| Method | Returns | Description |
+|---|---|---|
+| `await servers()` | `McpInventory` | `servers`: one `McpServerNames` per MCP server the person configured, switched-off ones included, each with its `name` and the `tools` names the Gateway's last check of it found (none for a server never checked). A server's command, arguments, environment, URL and headers are never part of the answer. `refused`: `""`, or `"not_declared"`, `"not_enabled"` or `"inventory_unreadable"` with no servers |
+| `await probe(name)` | `McpProbe` | Starts the server *name* to list its tools: `tools` (names) and `status` (`"ok"`, `"error"`, `"needs_auth"` and the Gateway's other probe words), never the server's own error text. Only a server the person turned on is started: `refused` is `"server_not_found"`, `"server_disabled"` (switched off anywhere), `"consent_unknown"` (an MCP config file that cannot be read, which may hold the switch), `"invalid_name"`, `"probe_in_progress"` (the same server is being checked), `"server_changed"` (its command changed while the probe waited its turn) or a grant refusal, and then nothing is started. Every check is made again right before the server starts. A probe also refreshes the tools `servers()` reports |
+
+Every call writes one Security Event Log row under your app, a refusal as a denial. Call
+both from a route the owner gate protects (`ctx.require_owner`), since the names are the
+person's own configuration. On a host without the seam, show no MCP section rather than
+read the Gateway's MCP files yourself.
+
+### Slack (`ctx.slack`)
+
+Level 50 (`link_thread` level 58). Your app's own messages in the team's Slack, through
+the Gateway's Slack connection, so your app holds no Slack token: post one, edit it as
+things change, reply under it, and link its thread to a chat of your own so a reply there
+reaches that chat.
+Declare [`permissions.slack`](manifest-reference.md) as `true`; the trust prompt and the
+CLI's install summary show it, an update that adds it waits for the owner's approval on
+your app's page, and `ctx.slack` is `None` without it. Every call checks the declaration,
+the owner's approval and the owner's enable again.
+
+```python
+async def publish(ctx, channel, incident):
+    slack = getattr(ctx, "slack", None)
+    if slack is None:
+        return ""  # an older host, or not declared
+    if not await asyncio.to_thread(slack.allows_channel, channel):
+        return ""  # ask the owner to add it in Settings → Messaging Channels → Slack
+    if incident.ts:
+        await slack.update(channel, incident.ts, text=incident.summary)
+        return incident.ts
+    return await slack.post(channel, incident.summary)
+```
+
+| Method | Returns | Description |
+|---|---|---|
+| `available()` | `bool` | Whether a post could go out now: the grant holds and the Gateway is connected to Slack. Blocking (it reads the grant): call it through `asyncio.to_thread` on the event loop |
+| `allows_channel(channel)` | `bool` | Whether *channel* (a channel id such as `C0123456789`) is one the owner set up for Kiro Crew in Settings → Messaging Channels → Slack (a key of `slack.channels`). Blocking (it reads the config) |
+| `await post(channel, text, *, blocks=None, thread_ts=None)` | `str` | Posts *text*, with Block Kit *blocks* when given, in *channel*, and returns the new message's timestamp (`""` when Slack answered with none). *thread_ts* replies under a thread, and must be one of your app's own messages. The Gateway redacts the text and every string in the blocks first |
+| `await update(channel, ts, *, text, blocks=None)` | `None` | Edits *ts*, which must be a message your app posted through `post` |
+| `await link_thread(slot_key, channel, thread_ts)` | `None` | Level 58. Routes replies in the thread under *thread_ts*, a message your app posted through `post` in *channel*, to your app's own live chat slot *slot_key* (one [`ctx.chat_slots`](#chat-slots-ctxchat_slots) opened), and mirrors that chat's turns into the thread. Feature-detect it with `getattr(ctx.slack, "link_thread", None)`. Linking a thread that already stands linked to that slot is a no-op |
+
+A refused call raises `AppSlackRefused` (a `PermissionError`; import it from
+`kiro_crew.apps.backend_sdk`) before anything reaches Slack, with `code`
+`"channel_not_configured"`, `"not_own_message"`, `"channel_not_permitted"` (the owner's
+policy denies your app's messaging or Slack as a channel), `"invalid_argument"`,
+`"not_declared"`, `"not_approved"` or `"not_enabled"`, and from `link_thread` also
+`"not_own_slot"` (no live chat slot of your app's has the key), `"thread_linked"` (another
+conversation holds the thread, or the slot another thread: a link never takes one over),
+`"channel_agent_mismatch"` (the channel is pinned to an agent the chat does not run) or
+`"link_limit"` (your app has linked 4,096 threads). With no Slack connection a call
+raises `AppSlackUnavailable` (a `RuntimeError`), and a Slack API failure raises what the
+Slack client raised. A message that went out but that the Gateway could not record as your
+app's own raises `AppSlackUnrecorded` (a `RuntimeError`), whose `ts` is the posted
+message: it is in Slack, but you cannot edit it or reply under it. Only messages your app
+posted through `post` count as its own, for 90 days and up to the newest 4,096; a message
+your app posted some other way is not one, so post a new one. Every post and edit writes
+one Security Event Log row under your app, a refusal as a denial, and so does every
+link. A linked thread stays under your app's rules: every turn of the chat that would be
+mirrored into it, and its approval prompts and notices, ask your app's grant and the
+owner's policy again first, so a revocation after the link stops them, and the chat still
+answers on the dashboard. The Gateway records which app linked a thread where no sandbox
+can reach, so nothing an agent edits changes whose rules the thread is under. Text is at most 40,000
+characters. *blocks* are plain JSON (a list; a tuple is sent as a list) from a fixed
+subset the Gateway rebuilds: a `header` with a `plain_text` text, a `section` with a text
+and up to 10 fields, a `context` with up to 10 text elements and a `divider`, each text a
+`mrkdwn` (optional `verbatim`) or `plain_text` (optional `emoji`) object, at most 50
+blocks. Any other block, key or type, such as `rich_text`, an accessory, an image, a
+button, an `action_id` or a `block_id`, is `"invalid_argument"`. The Gateway, not your
+app, answers clicks in Slack, and it never makes Slack fetch remote media (free-form Block
+Kit is kirodotdev/KiroCrew#47525). The Gateway defangs every broadcast and mention in the
+text and the blocks (`<!channel>`, `<!here>`, `@channel`, `<@U…>`), so a post notifies no
+one; links and ordinary text are sent as they are.
+
+### GitHub CLI (`ctx.github_cli`)
+
+Level 32. The Gateway runs `gh` for your app with the person's `gh` login, so your app
+never holds the GitHub token. Only the commands of the Gateway's frozen catalog run, and
+only the ones your manifest lists in [`permissions.githubCli`](manifest-reference.md): an
+id is the command's shape, such as `GET repos/{owner}/{repo}/pulls/{number}` or `POST
+repos/{owner}/{repo}/issues/{number}/comments`. The trust prompt and the CLI's install
+summary list them, an update that adds one waits for the owner's approval on your app's
+page, and `ctx.github_cli` is `None` when you list none. Every call checks the declaration,
+the owner's approval and the owner's enable again.
+
+```python
+def pull(ctx, owner, repo, number):
+    gh = getattr(ctx, "github_cli", None)
+    if gh is None:
+        raise RuntimeError("this host cannot run gh for the app")  # older host, or undeclared
+    result = gh.run(["api", f"repos/{owner}/{repo}/pulls/{int(number)}"], timeout=45)
+    if result.refused or result.error:
+        raise RuntimeError(result.refused or result.error)
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr)
+    return json.loads(result.stdout)
+```
+
+`run` is blocking: from a route on the event loop, call it through `asyncio.to_thread`.
+
+| Method | Returns | Description |
+|---|---|---|
+| `run(args, *, timeout=45.0, input_text=None, pin_host="")` | `GithubCliResult` | Runs `gh <args>` (the words after `gh`, as a list). The argv must match one of your listed commands whole: the endpoint's shape, and every flag and value the catalog holds for it (each `--jq` filter is one of the catalog's own, `--input` is only `-`, a `-F` value never starts with `@`). `input_text` is stdin for a command that reads `--input -`, required there and refused elsewhere, at most 1 MiB. A `--hostname`, or `pin_host` for an argv without one, must be `github.com` or a GitHub Enterprise host the operator listed in `dashboard.github_hosts`; with neither, the call goes to `github.com`. `timeout` is cut to 600 seconds. Never raises: `refused` is `"not_declared"`, `"not_enabled"`, `"command_not_allowed"`, `"command_not_approved"`, `"host_not_allowed"` or `"invalid_arguments"` and then nothing runs; `error` is `"gh_unavailable"`, `"timeout"`, `"not_started"`, `"undecodable_output"` or `"audit_unavailable"`. Otherwise `returncode`, `stdout` and `stderr`, with every credential the Gateway recognizes replaced, and `command`, the id the argv matched. `ok` is true for exit 0 |
+| `commands()` | `tuple[str, ...]` | The ids you may run now: listed, approved, and the app enabled. Blocking |
+
+Every call writes a Security Event Log row under your app naming the command id, never your
+arguments or input; a refusal is a denial. The Gateway uses its own trusted `gh`
+(`KIROCREW_GH_BIN` overrides it), so an app-specific override variable no longer applies.
+### AWS CLI (`ctx.aws_cli`)
+
+Level 33. The AWS CLI with the person's own AWS profiles, run by the Gateway, for an app
+whose routes run in the Gateway. Declare each operation you run in
+[`permissions.awsCli`](manifest-reference.md) (for example
+`["sts get-caller-identity", "s3api list-objects-v2", "s3api put-object"]`); the trust
+prompt and the CLI's install summary list them, and `ctx.aws_cli` is `None` without one.
+Every call checks the declaration (that call's own operation) and the owner's enable again.
+
+```python
+async def list_drive(request, ctx):
+    aws = getattr(ctx, "aws_cli", None)
+    if aws is None:
+        return web.json_response({"error": "unavailable"}, status=503)
+    ticket = await aws.authorize("s3", profile=profile, region=region)
+    if ticket is None:  # the person has not confirmed S3 for this account
+        return web.json_response({"code": "aws_consent_required"}, status=409)
+    out = await asyncio.to_thread(
+        aws.checked,
+        ["s3api", "list-objects-v2", "--bucket", bucket, "--output", "json"],
+        profile,
+        action="s3:ListBucket",
+        consent=ticket,
+    )
+    return web.json_response(json.loads(out))
+```
+
+| Member | Description |
+|---|---|
+| `run(args, profile, timeout=30, *, region="", staging=None, consent=None)` | Runs `aws <args>` and answers `(returncode, stdout, stderr)`, both redacted (an `s3 presign` answer, the share link itself, is handed over whole). Blocking: call it through `asyncio.to_thread`. *args* is one declared operation with only that operation's own flags (`aws_cli_operations.OPERATION_FLAGS`), each given once, and no value may begin with `-`; never pass `--profile`, `--region` or any other global option: the Gateway appends *profile* (`""` for the CLI's default chain) and *region* (`""` for the profile's own), and a paid call runs in its ticket's region. A local file (`--body`, `get-object`'s output file) must be inside *staging*; the Gateway opens an upload body itself |
+| `checked(args, profile, *, action, timeout=30, region="", staging=None, consent=None)` | `run`, answering the stdout and raising `AWSError` for a non-zero exit, with the CLI's error redacted and trimmed and an IAM hint for an authorization error |
+| `with staging(prefix="aws-") as folder:` | A private folder the Gateway cuts under its masked staging root, removed when the block ends. Pass it as `staging=folder`; it is the only folder the CLI is shown, and every other folder under that root stays hidden |
+| `await authorize(service, *, profile, region)` | A `ConsentTicket` for `"s3"` or `"ce"`, or `None` when the person has not confirmed that service for that account and region (the refusal is logged). Pass it as `consent=` to every `s3`, `s3api` and `ce` call; it lasts 15 minutes, a changed or withdrawn confirmation voids it at once, and before each such call the Gateway checks the account again (one free STS call), refusing and withdrawing the confirmation if the profile now bills another account |
+| `await probe_identity(profile, region, *, refresh=False)` | Which account the profile resolves to (the free `sts:GetCallerIdentity` probe), as the consent cards show it; needs `sts get-caller-identity` declared |
+| `harden_bucket(bucket)` | Level 51. Locks down a bucket your `s3api create-bucket` call through this `ctx.aws_cli` made in the last five minutes, once (a create of a name that already had a bucket does not count: the Gateway checks the name is free right before the create): the Gateway turns versioning on, then sets the public access block (all four settings), ownership controls (ACLs off) and default encryption, and last tags it `kirocrew:managed=true` and `kirocrew:drive=default`. You pass the bucket name and nothing else; every setting is the Gateway's, and it runs under the create's profile, region and consent ticket. Answers the steps run, each named by its IAM action. Blocking: call it through `asyncio.to_thread`. The bucket-setting commands themselves stay refused by `run` |
+| `AWSError`, `Refused`, `HardeningFailed` | The engine's error type, `AwsCliRefused` (its `reason` is the refusal code), and the `AWSError` that `harden_bucket` raises when a step fails: its `step` names the step, `completed` the steps before it, and no step after it ran |
+
+A refusal raises `AwsCliRefused` before anything runs: `not_declared`, `not_approved` (an
+update added the operation and the owner has not approved it yet), `not_enabled`,
+`operation_not_allowed`, `option_not_allowed`, `file_not_allowed`, `region_mismatch`,
+`account_changed`, `account_unverified`, `invalid_args`, `invalid_profile`,
+`invalid_region`, `consent_required`, `consent_changed`, `staging_not_owned`,
+`staging_shadowed`, `invalid_prefix` or, from `harden_bucket`, `not_just_created` (a
+bucket this `ctx.aws_cli` did not just create new, or one it already hardened). Every call
+writes one Security Event Log row under your app, a refusal as a denial, and
+`harden_bucket` one per step. The person's confirmation itself is recorded only on the
+Gateway's own consent card; an app cannot write it.
+
+```python
+def create_and_harden(aws, profile, region, ticket):
+    bucket = f"my-app-{secrets.token_hex(6)}"
+    create = ["s3api", "create-bucket", "--bucket", bucket]
+    if region != "us-east-1":
+        create += ["--create-bucket-configuration", f"LocationConstraint={region}"]
+    aws.checked(create, profile, action="s3:CreateBucket", consent=ticket)
+    if getattr(aws, "harden_bucket", None) is None:  # a host below level 51
+        raise RuntimeError("this host cannot harden the bucket")
+    aws.harden_bucket(bucket)  # raises aws.HardeningFailed naming the step that failed
+    return bucket
+```
+
+### Workflows (`ctx.workflows`)
+
+Level 35. Your app runs the Dynamic Workflows it ships, as itself. Put each script at
+`workflows/<id>.py` beside your `app.json` and list the ids in
+[`permissions.workflows`](manifest-reference.md); the Gateway reads the script from your
+app's folder, so a source your code builds at run time cannot be started. The trust prompt
+and the CLI's install summary list the ids, an update that adds one waits for the owner's
+approval on your app's page, and `ctx.workflows` is `None` when you list none. Every start
+checks the declaration, the owner's approval and the owner's enable again, so an id the
+owner approves later runs with no restart.
+
+```python
+async def start(ctx, campaign):
+    workflows = getattr(ctx, "workflows", None)
+    if workflows is None:
+        raise RuntimeError("this host cannot run the app's workflows")  # older host
+    run = await workflows.run("research", args={"question": campaign.question}, name=campaign.key)
+    if run.refused:
+        raise RuntimeError(run.error or run.refused)
+    return run.run_id
+```
+
+A run goes through the Gateway's workflow service as any run does: the engine's checks and
+ceilings, Shared Crew admission (charged to your app), the task queue and the audit. Its
+agents' tool calls are judged under your app's limits, and its agents get none of the
+Gateway's own tools (memory, skills, sessions, crons, sub-agents, other runs), so nothing a
+step starts runs outside your app's limits. A run has no chat to report to: read its state
+with `status` or `result`.
+
+| Method | Returns | Description |
+|---|---|---|
+| `await run(workflow, *, args=None, name="")` | `AppWorkflowRun` | Starts the script `workflows/<workflow>.py` as a background run. `args` is the script's `ctx.args`, a JSON object of at most 256 KiB; `name` names the run (its `META["name"]` when empty), at most 200 printable characters. Answers `run_id`. Never raises: `refused` is `"invalid_arguments"`, `"not_declared"`, `"not_enabled"`, `"not_approved"`, `"workflow_unavailable"` (no readable script at that path), `"service_unavailable"`, `"admission_refused"` (`error` names the reason) or `"start_failed"` (`error` says why, for example the script's validation errors), and then nothing runs |
+| `await status(run_id)` | `AppWorkflowRun` | `snapshot` is the run as the Workflows page lists it: status, phase, last log line and error, without its events |
+| `await result(run_id)` | `AppWorkflowRun` | `snapshot` is the whole run: its events and, once it finished, its `result` |
+| `await cancel(run_id)` | `AppWorkflowRun` | Cancels the run; `cancelled` is whether a running run stopped |
+| `await workflows()` | `tuple[str, ...]` | The ids you may run now: listed, approved, and the app enabled |
+
+`status`, `result` and `cancel` answer only for a run your app started: another app's run
+and a person's run (a rerun the person started from one of yours included) are refused as
+`"not_own_run"`, a run whose owner cannot be read as
+`"ownership_unknown"` and an unknown id as `"run_not_found"`. Every snapshot is a copy with
+credentials removed. Every refusal writes a Security Event Log row under your app; a start
+and a cancel write one naming the run, never your `args`.
+
+### Bots of your own (`ctx.members`)
+
+Level 36. Bots your app adds to the person's crew, gives work and removes: a standing team
+your app keeps, each an ordinary Bot made as the dashboard makes one, with its own memory and
+workspace, chatting on the same conductor every Bot uses. Declare
+[`permissions.members`](manifest-reference.md) as `true`; the trust prompt and the CLI's
+install summary show it, and `ctx.members` is `None` without it. An install approves it; an
+update of your app that newly declares it gets nothing until the owner approves it on your
+app's page. Every call checks the declaration, that approval and the owner's enable again.
+
+A turn you run (`run`) is the Bot's work, so it runs on the Bot's worker, the agent its
+scheduled turns run on, with the Bot's own tools, limits and memory. It runs on a session of
+your app's own for that Bot, never the thread the person chats with it in, starting fresh
+for each turn and ending when the turn ends; turns for one Bot run one at a time. That
+session cannot start other work: it has no session control, sub-agent, task, workflow,
+monitor, webhook or scheduling tool, so do the work in the turn. Each tool call is judged
+under your app, the Bot's name and the agent it runs, the strictest answer holding, and a
+call nothing approves asks the person. Your text is the whole prompt, so put the Bot's role
+in it. A Bot whose worker runs on a harness that cannot hold those tools off runs no turn
+(`harness_unsupported`).
+
+From level 63, `create(..., agent="<your agent's name>")` makes the Bot on one of your own
+agents, by the `name` its spec in `agents/` declares: the Bot is made as above and then
+given that agent's abilities the way a person gives a Bot another agent's abilities in its
+editor (Add abilities). Its servers, skills and resources join the Bot's own file and its
+prompt fills the Bot's directions, which its worker appends to its own; its limits join the
+Bot's, and its `hooks`, `permissions` and `toolsSettings` apply to the Bot's worker only,
+never its chat. So `run` turns on that Bot run with your agent's servers and directions,
+and your text can carry only the task. Your agent's `tools` list is read only for the MCP
+servers it selects: the Bot's worker keeps its own built-in tools, so an agent that lists
+fewer built-in tools does not narrow the Bot. Any agent but your own is `not_own_agent`, and no Bot is
+made. An add the Bot's worker cannot carry exactly, one on a harness that applies none of
+those fields, and one that would grant anything (an approval the Bot does not already
+hold, in `allowedTools`, a server's `autoApprove` or a `permissions` allow, even on a tool
+the Bot already has, or a tool setting that lets a tool run unasked) are `agent_uncarried`,
+and the Bot made for it is deleted again. A create cut off by a cancellation finishes
+first: you get a whole Bot on your agent or none. Read `ctx.sdk_level` first: an older host has no `agent` keyword.
+
+```python
+async def ensure_scout(ctx, known_id: str | None) -> str:
+    members = getattr(ctx, "members", None)
+    if members is None:
+        raise RuntimeError("this host cannot make Bots for the app")  # older host
+    if known_id and any(m.member_id == known_id for m in await members.list()):
+        return known_id
+    scout = await members.create("Scout", description="Finds work")
+    return scout.member_id
+
+
+async def scout_once(ctx, scout_id: str) -> str:
+    return await ctx.members.run(
+        scout_id, "You are the Scout. List three concrete fixes in this repo.", timeout_secs=900
+    )
+```
+
+| Method | Returns | Description |
+|---|---|---|
+| `await list()` | `tuple[AppMember, ...]` | Your app's own Bots still in the crew, in roster order: `member_id` (the Bot's immutable identity), `name` (its key, which the person may rename), `display_name`, `description`. A Bot the person deleted is left out |
+| `await create(name, *, description="", agent="")` | `AppMember` | Creates a Bot of your own, as the dashboard's create makes one: its own agent file, a private memory store and workspace. *name* follows the rules of that create: no credential-shaped text, no line breaks, tabs or edge whitespace; a name that is not a plain id becomes the label of an id derived from it. A name another Bot already has or shows is refused, and that Bot is never changed. `description` follows the rule every Bot description follows: at most 4,000 characters, never credential-shaped, control characters dropped. `agent` (level 63) names one of your own agents whose abilities the new Bot is given |
+| `await run(member_id, text, *, timeout_secs=None, cancel_ack_secs=5.0)` | `str` | Runs one turn of your own Bot *member_id* on *text* and returns its reply. Past *timeout_secs* the turn is cancelled and `asyncio.TimeoutError` raised. The turn also raises what a `ctx.turns` turn raises for its own refusals: `AgentTurnRefused` (the person's spawn settings refuse it) and `TurnRefused` (Crew is too busy) |
+| `await retire(member_id)` | `bool` | Deletes your own Bot *member_id* as the dashboard's delete does: its thread sessions and a turn of yours in flight end, and its memory store is kept. `True` once deleted, `False` when the person already deleted it. A Bot renamed by the person is still found by its id |
+
+Every refusal raises `AppMemberRefused` (a `PermissionError`) with a `code`, and writes a
+Security Event Log row under your app: `not_declared`, `not_approved` (an update added the
+grant and the owner has not approved it yet), `not_enabled`, `reserved_name` (your app is
+named like a source the Gateway writes on a person's Bot, such as `kirocrew`), and
+`roster_unreadable` (nothing can be read safely, so nothing is done), `invalid_name`,
+`name_taken`, `name_is_an_agent` (the name is an agent's: one in the person's agents folder,
+the Bot template's, or the conductor's or worker's), `invalid_description`,
+`too_many_members` (64 Bots at a time), `invalid_member`, `invalid_text`,
+`harness_unsupported`, `not_own_agent` and `agent_uncarried` (level 63, above),
+`member_unavailable` (the Bot has no private store, or its file is gone), `session_not_member` (the turn's session is not the Bot's worker), `not_owned` (any Bot but your own:
+a person's, another app's, or a Bot no longer yours), `member_changed` (it was re-made under
+its name while you retired it), `member_is_default` and `write_failed`. A Bot is yours while
+its roster record names your app as its source, so keep the `member_id`s you get back. An
+uninstall leaves your Bots in the crew under your app's name, and a reinstall of your app
+finds them again.
+
+### Profile registry (`ctx.aws_profiles`)
+
+Level 39. The person's deploy profile registry, the list of AWS profiles they work with
+(names, regions, the account each last resolved to, and the default; never a key), read and
+edited by the Gateway. Declare `"awsProfiles.read"` and, to edit, `"awsProfiles.edit"` in
+[`permissions.hostData`](manifest-reference.md); `ctx.aws_profiles` is `None` without either.
+Every member is blocking: call it through `asyncio.to_thread`.
+
+| Member | Description |
+|---|---|
+| `registry()` | The registry as the trust prompt names it: `{"profiles": [{"name", "region", "account"}], "default"}`, `account` being the AWS account id the profile was last verified against; a stored note is not handed over, and an unreadable file reads as empty. Needs `awsProfiles.read` |
+| `resolve(name="")` | `(name, region)` of a registered profile, the default's for `""`, or `None`. Needs `awsProfiles.read` |
+| `discover()` | The profile names `aws configure list-profiles` reports (never a file read), or `None` when the Gateway cannot ask (AWS CLI v1, Windows). Needs `awsProfiles.read` |
+| `drive_policy()` | The drive-tier IAM policy JSON the person pastes into their account. Needs `awsProfiles.read`. To ask whether the Gateway's `aws` is AWS CLI v1, run `--version` through [`ctx.aws_cli`](#aws-cli-ctxaws_cli) |
+| `add(names, regions=None)` | Registers each name, with its region from *regions* (`""` for the default region), inside the registry's lock, and answers `{"added", "skipped"}`. Each name must be one the AWS CLI reports on this machine; a registered name, or one past 50 entries, is skipped. Needs `awsProfiles.edit` |
+| `remove(names)` | Drops each name, inside the registry's lock, after withdrawing every paid-service confirmation that names it, and answers `{"removed", "skipped", "consentWithdrawn"}`. `~/.aws` is never touched. Needs `awsProfiles.edit` |
+
+A refusal raises `HostDataRefused` (`reason`) having read or written nothing:
+`not_declared`, `not_approved` (an update added the entry and the owner has not approved
+it yet), `not_enabled`, `invalid_names`, `invalid_region`, `unknown_profile`,
+`profiles_unavailable`, `registry_unreadable`, `registry_unwritable` or
+`consent_unwritable`. Every call writes one Security Event Log row under your app, naming a
+count and never a profile name.
+
+### Artifact library (`ctx.artifact_library`)
+
+Level 39. The person's whole artifact library, every artifact in it and not only ones your
+app made, listed and read, never written; the trust prompt tells the person so. Declare
+`"artifacts.read"` in [`permissions.hostData`](manifest-reference.md); `ctx.artifact_library`
+is `None` without it. Every read goes through a pinned, no-follow open of the store's own
+files, and only the current version is read. Blocking: call it through `asyncio.to_thread`.
+
+| Member | Description |
+|---|---|
+| `list()` | Every artifact's record (`slug`, `name`, `kind`, `version`, `description`, `tags`, `createdAt`, `updatedAt`), newest first, without content |
+| `read(slug)` | One record with its current `content` (for a file-backed artifact, its live source file when that read is allowed, else the stored snapshot with `sourceMissing: true`); an image's binary asset is not read |
+| `is_slug(slug)` | Whether *slug* has a shape the store could have produced; reads nothing |
+| `NotFound`, `Invalid` | The store's `ArtifactNotFoundError` and `ArtifactValidationError`, which `read` raises for a missing artifact and a malformed slug |
+
+A refusal raises `HostDataRefused`: `not_declared`, `not_approved`, `not_enabled`,
+`link_refused` (a link or junction at the slug) or `unreadable`. Every call writes one
+Security Event Log row under your app, a read of a missing artifact included. The content
+is the person's own, handed over as the store holds it, so scan it yourself before it
+leaves the machine.
+
+### Host exports (`ctx.host_exports`)
+
+Level 41. Redacted copies of the person's data, made by the Gateway and written into your
+app's own `exports` folder under `ctx.data_dir`. Declare `"export.snapshot"`,
+`"export.sessions"` and, for kiro-cli's conversations, `"export.conversations"` in
+[`permissions.hostData`](manifest-reference.md); `ctx.host_exports` is `None` without one.
+You name no path: the Gateway builds each archive in its own masked staging folder, redacts
+it with the same credential pass every text your app is handed goes through (a credential
+policy the person runs is applied too), and creates the file in `exports/` itself. Every member is blocking and can take minutes:
+call it through `asyncio.to_thread`.
+
+| Member | Description |
+|---|---|
+| `snapshot()` | A redacted data-home snapshot (`kirocrew snapshot`, then the snapshot format's own egress redaction, always). Answers `{"name", "path", "size", "sha256", "redactions"}`. Needs `export.snapshot` |
+| `sessions(cli=False, conversations=False)` | A redacted sessions archive: `crew/` (the Gateway's chat transcripts), `cli/` with *cli* (kiro-cli's session files) and `conversations/` with *conversations* (kiro-cli's conversation tables, which needs `export.conversations`). Every file is redacted; a link, a hard link, a file that is not UTF-8 text or past 64 MiB (when looked at or when read), and a folder that cannot be opened or listed are left out and counted in `leftOut`. Answers `{"name", "path", "size", "sha256", "files", "leftOut", "conversationRows", "conversationsSkipped"}`. Needs `export.sessions` |
+
+A refusal raises `HostDataRefused` having written nothing: `not_declared`, `not_approved`,
+`not_enabled`, `snapshot_failed` (the snapshot build failed; on Windows it always does, since
+it will not stage without descriptor-relative opens), `redaction_failed` (a file in the
+snapshot cannot be shown free of credentials; its message names the files and nothing
+else), `unsupported_platform` (the sessions walk needs descriptor-relative opens, which
+Windows does not have), `build_failed` (the sessions archive could not be built),
+`nothing_to_export` or `write_failed`. `conversationsSkipped` is not a refusal: it names why the conversation tables
+were not carried (`store_absent`, `store_relocated_outside_fence`, `store_rejected_link`,
+`store_unreadable`, `no_conversation_table`, `credential_audit_unavailable` and the like) so
+you can record it. Every call writes one Security Event Log row under your app. Delete an
+export once you have used it; the Gateway does not.
+
+### Data home (`ctx.data_home`)
+
+Level 26. The absolute path of the Gateway's data home (`~/.kiro/crew`, or the
+`KIROCREW_HOME` it runs under), the folder your `ctx.data_dir` sits in: the in-process
+spelling of the `KIROCREW_HOME` a spawned backend gets. Reading it creates nothing and
+grants nothing. On a host without it, `getattr(ctx, "data_home", None)` is `None`.
+
+### Sealed record (`ctx.sealed_record`)
+
+Level 54. One JSON record of your app's own that no agent can write: the Gateway keeps it
+in a folder of the data home that every sandbox mounts read-only, your backend's own
+included, and only the Gateway process writes it. Use it for a fact your app's own
+security decision rests on, such as which folder the owner registered before your app
+runs code from it outside the sandbox. Anything in `ctx.data_dir` can be rewritten by a
+sandboxed process, so it is no place for such a fact. It needs no permission: it is your
+app's own record, and only your in-process hooks, which already run in the Gateway, can
+write it.
+
+```python
+import asyncio
+
+async def registered_folder(ctx) -> str | None:
+    record = getattr(ctx, "sealed_record", None)
+    if record is None:
+        return None  # an older host: nothing is registered
+    try:
+        data = await asyncio.to_thread(record.read)
+    except OSError:  # SealedRecordUnreadable, an OSError: trust nothing
+        return None
+    folder = (data or {}).get("folder")
+    return folder if isinstance(folder, str) else None
+
+async def register_folder(ctx, folder: str) -> None:
+    await asyncio.to_thread(ctx.sealed_record.write, {"folder": folder})
+```
+
+- `ctx.sealed_record.read()` returns the record as a `dict`, or `None` when your app has
+  none. It raises `SealedRecordUnreadable` (an `OSError`, from the backend SDK) when the
+  record exists and cannot be read as one: a link, a hard-linked or non-regular file,
+  more than 64 KiB, not a JSON object, or any error reading it. Treat that as "trust
+  nothing", never as "no record yet".
+- `ctx.sealed_record.write(record)` replaces the whole record with `record`, a `dict`
+  whose JSON is at most 64 KiB (NaN and infinities are refused). It raises `TypeError`
+  or `ValueError` for a refused record before anything is written, and `OSError` when the
+  record did not land. The new record is written to a temporary file and renamed into
+  place, in a folder opened without following a link, so a reader never sees half of
+  it and a link at the folder refuses the write.
+- Every write leaves one row in the Security Event Log under `<your-app>.sealed_record.write`:
+  `allowed`, written before the record is published (a write whose row cannot be recorded
+  is not published), `denied` for a refused record, or `failed`.
+- Both block on the disk: call them through `asyncio.to_thread`.
+- Your app has exactly one record, named after the app. The seam names no other app's
+  record and has no delete: the record outlives an uninstall, so a reinstall reads it
+  again.
+
+A spawned backend reads the same record with the
+[backend SDK](#backend-sdk-kiro_crewappsbackend_sdk)'s `read_sealed_record()`, and cannot
+write it.
+
+### Model list and agent roster (`ctx.model_list`, `ctx.agent_roster`)
+
+Level 26. Coroutines that answer your own route with what the dashboard's pickers show:
+`model_list(request)` is the Gateway's `GET /api/models` (the configured harness's
+models, narrowed to what the signed-in account is served, `auto` first), and
+`agent_roster(request)` its `GET /api/agents/catalog` (the Bots and the agent templates,
+in their separate namespaces). *request* is the aiohttp request your route is answering,
+handed to the Gateway's handler unchanged, query included (`?backend=` picks another
+harness's list); anything else raises `TypeError`. The answer is that handler's
+`web.Response`, a 503 with a `code` for a signed-out or still-starting harness included,
+so return it as is:
+
+```python
+async def models(request, ctx):
+    model_list = getattr(ctx, "model_list", None)
+    if model_list is None:  # an older host
+        return web.json_response([{"name": "auto", "description": ""}])
+    return await model_list(request)
+```
+
+No model id is named by your app or by the call: the list is the one the dashboard
+builds. To check the shape of an id a person picked from it before you store it, use the
+backend SDK's `is_model_picker_id`. No permission gates either call.
+
+### Plugin admission (`ctx.entry_point_admission`)
+
+Level 26. Whether the fleet admits a separately installed package that plugs into your
+app through an entry-point group of your own, before you load any of its code. Pass the
+`importlib.metadata.EntryPoint` you found; the answer is an
+`EntryPointAdmission(admitted, reason)` from the Gateway's plugin admission policy (its
+ban list, allowlist, signature rule and capability ceiling), the same decision the
+Gateway makes for its own platform plugins.
+
+```python
+for ep in importlib.metadata.entry_points(group="my-app.providers"):
+    answer = await asyncio.to_thread(ctx.entry_point_admission, ep)
+    if not answer.admitted:
+        log.warning("skipping %s: %s", ep.name, answer.reason)
+        continue
+    ep.load()(registry)
+```
+
+It only reads: the policy is never created or changed by the call (the Gateway seeds
+it on its first run), and the entry point is never loaded. It fails closed: with no
+policy file, an unreadable one, a check that fails, or a decision the security event log
+cannot record, the answer is not admitted, and so is any entry point in the Gateway's
+own platform group (`kirocrew.plugins`). Every answer is recorded as
+`<app>.entry_point_admission`. **Blocking**: call it through `asyncio.to_thread`. Anything
+but an `EntryPoint` raises `TypeError`. No permission gates it.
+
+### Agent MCP policy (`agent_mcp_policy.json`)
+
+Which MCP servers each of your agents may reach, written by your backend as
+`agent_mcp_policy.json` in your data directory and applied each time the Gateway writes
+your agents (enable, update, start, or [`ctx.refresh_agents`](#agent-refresh-ctxrefresh_agents)):
+
+```json
+{"agents": {"my-agent": {
+  "servers": {"some-server": {"autoApprove": ["read"], "disabledTools": []}},
+  "neutralize": {"other-server": ["write"]},
+  "neutralizeAmbient": true
+}}}
+```
+
+`servers` gives the agent a server the person configured, `neutralize` declares a server
+switched off for it, and `neutralizeAmbient` (level 28) switches off every server of the
+person's global MCP config that `servers` does not name, so you need no list of their
+servers; a list under `neutralize` is still used for its server. It never takes away a
+server you grant or one your agent declares itself, and any value but `false` turns it
+on. A file that is there but cannot be read, or an `agents`, entry, `servers` or
+`neutralize` value, or a grant under `servers`, that is present and not an object (`null` and `[]` included), gives the
+agent no server and switches off every one it could inherit; leave a key out to declare
+nothing. When the person's global MCP config is there but cannot be read,
+`neutralizeAmbient` cannot name the servers it covers, so the Gateway does not write that
+agent: it keeps the version written last, or stays unwritten, until a later write of your
+agents can read that file. A Gateway below level 28
+ignores `neutralizeAmbient`, so check `ctx.sdk_level` and list the servers under
+`neutralize` there.
+
+### Skills folder (`ctx.skills_dir`)
+
+Level 22. The absolute path of the folder your app's skills are registered in, under the
+data home. Read it when your backend writes its agent's prompt at runtime and must tell
+the agent where its skills are: an agent file shipped inside your app cannot name a
+data-home path. Reading it creates nothing. On a host without it
+(`getattr(ctx, "skills_dir", None)` is `None`), point the agent at the `skills/` folder in
+your own tree instead.
+
 ### Shared embedder (`ctx.embed`)
 
 The model the host's own memory embeds with, and the bounded pool its embedding work
@@ -2208,6 +3253,7 @@ async def start_run(request, ctx):
 | Member | Returns |
 |---|---|
 | `is_enabled()` | `True` when this app is installed and switched on. A **blocking** file read: call it through `asyncio.to_thread` from the event loop. No install record reads as `False`. |
+| `host_exec_granted()` | Level 26. `True` while the owner's enable of this app stands, read from the marker only the Gateway writes (on the owner's enable or registration, removed on every disable and on uninstall), in a folder the sandbox seals, so code inside the sandbox cannot forge it the way it can rewrite the install record `is_enabled` reads. Check it before host-side work the owner must have switched on. **Blocking** (a stat): call it through `asyncio.to_thread`. A missing marker and any error read as `False`. |
 | `await admit(check=None, *, timeout=10.0)` | An `Admission(admitted, value, timed_out)`. Under this app's lifecycle lock it reads the switch and, when the app is on, runs `check()` on a worker thread; `value` is what `check` returned. An exception `check` raises propagates. |
 
 It answers for your app only: the name comes from the context, and no member takes
@@ -2236,35 +3282,196 @@ line = await ctx.turns.run_oneshot(prompt, label="translate")
 
 | Call | Returns | What it does |
 |------|---------|--------------|
-| `run(key, text, *, agent="", timeout_secs=None, cancel_ack_secs=5.0)` | reply text | Send *text* to the session *key*, created on first use as *agent* (`""` is the default agent) and kept for the next call. Past `timeout_secs` the turn is cancelled (the session is reset if the agent does not acknowledge within `cancel_ack_secs`) and `asyncio.TimeoutError` is raised; the budget starts after the session is acquired |
-| `run_oneshot(prompt, *, label="oneshot")` | reply text | One call on a throwaway `<app>-<label>-<hex>` session running the tool-less `kirocrew-lite` agent, destroyed afterwards. `label` is 1-32 of `a-z 0-9 _ -`, starting with a letter or digit |
+| `run(key, text, *, agent="", timeout_secs=None, cancel_ack_secs=5.0)` | reply text | Send *text* to the session *key*, created on first use as *agent*, one of your app's own agents, and kept for the next call. Past `timeout_secs` the turn is cancelled (the session is reset if the agent does not acknowledge within `cancel_ack_secs`) and `asyncio.TimeoutError` is raised; the budget starts after the session is acquired |
+| `run_oneshot(prompt, *, label="oneshot", on_behalf_of=None)` | reply text | One call on a throwaway `<app>-<label>-<hex>` session running the tool-less `kirocrew-lite` agent, destroyed afterwards. `label` is 1-32 of `a-z 0-9 _ -`, starting with a letter or digit. `on_behalf_of` (level 26) is the aiohttp request your route is answering, for a call a person's click waits on: the turn is then charged to the person who made that request, and its session starts at the priority the dashboard gives that request (ahead of background work for the owner's own request, never for an app token). Anything else raises `TypeError`; an older host raises `TypeError` for the keyword |
 | `has_session(key)` | bool | Whether a live session exists for *key* |
 
 A key is `<app>-<id>`, where *id* is 1 to 400 of `A-Z a-z 0-9 . _ -`; any other key
-raises `ValueError` before anything runs. You choose neither the identity nor the
+raises `ValueError` before anything runs. A key's conversation belongs to the app that
+opened it: `run`, and every pooled task, on a key whose saved conversation another app
+opened raises `AgentTurnRefused` (an app named `review` can spell `review-followup-x`, a key of an app
+named `review-followup`, but cannot resume it). A conversation saved before the host
+recorded this is yours only when your app is the longest installed app name the key
+starts with. You choose neither the identity nor the
 approval: every tool `run` asks for is decided by the host's tool gate with your
 app's name, so the operator's profile for your app applies, and a call the gate
 neither denies nor grants goes to the owner's approval prompt, as a cron job's
 does (Slack DM and dashboard, denied after the short unattended window when
 nobody answers). When the owner runs the gateway in the `auto` approval mode
 (Settings, `agent.approval_mode`), that call runs without a prompt, as a channel
-chat's does, but only when the turn runs one of your app's own agents (the ones
-your manifest declares); a turn on the host's default agent or another app's
-agent still asks, and so does a host policy that denies `trust`. `run_oneshot`
-rejects every tool. The operator's `capabilities.spawn` row for your app bounds
+chat's does, unless a host policy denies `trust`. Before all of that,
+on a backend where the host runs the agent spec's own `hooks` (KAS, goose, opencode,
+strands), the running agent's `preToolUse` hooks (on KAS also the owner's own
+`preToolUse` hook files) are asked first: one that exits 2 refuses the call, and an
+agent spec the host cannot read refuses every call.
+`run_oneshot` rejects every tool. `run` runs only your app's own agents, the ones
+your manifest's `agents` list ships (named by the `name` in each agent file), as
+`ctx.spawn` does: any other agent, a person's Bot, another app's agent or the host's
+default agent (what `agent=""` names), raises `AgentTurnRefused` (a `PermissionError`)
+before any session opens. `run_oneshot` runs the host's tool-less `kirocrew-lite`,
+which you do not name. The operator's `capabilities.spawn` row for your app bounds
 which agents you may run, as it does for `ctx.spawn`: when spawning is off for your
-app, or the agent (for `agent=""`, the default agent; for `run_oneshot`,
-`kirocrew-lite`) is outside its `agents` scope, the call raises `AgentTurnRefused`
-(a `PermissionError`) before any session opens. `agent=""` starts the session as
-the default agent by name, so the agent that runs is the one that was checked. A
-`run` that reuses a live session is asked again about the agent that session started
-as, not the one you pass now or today's default, and raises `AgentTurnRefused` when
-the scope no longer allows it. The tool gate judges each tool call by that same
-running agent, so its profile, not the one a later `agent` argument names, governs a
-reused session.
+app, or the agent (for `run_oneshot`, `kirocrew-lite`) is outside its `agents` scope,
+the call raises `AgentTurnRefused` the same way. A session starts as the agent that
+was checked, by name, and never as a Bot that shares that name. A session keeps the
+agent it started as: a `run` on a key whose session runs another agent than the one you
+pass now (for `agent=""`, today's default) raises `AgentTurnRefused` and leaves that
+session as it is, so call each agent on keys of its own. The tool gate judges each tool
+call by the agent the session runs.
+`run` and every pooled task run your agent's registered spec, read by its path, on
+the KAS or Kiro backend only: on Kiro the turn runs your agent's launch copy from an
+empty directory, on KAS it runs the spec as you wrote it, `skill://` resources
+included, so an agent file in the session's directory (its `.kiro/agents`) never
+stands in for yours; any other backend raises `AgentTurnRefused`.
 Every turn is admitted as Crew
 automation; a refused one raises `TurnRefused` and never runs. No session manager (a bare test host) raises
 `RuntimeError`.
+The reply `run`, `run_oneshot` and a pooled task return has every credential the host recognises,
+inside a link too, replaced by a `[REDACTED: ...]` placeholder, whatever the owner's
+redaction setting, so an agent that repeats a secret it read hands your app the
+placeholder, never the value. Other text comes back as the model wrote it. A host that
+cannot run its redactor raises instead of returning the reply.
+
+#### A bounded pool of tasks (`ctx.turns.pool`, level 38)
+
+`ctx.turns.pool(max_concurrent=0)` returns your app's pool of one-session-per-task
+turns; read it with `getattr(ctx.turns, "pool", None)`, since an older host has none.
+Each task runs on a session of its own, `<app>-<label>-<hex>`, ended when the task
+ends, and passes the same spawn ceiling, own-agent rule, tool gate and admission as
+`run`, and runs your agent's registered spec as `run` does:
+
+```python
+pool = ctx.turns.pool(max_concurrent=4)
+done = await pool.run(
+    prompt,
+    agent="reviewer",
+    label="review",
+    work_dir=ctx.data_dir / "runs" / run_id,
+    model=settings.get("model", ""),
+    effort=settings.get("effort", ""),
+    on_event=lambda event: progress.note(event.title, event.step),
+)
+print(done.reply)
+```
+
+| Argument | What it does |
+|----------|--------------|
+| `max_concurrent` | How many of your app's tasks may run at once, across every pool and context of your app: at most 30, whatever you ask; `0` keeps what you last set (5 at first). A task's arguments are checked first; it then waits for a place before it asks the spawn ceiling or opens a session |
+| `agent`, `timeout_secs`, `cancel_ack_secs` | As for `run`: `agent` is one of your app's own agents, and a person's Bot, another app's agent or the host's default raises `AgentTurnRefused` before the task's session opens |
+| `label` | 1-32 of `a-z 0-9 _ -`, the middle of the session key |
+| `work_dir` | The session's directory: your `ctx.data_dir` or a directory under it (a relative path is taken under it), existing, and reached through no link or junction from `ctx.data_dir` down. Anything else raises `AgentTurnRefused`. `None` keeps the session's default |
+| `model` | `""` (the session's default) or a model id the person chose, in the shape every spawn surface accepts; never pick a model id yourself |
+| `effort` | `""` (the default) or one of `low`, `medium`, `high`, `xhigh`, `max` |
+| `on_event` | Called with a `TurnEvent(kind="tool", title, step)` for each tool the agent calls: the title through the credential redactor and cut to 200 characters, never the tool's input or output. An awaitable it returns is awaited for at most 5 seconds; an exception it raises is ignored |
+| `keep_transcript` | Level 40. `True` keeps the task's transcript when it answers, and the gateway records it as your app's own turn: `PooledTurn.resume` is that record's id, for [`ctx.chat_launch.prepare`](#chat-launch-ctxchat_launch). Only a persistent Kiro CLI session is kept; anything else, or a failed record write, answers `resume=""` and never fails the task |
+
+It returns a `PooledTurn(reply, resume, credits, turns, stopped)` (the last three from
+level 43, below), `resume` being `""` unless the task kept its transcript. A malformed `label`, `model` or `effort`
+raises `ValueError`, and a refused `work_dir` or agent `AgentTurnRefused`; each refusal
+leaves a Security Event Log row.
+
+#### A task's limits (level 43)
+
+```python
+done = await pool.run(
+    prompt,
+    agent="scout",
+    work_dir=clone_dir,
+    tools=["fs_read", "grep", "glob"],
+    max_turns=40,
+    max_credits=5.0,
+)
+spent += done.credits
+if done.stopped:
+    log.info("task stopped at its %s cap after %d steps", done.stopped, done.turns)
+```
+
+| Argument | What it does |
+|----------|--------------|
+| `tools` | An allowlist in your agent spec's vocabulary: a built-in (`fs_read`, or `read`, `@builtin/read`), one MCP tool (`@server/tool`) or a whole server (`@server`), never a wildcard, at most 64. It only narrows: it is intersected with the `tools` your agent's registered spec declares, a name the agent does not have is dropped, and nothing left raises `AgentTurnRefused`. A tool call off it is refused, and nobody is asked about it. Needs `agent` |
+| `max_turns` | A positive int: the most tool calls the agent may make. The call past it stops the task |
+| `max_credits` | A positive number: the most credits the task may be billed, every attempt of its turn counted (a retried or continued prompt's too). Kiro and KAS bill a prompt when it closes, so this stops a task there and no sooner; keep a total across tasks with `PooledTurn.credits` |
+
+`PooledTurn.credits` is what the backend billed for the task, `turns` the tool calls the
+agent made, and `stopped` is `""`, `"max_turns"` or `"max_credits"` when a cap stopped it
+(the reply is what the agent had said by then). A task with an allowlist whose agent's
+spec approves calls itself (`allowedTools`, a server's `autoApprove`, an allow rule under
+`permissions`, a `toolsSettings` grant such as `allowedPaths` or `web_fetch.trusted`, any
+`toolsSettings` key other than the ones that only narrow, or no `"includeMcpJson": false`)
+raises `AgentTurnRefused`, since those calls never reach the gate that applies the
+allowlist; leave them out of an agent you run this way. So does an allowlist that leaves
+out a tool your agent has that runs without asking (`fs_read`, `grep`, `glob`, `code` and
+the like read inside the session's folder unasked): name it in `tools`, or take it out of
+the agent. Your app's own MCP server is `@<app>:<server>`. A malformed `tools`, `max_turns` or `max_credits` raises
+`ValueError`. Each refusal leaves a Security Event Log row.
+
+#### Unattended tasks (level 44)
+
+```python
+done = await pool.run(
+    prompt,
+    agent="engineer",
+    work_dir=candidate_dir,
+    tools=["fs_read", "fs_write", "grep", "glob"],
+    unattended=True,
+    max_turns=40,
+)
+```
+
+`unattended=True` is for an app that declares `"unattended": true` under `permissions`
+(shown at install; an update that adds it waits for the owner). A tool call is approved
+without a prompt only when its tool is on `tools` (when given), every path it touches is
+inside `work_dir` and your owner's policy does not deny it. `work_dir` is required: a
+directory under `ctx.data_dir`, never `ctx.data_dir` itself, whose top holds your app's
+own files the gateway reads (`agent_mcp_policy.json`). Any other call is refused and
+nobody is asked: an MCP tool (its server decides what it touches), a shell command, a
+web fetch or search, a tool whose files cannot be told from the call (`code` among them), a path outside
+`work_dir` or through a link out of it, a call your owner's policy denies or that only a
+person may approve, and a call whose task grant ended before its approval was sent. It needs `agent` and
+the gateway's tool gate, and an agent whose spec approves no call itself; a task the
+declaration, the owner's approval and enable, or the approval-mode policy does not back
+raises `AgentTurnRefused` before its session opens. Every approval and refusal is written
+to the Security Event Log, an approval before the call runs. A call that raises no
+permission request would skip all of that, so the agent you run unattended may declare
+only built-ins its harness asks about on every call, and no MCP tool: on KAS (the
+default) `fs_read`, `grep`, `fs_write` and `execute_bash`, of which the shell is refused
+unattended; on Kiro CLI, which reads and searches inside the session's folder without
+asking, `fs_write` and the tools that always ask, so no reads. Anything else raises
+`AgentTurnRefused` before the session opens. A `gh` command, a fetch, a script or any
+other effect outside them runs from your app's own code: `gh` through
+[`ctx.github_cli`](#github-cli-ctxgithub_cli), never as an agent's shell or MCP call.
+
+### Chat launch (`ctx.chat_launch`)
+
+Present (level 40) when your manifest declares a well-formed `permissions.chatLaunch`, and
+`None` otherwise; read it with `getattr(ctx, "chat_launch", None)`. `await
+ctx.chat_launch.prepare(key, resume="")` readies the chat your page's
+[`createChat`](#app-sdk-hooks-dashboard-ui) is about to open, and writes nothing to any
+conversation:
+
+```python
+done = await pool.run(prompt, agent="reviewer", keep_transcript=True)
+...
+prepared = await ctx.chat_launch.prepare(f"notes-followup-{run_id}", resume=done.resume)
+# Hand prepared.key, prepared.agent, prepared.folder_id and prepared.resume to the page,
+# which sends them to createChat({ slotKey, agent, folderId, resume }).
+```
+
+It checks the key as the create does (your `keyPrefix`, slot-key form, held by no other
+app), finds or makes your declared `folder` (never one in a Bot's home), and with `resume`
+checks that the id names a turn the gateway recorded for your app, of one of your declared
+agents, whose transcript is still on disk, and that the key holds nothing: no chat, saved
+conversation or running session. It returns `PreparedLaunch(key, folder_id, agent,
+resume)`, `agent` and `resume` the recorded turn's (empty without a resume). A refusal
+raises `ChatLaunchRefused` (a `PermissionError` whose `code` is `not_declared`,
+`prefix_shared`, `bad_key`, `key_taken`, `gateway_unavailable`, `agent_not_declared`,
+`transcript_gone`, `not_recorded`, `ownership_unreadable` or `ownership_corrupt`) and
+leaves a Security Event Log row. The create checks it all again and is the only step that
+seeds the new chat, saved before the chat's first message can read it. A record resumes
+one chat: the create that applies it uses it up, and a create that fails gives it back, so
+to reopen that chat later send `createChat` with the same key and no `resume`. A session
+id you or your agent name is never a resume: only the gateway's record of your own pooled
+turn is.
 
 ### Chat slots (`ctx.chat_slots`)
 
@@ -2272,7 +3479,12 @@ Present when the manifest declares `permissions.chatSlots` and `None` otherwise.
 host without this seam has no `chat_slots` attribute at all, so read it with
 `getattr(ctx, "chat_slots", None)`. It is a level-7 seam, and level 7 is shared by
 several seams that land separately, so a host reporting level 7 can still lack it:
-test for the attribute, never for the level alone. It opens and drives dashboard chat slots your app
+test for the attribute, never for the level alone. The level-24 methods (`slots`,
+`status`, `set_model`, `revoke_trust`, `set_close_hooks`, `clear_close_hooks`,
+`nudge_stop_reasons`), the level-30 ones (`append_log_entry`, `read_log`) and the level-37
+`update` on the `nudges()` view are absent on an older host, so test for each with
+`getattr(<object>, "<name>", None)`. `read_log`'s level-53 `legacy` keyword raises
+`TypeError` on an older host, so ask for it only when `ctx.sdk_level` is at least 53. It opens and drives dashboard chat slots your app
 owns: a visible conversation, listed under your app in the sidebar and shown by
 [`ChatEmbed`](#embedded-chat), whose turns run through the host's own chat runner.
 Every call takes the dashboard state the Gateway hands each route as
@@ -2293,30 +3505,46 @@ slots.send(state, slot, "Start with the README.")
 | Call | Returns | What it does |
 |------|---------|--------------|
 | `get(state, key)` | slot or `None` | The live slot under *key* when it is yours |
+| `slots(state)` | list | Every live slot you own, in the Gateway's order (level 24). A slot whose key only starts with your prefix is not listed |
+| `status(state, key)` | dict or `None` | Your live slot's state with none of its text (level 24): `running`, `admission_queued`, `queue_depth`, `stopping`, `compacting`, `pending_approval`, `needs_input`, `waiting_for_input`, `needs_full_chat`, `interrupted`, `created` and `last_activity_ts` as the sidebar row answers them, its `agent`, `workspace` and `model`, the `roles` of the rows it holds in memory (none while a restored row's rows are not read in, which `window_pending` says; a status never reads them in). Level 52 adds `model_pick_generation` (an `int` every deliberate model pick bumps, a person's in the picker and your own `set_model` alike, while the runtime respelling the pin it holds does not; `None` when the slot carries none), `model_pick_by_runtime` (`True` when the newest generation is the Gateway's own write, such as a provider switch clearing the model, which nobody picked), `model_withheld` (the backend's verdict on `model`: `True` the account cannot run it, `False` it can, `None` not known yet) and `retry_queued` (`True` while a retry of a message you sent with `on_consumed` or `on_irreversibly_consumed` waits in the slot's queue, so those callbacks are still to fire). Record the generation a `set_model` of yours left; a later one that is not the runtime's is a person's pick, so leave the model alone. `None` when no live slot under *key* is yours |
 | `restore(state, key, *, adopt_closed)` | slot or `None` | Bring *key*'s saved transcript back into a cold slot (async). Pass `adopt_closed=True` for a slot whose lifecycle you own, never for a key you are creating anew. The slot is returned only when it is yours; a saved transcript another app or a person owns is never brought back |
-| `open(state, key, *, hidden=False)` | `(slot, created)` | Your slot under *key*, created when absent, with a restored sidebar row's rows read in off the event loop (async). A slot under *key* that is not yours, or a saved transcript under it that records another owner, raises `ChatSlotRefused` and is left untouched. Read the key back from `slot.key`: the Gateway folds it to its session-file charset. `hidden=True` creates the slot under your app's own mode, out of the session lists, as [`permissions.hiddenSessions`](manifest-reference.md) describes; it still carries your app's name. Without that declaration, or while your app is disabled or untrusted, it raises `ChatSlotRefused` and creates nothing. An existing slot keeps the mode it has. An older host's `open` takes no `hidden` and raises `TypeError` |
+| `open(state, key, *, hidden=False, project=None, model=None, agent=None, workspace=None)` | `(slot, created)` | Your slot under *key*, created when absent, with a restored sidebar row's rows read in off the event loop (async). A slot under *key* that is not yours, or a saved transcript under it that records another owner, raises `ChatSlotRefused` and is left untouched. Read the key back from `slot.key`: the Gateway folds it to its session-file charset. `hidden=True` creates the slot under your app's own mode, out of the session lists, as [`permissions.hiddenSessions`](manifest-reference.md) describes; it still carries your app's name. Without that declaration, or while your app is disabled or untrusted, it raises `ChatSlotRefused` and creates nothing. An existing slot keeps the mode it has. An older host's `open` takes no `hidden` and raises `TypeError`. `project` and `model` (level 21) are stamped on a new slot only, as `POST /api/chat/slots` stamps a create's: `project` passes the same check that route runs (a directory, not a sensitive path, not over the data home, no Windows share outside the Gateway's roots), and a refusal raises `ChatSlotProjectRefused` (a `ValueError` whose `code` is the route's: `not_a_directory`, `sensitive_path`, `workspace_overlaps_data_home`) and creates nothing; `model` must be a string, `""` the default. An existing slot keeps its project and model. A host below level 21 raises `TypeError` for either. `agent` and `workspace` (level 24) are stamped on a new slot only as well: `agent` is resolved as the route resolves a create's, and one that would run the session as a Bot's own raises `ChatSlotRefused` and creates nothing, as does an agent the Gateway could not check: a config that could not be loaded or read whole (`config.json` or `config.local.json` present but not valid JSON) refuses any agent you name, since its defaults cannot say the agent is not a Bot; with no `workspace`, the agent's own workspace is stamped. An existing slot keeps both. A host below level 24 raises `TypeError` for either |
 | `set_title(state, slot, title, *, only_untitled=False)` | bool | Title the slot, redacted, push it to the sidebar and mark it for the next save. Withheld (`False`) when redaction fails |
-| `send(state, slot, message, *, meta=None, append_user=True, user_origin=False, typed=True, on_consumed=None, on_irreversibly_consumed=None, reservation=None)` | task or `None` | Start a turn under the operator's unattended-turn cap, or queue *message* behind the running one (`None`, and the consumption callbacks are not attached). `user_origin` says a person sent the text, `typed` that they typed it; both default to the cautious answer, and a queued message keeps `user_origin` only when `typed` is true. Pass the task `reserve` returned as `reservation` to start the turn in its place. A slot that did not come through `open` or `restore` and still has its rows unread raises `RuntimeError` |
+| `set_model(state, slot, model)` | str | Point the slot's next turn at *model* (level 24); `""` once set. Between turns only: while a turn runs, a model pick is being applied, another tab on the same session is mid-turn, or a queued pick waits, nothing is written and the answer is why (`"turn running"`, `"pick pending"` or the Gateway's reason), so ask again later. Once set, the next turn resumes the conversation on the new model. A concrete pick also ends "Auto (decision model)" routing on the slot, as the dashboard's picker does. `""` is the default model; an id the slot's harness cannot run raises `ValueError`, and the "Auto (decision model)" entry raises `ChatSlotRefused`, since only the owner may arm it. A slot bound to a channel thread's session raises `ChatSlotRefused` too |
+| `revoke_trust(state, slot)` | bool | Take auto-approval off the slot (level 24): its trust and that of every tab on the same session are cleared and the session asks again before its next tool call. Whether the slot held trust. It only removes: nothing is granted, no approval mode is set, and a read-only trust or a [`ctx.auto_approve`](#worker-auto-approve-ctxauto_approve) grant is left as it is. A slot bound to a channel thread's session raises `ChatSlotRefused`. Recorded in the security event log under your app when it took trust away |
+| `send(state, slot, message, *, meta=None, append_user=True, user_origin=False, typed=True, on_consumed=None, on_irreversibly_consumed=None, reservation=None)` | task or `None` | Start a turn under the operator's unattended-turn cap, or queue *message* behind the running one (`None`, and the consumption callbacks are not attached). A turn that waited for a free slot under that cap and gave up shows the Gateway's own never-started card, localized for the reader, with nothing for you to write. `user_origin` says a person sent the text, `typed` that they typed it; both default to the cautious answer, and a queued message keeps `user_origin` only when `typed` is true. A send without `user_origin=True` is your app's own and its turn ends quietly, with no turn-done chime or completion notification; a person's send chimes. Pass the task `reserve` returned as `reservation` to start the turn in its place. A slot that did not come through `open` or `restore` and still has its rows unread raises `RuntimeError`. A `sendId` in `meta` is checked as the dashboard's own send checks it (level 21): one outside `A-Z a-z 0-9 _ -`, longer than 128, or carrying a credential is dropped, never rewritten |
 | `reserve(state, slot)` | task or `None` | Mark an idle slot busy for the calling task while it validates, so other starters queue. Released when the task ends, and anything queued meanwhile is started |
 | `discard_queued(slot)` | `None` | Drop queued messages, unconsumed steers and a pending synthesis |
 | `stop_turn(state, slot)` | bool | Drop queued work, stop the running turn cooperatively (not while the session compacts), then cancel it (async). Whether a turn was running |
-| `archive(state, slot)` | bool | Close the slot the way a tab's close button does (async): its AutoNudge loop retired, its turn ended, its transcript saved as closed and its session torn down, by the Gateway's own close. `False` when that close did not commit; the Gateway has then put the slot back where it could. A slot-close hook your app registered runs |
+| `archive(state, slot)` | bool | Close the slot the way a tab's close button does (async): its AutoNudge loop retired, its turn ended, its transcript saved as closed and its session torn down, by the Gateway's own close. `False` when that close did not commit; the Gateway has then put the slot back where it could. A running turn is cancelled and waited for first (level 21): one that outlives the wait, or a turn the queue started on the slot during it, keeps the slot registered and open, nothing is closed, and the answer is `False`, so retry once the turn ends. A slot-close hook your app registered runs |
 | `transcript(state, key)` | list | The live slot's rows, else the saved ones when the saved transcript records your app as its owner (async). Raw: redact them (`ctx.scrub`) before you serve them |
+| `append_log_entry(state, key, action, data)` | `SlotLogAppend` | Append one entry of your app's own to the crew log of your live slot *key* (async, level 30): the slot's append-only session record, kept beside its turns and out of the agent's reach. The entry's type is `app:<your app>/<action>` and it is signed with your app's name; you name only the *action*, a plain name (letters, digits, `.`, `_`, `-`) of at most 64 characters, and *data*, a JSON object. Answers from the writer's own completion of this one append, never by looking for an equal entry: `landed` with the `entry` the writer wrote (`action`, `data`, `time` in epoch milliseconds, `unit`, `seq`), or `landed=False` when the completion does not say (the writer had not started it after 5 seconds, when it is dropped and never lands, or it found no log to write to), so read before you append the same fact again. A slot that is not yours, one bound to a channel thread's session, or one whose live log belongs to another slot raises `ChatSlotRefused`, recorded in the security event log under your app. `ChatSlotLogError` names the rest in `code`: `crew_log_unavailable` (no live slot or session yet, or the crew log is off), `entry_too_large` (over one 64 KiB log line; nothing is written), `rate_limited` (your app's appends draw on one budget of 1 MiB, refilled at 16 KiB a second, each charged at least 512 bytes; `retry_after` is the seconds to wait, and the refusal is recorded too), `not_recorded` (the writer refused this append, so it is not in the log; send it again) and `crew_log_unreadable`. A bad *action* or *data* raises `ValueError` |
+| `read_log(state, key, *, since=None, limit=0, legacy=False)` | `SlotLogRead` | Your app's own entries in the crew log of your slot *key*, oldest first (sessions in the order each succeeded the last, not by their clock), across every session the slot ran under (async, level 30), and nothing else: not the turns, not another app's entries. *key* is yours when the live slot under it is, or, with none live, when its saved conversation records your app; any other raises `ChatSlotRefused`, recorded. Pass the `cursor` an earlier read returned as `since` to get only what landed after it; `restarted` is `True` when the entries start from the beginning instead (no cursor, or one that cannot continue in order), so drop what you folded from them. `limit` caps the entries (`0` is the most, 2,000), and a read it stopped answers `complete=False`: read again with its cursor. Fold the entries into your own record yourself; the Gateway keeps no fold of them. `ChatSlotLogError` with `crew_log_unreadable` when the slot's logs could not be listed or read. `legacy=True` (level 53) is for a former built-in whose adoption pin row names the core entry types its ledger appended before this seam (`legacyLogEntryTypes`): the read then also returns, from the same sessions and under the same ownership, the entries of those types the Gateway's own writer signed, each with its whole type in `legacy_type` (`""` on your own entries) and its `action` the part after the `/`. With no such row it reads what a read without it reads; a pin table or row that cannot be read raises `crew_log_unreadable`, recorded, rather than answering without them. A cursor from a read with another set of legacy types starts the read over. Nothing can be appended under a legacy type |
+| `set_close_hooks(on_closed, on_undone)` | `None` | Be told, with the slot key, when one of your slots is closed (level 24): `on_closed` runs before a person's close of your tab, or your own `archive`, commits, and `on_undone` runs when a close that already told you fails after all, so take your stop back there. Either may be a coroutine function or a plain one. A hook that raises fails the close and the tab stays, so keep it to recording the stop. Only slots carrying your app's name reach them. Registering again replaces the pair; the Gateway forgets it on a restart and on uninstall, so register at startup |
+| `clear_close_hooks()` | `None` | Drop the pair (level 24) |
 | `track(state, task)` | `None` | Hold a follow-up task with the Gateway's background work, so shutdown cancels and awaits it |
-| `nudges(state=None)` | view or `None` | The AutoNudge loops on live slots you own (`get_by_slot`, `list_all`, `remove`, `remove_on_slot`, `deactivate_and_wait`); `None` when AutoNudge is not running. Non-blocking |
+| `nudges(state=None)` | view or `None` | The AutoNudge loops on live slots you own (`get_by_slot`, `list_all`, `remove`, `remove_on_slot`, `deactivate_and_wait`, `update`); `None` when AutoNudge is not running. Non-blocking |
+| `nudges().update(loop_id, *, active, stopped_reason=None)` | loop or `None` | Pause or revive your own loop (async, level 37). `active=False` pauses it, and only while it is still running, so pausing a stopped loop changes nothing; a `stopped_reason` of your own (1 to 48 of `a-z 0-9 _`, starting with a letter) is stored as `app:<your app>:<reason>`, so read it back with that prefix, and a later stop of that loop never writes over it. `active=True` revives only a loop paused with no reason of its own (`manual`) or stopped when your app was disabled (`app_disabled`), only while your own live slot holds its key, and never resets a spent cycle cap or time budget; any other stopped loop stays stopped, so remove it and arm a new one. Answers the updated loop, or `None` when nothing was applied; a structured monitor on your slot is never changed here (`None`), use the monitor API for it. Audited under your app before it is written; a loop that is not yours raises `ChatSlotRefused`, and so does a call inside `nudge_maintenance`; a malformed call raises `ValueError`. Refusals are recorded in the security event log |
 | `nudge_maintenance(state=None)` | async context manager | The same view over the AutoNudge store, serialized with startup, for recovery; it also lists loops whose slot is not live when the saved transcript records your app. A loop you pause there stays paused until you remove it or the block ends |
-| `arm_nudge(state, slot, *, message, idle_secs, max_cycles, stop_sentinel_path="", caller="")` | `(loop, error, status)` | Arm a loop through the same authorization `POST /api/autonudge` uses, with source `app:<your app>` (async). Armed only when `error` is `None` |
+| `nudge_stop_reasons()` | dict | The `stopped_reason` values the Gateway writes on a loop it stopped (level 24): `stop_directive` (the session asked its own loop to stop), `session_start_failures` and `consecutive_failures` (the loop stood down after its cycles kept failing). Compare a loop's `stopped_reason` with these instead of copying the strings |
+| `arm_nudge(state, slot, *, message, idle_secs, max_cycles, stop_sentinel_path="", caller="", max_runtime_secs=None)` | `(loop, error, status)` | Arm a loop through the same authorization `POST /api/autonudge` uses, with source `app:<your app>` (async). Armed only when `error` is `None`. `max_runtime_secs` is 1 up to the owner's `monitoring.max_runtime_secs` ceiling, and the ceiling when left out, so the loop always ends; out of range is `(None, <reason>, 400)`. `max_cycles=0` sets no cycle cap; the runtime bound still holds. The arm commits only while *slot* is still the live slot under its key, in its mode and not closing, so a slot replaced or closed meanwhile gets no loop and you need no check of your own. Disabling your app stops the loop |
 
 A key is `<app>-<id>`, where *id* is 1 to 400 of `A-Z a-z 0-9 . _ -`, as for
 `ctx.turns`, and the whole key is at most 193 characters, the length the Gateway folds a
 long slot key to, so it is kept as spelled and its transcript file names fit; any other
-key raises `ValueError`. A slot is yours when it carries your
+key raises `ValueError`. A former built-in whose pin row carries a legacy key prefix
+(level 24) may also spell a key under
+that prefix, to reach the slots it opened there before this seam; `open` never creates a
+new slot under it (it raises `ChatSlotRefused`), so new slots take `<app>-<id>`. A slot is yours when it carries your
 app's name (the key prefix alone proves nothing: another app's name can extend
 yours), and every call that acts on a slot raises
 `ChatSlotRefused` (a `PermissionError`) for any other slot: a person's chat, a core
 session, another app's slot, or an unscoped chat someone opened under your key.
 `send`, `reserve`, `set_title`, `stop_turn` and `arm_nudge` also refuse a slot object
-that is not the live slot under its key, such as one kept after `archive`. A
+that is not the live slot under its key, such as one kept after `archive`. Each refusal
+of a level-24 call (an agent that runs as a Bot or cannot be checked, a legacy key, a slot
+or session that is not yours, the "Auto (decision model)" arm) is recorded once in the
+security event log, as the matching dashboard route records it. A
 turn runs under your app's name, recorded and admitted as the app's (actor `app`, as an
 app's own `/api/chat` send), so the operator's profile for your app applies to
 its tools, and through the same admission, approval and stop paths a typed message
@@ -2348,7 +3576,9 @@ is not lowercase letters, digits and `_` (at most 64) is recorded as
 ### Worker auto-approve (`ctx.auto_approve`)
 
 A bounded auto-approve grant on a worker slot your app owns, so an agent session you
-run with nobody watching does not stall on a tool-approval prompt. Present only when the
+run with nobody watching does not stall on a tool-approval prompt. The grant does not
+cover the browser tool's `js`, `cdp` and `http_get`: on an app's slot they always ask a
+person on their own card ([browser](../system-specs/modules/browser.md)). Present only when the
 manifest declares `permissions.workerAutoApprove: true`; `None` otherwise and on an older
 host, so feature-detect it:
 
@@ -2368,6 +3598,7 @@ else:
 | `release(name, slot=None)` | `bool` | End grant *name* and clear it from *slot*. Whether anything was live. |
 | `release_slot(slot)` | `bool` | Clear whatever grant your own *slot* carries. |
 | `scope(name)` | `str` | The grant's key, always inside your app's own namespace. |
+| `holds(slot, name)` | `bool` | Whether grant *name* is still live on your own *slot* (level 37; test for it with `getattr`). `False` once a person took the grant off the slot, your app was disabled, or the TTL or the 24h ceiling ran out, so a grant someone took away is not one you mint again. It only reads: nothing is granted, slid or recorded. |
 
 *name* is 1-128 letters, digits, `_`, `.` or `-` (first a letter or digit); a malformed
 name or TTL raises `ValueError`. The grant only skips the approval prompt: governance
@@ -2526,6 +3757,250 @@ source `app_context`. Do not read an `.app_secret` file in your app's folder: an
 version left it there, the Gateway never accepts it, and the first load of your hooks
 removes it. Both methods need `ctx.sdk_level >= 5`.
 
+The token reaches a Gateway route outside your namespace only through an entry your
+manifest declares, so declare the narrowest one. To add a document to the person's
+Knowledge Library, declare `=/api/knowledge/ingest` and post it as the multipart field
+`file`; the route checks its type, content and size and answers `429` while the import
+budget is spent. To save an artifact, declare `=/api/artifacts` and post it there; send
+the same `source_path` to save a new version of the artifact made from that file, and
+list with `?source_path=` to find it again. An artifact your token creates is recorded as
+your app's: the answer and the listing carry `"created_by_app": "<your app>"`. Delete
+one with `DELETE /api/apps/<name>/artifacts/<slug>` and your app token, with no
+`permissions.api` entry. The Gateway deletes it as the library does, and only when the
+artifact names your app: one the person made, another app's, one saved before the Gateway
+recorded the creating app, or one whose record it cannot read answers `404` `not_found`
+and is left alone, and every answer is audited. Skip a listed artifact without
+`created_by_app` set to your app rather than asking to delete it. An older Gateway answers
+no `created_by_app` and does not serve that path. The workflow routes refuse every app token,
+and every cron job or subagent an app owns, whatever the manifest declares; run the
+workflows your app ships through [`ctx.workflows`](#workflows-ctxworkflows) instead.
+
+#### Live-target routes
+
+Level 34. The Gateway runs from one checkout, and can be pointed at a worktree of any
+operator-owned Kiro Crew repository and restarted into it: the cutover. Three routes
+expose it, and only through exact entries (an entry that starts with `=`): a broader
+entry that matches the path admits your token past the scope check and is refused by the
+route all the same.
+
+- `GET /api/gateway/live-target`, declared as `=/api/gateway/live-target`, answers
+  `{ok, live, staged, staged_cancel_available, previous, live_verified}`: the checkout
+  the Gateway runs from, the one a cutover has staged for its next start, whether that
+  stage can be cancelled without a restart, the one-level undo target, and `false` in
+  `live_verified` when the Gateway cannot confirm the checkout it runs. Add `?fresh=1` to
+  skip the caches. Paths only.
+- `/api/gateway/live-target/removal-lease`, declared as
+  `=/api/gateway/live-target/removal-lease`, holds a cutover off while you remove a
+  worktree: `POST {path}` answers `{ok, granted, token}`, `PUT {token}` renews it
+  (`{ok, renewed}`; renew every 10 seconds, it lapses 30 seconds after the last), and
+  `DELETE {token}` releases it. `granted: false` is a normal answer: a cutover is in
+  flight or has committed, a restart of the Gateway is under way, or a start from that
+  checkout runs. A lease delays a cutover and a restart of the Gateway (`POST
+  /api/restart` answers `409 removal_in_progress` while one is live), and a `kirocrew
+  stop` or `kirocrew restart` that ends the Gateway itself (not a service manager's stop,
+  the desktop app's quit or its pinned `--expect-pid` stop); keep the token to yourself,
+  since it is what renews and releases the lease.
+- `ctx.checkout_start_reservation(path)`, level 57, in-process apps only, holds a checkout
+  against removal leases while a start from it runs in the Gateway (a preview instance
+  your in-process route brings up from a worktree, say): `async with
+  ctx.checkout_start_reservation(path) as reserved:` gives `reserved` `False` while a
+  removal lease names `path`, and otherwise keeps every new lease on it refused until the
+  block ends. It needs the same declared and approved `=/api/gateway/live-target/removal-lease`
+  entry as the lease route; without it `reserved` is `False`. `path` is a non-empty string
+  without NUL bytes, at most 4,096 characters. Start nothing when `reserved` is `False`.
+  A spawned backend has no such call: take a lease for its removals and serialize its own
+  starts against them.
+- `POST /api/gateway/live-target/cutover` is the cutover itself, with
+  `{path, dry_run?, expected_staged?, undo?}`. It is the machine owner's alone: your
+  page calls it with the person's session through a declared
+  `=/api/gateway/live-target/cutover`, and your app's token, a Shared Crew teammate and
+  every other caller are refused `403 owner_only`. The Gateway checks the target itself:
+  a worktree root its own `git worktree list` names for the repository the path belongs
+  to, a real directory the operator owns, holding the package. Show the person the full
+  path before they confirm: any operator-owned checkout's worktree can be a target. Refusals come back as `ok: false`
+  with a `code`; `dry_run` answers the `plan` without changing anything.
+
+A page that restarts the Gateway on its own (to apply a build, say) calls the restart
+Settings → About uses: declare `=/api/restart` and `POST /api/restart` with the person's
+session. It answers `{ok: true, status: "restarting"}` before it restarts, refuses your
+app's token whatever you declare, and admits the owner and a Shared Crew teammate, as it
+always has. It names no start identity; the dashboard reloads the tab once the Gateway is
+back. While a worktree removal holds a lease it answers `409` with `code:
+"removal_in_progress"` and restarts nothing; show your own words for that code and let
+the person try again once the removal finishes.
+
+### Verified download (`ctx.verified_download`)
+
+Level 20. One file your app installs from the internet (a compiler, an engine archive),
+fetched the way the Gateway fetches its own pinned downloads, into your app's own data
+directory. It needs no permission. Feature-detect it with
+`getattr(ctx, "verified_download", None)`. A spawned backend makes the same call through
+the [backend SDK](#backend-sdk-kiro_crewappsbackend_sdk)'s `verified_download`.
+
+```python
+import asyncio
+
+ENGINE_URL = "https://downloads.example.com/engine-1.4.2.tar.gz"
+ENGINE_SHA256 = "<the file's 64 hex characters>"
+ENGINE_SIZE = 18_403_112
+
+async def install_engine(ctx) -> str | None:
+    fetch = getattr(ctx, "verified_download", None)
+    if fetch is None:
+        return None  # an older host: refuse rather than fetch unverified
+    # The folder must already exist; create it off the event loop.
+    await asyncio.to_thread((ctx.data_dir / "vendor").mkdir, exist_ok=True)
+    try:
+        path = await asyncio.to_thread(
+            fetch, ENGINE_URL, "vendor/engine.tar.gz", sha256=ENGINE_SHA256, size=ENGINE_SIZE
+        )
+    except (ValueError, OSError):  # a refused argument, or nothing was installed
+        return None
+    return str(path)
+```
+
+`ctx.verified_download(url, dest, *, sha256, size)` downloads `url` to `dest` and returns
+the installed `Path`:
+
+- `sha256` (64 hex characters) and `size` (the exact length in bytes) are required.
+  Nothing appears at `dest` until the bytes match both; on a mismatch `dest` stays as it
+  was. The file is owner-only.
+- `dest` is a path relative to your data directory, and its folders must already exist
+  (the call creates none). A link or a junction anywhere on the way to it refuses the
+  download, and nothing is written. So does a folder that is moved, or turned into a
+  junction, while the download runs: the lock, the staging file and the installed file
+  must each be in the folder that was checked.
+- `url` must be `https`. The certificate is always verified, and a redirect is followed
+  only on the same host and port, with no option to allow another one. A GitHub release
+  or `/archive/` url redirects to another host, so use a url that serves the file itself,
+  such as the `codeload.github.com` tarball.
+- One download runs in a folder at a time. A second one into the same folder, from
+  anywhere, raises `VerifiedDownloadError` at once instead of running beside the first;
+  try it again once the first ends, or give each file its own folder.
+- No other file of yours is replaced or removed. The bytes go to a hidden staging file the
+  call creates itself (`.<random>.kc-dl`, so a `<name>.part` of yours is left alone), which
+  is gone when the call returns or raises. The folder keeps an empty `.kc-dl.lock` file,
+  the lock every download there takes; leave it in place.
+
+It raises `ValueError` or `TypeError` for a refused argument before anything is opened,
+and `VerifiedDownloadError` (an `OSError`, from `kiro_crew.apps.backend_sdk`) when nothing
+was installed; its message names hosts and local folders, never the url's path. It blocks
+for the whole transfer and raises `RuntimeError` when called on the event loop, so run it
+through `asyncio.to_thread`.
+
+### Sandboxed children (`ctx.start_sandboxed_child`)
+
+Level 29. A program your app keeps running while it reads the output, such as a build
+or an agent runner: started in the Gateway's sandbox under the Gateway's own resource
+limits, read a line at a time, and stopped with its whole process tree. Declare
+`permissions.sandboxedChildren` (the trust prompt names it); the declaration and your
+app's enable are checked on every start. Feature-detect it with
+`getattr(ctx, "start_sandboxed_child", None)`. A spawned backend makes the same call
+through the [backend SDK](#backend-sdk-kiro_crewappsbackend_sdk)'s
+`start_sandboxed_child`.
+
+```python
+async def build(ctx, worktree: str) -> int | None:
+    start = getattr(ctx, "start_sandboxed_child", None)
+    if start is None:
+        return None  # an older host: refuse rather than run it unsandboxed
+    child = await start(["make", "build"], cwd=worktree, merge_stderr=True, timeout=1800)
+    async for line in child:
+        ctx.logger.info("build: %s", line.text)
+    return await child.wait()
+```
+
+`await ctx.start_sandboxed_child(argv, **options)` returns a `SandboxedChild`:
+
+- `argv` is a list of strings. Its first item is a name looked up on the program's
+  `PATH`, or a path; a relative path (`./build.sh`) is taken from `cwd`, as
+  `run_sandboxed_async` takes it. `mode` is `"standard"` (the default) or `"strict"`; no
+  option lifts a mask. `extra_hidden_dirs` and `hide_data_home_secrets` hide more, as
+  for `run_sandboxed_async`. `env` is the environment the sandbox scrubs, and defaults to
+  `minimal_env()`, never your process's whole environment. `cwd` is the working folder.
+  `input` (bytes) is written to the program's input, which is then closed; without it
+  the input is empty.
+- The resource limits are the ones your app's own backend runs under; you choose none.
+- `await child.read_line()` returns the next `ChildLine` (`stream` is `"stdout"` or
+  `"stderr"`, `text` the line without its line break, `truncated` when it was longer
+  than `max_line_chars` and was cut), or `None` once the output has ended;
+  `async for line in child` reads them all. Every line is redacted as tool output is;
+  output that cannot be redacted is dropped and the program stopped (`stop_reason`
+  `"redaction_failed"`). `merge_stderr=True` sends stderr into stdout.
+- Up to `max_buffered_lines` lines wait for you; past that the program is held back
+  until you read, so read while it runs. Past `max_output_bytes` in all, it is stopped
+  (`stop_reason` `"output_limit"`). `max_line_chars` is at most 1,048,576,
+  `max_buffered_lines` at most 4,096 and their product at most 16,777,216;
+  `max_output_bytes` (64 MiB by default) at most 1 GiB.
+- `await child.wait()` returns the exit code once the program has exited and its output
+  has ended. `await child.stop()` ends its whole tree and returns the code, or `None`
+  when the tree did not confirm it was gone; on Linux every process in the program's
+  group gets SIGTERM, then SIGKILL after `stop_grace` seconds (5 by default, at most 30),
+  and on Windows the program's Job is terminated. `timeout` (seconds) stops it for you
+  (`stop_reason` `"timeout"`). `child.returncode` is `None` while it runs, and
+  `child.stop_reason` says why the handle ended it (`""` when it exited on its own).
+- When the program exits, whatever it left running is ended. When your app is disabled
+  or removed, or the process that started the program exits for any reason, the program
+  is ended too.
+- The handle has no process id, no signal, no listening port and no port forward. A
+  process the program moves out of its own process group with `setsid()` is not ended by
+  a stop, so do not rely on that.
+
+It raises `SandboxedChildRefused` (a `PermissionError`, from `kiro_crew.apps.backend_sdk`)
+when the manifest does not declare the grant (`reason` `"not_declared"`), the owner has
+not enabled your app (`"not_enabled"`), the grant cannot be read (`"grant_unreadable"`),
+or the host cannot stop a program's tree safely (`"unsupported_host"`: macOS, a Linux
+host that refuses `pidfd_open`, or a Windows host where no Job could hold it); each
+refusal is in the Security Event Log, and so is each start, by your app's name and
+never by the program, its arguments or its input. A host that cannot sandbox the program raises
+`SandboxUnavailableError`, and a refused argument `ValueError` or `TypeError`, before
+anything starts.
+
+### Appearance packs (`ctx.appearance_packs`)
+
+Level 21. The Gateway's own appearance-pack library (the art and sounds a crew or an avatar
+wears), over your app's own data directory: the same store and the same bundle and PetDex
+checks the dashboard's crew appearance library runs. It needs no permission. Feature-detect
+it with `getattr(ctx, "appearance_packs", None)`. Take it once, in your startup hook, and
+keep it: it holds the colour maps it read and the lock that keeps each recolour whole, and
+each hook is handed a new context.
+
+```python
+import asyncio
+
+packs = None  # module state the startup hook fills
+
+async def on_startup(ctx) -> None:
+    global packs
+    library = getattr(ctx, "appearance_packs", None)
+    if library is None:
+        ctx.health.mark_degraded("This Kiro Crew version has no appearance library")
+        return
+    await asyncio.to_thread(library.load)
+    packs = library
+
+async def list_packs() -> list[dict]:
+    return await asyncio.to_thread(packs.list_packs)
+```
+
+| Method | What it does |
+|---|---|
+| `load()` | Creates the packs folder, restores a pack an interrupted save left aside, and reads the saved colours. Call it once before the rest. |
+| `list_packs()` | Every pack's metadata (`id`, `name`, `author`, `description`, `type`, `format`, `recoloured`), the built-in pack first. A pack that cannot be read is skipped. |
+| `pack_detail(pack_id)` | One pack with its art inlined, or `None` when no pack has that id. |
+| `save_pack(pack_id, manifest, files)` | Creates or replaces a custom pack. `files` maps a file name to its content (text, or base64 for a sprite sheet). `False` for input the library refuses. |
+| `set_colour_map(pack_id, colours)` | Records a recolouring (`{"#from": "#to"}`). `False` when the input is unusable. |
+| `delete_pack(pack_id)` | Deletes a custom pack. `False` for the built-in pack or an id that names no pack. |
+| `export_bundle(pack_id)` | A portable JSON bundle of the pack as it is now, or `None`. |
+| `import_bundle(bundle)` | Installs a pack from a bundle: `{"ok": True, "id": ...}` or `{"ok": False, "error": ...}`. An id that is already taken is refused, never overwritten. |
+| `save_sprite_pack(pack_id, manifest, sprite_base64, filename="sprites.png")` | Saves a pack whose art is one sprite sheet. Same answer shape as `import_bundle`. |
+| `fetch_petdex_pet(user_input)` | Looks a pet up on PetDex by slug or link and returns its sprite sheet as base64 (`spriteBase64`), or `{"ok": False, "error": ...}`. It contacts only PetDex, over https, and writes nothing: save the answer with `save_sprite_pack`. |
+
+Every pack lives in `<data_dir>/appearances/`, and no method takes another directory. A
+refused input is answered, never raised; `set_colour_map` raises `OSError` when the
+colours cannot be written, and leaves the colours it had. Each method blocks on file or
+network I/O, so run it through `asyncio.to_thread`.
+
 ### App Kit seam level (`ctx.sdk_level`)
 
 An `int`, the App Kit seam level this host provides. Level 1 means the owner gate,
@@ -2566,30 +4041,143 @@ installed app's `credentialMasks` to the agent's file tools too and adds the man
 shared embedder's batch members (`ctx.embed.embed_batch`, see
 [Shared embedder](#shared-embedder-ctxembed)), and level 11
 adds the page's [`BrowserView`, `useBrowserView` and `useBrowserCoords`](#browser-view) and the
-dashboard's `appWebOriginStatus(name)`, and level 12 adds
+dashboard's `appWebOriginStatus(name)`, level 12 adds
 `permissions.kiroOperations` with its route and `ctx.kiro_call` ([Kiro calls](#kiro-calls)) and the dashboard's
-[`SessionChanges` and `DiffView`](#session-changes-and-diff-view), and level 13 adds
-[`useBrowserSites`](#browser-sites) and `/api/apps/<name>/browser-sites`; each level
-includes every level below it. Several seams share level 7, three share level 8, and
-level 10 is shared by the seams of the batch it opens, so an app that needs one
+[`SessionChanges` and `DiffView`](#session-changes-and-diff-view), level 13 adds
+[`useBrowserSites`](#browser-sites) and `/api/apps/<name>/browser-sites`, level 14
+adds the [backend SDK](#backend-sdk-kiro_crewappsbackend_sdk)'s `canonical_file_path`,
+its outbound URL check (`vet_public_url`, `UrlRejectedError` and
+`address_is_not_public`), its raster sniff (`sniff_raster_mime` and
+`RASTER_SNIFF_BYTES`) and its pinned path walk and copy (`pin_parent`,
+`copy_file_pinned` and their helpers), and level 15 adds `permissions.browserRecipes`
+with [`runRecipe`](#browser-recipes) and the marker protocol's `isStatusRow`, and level 18 adds the backend SDK's trusted tool
+lookups, host agent-template values, `address_covers_loopback` and `extra_hidden_dirs` on
+its spawns, level 20 adds the [verified download](#verified-download-ctxverified_download)
+(`ctx.verified_download` and the backend SDK's `verified_download`), level 21 adds a
+batch of backend SDK names, each by reference (the Windows sharing-violation retries,
+`restrict_to_owner`, `redact_local_paths`, `WINDOWS_DEVICE_STEMS`,
+`worktree_probe_failure_is_empty_scope`, `open_file_no_reparse`, `rename_noreplace` with
+`RENAME_NOREPLACE_AVAILABLE`, and `iter_fence_spans`) with `hide_data_home_secrets` on its
+spawns, [`ctx.appearance_packs`](#appearance-packs-ctxappearance_packs), and the
+[chat slots](#chat-slots-ctxchat_slots)' `open(..., project=, model=)`, an `archive` that
+keeps a slot whose cancelled turn still runs and a `send` that checks `sendId`, with the
+manifest's `ui.pages[].opensPathParam`, level 22 adds the backend SDK's owner-only and
+lock-file helpers, Node search, Python child argv, suspend-aware clock, git pack reaper,
+checkout filter refusal, sandbox tier reads, publish verdict, GitLab host list,
+pre-publish credential verdict, JSON sanitizer and context errors, with
+[`ctx.is_restricted_session`](#restricted-session-ctxis_restricted_session),
+[`ctx.refresh_agents`](#agent-refresh-ctxrefresh_agents) and
+[`ctx.skills_dir`](#skills-folder-ctxskills_dir), level 23 adds the `permissions.api`
+entry whose inner `*` part stands for one path segment (see the path matcher above), and
+level 24 extends the [chat slots](#chat-slots-ctxchat_slots) with
+`open(..., agent=, workspace=)`, `slots`, `status`, a former built-in's legacy slot keys,
+`set_model`, `revoke_trust`, `set_close_hooks` and `nudge_stop_reasons`, and level 25 adds
+`permissions.mcpInventory` with the [MCP inventory](#mcp-inventory-ctxmcp_inventory), and level 26 adds
+`on_behalf_of` on [`ctx.turns.run_oneshot`](#agent-turns-ctxturns),
+[`ctx.lifecycle.host_exec_granted`](#app-lifecycle-ctxlifecycle),
+[`ctx.data_home`](#data-home-ctxdata_home),
+[`ctx.model_list` and `ctx.agent_roster`](#model-list-and-agent-roster-ctxmodel_list-ctxagent_roster),
+[`ctx.entry_point_admission`](#plugin-admission-ctxentry_point_admission) and the backend
+SDK's `ui_language`, `normalize_ui_language_tag` and `is_model_picker_id`, and level 27 adds
+the backend SDK's `parent_dir_fd` on `atomic_write` with `pinned_parent_replace_supported`,
+`current_process_identity`, `pid_identity_alive` and `CronStoreUnreadable`, and
+`ctx.cron`'s `list_jobs_async` and `raise_if_store_unreadable`, and level 28 adds
+the backend SDK's `serve_mcp_tools` and `neutralizeAmbient` in your
+[agent MCP policy](#agent-mcp-policy-agent_mcp_policyjson), and level 29 adds
+the [sandboxed children](#sandboxed-children-ctxstart_sandboxed_child)
+(`ctx.start_sandboxed_child` and the backend SDK's `start_sandboxed_child`,
+`SandboxedChild` and `SandboxedChildRefused`, behind `permissions.sandboxedChildren`), and level 30 adds
+the chat slots' crew log (`append_log_entry` and `read_log`), and level 31 adds
+[`ctx.is_local_internal_caller`](#local-internal-caller-ctxis_local_internal_caller) and one
+JSON document from each of the `kirocrew pod` read verbs (`pod url --json` and
+`pod logs --json`, and the service unit and home in `pod status --json`), level 32 adds
+`permissions.githubCli` with the [GitHub CLI](#github-cli-ctxgithub_cli), level 33 adds
+the [AWS CLI](#aws-cli-ctxaws_cli) (`ctx.aws_cli`, behind `permissions.awsCli`), level
+34 adds the [live-target routes](#live-target-routes) under `/api/gateway/live-target`,
+level 35 adds `permissions.workflows` with your app's own
+[workflows](#workflows-ctxworkflows), and level 36 adds `permissions.members` with
+[Bots of your own](#bots-of-your-own-ctxmembers) (`ctx.members`), and level 37 adds the pause and revival of your own
+loops (`update` on the [chat slots'](#chat-slots-ctxchat_slots) `nudges()` view) and
+[`ctx.auto_approve.holds`](#worker-auto-approve-ctxauto_approve), and level 38 adds
+[`ctx.turns.pool`](#a-bounded-pool-of-tasks-ctxturnspool-level-38), and level 39 adds the
+[profile registry](#profile-registry-ctxaws_profiles) and the
+[artifact library](#artifact-library-ctxartifact_library) behind `permissions.hostData`, and level 40 adds
+[`ctx.chat_launch`](#chat-launch-ctxchat_launch), the pool's `keep_transcript` and
+`createChat`'s `resume`, and level 41 the [host exports](#host-exports-ctxhost_exports),
+and level 42 adds `ChatPanel`'s [`hide`](#native-chat-panel), and level 43 adds
+the pool's [tool allowlist and step and credit caps](#a-tasks-limits-level-43), and level 44 adds
+[unattended tasks](#unattended-tasks-level-44), and level 45 adds
+`ChatPanel`'s [`onStatus`](#native-chat-panel), and level 46 adds
+the backend SDK's `read_prefix_nofollow` and `vetted_executable`, and level 48 adds the backend SDK's
+`stricter_sandbox_mode`, and level 49 adds the checkout pin (`pin`, `checkout`) and build
+state (`build`) to `pod status --json` and the service unit and home to each `pod ls --json`
+row, and level 50 adds
+`permissions.slack` with [Slack](#slack-ctxslack) and the backend SDK's `AppSlackRefused`,
+`AppSlackUnavailable` and `AppSlackUnrecorded`, and level 52 adds
+the backend SDK's `provider_executable_candidates` and `apply_session_bus_address` and the
+model pick, withheld and retry fields of the [chat slots'](#chat-slots-ctxchat_slots) `status`, and level 53 adds
+`legacy` on the [chat slots'](#chat-slots-ctxchat_slots) `read_log`, and level 54 adds
+[`ctx.sealed_record`](#sealed-record-ctxsealed_record) with the backend SDK's
+`read_sealed_record` and `SealedRecordUnreadable`, and level 55 adds the backend SDK's
+pull-and-build reads (`locked_console_scripts`, `installed_package_origin`,
+`venv_not_mapped_to`, `dep_sync_module_path` and `edition_configured`), and level 56 adds
+`--expect-checkout` on `pod down`, and level 57 adds
+[`ctx.checkout_start_reservation`](#live-target-routes), and level 58 adds Slack's
+`link_thread`, and level 59 adds the manifest's
+[`ownerCeilings`](manifest-reference.md#owner-ceilings), a setting only the owner changes
+on your app's page, and level 60 adds the backend SDK's `is_sensitive_write_path` and
+`aws_executable`, and level 61 adds the backend SDK's names for the classes the
+[AWS CLI](#aws-cli-ctxaws_cli) and the artifact library raise, and level 62 adds the
+backend SDK's `copy_file_nofollow`, and level 63 adds `agent` on
+[`ctx.members.create`](#bots-of-your-own-ctxmembers), a Bot made on one of your own agents;
+each level
+includes every level below it. Several seams
+share level 7, three share level 8, level 10 is shared by the seams of the batch it
+opens, and levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60 and 61 by the backend SDK names of their batches, so an app that needs one
 feature-detects it, never the level alone. Read it
 with `getattr(ctx, "sdk_level", 0)`. When it is lower than your app needs, call
 `ctx.health.mark_degraded(...)` with the consequence and keep serving what you can.
 The dashboard exports the same number as `APP_SDK_LEVEL`.
 
+Level 16 adds the dashboard SDK's [`useKeepAlive`](#keep-alive). Level 19 adds the
+dashboard's [`FileTree`](#file-tree).
+
 ### Backend SDK (`kiro_crew.apps.backend_sdk`)
 
 The host controls your backend's own Python may call when no `ctx` seam fits: a
-sensitive-path check, a no-follow read, an atomic write, outbound redaction, an audit
-row, a sandboxed child process and the cross-platform process and lock helpers. Each
-name calls the control the Gateway itself enforces, so a check tightened in a later
-release reaches your app with the upgrade. Use these instead of a private `kiro_crew`
-name: a private name moves between releases, and these do not.
+sensitive-path check, the file path gate, a no-follow read, an atomic write, an
+owner-only file, folder or database, outbound redaction, a credential or exfiltration-URL
+check on text you hold, an audit row, a sandboxed child process with its environment,
+hidden paths, output cap and git hook overrides, the sandbox tier the agent runs under,
+the cross-platform process, clock and lock helpers, the Windows sharing-violation
+retries and an owner-only lockdown, the trusted location of a host tool, the
+public-address check for a URL your backend fetches, a publish verdict, a verified
+download, a media-type sniff, a descriptor-pinned path walk and copy with a no-reparse
+open and a no-replace rename, a local-path redaction for an error body, a fenced-code
+scan, the exceptions `ctx.job`, `ctx.spawn`, `ctx.aws_cli` and `ctx.artifact_library` raise, the stdio server for your
+app's own MCP tools, a read of your app's sealed record, and the venv checks a pull and
+rebuild of a Kiro Crew checkout asks. Each name calls the control the
+Gateway itself enforces, so a check tightened in a later release reaches your app with
+the upgrade. Use these instead of a private `kiro_crew` name: a private name moves
+between releases, and these do not.
 
 It works the same in a hooks backend (in the Gateway process) and in an `entryPoint`
 backend the Gateway spawns on its own interpreter. A backend on its own venv
-interpreter cannot import it. Feature-detect it, and keep your own refusal when it is
-absent or older than level 7:
+interpreter cannot import it. From level 21 a spawned backend does not boot the
+platform itself: the spawn, git hook, `scrub_outbound` and `audit_log` names resolve
+the edition's policy on their first call. On an edition host other than the open-source
+one they resolve it again on the first call after one of its files changed; that call
+blocks. On the open-source edition, a spawned backend whose Gateway's ceiling comes from
+central policy distribution takes its policy from the Gateway's cache and reloads it the
+same way. Any other spawned backend on the open-source edition, or one that boots the
+platform itself, keeps its first ceiling until it restarts. So does a backend started
+while its Gateway had no central ceiling: restart the app once the Gateway's ceiling
+comes from the central source again. The names raise `PlatformCompositionError` when
+the host's edition cannot be composed on their first call, so refuse the action when one
+does; a later rebuild that fails keeps the policy already in force. On an older
+Gateway, an edition host other than the open-source one raises that error from those
+names unless your backend booted the platform first. Feature-detect the package, and
+keep your own refusal when it is absent or older than level 7:
 
 ```python
 import importlib
@@ -2608,27 +4196,165 @@ def read_attachment(path: str, root: str) -> bytes | None:
     return sdk.read_bytes_nofollow(path, within_root=root, max_bytes=5_000_000)
 ```
 
+A name added after level 7 is feature-detected by name as well, since the level alone
+does not say which batch member a host has: `getattr(sdk, "copy_file_pinned", None)`
+is `None` on a Gateway older than level 14. Keep your own refusal when it is. A keyword
+added later, such as `max_output_bytes` (level 17), `extra_hidden_dirs` (level 18),
+`hide_data_home_secrets` (level 21) or `parent_dir_fd` on `atomic_write` (level 27), is
+detected by the level: pass it only when `sdk.SDK_LEVEL` is at least that level, since an
+older name raises `TypeError` for it.
+
+To copy a whole file a person named into a private file, `copy_file_nofollow(path,
+dest_dir)` (level 62) makes every check below for you, on Windows too. To copy it to a
+name of your choosing, refuse when `supports_pinned_walk()` is
+`False`, resolve the path once (`os.path.realpath`), check it with
+`is_sensitive_path`, then pin its directory and copy through it:
+
+```python
+import os
+
+def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
+    """Copy *path* into *into_dir*, a directory this request just created."""
+    if not sdk.supports_pinned_walk() or sdk.is_reparse_point(path):
+        return None  # no race-free open here, or a link at the name: refuse
+    real = os.path.realpath(path)
+    if sdk.is_sensitive_path(real):
+        return None
+    dst = os.path.join(into_dir, "copy" + os.path.splitext(real)[1])
+    try:
+        judged = os.stat(real)
+        dir_fd = sdk.pin_parent(os.path.dirname(real), what="import source")
+    except (sdk.PinnedPathRefusal, OSError):
+        return None
+    try:
+        copied = sdk.copy_file_pinned(
+            real,
+            dst,
+            dir_fd=dir_fd,
+            name=os.path.basename(real),
+            force_mode=0o600,
+            max_bytes=max_bytes,
+            expected_src_ident=(judged.st_dev, judged.st_ino),
+        )
+    except OSError:
+        return None
+    finally:
+        os.close(dir_fd)
+    return dst if copied else None
+```
+
 | Name | What it does |
 |---|---|
 | `is_sensitive_path(path)` | `True` when `path` is inside a location the Gateway never reads or writes (credential homes, its own policy files). Refuse on `True`. |
 | `contains_sensitive_path(directory)` | `True` when such a location lies under `directory`. Check it before a bulk operation rooted there (`git add -A`, an archive, a recursive copy). |
-| `read_bytes_nofollow(path, *, within_root=None, max_bytes=None, within_root_is_canonical=False)` | The file's bytes, or `None` when refused: a link at the last component, a hardlinked or non-regular file, a sensitive path, or a file whose opened descriptor resolves outside `within_root`. Raises `FileTooLargeError` past `max_bytes`. |
-| `atomic_write(path, content, *, fsync=False, mode=None, newline=None, restrict_to_owner=False)` | Writes through a temp file and one rename, so a reader never sees a torn file. `restrict_to_owner=True` makes the file owner-only on every platform. |
+| `is_sensitive_write_path(path)` | Level 60. `True` when `path` must not be written: every location `is_sensitive_path` refuses, plus the Gateway's runtime config files, which stay readable but are never written by tooling (its `config.json` among them). Ask it before you create or overwrite a file whose path someone else named, and refuse the write on `True`. |
+| `WINDOWS_DEVICE_STEMS` | Level 21. The lowercase names Windows reserves for devices (`con`, `prn`, `aux`, `nul`, `com1` to `com9`, `lpt1` to `lpt9`), as a `frozenset`. A file or folder whose lowercased stem is one of them cannot be created on Windows, so refuse such a name. |
+| `DENIED_ROOT_PARTS` | Level 17. The credential directory names (`.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker` today) the Gateway refuses as a component at any depth of a folder a person picks, as a `frozenset`. Check it on top of `is_sensitive_path`, which anchors these under the home directory, never instead of it. |
+| `read_bytes_nofollow(path, *, within_root=None, max_bytes=None, within_root_is_canonical=False)` | The file's bytes, or `None` when refused. The path is resolved once, every link followed, and its real target is what is judged and read: a sensitive target, a link swapped in at the last component after that check, a hardlinked or non-regular file, or a file whose opened descriptor resolves outside `within_root` is refused. Raises `FileTooLargeError` past `max_bytes`. |
+| `read_prefix_nofollow(path, n, *, within_root=None, within_root_is_canonical=False)` | Level 46. The first `n` bytes of the file, or `None` when refused, for the same reasons as `read_bytes_nofollow`: a sensitive real target, a link swapped in at the last component after the check, a hardlinked or non-regular file, or a file whose opened descriptor resolves outside `within_root`. A longer file is cut at `n` instead of raising `FileTooLargeError`, so it previews a file of any size; read `cap + 1` bytes to learn whether it was cut. A hardlinked file is refused whatever its length. `n` is an `int` of at least 0. Look it up with `getattr(sdk, "read_prefix_nofollow", None)` and refuse the preview when it is `None`. |
+| `copy_file_nofollow(path, dest_dir)` | Level 62. Copies the file into a new owner-only file in `dest_dir` and returns its path, or `None` when refused, for the same reasons as `read_bytes_nofollow`: a link is followed and its real target is what is judged and copied, and the sensitive-path check is made on the opened file's own path, so a folder swapped for a link after that check cannot redirect it to a sensitive file. For media a library or a child process must read by name: nothing caps the size, the copy keeps the extension of the file opened, and the original is never opened again. It works on Windows too. Point `dest_dir` at a folder you own, delete the copy when done, and call it off the event loop. |
+| `canonical_file_path(path)` | Level 14. The canonical path of `path`, every link followed, or `None` when the Gateway's file path gate refuses it: an empty path, a Windows UNC path outside the trusted roots, a Windows link the Gateway refuses, or a path whose real target is sensitive. It judges the name, not the file, so read the bytes with `read_bytes_nofollow` or through a descriptor you opened and checked, never a plain `open()` of the answer. It blocks: call it off the event loop. A host below level 14 has the package without this name, so look it up with `getattr(sdk, "canonical_file_path", None)` and refuse the path when it is `None`. |
+| `atomic_write(path, content, *, fsync=False, mode=None, newline=None, restrict_to_owner=False, parent_dir_fd=None)` | Writes through a temp file and one rename, so a reader never sees a torn file. `restrict_to_owner=True` makes the file owner-only on every platform. `parent_dir_fd` (level 27) is a descriptor for `path`'s folder you pinned (`pin_parent`): the temp file is created and renamed relative to it, so a folder swapped in at the name after your check cannot redirect the write. Where `pinned_parent_replace_supported()` is `False`, or with `restrict_to_owner`, it raises `ValueError` instead of writing unpinned. |
 | `ensure_owner_only_dir(path)` | `mkdir -p`, owner-only (`0700`) inside the data home and a plain `mkdir -p` elsewhere. |
+| `restrict_to_owner(path)` | Level 21. Makes an existing file owner-only: `chmod 0600` on POSIX, an owner-only access list without inheritance on Windows. Raises `OSError` when that cannot be applied (on Windows, before anything is changed). For a new file, use `atomic_write(..., restrict_to_owner=True)`. On Windows a network path can block, so call it off the event loop. |
+| `read_bytes_with_retry(path, *, max_bytes=None)` | Level 21. `Path.read_bytes()` that retries the Windows window where another program holds the file open for writing (`PermissionError`), off the event loop only. Any other error, `FileNotFoundError` included, is raised at once. At most `max_bytes` bytes are read, so pass your cap plus one and refuse a longer answer. It is a plain read of your own file and asks no gate: read a path a person named with `read_bytes_nofollow`. |
+| `replace_with_retry(src, dst)`, `rename_with_retry(src, dst)` | Level 21. `os.replace` and `os.rename` with the same Windows retry, for a rename you stage yourself (`atomic_write` already uses it). On POSIX they are the plain calls. `rename_with_retry` keeps `os.rename`'s rules: Windows refuses an existing `dst` with `FileExistsError`, which is never retried, and POSIX replaces it, so use `rename_noreplace` when a move must never replace. |
+| `mkdirs_owner_only(path)` | Level 22. `mkdir -p` where every directory it creates is owner-only (`0700`), wherever it is; an existing directory is left as it is. A plain `mkdir -p` on Windows. |
+| `owner_only_opener_for(path)` | Level 22. An `opener` for `open(path, "a", opener=...)` that creates the file owner-only (`0600`) and refuses a link at the name, when `path` is inside the data home; `None` (a plain `open`) anywhere else. |
+| `prepare_owner_only_sqlite(db_path)` | Level 22. Call it right before a write-capable `sqlite3.connect`: a missing database is created empty and owner-only, so SQLite's `-wal`, `-shm` and `-journal` files are owner-only too. Never raises; a no-op on Windows. Do not call it for a read-only open, since it creates the file. |
+| `read_json_or(path, default, *, logger, what=None)` | Level 22. The parsed JSON of a small file, or `default` when it is absent or malformed. Any other read error also answers `default` and logs one warning on your `logger`, naming the error class and `what`, never the path or the content. |
+| `supports_pinned_walk()` | Level 14. `True` when this platform can open a path relative to a directory descriptor without following a link. `False` on Windows: refuse a path the person named rather than open it by name. |
+| `is_reparse_point(path)` | Level 14. `True` when `path` itself is a symlink or, on Windows, any reparse point (wider than `is_link_or_junction` there). A cheap first refusal at the name, not the guard. |
+| `pin_parent(resolved_parent, *, what)` | Level 14. An open descriptor for an already-resolved directory, walked one component at a time without following a link. Raises `PinnedPathRefusal` for a component that is a link or not a directory. Close the descriptor yourself. Only when `supports_pinned_walk()` is `True`. |
+| `copy_file_pinned(src, dst, *, dir_fd=None, name=None, force_mode=None, max_bytes=None, expected_src_ident=None, on_skip=None, on_created=None)` | Level 14. Copies one file from a descriptor judged before a byte is read, opened through `dir_fd` + `name` when given. `True` when copied; `False` when refused, with `on_skip(reason, src)` told `"symlink"`, `"not_regular"` (a hardlinked or non-regular file), `"identity_changed"` (not the inode `expected_src_ident` names, or a file renamed over on every open) or `"too_large"` (over `max_bytes`, checked before and while copying). `dst` is created exclusively and never overwritten (`FileExistsError`), so put it in a directory you just created. `on_created` gets the copy's `fstat`. Other `OSError`s propagate. It does not check sensitive paths: call `is_sensitive_path` first. |
+| `fd_real_path(fd)` | Level 14. Where an open descriptor really is, from the kernel, or `None` when that cannot be read. Treat `None` as a refusal. |
+| `PinnedPathRefusal` | Level 14. Raised by `pin_parent`. It subclasses `Exception`, not `OSError`. |
+| `open_file_no_reparse(path, *, nonblocking=False)` | Level 21. A read-only descriptor for a regular file, refusing a link at its final name in the open itself (`O_NOFOLLOW` on POSIX; on Windows the link itself is opened and refused), with `OSError` (`ELOOP`). `nonblocking=True` adds `O_NONBLOCK` on POSIX, so you can refuse a FIFO with `fstat` before a read waits. It holds no policy: ask `is_sensitive_path` first. Close it with `os.close`. |
+| `rename_noreplace(src, dst, *, src_dir_fd, dst_dir_fd)`, `RENAME_NOREPLACE_AVAILABLE` | Level 21. Renames `src` to `dst`, both relative to directory descriptors you opened (from `pin_parent`, say), and never replaces an existing `dst` (`FileExistsError`). Where the host or filesystem cannot do that atomically it raises `NotImplementedError`; `RENAME_NOREPLACE_AVAILABLE` is `False` on such a host (always on Windows). Never fall back to checking for `dst` and then renaming. |
 | `scrub_outbound(text)` | The same pass as [`ctx.scrub.outbound`](#content-scrubbing-ctxscrub), with the same rules: send only `.text`, and do not send when it raises. |
-| `audit_log(app_name=None)` | The same writer as [`ctx.audit`](#audit-events-ctxaudit). Without a name it uses `KIROCREW_APP_NAME`, which a spawned backend always has; with neither it raises `LookupError`. `record(...)` never raises. |
+| `redact_local_paths(text)` | Level 21. `(redacted, notes)`: `text` with every absolute host path (`/home/...`, `C:\...`, a UNC share) replaced by `[redacted-path]`, the pass the Gateway runs on an error before it reaches a browser. Each note counts one path's length and quotes none of it. It removes paths, not credentials, so text you send off the machine still goes through `scrub_outbound`. |
+| `iter_fence_spans(text)` | Level 21. The `(start, end)` character spans of `text` inside fenced code blocks, delimiter lines included; a fence left open runs to the end. The Gateway's own fence rule, so you need no copy of it. |
+| `iter_credential_matches(text)` | Level 17. Each credential-shaped run in `text`, as `re.Match` objects on `text`, from the Gateway's own credential scan; `any(iter_credential_matches(text))` is the yes-or-no answer. It matches more than redaction masks (an AWS access key ID, say), so use it to refuse serving or uploading content, and `scrub_outbound` for text you send. |
+| `CREDENTIAL_PLACEHOLDER` | Level 17. The text the Gateway writes where it removed a credential (`"[REDACTED: credential]"` today). Write it where your app removes a credential itself, so the two read the same. |
+| `contains_exfiltration_url(text)` | Level 17. `True` when a URL in `text` looks like it carries data out by the Gateway's rules (a long, encoded or random-looking query, or a credential in the URL), whatever its host. Only the answer is given, never which URL. It raises when the Gateway's policy cannot be read: refuse the text then. |
+| `contains_credential_finding(text)` | Level 22. `True` when the Gateway's pre-publish scan finds a credential in `text` that no override clears: the check its own deploy blocks on. It catches more than `iter_credential_matches` (a private-key header, vendor API key shapes, a base64-encoded AWS key id), so use it before you publish or share content. Only the answer is given, never what matched. |
+| `sanitize_json_values(value)` | Level 22. A copy of decoded JSON with every string, keys included, through the Gateway's hidden-character sanitizer. An escape such as `\u200b` only becomes a hidden character after `json.loads`, so pass a body a caller sent through this before you act on it. |
+| `audit_log(app_name=None)` | The same writer as [`ctx.audit`](#audit-events-ctxaudit). Without a name it uses `KIROCREW_APP_NAME`, which a spawned backend always has; with neither it raises `LookupError`. `record(...)` never raises. Its `record_or_raise(...)` (level 17) writes only when the name is the one the Gateway set (no `app_name`, or the same as `KIROCREW_APP_NAME`) and raises `LookupError` otherwise. |
 | `run_sandboxed(argv, *, mode="standard", env=None, strip_python_env=False, **run_kwargs)` | Runs `argv` to completion in the Gateway's OS sandbox, with its resource limits and a scrubbed environment, and returns a `subprocess.CompletedProcess`. `run_kwargs` are the `subprocess.run` keywords that shape stdio, the working directory and the result (`input`, `capture_output`, `timeout`, `check`, `cwd`, `stdin`, `stdout`, `stderr`, `text`, `encoding`, `errors`, `universal_newlines`, `bufsize`); any other keyword raises `TypeError` and starts nothing. Past `timeout` the child is killed (its whole tree on Windows), but a POSIX descendant that outlives it is not: use `run_sandboxed_async` for a child that leaves work running in the background. `mode` is `"standard"` or `"strict"`; anything else raises `ValueError`. Raises `SandboxUnavailableError` when the host cannot sandbox the child, and then no child starts. |
-| `run_sandboxed_async(argv, *, mode="standard", env=None, strip_python_env=False, input=None, timeout=None, cwd=None)` | The same for an event loop, with stdout and stderr captured as bytes. The child starts in its own process group, so past `timeout`, or on a cancel, the child and its descendants are killed, a descendant that outlived the child included (one that called `setsid()` is outside the group), and `subprocess.TimeoutExpired` (or the cancel) is raised. |
+| `run_sandboxed_async(argv, *, mode="standard", env=None, strip_python_env=False, input=None, timeout=None, cwd=None, max_output_bytes=None)` | The same for an event loop, with stdout and stderr captured as bytes. The child starts in its own process group, so past `timeout`, or on a cancel, the child and its descendants are killed, a descendant that outlived the child included (one that called `setsid()` is outside the group), and `subprocess.TimeoutExpired` (or the cancel) is raised. `max_output_bytes` (level 17) keeps at most that many bytes of each of stdout and stderr: once either passes it, the child is stopped the same way and `OutputLimitExceeded` is raised. While a capped run stops, on any of those exits, what is still written to its pipes (by a descendant that left the group, say) is read in bounded chunks and dropped, so the run keeps no more than the cap. It must be a positive `int` (anything else raises `ValueError` and starts nothing); `None` keeps everything. |
+| `OutputLimitExceeded` | Level 17. Raised by `run_sandboxed_async` past `max_output_bytes`, after the child was stopped. A `subprocess.SubprocessError` with `limit`, and `stdout` and `stderr` holding what was kept. |
+| `minimal_env(**extra)` | Level 17. Your process's environment cut to location hints (`PATH`, `HOME`, the locale, temp and per-user directories, the SSH agent socket and a few tool homes), plus `extra`: the base environment the Gateway gives its own install and build children, without API keys, tokens or cloud credentials. Pass it as `env` to `run_sandboxed`. |
+| `git_hook_disable_args(cwd, *, mode="standard", env=None)`, `git_hook_disable_args_async(...)` | Level 17. The `-c hook.<name>.enabled=false` entries for every hook a repository defines in its config (git 2.54 and later run these, and `core.hooksPath` does not stop them), its initialized submodules' included, then the pins that stop submodule recursion. Put them before the subcommand of a git you run with `run_sandboxed` at the same `mode` and `env`. The names are listed by a git that runs in the sandbox at that `mode`. Raises `GitHookScanError` when they cannot be listed safely and `SandboxUnavailableError` when the host cannot sandbox the listing: refuse the git call on either. The sync form blocks, so call it off the event loop. |
+| `GitHookScanError` | Level 17. Raised by the two above. `git_stderr` is the listing git's own stderr when it ran and refused, else `None`. |
+| `worktree_probe_failure_is_empty_scope(gitdir, base)` | Level 21. After a `git config --worktree ...` probe FAILED, whether it only met the empty worktree scope: `True` only when `config.worktree` is absent under `gitdir`, the raw, unstripped output of `git rev-parse --absolute-git-dir` (or `""` when that failed; `base` anchors a relative one). Anything else answers `False`, so keep your refusal. Run the probe first and ask this after, never the other way round. It runs one `lstat`: call it off the event loop. |
 | `sandboxed_argv(...)`, `sandboxed_argv_async(...)` | Only the preparation, `(argv, env, cleanup)`, for a child whose output you stream yourself. Run that argv with that env, and delete `cleanup`, when it is not `None`, after the child exits. |
+| `configured_sandbox_mode()` | Level 22. The sandbox tier the operator set for the agent (`agent.sandbox`: `"auto"`, `"standard"`, `"cc"`, `"strict"` or `"off"`), with the Gateway's safe fallback when the config cannot be read. It reads the config, so call it off the event loop. |
+| `stricter_sandbox_mode(mode, floor)` | Level 48. The stricter of the tier `mode` and the tier `floor`, by the Gateway's own name for it: `mode` raised to `floor` when it is looser, in the Gateway's strictness order (`off`, `standard`, `cc`, `strict`), so a tier added there is ordered for you too. A `mode` the order does not know is raised to `floor`, `auto` reads as `standard`, and on a build that cannot run `off` an `off` reads as the shipped tier. The answer can be a tier the spawn names do not take: they take `standard` and `strict`, and `cc` lies between them, so run your child at `strict` for any answer stricter than `standard`. `floor` is a tier of that order or `auto`; anything else raises `ValueError`, and a non-`str` argument `TypeError`. To run a child at least as strictly as the agent, ask `stricter_sandbox_mode(effective_sandbox_mode(configured_sandbox_mode()), "standard")` and spawn at `standard` when that is the answer and at `strict` otherwise. It reads nothing and starts nothing. |
+| `effective_sandbox_mode(mode)` | Level 22. The tier the Gateway really applies for `mode` on this host: `mode` raised to the governed minimum when there is one. Ask it when a refusal of yours depends on whether the agent is sandboxed, as `effective_sandbox_mode(configured_sandbox_mode())`. It raises when the policy of a governed host cannot be read: refuse then. Call it off the event loop. |
+| `extra_hidden_dirs=[...]` on `run_sandboxed`, `run_sandboxed_async`, `sandboxed_argv` and `sandboxed_argv_async` | Level 18. More files and folders to hide from the child, on top of everything the sandbox mode already hides; nothing the mode hides can be shown by it. A relative path is resolved against your process's working directory. A path that is, holds or sits in one of the Gateway's policy files or the other data-home files sandboxed code must read (`security_policy.json`, `profiles`, the data home itself) raises `ValueError`, because hiding a policy file switches it off rather than protecting it. When the host cannot apply the paths to this child (no sandbox, or your backend is itself already sandboxed) it raises `SandboxUnavailableError`. On every refusal nothing starts. |
+| `hide_data_home_secrets=True` on `run_sandboxed`, `run_sandboxed_async`, `sandboxed_argv` and `sandboxed_argv_async` | Level 21. Hides the Gateway's own secrets from the child: every path on the list the Gateway's file tools refuse to read or write (the credential folders such as `~/.aws` and `~/.ssh`, and the data home's secret files such as `.env`, `.local_secret` and `sel_hmac.key`), at the data home's default location and where it actually is, and every other data-home file sandboxed code reads, the ones holding a token among them. Only the four policy files (`security_policy.json`, `profiles`, `admission_policy.json`, `computer_use.json`) stay readable to the child, and are never writable. The list is the Gateway's, read when you spawn, so a path it adds later is hidden too. It only hides, and goes with `extra_hidden_dirs`. Pass a `bool`; anything else raises `TypeError`. When the host cannot apply the paths to this child it raises `SandboxUnavailableError`, as for `extra_hidden_dirs`. Use it for a child that reads files it did not choose, such as a compiler running a document from anywhere. |
 | `kill_and_reap(proc, *, timeout=None)` | A coroutine. Kills a child and its descendants and waits for it, for a `communicate()` you abandoned on a timeout or a cancel. On POSIX the descendants are reached through the child's own process group, so start it with `start_new_session=True`; a descendant that outlives an already-reaped child is not reached. `run_sandboxed_async` covers that case itself. |
 | `is_link_or_junction(path)`, `first_linked_ancestor(path)` | A symlink (or Windows junction) at `path`, or the first linked ancestor above it. |
 | `rmtree_force(path)` | Removes a tree, read-only files included; `True` when it is gone. Never raises. |
 | `file_lock(fd, *, exclusive=True, required=False, wait=True, timeout=None)` | An advisory lock for a `with` block. It raises rather than run the block unlocked, so call it from a worker thread when it may wait. |
+| `open_lock_file(path, *, create=True)` | Level 22. A `with` block that yields a lock file's descriptor for `file_lock`, opened read-write and never truncated, and closes it after. A missing file is created owner-only; with `create=False` an absent one raises `FileNotFoundError`. The folder must exist. |
+| `open_create_or_existing(path, flags, mode=0o600, *, dir_fd=None)` | Level 22. Opens `path`, creating it when absent, so two processes that race to create it both get the same file. `flags` carries everything but the create bits. Returns the raw descriptor; close it yourself. |
+| `stat_owned_by_current_user(st)` | Level 22. `True` when the `os.stat_result` you hold (an `fstat` of an open descriptor) is owned by your process's user. Always `True` on Windows, which reports no owner there. |
 | `IS_WINDOWS`, `IS_MACOS`, `IS_LINUX`, `IS_POSIX` | The platform flags. |
+| `awake_now()` | Level 22. Now, in seconds, on a clock that stands still while the computer sleeps (`time.monotonic` counts the sleep on Windows). Measure a heartbeat gap on it, so a laptop that slept does not look like a stalled job. Only the difference between two readings means anything. |
+| `address_covers_loopback(address)` | Level 18. `True` when a listener bound to `address` answers a connect to `127.0.0.1`: `127.0.0.1` (also in its `::ffff:` spelling) and the wildcards `0.0.0.0`, `*` and `::`. `::1` answers `False`. It only reads the string you pass. |
+| `trusted_git_bin()` | Level 18. The `git` the Gateway itself runs, found only in the fixed system directories (and Git for Windows' install folders), never through `PATH`, or `None`. Treat `None` as "do not run git"; never fall back to a bare `"git"`. |
+| `trusted_system_bin(name)` | Level 18. `name` found only in the fixed system directories, never through `PATH`, or `None` (unavailable). For system tools such as `lsof` or `osascript`. |
+| `vetted_executable(path)` | Level 46. `None` when the Gateway would refuse to run the executable at `path`, the check its own file search runs on the `rg` it found: a path that is not absolute, missing, not a regular executable file, inside the project checkout or workspace the agent writes, or owned by another account or writable by every account (the file or a folder above it); a Gateway running as root on POSIX; or anything the operator's strict provider-binary mode refuses. In a spawned backend the check reads the Gateway's own strict mode and workspace, which it is started with; a process the Gateway started that was not told the mode gets the strict rule. In a backend inside the Linux sandbox, which maps only the Gateway's own account, root's files read as another account's, so it answers `None` for every path there. Otherwise the path the Gateway would launch the same file by. It only refuses: it searches no `PATH` (pass what `shutil.which` found), starts nothing, and has no option that relaxes the check, so run what it accepts through `run_sandboxed` as any child. It blocks: call it off the event loop. On a host without it (`getattr(sdk, "vetted_executable", None)` is `None`), do not run the binary. |
+| `provider_executable_candidates(executable)` | Level 52. The absolute paths to try for a provider CLI such as `glab` or `az`, in the order the Gateway tries them for its own: the well-known install paths first (on POSIX listed whether or not a file is there), then each `PATH` folder that holds the name, and no `PATH` folder when the operator's strict provider-binary mode is on. It only lists: pass each path to `vetted_executable` and run the first it accepts, as the Gateway does. A name that is empty or holds a `/` or `\` lists nothing; a name that is not a `str` raises `TypeError`. It stats folders: call it off the event loop. Run `gh` through [`ctx.github_cli`](#github-cli-ctxgithub_cli) instead, which runs it for you with the person's login. |
+| `apply_session_bus_address(env)` | Level 52. Sets `DBUS_SESSION_BUS_ADDRESS` on the environment `env` you built for a provider CLI (`minimal_env` plus the CLI's own variables) the way the Gateway sets it on its own: the user's bus socket when there is one, otherwise the inert `disabled:` address, so the CLI never starts a bus and keyring daemon of its own that outlive it; on Windows the variable is removed. A value already in `env` is replaced. `env` is changed in place and returned; one that is not a `dict` raises `TypeError`. Call it right before the spawn. |
+| `aws_executable()` | Level 60. The absolute path of the `aws` CLI the Gateway's own `aws` spawns run (your `PATH` first, then the usual install folders, where a copy only those folders find must pass the Gateway's provenance check), or `None` when there is none it would run: treat `None` as "not installed" and never fall back to a bare `"aws"`. It runs nothing. |
+| `uv_executable()` | Level 18. The absolute path of a usable `uv` (the copy installed with Kiro Crew first, then an absolute `PATH` hit), or `None`: the `uv` the Gateway puts in an agent template's `{UV_BIN}`. |
+| `nvm_version_bin_dirs()` | Level 18. Every existing nvm Node version `bin` folder, newest first, from `~/.nvm` and the XDG config folder, as a tuple. |
+| `node_bin_dirs()` | Level 22. Every folder that holds a Node the Gateway would use, best first, as a tuple: the operator's override, the folder the Gateway's own Node setup recorded, then the newest version under each version manager. It searches the disk once per process, so call it off the event loop. |
+| `find_node_tool(name, base_path=None)` | Level 22. The absolute path of `node`, `npm` or `npx` from those folders, then `base_path` (your `PATH` when `None`), or `None` when Node is not installed. Absolute, since on Windows `npm` is `npm.CMD`, which cannot be started by its bare name. |
+| `isolated_python_argv(*args, executable=None, force_isolation=False)` | Level 22. The argv for a Python child of the Gateway's own interpreter, with `-s` so a package in the user's site folder cannot shadow an import, such as `isolated_python_argv("-m", "pip", "install", ...)`; run the list yourself. An argv that already has `-s` or `-I` is kept. Pass `force_isolation=True` only when the child finds its imports through `PYTHONPATH` or a script path. It starts nothing. |
+| `reap_stale_tmp_packs(clone)` | Level 22. Removes git's orphaned `tmp_pack_*` files, left by a fetch that was killed, from the object store of a clone you own, once they are older than the Gateway's own threshold. Call it after a fetch that runs on a timer. Never raises; returns the paths it removed. |
+| `checkout_filter_reason(repo)` | Level 22. The Gateway's own check before it creates a worktree: the name of a content filter driver (`filter.<name>.process`, `.smudge` or `.clean`) the repository's own config defines, which a checkout would run, or `"unreadable git config"` when that config cannot be read, or `""` when there is none. Refuse a `git worktree add` or `git checkout` on any answer but `""`. Its git runs through the Gateway's sandbox at the strict tier, and it takes no git binary. On a host with no sandbox backend it goes the way the Gateway's own check does: its git runs unsandboxed when `agent.sandbox_allow_unsandboxed_exec` allows it, and only when that is off or `config.json` is absent does it raise `SandboxUnavailableError`, with no git run. It blocks, so call it off the event loop. |
+| `locked_console_scripts(target_py)` | Level 55. For a Kiro Crew checkout you pull and rebuild: the venv's `kirocrew` console scripts beside the interpreter `target_py` that a reinstall cannot replace right now, as a list of paths. On Windows that is each `kirocrew*.exe` a running process holds; on every other platform it is `[]`. When it is not empty, `pip install -e .` would fail part way and leave the venv unable to import Kiro Crew, so sync the dependencies alone (`dep_sync_module_path`). It opens files: call it off the event loop. |
+| `installed_package_origin(target_py)` | Level 55. Where the venv of the interpreter `target_py` imports Kiro Crew from, as an absolute path, or `None` when it cannot be found or the interpreter cannot be run. It runs `target_py` once, isolated, with a fixed probe that imports nothing of the package, in your own process: from a spawned backend it runs inside your backend's sandbox. It blocks: call it off the event loop. |
+| `venv_not_mapped_to(origin, repo)` | Level 55. `None` when `origin` (the answer above) lies inside the checkout `repo`, else a sentence saying why that venv cannot be shown to serve it, `origin` of `None` included. Refuse the dependency install and show the sentence when it is not `None`: the venv serves another checkout, and installing into it would change what that checkout runs. |
+| `dep_sync_module_path()` | Level 55. The path of the file the Gateway runs as its dependency-only sync, the step that stands in for `pip install -e .` when a console script is locked. Copy it into a fresh private folder before your merge, then run the copy by path, `[python, copy, repo, target_py]`, through your own sandboxed spawn (`run_sandboxed_async`); it imports only the standard library, so the copy needs no package around it, and it exits `0` when the dependencies are installed. Reading the path opens nothing. |
+| `edition_configured()` | Level 55. `True` when this Gateway runs an edition's dashboard rather than the stock one. A rebuild you drive cannot recompose an edition, so on `True` skip the frontend build and its staging rather than replace the edition's dashboard with a stock one. A spawned backend gets the same answer as the Gateway. |
+| `agent_template_host_values()` | Level 18. `{"{UV_BIN}": ..., "{HOST_PATH}": ..., "{PATH_SEP}": ...}`: what the Gateway renders for the agent-template placeholders that name no app, from the same function its renderer calls, with a value it cannot compute left out. `{APP_ROOT}` and `{APP_DATA}` are your own checkout and `ctx.data_dir`. |
+| `verified_download(url, dest, *, sha256, size)` | Level 20. In a spawned backend, the same call as [`ctx.verified_download`](#verified-download-ctxverified_download), into the data directory of the app the Gateway spawned (`KIROCREW_APP_NAME`). It takes no app name, and raises `LookupError` outside a spawned backend. |
+| `VerifiedDownloadError` | Level 20. Raised by the verified download when nothing was installed. An `OSError`. |
+| `start_sandboxed_child(argv, **options)` | Level 29. In a spawned backend, the same call as [`ctx.start_sandboxed_child`](#sandboxed-children-ctxstart_sandboxed_child), for the app the Gateway spawned (`KIROCREW_APP_NAME`): a long-lived program in the sandbox whose output you read a line at a time and whose `stop()` ends only its own tree. It takes no app name, and raises `LookupError` outside a spawned backend. |
+| `SandboxedChild` | Level 29. What `start_sandboxed_child` returns: `read_line()`, `wait()`, `stop()`, `returncode`, `stop_reason` and `dropped_lines`, and nothing that names a process or a port. |
+| `SandboxedChildRefused` | Level 29. Raised when the grant, your app's enable or the host refuses a start; `.reason` says which. A `PermissionError`. |
+| `JobError`, `UnknownJobKind` | Level 22. The classes [`ctx.job`](#durable-jobs-ctxjob) raises: `JobError` for a refused start, `UnknownJobKind` (a `JobError`) for a kind with no runner. |
+| `SpawnError` | Level 22. The class [`ctx.spawn`](#background-agents-ctxspawn) raises. Back off when `.declined` is `True`; any other refusal is a fault that waiting does not fix. |
+| `AWSError` | Level 61. The class [`ctx.aws_cli`](#aws-cli-ctxaws_cli) raises for a call the AWS CLI failed, the same object as `ctx.aws_cli.AWSError`, importable before a hook hands you a context. It also catches `ctx.aws_cli.HardeningFailed`, its subclass. A refusal (`ctx.aws_cli.Refused`) is a `PermissionError`. |
+| `ArtifactNotFoundError`, `ArtifactValidationError` | Level 61. The classes [`ctx.artifact_library`](#artifact-library-ctxartifact_library)'s read raises for a missing or malformed slug, the same objects as `ctx.artifact_library.NotFound` and `.Invalid`. A refusal from `ctx.aws_profiles`, `ctx.artifact_library` or `ctx.host_exports` is a `PermissionError`. |
+| `publish_denied_reason(request, provider_name)` | Level 22. Why publishing to your own destination `provider_name` is denied for this request, or `None`: the same decision the Gateway's own publish routes take (the policy ceiling for the request's session, then the operator's allowed destinations). It fails closed, and a refusal is always a non-empty string, so stop on any answer that is not `None`. It reads the policy from disk, so call it off the event loop. |
+| `gitlab_hosts()` | Level 22. The self-managed GitLab hosts the operator listed (`dashboard.gitlab_hosts`), as written (`host` or `host:port`), as a `frozenset`; empty when there are none. `gitlab.com` is never in it. Use it to recognise a link or word a refusal, never to admit a host. Call it off the event loop. |
+| `gitlab_ambient_token_allowed(host)` | Level 22. `True` only when the Gateway would let the unscoped GitLab token variables (`GITLAB_TOKEN` and its siblings) reach `host`, which today means `gitlab.com`: they carry no host binding, so a self-managed host authenticates through `glab`'s own per-host config. Drop those variables from a `glab` environment whenever it is `False`. It answers from the host name alone, as a `bool`, and never reads or logs a token. |
+| `ui_language()` | Level 26. The dashboard's UI language as a BCP-47 tag the dashboard ships (`"de"`, `"zh-CN"`), read from the operator's setting by the same resolver the Gateway's own prompts use, or `""` when it is not known: the "follow the browser" default, an unshipped language, or a config that cannot be read. `""` is never English: add no language instruction then. It reads the config file, so call it off the event loop. |
+| `normalize_ui_language_tag(value)` | Level 26. `value` when it is a language tag the dashboard ships, else `""`: the gate `ui_language` applies to the setting, for a tag a request hands you (the language the browser resolved). Check every such tag with it before it reaches a prompt. |
+| `is_model_picker_id(value)` | Level 26. `True` when `value` has the shape of a model id the dashboard's model picker accepts (an alphanumeric first character, then the punctuation provider ids carry, no whitespace). A shape check for an id a person picked from [`ctx.model_list`](#model-list-and-agent-roster-ctxmodel_list-ctxagent_roster): whether the account can run it is a question only a session answers. |
+| `pinned_parent_replace_supported()` | Level 27. `True` when `atomic_write` can write through a pinned parent here: the platform has `O_NOFOLLOW` and a descriptor-relative open and rename (not Windows). Ask it before you pin a folder for `parent_dir_fd`, and on `False` keep the folder chain open by name yourself. |
+| `current_process_identity()` | Level 27. `(pid_domain, start_id)` of your process, the key the Gateway records beside a PID in its own run markers: the domain the PID is meaningful in (host name, plus the PID namespace on Linux) and the process's start identity, or `None` where the platform cannot read one. Store both with `os.getpid()` in a record your app writes. |
+| `pid_identity_alive(pid, pid_domain, start_id)` | Level 27. Whether the process such a record names is still running: `True` for your own process or a live one whose start identity matches (or cannot be compared), `False` when the PID is gone or was reused by another process, and `None` when it belongs to a domain your process cannot see, another host or PID namespace. It reads and answers, and signals no process. A PID that is not a positive `int`, or a key part that is not a `str` or `None`, raises before anything is probed. |
+| `CronStoreUnreadable` | Level 27. The class `ctx.cron` raises when the cron store could not be read (`raise_if_store_unreadable`, or a write it refused so the store's records are not overwritten), a `ValueError`. |
+| `read_sealed_record(app_name=None)` | Level 54. In a spawned backend, your app's [sealed record](#sealed-record-ctxsealed_record) as a `dict`, or `None` when it has none: the record `ctx.sealed_record` writes. It reads the record of the app the Gateway named when it started your backend; `app_name`, when you pass it, must be that same name, and any other name, or a process the Gateway did not start, raises `LookupError`. There is no writer: only your in-process hooks write the record. It blocks: call it off the event loop. |
+| `SealedRecordUnreadable` | Level 54. Raised by `read_sealed_record` and `ctx.sealed_record` when the record exists and cannot be read as one. An `OSError`: trust nothing when you catch it. |
+| `vet_public_url(url)` | Level 14. The Gateway's check for a URL your backend is about to fetch: `http` or `https`, no user name or password, port 80 or 443, a host that is not a `.onion` or `.local` name, and every address the name resolves to public (an alternate or tunnel spelling of an address is unwrapped first). Returns the vetted URL, whose attributes are `url` (normalized, fragment stripped), `scheme`, `host` (for TLS and the `Host` header), `wire_host` (the name your HTTP client hands its resolver), `port`, `ip` (the first address), `addresses` (every approved address, in resolver order, without repeats) and `domain` (`host` without a leading `www.`); its class is not an SDK name, so read the attributes and never import it. Raises `UrlRejectedError` otherwise, and when the name does not resolve. It performs one DNS lookup and opens no connection, so call it from a worker thread, never on the event loop. It pins nothing: connect only to `.addresses`, through a resolver keyed on `.wire_host` that answers with them, because resolving the name again at connect time would dial an address the check never saw. A host below level 14 has the package without this name, so look it up with `getattr(sdk, "vet_public_url", None)` and refuse the URL when it is `None`. |
+| `UrlRejectedError` | Level 14. Raised by `vet_public_url`. `.code` is `"invalid_url"` (not an absolute `http(s)` URL, or one carrying credentials) or `"blocked_url"` (a well-formed URL the address, port or host rule refused, or one that did not resolve). |
+| `address_is_not_public(address)` | Level 14. `True` when an address you resolved yourself (a redirect hop, say) must be refused: anything that is not a globally reachable unicast address, an IPv4-mapped or 6to4 spelling included. A value that is not an IP literal also answers `True`. |
+| `serve_mcp_tools(server_name, version, tools, call_tool, *, app_name)` | Level 28. Runs your app's own stdio MCP server, the one your manifest's `mcpServers` entry starts, until the client closes the stream: the Gateway's own loop, with `tools` as the `tools/list` answer and `call_tool(name, arguments)` returning each call's text. `tools` is copied once, and every call is checked against that copy's `inputSchema` before `call_tool` runs: a tool you do not list, an unknown argument (unless the schema allows extra ones), a missing required one or a wrong type is answered `Error: ...` and never reaches your handler, and a tool with no `inputSchema` takes only empty arguments. A string argument a client sent as a number is turned back into its string first. An exception from `call_tool`, or an answer that is not a string, becomes `Error: <tool> failed: ...`. Every call is one row in the Security Event Log under `app:<name>`, with the shape of its arguments and none of their string values; an answer that starts with `Error:` is recorded as failed. `app_name` is required: your app's own name, the one in your manifest, which the rows name; one that is not a valid app name raises `LookupError`. It raises `TypeError` or `ValueError` for a tool list it cannot serve (a tool with no name, a name listed twice, a schema that is not JSON), all before it reads anything. Run it as the process's main loop, and keep stdout for the protocol. |
+| `sniff_raster_mime(head)`, `RASTER_SNIFF_BYTES` | Level 14. The raster type a file's leading bytes start with (`"image/png"`, `"image/jpeg"`, `"image/gif"`, `"image/webp"` or `"image/bmp"` today), or `None`. It decides from the bytes, never from a filename or a declared type: SVG is never an answer, and a RIFF file that is not WebP (a WAVE, say) is `None`. Pass at least `RASTER_SNIFF_BYTES` leading bytes; a longer buffer answers the same. The answer says what the bytes are, not what to accept: check it against your own allowlist, so a type the Gateway learns to sniff later does not widen what your app takes. On a gateway without it, refuse the file rather than trust its name. |
 
 The sandbox has no option to show a hidden directory or open a sealed one for
-writing: those choices are the Gateway's. None of these names needs a permission,
-because none of them adds reach. Your manifest declares nothing for them.
+writing (`extra_hidden_dirs` and `hide_data_home_secrets` only hide more), the URL check
+has no option to allow
+another port or a private address, and the verified download has no option to follow a
+redirect to another host or skip its digest: those choices are the Gateway's. None of these names needs a permission, because none
+of them adds reach. Your manifest declares nothing for them.
 
 ### Lessons
 
@@ -2708,6 +4434,7 @@ POST /api/member-records/{slug}
 
 **Ownership for app callers** (a dashboard caller is unrestricted). The rule follows the request's app claim: an app token, and also an agent running in one of your app's sessions, whose internal calls carry your app's identity.
 - `POST /api/approvals/{id}/{action}` needs `permissions.sessionApproval`, exactly like `POST /api/chat/slots/{slot}/approve`: without it both answer 403 `session_approval_not_granted` to an app-token caller, even for your own slots. An agent running in your app's sessions that calls over the internal secret is NOT exempt on these routes: a bare internal-secret caller is refused 403 like a non-owner on both `POST /api/approvals/{id}/{action}` and `POST /api/chat/slots/{slot}/approve`. The one internal path still admitted is a cron script's attested `cron:` key on `set_approval_mode`'s `POST /api/chat/mode`; see `docs/system-specs/modules/app-kit-platform.md`. With the grant, the id resolves a request on a slot you own or on a local user session, and with `permissions.memberThreads` declared beside it also on a Bot's pinned DM thread (`member-<slug>`), the one member-mode session the grant can reach ([manifest-reference](manifest-reference.md#permissionsmemberthreads--a-bots-own-thread)). Request ids can recur across sessions, so an id pending on more than one session you may control is refused; name the session with the slot route instead (`resolve_approval(id, action, slot_id)`). A background approval (cron, autonudge, subagent, task runner) is never resolvable by an app.
+- `POST /api/autonudge`, `PATCH /api/autonudge/{id}`, `DELETE /api/autonudge/{id}` and `POST /api/autonudge/{id}/fire` need `permissions.chatSlots` and your app enabled, and reach only a loop on a slot you own: without the grant they answer 403 `dashboard_owner_required` with a `cause` (`chat_slots_not_declared`, `disabled`, `unavailable`), and a slot or loop you do not own answers the uniform 404 `slot_not_found`. They follow the same rules as `ctx.chat_slots.arm_nudge`: `gate` and `judge` answer 400 `unknown_field`, `max_runtime_secs` is 1 up to the owner's ceiling (the ceiling when left out on start), and disabling your app stops its loops. A stopped loop keeps its record, so `DELETE` it before you arm the same slot again (a second `POST` answers 409). Each decision is audited under `app:<your app>`. The read routes are unchanged.
 - `GET /api/approvals` lists only what the app could resolve. The list carries background approvals only, so for an app it is always empty. Read a slot's pending requests from its history instead.
 - `GET /api/sessions`, `GET /api/sessions/search`, `GET /api/sessions/{key}`, `GET /api/sessions/{key}/meta`, `DELETE /api/sessions/{key}` and `POST /api/sessions/summarize` reach only transcripts that record the calling app as their owner. `total` counts only those, search ranks only those, and summarize skips any other key as if it were missing (so `list_sessions` with `summarize` from your app's agent returns summaries for your transcripts only). A delete is also refused when a live slot holding the transcript belongs to someone else.
 - `DELETE /api/sessions` (bulk clear) and `GET /api/sessions/clearable/count` act on every closed transcript at once, so an app is always refused them.
@@ -2925,7 +4652,7 @@ The request body of `POST /api/chat/slots/{slot}/context` is
 
 `POST /api/chat/slots/{slot}/note` drops a short declarative line into a chat that is both visible in the transcript immediately and known to the agent on the user's next message — without firing an LLM turn. Context injection alone is silent; a transcript append alone is invisible to the model, because a live provider forwards only the new user message. The note endpoint does both writes against one slot.
 
-Body: `{ content, source?, maxAge?, ephemeral? }`. A note always asks for both writes -- there is no visible-only or context-only mode; the visible line is written alone only in the `contextSkipped` cases below. The visible line is appended as `role: "inject"` with `cls: "reconcile-note"`, and its content is redacted (credentials, inside URLs too) before it reaches the transcript. A credential-shaped `content` seats no context half, because the context half is model-visible pending context (see the boundary under Context Injection): the redacted visible line is still written and `contextSkipped` is true. The bubble's author pill comes from the authenticated app identity, never from the body's `source`. A dashboard user's note has no pill, and neither does a note from an app whose name is over 64 characters or contains a control character. The body's `source` is only the label of the context frame. `maxAge` defaults to 24h for the context half when the key is omitted, so a note nobody follows up on expires instead of attaching to an unrelated message later. An explicit null means no expiry, the same as it does on `/context` — the two endpoints share the field and do not give it opposite meanings. The same `source`/`maxAge`/`content` constraints above apply.
+Body: `{ content, source?, maxAge?, ephemeral?, optionAction? }`. `optionAction` is `"note"` or absent; any other value is a 400 `invalid_option_action`. With it, the row carries `meta.optionAction: "note"`, and a note posted while a turn runs is a 409 `option_action_turn_running` rather than held, because a held row would land below that turn's newer reply. The dashboard's follow-up note chip sends it, and the dashboard reads such a row as the person's answer to the chips above it, so it stops offering them. A note always asks for both writes -- there is no visible-only or context-only mode; the visible line is written alone only in the `contextSkipped` cases below. The visible line is appended as `role: "inject"` with `cls: "reconcile-note"`, and its content is redacted (credentials, inside URLs too) before it reaches the transcript. A credential-shaped `content` seats no context half, because the context half is model-visible pending context (see the boundary under Context Injection): the redacted visible line is still written and `contextSkipped` is true. The bubble's author pill comes from the authenticated app identity, never from the body's `source`. A dashboard user's note has no pill, and neither does a note from an app whose name is over 64 characters or contains a control character. The body's `source` is only the label of the context frame. `maxAge` defaults to 24h for the context half when the key is omitted, so a note nobody follows up on expires instead of attaching to an unrelated message later. An explicit null means no expiry, the same as it does on `/context` — the two endpoints share the field and do not give it opposite meanings. The same `source`/`maxAge`/`content` constraints above apply.
 
 Returns `{ ok, appended, visibleDeferred, deliveryConditional, contextSkipped, pending }`. `contextSkipped` is true whenever the context half is refused but the visible line is still written: the source's per-source context cap is full, the whole 50-entry pending-context queue has no seat, the content is credential-shaped, **or** the session is linked or mirrored to a channel (a linked thread, an outbound mirror, the channel a conversation started in), even while that link is paused. That channel never shows the note's line, so the note is not queued for the agent's next turn, whose reply the channel would read. A later session reset that replays the transcript still carries the line, as it does for any note. The request is **not** rejected in any of these cases, because each of them guards the context half rather than the transcript. The full-queue refusal is checked at admission on both arms — an immediate note (`append_pending_context` returns false) and a note held during a running turn (`has_pending_context_seat()` is false) — so a held note never acknowledges a context half the turn-end flush would then drop. Merge-card contexts being read by a running turn count toward both the per-source cap and the 50-entry ceiling until that turn ends. If a turn is already running the note is held until that turn ends -- `appended` is false and `visibleDeferred` is true -- so that it lands on the next turn rather than the one it was written during. Ordering is preserved, and `deliveryConditional` is true whenever a note is held -- because a hold is delivered only if the slot still routes to the SAME session when the turn ends. An unbound slot can acquire a foreign binding while the note waits (a cron result or workflow injection claims an empty `linked_session_key` with no running gate), and both the transcript path and the next turn's session resolve that binding at flush time rather than at the POST. When that happens BOTH halves of the note are dropped rather than retargeted, because writing them would surface content authorized for one conversation inside another; the drop is recorded in the security-event log. So a 200 with `visibleDeferred: true` promises ordering against the running turn, not that the note will certainly be written. `pending` counts held entries as well as queued ones.
 
@@ -3179,6 +4906,18 @@ for the other two codes. A route can also refuse an app token for its own reason
 after this check passes, for example `403 owner_only`; a `permissions.api` entry
 does not change those.
 
+A few host routes exist only for an app's page, and they answer only while an
+enabled app holds an approved `permissions.api` entry inside their namespace:
+`POST /api/project-scaffold/scan` and `POST /api/project-scaffold/create`, in
+`/api/project-scaffold`. Enabled means the owner turned the app on, the same rule your
+app token follows; a record that only reads enabled is not enough. Until then they
+answer every caller, the dashboard owner included, `403 app_not_enabled`. When the
+app reads enabled but the host has no record of the owner's enable, which an app
+enabled before version 0.12.1 can have, the `error` says so: turning the app off and on
+again fixes it. Declare the namespace itself, or an exact `=` entry per route: a broad
+entry such as `/api` or `/api/*` lets your token call the path, but it does not turn
+the routes on.
+
 ---
 
 ## Gateway REST API Endpoints
@@ -3218,7 +4957,7 @@ dashboard, app, or internal credential; a bare `curl` request is not authenticat
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/apps` | List all installed apps, each with cached `update` state and, if declared, a `startup` row (`entry`, `state`, `reason`; `digest` only when admitted) |
+| GET | `/api/apps` | List all installed apps, each with cached `update` state, `permissionsWaiting` (true while an enabled app has permissions waiting for approval on its page; absent when its read raises an error) and, if declared, a `startup` row (`entry`, `state`, `reason`; `digest` only when admitted). The answer carries a weak `ETag` and `Cache-Control: private, no-cache`, so an unchanged list answers `If-None-Match` with a body-less 304 |
 | GET | `/api/apps/registry` | List available apps from registry |
 | GET | `/api/apps/blob?repo=&path=&ref=` | Proxy images from a registry app's git repo |
 | POST | `/api/apps/install` | Install from local path (owner only) |
@@ -3234,7 +4973,7 @@ dashboard, app, or internal credential; a bare `curl` request is not authenticat
 | POST | `/api/apps/{name}/disable` | Disable app (owner only) |
 | POST | `/api/apps/{name}/dev` | Toggle dev mode (live reload) — body `{"enabled": bool}` |
 | POST | `/api/apps/{name}/open` | Launch app via openCommand (owner only) |
-| GET | `/apps/{name}/ui/{path}` | Serve app UI bundle files. A `startup:<digest>/` prefix (64 lower-case hex digits) requires a current matching startup approval and approved file bytes, otherwise 409 `app_startup_approval_required`. Relative imports inherit it. After stripping that prefix, `{path}` is a forward-slash relative path: one holding `..`, a backslash or a colon, or starting with `/`, answers 400 `invalid path` before any file-system call. Malformed prefixes return 400. Ordinary URLs retain their behavior |
+| GET | `/apps/{name}/ui/{path}` | Serve app UI bundle files. A `startup:<digest>/` prefix (64 lower-case hex digits) requires a current matching startup approval and approved file bytes, otherwise 409 `app_startup_approval_required`. Relative imports inherit it. After stripping that prefix, `{path}` is a forward-slash relative path: one holding `..`, a backslash or a colon, or starting with `/`, answers 400 `invalid path` before any file-system call. Malformed prefixes return 400. Ordinary URLs retain their behavior; for an app that holds a startup approval each file is checked against its approved hash and answers the same 409 when it does not match |
 | * | `/apps/{name}/api/{path}` | Reverse proxy to app backend (HMAC-signed). An ordinary response is bounded at 30s total. A `text/event-stream` response has no total, but must emit an event or a `:` comment at least every 60s, or it is cut |
 
 "Owner only" routes answer 403 `owner_only` to a dashboard subject that is not

@@ -33,7 +33,9 @@ _FENCES = (
 def _reference_scrub(text: str) -> str:
     for pattern in _REFERENCE_RES:
         text = pattern.sub(openai_compat._FENCE_NEUTRALIZED, text)
-    return text
+    # Then the role labels, with touching labels rewritten as one, as the scrub does.
+    label_run = r"(?:\[\s*SYSTEM\s*\])+"
+    return re.sub(label_run, openai_compat._FENCE_NEUTRALIZED, text, flags=re.I)
 
 
 @pytest.mark.parametrize("fence", _FENCES)

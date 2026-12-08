@@ -25,12 +25,13 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any
 
 # The worker spec this catalog reads; one name here, so a test can stand in for it.
 from kiro_crew.mate_worker import member_worker_spec as worker_spec  # noqa: F401
 from kiro_crew.mate_worker import server_selectors
+from kiro_crew.validation import MAX_TRIGGER_SKILL_KEY_LEN
 
 logger = logging.getLogger(__name__)
 
@@ -134,17 +135,22 @@ def gateway_lacks(spec: dict[str, Any], catalog: dict[str, str]) -> dict[str, An
 _SUMMARY_NAMES = 12
 _SUMMARY_NAME_CHARS = 48
 _SUMMARY_NAME_STRIP = re.compile(r"[^A-Za-z0-9_.@/: -]+")
+#: Names listed on the gateway-has line. It is an invitation to look further
+#: (``find_capabilities`` lists them all), and it rides every hand-off result.
+_SUMMARY_LACKS_NAMES = 8
 
 
-def _summary_names(names: list[str], how: dict[str, str] | None = None) -> str:
+def _summary_names(
+    names: list[str], how: dict[str, str] | None = None, cap: int = _SUMMARY_NAMES
+) -> str:
     shown = []
-    for name in names[:_SUMMARY_NAMES]:
+    for name in names[:cap]:
         clean = _SUMMARY_NAME_STRIP.sub("", name).strip()[:_SUMMARY_NAME_CHARS]
         if clean:
             shown.append(f"{clean} ({how[name]})" if how else clean)
-    more = len(names) - _SUMMARY_NAMES
+    more = len(names) - cap
     text = ", ".join(shown) or "none"
-    return f"{text} and {more} more" if more > 0 else text
+    return f"{text} +{more} more" if more > 0 else text
 
 
 #: The buckets of a session's MCP report (``McpSessionReport.payload``) that name a
@@ -269,8 +275,180 @@ def dispatch_summary(
         unusable_line(spec, unusable),
     ]
     if lacks:
-        lines.append(crewmate_prompts.fill("dispatch.gateway_has", names=_summary_names(lacks)))
+        lines.append(
+            crewmate_prompts.fill(
+                "dispatch.gateway_has", names=_summary_names(lacks, cap=_SUMMARY_LACKS_NAMES)
+            )
+        )
     return " ".join(line for line in lines if line)
+
+
+#: Most names one :func:`lookup` answer lists per list; the rest are counted.
+LOOKUP_NAMES = 30
+#: Longest ``query`` :func:`lookup` takes.
+LOOKUP_QUERY_MAX = 100
+
+
+def clean_name(name: str) -> str:
+    """*name* in the summary's plain character set, cut to its length; may be ``""``."""
+    return _SUMMARY_NAME_STRIP.sub("", name).strip()[:_SUMMARY_NAME_CHARS]
+
+
+def _lookup_names(key: str, names: list[str]) -> dict[str, Any]:
+    """``{key: [names]}`` in the summary's plain character set, capped, with ``key_more``."""
+    clean = [clean_name(n) for n in names]
+    shown = [n for n in clean if n]
+    out: dict[str, Any] = {key: shown[:LOOKUP_NAMES]}
+    if len(shown) > LOOKUP_NAMES:
+        out[f"{key}_more"] = len(shown) - LOOKUP_NAMES
+    return out
+
+
+def _callable_tools(spec: dict[str, Any], name: str, tools: list[str]) -> list[str]:
+    """The tools of server *name* that *spec* lets its worker call, of the known *tools*.
+
+    ``@name`` (or ``*``) mounts every tool, ``@name/tool`` one; ``excludedTools``
+    and the entry's own ``disabledTools`` take one back (the KAS projection turns
+    the second into the first, ``mate_worker.disabled_tool_refs``).
+    """
+    from kiro_crew.mate_worker import disabled_tool_refs
+
+    refs = _strings(spec.get("tools"))
+    whole = "*" in refs or any(r in (f"@{name}", f"@{name}/", f"@{name}/*") for r in refs)
+    picked = {r.split("/", 1)[1] for r in refs if r.startswith(f"@{name}/")}
+    switched_off = [
+        *_strings(spec.get("excludedTools")),
+        *disabled_tool_refs(spec.get("mcpServers")),
+    ]
+    off = {r.split("/", 1)[1] for r in switched_off if r.startswith(f"@{name}/")}
+    return [t for t in tools if (whole or t in picked) and t not in off]
+
+
+def callable_servers(spec: dict[str, Any]) -> list[str]:
+    """The raw, sorted names of the MCP servers *spec*'s worker can call, uncapped.
+
+    A server entry switched off (``disabled``) starts no process, and one the spec
+    excludes whole (``@server`` in ``excludedTools``, a deny rule) leaves the
+    session, so neither is one the worker can call, though ``_mounted`` lists it.
+    """
+    from kiro_crew.agent_sdk import spec_withholds_server_whole
+    from kiro_crew.mcp_cleanup import mcp_entry_is_muted
+
+    if spec.get("tools") == "*":
+        # KAS takes a bare ``"*"`` for every tool (``kas_agents._project_tools``).
+        spec = {**spec, "tools": ["*"]}
+    mounted = {n: e for n, e in _mounted(spec).items() if not mcp_entry_is_muted(e)}
+    return sorted(n for n in mounted if not spec_withholds_server_whole(spec, n))
+
+
+def lookup(spec: dict[str, Any], query: str = "") -> dict[str, Any]:
+    """The compact answer to "can my worker reach X?", before a conductor dispatches.
+
+    With no *query*: the names of the MCP servers *spec* mounts (``servers``),
+    capped at :data:`LOOKUP_NAMES`. With one: ``worker_has`` (yes or no), the
+    worker's servers whose name or one of whose tools contains it (``matches``,
+    a tool hit as ``server/tool``), and the switched-on servers this gateway has
+    that match while the worker lacks them (``gateway_only``). Names only, cut to
+    the summary's character set, never a description, a transport or a tool
+    list, so the answer stays a few hundred characters whatever the install
+    holds. A worker tool counts only when the spec selects it
+    (:func:`_callable_tools`). Blocking (the gateway list reads the MCP config).
+
+    Advisory at the tool level: a tool name is compared literally, and the
+    gateway-wide per-tool switch-offs are not read, so a tool a pattern or that
+    switch-off removes can still match. The session's MCP report after the dispatch
+    stays the authority on what the worker got.
+    """
+    # shortcut: a hand-written spec that leaves ``includeMcpJson`` on also mounts
+    # the global mcp.json servers, which this reads as lacking; every spec Kiro Crew
+    # writes turns it off. Read them in (as ``agent_capabilities`` does) if reported.
+    if spec.get("tools") == "*":
+        # KAS takes a bare ``"*"`` for every tool (``kas_agents._project_tools``).
+        spec = {**spec, "tools": ["*"]}
+    has = callable_servers(spec)
+    needle = query.strip().lower()
+    if not needle:
+        return _lookup_names("servers", has)
+    from kiro_crew.mcp_discovery import _managed_tools_in_process, list_servers
+
+    try:
+        rows = list_servers()
+    except Exception:  # noqa: BLE001 - an unreadable config lists no gateway server
+        logger.warning("MCP config unreadable; the lookup reads no gateway server", exc_info=True)
+        rows = []
+    tools: dict[str, list[str]] = {}
+    switched_on: list[str] = []
+    for row in rows:
+        name = getattr(row, "name", "")
+        if not isinstance(name, str) or not name:
+            continue
+        tools[name] = [t for t in getattr(row, "tools", None) or [] if isinstance(t, str)]
+        # ``disabled`` is the switch the gateway list reads from config; a row's
+        # ``status`` is its last probe, which an operator's switch-off does not write.
+        if not getattr(row, "disabled", False) and getattr(row, "status", "") != "disabled":
+            switched_on.append(name)
+
+    def hit(name: str, own: bool) -> str:
+        if needle in name.lower():
+            return name
+        # A Kiro Crew server is listed before any probe has filled its tools in;
+        # its static tool set is read in-process, as discovery reads it.
+        known = tools.get(name) or _managed_tools_in_process(name) or []
+        if own:
+            known = _callable_tools(spec, name, known)
+        tool = next((t for t in sorted(known) if needle in t.lower()), "")
+        return f"{name}/{tool}" if tool else ""
+
+    matches = [h for h in (hit(n, True) for n in has) if h]
+    mine = set(has)
+    lacks = [h for h in (hit(n, False) for n in sorted(switched_on) if n not in mine) if h]
+    out: dict[str, Any] = {"worker_has": bool(matches), **_lookup_names("matches", matches)}
+    if lacks:
+        out.update(_lookup_names("gateway_only", lacks))
+    return out
+
+
+def _listable_key(key: str) -> bool:
+    """Whether skill *key* can be listed whole: a cut or stripped key names no skill.
+
+    The length bound is the longest key ``session_create(skills=...)`` takes.
+    """
+    return 0 < len(key) <= MAX_TRIGGER_SKILL_KEY_LEN and not _SUMMARY_NAME_STRIP.search(key)
+
+
+def lookup_skills(
+    query: str, worker: Collection[str], installed: Collection[str]
+) -> dict[str, Any]:
+    """The skill half of :func:`lookup`: which skills matching *query* the worker reaches.
+
+    *worker* are the skill keys in the worker's scope and *installed* every key this
+    gateway's catalog holds, both as ``skill_search`` shows them. A key matches when
+    it contains *query*, case-blind, as a server name does. ``skills`` are the
+    worker's matches and ``gateway_only_skills`` the installed ones outside its
+    scope, each capped at :data:`LOOKUP_NAMES` with a ``_more`` count. A key is
+    listed whole or not at all: one outside the summary's character set is counted
+    in ``skills_unlisted`` instead, so the answer never names a key that does not
+    exist. ``{}`` for an empty query or no match. Keys only, never a description, a
+    path or a body.
+    """
+    needle = query.strip().lower()
+    if not needle:
+        return {}
+    has = sorted(k for k in worker if needle in k.lower())
+    mine = set(worker)
+    lacks = sorted(k for k in installed if k not in mine and needle in k.lower())
+    out: dict[str, Any] = {}
+    for field, keys in (("skills", has), ("gateway_only_skills", lacks)):
+        shown = [k for k in keys if _listable_key(k)]
+        if not shown:
+            continue
+        out[field] = shown[:LOOKUP_NAMES]
+        if len(shown) > LOOKUP_NAMES:
+            out[f"{field}_more"] = len(shown) - LOOKUP_NAMES
+    unlisted = sum(1 for k in has if not _listable_key(k))
+    if unlisted:
+        out["skills_unlisted"] = unlisted
+    return out
 
 
 def transport_for_file(spec: dict[str, Any] | None) -> dict[str, Any] | None:

@@ -11,8 +11,9 @@ as its own subcommand, so the name appearing in a path or a message is not a ver
 new floor for one of the product's own subcommands goes here.
 
 The frame walk (``_self_token_frames``, ``_shell_payload_sources``) and the static
-reader of a flat command substitution (``_static_substitution_output``) are reused by
-the ssh self-target floor above this module.
+readers of a flat command substitution (``_static_substitution_output``,
+``_echo_output_words``, ``_echo_placements``) are reused by the ssh self-target floor
+above this module.
 ``kiro_crew.security.argv_floor`` serves every name defined here, and a patch through it
 reaches this module (:mod:`kiro_crew._facade_mirror`). This module reads the shell reader,
 the inline-payload checks, the Windows by-name kill reader (``self_kill_windows``) and the
@@ -23,7 +24,8 @@ from __future__ import annotations
 
 import ast
 import re
-from typing import NamedTuple
+import shlex
+from typing import TYPE_CHECKING, NamedTuple
 
 # The reader names a test instruments on the facade are reached as attributes of
 # the reader module rather than bound here at import: the facade mirrors a patch
@@ -62,6 +64,9 @@ from .shell_normalizer import (
     _substitution_depth_delta,
 )
 from .vocabulary import _KILL_BY_NAME_PROGRAMS, _SELF_NAME_RE
+
+if TYPE_CHECKING:
+    from .shell_commands import ShellCommand
 
 # ── Self-protection floor (argv-structural, not a regex) ──
 # The two self-protection rules below are enforced by TOKENIZING the command
@@ -478,10 +483,51 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
     # next command's payload.
     submitted = raw_text if raw_text is not None else text_lower
     decoded_literals = _decoded_b64_literal_sources(submitted)
-    readings = _self_token_frames(text_lower)
+    # An inline interpreter program that NAMES the mint surface is a mint even when its
+    # body is one the data view below treats as "only stores or prints": a ``python -``
+    # stdin body of ``import kiro_crew.cli`` imports the dispatch surface. So this check
+    # reads every frame AS WRITTEN, before any body is blanked -- the bash frames and,
+    # beside them, PowerShell's reading of each source (where ``$p = '<import>'; python
+    # -c $p`` binds the payload), the same pair the verb scan below walks.
+    real_readings = _self_token_frames(text_lower)
+    for source, _tokens in _self_frames(text_lower):
+        spoken = _powershell_tokens(source)
+        if spoken is not None:
+            real_readings.append(spoken)
+    if any(
+        _has_self_importing_inline_program(frame, i, decoded_literals)
+        for frame in real_readings
+        for i in range(len(frame))
+    ):
+        return True
+    # The CLI program plus the ``token`` verb in one argv. A here-document body no
+    # program runs -- ``cat``/``tee``, or a bare ``python [-]`` whose every statement
+    # only stores or prints -- is data, so a mention of the name and the verb in such a
+    # body (commonly a comment line fed over stdin) must not read as a command. Blank
+    # those bodies with the same ``_heredoc_data_view`` the ssh-to-self and
+    # self-subcommand floors take, so such a body reads as data here as it does for
+    # them. A body a shell runs (``bash
+    # <<'EOF'``) is kept, so a real mint in a body stays refused, and because the view
+    # blanks the WHOLE body rather than editing it, a ``#`` bash does not treat as a
+    # comment -- an unquoted body still expands ``$(...)``, a non-shell body keeps its
+    # own quoting -- cannot hide a mint behind a dropped span. The view is taken on the
+    # command AS WRITTEN then lowered, as the ssh floor does, because bash matches a
+    # closing tag case-sensitively; and the view is declined, under the same two
+    # conditions the ssh floor applies at its own call site, when the text holds a
+    # ``\r`` (the view drops one from a tag but not from the closing line, so a CRLF
+    # body can look unclosed and blank a mint bash runs after it) or when a ``<<`` line
+    # ends in a backslash (bash joins the next line onto it first). This guard stays at
+    # the mint floor's call site, not inside ``_heredoc_data_view``, so the other
+    # callers of that view keep reading a CRLF inert body as data.
+    cased = raw_text if raw_text is not None and raw_text.lower() == text_lower else None
+    guarded = "\r" in text_lower or any(
+        "<<" in line and line.endswith("\\") for line in text_lower.split("\n")
+    )
+    view = text_lower if cased is None or guarded else _heredoc_data_view(cased).lower()
+    readings = _self_token_frames(view)
     # PowerShell's reading of each source is judged BESIDE the bash one, never in its
     # place: bash runs ``$T = v`` as a command and ``[ $T = v ]`` as a test.
-    for source, _tokens in _self_frames(text_lower):
+    for source, _tokens in _self_frames(view):
         spoken = _powershell_tokens(source)
         if spoken is not None:
             readings.append(spoken)
@@ -496,17 +542,10 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
         disqualified: "bool | None" = None
         dir_globs: "frozenset[int] | None" = None
         for i, token in enumerate(tokens):
-            # AN INLINE PROGRAM THAT NAMES THE MINT SURFACE IS DENIED WITHOUT NEEDING THE VERB
-            # AS AN ARGV WORD, and it is checked FIRST because it does not depend on the
-            # self-program/module gate below. Elsewhere the verb is the trigger, since
-            # ``kirocrew doctor`` is legitimate and only ``kirocrew token`` mints -- reasoning
-            # an inline program does not survive: ``-c`` and stdin both run arbitrary Python
-            # with the interpreter's authority, so the payload can BUILD the verb rather than
-            # pass it (``sys.argv.append('token')`` names no ``token`` word) or keep the whole
-            # program off argv on stdin. So the gate is what the payload NAMES, and a payload
-            # that only mentions the package as a path is untouched.
-            if _has_self_importing_inline_program(tokens, i, decoded_literals):
-                return True
+            # The inline-program mint (a payload NAMING the mint surface) is caught above,
+            # before this loop, because it reads the body as written rather than the data
+            # view this loop walks. Here the verb is the trigger: ``kirocrew doctor`` is
+            # legitimate and only ``kirocrew token`` mints.
             # Either the console script IS the program, or an interpreter runs the product as
             # a MODULE (`python -m kiro_crew ... token`). The module form mints the identical
             # token, and its argv program is the interpreter, so `_is_self_program` alone
@@ -521,8 +560,8 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
             if _data_consumer_exempt(i, token, programs, tokens, command_disqualified=disqualified):
                 continue
             if dir_globs is None:
-                root = any(s == text_lower and t == tokens for s, t in _self_frames(text_lower))
-                dir_globs = _for_list_directory_globs(tokens, text_lower, root)
+                root = any(s == view and t == tokens for s, t in _self_frames(view))
+                dir_globs = _for_list_directory_globs(tokens, view, root)
             if i in dir_globs:
                 continue
             # A program token ending with an operator (``kirocrew;``) is NOT skipped: the
@@ -590,6 +629,141 @@ def _static_substitution_output(body: str) -> str:
                 continue
             return operand
     return "\x00"
+
+
+# A leading environment-assignment word (``FOO=bar cmd``) keeps the NEXT
+# token in program position.  The walk reads lowercased text.
+_ENV_ASSIGN_PREFIX_RE = re.compile(r"[a-z_][a-z0-9_]*=")
+
+# A call still INVOKES the function behind the invocation keywords that run their
+# operand as a command (``time f``, ``! f``, ``if f; then``).  ``command``/``exec``/
+# ``nohup`` are NOT here: ``command`` bypasses function lookup and the other
+# two exec real binaries, so none of them reaches the function body.
+_CALL_WRAPPER_WORDS: frozenset[str] = frozenset(
+    {"time", "!", "if", "elif", "while", "until", "then", "else", "do", "{", "("}
+)
+
+#: Words that open or close a compound command; one inside an arm body makes the
+#: ``case`` statement not plain.
+_CASE_BODY_KEYWORDS = frozenset(
+    {"case", "esac", "if", "then", "elif", "else", "fi", "for", "while", "until", "select"}
+    | {"do", "done", "function", "{", "}", "!", "[[", "]]", "in"}
+)
+
+
+def _echo_output_words(body: str) -> "str | None":
+    """Every word a flat ``echo`` *body* prints, or None when this reader cannot tell.
+
+    The body is read as the shell hands echo its argv (quotes removed, escapes
+    undone). A backslash left after that is one echo itself receives and may expand,
+    so such a body is not read, nor one with an unpaired quote, an operator or a ``#``.
+    """
+    if any(char in body for char in ";|&<>#\n"):
+        return None
+    try:
+        words = shlex.split(body, posix=True)
+    except ValueError:
+        return None
+    if not words or _shell_normalizer._program_basename(words[0]) != "echo":
+        return None
+    if any("\\" in word for word in words):
+        return None
+    del words[0]
+    while (
+        words and len(words[0]) > 1 and words[0][0] == "-" and not words[0][1:].lower().strip("ne")
+    ):
+        del words[0]
+    return " ".join(words) or None
+
+
+def _echo_placements(text: str) -> "dict[int, str]":
+    """Each substitution opener the shell reader places in *text*, and how the extra echo
+    reading splices it: "split" in an argv word bash splits, "inside" in double quotes, "one" in an
+    assignment, ``[[ ... ]]``, a ``case`` word or a redirection, "written" when single-quoted,
+    where only a frame that runs it (``bash -c``, ``eval``) places it. An escaped opener, a
+    command word glued to ``=`` that is not an assignment (an array element ``a[0]=`` keeps
+    the next word in command position), and an argument glued to ``=`` after a declaration
+    builtin, a reserved word or a ``-``/``\\``/``!`` command word get no entry (main's answer)."""
+    from .shell_commands import SUBST, read_commands
+
+    try:
+        commands = read_commands(text, heredocs=True, nested=False)
+    except Exception:
+        return {}
+    places: "dict[int, str]" = {}
+    state: list = [None, 0, False]  # command word, words after it, inside an open ``[[``
+    # A live ``$(``/``<(``/``>(`` or backtick saves the command it cuts and its word's kind;
+    # so do a plain ``(`` and an open ``case``, whose patterns' ``)`` close nothing.
+    stack: "list[tuple[str, list, str]]" = []
+    glued = ""  # the kind of the word a closed substitution leaves open
+
+    def kind(raw: str) -> str:
+        assigning = _ENV_ASSIGN_PREFIX_RE.match(raw.replace("+=", "=", 1)) is not None
+        if state[2] or state[0] is None and (raw in _CALL_WRAPPER_WORDS or raw == "[["):
+            state[2] = raw == "[[" or state[2] and raw != "]]"
+            return "one"
+        if state[0] is None:
+            # An array element ``NAME[...]=`` / ``+=`` assigns, so the next word keeps command
+            # position; a subscript bash would skip past differently is not read as one.
+            name, _, rest = raw.partition("[")
+            inside, _, after = rest.partition("]")
+            element = (
+                _ENV_ASSIGN_PREFIX_RE.fullmatch(name + "=") is not None
+                and after.startswith(("=", "+="))
+                and not set(inside) & set("[\\'\"`{")
+            )
+            state[0] = None if assigning or element else raw
+            if raw == "case":
+                stack.append(("case", state, ""))
+            elif raw == "esac" and stack[-1:] and stack[-1][0] == "case":
+                stack.pop()
+            return "one" if assigning else "main" if "=" in raw else "split"
+        state[1] += 1
+        declaring = state[0] in ("declare", "typeset", "local", "export", "readonly")
+        held = state[0] == "case" and state[1] == 1 or declaring and assigning
+        unread = "=" in raw and (
+            declaring or state[0] in _CASE_BODY_KEYWORDS or state[0][:1] in ("-", "\\", "!")
+        )
+        return "one" if held else "main" if unread else "split"
+
+    for index, command in enumerate(commands):
+        steps, argv, sep = command.steps, command.argv, command.separator
+        for step in steps:
+            if step.text == SUBST:  # double-quoted; a body holding more is read on its own
+                places[step.start] = "inside"
+                inner = text[step.start + 1 : step.end - 1]  # ``(body``, or a backtick body
+                for at, how in (_echo_placements(inner) if set("$`") & set(inner) else {}).items():
+                    places[at + step.start + 1] = how
+            elif step.state == 1 and step.char in "$`":
+                places[step.end - 1] = "written"
+        cont, glued, last = glued, "", ""
+        for word in argv:
+            last = cont if cont and word.start == steps[0].start else kind(word.raw.lower())
+        end = steps[-1].end if steps else -1
+        last = last if argv and argv[-1].end == end else ""
+        top = stack[-1][0] if stack else ""
+        if sep in ("`", ")") and top == ("`" if sep == "`" else "$"):
+            _, state, glued = stack.pop()
+        elif sep == "(" and steps and steps[-1].active and steps[-1].char in "$<>":
+            places[steps[-1].start] = last = last or "one"
+            stack.append(("$", state, last))
+            state = [None, 0, False]
+        elif sep == "`":
+            words = command.words
+            if not steps or not last:
+                redirect = words and (words[-1].end == end or words[-1].wants_target)
+                last = "one" if redirect else (not steps and cont) or kind("`")
+            following = commands[index + 1].steps if index + 1 < len(commands) else ()
+            places[end if steps else following[0].start - 1 if following else -1] = last
+            stack.append(("`", state, last))
+            state = [None, 0, False]
+        else:
+            if sep == ")" and top == "(":
+                stack.pop()
+            elif sep == "(":
+                stack.append(("(", state, ""))
+            state = [None, 0, state[2] and sep in ("&&", "||", "(", ")")]
+    return {at: how for at, how in places.items() if how != "main"}
 
 
 # An assignment word (``k=kill``): bash only honours these BEFORE the first
@@ -888,16 +1062,16 @@ def _bare_kill_raw_bodies(source: str) -> "list[str]":
     return bodies
 
 
-def _is_self_kill(text_lower: str) -> bool:
+def _is_self_kill(text_lower: str, *, raw_text: "str | None" = None) -> bool:
     """True if *text_lower* terminates a Kiro Crew process.
 
     Boolean wrapper over :func:`_self_kill_span`, so the verdict and the span the
     diagnostic reports are derived from one walk and cannot disagree.
     """
-    return _self_kill_span(text_lower) is not None
+    return _self_kill_span(text_lower, raw_text=raw_text) is not None
 
 
-def _self_kill_span(text_lower: str) -> "tuple[int, int] | None":
+def _self_kill_span(text_lower: str, *, raw_text: "str | None" = None) -> "tuple[int, int] | None":
     """Where the self-kill was matched in *text_lower*, or ``None`` if none is.
 
     ``None`` means "not a self-kill"; a match ALWAYS yields ``(start, end)`` -- the
@@ -915,6 +1089,22 @@ def _self_kill_span(text_lower: str) -> "tuple[int, int] | None":
     # holds, so a miss skips both descents.
     if not _self_floor_can_fire(text_lower):
         return None
+    # A here-document body no program runs is data, as it is to the ssh, mint and
+    # subcommand floors, so a ``*`` comment leader in it is not a globbed by-name kill.
+    # The view is taken on the command as written (bash matches a closing tag by case)
+    # and declined under the mint floor's guard: a ``\r`` or a ``<<`` line ending in a
+    # backslash can make a body look unclosed and blank a command bash runs after it.
+    # A view that blanked nothing stays ``text_lower`` itself, so ``_locate`` still
+    # places a span exactly as it did.
+    cased = raw_text if raw_text is not None and raw_text.lower() == text_lower else None
+    guarded = "\r" in text_lower or any(
+        "<<" in line and line.endswith("\\") for line in text_lower.split("\n")
+    )
+    view = text_lower
+    if cased is not None and not guarded:
+        blanked = _heredoc_data_view(cased).lower()
+        if blanked != text_lower:
+            view = blanked
 
     whole = (0, len(text_lower))
     # A located span is honest only where the matched token sits in the command
@@ -967,7 +1157,7 @@ def _self_kill_span(text_lower: str) -> "tuple[int, int] | None":
             return whole
         return (pos + name.start(), pos + name.end())
 
-    for source, tokens in _self_frames(text_lower):
+    for source, tokens in _self_frames(view):
         programs = _argv_programs(tokens)
         # Once per FRAME, not once per trigger token: see ``_is_credential_mint``.
         disqualified: "bool | None" = None
@@ -1011,8 +1201,9 @@ def _self_kill_span(text_lower: str) -> "tuple[int, int] | None":
                 if depth <= 0 and _ends_argv(arg):
                     break
                 depth = max(depth, 0)
-        # ``taskkill``, ``Stop-Process`` and ``wmic`` name their target in one place.
-        if _windows_self_kill(tokens):
+    # ``taskkill``, ``Stop-Process`` and ``wmic`` name their target in one place.
+    for _source, frame in _self_frames(text_lower):
+        if _windows_self_kill(frame):
             return whole
     # Bare ``kill`` whose PID comes out of a substitution naming the product.
     # The VERB is matched on tokens (so ``/usr/bin/kill``, ``$(which kill)`` and a
@@ -1108,7 +1299,14 @@ _SELF_CLOUD_DESTRUCTIVE_VERBS: frozenset[str] = frozenset(
 )
 
 
-def _self_cli_operands(tokens: "list[str]", i: int, *, glued_words: bool) -> "list[str]":
+def _self_cli_operands(
+    tokens: "list[str]",
+    i: int,
+    *,
+    glued_words: bool,
+    keep_options: bool = False,
+    keep_empty: bool = False,
+) -> "list[str]":
     """Non-flag operand words the product CLI at program index *i* receives, in order.
 
     A token that stays a ``-``/``--`` word after quote/redirect normalization is a
@@ -1124,6 +1322,9 @@ def _self_cli_operands(tokens: "list[str]", i: int, *, glued_words: bool) -> "li
     read as the operand the shell passes. Without it the whole token is skipped: the
     dequoted token cannot show whether a separator in its target was live
     (``status>x&&kirocrew restart``), so the floor matches either reading.
+
+    With *keep_options*, the ``-`` words and a quoted empty word are kept too, for a
+    grammar that consumes values; *keep_empty* also keeps a word empty after expansion.
     """
     operands: "list[str]" = []
     depth = 0
@@ -1135,6 +1336,10 @@ def _self_cli_operands(tokens: "list[str]", i: int, *, glued_words: bool) -> "li
             # data, not an argv boundary, so a quoted ``;``/``|`` in it (``> 'a;b'``)
             # must NOT end the scan. Consume it without the boundary/depth bookkeeping.
             skip_target = False
+            continue
+        if keep_options and not later:
+            # A quoted empty word (``""``) is an argument a value option takes, not a boundary.
+            operands.append(later)
             continue
         if is_redirect:
             # The redirection operator itself is not an operand and never ends the argv.
@@ -1151,7 +1356,7 @@ def _self_cli_operands(tokens: "list[str]", i: int, *, glued_words: bool) -> "li
         # does for the program name.
         if operand.startswith("$") and not operand.startswith(("$(", "${")):
             operand = _decode_printf_escapes(operand[1:])
-        if operand and not operand.startswith("-"):
+        if (operand or keep_empty) and (keep_options or not operand.startswith("-")):
             operands.append(operand)
         depth += _substitution_depth_delta(later)
         if depth <= 0 and _ends_argv(later):
@@ -1265,6 +1470,11 @@ def _self_program_index(tokens: "list[str]", i: int, scan: "_SelfModuleScan") ->
 
 #: Programs that only store or print a heredoc body: no word of it runs.
 _HEREDOC_DATA_PROGRAMS = frozenset({"cat", "tee"})
+
+#: Options that leave a stdin program running as it would bare (buffering, ``.pyc``
+#: writes, bytes warnings, site dirs). Lower-cased, as the self floors read lowered
+#: text; ``-U`` is no Python 3 option; ``-I`` lowers to ``-i`` and is not here.
+_PYTHON_INERT_OPTIONS = frozenset({"-u", "-b", "-s"})
 
 
 #: The call names a ``python -`` body may invoke as a top-level statement and still
@@ -1473,10 +1683,15 @@ def _heredoc_data_view(text_lower: str) -> str:
     """*text_lower* with each heredoc body that no shell or program runs blanked out.
 
     A body is data when bash expands nothing in it (a quoted tag, or no ``$``,
-    backtick or backslash in it) and its command is ``cat`` / ``tee`` or a bare
-    ``python [-]`` whose every statement only stores or prints
+    backtick or backslash in it) and its command is ``cat`` / ``tee`` or a
+    ``python [-]`` (options only from :data:`_PYTHON_INERT_OPTIONS`) whose every
+    statement only stores or prints
     (:func:`_python_body_is_data`), spelled as a bare word and the only command in
-    the text. Every other body is kept, so ``bash <<'EOF'``, ``perl <<'EOF'`` and
+    the text, or the one command after a plain ``cd <path> &&`` (:func:`_is_plain_cd`).
+    A ``cat > F`` body that the next and last command runs as ``python F``
+    (:func:`_is_stored_script`) is read as that ``python`` body, and kept when a
+    ``#`` comment line holding ``coding`` is among its first two lines.
+    Every other body is kept, so ``bash <<'EOF'``, ``perl <<'EOF'`` and
     ``python3 script.py <<'EOF'`` are read as before. Nothing is blanked when the
     text outside the bodies has a pipe, a group, a substitution or a lone ``&``,
     because each can carry the body to a shell (``cat <<'EOF' | sh``,
@@ -1502,7 +1717,13 @@ def _heredoc_data_view(text_lower: str) -> str:
     if any(ch in rest for ch in "|(){}`") or "&" in rest.replace("&&", ""):
         return text_lower
     argvs = [[word.raw for word in cmd.argv] for cmd in commands]
-    if sum(1 for argv in argvs if argv) != 1:
+    live = [cmd for cmd, argv in zip(commands, argvs) if argv]
+    stored = None
+    if len(live) == 2 and _is_plain_cd(live[0], text_lower):
+        live = live[1:]
+    elif len(live) == 2 and _is_stored_script(live[0], live[1], text_lower):
+        stored, live = live[0], live[:1]
+    if len(live) != 1:
         return text_lower  # another command can rebind the name (alias, hash -p, PATH)
     # The reader matches a heredoc's closing tag literally, but bash decodes a tag
     # spelled with ``$'…'`` / quotes / a backslash before matching it. So such a tag
@@ -1516,7 +1737,11 @@ def _heredoc_data_view(text_lower: str) -> str:
         if not argv or cmd.separator.startswith("|"):
             continue
         # The raw word, never a normalised one: ``$cat`` or ``/tmp/x/cat`` may run a shell.
-        python = _PYTHON_PROGRAM_RE.match(argv[0]) is not None and argv[1:] in ([], ["-"])
+        options = argv[1:-1] if argv[-1] == "-" else argv[1:]
+        python = cmd is stored or (
+            _PYTHON_PROGRAM_RE.match(argv[0]) is not None
+            and all(word.lower() in _PYTHON_INERT_OPTIONS for word in options)
+        )
         if argv[0] not in _HEREDOC_DATA_PROGRAMS and not python:
             continue
         for doc in cmd.heredocs:
@@ -1524,9 +1749,88 @@ def _heredoc_data_view(text_lower: str) -> str:
                 continue
             if python and not _python_body_is_data(doc.body):
                 continue
+            if cmd is stored and any(
+                ln.lstrip(" \t\f").startswith("#") and "coding" in ln
+                for ln in doc.body.split("\n")[:2]
+            ):
+                continue  # a stored file's comment line here may declare its encoding
             blank = "".join(ch if ch == "\n" else " " for ch in doc.body)
             view = view[: doc.start] + blank + view[doc.end :]
     return view
+
+
+def _is_plain_cd(cmd: "ShellCommand", text_lower: str) -> bool:
+    """True if *cmd* is ``cd <path> &&`` whose path is one plain word.
+
+    Such a ``cd`` only moves the directory the next command runs in and rebinds no
+    name, so that command is read as if it stood alone. The words are read as the
+    view gets them (lowered on the self floors): the path holds only ASCII letters,
+    digits and ``/ . _ -`` and does not start with ``-``; the ``cd`` has no
+    redirection or heredoc of its own. No ``cd`` is read past on a text holding a
+    ``\\r`` or a ``<<`` line that ends in a backslash.
+    """
+    argv = [word.raw for word in cmd.argv]
+    return (
+        len(argv) == 2
+        and argv[0] == "cd"
+        and _is_plain_path(argv[1])
+        and cmd.separator == "&&"
+        and not cmd.heredocs
+        and not cmd.redirects
+        and _lines_read_as_typed(text_lower)
+    )
+
+
+def _is_stored_script(store: "ShellCommand", run: "ShellCommand", text_lower: str) -> bool:
+    """True if *store* is ``cat > F <<TAG`` and *run* is ``python F`` on the same word F.
+
+    The body ``cat`` stores is then the program ``python`` runs, so the view reads it
+    as a ``python -`` body. The words are read as the view gets them (lowered on the
+    self floors). ``cat`` has no other word, one heredoc and one other redirection,
+    ``>`` to F, and ends at a newline or ``&&``; F is a plain path (as for
+    :func:`_is_plain_cd`); ``python`` takes only :data:`_PYTHON_INERT_OPTIONS` before F,
+    nothing after it, no redirection or heredoc, and ends the text or its line. Never
+    on a text holding a ``\\r`` or a ``<<`` line that ends in a backslash.
+    """
+    out = [(op.raw, target) for op, target in store.redirects if not op.raw.startswith("<<")]
+    if len(store.redirects) != 2 or len(out) != 1 or len(store.heredocs) != 1:
+        return False
+    op, target = out[0]
+    if target is None:
+        path = op[1:]  # a glued ``>F``
+    else:
+        path = target.raw if op == ">" else ""
+    argv = [word.raw for word in run.argv]
+    return (
+        [word.raw for word in store.argv] == ["cat"]
+        and op.startswith(">")
+        and _is_plain_path(path)
+        and store.separator in ("\n", "&&")
+        and len(argv) >= 2
+        and argv[-1] == path
+        and _PYTHON_PROGRAM_RE.match(argv[0]) is not None
+        and all(word.lower() in _PYTHON_INERT_OPTIONS for word in argv[1:-1])
+        and not run.heredocs
+        and not run.redirects
+        and run.separator in ("", "\n")
+        and _lines_read_as_typed(text_lower)
+    )
+
+
+def _is_plain_path(word: str) -> bool:
+    """True if *word* is ASCII letters, digits and ``/ . _ -`` and does not start with ``-``."""
+    return (
+        bool(word)
+        and not word.startswith("-")
+        and all((c.isascii() and c.isalnum()) or c in "/._-" for c in word)
+    )
+
+
+def _lines_read_as_typed(text_lower: str) -> bool:
+    """True if *text_lower* holds no ``\\r`` and no ``<<`` line that ends in a backslash."""
+    return "\r" not in text_lower and not any(
+        "<<" in ln and ln.endswith("\\") for ln in text_lower.split("\n")
+    )
 
 
 #: A ``<<`` / ``<<-`` opener and the tag word after it, with optional blanks.
@@ -1552,6 +1856,24 @@ def _any_decorated_heredoc_tag(text_lower: str) -> bool:
     return False
 
 
+def _self_subcommand_frames(text_lower: str) -> "list[list[str]]":
+    """The argvs a self subcommand floor reads: the here-document data view, folded and not.
+
+    The blunt continuation fold keeps the self views fail-closed, but it strips the last
+    ``\\`` before a newline even in an even run, so a proved message value such as
+    ``"\\\\<newline>`kirocrew restart`"`` loses its LIVE backtick to a ``\\```. The
+    quote/escape walk in ``_substitution_bodies`` reads that backtick as the substitution
+    bash runs, so the un-folded frames are enumerated as well; more frames only add denials.
+    """
+    unfolded = _heredoc_data_view(text_lower)
+    view = _shell_join_continuations(unfolded)
+    frames = _self_token_frames(view)
+    if unfolded != view:
+        seen = {tuple(tokens) for tokens in frames}
+        frames = frames + [t for t in _self_token_frames(unfolded) if tuple(t) not in seen]
+    return frames
+
+
 def _matches_self_subcommand(text_lower: str, spec: "tuple[object, ...]") -> bool:
     """True if the product CLI is invoked with leading operand words *spec*.
 
@@ -1562,19 +1884,7 @@ def _matches_self_subcommand(text_lower: str, spec: "tuple[object, ...]") -> boo
     """
     if not _self_floor_can_fire(text_lower):
         return False
-    view = _shell_join_continuations(_heredoc_data_view(text_lower))
-    # The blunt continuation fold above keeps the self views fail-closed, but it
-    # strips the last ``\`` before a newline even in an even run, so a proved
-    # message value such as ``"\\<newline>`kirocrew restart`"`` loses its LIVE
-    # backtick to a ``\```. The quote/escape walk in ``_substitution_bodies`` reads
-    # that backtick as the substitution bash runs, so enumerate the un-folded frames
-    # as well; checking more frames only adds denials.
-    unfolded = _heredoc_data_view(text_lower)
-    frames = _self_token_frames(view)
-    if unfolded != view:
-        seen = {tuple(tokens) for tokens in frames}
-        frames = frames + [t for t in _self_token_frames(unfolded) if tuple(t) not in seen]
-    for tokens in frames:
+    for tokens in _self_subcommand_frames(text_lower):
         programs = _argv_programs(tokens)
         # Once per FRAME, not once per token, to keep the floor linear in token count.
         scan = _self_module_flag_scan(tokens)
@@ -1624,9 +1934,28 @@ def _is_self_cloud_destructive(text_lower: str) -> bool:
     return _matches_self_subcommand(text_lower, ("cloud", _SELF_CLOUD_DESTRUCTIVE_VERBS))
 
 
+def _is_self_stop(text_lower: str) -> bool:
+    """``kirocrew stop`` behind any shell dressing of interposed flags."""
+    return _matches_self_subcommand(text_lower, ("stop",))
+
+
+def _is_self_service_uninstall(text_lower: str) -> bool:
+    """``kirocrew service uninstall`` behind interposed shell dressing.
+
+    The ``service uninstall`` subcommand stops the gateway's service and removes it,
+    so it belongs with the stop family rather than the restart one.
+    """
+    return _matches_self_subcommand(text_lower, ("service", "uninstall"))
+
+
 def _is_self_skills_authority_retire(text_lower: str) -> bool:
     """``kirocrew skills authority-retire`` behind interposed shell dressing."""
     return _matches_self_subcommand(text_lower, ("skills", "authority-retire"))
+
+
+def _is_self_cron_remove(text_lower: str) -> bool:
+    """``kirocrew cron remove`` behind interposed shell dressing."""
+    return _matches_self_subcommand(text_lower, ("cron", "remove"))
 
 
 _DEV_MODE_CONFIRM_FLAG = "--confirm-out-of-install-root"

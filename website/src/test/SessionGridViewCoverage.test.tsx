@@ -20,10 +20,13 @@ import { screen, waitFor, fireEvent, within, act } from '@testing-library/react'
 import SessionGridView from '../components/SessionGridView'
 import PaneDim from '../components/PaneDim'
 import { loadChatConfig, saveChatConfig } from '../pages/chat/ChatSettings'
-import { renderWithProviders } from './helpers'
+import { renderWithProviders, createConnectedTestStore } from './helpers'
+import { sseSlots, sseSlotsPartial, addSlotOptimistic } from '../store/dashboardSlice'
+import type { ChatSlot } from '../types'
 import { api, ApiError } from '../api/client'
 import { emitSlotFocused } from '../hooks/useWebSocket'
 import type { GridNode, SplitDir } from '../hooks/useSessionGrid'
+import { pressMouse } from './mousePress'
 
 vi.mock('../api/client')
 
@@ -48,6 +51,7 @@ vi.mock('../components/ChatPane', () => ({
     leading,
     onFileOpen,
     onFolderOpen,
+    noSignIn,
   }: {
     slotKey: string
     focused?: boolean
@@ -60,8 +64,9 @@ vi.mock('../components/ChatPane', () => ({
     leading?: { inset?: boolean; control?: React.ReactNode }
     onFileOpen?: (path: string, opts?: { line?: number; endLine?: number }) => void
     onFolderOpen?: (path: string) => void
+    noSignIn?: boolean
   }) => (
-    <div data-testid={`pane-${slotKey}`} data-focused={focused ? 'yes' : 'no'} data-ptt={pushToTalk ? 'yes' : 'no'} data-leading={leading ? (leading.inset ? 'inset' : 'control') : 'none'}>
+    <div data-testid={`pane-${slotKey}`} data-no-sign-in={noSignIn ? 'yes' : 'no'} data-focused={focused ? 'yes' : 'no'} data-ptt={pushToTalk ? 'yes' : 'no'} data-leading={leading ? (leading.inset ? 'inset' : 'control') : 'none'}>
       {leading?.control}
       {focused !== undefined && <PaneDim dimmed={!focused} />}
       <button type="button" aria-label={`focus ${slotKey}`} onClick={onFocus} />
@@ -106,7 +111,9 @@ const seedStore = (anchor: string, tree: GridNode) => {
 }
 
 /** Seed every endpoint the view (and its picker) can reach. */
+let seededSlots: Slot[] = []
 function seedApi(slots: Slot[] = []) {
+  seededSlots = slots
   const m = vi.mocked(api)
   m.chatSlots = vi.fn().mockResolvedValue(slots)
   m.createChatSlot = vi.fn().mockResolvedValue({ key: 'created-1' })
@@ -117,8 +124,12 @@ function seedApi(slots: Slot[] = []) {
 function renderGrid(seedSlot?: string | null, leading?: { inset?: boolean; control?: React.ReactNode }, onFileOpen?: (path: string, opts?: { line?: number; endLine?: number; slot?: string | null }) => void, seedDir?: SplitDir, onFolderOpen?: (path: string, opts?: { slot?: string | null }) => void) {
   const onClose = vi.fn()
   const onCollapse = vi.fn()
+  // The list the socket keeps in the store, which the view reads.
+  const store = createConnectedTestStore()
+  store.dispatch(sseSlots(seededSlots as unknown as ChatSlot[]))
   const utils = renderWithProviders(
     <SessionGridView onClose={onClose} onCollapse={onCollapse} seedSlot={seedSlot} seedDir={seedDir} leading={leading} onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} />,
+    { store },
   )
   return { ...utils, onClose, onCollapse }
 }
@@ -440,7 +451,6 @@ describe('SessionGridView — healing a restored layout', () => {
     const { onCollapse, onClose } = renderGrid('a')
     await act(async () => { await vi.advanceTimersByTimeAsync(1) })
 
-    await waitFor(() => expect(vi.mocked(api).chatSlots).toHaveBeenCalled())
     expect(screen.getByTestId('pane-a')).toBeTruthy()
     expect(screen.getByTestId('pane-b')).toBeTruthy()
     expect(onCollapse).not.toHaveBeenCalled()
@@ -451,11 +461,38 @@ describe('SessionGridView — healing a restored layout', () => {
     seedStore('a', splitOf([leaf('l-a', 'a'), leaf('l-b', 'b')]))
     seedApi([])
     const { onClose } = renderGrid('a')
-
-    await waitFor(() => expect(vi.mocked(api).chatSlots).toHaveBeenCalled())
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
     expect(screen.getByTestId('pane-a')).toBeTruthy()
     expect(screen.getByTestId('pane-b')).toBeTruthy()
     expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('does not prune against a row the store holds before the list loads', async () => {
+    seedStore('a', splitOf([leaf('l-a', 'a'), leaf('l-b', 'b')]))
+    seedApi([])
+    const { store, onCollapse } = renderGrid('a')
+    await act(async () => { store.dispatch(addSlotOptimistic({ key: 'a' } as unknown as ChatSlot)) })
+    expect(screen.getByTestId('pane-b')).toBeTruthy()
+    await act(async () => { store.dispatch(sseSlots([{ key: 'a' }, { key: 'b' }] as unknown as ChatSlot[])) })
+    expect(screen.getByTestId('pane-b')).toBeTruthy()
+    expect(onCollapse).not.toHaveBeenCalled()
+  })
+
+  it('waits for a list the gateway labels complete before pruning', async () => {
+    seedStore('a', splitOf([leaf('l-a', 'a'), leaf('l-b', 'b')]))
+    seedApi([])
+    const { store, onCollapse } = renderGrid('a')
+    await act(async () => {
+      store.dispatch(sseSlotsPartial(true))
+      store.dispatch(sseSlots([{ key: 'a' }] as unknown as ChatSlot[]))
+    })
+    expect(screen.getByTestId('pane-b')).toBeTruthy()
+    await act(async () => {
+      store.dispatch(sseSlotsPartial(false))
+      store.dispatch(sseSlots([{ key: 'a' }, { key: 'b' }] as unknown as ChatSlot[]))
+    })
+    expect(screen.getByTestId('pane-b')).toBeTruthy()
+    expect(onCollapse).not.toHaveBeenCalled()
   })
 })
 
@@ -512,7 +549,7 @@ describe('SessionGridView — dictation key ownership', () => {
     fireEvent.click(screen.getByLabelText('focus a'))
     await waitFor(() => expect(ptt('a')).toBe('yes'))
 
-    fireEvent.mouseDown(onlyPicker())
+    pressMouse(onlyPicker())
 
     await waitFor(() => expect(ptt('a')).toBe('no'))
   })
@@ -1023,7 +1060,7 @@ describe('SessionGridView — picker controls', () => {
     fireEvent.click(screen.getByLabelText('focus a'))
     await waitFor(() => expect(screen.getByTestId('pane-a').getAttribute('data-focused')).toBe('yes'))
 
-    fireEvent.mouseDown(onlyPicker())
+    pressMouse(onlyPicker())
 
     await waitFor(() => expect(screen.getByTestId('pane-a').getAttribute('data-focused')).toBe('no'))
   })
@@ -1065,5 +1102,17 @@ describe('SessionGridView — a session dropped on a pane (#36883)', () => {
     expect(screen.queryByTestId('pane-a')).toBeNull()
     expect(screen.getByTestId('pane-e').dataset.focused).toBe('yes')
     expect(screen.getByTestId('pane-c').dataset.focused).toBe('no')
+  })
+})
+
+describe('SessionGridView — Kiro sign-in on a signed-out row', () => {
+  it('lets every pane offer Sign in unless the host withholds it (embedded or popout)', async () => {
+    renderGrid('a')
+    expect((await screen.findByTestId('pane-a')).getAttribute('data-no-sign-in')).toBe('no')
+  })
+
+  it('hands the host\u2019s noSignIn to every pane', async () => {
+    renderWithProviders(<SessionGridView onClose={vi.fn()} onCollapse={vi.fn()} seedSlot="a" noSignIn />)
+    expect((await screen.findByTestId('pane-a')).getAttribute('data-no-sign-in')).toBe('yes')
   })
 })

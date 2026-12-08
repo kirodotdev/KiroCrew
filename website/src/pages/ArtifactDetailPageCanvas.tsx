@@ -15,14 +15,16 @@
  * reports its save state up and renders its own notices into a slot under the pill.
  *
  * Narrow: the controls' layer stops short of the board's top-right corner, which the
- * editor's zoom control holds, and the title truncates; on a phone an open column takes
- * the whole width and the board steps aside.
+ * editor's zoom control holds, and the title truncates. When the page (not the window) has
+ * no room for an open column and a board the pill fits on, as on a phone, the column takes
+ * the whole width and the board steps aside. A phone's selection toolbar, which sits across
+ * the board's top, goes under the controls and their notices (`--canvas-top-inset`).
  *
  * Everything this page reads (the record, versions, rename, star, the menu's actions)
  * is the generic page's own state, passed in, so the two pages cannot disagree about
  * an artifact.
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { ArrowLeft, Camera, Check, ChevronDown, Copy, Download, History, MessageSquare, MoreHorizontal, RotateCcw, Sparkles, Star, Tag, Upload, X } from 'lucide-react'
 import { Input } from '../components/ui'
@@ -44,6 +46,8 @@ import { PublishHub } from '../components/PublishHub'
 import { CanvasArtifactBody } from '../components/canvas/lazyCanvas'
 import { discardCanvas, flushCanvas } from '../components/canvas/canvasPending'
 import { FLOAT_SHADOW } from '../components/canvas/canvasPaint'
+import { useContainerWidth } from '../hooks/useContainerWidth'
+import { useMeasuredHeight } from '../hooks/useMeasuredHeight'
 import { fmtNumber } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import { errMessage } from '../utils/thunkError'
@@ -92,9 +96,19 @@ type OwnColumn = Exclude<Column, 'chat'>
 
 const COLUMN_HEAD = 'flex shrink-0 items-center gap-1 border-b border-border px-2 py-1.5'
 
-/** Mounted beside the board's load-failure notice, so the page knows that notice is showing. */
+/** Each column's width: the agent chat panel's own 480px, and this page's 340px columns. */
+const COLUMN_PX: Record<Column, number> = { chat: 480, comments: 340, activity: 340, publish: 340 }
+/** The board keeps at least this width beside an open column: the pill, with a few words of
+ *  its title, left of the zoom control's corner. */
+const BOARD_MIN_PX = 400
+/** Where the floating controls end, in the board's coordinates. */
+const controlsBottom = (el: HTMLElement) => el.offsetTop + el.offsetHeight
+
+/** Mounted beside the board's load-failure notice, so the page knows that notice is showing.
+ *  A layout effect, so the controls move above the notice in the commit that shows it,
+ *  before the browser paints: never one frame floating over the notice. */
 function ReportBoardFailure({ onFailed }: { onFailed: (failed: boolean) => void }): ReactNode {
-  useEffect(() => {
+  useLayoutEffect(() => {
     onFailed(true)
     return () => onFailed(false)
   }, [onFailed])
@@ -137,8 +151,12 @@ export default function ArtifactDetailPageCanvas({
     if (chatOpen) { sidebarUserToggledRef.current = true; setPanel('none') }
     setOwn(cur => (cur === next && !chatOpen ? null : next))
   }
-  // On a phone an open column owns the width; a board squeezed beside it would be nothing.
-  const narrowColumnOpen = isMobile && column !== null
+  // An open column owns the width where the board beside it would be too narrow for the pill:
+  // on a phone, and on a page that a desktop window shares with an expanded nav rail or a split.
+  const [measurePage, pageWidth] = useContainerWidth<HTMLDivElement>()
+  const narrowColumnOpen = column !== null
+    && (isMobile || (pageWidth !== null && pageWidth - COLUMN_PX[column] < BOARD_MIN_PX))
+  const [measureControls, controlsEnd] = useMeasuredHeight<HTMLDivElement>(controlsBottom)
   const {
     invalidateComments, commentActionError, setCommentActionError, addDocComment, replyComment, resolveComment,
     markReviewComment, reopenComment, removeComment, editComment,
@@ -154,7 +172,7 @@ export default function ArtifactDetailPageCanvas({
     onSidebarDraftDirtyChange(dirty)
   }, [onSidebarDraftDirtyChange])
   const { addTag, removeTag } = editorRead
-  const { versions, isCurrent, eventsQuery, versionsQuery } = documentRead
+  const { versions, isCurrent, renamable, tagsEditable, revertable, eventsQuery, versionsQuery } = documentRead
   const { pinning, togglePin, titleButtonRef, startRenaming, commitRename, cancelRename, endEditing, handleSnapshotLive } = editorRead
   const { guardCommentDraft } = composerRead
   const {
@@ -182,15 +200,18 @@ export default function ArtifactDetailPageCanvas({
   }
 
   return (
-    <div className="flex min-h-0 flex-1" data-testid="canvas-page">
-      {/* Hidden rather than unmounted while a phone's chat is open: the board holds a
-          waiting autosave and the view position, and rotating a phone crosses the breakpoint. */}
-      <div className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${narrowColumnOpen ? 'hidden' : ''}`} data-testid="canvas-page-board">
+    <div ref={measurePage} className="flex min-h-0 flex-1" data-testid="canvas-page">
+      {/* Hidden rather than unmounted while an open column takes the width: the board holds a
+          waiting autosave and the view position, and rotating a phone or resizing the window
+          crosses the breakpoint. A phone's selection toolbar sits 8px under the controls
+          (`--canvas-top-inset`), so a notice they show never covers it. */}
+      <div className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${narrowColumnOpen ? 'hidden' : ''}`} data-testid="canvas-page-board"
+        style={controlsEnd ? { '--canvas-top-inset': `${controlsEnd + 8}px` } as CSSProperties : undefined}>
         {/* The page's controls, over the board's top-left corner and above its layers. The
             layer ends 5.5rem from the right, so on any board width it never covers the
             editor's zoom control (right-3, a 56px button in p-1.5 = 5rem) or takes its taps.
             A failed board renders no editor, so the controls then take the full width. */}
-        <div data-testid="canvas-page-controls" className={`pointer-events-none flex flex-col items-start gap-2 ${boardFailed ? 'm-3' : 'absolute left-3 right-[5.5rem] top-3'}`} style={{ zIndex: 10 }}>
+        <div ref={measureControls} data-testid="canvas-page-controls" className={`pointer-events-none flex flex-col items-start gap-2 ${boardFailed ? 'm-3' : 'absolute left-3 right-[5.5rem] top-3'}`} style={{ zIndex: 10 }}>
             {/* Only the pill and each notice take pointer events: this column sizes to its widest
                 notice, and its empty area and gaps beside the pill are board the person can draw on. */}
             <div data-testid="canvas-page-controls-column" className="pointer-events-none flex max-w-full flex-col items-start gap-2">
@@ -214,6 +235,8 @@ export default function ArtifactDetailPageCanvas({
                     {...ime.bindEnter({ onEnter: () => void commitRename(true), onEscape: cancelRename, onBlur: () => void commitRename(false) })}
                     className="h-8 w-56 px-2 text-[14px] font-semibold"
                   />
+                ) : !renamable ? (
+                  <span className="min-w-0 max-w-[18rem] truncate px-2 py-1 text-[14px] font-semibold text-text-strong" data-testid="canvas-page-title">{artifact.name}</span>
                 ) : (
                   // min-w-0 down to the button, through HoverTip's own wrapper, so a long title truncates.
                   <span className="flex min-w-0 [&>span]:min-w-0">
@@ -280,7 +303,7 @@ export default function ArtifactDetailPageCanvas({
                     {/* A past version is read-only; Revert writes it as the new live version. The
                         generic page shows this as a button beside its picker; here it leads the
                         menu so the pill keeps two buttons. handleRevert asks first. */}
-                    {!isCurrent && (
+                    {revertable && (
                       <>
                         <DropdownMenuItem disabled={saving} onSelect={() => { void handleRevert() }} data-testid="canvas-page-menu-revert">
                           <RotateCcw size={13} className="shrink-0 text-warn" aria-hidden="true" />
@@ -345,7 +368,7 @@ export default function ArtifactDetailPageCanvas({
               <PopoverContent align="start" className="w-[min(320px,calc(100vw-1.5rem))]" data-testid="canvas-page-tags">
                 <div className="mb-2 text-[12px] font-semibold text-text-strong">{i18nT('pages.artifactsPage.tags')}</div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <ArtifactTagChips tags={artifact.tags} addTag={addTag} removeTag={removeTag} stateRead={stateRead} />
+                  <ArtifactTagChips tags={artifact.tags} addTag={addTag} removeTag={removeTag} readOnly={!tagsEditable} stateRead={stateRead} />
                 </div>
               </PopoverContent>
               </Popover>
@@ -358,6 +381,11 @@ export default function ArtifactDetailPageCanvas({
                 <ArtifactUpstreamSync artifact={artifact} stateRead={stateRead} UpstreamSyncBanner={UpstreamSyncBanner}
                   onBeforeMutate={async () => {
                     if (!(await flushCanvas(slug))) throw new Error(i18nT('components.canvas.save_failed_title'))
+                  }}
+                  // Opens the publish column, never toggles it closed; the chat yields it as in toggleOwn.
+                  onPublish={() => {
+                    if (chatOpen) { sidebarUserToggledRef.current = true; setPanel('none') }
+                    setOwn('publish')
                   }} />
                 <ArtifactPublicationNotices artifact={artifact} editorRead={editorRead} />
                 {/* No hand-off: the board may hold a waiting autosave not yet saved anywhere. */}
@@ -406,7 +434,7 @@ export default function ArtifactDetailPageCanvas({
       {(column !== null || sidebarDraftDirty) && (
         <div hidden={column === null} className={`${column === null ? 'hidden' : 'flex'} min-h-0 flex-col border-border bg-card [&>aside]:rounded-none [&>aside]:border-0 ${narrowColumnOpen ? 'min-w-0 flex-1' : 'shrink-0 border-l'}`} data-testid="canvas-page-column">
           {column === 'chat' && (
-            <div className="flex min-h-0 flex-1 flex-col [&>aside]:rounded-none [&>aside]:border-0" data-testid="canvas-page-chat-panel">
+            <div className={`flex min-h-0 flex-1 flex-col [&>aside]:rounded-none [&>aside]:border-0 ${narrowColumnOpen ? '[&>aside]:w-full' : ''}`} data-testid="canvas-page-chat-panel">
               {/* No hand-off: the board may hold a waiting autosave and the comments column a draft; the hand-off navigates away from both. */}
               <ErrorNotice
                 message={contextError}
@@ -442,6 +470,8 @@ export default function ArtifactDetailPageCanvas({
               />
               {/* A canvas has no text to anchor to, so every comment here is on the whole artifact. */}
               <CommentsSidebar
+                // Per artifact: a box left open on the last one must not post here.
+                key={slug}
                 comments={durableComments}
                 onDraftDirtyChange={reportSidebarDraft}
                 discardSignal={sidebarDiscardSignal}

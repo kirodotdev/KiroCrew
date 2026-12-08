@@ -11,6 +11,9 @@ Pinned here:
   ``error`` and costs no subprocess.
 * **No spec text in argv.** Every argv is the fixed template with only the
   validated fields substituted.
+* **What the commit holds.** A pass names the changed and the untracked files,
+  within the evidence cap, without ``git status``; a listing that fails leaves
+  the pass standing.
 * **The ledger mirror.** ``is_acceptance_concrete`` uses the evaluator's patterns.
 
 Only local ``git`` runs: no network, no remote.
@@ -183,11 +186,136 @@ def test_every_argv_is_the_fixed_template(monkeypatch):
     base = "b" * 40
     spec = {**_spec("/r", base), "argv": ["rm", "-rf", "/"], "cmd": "touch /tmp/x"}
     assert mod._evaluate({"accept": spec})[0] == "pass"
+    ref = "refs/heads/feat/x"
     assert seen == [
         ["git", "-C", "/r", "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"],
-        ["git", "-C", "/r", "rev-parse", "--verify", "--quiet", "refs/heads/feat/x"],
-        ["git", "-C", "/r", "rev-list", "--count", "refs/heads/feat/x", "--not", base],
+        ["git", "-C", "/r", "rev-parse", "--verify", "--quiet", ref],
+        ["git", "-C", "/r", "rev-list", "--count", ref, "--not", base],
+        [
+            "git",
+            "-C",
+            "/r",
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            f"{base}...{ref}",
+            "--",
+        ],
+        ["git", "-C", "/r", "ls-files", "--others", "--exclude-standard", "--directory"],
     ]
+    assert not any("status" in argv for argv in seen)
+
+
+def test_a_pass_lists_the_committed_and_the_untracked_files(repo):
+    """The evidence shows build output left beside the commit, so the conductor
+    needs no git re-check of its own."""
+    path, base = repo
+    _git(path, "switch", "-q", "-c", "feat/x")
+    (path / "b.txt").write_text("b", encoding="utf-8")
+    (path / "a.txt").write_text("changed", encoding="utf-8")
+    _git(path, "add", "a.txt", "b.txt")
+    _git(path, "commit", "-q", "-m", "work")
+    (path / "__pycache__").mkdir()
+    (path / "__pycache__" / "m.pyc").write_bytes(b"\0")
+    (path / "notes.txt").write_text("n", encoding="utf-8")
+    verdict, evidence = _load()._evaluate({"accept": _spec(path, base)})
+    assert verdict == "pass", evidence
+    assert "files (2): a.txt, b.txt" in evidence
+    assert "untracked (2): __pycache__/, notes.txt" in evidence
+
+
+def test_a_clean_tree_says_none_untracked(repo):
+    path, base = repo
+    _git(path, "switch", "-q", "-c", "feat/x")
+    _git(path, "commit", "-q", "--allow-empty", "-m", "work")
+    verdict, evidence = _load()._evaluate({"accept": _spec(path, base)})
+    assert verdict == "pass", evidence
+    assert "files: none" in evidence and "untracked: none" in evidence
+
+
+def test_long_file_lists_stay_under_the_evidence_cap(monkeypatch):
+    mod = _load()
+    names = "\n".join(f"src/pkg/module_{i:04d}.py" for i in range(400))
+
+    class _Proc:
+        def __init__(self, stdout):
+            self.returncode, self.stdout, self.stderr = 0, stdout, ""
+
+    def _fake_run(argv, **kwargs):
+        if "rev-list" in argv:
+            return _Proc("400")
+        if "diff" in argv or "ls-files" in argv:
+            return _Proc(names)
+        return _Proc("f" * 40)
+
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run)
+    verdict, evidence = mod._evaluate({"accept": _spec("/r", "b" * 40)})
+    assert verdict == "pass"
+    assert len(evidence) <= mod.EVIDENCE_TAIL_CHARS, len(evidence)
+    assert "files (400): src/pkg/module_0000.py" in evidence and "more" in evidence
+
+
+def test_a_branch_rebased_onto_a_newer_base_lists_only_its_own_files(repo):
+    """The list starts at the merge base, so the base's later commits are not
+    read as the item's work."""
+    path, base = repo
+    _git(path, "switch", "-q", "-c", "feat/x")
+    (path / "mine.txt").write_text("m", encoding="utf-8")
+    _git(path, "add", "mine.txt")
+    _git(path, "commit", "-q", "-m", "work")
+    _git(path, "switch", "-q", "main")
+    (path / "theirs.txt").write_text("t", encoding="utf-8")
+    _git(path, "add", "theirs.txt")
+    _git(path, "commit", "-q", "-m", "main moved")
+    newer = _git(path, "rev-parse", "HEAD")
+    _git(path, "switch", "-q", "feat/x")
+    verdict, evidence = _load()._evaluate({"accept": _spec(path, newer)})
+    assert verdict == "pass", evidence
+    assert "files (1): mine.txt" in evidence
+
+
+def test_a_long_repo_path_keeps_the_evidence_under_the_cap(monkeypatch):
+    mod = _load()
+
+    class _Proc:
+        def __init__(self, stdout):
+            self.returncode, self.stdout, self.stderr = 0, stdout, ""
+
+    def _fake_run(argv, **kwargs):
+        if "rev-list" in argv:
+            return _Proc("1")
+        if "diff" in argv or "ls-files" in argv:
+            return _Proc("a.txt")
+        return _Proc("f" * 40)
+
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run)
+    repo = "/" + "r" * 150
+    verdict, evidence = mod._evaluate({"accept": _spec(repo, "b" * 40, branch="b" * 200)})
+    assert verdict == "pass"
+    assert len(evidence) <= mod.EVIDENCE_TAIL_CHARS, len(evidence)
+    assert "1 commit(s)" in evidence
+
+
+def test_a_listing_that_fails_leaves_the_pass_standing(monkeypatch):
+    mod = _load()
+
+    class _Proc:
+        def __init__(self, code, stdout):
+            self.returncode, self.stdout, self.stderr = code, stdout, "fatal"
+
+    def _fake_run(argv, **kwargs):
+        if "rev-list" in argv:
+            return _Proc(0, "1")
+        if "diff" in argv or "ls-files" in argv:
+            return _Proc(128, "")
+        return _Proc(0, "f" * 40)
+
+    monkeypatch.setattr(mod.subprocess, "run", _fake_run)
+    verdict, evidence = mod._evaluate({"accept": _spec("/r", "b" * 40)})
+    assert verdict == "pass"
+    assert "files: unknown" in evidence and "untracked: unknown" in evidence
 
 
 def test_git_is_the_one_binary_this_kind_adds():

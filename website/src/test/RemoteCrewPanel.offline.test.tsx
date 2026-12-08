@@ -3,7 +3,10 @@
  * refused while the dashboard is offline. Connect, Disconnect, the on/off
  * switch, Start, Stop and the armed Delete / Remove dim, say why on the control
  * itself, and send no request; arming a confirm still works, since it writes
- * nothing. Online the same row's writes go through.
+ * nothing. Save changes on a row's edit form and Add remote crew on the add
+ * form refuse the same way, while opening either form stays live. Launch and
+ * Launch another crew on the Set up a new Crew form refuse the same way. Online
+ * the same row's writes go through.
  *
  * The panel runs real against a mocked api, so a refused click is proven by
  * the api mock never being called.
@@ -15,6 +18,7 @@ import { createConnectedTestStore, renderWithProviders } from './helpers'
 import { RemoteCrewPanel } from '../pages/settings/RemoteCrewPanel'
 import { __resetErrorJournalForTests } from '../utils/errorReport'
 import { __resetInstanceFailuresForTests } from '../utils/instanceFailureReport'
+import { sseDisconnected } from '../store/dashboardSlice'
 
 vi.mock('../api/client', () => {
   class ApiError extends Error {
@@ -169,6 +173,95 @@ describe('a crew row while the gateway is offline', () => {
     expect(api.cloudStop).not.toHaveBeenCalled()
     expect(api.cloudStart).not.toHaveBeenCalled()
     expect(api.cloudDestroy).not.toHaveBeenCalled()
+  })
+})
+
+describe('the edit and add forms while the gateway is offline', () => {
+  it('refuses Save changes on a crew row\'s edit form, while Cancel stays live', async () => {
+    renderWithProviders(<RemoteCrewPanel />)
+    const row = await openRow(HAND)
+
+    // Opening the editor writes nothing, so it stays live; its Save refuses.
+    fireEvent.click(within(row).getByRole('button', { name: 'Edit settings' }))
+    const form = within(await screen.findByRole('group', { name: `Edit ${HAND}` }))
+    fireEvent.change(form.getByRole('textbox', { name: 'Name' }), { target: { value: 'renamed box' } })
+    expectRefused(form.getByRole('button', { name: offlineName('Save changes') }))
+    expect(form.getByRole('button', { name: 'Cancel' })).toBeEnabled()
+
+    await act(async () => {})
+    expect(api.updateInstance).not.toHaveBeenCalled()
+  })
+
+  it('refuses Add remote crew on the add form', async () => {
+    renderWithProviders(<RemoteCrewPanel />)
+    await screen.findByText(HAND)
+
+    // Opening the add form writes nothing, so it stays live; its Add refuses.
+    fireEvent.click(screen.getByRole('button', { name: 'Add Crew' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Add a Crew' })).getByRole('button', { name: /Connect a machine you have/ }))
+    const form = within(screen.getByRole('dialog', { name: 'Connect a machine you have' }))
+    fireEvent.change(await form.findByRole('textbox', { name: 'Name' }), { target: { value: 'new box' } })
+    fireEvent.change(form.getByRole('textbox', { name: 'SSH host / alias' }), { target: { value: 'new.example' } })
+    expectRefused(form.getByRole('button', { name: offlineName('Add remote crew') }))
+
+    await act(async () => {})
+    expect(api.addInstance).not.toHaveBeenCalled()
+  })
+})
+
+describe('the launch form while the gateway is offline', () => {
+  const AWS_EC2_ROW = {
+    id: 'aws_ec2', kind: 'aws_ec2', label: 'AWS EC2 in your own account', posix_only: true,
+    steps: [{ key: 'preflight', label: 'Check your AWS setup' }, { key: 'provision', label: 'Create the instance' }],
+  }
+  const PREFLIGHT_OK = {
+    reachable: true, account: '1234•••7890', arn: 'arn:aws:iam::x:user/dev',
+    ec2_reachable: true, cloudformation_reachable: true, ssm_reachable: true,
+    session_manager_plugin: true, note: '', detail: '',
+  }
+  const LAUNCHED = { ...DONE_JOB, id: 'j-new', tag: 'kc-4d10', instance_id: 'i-0new' }
+
+  beforeEach(() => {
+    vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
+    vi.mocked(api.cloudProvisioners).mockResolvedValue({ provisioners: [AWS_EC2_ROW] } as never)
+    vi.mocked(api.cloudPreflight).mockResolvedValue(PREFLIGHT_OK as never)
+    vi.mocked(api.cloudLaunch).mockResolvedValue(LAUNCHED as never)
+    vi.mocked(api.cloudLaunchStatus).mockResolvedValue(LAUNCHED as never)
+  })
+
+  async function openSetup() {
+    await screen.findByText(HAND)
+    fireEvent.click(screen.getByRole('button', { name: 'Add Crew' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Add a Crew' })).getByRole('button', { name: /Set up a new Crew/ }))
+    // Every check passed, so only the connection can hold Launch off.
+    await screen.findByText('Ready in about 6 minutes.')
+  }
+
+  it('refuses Launch on the Set up a new Crew form', async () => {
+    renderWithProviders(<RemoteCrewPanel />)
+    await openSetup()
+
+    expectRefused(screen.getByRole('button', { name: offlineName('Launch') }))
+
+    await act(async () => {})
+    expect(api.cloudLaunch).not.toHaveBeenCalled()
+  })
+
+  it('refuses Launch another crew when the gateway drops after a launch', async () => {
+    const store = createConnectedTestStore()
+    renderWithProviders(<RemoteCrewPanel />, { store })
+    await openSetup()
+    const launch = screen.getByRole('button', { name: 'Launch' })
+    await waitFor(() => expect(launch).toBeEnabled())
+    fireEvent.click(launch)
+    await screen.findByRole('button', { name: 'Launch another crew' })
+    expect(api.cloudLaunch).toHaveBeenCalledTimes(1)
+
+    act(() => { store.dispatch(sseDisconnected(null)) })
+    expectRefused(screen.getByRole('button', { name: offlineName('Launch another crew') }))
+
+    await act(async () => {})
+    expect(api.cloudLaunch).toHaveBeenCalledTimes(1)
   })
 })
 

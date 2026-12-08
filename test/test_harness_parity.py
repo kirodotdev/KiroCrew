@@ -114,9 +114,7 @@ def _field_enum(name: str) -> object:
     raise AssertionError(f"AgentConfig has no field {name!r}")
 
 
-# ---------------------------------------------------------------------------
 # Group A: KAS is the default; Kiro is the floor
-# ---------------------------------------------------------------------------
 
 
 def test_kas_is_the_default_backend() -> None:
@@ -256,9 +254,7 @@ def test_selectability_has_one_logged_gate() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
 # Group B: identity is tested positively
-# ---------------------------------------------------------------------------
 
 
 def test_session_sharing_is_opt_in() -> None:
@@ -275,13 +271,13 @@ def test_session_sharing_is_opt_in() -> None:
     # claude-agent-acp runs one process per session (AcpClient), so it cannot
     # host a multiplexed subagent session however the call site is written.
     assert ACP_BACKEND_CLAUDE not in ACP_BACKENDS_SESSION_SHARING
-    # KAS is the case this ratchet exists for: it IS on the shared runtime and its
-    # engine WOULD hold a shared session, so nothing about the transport excludes it
-    # -- only its teardown, ``_kiro/session/delete``, which removes the record a
-    # continuation would load. A capability inferred from "runs on AcpRuntime" would
-    # have granted it.
+    # KAS is a member by deliberate entry, and its own process is still asked
+    # whether it qualifies: an engine that cannot close a session and keep the
+    # record answers no, so the capability is never inferred from "runs on
+    # AcpRuntime" alone.
     assert ACP_BACKEND_KAS in ACP_BACKENDS_ACP_RUNTIME
-    assert ACP_BACKEND_KAS not in ACP_BACKENDS_SESSION_SHARING
+    assert ACP_BACKEND_KAS in ACP_BACKENDS_SESSION_SHARING
+    assert "runtime_hosts_subagents" in source
 
 
 def test_member_capabilities_are_opt_in() -> None:
@@ -673,9 +669,7 @@ def test_unknown_backend_rejected_at_construction() -> None:
         providers_acp.AcpProvider(acp_backend="byo-harness")
 
 
-# ---------------------------------------------------------------------------
 # Group C: the Kiro path keeps its own machinery
-# ---------------------------------------------------------------------------
 
 
 def test_kiro_spawn_argv_keeps_its_own_branch() -> None:
@@ -1225,9 +1219,7 @@ def test_model_preflight_allows_unknown_advertised_set() -> None:
     assert acp_client.model_is_unusable("absent", {"present"}) is True
 
 
-# ---------------------------------------------------------------------------
 # The added-line gate
-# ---------------------------------------------------------------------------
 
 
 def test_added_line_gate_self_test_passes() -> None:
@@ -1340,9 +1332,7 @@ def test_vocabulary_home_exempts_the_vocabulary_module_and_its_listed_owners_onl
     assert all(os.path.isfile(os.path.join(_REPO_ROOT, path)) for path in gate.VOCABULARY_PATHS)
 
 
-# ---------------------------------------------------------------------------
 # H6 completeness — every per-host answer on the runtime path reads its table
-# ---------------------------------------------------------------------------
 #
 # H5 and H6 each catch a SITE: the added-line gate catches a negative identity
 # test, and the assertions above catch one capability granted by negation. Neither
@@ -1574,6 +1564,13 @@ _DECLARED_IDENTITY_TESTS: dict[tuple[str, str], str] = {
     ): "Only kiro-cli answers a cancelled prompt ahead of the ``_kiro.dev/metadata`` frame "
     "that bills it (live probe, 3.1.0), so only there does the stopped turn read one more "
     "frame. No other harness sends that frame, and the read would spend its grace on every Stop.",
+    (
+        "src/kiro_crew/acp/session_handle_turn.py",
+        "_bill_frame",
+    ): "A ``turn_completion`` is KAS's own billing frame, and the dispatch loop reads it "
+    "only behind the same positive KAS gate (``_handle_update_frame``). Closing a cut "
+    "turn bills it under that gate too, so no other harness's session_info_update is "
+    "read as a bill (H5).",
     (
         "src/kiro_crew/acp/session_handle_updates.py",
         "_handle_update_frame",

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from image_destination_helpers import md_image_dest
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
 from kiro_crew.messaging.attachments import Attachment
@@ -37,7 +39,7 @@ class FakeProvider:
     def has_active_turn(self) -> bool:
         return self.active_turn
 
-    async def steer(self, text: str) -> bool:
+    async def steer(self, text: str, *, origin: str = "user") -> bool:
         self.steered.append(text)
         return True
 
@@ -211,6 +213,9 @@ class FakeCtx:
 
 
 class FakeClient:
+    #: Read by the attachment ingest, which opens its own HTTP session.
+    proxy: str | None = None
+
     def __init__(self) -> None:
         self.frames: list[dict] = []
         self.replies: list[tuple[str, str]] = []
@@ -253,7 +258,7 @@ class FakeConvLog:
         self.appended: list[tuple[str, str, str]] = []
         self.titles: dict[str, str] = {}
 
-    def append(self, key, role, text, agent=None, mid=None) -> None:
+    def append(self, key, role, text, agent=None, mid=None, ingested_images=()) -> None:
         self.appended.append((key, role, text))
 
     def set_title(self, key, title) -> None:
@@ -353,6 +358,44 @@ class TestTurn:
         assert sessions.released == [key]
         assert (key, "user", "hello") in conv.appended
         assert (key, "assistant", "hi there") in conv.appended
+
+    @pytest.mark.asyncio
+    async def test_a_picture_row_names_a_copy_kept_with_the_session(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """The user row names a stored copy, not the temp file the turn deletes."""
+        from kiro_crew.chat_attachments import attachments_dir
+        from kiro_crew.history import ConversationLog
+        from kiro_crew.messaging.outbound_files import md_destination
+        from kiro_crew.wecom import attachments as wecom_attachments
+
+        async def _download(session, url, aeskey, *, proxy=None, max_bytes=0) -> bytes:
+            return _PNG
+
+        monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+        monkeypatch.setattr(wecom_attachments, "download_media", _download)
+        log = ConversationLog(base_dir=tmp_path / "sessions")
+        provider = FakeProvider([AcpEvent(kind=EVENT_COMPLETE)])
+        d = _dispatcher(FakeSessions(provider), FakeCtx(), FakeClient(), conv_log=log)
+        inbound = _inbound("look")
+        inbound.attachments = [
+            (Attachment(name="shot.png", mimetype="image/png", url="https://cdn/x"), "key")
+        ]
+
+        await d.handle_message(inbound)
+
+        key = d._session_key("Wei")
+        path = log._path(key)
+        user_text = next(r["content"] for r in log.read_messages(key) if r.get("role") == "user")
+        store = attachments_dir(path.parent, path.stem)
+        assert store.is_dir(), user_text
+        (stored,) = store.iterdir()
+        lines = user_text.splitlines()
+        assert len(lines) == 2 and lines[0] == "look", user_text
+        assert lines[1].startswith("![image](") and lines[1].endswith(")"), user_text
+        # A path holding a space is angle-wrapped, so compare the parsed destination.
+        dest = md_destination(lines[1][len("![image](") :])
+        assert dest == str(stored).replace(os.sep, "/"), user_text
 
     @pytest.mark.asyncio
     async def test_agent_resolves_to_kirocrew_when_unset(self) -> None:
@@ -898,7 +941,7 @@ class TestInlineImage:
         )
         chart = tmp_path / "chart.png"
         chart.write_bytes(_PNG)
-        reply = f"Here it is:\n\n![chart]({chart})"
+        reply = f"Here it is:\n\n![chart]({md_image_dest(chart)})"
         provider = FakeProvider(
             [AcpEvent(kind=EVENT_TEXT_CHUNK, text=reply), AcpEvent(kind=EVENT_COMPLETE)]
         )

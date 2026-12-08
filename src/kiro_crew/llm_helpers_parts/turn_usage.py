@@ -32,6 +32,11 @@ _NO_PRIOR_STATS = object()
 # (stats object, TurnUsage) pair: the provider outlives the turn, and the stats
 # identity tells a later turn the sum is not its own.
 _TURN_BILLED_ATTR = "_kc_turn_billed"
+# Where stream_and_collect keeps the same pair for the attempts the turn in flight has
+# finished so far, rewritten as each one ends, retried and continued ones included. It is
+# never consumed: a reader during the turn (a pooled task's credit cap) tells it apart
+# from an earlier turn's by comparing it with what the provider held before the turn.
+_TURN_BILLED_SO_FAR_ATTR = "_kc_turn_billed_so_far"
 
 
 def record_interaction_event(client: object, session_key: str, surface: str) -> None:
@@ -195,6 +200,31 @@ def provider_last_turn_usage(
     except Exception:
         logger.debug("accumulated turn usage read failed", exc_info=True)
     return _attempt_usage(provider, since=since)
+
+
+def turn_usage_so_far(provider: Any, *, published_before: Any, stats_before: Any) -> TurnUsage:
+    """What the turn in flight on *provider* has been billed so far. Never raises.
+
+    The attempts it has finished, as ``stream_and_collect`` publishes them
+    (:data:`_TURN_BILLED_SO_FAR_ATTR`), plus the live attempt's billing unless its stats
+    object is still the one the last finished attempt left (a retry or continuation that
+    has not installed fresh stats yet), which is the reading the stream folds each
+    attempt with. *published_before* and *stats_before* are what the provider held before
+    the turn began, so neither an earlier turn's sum nor its stats count.
+    """
+    finished, counted = TurnUsage(), stats_before
+    try:
+        published = getattr(provider, _TURN_BILLED_SO_FAR_ATTR, None)
+        if (
+            published is not published_before
+            and isinstance(published, tuple)
+            and len(published) == 2
+            and isinstance(published[1], TurnUsage)
+        ):
+            counted, finished = published
+    except Exception:
+        logger.debug("the turn's running usage could not be read", exc_info=True)
+    return _sum_usage(finished, _attempt_usage(provider, since=counted))
 
 
 def _billing_stat_holders(provider: Any) -> "list[Any]":

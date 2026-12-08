@@ -1,14 +1,14 @@
 /**
  * The switchSlot thunk boundary carries the numeric HTTP status (#6199).
  *
- * The classifier tests in `../apps/issue-radar/agentSessionResumeMissingSlot.test.ts` feed
- * `isMissingSlotError` its payload directly, and the flow tests there fake
- * `unwrap()` — so neither would notice if `switchSlot` itself stopped producing
- * the payload. This file pins the WIRING: the real thunk, dispatched against a
- * real store, must reject with `{ status, message }` (via `rejectWithValue`,
- * which `unwrap()` throws verbatim) whenever the slot-detail fetch failed with
- * a status attached, and must keep the ordinary serialized-error shape when no
- * status exists, so the prose fallback still has something to read.
+ * A classifier test that feeds `isMissingSlotError` its payload directly, or a
+ * flow test that fakes `unwrap()`, would not notice if `switchSlot` itself
+ * stopped producing the payload. This file pins the WIRING: the real thunk,
+ * dispatched against a real store, must reject with `{ status, message }`
+ * (via `rejectWithValue`, which `unwrap()` throws verbatim) whenever the
+ * slot-detail fetch failed with a status attached, and must keep the ordinary
+ * serialized-error shape when no status exists, so the prose fallback still has
+ * something to read.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { configureStore, type Middleware } from '@reduxjs/toolkit'
@@ -173,6 +173,76 @@ describe('switchSlot.rejected — a gone target restores the pre-switch selectio
     expect(s.activeSlot).toBe('flaky')
     expect(s.messages).toEqual([])
     expect(s.slotLoading).toBe(false)
+  })
+
+  it('a transient failure reopening a cached chat keeps its transcript and cursor on screen', async () => {
+    const store = await primedStore()
+    await store.dispatch(switchSlot('C'))
+    detail.mockImplementation(() => Promise.reject(apiError(503, 'history busy')))
+    await store.dispatch(switchSlot('A'))
+    const s = store.getState().chat
+    expect(s.activeSlot).toBe('A')
+    expect(s.slotOpenFailed).toBe('A')
+    expect(s.messages.map(m => [m.role, m.content])).toEqual([['user', 'hello'], ['assistant', 'hi']])
+    expect([s.slotCursorKey, s.slotHasMore, s.slotOldestIndex]).toEqual(['A', true, 7])
+    expect(s.slotLoading).toBe(false)
+  })
+
+  it('a transient failure over rows that only arrived live installs no cursor, and the park leaves their head undescribed', async () => {
+    // A background turn reaches B's cache, but no page ever described B's head.
+    // Recorded as B's whole history, a split or grid pane of B would never
+    // fetch its older rows.
+    const store = await primedStore()
+    store.dispatch(sseChatMessage({ slot: 'B', role: 'user', content: 'live q', meta: { mid: 'u-B-1' } }))
+    store.dispatch(sseChatMessage({ slot: 'B', role: 'assistant', content: 'live a', meta: { mid: 'a-B-1' } }))
+    expect(store.getState().chat.slotMessages.B?.length).toBeGreaterThan(0)
+    expect(store.getState().chat.slotPaneHasMore?.B).toBeUndefined()
+    detail.mockImplementation(() => Promise.reject(apiError(503, 'history busy')))
+    await store.dispatch(switchSlot('B'))
+    let s = store.getState().chat
+    expect(s.slotOpenFailed).toBe('B')
+    expect(s.messages.map(m => m.content)).toEqual(expect.arrayContaining(['live q', 'live a']))
+    expect(s.slotCursorKey).toBeNull()
+    detail.mockImplementation((key: string) => Promise.resolve(PAGES[key] ?? PAGES.C))
+    await store.dispatch(switchSlot('C'))
+    s = store.getState().chat
+    expect(s.slotMessages.B?.length).toBeGreaterThan(0)
+    expect(s.slotPaneHasMore?.B).toBeUndefined()
+    expect(s.slotPaneNextBefore?.B).toBeUndefined()
+  })
+
+  it('a transient failure after a live row reached an uncached pane installs no cursor, and the park leaves its head undescribed', async () => {
+    // The other way to keep rows no page described: E has no cache, and a
+    // live row lands in its pane while the open is still in flight.
+    const store = await primedStore()
+    let fail!: (e: unknown) => void
+    detail.mockImplementation(() => new Promise((_, reject) => { fail = reject }))
+    const opening = store.dispatch(switchSlot('E'))
+    store.dispatch(sseChatMessage({ slot: 'E', role: 'user', content: 'e live', meta: { mid: 'u-E-1' } }))
+    fail(apiError(503, 'history busy'))
+    await opening
+    let s = store.getState().chat
+    expect(s.slotOpenFailed).toBe('E')
+    expect(s.messages.map(m => m.content)).toContain('e live')
+    expect(s.slotCursorKey).toBeNull()
+    detail.mockImplementation((key: string) => Promise.resolve(PAGES[key] ?? PAGES.C))
+    await store.dispatch(switchSlot('C'))
+    s = store.getState().chat
+    expect(s.slotMessages.E?.length).toBeGreaterThan(0)
+    expect(s.slotPaneHasMore?.E).toBeUndefined()
+  })
+
+  it('a retry over a kept transcript lands the server page once, not doubled', async () => {
+    const store = await primedStore()
+    await store.dispatch(switchSlot('C'))
+    detail.mockImplementation(() => Promise.reject(apiError(503, 'history busy')))
+    await store.dispatch(switchSlot('A'))
+    const longer = { ...PAGES.A, messages: [...PAGES.A.messages, msg('user', 'more', 2), msg('assistant', 'done', 3)], total: 44 }
+    detail.mockImplementation(() => Promise.resolve(longer))
+    await store.dispatch(switchSlot({ key: 'A', announceOnMissing: true }))
+    const s = store.getState().chat
+    expect(s.messages.map(m => [m.role, m.content])).toEqual([['user', 'hello'], ['assistant', 'hi'], ['user', 'more'], ['assistant', 'done']])
+    expect(s.slotOpenFailed).toBeNull()
   })
 
   it('a transient failure is not a loaded page until a retry loads it', async () => {
@@ -776,8 +846,21 @@ describe('switchSlot 404 — an announcing caller surfaces the recovery (#6372)'
     expect(e).toEqual({ status: 500, message: 'gateway hiccup' })
     const n = goneNotices(actions)
     expect(n).toHaveLength(1)
-    expect(n[0].payload).toMatchObject({ name: 'Alive session', kind: 'failed' })
+    expect(n[0].payload).toMatchObject({ name: 'Alive session', kind: 'failed', key: 'alive', reason: 'gateway hiccup' })
     expect(evictions(actions)).toHaveLength(0)
+  })
+
+  it('a failure notice names its chat and clears once that chat loads, even by a programmatic switch', async () => {
+    detail.mockRejectedValue(apiError(503, 'history busy'))
+    const { store } = makeRecordingStore([{ key: 'alive', title: 'Alive session' }, { key: 'other', title: 'Other' }])
+    await unwrapRejection(store.dispatch(switchSlot({ key: 'alive', announceOnMissing: true })).unwrap())
+    expect(store.getState().chat.switchSlotGone).toMatchObject({ kind: 'failed', key: 'alive' })
+    detail.mockResolvedValue(OK_PAGE)
+    // Another chat loading leaves the notice for the chat it names.
+    await store.dispatch(switchSlot('other'))
+    expect(store.getState().chat.switchSlotGone).toMatchObject({ kind: 'failed', key: 'alive' })
+    await store.dispatch(switchSlot('alive'))
+    expect(store.getState().chat.switchSlotGone).toBeNull()
   })
 
   it('names an untitled session the way its Sessions row does, not the backend placeholder (Bug Bash row 59)', async () => {

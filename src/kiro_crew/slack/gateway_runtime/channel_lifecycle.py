@@ -586,9 +586,9 @@ async def _close_channel_locked(self: GatewayOrchestrator, channel_type: str) ->
     dashboard's mirror registration (a closed transport must not stay
     registered for cross-surface sends), closes the client under
     ``registry.shutdown_tasks``' 2s bound, clears the legacy
-    ``_<channel>_client`` mirror, and bumps the channel's restart
-    generation so a start already connecting from an older document
-    discards its result.
+    ``_<channel>_client`` mirror and the dashboard's ``<channel>_connected``
+    flag, and bumps the channel's restart generation so a start already
+    connecting from an older document discards its result.
     """
     old = self._channel_handles.pop(channel_type, None)
     transports = getattr(self.dashboard_state, "channel_transports", None)
@@ -607,6 +607,14 @@ async def _close_channel_locked(self: GatewayOrchestrator, channel_type: str) ->
                     exc_info=True,
                 )
     setattr(self, f"_{channel_type}_client", None)
+    # The ``<channel>_connected`` flag the closed client's start published says that
+    # client is up. Most clients do not report their own shutdown through their state
+    # callback, so the close clears it: the settings API and System > Services read
+    # it and would keep answering "connected" for a channel that is off. A new start
+    # publishes its own value.
+    state = self.dashboard_state
+    if state is not None:
+        setattr(state, f"{channel_type}_connected", False)
     # Teams' inbound webhook route is pre-registered and OUTLIVES the client: it
     # dispatches to the late-bound ``state.teams_on_activity``, so a closed Teams
     # client whose handler stays bound would keep validating and running turns
@@ -730,10 +738,19 @@ async def _on_slack_config_change(self: GatewayOrchestrator, change: ConfigChang
             resources=",".join(authz_paths),
         )
     slack_handler.adopt_slack_config(new)
+    # A person this config does not share access with loses the Trust they set for
+    # their own turns, so being listed again later does not bring it back.
+    from kiro_crew.slack import thread_trust
+
+    thread_trust.drop_unlisted_senders(new)
     if self._cfg is not slack_handler.get_orch_cfg():
         # Two config objects in play (the handler global was never installed,
         # or was installed with another object): keep both current.
         slack_handler.copy_slack_fields(new, self._cfg)
+    if change.touched("slack.channels"):
+        from kiro_crew.slack.shared_channel_agent import retire_stale_marks_on_reload
+
+        await retire_stale_marks_on_reload()
     if change.touched("slack.reactions"):
         unknown = slack_handler.refresh_phase_emojis(new.slack.reactions)
         if unknown:

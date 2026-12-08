@@ -21,6 +21,10 @@ seam (`src/pages/chat/DocumentPanelTabs.test.tsx`), which have their own suites.
 File/tree/folder menu rows are **not** a composition-root seam: an installed app
 declares them in its manifest under `contributes.fileMenuItems[]` and core
 POSTs the file context to the app's endpoint — see the App Kit publishing guide.
+Rows in the Sessions **New** menu work the same way: an app declares them under
+`contributes.sessionCreateItems[]` (`src/apps/sessionCreateContributions.tsx`),
+core POSTs `{ item_id }` to the app's endpoint and creates the session on the
+`project_dir` it answers.
 
 | Seam | Module | Registrar to reader |
 |------|--------|---------------------|
@@ -33,7 +37,7 @@ POSTs the file context to the app's endpoint — see the App Kit publishing guid
 | Readout-capsule segments | `apps/capsuleSegments.tsx` | `registerCapsuleSegment()` to `getCapsuleSegments()` |
 | Overview status cards | `pages/overviewStatCards.tsx` | `registerOverviewStatCards()` to `getOverviewStatCards()` |
 | Feature Preview rows | `pages/settings/featurePreviewRows.ts` | `registerFeaturePreviewRows()` to `getFeaturePreviewRows()` (duplicate id refused through `reportSeamCollision`) |
-| Overview lower panel (single owner) | `pages/overviewPanel.tsx` | `registerOverviewPanel()` to `getOverviewPanel()` |
+| Overview lower panel (single owner), shown on Settings > About | `pages/overviewPanel.tsx` | `registerOverviewPanel()` to `getOverviewPanel()` |
 | Overview built-in suppression (subtractive) | `pages/overviewBuiltins.ts` | `suppressOverviewBuiltin()` to `isOverviewBuiltinSuppressed()` |
 | Panel-navigation chords | `hooks/useKeyboardShortcuts.ts` | `registerPanelShortcut()`, read by the shortcut handler and `DEFAULT_SHORTCUTS` |
 | Non-app route prefixes | `components/MigrationCheck.tsx` | `registerNonAppPrefix()`, read by `MigrationCheck` |
@@ -291,9 +295,13 @@ seed `dashboard.theme_color` (and `theme_mode`) in the deployment's
 `config.json`. The dashboard applies the server value from
 `GET /api/theme/boot` over any stored client choice and writes it back, so a
 fresh install lands on the edition's theme and the user keeps free choice from
-then on. One caveat: the very first paint, before that response arrives, uses
-the compiled-in default (`DEFAULT_COLOR_THEME`); a returning visitor is
-unaffected because the applied value persists in `localStorage`.
+then on. A browser that has never opened the dashboard asks for that response
+from `index.html`'s head while the entry module loads, and seeds the theme keys
+it finds absent, so the first render already uses the edition's theme when the
+answer lands before that render starts. One caveat: when it lands later, the
+very first paint uses the compiled-in default (`DEFAULT_COLOR_THEME`) until the
+app applies the answer; a returning visitor is unaffected because the applied
+value persists in `localStorage`.
 
 ## Collision policy
 
@@ -525,7 +533,7 @@ actions group clips from the leading edge.
 
 **Overview status cards.** `registerOverviewStatCards([{ id, order?, component }])`
 adds a self-contained `StatCard` (owning its own query and state, like the core
-`TunnelStatus`) to the Settings Overview grid, after the core cards, in ascending
+`TunnelStatus`) to the status grid on Settings > About, after the core cards, in ascending
 `order`. Each receives a `delay` prop for the grid's stagger animation.
 
 **Feature Preview rows.** `registerFeaturePreviewRows([{ id, component }])` adds a
@@ -551,7 +559,8 @@ working-tree diff gets no strip, and with no visible tab the document renders
 exactly as in the stock build.
 
 **Overview lower panel.** `registerOverviewPanel({ id, component })` claims the
-region below the Usage/Memory summary grid, which the stock build leaves empty.
+region below the status tiles on Settings > About (Overview's status moved
+there when the Overview tab was split up), which the stock build leaves empty.
 Unlike every other registry here this slot holds **at most one** entry: the first
 registration owns the region, and a second is a collision (throws in dev/test,
 warns and is ignored in production) rather than appending or replacing. That is
@@ -836,14 +845,22 @@ the shared `X-Session-Key` header, the session-expiry hooks a
 method that reads its own response calls, and `withJournaledDeadline` (a
 deadline that also records a timed-out read in the error journal). The
 route-specific parsers (`jInstancesDisabled`, `jCrewBoard`, `jSlotEnvironment`,
-`jSharedCrewPreview`, `jMembers`, `jApps`, `jRelayViewer`, `jConfigPending` and `jKasLoginRead`)
+`jRemoteBrowse`, `jSharedCrewPreview`, `jMembers`, `jApps`, `jRelayViewer`, `jConfigPending`,
+`jKasLoginRead`, `jCrewPeerFolders` and `jInstanceChatSlots`)
 are core-only and deliberately absent from `ApiTransport` above: each opts one
 specific benign denial on one core route out of the error journal (a disabled
-instances control plane's 403, a conductor with no ledger's 404 `no_ledger`, and
+instances control plane's 403, a conductor with no ledger's 404 `no_ledger`, a
+remote-artifact provider's 400 `scope_unsupported` for a browse scope it does not list, and
 the slot-environment, Shared Crew preview, members roster, config-pending and Kiro sign-in reads' 403 `owner_only`
 for a caller that is not the dashboard owner, the app list's 403
-`relay_apps_teammate` for a teammate reaching the Crew through the relay, and the
-relay viewer's routine refusals of `GET /api/relay-viewer/crews`), which is not an edition's decision to make. None of them imports a
+`relay_apps_teammate` for a teammate reaching the Crew through the relay, the
+relay viewer's routine refusals of `GET /api/relay-viewer/crews`, and the 503
+`proxy_peer_not_connected` and `proxy_peer_restarting` returned to the sidebar's
+folder and chat-slots polls of a remote crew (`crewPeerFolders`,
+`instanceChatSlots`) while the hub still calls an offline crew connected, or
+while the hub itself restarts it),
+which is not an edition's decision to make. The reads a person starts on a remote
+crew (`crewPeerGet`) keep `j`. None of them imports a
 runtime value
 from `client.ts` (the telemetry module takes the Kiro usage types defined there
 as types only), so the transport and its recovery keep one definition.

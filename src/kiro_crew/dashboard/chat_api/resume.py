@@ -561,6 +561,18 @@ async def api_chat_slot_resume(request: web.Request) -> web.Response:
     recent, next_before, floor_reached = await clip_page_off_loop(
         state.conversation_log, slot_history_key(slot), recent, total - len(recent)
     )
+    # The client sends this cursor back to slot detail, which pages the corpus.
+    from kiro_crew.dashboard.archived_prefix import live_offset
+
+    archived = await live_offset(
+        state.conversation_log,
+        slot,
+        slot_history_key(slot),
+        total,
+        recent,
+        window_may_predate_rotation=False,
+    )
+    next_before, total = next_before + archived, total + archived
     from kiro_crew.dashboard.responsive_chat import written_queue_ids
 
     return web.json_response(
@@ -1536,13 +1548,18 @@ async def _resume_slot_from_history_noted(
         # slot runs on the default model, and its next save writes ``model: ""``
         # over the user's pick. Resume only: import deliberately does not carry a
         # model (see session_transfer). The marker was read for the pre-await
-        # snapshot, so it only vouches for an unchanged effort value.
-        _restore_model_fields(
-            slot,
-            meta,
-            cfg=restore_cfg,
-            effort_marker=effort_marker and meta.get("reasoning_effort") == _prefetched_effort,
-        )
+        # snapshot, so it only vouches for an unchanged effort value. A tab that
+        # joined a live tab holding a chosen model unit when it was built keeps that
+        # unit; one linked below decides at its join.
+        from kiro_crew.dashboard.transcript_binding import live_model_outranks_disk
+
+        if not live_model_outranks_disk(state, slot):
+            _restore_model_fields(
+                slot,
+                meta,
+                cfg=restore_cfg,
+                effort_marker=effort_marker and meta.get("reasoning_effort") == _prefetched_effort,
+            )
         if containment is not None and not getattr(slot, "_app", "") and post_read_meta.get("app"):
             # The hook reads the slot's own fields; ``_app`` comes from the request
             # (none here), so the line's app scope is restored onto the built slot
@@ -1578,7 +1595,11 @@ async def _resume_slot_from_history_noted(
             # refuses the linked build discards the slot and the mark with it.
             note_crew_log_class(state, slot)
             relinked = True
-        if fresh_link or post_read_meta.get("channel_origin"):
+        # A job's tab (its own ``cron:`` link) is never a channel's, whatever the line says.
+        from kiro_crew.dashboard.slot_persistence.restore_inputs import is_cron_link
+
+        cron_tab = is_cron_link(getattr(slot, "linked_session_key", "") or "")
+        if not cron_tab and (fresh_link or post_read_meta.get("channel_origin")):
             slot.channel_origin = True
     except BaseException:
         state.end_slot_construction(slot.key)

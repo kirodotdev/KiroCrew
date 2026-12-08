@@ -439,7 +439,7 @@ async def test_user_only_clear_deletes_exactly_the_listed_rows(tmp_path) -> None
     """
     from kiro_crew.dashboard.handlers import api_sessions
 
-    log = _seed_mixed_history(tmp_path)
+    log = await asyncio.to_thread(_seed_mixed_history, tmp_path)
     state = _real_state(log)
     before = _on_disk(tmp_path)
 
@@ -474,7 +474,7 @@ async def test_user_only_clear_rechecks_content_after_the_indexed_listing(tmp_pa
     from kiro_crew.dashboard.handlers import api_sessions
     from kiro_crew.history_listing_index import SessionListingIndex
 
-    log = _seed_mixed_history(tmp_path)
+    log = await asyncio.to_thread(_seed_mixed_history, tmp_path)
     jobs: list = []
     log._listing_index = SessionListingIndex(log, clock=lambda: 0.0, submit=jobs.append)
     state = _real_state(log)
@@ -504,7 +504,7 @@ async def test_user_only_clear_rechecks_content_after_the_indexed_listing(tmp_pa
 @pytest.mark.asyncio
 async def test_clear_without_user_only_still_clears_every_closed_session(tmp_path) -> None:
     """Other callers of ``DELETE /api/sessions`` keep the old contract."""
-    log = _seed_mixed_history(tmp_path)
+    log = await asyncio.to_thread(_seed_mixed_history, tmp_path)
     state = _real_state(log)
 
     count = await api_sessions_clearable_count(_query_request(state, {}))

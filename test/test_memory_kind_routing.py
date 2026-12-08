@@ -541,12 +541,12 @@ _CHAT = {"role": "user", "content": "the transcript says CHAT-ONLY-TEXT"}
 
 
 async def _run_pass(
-    tmp_path, monkeypatch, mode: str, label=None
+    tmp_path, monkeypatch, mode: str, label=None, seen: dict | None = None
 ) -> tuple[list[str], VectorMemoryStore]:
     """One history pass on a real V1 store; returns every prompt sent, and the store.
 
     The first call answers :func:`_answer`; a later one goes to *label*, which
-    defaults to answering each item's own tag.
+    defaults to answering each item's own tag. *seen* gets the log and memory mocks.
     """
     from consolidation_lease_helpers import lease_aware_log
 
@@ -556,9 +556,13 @@ async def _run_pass(
     log = lease_aware_log()
     log.snapshot_for_consolidation.return_value = ([_CHAT], 1, 0, 0)
     log.consolidation_retry_state.return_value = (0, 0.0)
+    log.record_consolidation_failure.return_value = (1, 0.0)
+    log.record_consolidation_environment_failure.return_value = (1, 0.0)
     memory = MagicMock()
     memory.read_preferences.return_value = ""
     memory.read_projects.return_value = ""
+    if seen is not None:
+        seen.update(log=log, memory=memory)
     store = _v1(tmp_path, mode)
     c = HistoryConsolidator(
         log=log, memory=memory, sessions=None, vector_store=store, migrated=True
@@ -579,6 +583,26 @@ async def _run_pass(
     with patch.object(c, "_call_llm", side_effect=fake_llm):
         await c._consolidate("s1", include_history=True)
     return prompts, store
+
+
+@pytest.mark.asyncio
+async def test_the_label_call_runs_inside_the_pass_that_shares_one_member_runtime(
+    tmp_path, monkeypatch
+) -> None:
+    from kiro_crew.llm_helpers_parts import background_turns
+
+    seen = []
+    tagged = _labels_as_tagged(_answer())
+
+    async def label(prompt: str) -> object:
+        seen.append(background_turns._member_pass.get())
+        return await tagged(prompt)
+
+    _prompts, store = await _run_pass(tmp_path, monkeypatch, "enforce", label=label)
+    store.close()
+    # The follow-up call sees the pass's runtime holder, and the pass closes it.
+    assert len(seen) == 1 and seen[0] is not None
+    assert background_turns._member_pass.get() is None
 
 
 @pytest.mark.asyncio
@@ -652,14 +676,25 @@ async def test_enforce_drops_what_the_label_call_says_is_state(tmp_path, monkeyp
 @pytest.mark.parametrize(
     "label", [_raises, _not_dispatched, _unusable, _times_out], ids=lambda f: f.__name__
 )
-async def test_a_failed_label_call_under_enforce_writes_as_off(
+async def test_a_failed_label_call_under_enforce_writes_nothing_and_is_retried(
     tmp_path, monkeypatch, label
 ) -> None:
     _, off = await _run_pass(tmp_path / "off", monkeypatch, "off")
-    _, enforce = await _run_pass(tmp_path / "enforce", monkeypatch, "enforce", label=label)
+    seen: dict = {}
+    _, enforce = await _run_pass(
+        tmp_path / "enforce", monkeypatch, "enforce", label=label, seen=seen
+    )
     try:
-        assert (_facts(enforce), _episodes(enforce)) == (_facts(off), _episodes(off))
+        assert "project.app.ci_status" in _facts(off), "off writes this answer"
+        assert _facts(enforce) == {}, "not even pref.* or user.*: the whole pass waits"
         assert _events(enforce, "work_state") == []
+        seen["memory"].append_history.assert_not_called()
+        log = seen["log"]
+        charged = (
+            log.record_consolidation_failure.call_count,
+            log.record_consolidation_environment_failure.call_count,
+        )
+        assert charged == ((0, 1) if label is _not_dispatched else (1, 0))
     finally:
         off.close()
         enforce.close()
@@ -724,9 +759,9 @@ async def test_the_label_prompt_is_bounded_and_one_over_the_cap_is_not_sent(monk
     assert called == [prompt]
     assert {item["kind"] for item in out["semantic"]} == {"state"}
     monkeypatch.setattr(mkr, "LABEL_INPUT_TOKENS", mkr.label_prompt_tokens(prompt) - 1)
-    out = await mkr.label_enforce_kinds(answer, answer, ask)
+    with pytest.raises(mkr.KindLabelUnavailable):
+        await mkr.label_enforce_kinds(answer, answer, ask)
     assert called == [prompt], "a prompt over the cap is never sent"
-    assert {item["kind"] for item in out["semantic"]} == {"fact"}, "unlabelled writes as off"
 
 
 def test_labels_are_read_by_index_and_unknown_kinds_are_none() -> None:

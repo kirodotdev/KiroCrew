@@ -51,7 +51,7 @@ _WIDGET_TOKEN = "{{WIDGET_BLOCK}}"
 
 
 def steering_target_admissible(resolved: Path, base: Path | None = None) -> bool:
-    """Admission gate for a steering document's RESOLVED path.
+    r"""Admission gate for a steering document's RESOLVED path.
 
     The session loader (:func:`_load_steering_resources`) admits a glob hit —
     symlinks included, since ``Path.resolve()`` follows them — when the target
@@ -64,17 +64,34 @@ def steering_target_admissible(resolved: Path, base: Path | None = None) -> bool
     a repository-committed link
     can never read outside the root it ships in, and the ``user`` case cannot
     disagree with what the loader injects.
+
+    The containment compare folds Windows' ``\\?\`` prefix off both sides
+    first, lexically: a resolve racing a swap of the target keeps it, and the
+    document must not be left out of a session for that spelling alone. The
+    ``is_file`` and sensitivity checks read *resolved* as given.
+    """
+    return steering_target_refusal(resolved, base) is None
+
+
+def steering_target_refusal(resolved: Path, base: Path | None = None) -> str | None:
+    """Why :func:`steering_target_admissible` refuses *resolved*, or ``None`` if it admits it.
+
+    The first test that fails, as a word a log line can carry without the path:
+    ``outside_base``, ``not_a_file`` or ``sensitive``.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.platform_compat_links import strip_extended_length_prefix
 
-    base_resolved = str((base or Path.home()).resolve())
+    base_resolved = strip_extended_length_prefix(str((base or Path.home()).resolve()))
     if not base_resolved.endswith(os.sep):
         base_resolved += os.sep  # a filesystem root already ends in one
-    return (
-        str(resolved).startswith(base_resolved)
-        and resolved.is_file()
-        and not ctx.is_sensitive_path(str(resolved))
-    )
+    if not strip_extended_length_prefix(str(resolved)).startswith(base_resolved):
+        return "outside_base"
+    if not resolved.is_file():
+        return "not_a_file"
+    if ctx.is_sensitive_path(str(resolved)):
+        return "sensitive"
+    return None
 
 
 #: The project half of the resources kiro-cli adds to an agent's own while a
@@ -82,7 +99,9 @@ def steering_target_admissible(resolved: Path, base: Path | None = None) -> bool
 #: the project's steering and ``AGENTS.md``, when a project is bound. The global
 #: half is ``_GLOBAL_DEFAULT_RESOURCE``. A harness this load serves reads none of
 #: them from the spec. Codex, OpenCode and Pi read ``AGENTS.md`` from their working
-#: directory, so the load leaves that file out there (``harness_reads_agents_md``).
+#: directory, and Claude Code reads it through a project ``CLAUDE.md`` that imports it
+#: when its session loads the project's memory files, so the load leaves that file out
+#: there (:func:`harness_reads_agents_md`).
 _PROJECT_DEFAULT_RESOURCES = ("file://.kiro/steering/**/*.md", "file://AGENTS.md")
 
 
@@ -114,6 +133,28 @@ def _steering_glob_anchor(pattern: str, project: Path | None) -> tuple[Path, str
     return Path(*parts[:split]), str(Path(*parts[split:]))
 
 
+def harness_reads_agents_md(
+    provider_type: str | None, project: str | None, *, loads_project_memory: bool = False
+) -> bool:
+    """Whether the session's harness reads ``<project>/AGENTS.md`` itself.
+
+    Codex, OpenCode and Pi do, by label. Claude Code does only when both hold:
+    *loads_project_memory*, the live provider's own record that this session loads
+    the project's memory files (``LLMProvider.loads_project_memory``), and the
+    project's ``CLAUDE.md`` or ``.claude/CLAUDE.md`` bringing that file, read from
+    disk on every call (:func:`kiro_crew.steering_plan.claude_memory_imports_agents_md`).
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    if ctx.acp_driver.reads_project_agents_md(provider_type):
+        return True
+    if not (loads_project_memory and ctx.is_claude_code(provider_type)):
+        return False
+    from kiro_crew.steering_plan import claude_memory_imports_agents_md
+
+    return claude_memory_imports_agents_md(project)
+
+
 def _load_steering_resources(
     project: str | None = None,
     excluded: Collection[str] = frozenset(),
@@ -123,14 +164,18 @@ def _load_steering_resources(
     """The steering text :func:`steering_resource_documents` keeps, joined.
 
     *excluded* holds the resolved paths this chat switched off
-    (:mod:`kiro_crew.steering_off`); those documents are left out.
+    (:mod:`kiro_crew.steering_off`); those documents are left out. Both sides of
+    that compare are spelled without Windows' extended-length prefix.
     """
+    from kiro_crew.platform_compat_links import strip_extended_length_prefix
+
+    off = {strip_extended_length_prefix(p) for p in excluded}
     parts = [
         body
         for _path, resolved, body in steering_resource_documents(
             project, harness_reads_agents_md=harness_reads_agents_md
         )
-        if body is not None and str(resolved) not in excluded
+        if body is not None and str(resolved) not in off
     ]
     if parts:
         logger.debug(
@@ -142,14 +187,18 @@ def _load_steering_resources(
 def steering_resource_documents(
     project: str | None = None, *, harness_reads_agents_md: bool = False
 ) -> list[tuple[Path, Path, str | None]]:
-    """``(path, resolved, body)`` for each document the steering load admits.
+    r"""``(path, resolved, body)`` for each document the steering load admits.
+
+    *resolved* is the document's identity for every later compare (the chat's
+    switched-off set, the per-chat steering list), spelled without Windows'
+    ``\\?\`` prefix like the resolves those sets hold; *path* is what is read.
 
     The one reader behind :func:`_load_steering_resources` and the dashboard's
     per-chat steering list, so the two cannot disagree. *body* is ``None`` for an
     admitted document :func:`kiro_crew.folder_steering.every_session_body` withholds.
 
     *harness_reads_agents_md* says the harness reads ``<project>/AGENTS.md`` itself
-    from its working directory. The load then leaves that file out, whether the
+    (:func:`harness_reads_agents_md`). The load then leaves that file out, whether the
     default or the spec's own entry names it, because the harness reads it
     whatever the spec lists, and a second copy only doubles its tokens.
 
@@ -171,6 +220,7 @@ def steering_resource_documents(
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.file_uri import file_uri_path_text
     from kiro_crew.folder_steering import every_session_body
+    from kiro_crew.platform_compat_links import strip_extended_length_prefix
 
     try:
         cfg_path = ctx.kiro_agents_dir() / "kirocrew.json"
@@ -202,9 +252,11 @@ def steering_resource_documents(
             *(_PROJECT_DEFAULT_RESOURCES if project_root is not None else ()),
         ]
         # Matched by resolved path, as the de-duplication below is: an entry
-        # that reaches the same file another way is the same file.
+        # that reaches the same file another way is the same file. Folded like
+        # every identity compare here, so a resolve that kept the ``\\?\``
+        # prefix cannot admit a second copy of a document.
         read_by_harness = (
-            {(project_root / "AGENTS.md").resolve()}
+            {strip_extended_length_prefix((project_root / "AGENTS.md").resolve())}
             if harness_reads_agents_md and project_root is not None
             else set()
         )
@@ -228,14 +280,19 @@ def steering_resource_documents(
                 continue
             try:
                 resolved = p.resolve()
-                if resolved in seen or not steering_target_admissible(resolved, base=anchor):
+                plain = strip_extended_length_prefix(resolved)
+                if plain in seen:
+                    continue
+                refusal = steering_target_refusal(resolved, base=anchor)
+                if refusal is not None:
+                    logger.debug("steering document not admitted: reason=%s", refusal)
                     continue
                 body = every_session_body(ctx.safe_read_file(str(p)))
             except Exception as exc:
                 logger.debug("steering document skipped: %s", type(exc).__name__)
                 continue
-            seen.add(resolved)
-            documents.append((p, resolved, body))
+            seen.add(plain)
+            documents.append((p, plain, body))
     return documents
 
 
@@ -565,21 +622,34 @@ def _session_computer_use_gate(self, session_key: str, *, refresh: bool) -> bool
 
 
 def _live_browser_gate() -> bool:
-    """Whether browsing is set up on this host now, as the ``browser`` tool reads it.
+    """Whether browsing is set up on this host now, or will be once the first op repairs it.
 
     ``browser_harness.ops.browsing_available`` is the predicate the gateway's op
     route answers ``not_installed`` by: while it is False the tool refuses every
     op. Unlike that check this fails OPEN. An unreadable state keeps the whole
     section, because a section kept by mistake costs tokens while one dropped by
     mistake leaves a working browser without its loopback and takeover rules.
+    An install an update broke keeps it too: the first op reinstalls it
+    (``repair_browser_harness``), and a session told that the tool refuses every
+    op would never make that op.
+
+    shortcut: a repair that failed and left the marker still reads as repairable
+    here, because the job's outcome lives only in the gateway's memory; that op
+    then answers ``not_installed``. A session started while the repair rebuilds the
+    venv (marker removed) reads not installed and gets the pointer. Read the job
+    here once its outcome is on disk.
     """
     try:
         # Function-local: an owner takes no Kiro Crew import at module scope, so
         # loading the context does not load the browser plane.
+        from kiro_crew.browser_harness import install as harness_install
         from kiro_crew.browser_harness import ops as browser_ops
         from kiro_crew.config.paths import config_dir
 
-        return bool(browser_ops.browsing_available(config_dir()))
+        home = config_dir()
+        if browser_ops.browsing_available(home):
+            return True
+        return harness_install.broke_after_install(home)
     except Exception:
         logger.debug("browse gate unreadable; prompt keeps the Browser section", exc_info=True)
         return True
@@ -626,6 +696,23 @@ def _resolve_prompt_templates(
     if _sections.BROWSER_BEGIN in prompt or _sections.BROWSER_END in prompt:
         available = _live_browser_gate() if browser is None else browser
         prompt = _sections.browser_section(prompt, available)
+
+    if _sections.PINNED_MEMORY_TOKEN in prompt:
+        from kiro_crew import pinned_memory, pinned_memory_upkeep
+
+        # Read live, not snapshotted per session like the host-derived tokens: it is
+        # what carries the line to a running chat after the switch flips. A prompt
+        # the harness holds then differs from it, so a compaction re-sends it whole.
+        told = False
+        if pinned_memory.configured_mode() != pinned_memory.MODE_OFF:
+            try:
+                told = pinned_memory.may_pin(session_key)
+            except Exception:
+                # Unreadable now: the next turn's intro asks again.
+                logger.debug("pinned memory: eligibility unreadable", exc_info=True)
+        prompt = _sections.resolve_pinned_memory(prompt, told)
+        if told:
+            pinned_memory_upkeep.told(session_key)
 
     # The per-agent choice is made in ``_resolve_agent_prompt``, which knows the
     # agent. A caller that reaches here without it keeps the section.
@@ -948,6 +1035,34 @@ def _live_engine_subagents(provider_type: str | None, agent: str | None, key: st
     return contract_engine_subagent_mode(provider_type, agent or DEFAULT_AGENT, key)
 
 
+def _fill_live_bot_name(prompt: str) -> str:
+    """``{bot_name}`` filled outside the builder: the live name, else the configured
+    one (a CLI chat starts no config watcher), else KAS's default."""
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    snap = ctx.live.snapshot()
+    name = getattr(getattr(snap, "agent", None), "bot_name", "") if snap is not None else ""
+    name = name or ctx.KiroCrewConfig.load().agent.bot_name
+    return prompt.replace("{bot_name}", name or "Kiro")  # brand-ok
+
+
+def render_live_contract(
+    agent: str, agent_prompt: str, session_key: str, provider_label: str
+) -> str:
+    """:func:`_render_contract` on live readings: the session head's render
+    (:mod:`kiro_crew.session_head`) and the KAS wire prompt's (:mod:`kiro_crew.acp.kas_prompt`)."""
+    return _render_contract(
+        agent,
+        agent_prompt,
+        session_key,
+        cap_figure=_live_cap_figure,
+        computer_use=_live_computer_use_gate,
+        browser=_live_browser_gate,
+        substitute_bot_name=_fill_live_bot_name,
+        engine_subagents=lambda: _live_engine_subagents(provider_label, agent, session_key),
+    )
+
+
 def _render_contract(
     agent: str | None,
     agent_prompt: str,
@@ -963,8 +1078,8 @@ def _render_contract(
     """The ``[AGENT SYSTEM PROMPT]`` text for *agent_prompt*, the agent's raw contract.
 
     The one renderer of the block: the builder passes its per-session readings of
-    the host-derived tokens, and the session head
-    (:mod:`kiro_crew.session_head`) passes live ones, so the two
+    the host-derived tokens, and :func:`render_live_contract` passes live ones for
+    the session head and the KAS wire prompt, so the renders
     agree byte for byte whenever the readings do. Each reading is taken only when
     its token is in the prompt.
     """

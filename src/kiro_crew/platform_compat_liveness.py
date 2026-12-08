@@ -17,7 +17,12 @@ import os
 import sys
 from ctypes import wintypes
 
-from kiro_crew.platform_compat_native import _WINDOWS_PID_MAX, IS_LINUX, IS_POSIX
+from kiro_crew.platform_compat_native import (
+    _WINDOWS_PID_MAX,
+    IS_LINUX,
+    IS_POSIX,
+    _windows_last_error,
+)
 from kiro_crew.platform_compat_proctable import (
     _LINUX_EXITED_STATES,
     darwin_pid_is_zombie,
@@ -116,9 +121,15 @@ def pid_liveness(pid: int) -> str:
     POSIX: ``os.kill(pid, 0)`` — ``ProcessLookupError`` -> DEAD,
     ``PermissionError`` or an out-of-range PID -> UNSIGNALABLE, success ->
     ALIVE.
-    Windows: no EPERM distinction for our processes; map ``pid_exists`` onto
-    DEAD/ALIVE, except a PID wider than the Win32 DWORD boundary, which is
-    UNSIGNALABLE as on POSIX.
+    Windows: ``OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)``. An opened
+    process is DEAD when its exit code reads as something other than
+    ``STILL_ACTIVE``, and ALIVE otherwise, an unreadable exit code included. A
+    failed open is DEAD only with ``ERROR_INVALID_PARAMETER``, the code for a
+    PID no process holds, and ALIVE with ``ERROR_ACCESS_DENIED``, which means a
+    process holds it. Any other error code, and an exception from loading or
+    calling ``kernel32``, says nothing about the process, so it is
+    UNSIGNALABLE, as an unknown errno is on POSIX. So is a PID wider than the
+    DWORD argument, rather than being truncated into a different process.
     """
     if IS_POSIX:
         try:
@@ -139,7 +150,46 @@ def pid_liveness(pid: int) -> str:
             return PID_UNSIGNALABLE
     if pid > _WINDOWS_PID_MAX:
         return PID_UNSIGNALABLE
-    return PID_ALIVE if pid_exists(pid) else PID_DEAD
+    try:
+        _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000  # noqa: N806 — Windows API constant
+        _STILL_ACTIVE = 259  # noqa: N806 — Windows STILL_ACTIVE exit code
+        _ERROR_ACCESS_DENIED = 5  # noqa: N806 (Win32 error code)
+        _ERROR_INVALID_PARAMETER = 87  # noqa: N806 (Win32 error code)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if handle:
+            # OpenProcess SUCCEEDS for an EXITED process as long as any handle to
+            # the kernel process object is still open — and asyncio's Proactor
+            # transport keeps its duplicated handle open until GC, so a
+            # just-killed child we awaited would read back as "exists". Confirm
+            # with GetExitCodeProcess: STILL_ACTIVE means genuinely running;
+            # any other code means it has exited (a defunct handle to a dead
+            # PID), so report it dead. Without this every Windows session
+            # recycle logged a false "PID survived kill" and left dead PIDs in
+            # the tracker until the periodic sweep.
+            try:
+                code = wintypes.DWORD()
+                got = kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+                if got and code.value != _STILL_ACTIVE:
+                    return PID_DEAD
+                return PID_ALIVE
+            finally:
+                kernel32.CloseHandle(handle)
+        error = _windows_last_error()
+        if error == _ERROR_INVALID_PARAMETER:
+            return PID_DEAD
+        return PID_ALIVE if error == _ERROR_ACCESS_DENIED else PID_UNSIGNALABLE
+    except Exception:
+        return PID_UNSIGNALABLE
 
 
 def pgroup_of(pid: int) -> int | None:
@@ -253,9 +303,10 @@ def pid_exists(pid: int) -> bool:
     """Return True iff ``pid`` currently exists (best-effort).
 
     POSIX: ``os.kill(pid, 0)``.
-    Windows: ``OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)``. A PID wider
-    than its DWORD argument reads as existing (unknown), as an out-of-range PID
-    does on POSIX, rather than being truncated into a different process.
+    Windows: True unless :func:`pid_liveness` proves the PID dead, so a PID it
+    cannot read, one wider than the DWORD argument or one whose
+    ``OpenProcess`` fails without proving it gone, reads as existing (unknown),
+    as an unknown errno does on POSIX.
     """
     if IS_POSIX:
         try:
@@ -265,43 +316,7 @@ def pid_exists(pid: int) -> bool:
             return False
         except (PermissionError, OSError, OverflowError):
             return True  # exists but we can't signal it
-    if pid > _WINDOWS_PID_MAX:
-        return True
-    try:
-        _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000  # noqa: N806 — Windows API constant
-        _STILL_ACTIVE = 259  # noqa: N806 — Windows STILL_ACTIVE exit code
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
-        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        kernel32.GetExitCodeProcess.argtypes = [
-            wintypes.HANDLE,
-            ctypes.POINTER(wintypes.DWORD),
-        ]
-        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
-        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-        kernel32.CloseHandle.restype = wintypes.BOOL
-        handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        if handle:
-            # OpenProcess SUCCEEDS for an EXITED process as long as any handle to
-            # the kernel process object is still open — and asyncio's Proactor
-            # transport keeps its duplicated handle open until GC, so a
-            # just-killed child we awaited would read back as "exists". Confirm
-            # with GetExitCodeProcess: STILL_ACTIVE means genuinely running;
-            # any other code means it has exited (a defunct handle to a dead
-            # PID), so report not-exists. Without this every Windows session
-            # recycle logged a false "PID survived kill" and left dead PIDs in
-            # the tracker until the periodic sweep.
-            try:
-                code = wintypes.DWORD()
-                got = kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
-                if got and code.value != _STILL_ACTIVE:
-                    return False
-                return True
-            finally:
-                kernel32.CloseHandle(handle)
-        return getattr(ctypes, "get_last_error", lambda: 0)() == 5  # ERROR_ACCESS_DENIED → exists
-    except Exception:
-        return False
+    return pid_liveness(pid) != PID_DEAD
 
 
 def pid_is_zombie(pid: int) -> bool | None:

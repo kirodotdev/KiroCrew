@@ -6,10 +6,9 @@ crash interrupted. The ``TASK_PROGRESS.md`` checkpoints and the status view read
 registry. A new persisted run field is written and read back here.
 
 Instance fields written: ``_persist_failed``, ``_persist_seq``, ``_persist_written``,
-``_recovery_pending``, ``_run_session_keys``, ``_runs``, ``_runs_file``,
-``_snapshot_recovery_incomplete``.
+``_recovery_pending``, ``_runs``, ``_runs_file``, ``_snapshot_recovery_incomplete``.
 
-Instance fields read: ``_persist_lock``, ``_tasks``, ``_work_dir``.
+Instance fields read: ``_persist_lock``, ``_run_session_keys``, ``_tasks``, ``_work_dir``.
 """
 
 from __future__ import annotations
@@ -217,6 +216,8 @@ def _serialize_runs(self: TaskRunner) -> str:
                     "spec_content": run.spec_content,
                     "auto_approve": run.auto_approve,
                     "agent": run.agent,
+                    "include_memory": run.include_memory,
+                    "memory_default": run.memory_default,
                     "workflow_run_id": run.workflow_run_id,
                     "workflow_id": run.workflow_id,
                     "workflow_slug": run.workflow_slug,
@@ -227,6 +228,7 @@ def _serialize_runs(self: TaskRunner) -> str:
                     # recovery and resume notices still reach it; the sink checks
                     # that it resolves before it posts there.
                     "origin_session_key": self._run_session_keys.get(run.task_id, ""),
+                    "origin_project": run.origin_project,
                     "task_details": [
                         {
                             "index": t.index,
@@ -507,6 +509,9 @@ def _load_runs(self: TaskRunner) -> None:
                 tasks=tasks,
                 auto_approve=item.get("auto_approve", False),
                 agent=item.get("agent", ""),
+                # A run persisted before the flag existed keeps memory.
+                include_memory=item.get("include_memory") is not False,
+                memory_default=item.get("memory_default") is True,
                 workflow_run_id=item.get("workflow_run_id", ""),
                 workflow_id=item.get("workflow_id", ""),
                 workflow_slug=item.get("workflow_slug", ""),
@@ -560,10 +565,13 @@ def _load_runs(self: TaskRunner) -> None:
                 # The adoption sweep may resume it (``taskq_bridge._resume``):
                 # fair admission holds its record until the sweep decides.
                 self._recovery_pending.add(run.task_id)
+            origin_project = item.get("origin_project")
+            run.origin_project = (
+                origin_project if isinstance(origin_project, str) and origin_project else None
+            )
             self._runs[run.task_id] = run
             origin = item.get("origin_session_key")
-            if isinstance(origin, str) and origin:
-                self._run_session_keys[run.task_id] = origin
+            self._register_run_origin(run.task_id, origin if isinstance(origin, str) else "")
         except Exception as exc:
             self._snapshot_recovery_incomplete = True
             logger.error("Failed to deserialize a task snapshot row (%s)", type(exc).__name__)

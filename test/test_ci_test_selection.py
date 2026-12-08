@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from scripts import ci_test_map as ctm
 from scripts import ci_test_selection as cts
@@ -214,10 +215,10 @@ def test_bounded_returns_the_value_or_reraises_the_error() -> None:
 
 
 def test_module_names_and_grep_patterns() -> None:
-    assert cts.module_name("src/kiro_crew/acp/mod.py") == "kiro_crew.acp.mod"
-    assert cts.module_name("src/kiro_crew/acp/__init__.py") == "kiro_crew.acp"
-    assert cts.module_name("test/acp_client_helpers.py") == "acp_client_helpers"
-    assert cts.module_name("README.md") is None
+    assert cts.ctm.module_name("src/kiro_crew/acp/mod.py") == "kiro_crew.acp.mod"
+    assert cts.ctm.module_name("src/kiro_crew/acp/__init__.py") == "kiro_crew.acp"
+    assert cts.ctm.module_name("test/acp_client_helpers.py") == "acp_client_helpers"
+    assert cts.ctm.module_name("README.md") is None
     fixed, confirm, wrapped = cts.name_patterns(["kiro_crew.acp.mod", "helpers"])
     assert fixed == ["helpers", "kiro_crew.acp", "kiro_crew.acp.mod"]
     assert cts.name_patterns([]) == ([], re.compile(r"(?!)"), re.compile(r"(?!)"))
@@ -407,8 +408,14 @@ def test_cli_writes_a_select_verdict_for_a_tree(
         "covered",
         "unknown",
         "windows",
+        "timings",
     }
     assert verdict["schema"] == 1 and verdict["bundle_commit"] == "c0ffee"
+    # Where the time went: the parts are inside the whole, and the diff's one edited module is counted.
+    timings = verdict["timings"]
+    assert set(timings) == {"load", "readers", "score", "modified_py"}
+    assert 0 <= timings["load"] <= timings["score"] and 0 <= timings["readers"] <= timings["score"]
+    assert timings["modified_py"] == 1
     assert verdict["covered"] == {}
     assert verdict["base"] is None and verdict["head"] is None
     assert verdict["verdict"] == "select" and verdict["reason"] is None
@@ -420,6 +427,95 @@ def test_cli_writes_a_select_verdict_for_a_tree(
     # The two files the map lacks weigh its mean, 2 node ids each.
     assert verdict["would_run_share"] == pytest.approx(7 / 8)
     assert verdict["unknown"] == {"new": 2, "never_runs": 0, "held": 0}
+
+
+# A built-in app's backend, as the map records one: the tests that boot the dashboard
+# ran the facade (`routes.py`), and only one test ran the part a diff changes.
+_DEMO = "src/kiro_crew/apps/builtins/demo/backend/"
+BACKEND_BUNDLE = {
+    "schema": 1,
+    "commit": "abc",
+    "tests": {
+        "test/test_boot_a.py": 1,
+        "test/test_boot_b.py": 1,
+        "test/test_other_app.py": 1,
+        "test/test_part.py": 1,
+        "test/test_unrelated.py": 1,
+    },
+    "files": {
+        _DEMO + "routes.py": [0, 1],
+        _DEMO + "routes_parts/writes.py": [3],
+        "src/kiro_crew/apps/builtins/other/backend/routes.py": [2],
+        "src/kiro_crew/apps/builtins/demo/manifest_paths.py": [4],
+    },
+    "cochange": {},
+}
+BACKEND_UNIVERSE = [*BACKEND_BUNDLE["tests"], "test/test_names_the_backend.py"]
+
+
+def _score_backend(diff: str, narrow_reach_max: int) -> tuple[dict, list[list[str]]]:
+    asked: list[list[str]] = []
+
+    def grep(modules: list[str]) -> set[str]:
+        asked.append(modules)
+        backend = "kiro_crew.apps.builtins.demo.backend"
+        return {"test/test_names_the_backend.py"} if backend in modules else set()
+
+    verdict = cts.score(
+        ctm.parse_name_status(diff),
+        BACKEND_BUNDLE,
+        BACKEND_UNIVERSE,
+        GUARD,
+        skippable={"G"},
+        narrow_reach_max=narrow_reach_max,
+        grep=grep,
+    )
+    return verdict, asked
+
+
+@pytest.mark.parametrize("reach, tier", [(5, "B"), (1, "C")])
+def test_a_change_to_one_file_of_an_app_backend_links_every_test_of_that_backend(
+    reach: int, tier: str
+) -> None:
+    verdict, asked = _score_backend(f"M\t{_DEMO}routes_parts/writes.py\n", reach)
+    tier_of = {test: k for k, tests in verdict["tiers"].items() for test in tests}
+    # The facade's tests run, by the same reach rule as a changed file's own links.
+    assert tier_of["test/test_boot_a.py"] == tier_of["test/test_boot_b.py"] == tier
+    # A test that imports the backend package names it, so it runs as D.
+    assert asked == [
+        [
+            "kiro_crew.apps.builtins.demo.backend",
+            "kiro_crew.apps.builtins.demo.backend.routes_parts.writes",
+        ]
+    ]
+    assert tier_of["test/test_names_the_backend.py"] == "D"
+    # Another app's backend, and a test with no link, stay skippable.
+    assert tier_of["test/test_other_app.py"] == tier_of["test/test_unrelated.py"] == "G"
+
+
+def test_a_change_outside_an_app_backend_adds_no_backend_link() -> None:
+    verdict, asked = _score_backend("M\tsrc/kiro_crew/apps/builtins/demo/manifest_paths.py\n", 5)
+    tier_of = {test: k for k, tests in verdict["tiers"].items() for test in tests}
+    assert asked == [["kiro_crew.apps.builtins.demo.manifest_paths"]]
+    assert tier_of["test/test_unrelated.py"] == "B"
+    assert tier_of["test/test_boot_a.py"] == tier_of["test/test_boot_b.py"] == "G"
+
+
+@pytest.mark.parametrize(
+    "path, backend",
+    [
+        (_DEMO + "routes.py", _DEMO),
+        (_DEMO + "routes_parts/writes.py", _DEMO),
+        ("src/kiro_crew/apps/builtins/demo/frontend/index.py", None),
+        ("src/kiro_crew/apps/builtins/backend/routes.py", None),
+        ("src/kiro_crew/apps/routes.py", None),
+        ("test/apps/builtins/demo/backend/test_x.py", None),
+    ],
+)
+def test_app_backend_names_the_backend_a_path_is_part_of(path: str, backend: str | None) -> None:
+    assert cts.app_backend(path) == backend
+    if backend:
+        assert cts.backend_package(backend) == "kiro_crew.apps.builtins.demo.backend"
 
 
 def test_a_function_table_links_only_the_tests_that_ran_the_changed_function(
@@ -573,3 +669,56 @@ def test_a_revision_that_names_no_commit_is_a_full_verdict(
     verdict = json.loads(out.read_text(encoding="utf-8"))
     assert verdict["verdict"] == "full" and verdict["reason"].startswith("CalledProcessError")
     assert (verdict["base"], verdict["head"]) == ("nope", "HEAD")
+
+
+def test_a_diff_that_was_not_scored_has_no_timings(tmp_path: Path) -> None:
+    # No bundle: nothing was loaded, read or scored, so there is nothing to time.
+    code, verdict = _main(tmp_path, None)
+    assert code == 0 and verdict["verdict"] == "full"
+    assert "timings" not in verdict
+
+
+def test_the_timings_say_what_each_part_took(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolate_git(tmp_path, monkeypatch)
+    repo = tmp_path / "repo"
+    _repo(
+        repo, {"src/kiro_crew/testing/wait.py": "", "test/test_gate.py": "", "test/test_o.py": ""}
+    )
+    bundle = {
+        "schema": 1,
+        "commit": "c0ffee",
+        "tests": {"test/test_o.py": 1},
+        "files": {"src/kiro_crew/testing/wait.py": [0]},
+        "cochange": {},
+        "guard": ["test/test_gate.py"],
+    }
+    # A clock that moves one second each time it is read: a part's time is the reads inside it.
+    clock = ManualClock(monotonic_start=0.0, tick=1.0)
+    clock.install(monkeypatch, cts)
+    clock.install(monkeypatch, cts.data_readers)
+    code, verdict = _main(tmp_path, json.dumps(bundle), root=repo)
+    assert code == 0 and verdict["verdict"] == "select"
+    timings = verdict["timings"]
+    # The bundle is read between two readings of the clock, and nothing else is.
+    assert timings["load"] == 1.0
+    # No doc and no frontend path: no scan ran, whatever the clock did meanwhile.
+    assert timings["readers"] == 0.0
+    # The whole spans the load and the readings after it.
+    assert timings["score"] >= 2.0
+    # A diff with a prose doc runs the readers scan, and its time is counted apart.
+    argv = ["--root", str(repo), "--bundle", str(tmp_path / "bundle.json")]
+
+    def timed(rows: str) -> dict:
+        diff, out = tmp_path / "diff-2.txt", tmp_path / "verdict-2.json"
+        diff.write_text(rows, encoding="utf-8")
+        assert cts.main([*argv, "--name-status", str(diff), "--out", str(out)]) == 0
+        return json.loads(out.read_text(encoding="utf-8"))["timings"]
+
+    timings = timed("M\tsrc/kiro_crew/testing/wait.py\nM\tdocs/guide.md\nM\ttest/test_o.py\n")
+    assert 1.0 <= timings["readers"] < timings["score"]
+    assert timings["modified_py"] == 2
+    # Modified `.py` files only: not the doc, an added file or a deleted one.
+    rows = "M\tsrc/kiro_crew/testing/wait.py\nA\ttest/test_new.py\nD\tsrc/kiro_crew/gone.py\n"
+    assert timed(rows)["modified_py"] == 1

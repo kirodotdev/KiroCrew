@@ -76,9 +76,7 @@ def test_emit_no_slug_is_noop(monkeypatch):
     assert eventlog_hooks.emit(None, "Name", "member/message", {}) is False
 
 
-# ---------------------------------------------------------------------------
 # member_name_for_slug: turning a slot's slug back into the member's exact NAME
-# ---------------------------------------------------------------------------
 class _Cfg:
     """Minimal stand-in for the config object these helpers read."""
 
@@ -184,7 +182,7 @@ def test_member_name_for_slug_survives_a_config_without_agents(monkeypatch):
 class TestV2MemberSlotKeys:
     """A member who opts into a memory store still gets durable events.
 
-    ``dm_slot_key`` appends ``.memory-<store>`` for such a member, and a reader
+    ``member_slot_key`` appends ``.memory-<store>`` for such a member, and a reader
     that treats the whole tail as the slug hands ``validate_slug`` a string with
     a ``.`` in it. That is refused, the hook answers None, and every message,
     slot and patrol event for that member is dropped -- silently, because each
@@ -266,7 +264,11 @@ class TestEmitAnswersWhetherTheEventLanded:
             landed = eventlog_hooks.emit("alice", "Alice", "member/message", {"text": "hi"})
 
         assert landed is False
-        reported = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        reported = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.eventlog_hooks" and r.levelno >= logging.WARNING
+        ]
         assert reported, "a dropped event was not reported above debug"
         assert "DROPPED" in reported[0] and "alice" in reported[0]
 
@@ -284,7 +286,11 @@ class TestEmitAnswersWhetherTheEventLanded:
             landed = eventlog_hooks.emit("alice", "Alice", MEMBER_MESSAGE, {"text": "hi"})
 
         assert landed is True
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.eventlog_hooks" and r.levelno >= logging.WARNING
+        ]
         assert get_service().last_seq("alice") >= 0
 
 
@@ -320,7 +326,11 @@ class TestThePendingQueueIsBounded:
             eventlog_hooks.drain_for_shutdown()
 
         assert pending <= 4
-        reported = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        reported = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.eventlog_hooks" and r.levelno >= logging.WARNING
+        ]
         assert reported, "an overflowing append queue was not reported"
         assert "DROPPED" in reported[0]
         # ONE line per episode, not one per dropped append: a deep burst would
@@ -341,7 +351,11 @@ class TestThePendingQueueIsBounded:
             eventlog_hooks.drain_for_shutdown()
 
         assert len(ran) == 5
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.eventlog_hooks" and r.levelno >= logging.WARNING
+        ]
 
 
 class TestThisProcessDoesNotRetainAMemberLogsWriteLease:
@@ -1414,3 +1428,18 @@ class TestTheCeilingHoldsWhenTwoCallersInterleave:
             assert hooks.submit(lambda: None) is True
             hooks._inflight.clear()
         assert hooks._reserved == 0
+
+    def test_a_pool_that_cannot_be_built_releases_only_its_own_reservation(self, monkeypatch):
+        # A first worker the host refuses to start raises from ``io_executor()``; the
+        # handler must not give back a reservation another caller still holds.
+        import kiro_crew.eventlog_hooks as hooks
+
+        def refused():
+            raise RuntimeError("can't start new thread")
+
+        monkeypatch.setattr(hooks, "_overflowing", False)
+        monkeypatch.setattr(hooks, "_reserved", 1)  # another caller's, mid-submit
+        hooks._inflight.clear()
+        monkeypatch.setattr(hooks, "io_executor", refused)
+        assert hooks.submit(lambda: None) is False
+        assert hooks._reserved == 1, "the refused call released another caller's slot"

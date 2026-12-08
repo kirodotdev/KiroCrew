@@ -8,6 +8,7 @@ import { screen, fireEvent, act, waitFor } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import ProjectPicker from '../components/ProjectPicker'
 import { api } from '../api/client'
+import { pressMouse } from './mousePress'
 
 const BROWSE_NOTICE = "Couldn't load recent projects. Type a project path above, or pick a folder from the list."
 const RECENT_TAB_NOTICE = "Couldn't load recent projects. Pick a folder from Browse."
@@ -81,7 +82,7 @@ describe('ProjectPicker: re-asking a failed recents read', () => {
     mount()
     await screen.findByText(BROWSE_NOTICE)
 
-    fireEvent.mouseDown(screen.getByText('Recent'))
+    pressMouse(screen.getByText('Recent'))
 
     expect(await screen.findByText(RECENT_TAB_NOTICE)).toBeInTheDocument()
     expect(screen.queryByText('Retry')).not.toBeInTheDocument()

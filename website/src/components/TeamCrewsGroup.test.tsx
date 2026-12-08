@@ -495,7 +495,7 @@ describe('TeamCrewsGroup', () => {
     const u = userEvent.setup()
     await openGroup(u)
     await u.click(row('Lab'))
-    await waitFor(() => expect(openPane).toHaveBeenCalledWith('ep-9', { x: 236, y: 42, width: 700, height: 500 }, { width: window.innerWidth, height: window.innerHeight }))
+    await waitFor(() => expect(openPane).toHaveBeenCalledWith('ep-9', { x: 236, y: 42, width: 700, height: 500 }, { width: window.innerWidth, height: window.innerHeight }, true))
     expect(open).not.toHaveBeenCalled()
     await waitFor(() => expect(store.getState().instances.relayActive).toBe('ep-9'))
     expect(store.getState().instances.relayTabs).toEqual([{ id: 'ep-9', name: 'Lab' }])
@@ -792,13 +792,19 @@ describe('TeamCrewsGroup', () => {
       await waitFor(() => expect(spy).toHaveBeenCalledTimes(2))
     })
 
-    it('re-reads every 15 s while a listed Crew is not online', async () => {
+    it('re-reads every 15 s while a listed Crew is not online, once the menu opened; once a minute before', async () => {
       withBridge()
       const spy = vi.spyOn(api, 'relayViewerCrews').mockResolvedValue({ crews: [crew({}), offline] })
       mount()
       await waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
       await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+      expect(spy).toHaveBeenCalledTimes(1)
+      const u = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      await openGroup(u)
+      // The open re-reads (the last read is over 5 s old), then the fast pace holds.
       await waitFor(() => expect(spy).toHaveBeenCalledTimes(2))
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+      await waitFor(() => expect(spy).toHaveBeenCalledTimes(3))
     })
 
     it('re-reads every 60 s while every listed Crew is online', async () => {
@@ -809,6 +815,39 @@ describe('TeamCrewsGroup', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
       expect(spy).toHaveBeenCalledTimes(1)
       await act(async () => { await vi.advanceTimersByTimeAsync(45_000) })
+      await waitFor(() => expect(spy).toHaveBeenCalledTimes(2))
+    })
+
+    it('re-reads an empty list the menu shows no group for when the menu opens', async () => {
+      withBridge()
+      const spy = vi.spyOn(api, 'relayViewerCrews').mockResolvedValue({ crews: [] })
+      mount([sshCrew({ was_connected: true })])
+      await waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
+      await act(async () => { await vi.advanceTimersByTimeAsync(6_000) })
+      const u = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      await u.click(await screen.findByRole('button', { name: /Switch crew/i }))
+      await screen.findByRole('menuitemradio', { name: /Cloud One/ })
+      expect(screen.queryByTestId('team-crews-group')).toBeNull()
+      await waitFor(() => expect(spy).toHaveBeenCalledTimes(2))
+    })
+
+    it('a Crew handed over from another window counts as looking: an offline Crew is re-read every 15 s', async () => {
+      let handOff: (id: string) => void = () => {}
+      ;(window as { relayCrewAPI?: unknown }).relayCrewAPI = {
+        open: vi.fn(), openPane: vi.fn(async () => ({ ok: true })), onPaneEvent: () => () => {},
+        onOpenRequest: (cb: (id: string) => void) => { handOff = cb; return () => {} },
+      }
+      const spy = vi.spyOn(api, 'relayViewerCrews').mockResolvedValue({ crews: [crew({}), offline] })
+      vi.spyOn(api, 'relayViewerCrewsSeen').mockResolvedValue({ ok: true })
+      const store = createTestStore({ instances: { warm: {}, activeId: null, mru: [], unread: {} } })
+      vi.spyOn(api, 'listInstances').mockResolvedValue(listResp([]))
+      renderWithProviders(<TeamCrewsSwitcher variant="inline" />, { store })
+      await waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+      expect(spy).toHaveBeenCalledTimes(1)
+      await act(async () => { handOff('ep-1') })
+      await waitFor(() => expect(store.getState().instances.relayActive).toBe('ep-1'))
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
       await waitFor(() => expect(spy).toHaveBeenCalledTimes(2))
     })
 

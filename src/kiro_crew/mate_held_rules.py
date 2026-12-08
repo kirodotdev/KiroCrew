@@ -180,7 +180,7 @@ def _pieces(policy: dict[str, Any]) -> list[tuple[str, dict[str, Any], list[str]
         for tool, entry in settings.items():
             # Not narrowed to ``tool:<name>`` as a hook is: a setting limits what the
             # tool reaches, and a harness with no such tool (KAS, Claude) reaches it
-            # through the shell, so ``use_aws`` settings keep every call held.
+            # through the shell, so a ``use_aws`` entry that limits keeps every call held.
             cap = _capability_of_tool(str(tool)) or ANY
             paths = settings_paths(cap, entry, _GRANT_ONLY_SETTINGS)
             out.append((cap, {"toolsSettings": {tool: entry}}, paths))
@@ -350,13 +350,19 @@ def _is_bots(entry: Any, member_id: str) -> TypeGuard[dict[str, Any]]:
 
 
 def _as_shown(rules: Any) -> list[Any]:
-    """*rules* as the Profile tab shows them: each ``text`` with its credentials redacted."""
+    """*rules* as the Profile tab shows them: each ``text`` and each string in
+    ``paths`` with its credentials redacted."""
     from kiro_crew.security import redact
 
     shown: list[Any] = []
     for rule in rules or []:
         if isinstance(rule, dict) and isinstance(rule.get("text"), str):
             rule = {**rule, "text": redact(rule["text"])}
+        if isinstance(rule, dict) and isinstance(rule.get("paths"), list):
+            rule = {
+                **rule,
+                "paths": [redact(p) if isinstance(p, str) else p for p in rule["paths"]],
+            }
         shown.append(rule)
     return shown
 
@@ -414,8 +420,7 @@ def _drop_hold_asks(name: str, source: str, released: list[Any]) -> None:
     An ask its old agent *source* states stays. When that agent cannot be read the
     file is left as it is, so it only asks more.
     """
-    from kiro_crew.config import paths as paths_mod
-    from kiro_crew.mate_config import write_mate_spec
+    from kiro_crew.mate_config import mate_config_path, write_mate_spec
     from kiro_crew.mate_mount_repair import _old_agent
     from kiro_crew.mate_policy_repair import _without_bare_asks
 
@@ -426,7 +431,7 @@ def _drop_hold_asks(name: str, source: str, released: list[Any]) -> None:
     if not asks:
         return
     try:
-        path = paths_mod.mate_agents_dir() / f"{name}.json"
+        path = mate_config_path(name)
         try:
             mate_file = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -556,7 +561,9 @@ def _ledger_names(member_ids: set[str], agent: str = "") -> bool:
     A damaged file cannot say which limits a Bot has, but its text still
     shows which Bots it recorded, so only those are held. An entry recorded
     with no ``member_id`` is matched by its Bot's name, as :func:`_bot_rules`
-    matches it. A file whose bytes cannot be read at all names everyone.
+    matches it. A file whose bytes cannot be read at all names everyone, and so
+    does one cut off before the closing brace every save ends with (an empty one
+    included), which is what a save cut short leaves (``atomic_write.rewrite_in_place``).
     """
     names = {n for n in (*member_ids, agent) if n}
     if not names:
@@ -569,7 +576,8 @@ def _ledger_names(member_ids: set[str], agent: str = "") -> bool:
         )
     except OSError:
         return True
-    return any(json.dumps(name) in text for name in names)
+    # A save writes ``json.dumps(data, indent=2)``, whose only unindented ``}`` ends it.
+    return not text.rstrip().endswith("\n}") or any(json.dumps(name) in text for name in names)
 
 
 def _bot_rules(session_key: str, agent: str) -> list[Any]:
@@ -602,7 +610,19 @@ def _bot_rules(session_key: str, agent: str) -> list[Any]:
     member_ids.add(_member_of(agent))
     member_ids.discard("")
     if entries is None:
-        return [{"text": UNREADABLE, "capability": ANY}] if _ledger_names(member_ids, agent) else []
+        # A save rewrites the record in place under the ledger lock
+        # (``mate_config_migration._write_ledger``), so a read racing one can see it
+        # cut off; read again under that lock, only a record damaged on disk stays so.
+        from kiro_crew.mate_ledger_lock import ledger_lock
+
+        try:
+            with ledger_lock():
+                entries = _held_entries()
+                named = entries is None and _ledger_names(member_ids, agent)
+        except OSError:  # the lock past its ceiling: held, as unreadable bytes are
+            named = bool(member_ids or agent)
+        if entries is None:
+            return [{"text": UNREADABLE, "capability": ANY}] if named else []
     rules: list[Any] = []
     for name, entry in entries.items():
         if not isinstance(entry, dict):

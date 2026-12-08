@@ -21,14 +21,14 @@ from kiro_crew.dashboard.chat_persistence import _restore_dismissed_source_links
 from kiro_crew.dashboard.cron_inject import (
     apply_cron_source_links_off,
     apply_cron_turn_timeout,
-    chat_folder_exists,
-    chat_folder_refuses_store,
     hydrate_slot_from_history,
     inject_cron_result_to_dashboard,
     prefetch_cron_dismissed,
     read_cron_tab_rows,
     restore_cron_turn_timeout,
-    stored_cron_folder,
+    seed_minted_cron_tab,
+    stored_cron_line,
+    take_stored_created_at,
 )
 from kiro_crew.dashboard.cron_note_ack import (
     cron_item_already_recorded,
@@ -164,7 +164,7 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
     if app_denied is not None:
         return app_denied
     slot_name = f"cron-{job_id}"
-    # The job's tab key is held by an app's slot: it is not adopted (see
+    # The job's tab key is held by an app's or a script cron's slot: it is not adopted (see
     # slot_ownership.app_holds_gateway_key), so there is no tab to open.
     if app_holds_gateway_key(
         state, slot_name, "cron.to_chat", actor=str(request.get("app") or "dashboard")
@@ -190,7 +190,7 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
             job.last_result or "",
             history=tab,
             dismissed=await prefetch_cron_dismissed(state, job.id),
-            stored_folder=await stored_cron_folder(state, job.id),
+            stored_line=await stored_cron_line(state, job.id),
             include_prompt=False,
         )
         await restore_cron_turn_timeout(state, job.id)
@@ -203,12 +203,13 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
             else ([], (0, 0))
         )
         if history:
-            # Read before the mint, so the folder is on the tab before any await
-            # (a flush there would otherwise save the tab unfiled).
-            folder = await stored_cron_folder(state, job_id)
+            # Read before the mint, so the folder and marks are on the tab before
+            # any await (a flush there would otherwise save the tab without them).
+            stored_line = await stored_cron_line(state, job_id)
             slot = state.get_or_create_slot(name=slot_name, agent="", origin=SlotOrigin.CRON)
             if not slot.linked_session_key:
                 slot.linked_session_key = session_key
+                take_stored_created_at(slot, stored_line)
                 # A cron link is exempt from the channel class, so this records nothing
                 # in practice -- it is here so that EVERY assignment site reaches the
                 # recorder and the derived pin needs no exception for this one.
@@ -244,13 +245,9 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
                 mark_turn_timeout_unread(state, slot)
                 # So is its chips-off switch.
                 _mark_source_links_off_unread(slot)
-                # The folder the closed tab was filed in, set before the read below
-                # so a flush during it keeps it; dropped when gone or refusing the store.
-                store = str(getattr(slot, "memory_store", "") or "")
-                if chat_folder_exists(state, folder) and not chat_folder_refuses_store(
-                    state, folder, store
-                ):
-                    slot.folder_id = folder
+                # The folder the closed tab was filed in, and its pin, tags and
+                # colour, set before the read below so a flush during it keeps them.
+                seed_minted_cron_tab(state, slot, stored_line)
                 if state.conversation_log is not None:
                     try:
                         _meta, _readable = await asyncio.to_thread(

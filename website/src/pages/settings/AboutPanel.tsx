@@ -10,13 +10,16 @@ import { codeBrowserBranchUrl, codeBrowserCommitUrl } from '../../lib/codeBrowse
 import SegmentedControl from '../../components/SegmentedControl'
 import ReportProblemCard from './ReportProblemCard'
 import { AGENT_REQUEST_POLL_MS, AgentUpdateRequestCard, copyCommand, useArmPollFailing } from './AboutPanelUpdateFlow'
-import { AboutPanelGatewayUpdates, AboutPanelUpdateConfirm, useAboutPanelGatewayUpdate } from './AboutPanelGatewayUpdate'
+import {
+  AboutPanelGatewayUpdates, AboutPanelUpdateConfirm, offeredGatewayTarget, useAboutPanelGatewayUpdate, useInstalledAndWaiting,
+} from './AboutPanelGatewayUpdate'
 import { DesktopGatewayRestartRow, useDesktopGatewayRestart } from './DesktopGatewayRestartRow'
-import { AppAutoDownloadSwitch, GatewayAutoUpdateSwitch } from './AboutPanelUpdateSwitches'
+import { AppAutoDownloadSwitch, GatewayAutoUpdateSwitch, UpdateRemindersSwitch } from './AboutPanelUpdateSwitches'
 import { AboutPanelUpcomingUpdate } from './AboutPanelUpcomingUpdate'
 import { AboutPanelUpdateChanges } from './AboutPanelUpdateChanges'
 import ReleasesPanel from './ReleasesPanel'
 import { api } from '../../api/client'
+import { AppUpdatesSection } from './AppUpdatesSection'
 import { useIsPolicyGoverned, useUpdateSwitchesShown } from '../../utils/updateSwitches'
 import { storeAnsweredUpdateInfo, updateInfoQuery } from '../../api/updateInfoQuery'
 import { fmtSpeed } from '../../api/helpers'
@@ -669,9 +672,10 @@ export function AboutPanel() {
   // status.update_available is set; the update itself is gated behind a
   // changelog confirm because applying restarts the gateway.
   const gwUpdate = useAboutPanelGatewayUpdate(queryClient, { checkedAt: lastCheckedAt, status: statusCheckStatus })
+  const gwOfferInstalled = useInstalledAndWaiting(offeredGatewayTarget(gwUpdate, gwStatusLatest))
   const {
     gwTargetDisplay, gwFound, gwAhead, gwBehind, gwSelfUpdatable, gwChannel,
-    gwChannelError, gwCommand, showConfirm, setShowConfirm, restarting, gwCheck, gwApply,
+    gwChannelError, gwCommand, showConfirm, gwCheck,
     gwChannelMutation, newestIsLocal, newestCheckSucceeded,
   } = gwUpdate
   // Diverged: local commits on top of a moved upstream. `update_available` is
@@ -805,15 +809,6 @@ export function AboutPanel() {
   // the card's notice must say it instead.
   const showInfoError = infoError || (infoRefreshFailed && !updateSwitches.app)
 
-  // Escape closes the confirm dialog (unless an apply/restart is in flight).
-  useEffect(() => {
-    if (!showConfirm) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !gwApply.isPending && !restarting) setShowConfirm(false)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [showConfirm, gwApply.isPending, restarting, setShowConfirm])
 
   // Gateway-stamped build chips. Hoisted because they render in one of two
   // places: beside the license chip when the lanes agree, or on the gateway's
@@ -878,9 +873,20 @@ export function AboutPanel() {
                     style={{ color: 'var(--warn)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
                     data-testid="hero-diverged">
                     <GitBranch size={11} className="lucide-inline" aria-hidden /> {i18nT('pages.settings.aboutPanel.diverged')}</span>
+                // The offered version is installed or armed and waits for a restart:
+                // the same status fact the Updates card reads, worded as the header
+                // pill words each state.
+                : newestUpdateAvailable && gwOfferInstalled
+                ? <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold rounded-full px-2 py-0.5"
+                    style={{ color: 'var(--warn)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
+                    data-testid={gwOfferInstalled === 'armed' ? 'hero-update-armed' : 'hero-update-ready'}>
+                    <RefreshCw size={11} className="lucide-inline" aria-hidden /> {i18nT(gwOfferInstalled === 'armed'
+                      ? 'components.updatePill.update_when_i_restart'
+                      : 'components.updatePill.update_ready')}</span>
                 : newestUpdateAvailable
                 ? <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold rounded-full px-2 py-0.5"
-                    style={{ color: 'var(--warn)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}>
+                    style={{ color: 'var(--warn)', background: 'color-mix(in oklab, var(--warn) 14%, transparent)' }}
+                    data-testid="hero-update-available">
                     <ArrowUp size={11} className="lucide-inline" /> {i18nT('pages.settings.aboutPanel.update_available')}</span>
                 // The followed lane has never published these bytes, so this
                 // install is not on it yet. Outranks "Up to date", which is what
@@ -1460,6 +1466,9 @@ export function AboutPanel() {
                 : undefined}
             />
           )}
+          {/* Last of the update switches, in every desktop window: the
+              reminders exist whichever updater owns the install. */}
+          <UpdateRemindersSwitch />
           {/* Outside the updater branches for the same reason: restarting is
               not updating, so an externally managed or dev build gets it too.
               Where it shows, the gateway-update body above draws no restart of
@@ -1485,13 +1494,17 @@ export function AboutPanel() {
             lastCheckedAt={lastCheckedAt}
             checkIntervalSecs={checkIntervalSecs}
             botName={botName}
-            autoUpdateSwitch={<GatewayAutoUpdateSwitch />}
+            autoUpdateSwitch={<><GatewayAutoUpdateSwitch /><UpdateRemindersSwitch /></>}
           />
         )}
 
         {/* Directly under the update controls, never a pop-up. */}
         <AboutPanelUpcomingUpdate />
       </Card>
+
+      {/* Installed apps' own updates, beside the gateway's: same page a user
+          opens to decide how this install stays current. */}
+      <AppUpdatesSection />
 
       {/* Web update confirm — shows the changelog, then applies (which restarts the gateway). */}
       {showConfirm && (

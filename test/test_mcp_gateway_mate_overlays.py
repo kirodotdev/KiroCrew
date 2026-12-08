@@ -154,6 +154,14 @@ class TestTheRewritePass:
         flags = expand_stub_flags(_mate_overlay(home)["mcpServers"][SERVER]["args"])
         assert flags[flags.index("--env-file") + 1] == str(sidecar)
 
+    def test_a_device_named_bots_file_gets_its_overlay_under_the_bots_id(self, home):
+        """``_Nul.json`` is Bot ``Nul``'s own file (``mate_config.mate_config_path``)."""
+        _device_named_bot(home)
+        _rewrite(home)
+        overlay = _mate_overlay(home, "_Nul")
+        assert overlay["name"] == "crewmate:Nul"
+        assert _agent_flag(overlay["mcpServers"][SERVER]) == "crewmate:Nul"
+
     def test_a_file_not_on_the_crewmate_record_gets_no_overlay(self, home):
         home.on_record.clear()
         _rewrite(home)
@@ -252,6 +260,15 @@ class TestTheRewritePass:
         stray = _write(mate_overlays.mate_overlay_dir(home.overlay) / "stray.json", {"name": "x"})
         _rewrite(home)
         assert not stray.exists()
+
+
+def _device_named_bot(home) -> None:
+    """Bot ``Nul``, whose own file is ``_Nul.json``, on this instance's record."""
+    launch = {"command": sys.executable, "args": ["-V"]}
+    _write(
+        home.mates / "_Nul.json", {"name": "Nul", "tools": ["*"], "mcpServers": {SERVER: launch}}
+    )
+    home.on_record.add("Nul")
 
 
 def _worker_session(monkeypatch, home, *, merged_servers, member="m-1", base_servers=None):
@@ -410,6 +427,16 @@ class TestTheWorkerLookup:
             base_servers={SERVER: {"command": "base"}},
         )
         assert mate_overlays.worker_overlay_spec(home.overlay, "chat-1")["mcpServers"] == {}
+
+    def test_a_device_named_bots_worker_reads_the_overlay_named_like_its_file(
+        self, home, monkeypatch
+    ):
+        _device_named_bot(home)
+        _rewrite(home)
+        _worker_session(monkeypatch, home, merged_servers={SERVER: {"command": sys.executable}})
+        monkeypatch.setattr(mate_worker, "mate_file_for_member", lambda member_id: "Nul")
+        spec = mate_overlays.worker_overlay_spec(home.overlay, "chat-1")
+        assert list(spec["mcpServers"]) == [SERVER]
 
     def test_another_session_kind_gets_nothing(self, home, monkeypatch):
         _rewrite(home)
@@ -1205,7 +1232,7 @@ class TestTheSessionStartPathsThreadTheLookup:
 
         def _pooled(overlay, agent, backend, work_dir, ref_spec=None, session_key=""):
             seen["lookup"] = (agent, backend, session_key)
-            return [{"name": SERVER}], None, ()
+            return [{"name": SERVER}], None, (), ()
 
         async def _same(agent):
             return agent

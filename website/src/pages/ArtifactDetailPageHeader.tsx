@@ -8,7 +8,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  ArrowLeft, Camera, Check, Copy, Download, Eye, FoldHorizontal, MoreHorizontal, Pencil,
+  ArrowLeft, Camera, Check, Copy, Download, Eye, FileText, FoldHorizontal, MoreHorizontal, Pencil,
   UnfoldHorizontal, RefreshCw, X, RotateCcw, Sparkles, MessageSquare, Upload, Star,
   Folder as FolderIcon,
 } from 'lucide-react'
@@ -29,7 +29,8 @@ import { folderBreadcrumb } from '../utils/artifactFolderTree'
 import { artifactAssetUrl } from '../components/ArtifactBody'
 import { canvasDocument, discardCanvas, flushCanvas } from '../components/canvas/canvasPending'
 import { api } from '../api/client'
-import { downloadUrl, isAndroidWebView } from '../utils/download'
+import { artifactDocxUrl } from '../api/client/artifacts'
+import { downloadBlob, downloadUrl, isAndroidWebView } from '../utils/download'
 import { ArtifactPopoutMenuItems } from '../components/ArtifactPopoutMenuItems'
 import { USER_SELECTABLE_KINDS } from '../lib/artifactKinds'
 import { COMPARE_NONE, compareChoices, isComparableKind, stateLabel } from '../lib/artifactCompare'
@@ -118,7 +119,7 @@ export function useArtifactDetailPageMenu({
   composerRead: ArtifactDetailPageComposerRead
   companionRead: ArtifactDetailPageCompanionRead
 }) {
-  const { slug, editing, setSendToSessionError } = stateRead
+  const { slug, editing, selectedVersion, setSendToSessionError } = stateRead
   const { effectiveVersion, artifact, exportSrcdoc } = documentRead
   const { guardSendToSession } = composerRead
   const { sendNav } = companionRead
@@ -244,9 +245,22 @@ export function useArtifactDetailPageMenu({
     saveBlob()
   }
 
+  // A markdown or text artifact as a Word file, built by the gateway from the version on screen.
+  const downloadAsDocx = () => {
+    if (!artifact) return
+    const filename = `${artifact.slug}-v${effectiveVersion}.docx`
+    setCopyError(null)
+    // An Android in-app browser drops a blob: download, so it fetches twice: once here to check, once to save the URL.
+    api.artifactDocx(artifact.slug, selectedVersion)
+      .then((blob) => isAndroidWebView()
+        ? downloadUrl(artifactDocxUrl(artifact.slug, selectedVersion), filename)
+        : downloadBlob(blob, filename))
+      .catch(() => setCopyError(i18nT('components.markdownPanel.download_failed')))
+  }
+
   return {
     copyStatus, copyError, setCopyError, handleCopyContent, copyLabel, moreOpen, setMoreOpen, sendToSession,
-    downloadAsHtml,
+    downloadAsHtml, downloadAsDocx,
   }
 }
 
@@ -275,14 +289,16 @@ export function ArtifactDetailPageHeader({
     setSelectedVersion, compareWith, setCompareWith, editing, previewDuringEdit, setPreviewDuringEdit, readingWidth, toggleReadingWidth,
     saving, saveConflict, showPublish, setShowPublish, ime,
   } = stateRead
-  const { versionsQuery, versions, isCurrent, editable, dirty, usesIframe } = documentRead
+  const {
+    versionsQuery, versions, isCurrent, kindChangeable, editable, renamable, tagsEditable, revertable, dirty, usesIframe,
+  } = documentRead
   const {
     addTag, removeTag, pinning, togglePin, changingKind, changeKind, titleButtonRef, startRenaming,
     commitRename, cancelRename, startEditing, endEditing, cancelEditing, handleSave, handleSnapshotLive,
   } = editorRead
   const { guardCommentDraft } = composerRead
   const {
-    copyStatus, handleCopyContent, copyLabel, moreOpen, setMoreOpen, sendToSession, downloadAsHtml,
+    copyStatus, handleCopyContent, copyLabel, moreOpen, setMoreOpen, sendToSession, downloadAsHtml, downloadAsDocx,
   } = menuRead
   // Version-picker rows as two PARALLEL arrays, newest snapshot first, the order
   // the <option> list had. `live` leads as a static entry: Live is always-current
@@ -315,7 +331,7 @@ export function ArtifactDetailPageHeader({
             })}
             className="px-2 py-0.5 text-2xl font-bold tracking-tight text-text-strong w-full max-w-[36rem]"
           />
-        ) : (
+        ) : !renamable ? artifact.name : (
           <HoverTip label={i18nT('pages.artifactDetailPage.rename_this_artifact')}>
             <Btn
               ref={titleButtonRef}
@@ -351,7 +367,7 @@ export function ArtifactDetailPageHeader({
           * render in a sandboxed iframe with no editor, so switching to one
           * would strand a document the user is typing in. Choosing a type also
           * PINS it, stopping the auto-detect from re-typing it later. */}
-        {editable ? (
+        {kindChangeable ? (
           <HoverTip label={i18nT('pages.artifactDetailPage.change_how_this_document_is_rendered')}>
             <SimpleSelect
               options={USER_SELECTABLE_KINDS}
@@ -390,7 +406,7 @@ export function ArtifactDetailPageHeader({
             </button>
           </HoverTip>
         )}
-        <ArtifactTagChips tags={artifact.tags} addTag={addTag} removeTag={removeTag} stateRead={stateRead} />
+        <ArtifactTagChips tags={artifact.tags} addTag={addTag} removeTag={removeTag} readOnly={!tagsEditable} stateRead={stateRead} />
         {/* `flex-wrap`: the parent row wraps, but this group did not, so at a
             narrow window the trailing controls (Download last) ran past the
             viewport edge and became unreachable. Wrapping keeps every action
@@ -495,7 +511,7 @@ export function ArtifactDetailPageHeader({
             </>
           ) : (
             <>
-              {!isCurrent ? (
+              {!isCurrent ? revertable && (
                 <HoverTip label={i18nT('pages.artifactDetailPage.revert_to_v', { version: selectedVersion })}>
                   <button
                     type="button"
@@ -631,6 +647,12 @@ export function ArtifactDetailPageHeader({
                 <Download size={13} className="shrink-0 text-muted" aria-hidden="true" />
                 <span>{i18nT('pages.artifactDetailPage.download')}</span>
               </DropdownMenuItem>
+              {(artifact.kind === 'markdown' || artifact.kind === 'text') && (
+                <DropdownMenuItem onSelect={downloadAsDocx}>
+                  <FileText size={13} className="shrink-0 text-muted" aria-hidden="true" />
+                  <span>{i18nT('pages.artifactDetailPage.download_docx')}</span>
+                </DropdownMenuItem>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         </span>

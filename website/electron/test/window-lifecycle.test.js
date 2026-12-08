@@ -164,6 +164,7 @@ describe("window lifecycle module boundary", () => {
       "chrome.js",
       "linux-captions.js",
       "prompts.js",
+      "relaunch-windows.js",
       "session-security.js",
     ]);
     for (const owner of owners) {
@@ -983,6 +984,17 @@ describe("browser panel focus hand-back diagnostics", () => {
   });
 });
 
+describe("dashboard window focus diagnostics", () => {
+  it("logs the window's focus and blur to the launch log, after the browser panels' hand-back", () => {
+    const setupStart = SOURCE.indexOf("function setupWindowContents");
+    const setup = SOURCE.slice(setupStart, SOURCE.indexOf("function applyDashboardChrome", setupStart));
+    const handBack = setup.indexOf("entry.manager.reclaimFocus()");
+    const focusLog = setup.search(/attachWindowFocusLog\(win, view, \{[^}]*\blog: glog\b/);
+    assert.notEqual(handBack, -1);
+    assert.ok(focusLog > handBack, "a focus line must show where the browser panels' hand-back left focus");
+  });
+});
+
 // ── Characterization of the window runtime owners ─────────────────────────
 //
 // The facade composes session security, window chrome, Linux captions, modal
@@ -1071,10 +1083,13 @@ describe("dashboard window wiring order", () => {
       "view.on:did-finish-load",
       "win.on:focus",
       "win.on:focus",
+      "win.on:focus",
+      "win.on:blur",
       "view.setWindowOpenHandler",
       "view.on:will-navigate",
       "view.on:will-redirect",
       "view.on:did-create-window",
+      "view.on:will-navigate",
       "view.session.onBeforeSendHeaders",
       "view.session.on:will-download",
     ]);
@@ -1209,7 +1224,7 @@ describe("dashboard window wiring order", () => {
       assert.equal(navigate(contents, "file:///etc/passwd"), true);
       assert.equal(navigate(contents, "blob:http://localhost:5476/x"), true);
       assert.equal(navigate(contents, "not a url"), true);
-      // The dashboard's own routes, and the token prompt's hand-off, still work.
+      // The dashboard's own routes, one carrying a token included, still work.
       assert.equal(navigate(contents, "http://localhost:5476/chat?x=1"), false);
       assert.equal(navigate(contents, "http://localhost:5476/?token=t"), false);
     }
@@ -1228,6 +1243,38 @@ describe("dashboard window wiring order", () => {
     }
     assert.equal(navigate(opened(fromView, "http://localhost:5476/chat"), blob), true);
     assert.deepEqual(openedExternally, [], "a refused navigation opens nothing");
+  });
+
+  it("signs the window in from the token prompt with no token in the page address", async (t) => {
+    const { viewContents } = await wireDashboardWindow(t, { platform: "darwin" });
+    const signIns = [];
+    const loads = [];
+    viewContents.session.fetch = async (url) => {
+      signIns.push(url);
+      return { arrayBuffer: async () => new ArrayBuffer(0) };
+    };
+    viewContents.loadURL = (url) => { loads.push(url); return Promise.resolve(); };
+    const navigate = (url) => {
+      let prevented = false;
+      viewContents.emit("will-navigate", { preventDefault: () => { prevented = true; } }, url);
+      return prevented;
+    };
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+    viewContents.mainFrame.url = "file:///app/token-prompt.html?port=5476&kind=foreign";
+    // The prompt's submit: the same request goes out once, then the bare page loads.
+    assert.equal(navigate("http://localhost:5476?token=t"), true);
+    await settle();
+    assert.deepEqual(signIns, ["http://localhost:5476/?token=t"]);
+    assert.deepEqual(loads, ["http://localhost:5476/"]);
+    // Off this window's origin it stays the guard's refusal, and nothing is sent.
+    assert.equal(navigate("http://localhost:5477/?token=t"), true);
+    // From the dashboard itself, a navigation is the guard's alone.
+    viewContents.mainFrame.url = "http://localhost:5476/";
+    assert.equal(navigate("http://localhost:5476/?token=t"), false);
+    await settle();
+    assert.deepEqual(signIns, ["http://localhost:5476/?token=t"]);
+    assert.deepEqual(loads, ["http://localhost:5476/"]);
   });
 
   it("refuses a main-frame redirect off the app origin, in the dashboard and its pop-outs", async (t) => {

@@ -206,6 +206,7 @@ from kiro_crew.providers.base import (
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
     EVENT_TOOL_CALL,
+    EVENT_TOOL_CALL_UPDATE,
     LLMEvent,
     LLMProvider,
 )
@@ -239,6 +240,7 @@ from kiro_crew.session_lifecycle import (  # noqa: F401 - read by the owners
     consume_stop_declined,
     decline_stop,
 )
+from kiro_crew.slack import channel_handler  # noqa: F401 - read by the owners
 from kiro_crew.slack import script_hooks as slack_script_hooks  # noqa: F401 - read by the owners
 from kiro_crew.slack.agent_sessions.fence import (  # noqa: F401 - read by the owners
     _Reset as _TurnScopeReset,
@@ -253,7 +255,9 @@ from kiro_crew.slack.blocks import (  # noqa: F401 - read by the owners
 )
 from kiro_crew.slack.channel_crew import (  # noqa: F401 - read by the owners
     bind_bot_memory,
+    bot_label,
     bots_text,
+    chat_runs_bot,
     context_template,
     crew_bots,
     memory_binding_refusal,
@@ -270,6 +274,7 @@ from kiro_crew.slack.format import (  # noqa: F401 - read by the owners
     escape_mrkdwn,
     extract_options,
     is_wait_identity,
+    markdown_table_parts,
     render_one_for_slack,
     split_message,
     strip_thinking_tags,
@@ -332,13 +337,13 @@ from kiro_crew.slack.handler_runtime.approvals import (  # noqa: F401
     _LinkedApprovalEvent,
     _PendingApproval,
     _resolve_linked_click,
+    grant_own_trust,
     mcp_identity_text,
     post_linked_approval,
     resolve_linked_approval,
 )
 from kiro_crew.slack.handler_runtime.commands import (  # noqa: F401
     _bang_agent,
-    _bang_allowlist,
     _bang_bot,
     _bang_channel,
     _bang_conductor,
@@ -396,6 +401,7 @@ from kiro_crew.slack.handler_runtime.inbound import (  # noqa: F401
     _persist_channel_config,
     _read_thread_overrides,
     _recorded_selection,
+    _route_linked_thread,
     _set_default_agent,
     adopt_dashboard_thread_agent,
     adopt_default_agent,
@@ -439,6 +445,8 @@ from kiro_crew.slack.handler_runtime.stream import (  # noqa: F401
     _safe_final_update,
     _safe_update,
     _settle_marker_line,
+    _shown_tool_name,
+    _tool_line,
     _ts_before,
 )
 from kiro_crew.slack.handler_runtime.turn import (  # noqa: F401
@@ -458,8 +466,12 @@ from kiro_crew.slack.handler_runtime.voice import (  # noqa: F401
     load_voice_reply_config,
 )
 from kiro_crew.slack.linked_thread_images import (  # noqa: F401 - read by the owners
+    pictures_for_row as linked_thread_row_pictures,
+)
+from kiro_crew.slack.linked_thread_images import (  # noqa: F401 - read by the owners
     store_for_slot as store_linked_thread_images,
 )
+from kiro_crew.slack.no_stream_reply import edit_into_markdown  # noqa: F401 - read by the owners
 from kiro_crew.slack.outbound import PostedOptions
 from kiro_crew.slack.sessions_view import (  # noqa: F401 - read by the owners
     SESSIONS_INCLUDE_ENDED_ARGS,
@@ -474,6 +486,8 @@ from kiro_crew.slack.shared_access import (  # noqa: F401 - read by the owners
 )
 from kiro_crew.slack.stream_window import (  # noqa: F401 - read by the owners
     CONTINUES_BELOW,
+    message_landed_since,
+    messages_noted,
     stream_clock,
     stream_due_for_renewal,
 )
@@ -495,6 +509,7 @@ from kiro_crew.stats import Stats
 from kiro_crew.subagent import SubagentManager
 from kiro_crew.task import Task
 from kiro_crew.taskrunner import TaskRunner
+from kiro_crew.tool_call_title import format_raw_command  # noqa: F401 - read by the owners
 from kiro_crew.tool_gate_busy import hook_gate_busy
 from kiro_crew.voice_reply import (  # noqa: F401 - read by the owners
     DEFAULT_PROVIDER,
@@ -530,19 +545,24 @@ def _display_redactor(text: str) -> str:
 # changes its session's approval mode.
 _NATIVE_BANG_COMMANDS: frozenset[str] = THREAD_SWITCH_COMMANDS | {"!trust"}
 
-# Mapping of bang commands to their /kirocrew slash equivalents. None: not
-# deprecated, so no notice: the bang acts on the thread it is typed in (`!voice on`),
-# which a slash command cannot name.
+# The bang commands, each mapped to the /kirocrew slash command a deprecation
+# notice names as its replacement. A value is a sub-command of
+# ``events_slash.SLASH_REGISTRY``. None: the bang acts on the thread it is typed
+# in (`!voice on`, `!stop`), and a slash command arrives with no thread, so there
+# is no replacement and the bang is not deprecated. ``!ta`` sets this thread's
+# agent, while ``/kirocrew agent`` sets the default agent for every conversation.
+# ``!channel`` also sets a channel's Bot or Conductor and shows its status, which
+# the ``/kirocrew channels`` modal cannot, so it is not deprecated either.
 _BANG_TO_SLASH: dict[str, str | None] = {
     "!yolo": "/kirocrew yolo",
-    "!stop": "/kirocrew stop",
+    "!stop": None,
     "!voice": None,
     "!agent": "/kirocrew agent",
     "!dashboard": "/kirocrew dashboard",
-    "!ta": "/kirocrew agent",
+    "!ta": None,
     # "!allowlist" removed — multi-user access disabled for security
-    "!channel": "/kirocrew channel",
-    "!link-to-dashboard": "/kirocrew link-to-dashboard",
+    "!channel": None,
+    "!link-to-dashboard": None,
     "!restart": "/kirocrew restart",
 }
 
@@ -955,6 +975,9 @@ _OUTCOME_REJECTED = "rejected"
 _ACTION_APPROVE = "approve_tool"
 _ACTION_TRUST = "trust_tool"
 _ACTION_REJECT = "reject_tool"
+#: What ``handle_interaction`` answers when a shared user's Trust press granted
+#: Trust for that person's own turns only. Never a button's action id.
+_ACTION_TRUST_OWN = "trust_own_turns"
 
 
 #: The Slack-owned attributes of :class:`KiroCrewConfig` that a reload copies

@@ -1,10 +1,11 @@
 """``kirocrew security`` and ``kirocrew policy``: the security and governance inspection commands.
 
 ``_security`` prints the deny lists, audits history and memory, lists security events
-in a window (``parse_time_selector`` reads ``--since`` and ``--until``) and verifies
-the event log; ``_policy`` shows, validates and explains the governance policy and
-profile and where they came from. ``_policy_fetch`` (``policy fetch``) is the one verb
-that writes: it fetches the central policy and caches it as this host's own.
+in a window (``parse_time_selector`` reads ``--since`` and ``--until``) or counts them
+by type (``--by-type``), and verifies the event log; ``_policy`` shows, validates and
+explains the governance policy and profile and where they came from. ``_policy_fetch``
+(``policy fetch``) is the one verb that writes: it fetches the central policy and caches
+it as this host's own.
 
 An owner of the mirror facade ``kiro_crew.cli_commands``: callers and tests reach every
 name here as ``kiro_crew.cli_commands.<name>``, and a patch through the facade reaches
@@ -93,6 +94,57 @@ def parse_time_selector(raw: str, *, now: datetime | None = None) -> datetime | 
             f"cannot read {raw!r} as a time. Use a relative age (30m, 2h, 7d, 1w) "
             "or an ISO 8601 instant (2026-08-21, 2026-08-21T04:00:00Z)."
         ) from None
+
+
+def _window_text(since: datetime | None, until: datetime | None) -> str:
+    """`` in [<since>, <until|now>)`` when a window was asked for, else ``""``."""
+    if not (since or until):
+        return ""
+    return f" in [{since.isoformat() if since else '-'}, {until.isoformat() if until else 'now'})"
+
+
+def _print_type_counts(
+    args: argparse.Namespace,
+    filters: dict[str, str],
+    since: datetime | None,
+    until: datetime | None,
+) -> None:
+    """``security events --by-type``: count and stored bytes per event type in the window.
+
+    Read-only, and over every row in the window: the listing's options that shape rows
+    (``-n``, ``--format``, ``--out``) do not apply, so each one typed is named on stderr
+    and dropped.
+    """
+    from kiro_crew.sel import sel_key_problem
+    from kiro_crew.sel_filter import count_by_type, render_type_counts
+
+    log = sel()
+    key_problem = sel_key_problem(log)
+    if key_problem:
+        print(
+            f"warning: {key_problem} Showing the live log only, unverified; "
+            "new events are not being recorded.",
+            file=sys.stderr,
+        )
+    if getattr(args, "limit_given", False):
+        print("warning: -n applies to the event listing, not --by-type; ignored", file=sys.stderr)
+    if (getattr(args, "format", "") or "text").lower() != "text":
+        print(
+            "warning: --format applies to the event listing, not --by-type; ignored",
+            file=sys.stderr,
+        )
+    if getattr(args, "out", ""):
+        print(
+            "warning: --out applies to --format jsonl or csv, not --by-type; ignored",
+            file=sys.stderr,
+        )
+    counts = count_by_type(log, filters=filters, since=since, until=until)
+    window = _window_text(since, until)
+    if not counts.rows:
+        what = "matched the filters" if any(filters.values()) else "recorded"
+        print(f"No security events {what}{window}.")
+        return
+    print("\n".join(render_type_counts(counts, window)))
 
 
 def _security(args: argparse.Namespace) -> None:
@@ -259,6 +311,7 @@ def _security(args: argparse.Namespace) -> None:
 
         from kiro_crew import platform_compat
         from kiro_crew.owner_only_files import owner_only_opener
+        from kiro_crew.sel import sel_key_problem
         from kiro_crew.sel_filter import (
             CLI_SCAN_LIMIT,
             FIELD_KEYS,
@@ -269,6 +322,9 @@ def _security(args: argparse.Namespace) -> None:
         )
 
         filters = {name: getattr(args, name, "") or "" for name in FIELD_KEYS}
+        if getattr(args, "by_type", False):
+            _print_type_counts(args, filters, since, until)
+            return
         fmt = (getattr(args, "format", "") or "text").lower()
         if fmt not in ("text", "jsonl", "csv"):
             print(
@@ -282,8 +338,16 @@ def _security(args: argparse.Namespace) -> None:
             print("warning: --out applies to --format jsonl or csv; ignored", file=sys.stderr)
             out_name = ""
         export_all = fmt != "text" and not getattr(args, "limit_given", False)
+        log = sel()
+        key_problem = sel_key_problem(log)
+        if key_problem:
+            print(
+                f"warning: {key_problem} Showing the live log only, unverified; "
+                "new events are not being recorded.",
+                file=sys.stderr,
+            )
         picked = select_events(
-            sel(),
+            log,
             limit=None if export_all else limit,
             filters=filters,
             since=since,
@@ -351,12 +415,7 @@ def _security(args: argparse.Namespace) -> None:
                 sys.exit(1)
             print(f"Wrote {len(events)} event(s) to {shown} and {shown}.manifest.json")
             return
-        window = ""
-        if since or until:
-            window = (
-                f" in [{since.isoformat() if since else '-'}, "
-                f"{until.isoformat() if until else 'now'})"
-            )
+        window = _window_text(since, until)
         if not events:
             what = "matched the filters" if any(filters.values()) else "recorded"
             print(f"No security events {what}{window}.")
@@ -406,7 +465,14 @@ def _security(args: argparse.Namespace) -> None:
         # mid-verification) leaves the ROTATED segments unchecked, and the
         # command whose job is to surface tampering must not call that run
         # "intact" over the live log alone.
-        result = sel().verify_integrity(detailed=True)
+        from kiro_crew.sel import sel_key_problem
+
+        log = sel()
+        key_problem = sel_key_problem(log)
+        if key_problem:
+            print(f"❌ {key_problem} The chain cannot be verified without it.", file=sys.stderr)
+            raise SystemExit(1)
+        result = log.verify_integrity(detailed=True)
         if not result.history_verifiable:
             # The live-log clause is derived from the SAME pass's counts, so
             # it can never claim "intact" over entries that did not verify.

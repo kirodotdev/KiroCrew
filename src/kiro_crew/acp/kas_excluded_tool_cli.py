@@ -23,10 +23,6 @@ registered sub-agent target, a remote workspace, and every session the preview
 does not reach. What kiro-cli itself showed to remove delegation still removes
 it: ``subagent_*`` beside ``invoke_sub_agent`` keeps the rule, and a
 ``permissions`` deny on ``subagent`` stays the file's own.
-
-shortcut: the ``subagent`` shape is put back after the target projection ran, so
-the session-start line naming the agents the engine's roster skips is not added
-for it. Move the step before ``project_subagent_targets`` if that line is wanted.
 """
 
 from __future__ import annotations

@@ -20,6 +20,9 @@ if TYPE_CHECKING:
         _BRANCH_DIFF_MAX_FILES,
         _GIT_FILTER_KEY_RE,
         _GIT_PROBE_STDERR_CAP,
+        GIT_DUBIOUS_OWNERSHIP_CODE,
+        GIT_DUBIOUS_OWNERSHIP_FRAGMENT,
+        GIT_DUBIOUS_OWNERSHIP_MESSAGE,
         ConfigHookScanError,
         DashboardState,
         _git_repo_touches,
@@ -31,6 +34,8 @@ if TYPE_CHECKING:
         deny_app_slot_session_access,
         effective_session_key,
         git_command_env,
+        git_path_output,
+        is_sensitive_canonical_path,
         is_sensitive_path,
         load_window_off_loop,
         no_index_diff,
@@ -91,18 +96,53 @@ def _probe_git_dir(base: str, env: dict) -> tuple[int, str]:
 def _is_not_a_repo_verdict(probe_stderr: str) -> bool:
     """True when a failed :func:`_probe_git_dir` is Git's own absence verdict.
 
-    This is the ONE classification contract the status and log routes share:
-    Git's English ``fatal: not a git repository`` line (the probe runs with
-    ``LC_ALL=C``) is confirmed absence and answers ``repo: false``. Every other
-    nonzero probe -- sandbox refusal, spawn failure, dubious ownership,
-    permission failure, timeout, kill, corrupt metadata -- is an operational
-    outage and answers 503, because an empty listing or an empty commit list is
-    exactly what a clean or unborn repository legitimately returns, so spelling
-    an outage that way is indistinguishable from a healthy answer.
+    This is the ONE classification contract the status, log and branch-diff
+    routes share: Git's English ``fatal: not a git repository`` line (the probe
+    runs with ``LC_ALL=C``) is confirmed absence and answers ``repo: false``.
+    One other verdict is named, :func:`_is_dubious_ownership_verdict`. Every
+    other nonzero probe -- sandbox refusal, spawn failure, permission failure,
+    timeout, kill, corrupt metadata -- is an operational outage and answers 503,
+    because an empty listing or an empty commit list is exactly what a clean or
+    unborn repository legitimately returns, so spelling an outage that way is
+    indistinguishable from a healthy answer.
     """
     return any(
         line.lstrip().startswith("fatal: not a git repository")
         for line in probe_stderr.lower().splitlines()
+    )
+
+
+def _is_dubious_ownership_verdict(probe_stderr: str) -> bool:
+    """True when a failed :func:`_probe_git_dir` is git refusing another user's repository.
+
+    Git's ``fatal: detected dubious ownership in repository at '<path>'`` is a
+    refusal with a knowable cause and a remedy the user owns (git's
+    ``safe.directory`` setting), not an outage, so the routes name it instead
+    of answering their generic 503. Only git's FIRST ``fatal:`` line is read,
+    and it must open with the verdict: git dies once per run, so a later
+    ``fatal:`` line can only be text a repository chose (a path with a newline
+    in a ``.git`` file or a config include), and a path that merely carries the
+    words never stands at the line's start. Checked AFTER
+    :func:`_is_not_a_repo_verdict`, so a folder named for this refusal is still
+    confirmed absence.
+    """
+    for line in probe_stderr.lower().splitlines():
+        line = line.lstrip()
+        if line.startswith("fatal:"):
+            return line.startswith(f"fatal: {GIT_DUBIOUS_OWNERSHIP_FRAGMENT}")
+    return False
+
+
+def _dubious_ownership_response() -> web.Response:
+    """The 503 every Git panel route answers git's dubious-ownership refusal with.
+
+    The same ``code`` and ``error`` as worktree creation's refusal, and nothing
+    else: git's own line names the repository path, which the generic 503s never
+    carried, so it stays out of this body too.
+    """
+    return web.json_response(
+        {"error": GIT_DUBIOUS_OWNERSHIP_MESSAGE, "code": GIT_DUBIOUS_OWNERSHIP_CODE},
+        status=503,
     )
 
 
@@ -345,7 +385,7 @@ async def api_project_git_status(request: web.Request) -> web.Response:
     """
     state: DashboardState = request.app["state"]
     caller = request.get("user", "dashboard")
-    raw = request.query.get("path", "").strip()
+    raw = request.query.get("path", "")
     if not raw:
         return web.json_response({"error": "path required", "code": "path_required"}, status=400)
     allowed = _slot_git_repo_snapshot(state, request.get("app", ""))
@@ -365,7 +405,7 @@ async def api_project_git_status(request: web.Request) -> web.Response:
     base = await asyncio.to_thread(lambda: os.path.realpath(os.path.expanduser(project)))
     # Both probes stat the filesystem (a stalled network mount would block the
     # event loop), so they run in a worker thread like the realpath above.
-    if await asyncio.to_thread(is_sensitive_path, base):
+    if await asyncio.to_thread(is_sensitive_canonical_path, base):
         _sel().log_api_access(
             caller=caller,
             operation="project_git_status",
@@ -408,12 +448,15 @@ async def api_project_git_status(request: web.Request) -> web.Response:
         }
 
         # Git owns repository discovery inside the sandbox. Its English
-        # not-a-repository verdict is confirmed absence. Every other probe
-        # failure remains an operational outage unless the directory vanished.
+        # not-a-repository verdict is confirmed absence; its dubious-ownership
+        # refusal is named. Every other probe failure remains an operational
+        # outage unless the directory vanished.
         probe_rc, probe_err = _probe_git_dir(base, _env)
         if probe_rc != 0:
             if _is_not_a_repo_verdict(probe_err):
                 return {"repo": False, "files": []}
+            if _is_dubious_ownership_verdict(probe_err):
+                return {"_dubious_ownership": True}
             return {"_status_unavailable": True}
 
         # A hook defined in config (`hook.<name>.command`, git 2.54+) is not reached by
@@ -481,7 +524,7 @@ async def api_project_git_status(request: web.Request) -> web.Response:
             env=_env,
             timeout=5,
         )
-        repo_root = root_out.strip()
+        repo_root = git_path_output(root_out)
         if root_rc != 0 or not repo_root:
             return {"_status_unavailable": True}
 
@@ -568,22 +611,30 @@ async def api_project_git_status(request: web.Request) -> web.Response:
         # Merge numstat for line counts (staged + unstaged vs HEAD)
         try:
             numstat_rc, numstat_out, _ = _run_git_bounded(
-                [*_git_cmd, "diff", "--numstat", "--no-textconv", "--no-ext-diff", "HEAD"],
+                [*_git_cmd, "diff", "--numstat", "-z", "--no-textconv", "--no-ext-diff", "HEAD"],
                 cwd=base,
                 env=_env,
                 timeout=10,
             )
             if numstat_rc == 0:
                 stats: dict[str, tuple[int | None, int | None]] = {}
-                for ns_line in numstat_out.splitlines():
-                    parts = ns_line.split("\t", 2)
-                    if len(parts) == 3:
-                        add_s, del_s, ns_path = parts
-                        adds = int(add_s) if add_s != "-" else None
-                        dels = int(del_s) if del_s != "-" else None
-                        # numstat C-quotes the same class of paths status does;
-                        # unquote so the merge key matches the parsed rows.
-                        stats[_porcelain_unquote(ns_path)] = (adds, dels)
+                # ``-z`` records end in NUL and name paths raw (never C-quoted):
+                # ``<added>\t<deleted>\t<path>``, or for a rename an empty path
+                # field followed by the old and the new path as two more records.
+                records = numstat_out.split("\0")
+                idx = 0
+                while idx < len(records):
+                    parts = records[idx].split("\t", 2)
+                    idx += 1
+                    if len(parts) != 3:
+                        continue
+                    add_s, del_s, ns_path = parts
+                    if not ns_path:
+                        ns_path = records[idx + 1] if idx + 1 < len(records) else ""
+                        idx += 2
+                    adds = int(add_s) if add_s != "-" else None
+                    dels = int(del_s) if del_s != "-" else None
+                    stats[ns_path] = (adds, dels)
                 for f in files:
                     if f["path"] in stats:
                         adds, dels = stats[f["path"]]
@@ -639,6 +690,8 @@ async def api_project_git_status(request: web.Request) -> web.Response:
             },
             status=503,
         )
+    if result.pop("_dubious_ownership", False):
+        return _dubious_ownership_response()
     if result.pop("_status_unavailable", False):
         return web.json_response(
             {
@@ -730,7 +783,7 @@ async def api_project_git_log(request: web.Request) -> web.Response:
     """
     state: DashboardState = request.app["state"]
     caller = request.get("user", "dashboard")
-    raw = request.query.get("path", "").strip()
+    raw = request.query.get("path", "")
     if not raw:
         return web.json_response({"error": "path required", "code": "path_required"}, status=400)
 
@@ -757,7 +810,7 @@ async def api_project_git_log(request: web.Request) -> web.Response:
     base = await asyncio.to_thread(lambda: os.path.realpath(os.path.expanduser(project)))
     # Both probes stat the filesystem (a stalled network mount would block the
     # event loop), so they run in a worker thread like the realpath above.
-    if await asyncio.to_thread(is_sensitive_path, base):
+    if await asyncio.to_thread(is_sensitive_canonical_path, base):
         _sel().log_api_access(
             caller=caller,
             operation="project_git_log",
@@ -801,12 +854,14 @@ async def api_project_git_log(request: web.Request) -> web.Response:
         }
 
         # Same discovery boundary as the status route: Git's not-a-repository
-        # verdict is confirmed absence; any other probe failure is an outage,
-        # not an empty history.
+        # verdict is confirmed absence, its dubious-ownership refusal is named;
+        # any other probe failure is an outage, not an empty history.
         probe_rc, probe_err = _probe_git_dir(base, _env)
         if probe_rc != 0:
             if _is_not_a_repo_verdict(probe_err):
                 return {"repo": False, "commits": []}
+            if _is_dubious_ownership_verdict(probe_err):
+                return {"_dubious_ownership": True}
             return {"_log_unavailable": True}
 
         # Same config-defined hook disable as the status route.
@@ -893,6 +948,8 @@ async def api_project_git_log(request: web.Request) -> web.Response:
             },
             status=503,
         )
+    if result.pop("_dubious_ownership", False):
+        return _dubious_ownership_response()
     if result.pop("_log_unavailable", False):
         return web.json_response(
             {
@@ -1024,7 +1081,8 @@ def _branch_diff(git_cmd: list[str], base: str, env: dict) -> dict:
     root_rc, root_out, _ = _run_git_bounded(
         [*git_cmd, "rev-parse", "--show-toplevel"], cwd=base, env=env, timeout=5
     )
-    if mb_rc != 0 or root_rc != 0 or not mb_out.strip() or not root_out.strip():
+    root_out = git_path_output(root_out)
+    if mb_rc != 0 or root_rc != 0 or not mb_out.strip() or not root_out:
         return {"_unavailable": True}
     raw_rc, raw_out, raw_cut = _run_git_bounded(
         [
@@ -1054,7 +1112,7 @@ def _branch_diff(git_cmd: list[str], base: str, env: dict) -> dict:
     omitted = max(0, len(entries) - _BRANCH_DIFF_MAX_FILES)
     shown = []
     for meta, path in entries[:_BRANCH_DIFF_MAX_FILES]:
-        if "160000" in meta[:2] or is_sensitive_path(os.path.join(root_out.strip(), path)):
+        if "160000" in meta[:2] or is_sensitive_path(os.path.join(root_out, path)):
             omitted += 1
         else:
             shown.append((meta, path, [sha for sha in meta[2:4] if sha.strip("0")]))
@@ -1120,7 +1178,7 @@ async def api_project_git_branch_diff(request: web.Request) -> web.Response:
         return owner_denied
     state: DashboardState = request.app["state"]
     caller = request.get("user", "dashboard")
-    raw = request.query.get("path", "").strip()
+    raw = request.query.get("path", "")
     if not raw:
         return web.json_response({"error": "path required", "code": "path_required"}, status=400)
     allowed = _slot_git_repo_snapshot(state, request.get("app", ""))
@@ -1180,7 +1238,11 @@ async def api_project_git_branch_diff(request: web.Request) -> web.Response:
         env["GIT_ALLOW_PROTOCOL"] = ""
         probe_rc, probe_err = _probe_git_dir(base, env)
         if probe_rc != 0:
-            return {"repo": False} if _is_not_a_repo_verdict(probe_err) else {"_unavailable": True}
+            if _is_not_a_repo_verdict(probe_err):
+                return {"repo": False}
+            if _is_dubious_ownership_verdict(probe_err):
+                return {"_dubious_ownership": True}
+            return {"_unavailable": True}
         try:
             git_cmd = [
                 *git_cmd,
@@ -1216,6 +1278,8 @@ async def api_project_git_branch_diff(request: web.Request) -> web.Response:
             },
             status=503,
         )
+    if result.pop("_dubious_ownership", False):
+        return _dubious_ownership_response()
     if result.pop("_unavailable", False):
         return web.json_response(
             {

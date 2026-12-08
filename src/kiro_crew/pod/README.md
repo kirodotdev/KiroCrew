@@ -38,11 +38,11 @@ kirocrew pod api  <wt> GET sessions    # authenticated request → fixed-key JSO
 kirocrew pod exec <wt> -- status        # run a kirocrew command in the pod environment
 kirocrew pod ls [--json]          # what's running (≈ kubectl get pods) + orphaned HOMEs (with age)
 kirocrew pod prune [--older-than 3d] [--all] [--dry-run] [--json]  # bulk-reclaim orphaned HOMEs
-kirocrew pod status <wt> [--json] # up/down + health
+kirocrew pod status <wt> [--json] # up/down + health; --json also names its unit, home, pin and build state
 kirocrew pod token  <wt> [--ttl]  # (re)mint a dashboard token for a running pod
-kirocrew pod url    <wt>          # print its base_url
-kirocrew pod logs   <wt> [-n N]   # tail its log (the user journal on Linux, log files on macOS and Windows)
-kirocrew pod down   <wt>          # evict → delete its HOME, verified (zero residue)
+kirocrew pod url    <wt> [--json] # print its base_url (--json: {name, port, base_url})
+kirocrew pod logs   <wt> [-n N] [--json]  # tail its log (the user journal on Linux, log files on macOS and Windows)
+kirocrew pod down   <wt> [--expect-checkout PATH]  # evict → delete its HOME, verified (zero residue); refuse unless pinned to PATH
 ```
 
 `<wt>` is a friendly worktree name. It is resolved to a checkout **git-natively**:
@@ -498,7 +498,13 @@ Task Scheduler, and `kiro_crew.pod.windows` states the five consequences:
   identity in `<prefix>.<name>.winpid`, and waits. That restores the invariant
   `port_owner` rests on: the recorded pid IS the process that bound the port.
   It stays an independent fact from the gateway's own PID sidecar (different
-  file, different directory, different writer).
+  file, different directory, different writer). A record that cannot be read
+  (another program holds it without read sharing), is empty (a rewrite in
+  progress) or names no live gateway reads as no process, but it may still be a
+  running pod's, so `pod up` refuses while any record is present, before it
+  chooses a port; `start` would refuse that pod anyway. The refusal names the
+  record and the port: retry while the pod still answers there, retire it when
+  nothing does.
 - **Restart adoption and reclamation use different evidence.** The supervisor
   keeps the gateway PID sidecar and handoff marker for restart visibility. Stop
   does not use their absence, expiry or polling history as proof of writer death.
@@ -575,7 +581,11 @@ Policy, a disabled `Schedule` service and a principal without `TASK_CREATE` all
 refuse invisibly from the client side, and without the probe each surfaces as a
 failed `pod up` blaming the worktree build. The probe result is cached per
 process, since the gate sits on the chokepoint every `schtasks` call funnels
-through.
+through. At a verb's gate, `runtime.require_backend()` turns a probe call Task
+Scheduler does not answer within its budget into a `PodError`, never
+`PodBackendAbsent`, because no answer is no proof of none; a refused delete of
+the throwaway task does not fail the gate but logs a warning naming the task
+left behind.
 
 Teardown is `stop`'s job here as on the other two. A separate mandatory lifetime
 Job supplies the whole-run proof, independent of the optional resource-ceiling

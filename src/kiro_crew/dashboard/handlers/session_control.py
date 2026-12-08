@@ -22,6 +22,7 @@ from aiohttp import web
 from kiro_crew import conductor_patrol, session_ledger
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import session_control_queue as scq
+from kiro_crew.dashboard import session_control_replay
 from kiro_crew.dashboard import session_control_run_queued as scrq
 from kiro_crew.dashboard import session_send_receipts
 from kiro_crew.dashboard.handlers import remote_dispatch_routes as crew_routes
@@ -442,10 +443,18 @@ def _counted(op: str) -> Callable[[_Route], _Route]:
 
 @_counted("create")
 async def api_session_control_create(request: web.Request) -> web.Response:
-    """POST /api/session-control/create — open a session this caller will own."""
+    """POST /api/session-control/create — open a session this caller will own.
+
+    A resend of the same ``request_id`` gets the first create's reply rather than a
+    second session (``session_control_replay``).
+    """
     refused = await _require_internal(request)
     if refused is not None:
         return refused
+    return await session_control_replay.once(request, "create", lambda: _create(request))
+
+
+async def _create(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     try:
         body = await _body(request)
@@ -477,6 +486,13 @@ async def api_session_control_create(request: web.Request) -> web.Response:
         dry_run = body.get("dry_run", False)
         if not isinstance(dry_run, bool):
             raise sc.SessionControlError("dry_run must be a boolean", code="invalid_field_type")
+        # Set by the MCP resolver when `folder_id` is the caller's own folder,
+        # inherited because the create named none: it files the child only.
+        folder_inherited = body.get("folder_inherited", False)
+        if not isinstance(folder_inherited, bool):
+            raise sc.SessionControlError(
+                "folder_inherited must be a boolean", code="invalid_field_type"
+            )
         # The selection namespace for `agent`: "template", or absent for
         # name-first resolution. Typed strictly here so a non-string never reaches
         # the closed-set check in `create_session` as something that compares
@@ -484,6 +500,14 @@ async def api_session_control_create(request: web.Request) -> web.Response:
         agent_kind = body.get("agent_kind", "")
         if not isinstance(agent_kind, str):
             raise sc.SessionControlError("agent_kind must be a string", code="invalid_field_type")
+        # The groups `include_memory` / `include_lessons` leave out of the new
+        # session; only a literal false leaves one out, and a non-boolean is refused.
+        from kiro_crew import session_context_scope
+
+        try:
+            context_withheld = session_context_scope.withheld_from(body)
+        except session_context_scope.ContextScopeRefused as exc:
+            raise sc.SessionControlError(str(exc), code="invalid_field_type") from None
         # Absent means "inherit the dispatching crewmate's"; present must be a
         # string, and the verb judges its value against the five levels.
         effort = body.get("reasoning_effort")
@@ -517,6 +541,7 @@ async def api_session_control_create(request: web.Request) -> web.Response:
             agent=str(body.get("agent") or ""),
             agent_kind=agent_kind,
             folder_id=str(body.get("folder_id") or ""),
+            folder_inherited=folder_inherited,
             model=str(body.get("model") or ""),
             reasoning_effort=effort,
             # Typed by `create_session`, which refuses a non-number (a bool
@@ -531,6 +556,9 @@ async def api_session_control_create(request: web.Request) -> web.Response:
             # may be bound to a member's private store.
             caller_fenced=_carried_fence(request),
             backend=backend,
+            # Typed and checked against the child's scope by `create_session`.
+            trigger_skills=body.get("skills"),
+            context_withheld=context_withheld,
         )
     except sc.SessionControlError as exc:
         return _refusal(exc)
@@ -1020,10 +1048,18 @@ async def api_session_control_history(request: web.Request) -> web.Response:
 
 @_counted("send")
 async def api_session_control_send(request: web.Request) -> web.Response:
-    """POST /api/session-control/send — deliver a message to another session."""
+    """POST /api/session-control/send — deliver a message to another session.
+
+    A resend of the same ``request_id`` gets the first send's reply rather than a
+    second delivery (``session_control_replay``).
+    """
     refused = await _require_internal(request)
     if refused is not None:
         return refused
+    return await session_control_replay.once(request, "send", lambda: _send(request))
+
+
+async def _send(request: web.Request) -> web.Response:
     # No prewarm here: `send_to_target` warms the config after its own SEL
     # prewarm, the same ordering `stop_target` uses and for the same reason.
     state: DashboardState = request.app["state"]
@@ -1085,9 +1121,10 @@ async def api_session_control_send(request: web.Request) -> web.Response:
     # ``blocked`` / ``question`` item is also its ``decide``, so a conductor that
     # forgets the second call does not leave the item waiting on it forever (the
     # hand-back stamp is what :func:`kiro_crew.work_ledger.is_stale` reads to put
-    # the worker's silence back under the wake). Best-effort and conditional on
-    # the store's own bindings, so an ordinary message between sessions writes
-    # nothing.
+    # the worker's silence back under the wake). A steer after a ``done`` is one
+    # too: its ``decision`` event lets the worker's next ``done`` wake the
+    # conductor. Best-effort and conditional on the store's own bindings, so an
+    # ordinary message between sessions writes nothing.
     if handback is not None:
         await work_ledger_routes.stamp_send_handback(
             state,

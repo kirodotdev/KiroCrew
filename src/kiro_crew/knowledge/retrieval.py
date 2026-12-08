@@ -10,6 +10,7 @@ import struct
 import sys
 import threading
 from collections import defaultdict
+from collections.abc import Iterator
 from typing import Any
 
 from .._sqlite_compat import fts5_cjk_match_groups, is_cjk_char, sqlite3
@@ -47,6 +48,10 @@ def _has_json1(db: sqlite3.Connection) -> bool:
 # Kept under the oldest supported SQLite's ``SQLITE_MAX_VARIABLE_NUMBER`` of 999
 # (pre-3.32) so one statement per chunk never trips the bound-variable limit.
 _MENTIONS_IN_CHUNK = 900
+
+# IN-list chunk size for reading a search's fused candidates, under the same
+# bound: a scoped Library search asks for up to 20,000 rows.
+_CANDIDATE_IN_CHUNK = 900
 
 # Entity-name candidates drawn from one spaceless CJK run. Each candidate costs a
 # `find_entity` query, so the run is capped: an entity name longer than this is
@@ -116,6 +121,53 @@ def _stored_item_ids(raw: str | bytes | None) -> Any:
         return json.loads(raw)
     except (json.JSONDecodeError, TypeError):
         return []
+
+
+def _state_rows_naming(
+    db: sqlite3.Connection,
+    table: str,
+    columns: tuple[str, ...],
+    key: str,
+    source_ids: list[str],
+    item_ids: list[str],
+) -> Iterator[tuple[sqlite3.Row, Any]]:
+    """``(row, item_id)`` for each id a ``table`` state row of ``source_ids`` lists.
+
+    ``table`` is one of the per-document state tables, keyed ``(source_id,
+    key)``; each row carries ``columns`` and lists its items in ``item_ids``.
+    Rows come in ``key`` order within each source on both paths, so a caller
+    filling a map keeps the same last-row-wins for an id two rows list.
+
+    With JSON1 the rows are matched against ``item_ids`` (passed as ONE JSON
+    parameter) in SQL, so only the pairs naming one of those ids leave SQLite
+    and a large source costs no full read per search. An ``item_ids`` that is
+    not valid JSON lists nothing on both paths. Without JSON1 every row is read
+    and decoded, and every listed id is yielded -- a superset the caller only
+    reads for its own ids.
+    """
+    if not source_ids:
+        return
+    picked = ", ".join(f"s.{c}" for c in columns)
+    if _has_json1(db):
+        wanted = json.dumps(item_ids)
+        for sid in source_ids:
+            for row in db.execute(
+                f"SELECT {picked}, j.value AS item_id FROM {table} AS s, "  # noqa: S608
+                "json_each(CASE WHEN json_valid(s.item_ids) THEN s.item_ids ELSE '[]' END) AS j "
+                "WHERE s.source_id = ? AND j.value IN (SELECT value FROM json_each(?)) "
+                f"ORDER BY s.{key}",
+                (sid, wanted),
+            ).fetchall():
+                yield row, row["item_id"]
+        return
+    for sid in source_ids:
+        for row in db.execute(
+            f"SELECT {picked}, s.item_ids FROM {table} AS s "  # noqa: S608
+            f"WHERE s.source_id = ? ORDER BY s.{key}",
+            (sid,),
+        ).fetchall():
+            for item_id in _stored_item_ids(row["item_ids"]):
+                yield row, item_id
 
 
 def vector_leg(embedder) -> tuple[Any, str | None]:
@@ -226,13 +278,20 @@ class HybridRetriever:
         fused = self._rrf_fuse(kw, gr, vec, weights=(1.0, 1.0, VECTOR_RRF_WEIGHT))
 
         # Resolve every fused candidate up front: both the recency tie-break below
-        # and the result rows read the same item, so one lookup per id serves both.
+        # and the result rows read the same item, so one read serves both. It takes
+        # only the columns they use, one statement per chunk of ids, rather than a
+        # `get_item` per candidate, which also base64-encodes the stored vector.
         all_ids = [item_id for item_id, _ in fused]
         items_cache: dict[str, dict] = {}
-        for item_id in all_ids:
-            item = self.store.get_item(item_id)
-            if item:
-                items_cache[item_id] = item
+        for start in range(0, len(all_ids), _CANDIDATE_IN_CHUNK):
+            chunk = all_ids[start : start + _CANDIDATE_IN_CHUNK]
+            placeholders = ",".join("?" * len(chunk))
+            for row in self.store.db.execute(
+                "SELECT id, title, summary, content, source_id, updated_at "
+                f"FROM items WHERE id IN ({placeholders})",  # noqa: S608
+                chunk,
+            ).fetchall():
+                items_cache[row["id"]] = dict(row)
 
         # Tie-break by recency (newer docs win)
         def _sort_key(item_score: tuple[str, float]) -> tuple[float, str]:
@@ -381,34 +440,29 @@ class HybridRetriever:
         agent_sids = [sid for sid in sid_list if sid in meta
                       and meta[sid]["source_type"] == "agent"]
 
+        result_ids = sorted({r["id"] for r in results})
+
         item_to_file: dict[str, str] = {}
-        for sid in folder_sids:
-            for row in self.store.db.execute(
-                "SELECT file_path, item_ids FROM folder_file_state WHERE source_id = ?",
-                (sid,),
-            ).fetchall():
-                for item_id in _stored_item_ids(row["item_ids"]):
-                    item_to_file[item_id] = row["file_path"]
+        for row, item_id in _state_rows_naming(
+            self.store.db, "folder_file_state", ("file_path",), "file_path",
+            folder_sids, result_ids,
+        ):
+            item_to_file[item_id] = row["file_path"]
 
         item_to_artifact: dict[str, tuple] = {}
-        for sid in artifact_sids:
-            for row in self.store.db.execute(
-                "SELECT slug, name, item_ids FROM artifact_item_state WHERE source_id = ?",
-                (sid,),
-            ).fetchall():
-                for item_id in _stored_item_ids(row["item_ids"]):
-                    item_to_artifact[item_id] = (row["slug"], row["name"])
+        for row, item_id in _state_rows_naming(
+            self.store.db, "artifact_item_state", ("slug", "name"), "slug",
+            artifact_sids, result_ids,
+        ):
+            item_to_artifact[item_id] = (row["slug"], row["name"])
 
         item_to_agent_uri: dict[str, str] = {}
-        for sid in agent_sids:
-            for row in self.store.db.execute(
-                "SELECT source_uri, item_ids FROM agent_item_state WHERE source_id = ?",
-                (sid,),
-            ).fetchall():
-                if not row["source_uri"]:
-                    continue  # legacy row: the aggregate uri stands
-                for item_id in _stored_item_ids(row["item_ids"]):
-                    item_to_agent_uri[item_id] = row["source_uri"]
+        for row, item_id in _state_rows_naming(
+            self.store.db, "agent_item_state", ("source_uri",), "slug",
+            agent_sids, result_ids,
+        ):
+            if row["source_uri"]:  # a legacy NULL row: the aggregate uri stands
+                item_to_agent_uri[item_id] = row["source_uri"]
 
         for result in results:
             sid = result.get("source")
@@ -547,21 +601,20 @@ class HybridRetriever:
 
         # Count item mentions.
         #
-        # ``item_id`` breaks count ties: without it the order of equal counts
-        # was whatever the query plan produced, so an index change reordered
-        # results that were not otherwise different.
+        # ``item_id`` breaks count ties: without it equal counts come back in
+        # whatever order the query plan produces, so an index change would
+        # reorder results that do not otherwise differ.
         #
         # A hub entity's two-hop neighbourhood can be larger than SQLite's
         # bound-variable limit (``SQLITE_MAX_VARIABLE_NUMBER`` -- 32766 on 3.32+,
-        # 999 before). One placeholder per id then raised ``too many SQL
+        # 999 before). One placeholder per id would raise ``too many SQL
         # variables`` out of the *whole* search, not just the graph leg. So the
-        # ids travel as ONE JSON parameter read back through ``json_each`` (two
-        # bound variables however many ids there are), with a chunked IN-list
-        # fallback where JSON1 is unavailable. Any ``OperationalError`` the leg
-        # still raises degrades to no graph results -- the keyword and vector
-        # legs ``_keyword_search`` / ``_attach_*`` already catch the same way --
-        # so the search answers rather than failing outright.
-        item_counts: dict[str, int] = defaultdict(int)
+        # ids travel as ONE JSON parameter read back through ``json_each`` (the
+        # same few bound variables however many ids there are), with a chunked
+        # IN-list fallback where JSON1 is unavailable. Any ``OperationalError``
+        # the leg still raises degrades to no graph results -- the keyword and
+        # vector legs ``_keyword_search`` / ``_attach_*`` already catch the same
+        # way -- so the search answers rather than failing outright.
         try:
             item_counts = self._count_item_mentions(all_entity_ids, limit, status)
         except sqlite3.OperationalError:
