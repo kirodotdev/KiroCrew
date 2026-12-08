@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         _TITLE_ORIGIN_USER,
         _TITLE_PROMPT_ROLES,
         _TITLE_PROMPT_WINDOW,
+        FORK_TITLE_MARKER,
         NEW_SESSION_TITLE,
         DashboardState,
         _ChatSlot,
@@ -55,9 +56,14 @@ async def generate_manual_title(state: DashboardState, slot: _ChatSlot) -> str:
     model and the heuristic fallback both had nothing better than the
     placeholder, so the caller keeps the current title. A crewmate's own DM
     thread always answers ``""``: its name is the crewmate's, not generated.
+    A fork child's name keeps its ``FORK_TITLE_MARKER`` in front.
     """
     if _is_member_thread(slot):
         return ""
+    # A fork keeps its marker in front of whatever name replaces this one, as in
+    # ``maybe_refresh_title``; the key is read from the name behind it.
+    marker = FORK_TITLE_MARKER if slot.title.startswith(FORK_TITLE_MARKER) else ""
+    key = ""
     try:
         # Window the RECENT conversational tail: the user reaches for
         # "Regenerate title" when the current name does not fit, so the
@@ -70,9 +76,11 @@ async def generate_manual_title(state: DashboardState, slot: _ChatSlot) -> str:
         # auto-title path (which passes the full list and wants the opening
         # messages) is unaffected.
         convo = [m for m in slot.messages if m.get("role") in _TITLE_PROMPT_ROLES]
-        # Same label as the automatic paths: the key the title already leads
-        # with, else the opening message's.
-        key = await _ticket_key_if_enabled(_current_ticket_key(slot.title, convo))
+        # Same label as the automatic paths, fallback included: the key the
+        # title already leads with, else the opening message's.
+        key = await _ticket_key_if_enabled(
+            _current_ticket_key(slot.title.removeprefix(marker), convo)
+        )
         # Ungated: a person is waiting, and a memory refusal would replace the
         # current title with the heuristic fallback below.
         title = await _generate_title_via_kiro(
@@ -81,11 +89,13 @@ async def generate_manual_title(state: DashboardState, slot: _ChatSlot) -> str:
             session_key=effective_session_key(slot),
             memory_gate=False,
         )
-        return _with_ticket_prefix(title, key)
     except Exception:
         logger.debug("Title generation failed for slot %s", slot.key, exc_info=True)
         title = _fallback_title_from_messages(slot.messages, slack=is_slack_slot(slot))
-        return "" if title == NEW_SESSION_TITLE else title
+        if title == NEW_SESSION_TITLE:
+            return ""
+    title = _with_ticket_prefix(title, key)
+    return f"{marker}{title}" if title else ""
 
 
 async def apply_regenerated_title(

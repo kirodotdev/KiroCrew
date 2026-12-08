@@ -87,8 +87,8 @@ _AGENT_REPLACEABLE_ORIGINS = frozenset(
 
 # Leading marker a fork child's title carries (``chat_fork.fork_slot``). The
 # sidebar renders no separate fork glyph, so the marker is how a fork stays
-# recognisable; ``refresh_forked_title`` and ``maybe_refresh_title`` keep it in
-# front of a name they replace.
+# recognisable; ``refresh_forked_title``, ``maybe_refresh_title`` and
+# ``generate_manual_title`` keep it in front of a name they replace.
 FORK_TITLE_MARKER = "↳ "
 
 # Generations one fork's title pass may spend. The second exists only for a
