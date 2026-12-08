@@ -123,6 +123,10 @@ class _AnswerLines(io.BytesIO):
 #: ``_READ_TIMEOUT_SECS``, so this bound only names a call that nothing answers.
 _REMOTE_ANSWER_SECS = 630.0
 
+#: How long a stopped server, and on POSIX its descendants, get to exit on SIGTERM
+#: before SIGKILL.
+_STOP_GRACE_SECS = 5.0
+
 
 class McpToolClient:
     """Minimal MCP JSON-RPC client: one server per client, a tool call at a time.
@@ -137,13 +141,28 @@ class McpToolClient:
     answers the id with code -32000) raises ``RuntimeError``, so
     :class:`KeptMcpServers` stops the client; a JSON-RPC error the server sends
     stays :class:`McpToolError`, as for a local server.
+
+    A local call is bounded by *answer_by*, a ``time.monotonic()`` reading: a call
+    made after it is not sent, and a server that has not answered by then raises
+    ``TimeoutError``, which is not an :class:`McpToolError`, so
+    :class:`KeptMcpServers` stops it, with no SIGTERM grace, since a server that
+    stopped answering is not trusted to exit on it in time. ``None`` waits as long
+    as the server takes. A remote call keeps its own ``_REMOTE_ANSWER_SECS``.
     """
 
     _bridge: Any = None
+    _answer_by: float | None = None
+    _stop_grace_secs: float = _STOP_GRACE_SECS
+    #: Held while the stderr capture is read for an error or deleted by :meth:`close`.
+    #: A call given up on reads it on its own thread once the stop closes the server's
+    #: stdout, and Windows refuses to delete a file that is still open. One lock serves
+    #: every client in the process; each hold is one tail read or one delete.
+    _capture_lock = threading.Lock()
 
-    def __init__(self, server_name: str, session_key: str = ""):
+    def __init__(self, server_name: str, session_key: str = "", answer_by: float | None = None):
         self._server_name = server_name
         self._session_key = session_key
+        self._answer_by = answer_by
         resolved = _resolve_mcp_server(server_name)
         if not resolved:
             raise RuntimeError(f"MCP server '{server_name}' not found in agent config")
@@ -372,15 +391,63 @@ class McpToolClient:
     def _rpc(self, method: str, params: dict | None = None) -> dict:
         self._req_id += 1
         req_id = self._req_id
-        name = getattr(self, "_server_name", "?")
-        self._send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}})
+        request = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}
+        if self._bridge is None and self._answer_by is not None:
+            return self._local_answer_by(request, self._answer_by)
+        self._send(request)
         if self._bridge is not None:
             return self._remote_answer(method, req_id)
+        return self._local_answer(method, req_id)
+
+    def _local_answer_by(self, request: dict, answer_by: float) -> dict:
+        """Send *request* and return :meth:`_local_answer`, both given up at *answer_by*.
+
+        A request whose time has already passed is not sent. The write and the read
+        run on a daemon thread, because neither a full pipe nor a blocking
+        ``readline`` can be bounded on every platform. One given up on is left to end
+        when the server's pipes close, which the caller's :meth:`close` brings about.
+        """
+        method = request["method"]
+        remaining = answer_by - time.monotonic()
+        if remaining <= 0:
+            raise self._given_up(f"was not sent '{method}': the script's time limit had passed")
+        outcome: queue.Queue[tuple[dict | None, Exception | None]] = queue.Queue(maxsize=1)
+
+        def exchange() -> None:
+            try:
+                self._send(request)
+                outcome.put((self._local_answer(method, request["id"]), None))
+            except Exception as exc:  # handed to the caller, never raised here
+                outcome.put((None, exc))
+
+        name = f"mcp-local-{self._server_name}"
+        threading.Thread(target=exchange, name=name, daemon=True).start()
+        try:
+            answer, error = outcome.get(timeout=remaining)
+        except queue.Empty:
+            raise self._given_up(
+                f"did not answer '{method}' before the script's time limit"
+            ) from None
+        if error is not None:
+            raise error
+        assert answer is not None
+        return answer
+
+    def _given_up(self, what: str) -> TimeoutError:
+        """The error for a call out of time, saying *what* happened; :meth:`close` then
+        stops the server at once."""
+        self._stop_grace_secs = 0.0
+        return TimeoutError(f"MCP server '{self._server_name}' {what}")
+
+    def _local_answer(self, method: str, req_id: int) -> dict:
+        """The local server's answer to *req_id*, read line by line from its stdout."""
+        name = getattr(self, "_server_name", "?")
         for _ in range(1000):
             msg = self._recv()
             if msg is None:
                 rc = self._proc.poll()
-                tail = self._stderr_tail()
+                with self._capture_lock:
+                    tail = self._stderr_tail()
                 raise RuntimeError(
                     f"MCP server '{name}' disconnected during '{method}' "
                     f"(rc={rc}); stderr tail: {tail or '(empty)'}"
@@ -472,9 +539,24 @@ class McpToolClient:
             if platform_compat.IS_WINDOWS:
                 # A server behind a ``.cmd`` wrapper is a grandchild terminate() misses.
                 platform_compat.kill_popen_tree(self._proc)
+                # Its closing ``kill()`` is refused on a server taskkill is already
+                # stopping, and the refusal stores the exit code, so ``wait()`` would
+                # return while the server still holds the stderr capture it inherited,
+                # which Windows will not delete. Cleared, ``wait()`` waits on the process
+                # handle ``Popen`` keeps open, so a server that has exited returns at once.
+                # shortcut: a teardown longer than the grace wait still leaves the
+                # capture, as the fallback's ``kill()`` stores the code again, so its
+                # ``wait()`` returns at once; clearing the code there too needs a bound
+                # on that wait, worth adding if Windows runs show a leftover.
+                self._proc.returncode = None
+                self._proc.wait(timeout=_STOP_GRACE_SECS)
             else:
-                self._proc.terminate()
-            self._proc.wait(timeout=5)
+                # A launcher script without ``exec`` runs the server as a grandchild;
+                # the server stays in the run's process group, which the run's cancel
+                # and timeout stops signal, so only its own tree is read and signalled.
+                platform_compat.terminate_popen_tree_pinned(
+                    self._proc, grace_secs=self._stop_grace_secs
+                )
         except subprocess.TimeoutExpired:
             self._proc.kill()
             self._proc.wait()
@@ -484,17 +566,18 @@ class McpToolClient:
         finally:
             stderr_file = getattr(self, "_stderr_file", None)
             if stderr_file is not None:
-                try:
-                    stderr_file.close()
-                except Exception:
-                    # A failed close must not stop the unlink below.
-                    pass
-                try:
-                    Path(stderr_file.name).unlink(missing_ok=True)
-                except OSError as exc:
-                    logger.warning(
-                        "could not delete MCP stderr capture %s: %s", stderr_file.name, exc
-                    )
+                with self._capture_lock:
+                    try:
+                        stderr_file.close()
+                    except Exception:
+                        # A failed close must not stop the unlink below.
+                        pass
+                    try:
+                        Path(stderr_file.name).unlink(missing_ok=True)
+                    except OSError as exc:
+                        logger.warning(
+                            "could not delete MCP stderr capture %s: %s", stderr_file.name, exc
+                        )
             if self._sandbox_cleanup:
                 Path(self._sandbox_cleanup).unlink(missing_ok=True)
 
@@ -515,10 +598,15 @@ class KeptMcpServers:
     A call to a tool the user switched off (:func:`_switched_off_tools`) raises
     :class:`McpToolError` before any server is taken or started. Which tools are
     off is read once per server name for the run.
+
+    *answer_by* bounds every local server's answer, the handshake included (see
+    :class:`McpToolClient`); a call given up on stops its server as any other
+    failed call does.
     """
 
-    def __init__(self, session_key: str = ""):
+    def __init__(self, session_key: str = "", answer_by: float | None = None):
         self._session_key = session_key
+        self._answer_by = answer_by
         self._kept_clients: dict[str, McpToolClient] = {}
         self._kept_clients_lock = threading.Lock()
         self._closed = False
@@ -531,7 +619,9 @@ class KeptMcpServers:
         kept = False
         try:
             if client is None:
-                client = McpToolClient(server, session_key=self._session_key)
+                client = McpToolClient(
+                    server, session_key=self._session_key, answer_by=self._answer_by
+                )
             try:
                 result = client.call_tool(tool, args)
             except McpToolError:

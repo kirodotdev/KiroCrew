@@ -10,18 +10,19 @@ is served by the core module that binds the name, and a write -- ``monkeypatch.s
 Two processes share it, and the split between them is the security boundary:
 
 * The **gateway process** owns the live-target pointer (``service/live_target.py``).
-  The cutover and the restart run THERE, behind Dev Fleet's in-gateway routes
-  (``gateway_routes.py``), authorised by the dashboard owner's own request.
+  The cutover runs THERE, behind core's ``POST /api/gateway/live-target/cutover``,
+  which the page calls with the dashboard owner's own session; the restart is the
+  dashboard's ``POST /api/restart``.
 * The **sandboxed backend** (``server.py``) never touches the pointer file: the OS
   mask over ``live_target.json`` applies to it and to every child it spawns. It reads
-  the pointer state through the gateway instead, by the provider ``server.main``
-  installs (``install_pointer_provider``), and holds a removal lease through it by the
-  client it installs here (:func:`install_removal_lease_client`).
+  the pointer state through the gateway's core route instead, by the provider
+  ``server.main`` installs (``install_pointer_provider``), and holds a removal lease
+  through the core lease route by the client it installs here
+  (:func:`install_removal_lease_client`).
 
 What stays here is Dev Fleet's own: the backend's end of the removal lease
-(:func:`removal_lease`), the pod-start reservation, the reason the fleet view gives
-for a service it cannot drive, and :func:`_make_live`, the cutover with Dev Fleet's
-own target check (a worktree the fleet discovered of the checkout it manages).
+(:func:`removal_lease`), the pod-start reservation, and the reason the fleet view
+gives for a service it cannot drive.
 """
 
 from __future__ import annotations
@@ -31,18 +32,18 @@ import contextlib
 import importlib as _importlib
 import sys
 import time
-from pathlib import Path
 from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Iterator
 
 from kiro_crew import _facade_mirror
 
-# ``runtime`` is part of this facade's surface (``live.runtime``), so it stays bound here.
-from kiro_crew.apps.builtins.dev_fleet import gateway_service, repository, runtime  # noqa: F401
+# ``repository``, ``runtime`` and ``gateway_service`` are part of this facade's surface
+# (``live.repository``, ``live.runtime``, ``live.gateway_service``), so they stay bound here.
+from kiro_crew.apps.builtins.dev_fleet import repository, runtime  # noqa: F401
 from kiro_crew.gateway_cutover import cutover as _cutover
 from kiro_crew.gateway_cutover import leases as _leases
 from kiro_crew.gateway_cutover import plan as _plan
 from kiro_crew.gateway_cutover import service as _service
-from kiro_crew.service import gateway_backends as _backends
+from kiro_crew.service import gateway_backends as gateway_service
 
 #: The backend's end of the lease — three awaitables installed by ``server.main``
 #: alongside the pointer provider: ``acquire(path) -> token | None``,
@@ -208,7 +209,7 @@ async def _gateway_service_reason() -> str | None:
         return None
     status = await _service._live_user_unit_status()
     # The message names the live unit, which a stat picks: render it off the loop.
-    reason = await _backends._off_loop(_plan._make_live_status_error, status)
+    reason = await gateway_service._off_loop(_plan._make_live_status_error, status)
     if status in {"no_agent", "no_user_unit"}:
         # The pointer read goes through the broker in the backend. An outage there
         # is "unknown", not "no worktree": the hint below is advisory, and raising
@@ -224,37 +225,6 @@ async def _gateway_service_reason() -> str | None:
                 "restarting it would not apply a Pull+Build of the main checkout"
             )
     return reason
-
-
-async def _fleet_target(path: str) -> tuple[Path | None, str, str]:
-    """Dev Fleet's target check: a worktree the fleet discovered, by path.
-
-    ``repository._find_worktree_by_path`` resolves *path* against the ``git worktree
-    list`` the gateway runs for Dev Fleet's main checkout, so the caller's path is only
-    ever a selector of the fleet's own set.
-    """
-    found, err = await repository._find_worktree_by_path(path)
-    if found is None:
-        return None, "unknown_path", err or f"path is not a known worktree: {path!r}"
-    return Path(found["path"]), "", ""
-
-
-async def _make_live(
-    path: str,
-    dry_run: bool = False,
-    expected_staged: str | None = None,
-    *,
-    undo: bool = False,
-) -> dict:
-    """Repoint the live gateway at *path*, one of the fleet's own worktrees.
-
-    Core's cutover (``gateway_cutover.cutover.make_live``) with Dev Fleet's target
-    check: refused ``wrong_process`` in the backend, ``busy`` while a removal lease is
-    live, and otherwise validated, staged and restarted there.
-    """
-    return await _cutover.make_live(
-        path, dry_run, expected_staged, undo=undo, target_check=_fleet_target
-    )
 
 
 __all__ = (
@@ -291,13 +261,11 @@ __all__ = (
     "_live_gateway_unit",
     "_live_user_unit_status",
     "_live_worktree_path",
-    "_make_live",
     "_make_live_inner",
     "_make_live_plan",
     "_make_live_status_error",
     "_manual_restart_command",
     "_own_checkout_path",
-    "_restart_gateway",
     "_running_checkout",
     "_sd_value",
     "_settle_live_gateway_unit",
@@ -362,10 +330,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         PointerProvider,
         PointerState,
         PointerUnavailable,
-        TargetCheck,
         _live_worktree_path,
         _make_live_inner,
-        _restart_gateway,
         _service_live_worktree,
         _staged_cancel_available,
         _staged_target_resolved,
@@ -474,6 +440,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _prepare_scan,
         _refuse,
         _syntax_refusal,
+        _trusted_git,
+        repository_of,
         verify_cutover_target,
     )
 

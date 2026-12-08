@@ -351,8 +351,15 @@ def check_hyperframes() -> Result:
     legitimately proxied setup, while falling back covers an authenticated mirror
     that answers E401 for public packages. Which one worked is reported, because the
     render step needs the same choice.
+
+    npm is resolved once and launched by that path. On Windows the Node.js
+    installer ships ``npm.cmd`` and no ``npm.exe``; ``CreateProcess`` applies no
+    PATHEXT, so a bare ``npm`` fails with WinError 2 although it is on PATH.
+    ``which_any`` applies PATHEXT and, on Windows, reads only PATH's absolute
+    entries, never the working directory.
     """
-    if not shutil.which("npm"):
+    npm = which_any("npm", [])
+    if not npm:
         return Result(
             "hyperframes",
             False,
@@ -361,7 +368,7 @@ def check_hyperframes() -> Result:
             installable=False,
         )
     spec = f"hyperframes@{HYPERFRAMES_VERSION}"
-    default_reg = run(["npm", "view", spec, "version"], timeout=120)
+    default_reg = run([npm, "view", spec, "version"], timeout=120)
     if default_reg.returncode == 0 and default_reg.stdout.strip():
         return Result(
             "hyperframes",
@@ -369,7 +376,7 @@ def check_hyperframes() -> Result:
             f"{spec} resolvable via the configured registry (metadata only, not executed)",
         )
     pub = run(
-        ["npm", "view", spec, "version", f"--registry={PUBLIC_REGISTRY}"],
+        [npm, "view", spec, "version", f"--registry={PUBLIC_REGISTRY}"],
         timeout=120,
     )
     if pub.returncode == 0 and pub.stdout.strip():

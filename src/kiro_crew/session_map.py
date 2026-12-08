@@ -15,6 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from kiro_crew import session_map_links as _links
+from kiro_crew import session_map_selection as _selection
 from kiro_crew import session_map_store as _store
 from kiro_crew._facade_bindings import own_methods as _own_methods
 from kiro_crew.acp.types import PROVIDER_LABEL_DEFAULT
@@ -36,6 +37,7 @@ from kiro_crew.messaging.link import (  # noqa: F401
 from kiro_crew.messaging.privacy_mode import PRIVACY_LRU_MAX, needs_tightening
 from kiro_crew.sel import _infer_source, sel
 from kiro_crew.session_map_links import ConversationOwnershipConflict  # noqa: F401
+from kiro_crew.session_map_selection import AppConversationRefused  # noqa: F401
 from kiro_crew.session_map_store import (  # noqa: F401
     _MAP_LOCK,
     _P,
@@ -606,6 +608,11 @@ class SessionMap:
         self._set_aside_owed = False
         # Moved by ``_touch`` after every mutation (see ``mutation_generation``).
         self._mutation_gen = 0
+        # Stored keys whose app-owner claim is not on disk yet (``session_map_selection``).
+        self._pending_owner_claims: set[str] = set()
+        # Slack links written with the next flush and read by no one until then:
+        # key -> (thread_ts, channel_id, nonce) (``session_map_links.stage_slack_link``).
+        self._staged_slack_links: dict[str, tuple[str, str, str]] = {}
         self._load()
 
     def mutation_generation(self) -> int:
@@ -1392,8 +1399,9 @@ class SessionMap:
         return ""
 
     # --- v1c-B: per-conversation state on the session entry ---------------
-    # Durable backing for per-thread state (``temporary``, ``incognito``,
-    # ``agents``, ``projects``). Storing it on the session entry makes it
+    # Durable backing for per-thread state (``temporary``, ``incognito``; the
+    # agent and project overrides are in ``kiro_crew.session_map_selection``,
+    # and use ``_ensure_entry`` too). Storing it on the session entry makes it
     # survive gateway restarts and ties its lifetime to the session (pruned
     # with the entry) rather than an ad-hoc bounded LRU in module-global dicts.
 
@@ -1470,42 +1478,6 @@ class SessionMap:
         return bool(flags and flags.get(flag))
 
     @_guarded
-    def set_agent_override(self, key: str, agent: str | None) -> None:
-        """Set (or clear, when *agent* is falsy) the per-thread agent override."""
-        key = canonical_key(key)
-        if agent:
-            self._ensure_entry(key)["agent_override"] = agent
-        else:
-            entry = self._data.get(key)
-            if not entry or "agent_override" not in entry:
-                return
-            entry.pop("agent_override", None)
-        self._save()
-
-    def get_agent_override(self, key: str) -> str | None:
-        """Return the per-thread agent override for *key*, or None."""
-        entry = self._data.get(canonical_key(key))
-        return entry.get("agent_override") if entry else None
-
-    @_guarded
-    def set_project_override(self, key: str, project: str | None) -> None:
-        """Set (or clear, when *project* is falsy) the per-thread project dir."""
-        key = canonical_key(key)
-        if project:
-            self._ensure_entry(key)["project_override"] = project
-        else:
-            entry = self._data.get(key)
-            if not entry or "project_override" not in entry:
-                return
-            entry.pop("project_override", None)
-        self._save()
-
-    def get_project_override(self, key: str) -> str | None:
-        """Return the per-thread project-dir override for *key*, or None."""
-        entry = self._data.get(canonical_key(key))
-        return entry.get("project_override") if entry else None
-
-    @_guarded
     def set_native_fork(self, key: str, source_sid: str, message_id: str) -> None:
         """Ask *key*'s next cold start to fork *source_sid* at *message_id*."""
         self._ensure_entry(canonical_key(key))[NATIVE_FORK_FIELD] = {
@@ -1561,6 +1533,11 @@ class SessionMap:
     _evict_rival_claimants = _links._evict_rival_claimants
     set_slack_link = _links.set_slack_link
     get_slack_link = _links.get_slack_link
+    _slack_thread_taken = _links._slack_thread_taken
+    stage_slack_link = _links.stage_slack_link
+    commit_slack_link = _links.commit_slack_link
+    drop_slack_link_claim = _links.drop_slack_link_claim
+    _persisted_entries = _links._persisted_entries
     clear_slack_link = _links.clear_slack_link
     set_slack_paused = _links.set_slack_paused
     is_slack_paused = _links.is_slack_paused
@@ -1585,11 +1562,24 @@ class SessionMap:
     get_link = _links.get_link
     set_link = _links.set_link
 
+    # Whom a conversation belongs to and what it runs as: ``kiro_crew.session_map_selection``.
+    app_owner = _selection.app_owner
+    stamp_app_owner = _selection.stamp_app_owner
+    claim_app_owner = _selection.claim_app_owner
+    set_agent_override = _selection.set_agent_override
+    get_agent_override = _selection.get_agent_override
+    set_project_override = _selection.set_project_override
+    get_project_override = _selection.get_project_override
+
 
 #: The modules whose ``self``-first functions :class:`SessionMap` binds, lowest layer first:
 #: each imports only the ones before it, and none imports this module at run time.
 #: ``test/test_session_map_bindings.py`` pins the bindings and that direction.
-_OWNERS: tuple[str, ...] = ("kiro_crew.session_map_store", "kiro_crew.session_map_links")
+_OWNERS: tuple[str, ...] = (
+    "kiro_crew.session_map_store",
+    "kiro_crew.session_map_links",
+    "kiro_crew.session_map_selection",
+)
 
 
 _own_methods(SessionMap, frozenset(_OWNERS), module=__name__)

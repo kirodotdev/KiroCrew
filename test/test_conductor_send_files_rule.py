@@ -66,7 +66,7 @@ def test_a_pasted_upload_keeps_its_path_and_forwarding_it_inlines_on_the_worker(
     ran: dict[str, str] = {}
     started = asyncio.Event()
 
-    async def _fake_run_chat(_state, slot, prompt):
+    async def _fake_run_chat(_state, slot, prompt, **_kwargs):
         ran[slot.key] = prompt
         started.set()
 
@@ -87,7 +87,7 @@ def test_a_pasted_upload_keeps_its_path_and_forwarding_it_inlines_on_the_worker(
     assert len(worker_images) == 1 and worker_images[0]["mimeType"] == "image/png"
 
 
-def test_an_uploads_folder_the_path_screen_refuses_adds_no_path(monkeypatch):
+def test_an_uploads_folder_the_path_screen_refuses_keeps_the_written_path(monkeypatch):
     """A refused uploads folder (a UNC share on Windows) is never canonicalized."""
     shot = _png(data_home() / "uploads" / "abc_screenshot.png")
     uploads = str(data_home() / "uploads")
@@ -100,12 +100,14 @@ def test_an_uploads_folder_the_path_screen_refuses_adds_no_path(monkeypatch):
 
     text = build_prompt_blocks(f"look {shot}")[0]["text"]
 
-    assert text == "look [image: abc_screenshot.png]"
+    assert text == f"look [image: abc_screenshot.png] {shot}"
 
 
-def test_a_picture_outside_the_uploads_folder_keeps_the_bare_marker(tmp_path):
+def test_a_picture_outside_the_uploads_folder_keeps_the_path_as_written(tmp_path):
     shot = _png(tmp_path / "elsewhere" / "shot.png")
+    written = str(tmp_path / "elsewhere" / ".." / "elsewhere" / "shot.png")
 
-    text = build_prompt_blocks(f"look {shot}")[0]["text"]
+    text = build_prompt_blocks(f"look {written}")[0]["text"]
 
-    assert text == "look [image: shot.png]"
+    assert text == f"look [image: shot.png] {written}"
+    assert str(shot.resolve()) not in text

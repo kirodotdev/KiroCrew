@@ -35,7 +35,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kiro_crew import kas_registry_loopback, member_essential_context
-from kiro_crew.acp import kas_engine_features, kas_env_launch, runtime_start
+from kiro_crew.acp import kas_engine_features, kas_env_launch
+from kiro_crew.acp import project_agent_commands as project_commands_mod
+from kiro_crew.acp import runtime_start
 from kiro_crew.acp.harness import SessionExtras
 from kiro_crew.acp.ipc_pickup import with_ipc_pickups
 from kiro_crew.acp.mcp_mount_check import schedule_mount_check
@@ -64,6 +66,7 @@ from kiro_crew.agent_files import LITE_AGENT_FILENAME
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CODEX,
     ACP_BACKENDS_CREW_OAUTH_BRIDGE,
+    ACP_BACKENDS_SPEC_FILE_GRANTS,
 )
 from kiro_crew.agent_sdk.mcp_json_reach import mcp_json_server_names
 from kiro_crew.agent_sdk.project_mcp_holds import hold_project_servers
@@ -465,6 +468,13 @@ async def _refuse_over_ceiling_start(self: AcpRuntime, active_agent: str | None)
             await asyncio.to_thread(refuse_contested_agent_spec, active_agent)
         except agent_mod.AmbiguousAgentSpecError as exc:
             raise AcpRuntimeError(str(exc)) from exc
+    # A host that reads the spec file itself (kiro-cli) also reads a checkout's own
+    # spec for the agent at each start, MCP servers and hooks included, so that
+    # refusal runs per start as well.
+    if getattr(self, "_acp_backend", "") in ACP_BACKENDS_SPEC_FILE_GRANTS:
+        refusal = await project_commands_mod.kiro_runtime_command_refusal(self, active_agent)
+        if refusal:
+            raise AcpRuntimeError(refusal)
 
 
 def _start_launch_name(self: AcpRuntime, agent: str | None) -> str | None:

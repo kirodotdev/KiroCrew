@@ -25,8 +25,9 @@ install, and never hands the token to the app. So this seam (App Kit level 32):
   uses: the trusted binary, the minimal gh-scoped environment and a bounded timeout. The
   app passes no environment and no binary, and nothing of the environment comes back.
 * hands back the exit code and the output with every credential the active policy
-  recognizes replaced (``platform.redact_via_context`` under ``always_scan``, the pass a
-  sandboxed child's output takes), so a token ``gh`` itself printed never reaches the app.
+  recognizes replaced (``app_redaction.redacted_for_app``: ``platform.redact_via_context``
+  under ``always_scan``, the pass a sandboxed child's output takes), so a token ``gh``
+  itself printed never reaches the app.
 
 Every refusal writes one Security Event Log denial row, and every admitted call one
 ``invoked`` row before the spawn (audit-or-deny: an unwritable log refuses the call)
@@ -186,14 +187,9 @@ def _valid_args(args: object) -> bool:
 
 
 def _redacted(text: str | None) -> str:
-    if not text:
-        return ""
-    from kiro_crew.platform import redact_via_context
-    from kiro_crew.security.redaction_switch import always_scan
+    from kiro_crew.apps.app_redaction import redacted_for_app
 
-    # An app is never the owner alone, so no owner view may stand the pass down.
-    with always_scan():
-        return redact_via_context(text)
+    return redacted_for_app(text) if text else ""
 
 
 class GithubCliSDK:

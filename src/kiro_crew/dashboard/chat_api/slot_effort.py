@@ -1,6 +1,7 @@
 """Reasoning effort: the selection-capabilities read,
 ``POST /api/chat/slots/{slot}/reasoning-effort`` and the on/off switches beside it
-(``POST /api/chat/slots/{slot}/ultracode``, ``POST /api/chat/slots/{slot}/fast`` and
+(``POST /api/chat/slots/{slot}/ultracode``, ``POST /api/chat/slots/{slot}/fast``,
+``POST /api/chat/slots/{slot}/auto-mode`` and
 ``POST /api/chat/slots/{slot}/approve-for-me``).
 """
 
@@ -97,6 +98,7 @@ def configured_backend_for_session(session_key: str | None, config: Any) -> str:
         config.agent.acp_backend,
         backend_override=pick,
         crew_backend=crewmate_backend_pin(config, session_key) if pick is None else None,
+        required_pick=None,
     )
 
 
@@ -266,6 +268,7 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
     )
     ultracode = provider.ultracode_enabled()
     fast = provider.fast_mode_enabled()
+    auto_mode = provider.auto_mode_enabled()
     # Asked only of a switch that reads off: the harness names no blocker for one on.
     fast_unavailable = provider.fast_mode_unavailable() if fast is False else None
     return web.json_response(
@@ -285,6 +288,9 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
             **({} if fast is None else {"fast": fast}),
             # The harness's own words for why the Fast mode switch would not stay on.
             **({} if fast_unavailable is None else {"fast_unavailable": fast_unavailable}),
+            # True while the session runs in its harness's auto mode, false once the user
+            # turned it off in this session (until it restarts), absent otherwise.
+            **({} if auto_mode is None else {"auto_mode": auto_mode}),
             # Present only on a harness that offers approve-for-me.
             **_approve_for_me_field(state, slot, backend),
         }
@@ -872,6 +878,25 @@ async def api_chat_slot_fast_mode(request: web.Request) -> web.Response:
     )
 
 
+async def api_chat_slot_auto_mode(request: web.Request) -> web.Response:
+    """POST /api/chat/slots/{slot}/auto-mode — move the session out of its harness's auto mode.
+
+    Body: ``{"enabled": false}``; answers ``{"ok": true, "auto_mode": false}`` once the
+    session has left it, and the same, with nothing sent, for a session already off. Only off is written: ``{"enabled": true}`` is refused (400
+    ``auto_mode_on_not_offered``) and nothing is sent, so the dashboard never puts a
+    session into a mode that approves calls without asking Crew. The other refusals are
+    :func:`_write_session_switch`'s, with the ``auto_mode_`` codes.
+    """
+    return await _write_session_switch(
+        request,
+        "auto_mode",
+        "auto mode",
+        read=lambda provider: provider.auto_mode_enabled(),
+        write=lambda provider, _enabled: provider.leave_auto_mode(),
+        off_only=True,
+    )
+
+
 def _approve_for_me_field(state: DashboardState, slot: _ChatSlot, backend: str) -> dict[str, bool]:
     """``{"approve_for_me": <on?>}`` for a slot on a harness that offers it, else ``{}``.
 
@@ -1071,6 +1096,7 @@ async def _write_session_switch(
     *,
     read: Callable[[LLMProvider], bool | None],
     write: Callable[[LLMProvider, bool], Awaitable[bool | None]],
+    off_only: bool = False,
 ) -> web.Response:
     """Write one of the session's on/off switches and answer the value it reads back.
 
@@ -1082,6 +1108,8 @@ async def _write_session_switch(
     harness's output beside the streaming turn, the hazard the effort route defers
     its live push for. A write the adapter rejects answers 502 ``<key>_refused``.
     Nothing is persisted here: the switch is the adapter's own per-session state.
+    A switch that is *off_only* refuses ``enabled: true`` (400 ``<key>_on_not_offered``)
+    before the session is read or anything is sent.
     """
     state: DashboardState = request.app["state"]
     name = request.match_info["slot"]
@@ -1099,6 +1127,14 @@ async def _write_session_switch(
     if not isinstance(enabled, bool):
         return web.json_response(
             {"error": "enabled must be true or false", "code": "invalid_value"}, status=400
+        )
+    if off_only and enabled:
+        return web.json_response(
+            {
+                "error": f"{switch_name} can only be turned off here",
+                "code": f"{key}_on_not_offered",
+            },
+            status=400,
         )
     # The lock order and re-checks of the effort route: a model switch on the same
     # session must not run its own config write beside this one.

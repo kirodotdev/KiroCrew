@@ -267,8 +267,8 @@ export const LOCATIONS = {
   },
   // That tab's per-bot switch (BotSessionListSwitches): lists this one bot's
   // sessions in the user's Sessions list. Its label carries the bot's name, so
-  // it is described rather than quoted; the global switch beside it is the
-  // Settings row `setting:chat.show-all-bots-in-my-sessions`.
+  // it is described rather than quoted; the global switch is only the Settings
+  // row `setting:chat.show-every-bot-s-sessions-in-sessions`.
   'members.bot-sessions-switch': {
     kind: 'toggle',
     label: { from: 'description', attr: 'label', key: 'uiLocations.description.members_bot_sessions_switch' },
@@ -400,13 +400,15 @@ export const LOCATIONS = {
     placements: [{ ...ON_TAB, entry: 'content', requires: [{ kind: 'condition', id: 'crewmate_editor_open' }] }],
   },
   // The model field on the editor's General section: the crewmate's default
-  // model.
+  // model. "over" is a third content word: find_ui needs the shared content
+  // words to be 60% of all the content words either side has, so "switch a bot
+  // to auto" would also answer "bot auto reply".
   'agents.model': {
     kind: 'field',
     label: { from: 'attr', attr: 'aria-label' },
     terms: {
-      en: ["change a crewmate's model", "crewmate's default model", 'which model a crewmate uses', "change an agent's model", "change a Bot's model", "Bot's default model", 'which model a Bot uses'],
-      'zh-CN': ['给队友换模型', '队友的默认模型', '修改队友模型', '换代理的模型'],
+      en: ["change a crewmate's model", "crewmate's default model", 'which model a crewmate uses', "change an agent's model", "change a Bot's model", "Bot's default model", 'which model a Bot uses', 'switch a bot over to auto'],
+      'zh-CN': ['给队友换模型', '队友的默认模型', '修改队友模型', '换代理的模型', '把 Bot 切换到自动'],
     },
     placements: [{ surface: 'capabilities', parent: 'agents.section-model', entry: 'tab' }],
   },

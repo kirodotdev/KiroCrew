@@ -26,6 +26,9 @@ from test_snapshot import _setup_fake_kirocrew, unpinnable_argv
 from conftest import make_dir_link
 from kiro_crew import pinned_fs
 from kiro_crew import snapshot as snap
+from kiro_crew.cron_service.store import _CRONS_FILE
+from kiro_crew.deploy.transfer_staging import STAGING_DIR_LEAF
+from kiro_crew.staging import STAGING_DIRNAME
 
 # Unique enough that the interception below can key on the base name alone, which is
 # what makes it work for a bare name opened relative to a directory descriptor as
@@ -49,8 +52,8 @@ def _is_denied(path, name: str, home) -> bool:
     """Whether *path* names the live *name* under *home*, or names it bare.
 
     A BARE name is how the pinned walks ask, through a directory descriptor. An absolute
-    path is denied only inside the data home and not under ``<data home>/staging``
-    (``kiro_crew.staging``), where the staged copy has the same base name: refusing it
+    path is denied only inside the data home and not under a scratch root the staged copy
+    is made in (:func:`_scratch_roots`), where it has the same base name: refusing it
     would fake a failure the product never produces.
     """
     if isinstance(path, int):
@@ -63,13 +66,20 @@ def _is_denied(path, name: str, home) -> bool:
         return False
     if not os.path.dirname(text):
         return True
-    from kiro_crew.staging import STAGING_DIRNAME
-
-    for root in {str(home), os.path.realpath(home)}:
-        staging_root = os.path.join(root, STAGING_DIRNAME)
+    for staging_root in _scratch_roots(home):
         if text == staging_root or text.startswith(staging_root + os.sep):
             return False
     return text.startswith(str(home)) or text.startswith(os.path.realpath(home))
+
+
+def _scratch_roots(home) -> set[str]:
+    """Every spelling of each root a snapshot build may stage under (``snapshot_scratch``):
+    the masked transfer root, and the ``staging`` leaf a run inside a sandbox uses."""
+    return {
+        os.path.join(root, leaf)
+        for root in (str(home), os.path.realpath(home))
+        for leaf in (STAGING_DIR_LEAF, STAGING_DIRNAME)
+    }
 
 
 @pytest.fixture
@@ -311,7 +321,8 @@ class TestTheEstimateIsScopedToTheSelectedComponents:
     def test_it_counts_only_what_the_selection_stages(self, home):
         big = b"x" * 4096
         (home / "workspace" / "big.bin").write_bytes(big)
-        (home / "crons.json").write_bytes(b"y" * 32)
+        (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (home / _CRONS_FILE).write_bytes(b"y" * 32)
         crons_only, unreadable = snap._estimate_selected_bytes(home, ["crons"])
         assert crons_only == 32
         assert unreadable == 0
@@ -538,12 +549,7 @@ class TestTheRestagePassFailsClosedOnAnUnreadableDestination(object):
         fired = {"n": 0}
         # Resolved here, not inside the stand-in: resolving a path stats, and the
         # stand-in is what a stat reaches.
-        from kiro_crew.staging import STAGING_DIRNAME
-
-        staging_roots = {
-            os.path.join(str(home), STAGING_DIRNAME),
-            os.path.join(os.path.realpath(home), STAGING_DIRNAME),
-        }
+        staging_roots = _scratch_roots(home)
 
         def _fn(path, *args, _real=real, **kwargs):
             if not isinstance(path, int) and fired["n"] == 0:
@@ -552,10 +558,10 @@ class TestTheRestagePassFailsClosedOnAnUnreadableDestination(object):
                 except (TypeError, ValueError):
                     text = ""
                 # The STAGED copy only: under the bundle, not the live tree. Snapshot
-                # build now stages under ``<data home>/staging`` (``kiro_crew.staging``,
+                # build stages under a root inside the data home (``snapshot_scratch``,
                 # off the system temp dir), so the staged copy IS inside the data home --
-                # it is told from the live file by living under the ``staging`` leaf, not
-                # by being outside the home. Fired ONCE, so a swallowed error lets the run
+                # it is told from the live file by living under that root, not by being
+                # outside the home. Fired ONCE, so a swallowed error lets the run
                 # finish rather than resurfacing at the next pass that stats the same file
                 # -- which is what makes this able to tell the narrow catch from the broad
                 # one.
@@ -1288,4 +1294,39 @@ class TestADirectoryWhoseListingAloneIsRefused:
         manifest = _manifest_of(out, tmp_path)
         omitted = [s for s in manifest["skipped"] if s["path"].endswith(DIR_VICTIM)]
         assert omitted and omitted[0]["reason"] == "unreadable_entry", manifest["skipped"]
+        assert "Not pruning" in capsys.readouterr().out
+
+
+class TestRetentionReadsTheCronStoreByItsArchiveName:
+    """An omitted cron store is named by its data-home path, but bundles hold it as ``crons.json``."""
+
+    def _seed_bundle_with_jobs(self, out, tmp_path):
+        out.mkdir(exist_ok=True)
+        existing = out / "kirocrew-snapshot-20260101T000000Z.tar.gz"
+        root = "kirocrew-snapshot-20260101T000000Z"
+        payload = tmp_path / "payload"
+        payload.mkdir(exist_ok=True)
+        (payload / "MANIFEST.json").write_text(json.dumps({"skipped": []}), encoding="utf-8")
+        (payload / "crons.json").write_text(json.dumps({"jobs": [{"id": "j1"}]}), encoding="utf-8")
+        with tarfile.open(existing, "w:gz") as tf:
+            tf.add(str(payload / "MANIFEST.json"), arcname=f"{root}/MANIFEST.json")
+            tf.add(str(payload / "crons.json"), arcname=f"{root}/crons.json")
+        return existing
+
+    def test_an_omitted_cron_store_keeps_the_older_bundle_that_holds_it(
+        self, home, monkeypatch, tmp_path, capsys
+    ):
+        out = tmp_path / "out"
+        existing = self._seed_bundle_with_jobs(out, tmp_path)
+        real = snap._build_snapshot
+
+        def _fn(*args, skipped_out=None, **kwargs):
+            result = real(*args, skipped_out=skipped_out, **kwargs)
+            if skipped_out is not None:
+                skipped_out.append({"reason": "identity_changed", "path": _CRONS_FILE})
+            return result
+
+        monkeypatch.setattr(snap, "_build_snapshot", _fn)
+        assert snap.snapshot_main([str(out), "--keep", "1", *unpinnable_argv()]) == 0
+        assert existing.is_file(), "an older bundle holding the jobs was pruned"
         assert "Not pruning" in capsys.readouterr().out

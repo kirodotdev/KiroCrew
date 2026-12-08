@@ -597,6 +597,7 @@ describe('PetWidget walking and hiding', () => {
     await tick(2000)
     // The walk is abandoned where the grab happened — it does not resume.
     expect(parseFloat(petBox().style.left)).toBeCloseTo(midX, 0)
+    await act(async () => { fireEvent.mouseUp(window) })
   })
 
   it('reflects the pet mood in the art it draws', async () => {

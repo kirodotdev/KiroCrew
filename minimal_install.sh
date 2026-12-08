@@ -13,7 +13,7 @@
 #
 # Run from inside a cloned repo:
 #   git clone https://github.com/kirodotdev/KiroCrew.git
-#   cd kirocrew
+#   cd KiroCrew  # brand-ok: the directory git clone creates
 #   bash minimal_install.sh
 #
 # Prerequisites: Python 3.12+, Node.js 22.12+ (24 LTS recommended), npm, git

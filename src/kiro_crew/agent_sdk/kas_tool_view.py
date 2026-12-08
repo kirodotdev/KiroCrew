@@ -386,8 +386,13 @@ def split_deny_notices(keys: list[str]) -> tuple[list[str], list[str], list[str]
     return judged, unjudged, plain
 
 
-def deny_sentences(agent: str, judged: list[str], unjudged: list[str], worker: bool) -> list[str]:
+def deny_sentences(
+    agent: str, judged: list[str], unjudged: list[str], worker: bool, shell_refused: bool = False
+) -> list[str]:
     """The session-start notice's sentences for rendered deny records.
+
+    With *shell_refused* (the agent's own rules refuse every shell command) the
+    gate-only sentence does not go on to say what such a command does.
 
     *judged* are gate-only entries; *unjudged* are ones nothing checks, passed
     only for a Bot's *worker* (``kirocrew-mate-worker``, the agent the KAS
@@ -410,11 +415,15 @@ def deny_sentences(agent: str, judged: list[str], unjudged: list[str], worker: b
             "and each command of a plain chain (&&, ||, ;, |). It does not judge any "
             "other command, such as one with $(...), a backtick, a redirect, a newline, "
             "a trailing &, a tab, a ( ) group, or a quote, a backslash, a non-ASCII "
-            "character, PowerShell's --%, # or [[ in a chain, so "
+            "character, PowerShell's --%, # or [[ in a chain"
             + (
-                "this Bot's worker refuses such a command unless it is read-only."
-                if worker
-                else "such a command runs without a refusal."
+                "."
+                if shell_refused
+                else (
+                    ", so this Bot's worker refuses such a command unless it is read-only."
+                    if worker
+                    else ", so such a command runs without a refusal."
+                )
             )
         )
     return out

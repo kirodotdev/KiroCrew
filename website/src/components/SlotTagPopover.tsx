@@ -157,7 +157,20 @@ export default function SlotTagPopover() {
   // The latest render's add-only path, so a create that resolves after
   // re-renders assigns through the current overlay and write queue.
   const addRef = useRef<(tagId: string) => void>(() => {})
-  const { data: tags = [] } = useQuery<ChatTag[]>({ queryKey: ['chat-tags'], queryFn: () => api.chatTags(), enabled: !!slotKey })
+  const { data: tagsData, errorUpdateCount, refetch: refetchTags } = useQuery<ChatTag[]>({ queryKey: ['chat-tags'], queryFn: () => api.chatTags(), enabled: !!slotKey })
+  const tags = tagsData ?? []
+  // A read failed and no tags are in hand. Still set while Retry asks again
+  // (a fetch with no data puts the status back to pending), so Retry stays on
+  // screen until a read succeeds. A failed refetch keeps the tags shown.
+  const tagsUnread = tagsData === undefined && errorUpdateCount > 0
+  // Set when Retry is pressed while it holds focus: a good read unmounts it,
+  // and focus then goes back to the search box.
+  const retryHadFocus = useRef(false)
+  useEffect(() => {
+    if (tagsUnread || !retryHadFocus.current) return
+    retryHadFocus.current = false
+    if (document.activeElement === document.body) searchRef.current?.focus()
+  }, [tagsUnread])
 
   const setSlotTagsMutation = useMutation({
     mutationFn: ({ slot, nextTags, baseRevision }: { slot: string; nextTags: string[]; baseRevision: string | null }) =>
@@ -797,8 +810,25 @@ export default function SlotTagPopover() {
             }}
           />
         </div>
+        {/* A failed read is not an empty list: say so and offer Retry, as the
+            folder dialog does. Outside the listbox, which holds only options.
+            No hand-off: the search box above holds a draft. A mouse press on
+            Retry leaves focus where it was. */}
+        {tagsUnread && (
+          <span className="flex items-center gap-1.5 flex-wrap px-2 py-1">
+            <ErrorNotice variant="inline" className="text-[11px]" message={i18nT('components.folderConfigModal.tags_error_hint')} testId="slot-tag-load-error" />
+            <button type="button" onMouseDown={e => e.preventDefault()}
+              onClick={e => {
+                retryHadFocus.current = document.activeElement === e.currentTarget
+                void refetchTags()
+              }}
+              className="text-[11px] underline underline-offset-2 text-danger hover:opacity-80 bg-transparent border-none p-0 cursor-pointer">
+              {i18nT('components.folderConfigModal.tags_retry')}
+            </button>
+          </span>
+        )}
         <div ref={listRef} id={listId} role="listbox" aria-multiselectable="true" aria-label={i18nT('components.slotTagPopover.tags')} className="flex flex-col gap-0.5 max-h-[260px] overflow-y-auto">
-          {tags.length === 0 && !createName && <div className="text-muted px-2 py-1 text-[12px]">{i18nT('components.slotTagPopover.no_tags_yet_type_a_name')}</div>}
+          {!tagsUnread && tags.length === 0 && !createName && <div className="text-muted px-2 py-1 text-[12px]">{i18nT('components.slotTagPopover.no_tags_yet_type_a_name')}</div>}
           {createName && (
             <button role="option" aria-selected={false} data-testid="slot-tag-create" {...rowProps(CREATE_ROW)}
               className={`flex items-center gap-2 px-2 py-1 rounded text-left cursor-pointer border-none transition-all ${rowTone(CREATE_ROW, false)} ${connected ? '' : 'opacity-40'}`}

@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -1232,6 +1233,54 @@ class TestConductorMode:
             assert _call(env, "PUT", {"conductor_mode": True})[0] == 200
         finally:
             overlay.unlink(missing_ok=True)
+
+    @pytest.mark.parametrize(
+        ("text", "state"),
+        [
+            (None, "absent"),
+            (
+                json.dumps({"slack": {"conductor_mode": True, "code_channel_dispatch": True}}),
+                "pinned",
+            ),
+            ("{ torn", "unreadable"),
+        ],
+        ids=["absent", "pinned", "unreadable"],
+    )
+    def test_one_get_reads_the_overlay_once(
+        self, env: dict, monkeypatch: pytest.MonkeyPatch, text: str | None, state: str
+    ) -> None:
+        # Settings > Channels polls this GET, so the view answers every overlay
+        # field from one read of config.local.json. Stored on, so the
+        # conductor-agent gate consults the overlay too.
+        _with_slack(env, {"conductor_mode": True})
+        overlay = loader.config_local_path()
+        overlay.parent.mkdir(parents=True, exist_ok=True)
+        if text is not None:
+            overlay.write_text(text, encoding="utf-8")
+        reads: list[Path] = []
+        real = loader.read_endorsed_config_text
+
+        def _counting(path: Path, *args: Any, **kwargs: Any) -> str:
+            # Only this module's reads: the config load's own read, made only
+            # while its cache is cold, is not the view's.
+            frame = sys._getframe(1)
+            while frame is not None and frame.f_globals.get("__name__") != scs.__name__:
+                frame = frame.f_back
+            if frame is not None and Path(path) == overlay:
+                reads.append(Path(path))
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(loader, "read_endorsed_config_text", _counting)
+        try:
+            status, body = _call(env, "GET")
+        finally:
+            overlay.unlink(missing_ok=True)
+        assert status == 200, body
+        assert len(reads) == 1, f"{len(reads)} reads of config.local.json for one GET"
+        assert body["conductor_mode_overlay_state"] == state
+        assert body["code_channel_dispatch_overlay_state"] == state
+        assert body["code_channel_dispatch_overlay"] is (state != "absent")
+        assert body["code_channel_dispatch_on_enable"] is (state == "absent")
 
     def test_where_conductor_mode_is_not_offered_the_usual_order_applies(
         self, env: dict, monkeypatch: pytest.MonkeyPatch

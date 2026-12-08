@@ -55,6 +55,7 @@ POST /api/mediated-secret-request api_mediated_secret_request
 POST /api/connection-proxy api_connection_proxy
 DELETE /api/connection-proxy api_connection_proxy
 POST /api/aws-access api_aws_access
+POST /api/pinned-memory api_pinned_memory
 HEAD /api/crew-board api_work_ledger_board
 GET /api/crew-board api_work_ledger_board
 POST /api/crew-board/action api_work_ledger_board_action
@@ -99,6 +100,9 @@ POST /api/guide/replay api_guide_replay
 POST /api/guide/refuse api_guide_refuse
 POST /api/guide/replan api_guide_replan
 POST /api/guide/observe api_guide_observe
+POST /api/guide/open api_guide_open
+HEAD /go/{kind}/{target} go_page
+GET /go/{kind}/{target} go_page
 POST /api/member/self/update api_member_self_update
 POST /api/member/self/propose api_member_self_propose
 POST /api/members/{slug}/self-changes/{change_id}/undo api_member_self_undo
@@ -136,6 +140,7 @@ POST /api/cards/{card_id}/dismiss api_cards_dismiss
 POST /api/members/import api_members_import
 GET /api/members/import/{sha256}/files api_members_import_files
 POST /api/cards/agent/request-server api_cards_agent_request_server
+POST /api/cards/agent/request-hook api_cards_agent_request_hook
 POST /api/agents/detail/{name}/mcp-additions api_template_mcp_addition_add
 DELETE /api/agents/detail/{name}/mcp-additions/{server} api_template_mcp_addition_remove
 HEAD /api/chat/slots/{slot}/dashboard api_session_dashboard
@@ -333,6 +338,9 @@ HEAD /api/artifacts/{slug}/asset api_artifact_asset
 GET /api/artifacts/{slug}/asset api_artifact_asset
 HEAD /api/artifacts/{slug}/docx api_artifact_docx
 GET /api/artifacts/{slug}/docx api_artifact_docx
+POST /api/artifacts/{slug}/assets api_canvas_asset_upload
+HEAD /api/artifacts/{slug}/assets/{name} api_canvas_asset_read
+GET /api/artifacts/{slug}/assets/{name} api_canvas_asset_read
 PATCH /api/artifacts/{slug} api_artifact_update
 DELETE /api/artifacts/{slug} api_artifact_delete
 POST /api/artifacts/{slug}/settle api_artifact_settle_blank

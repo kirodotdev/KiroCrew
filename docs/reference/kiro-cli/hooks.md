@@ -156,6 +156,12 @@ a hook's `command` has a length limit that depends on how the spec writes it:
 Kiro Crew does not run a spec hook whose command is longer, and logs a warning.
 A new dashboard chat session also gets one notice naming the hook's event and
 matcher, the command's length and its limit.
+On Windows a hook runs through cmd.exe, which does not start a command line
+longer than 8,191 characters. The line also holds cmd.exe's own path and
+` /c ""` (`C:\Windows\system32\cmd.exe /c ""` with the default `ComSpec`), so an
+object-form command longer than 8,158 characters (counted in UTF-16 units)
+never runs there. Kiro Crew logs a warning for such a hook and shows the same
+notice, naming that limit.
 To run longer logic, put it in a script file and call that script from the
 hook, for example `"command": "~/.kiro/hooks/check.sh"`.
 

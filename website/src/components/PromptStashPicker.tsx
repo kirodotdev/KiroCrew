@@ -4,14 +4,14 @@ import { Trash2 } from 'lucide-react'
 import { fmtList } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import type { PromptStashState } from '../hooks/usePromptStash'
-import { pathBasename } from '../utils/pathBasename'
+import { displayBasename } from '../utils/pathBasename'
 import { isStashChord, stashEntryFiles, type PromptStashEntry } from '../utils/promptStash'
 
 /** The row's whole label: the first line with something on it, or for a
  *  draft of files alone, the files' names. */
 function rowLabel(entry: PromptStashEntry): string {
   const line = entry.text.split('\n').find(l => l.trim() !== '')?.trim() ?? ''
-  return line || fmtList(stashEntryFiles(entry).map(p => pathBasename(p) || p))
+  return line || fmtList(stashEntryFiles(entry).map(p => displayBasename(p) || p))
 }
 
 /**

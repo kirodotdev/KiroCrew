@@ -22,13 +22,15 @@ interface CrewModeChipProps {
   describedBy?: string
   /** The mid-chat switch (right of the permission button) has its own id. */
   testId?: string
+  /** The bolt alone, drawn like the permission button it sits beside. */
+  iconOnly?: boolean
 }
 
 /** The composer's conductor mode switch. On a NEW chat (before its first message)
  *  it toggles in place -- pressed is on -- and the first message locks it. In a
  *  plain chat that already has messages the same chip, unpressed, sits right of
  *  the permission button and turns the chat on one way. */
-export function CrewModeChip({ onTurnOn, pressed = false, onTurnOff, disabled = false, busy = false, describedBy, testId = 'crew-mode-chip' }: CrewModeChipProps) {
+export function CrewModeChip({ onTurnOn, pressed = false, onTurnOff, disabled = false, busy = false, describedBy, testId = 'crew-mode-chip', iconOnly = false }: CrewModeChipProps) {
   const ref = useRef<HTMLElement | null>(null)
   const hint = busy
     ? i18nT('components.crewMode.chip_hint_busy')
@@ -46,25 +48,37 @@ export function CrewModeChip({ onTurnOn, pressed = false, onTurnOff, disabled = 
     if (started) void started.then(ok => { if (ok) fireConductorModeEffect(rect) })
     else fireConductorModeEffect(rect)
   }
+  const button = {
+    type: 'button' as const,
+    ref: ref as never,
+    'data-testid': testId,
+    'aria-label': i18nT('components.crewMode.chip_off'),
+    'aria-pressed': pressed,
+    'aria-describedby': describedBy,
+    'aria-disabled': busy || undefined,
+    title: hint,
+    disabled: disabled || (pressed && !onTurnOff),
+    onClick: click,
+  }
+  // Off is grey like the composer's other chips; only on wears the accent.
+  const bolt = <Zap size={13} aria-hidden="true" fill={pressed ? 'currentColor' : 'none'} className={`inline-block shrink-0 ${pressed ? 'conductor-mode-accent' : ''}`} />
+  if (iconOnly) {
+    // The permission button's own box (ApprovalModePicker's trigger), so the two read as a pair.
+    return (
+      <button {...button} className={`h-7 px-2 rounded-lg text-muted flex items-center cursor-pointer transition-all bg-transparent border-none shrink-0 outline-hidden focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-accent/50 focus-visible:-outline-offset-2 ${busy ? '' : 'enabled:hover:text-text enabled:hover:bg-bg-hover'} ${state}`}>
+        {bolt}
+      </button>
+    )
+  }
   return (
     <Glass
       as="button"
       variant="chip"
       radius={8}
-      type="button"
-      ref={ref as never}
-      data-testid={testId}
-      aria-label={i18nT('components.crewMode.chip_off')}
-      aria-pressed={pressed}
-      aria-describedby={describedBy}
-      aria-disabled={busy || undefined}
-      title={hint}
-      disabled={disabled || (pressed && !onTurnOff)}
-      onClick={click}
+      {...button}
       className={`crew-chip inline-flex items-center gap-1.5 rounded-lg border border-transparent px-3 py-1 text-[12px] font-semibold transition-colors cursor-pointer text-muted hover:text-text ${state}`}
     >
-      {/* Off is grey like the composer's other chips; only on wears the accent. */}
-      <Zap size={13} aria-hidden="true" fill={pressed ? 'currentColor' : 'none'} className={`inline-block shrink-0 ${pressed ? 'conductor-mode-accent' : ''}`} />
+      {bolt}
       <span className="crew-chip-text">{i18nT('components.crewMode.chip_off')}</span>
     </Glass>
   )

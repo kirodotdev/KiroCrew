@@ -91,6 +91,18 @@ _APP_OWNED_TOP_KEYS: frozenset = _builtin_config_top_keys()
 #     SCHEMA_REGISTRY entry, so Crew never writes a default copy of it.
 _CORE_OWNED_TOP_KEYS: frozenset = frozenset({"voice_reply", "connections", "sel"})
 
+# Core-owned top-level sections whose kept shape is a JSON *array*, not an
+# object. Same rationale as _CORE_OWNED_TOP_KEYS, but the reader keeps a list,
+# so the dict gate below would still report them. Excluded only when the value
+# is a list, so a non-list written by hand keeps the one warning that says it is
+# being ignored.
+#   * channel_presets -- the persistent-channel message presets. The operator
+#     sets this list in config.json (documented in
+#     docs/system-specs/modules/persistent-agent-channels.md) and the dashboard
+#     reads it back via dashboard/handlers_channel.py::_load_presets, served at
+#     GET /api/channels/presets. No SCHEMA_REGISTRY entry.
+_CORE_OWNED_TOP_LIST_KEYS: frozenset = frozenset({"channel_presets"})
+
 #: Kept for the callers and tests that read or patch it. Validation always runs
 #: now: the in-house Draft-07 checker (``config.schema_check``) replaced
 #: jsonschema, which no Kiro Crew process imports any more. ``False`` still turns
@@ -300,6 +312,20 @@ def _actual_type_name(value: object) -> str:
 #:   absent, drop a stored ``false``. Preserved, ``_coerced_section`` records
 #:   ``mcp_gateway`` as degraded and both gates read it as off.
 #:
+#: * ``mcp`` (the section): ``protect_kiro_permission_rules`` defaults to off,
+#:   so an overlay whose ``mcp`` is not an object and replaces the base file's
+#:   section would, repaired to absent, drop a stored ``true`` and open the
+#:   fence. Preserved, ``_coerced_section`` records ``mcp`` as degraded and
+#:   ``security.paths._permission_rule_rows`` keeps the fence on; the section's
+#:   other settings read their defaults.
+#:
+#: * ``monitoring`` (the section): ``require_system_cli`` defaults to off, so a
+#:   ``monitoring`` that is not an object, repaired to absent, would drop a stored
+#:   ``true`` and let the monitors run a user-owned provider CLI. Preserved,
+#:   ``_coerced_section`` records ``monitoring`` as degraded and
+#:   ``monitoring.provider_cli.monitors_require_system_cli`` answers on; the
+#:   section's other settings read their defaults.
+#:
 #: * ``tunnel.relay_enabled``: unset (the default) hosts a Crew that has a team
 #:   key or a workload identity, so repairing a quoted ``"false"`` to absent would
 #:   turn such a Crew ON. Preserved, the value is not a boolean, and the section
@@ -330,6 +356,8 @@ _FAIL_CLOSED_PATHS = frozenset(
         "hooks",
         "hooks.confirm_tools",
         "mcp_gateway",
+        "mcp",
+        "monitoring",
         "tunnel.relay_enabled",
         "tunnel.relay_lease_region",
     }
@@ -680,17 +708,22 @@ def validate_config_data(data: dict) -> dict:
     # shape the reader keeps -- a JSON object. A reader keeps only a dict and
     # silently falls back on anything else, so a scalar written by hand would
     # otherwise lose the one warning that tells the operator it is being ignored.
+    # A core-owned section whose reader keeps a list instead
+    # (_CORE_OWNED_TOP_LIST_KEYS) is excluded only when its value is a list, for
+    # the same reason.
     known_top_keys = {e.path for e in SCHEMA_REGISTRY if "." not in e.path and e.path != "*"}
     declared_app_keys = set(_APP_OWNED_TOP_KEYS)
     declared_app_keys.update(_installed_extension_config_keys())
     app_owned_sections = {k for k in declared_app_keys if isinstance(data.get(k), dict)}
     core_owned_sections = {k for k in _CORE_OWNED_TOP_KEYS if isinstance(data.get(k), dict)}
+    core_owned_lists = {k for k in _CORE_OWNED_TOP_LIST_KEYS if isinstance(data.get(k), list)}
     unknown = sorted(
         set(data.keys())
         - known_top_keys
         - CONFIG_RESERVED_TOP_KEYS
         - app_owned_sections
         - core_owned_sections
+        - core_owned_lists
     )
     if unknown:
         logger.warning("Config: unrecognized top-level keys: %s", ", ".join(unknown))
@@ -842,6 +875,14 @@ def validate_config_data(data: dict) -> dict:
         memory["inject_lessons_per_turn"] = inject_lessons_per_turn_mode_from(
             memory["inject_lessons_per_turn"]
         )
+    # 3f. A stage whose ``shadow`` mode is gone reads a stored ``shadow`` as its
+    # default, ``enforce``; mapped here so the enum check does not warn on every load.
+    if isinstance(memory, dict):
+        from kiro_crew.config.memory_sections import SHADOW_RETIRED_STAGES
+
+        for name in SHADOW_RETIRED_STAGES:
+            if memory.get(name) == "shadow":
+                memory[name] = "enforce"
 
     # 4. Preserve numeric values written by older config writers.
     _coerce_legacy_numeric_values(data, JSON_SCHEMA)

@@ -29,7 +29,14 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew.atomic_write import atomic_write
-from kiro_crew.config.loader import _raw_config, config_dir
+from kiro_crew.config.loader import (
+    _raw_config,
+    config_dir,
+    config_local_path,
+    read_merged_config_files,
+)
+from kiro_crew.config.resolution import _deep_merge
+from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.dashboard_persistence import DashboardPersistenceCoordinator
 from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator, QuestionCoordinator
 from kiro_crew.dashboard.notification_coordinator import (
@@ -164,6 +171,10 @@ def _web_push_payload(note: dict[str, Any]) -> dict[str, Any]:
         # platform would swap a banner still on screen without alerting. Only a
         # keyed note meant to announce reaches Web Push, so each one asks to.
         notification["renotify"] = True
+    if note.get("no_sound") is True:
+        # The producer asked for no sound: the banner still shows, without the
+        # platform's alert sound or vibration (NotificationOptions.silent).
+        notification["silent"] = True
     return {"web_push": 8030, "notification": notification}
 
 
@@ -279,7 +290,9 @@ def approval_timeout_for(self: DashboardState, slot: "_ChatSlot") -> float:
     could not track either constant. See :attr:`_ChatSlot.unattended` for
     why app-ownership is the detector.
     """
-    if slot.unattended:
+    # A local grant's session waits as an attended one does: its owner answers from
+    # another client (the Owner approval routes), not from a tab on this session.
+    if slot.unattended and not grant_of(slot):
         return float(self._BACKGROUND_APPROVAL_TIMEOUT_SECS)
     return float(self._APPROVAL_TIMEOUT)
 
@@ -287,7 +300,8 @@ def approval_timeout_for(self: DashboardState, slot: "_ChatSlot") -> float:
 def effective_max_background_turns(self: DashboardState) -> int:
     """Configured cap on concurrent unattended turns.
 
-    Reads ``config.json → dashboard.max_background_turns`` (same
+    Reads ``dashboard.max_background_turns`` from ``config.json`` with
+    ``config.local.json`` merged over it (same
     ``_raw_config`` route ``sandbox.py`` and ``mcp_gateway/pool.py`` use for
     their tunables) and clamps to ``[1, MAX_BACKGROUND_TURNS_CEIL]`` so an
     operator can widen the fleet without editing code but can never remove
@@ -295,9 +309,9 @@ def effective_max_background_turns(self: DashboardState) -> int:
     than failing a turn.
     """
     try:
-        raw = (_raw_config().get("dashboard") or {}).get(
-            "max_background_turns", self.MAX_BACKGROUND_TURNS
-        )
+        # config.local.json merged over config.json, as the loader reads them.
+        merged = _deep_merge(_raw_config(), read_merged_config_files(config_local_path()))
+        raw = (merged.get("dashboard") or {}).get("max_background_turns", self.MAX_BACKGROUND_TURNS)
         val = int(raw)
     except Exception:
         self._log.debug("background-turn cap config unavailable; using default", exc_info=True)

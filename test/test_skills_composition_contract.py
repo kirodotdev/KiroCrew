@@ -125,7 +125,8 @@ _LOADER_MEMBERS = {
         _exact_read_while_building _get_disabled_app_names _invalidate_iter_cache _is_user_authored
         _iter _iter_uncached _iter_visible _legacy_context _load_catalog_snapshot
         _max_triggered_now _on_config_change _owned_hint _owning_app _pending_root
-        _pending_scripts_verdict _pending_scripts_verdict_at _prune_versions _rank_key
+        _pending_scripts_verdict _pending_scripts_verdict_at _project_catalog_rows
+        _prune_versions _rank_key
         _read_candidate_pinned _read_enumerated_skill_bytes _read_exact_key
         _read_global_skill_text
         _read_pending_meta _readable_frontmatter _recency_boost _record_use _redact_deep
@@ -210,6 +211,7 @@ _LOADER_SIGNATURES = {
     "_pending_root": "(self) -> 'Path'",
     "_pending_scripts_verdict": "(self, pdir: 'Path') -> 'tuple[bool, dict] | None'",
     "_pending_scripts_verdict_at": "(self, root_fd: 'int') -> 'tuple[bool, dict] | None'",
+    "_project_catalog_rows": "(self, project_key: 'str') -> 'list[tuple[str, Path, str | None]]'",
     "_prune_versions": "(self, versions_dir: 'Path') -> 'None'",
     "_rank_key": "(self, s: 'dict') -> 'tuple[float, float]'",
     "_read_candidate_pinned": "(self, pdir: 'Path') -> 'tuple[str, dict, list[dict]] | None'",
@@ -320,7 +322,7 @@ _PENDING_CONSUMED_HOOK _PENDING_DOCUMENT_MAX_BYTES _PENDING_SCRIPT_MAX_DEPTH
 _PENDING_SCRIPT_MAX_ENTRIES _PENDING_STAGED_HOOK _PROJECT_DIR_OPEN_FLAGS
 _PROJECT_SKILL_MAX_DEPTH _PROVENANCE_FORMAT
 _PROVENANCE_MARKER _RELOCATED_SKILLS _RETIRED_CONDUCTOR_SKILL_MAX_BYTES
-_SHELL_READ_VERBS _SHELL_SEGMENT_RE _SHELL_SKILL_PATH_RE _SHORT_DESC_CHARS _SKILL_FILE
+_SHELL_READ_VERBS _SHELL_SKILL_PATH_RE _SHORT_DESC_CHARS _SKILL_FILE
 _ScopedSkillEntry _TOOL_READ_PATH_KEYS _VALIDATION_REPORT_MAX_FINDINGS
 _VALIDATION_REPORT_MAX_STRING_CHARS _VALIDATION_REPORT_TRUNCATION_KEY _body_term_hits
 _build_auto_skill_content _builtin_dir_app_name _claim_dir_for_replacement

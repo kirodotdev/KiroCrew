@@ -545,7 +545,7 @@ class TestBoundedRecordReaders:
         """A pending carriage return is a TERMINATOR half, not body.
 
         `readline(cap + 1)` stops after the carriage return of a CRLF whose line
-        feed is in the next read. `_boundary_end` rightly refuses to split there,
+        feed is in the next read. `_BoundaryScan.end` rightly refuses to split there,
         so that byte sits in the buffer -- but counting it as body makes an
         exactly-at-cap record look like cap + 1 and rejects a record that is
         legal. Downstream that suppressed a real activity entry.

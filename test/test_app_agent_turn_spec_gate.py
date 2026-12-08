@@ -108,7 +108,14 @@ def guard(monkeypatch) -> dict:
     # The app's spawn ceiling permits ``a1``, one of its own agents.
     monkeypatch.setattr(agent_turn_sdk, "_spawn_denial", lambda key, agent, app: ("a1", None))
     monkeypatch.setattr(agent_turn_sdk, "_is_own_agent", lambda app, agent: True)
+    # A new conversation: no session-map entry names an owner for the key.
+    monkeypatch.setattr(agent_turn_sdk, "_entry_owner", lambda sessions, key: None)
     monkeypatch.setattr(agent_turn_sdk, "_own_agent_by_session", {})
+    # The launch of the registered spec (the launch copy, the claimed-session check)
+    # has its own file, ``test_app_agent_turn_launch.py``.
+    monkeypatch.setattr(agent_turn_sdk, "_launch_plan", lambda _app, _agent, _backend: (None, ""))
+    monkeypatch.setattr(agent_turn_sdk, "_turn_backend", AsyncMock(return_value=None))
+    monkeypatch.setattr(agent_turn_sdk, "_claim_refusal", lambda app, provider, copy: None)
     return record
 
 

@@ -97,7 +97,7 @@ not the callers the lists name. A change that opens a served route to apps chang
 `x-crew-available-to` in the same change.
 
 An available operation whose spec describes more than the gateway serves also carries
-`x-crew-not-served-yet`. Today fourteen operations carry it: `POST /v1/responses`, which the
+`x-crew-not-served-yet`. Today twenty-five operations carry it: `POST /v1/responses`, which the
 test below checks in full, and `GET /v1/models`, for its response headers, which the
 same test file checks; `GET /v1/responses/{response_id}` and its `input_items`, for
 their response headers, which `test/test_crew_api_response_reads.py` checks;
@@ -108,9 +108,15 @@ headers, which `test/test_crew_api_conversations.py` checks; the other four
 conversation operations (the list, the history, the update and the delete), for
 their headers, which `test/test_crew_api_conversation_routes.py` checks;
 `GET /v1/crew/events`, for its headers, which `test/test_crew_api_events.py`
-checks; and `GET /v1/crew/approvals` and `GET /v1/crew/approvals/{approval_id}`,
-for their headers, which `test/test_crew_api_public_approvals.py` checks. Each check
-sends the request as the owner; none sends one with an app credential. No test
+checks; `GET /v1/crew/approvals` and `GET /v1/crew/approvals/{approval_id}`,
+for their headers, which `test/test_crew_api_public_approvals.py` checks; and
+`GET /v1/crew/bots/{bot_id}/goals` and `GET /v1/crew/bots/{bot_id}/reports`, for
+their headers, which `test/test_crew_api_bot_goals.py` checks. Each check
+sends the request as the owner; none sends one with an app credential. Nine more
+carry the mark for their response headers and no test checks it: `GET /v1/crew/chats`,
+the three artifact operations (`POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and
+`GET /v1/crew/artifacts/{artifact_id}`), `PATCH` and `DELETE` of one artifact and its
+`/versions`, and `GET` and `POST` of its `/comments`. No test
 compares the other available operations with their handlers field by field.
 
 ```yaml

@@ -39,7 +39,7 @@ from kiro_crew.dashboard.handlers._shared import (
     require_owner_dashboard_request,
 )
 from kiro_crew.dashboard.state import load_window_off_loop
-from kiro_crew.mcp_apps_render import load_spool
+from kiro_crew.mcp_apps_render import SPOOL_ORIGIN_KAS, load_spool
 from kiro_crew.mcp_gateway import transport
 from kiro_crew.mcp_gateway.backend import _mcp_apps_enabled
 from kiro_crew.mcp_gateway.rewriter import default_socket_path
@@ -270,6 +270,21 @@ async def api_mcp_apps_call(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     assert record is not None  # _gate returns a record whenever denied is None
+    if record.get("origin") == SPOOL_ORIGIN_KAS:
+        # The engine connects this app's server, not the gateway: authorized
+        # here and sent as `_kiro/mcp/callTool` (`kas_app_calls`).
+        from kiro_crew.dashboard.handlers.kas_app_calls import kas_app_call
+
+        return await kas_app_call(
+            request,
+            record,
+            spool_id=spool_id,
+            callback_secret=callback_secret,
+            tool=tool,
+            arguments=arguments,
+            caller_session=caller_session,
+            redact=_redact_result,
+        )
     del record  # the gateway re-reads and re-verifies the record itself
 
     frame = {

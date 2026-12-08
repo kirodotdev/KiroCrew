@@ -6,6 +6,7 @@ The full report (``TestDoctor``) is in ``test_cli.py``; the MCP section is in
 
 import contextlib
 import json
+import logging
 import os
 import sys
 import urllib.error
@@ -696,6 +697,7 @@ class TestDoctorEmbeddings:
         missing_libs: dict | None = None,
         lib_path_override: str | None = None,
         dropped_lib_path: str | None = None,
+        loader=None,
     ):
         """Run _doctor with the embedding and library-path state stubbed.
 
@@ -715,7 +717,9 @@ class TestDoctorEmbeddings:
             monkeypatch.setenv("LLAMA_CPP_LIB_PATH", lib_path_override)
 
         monkeypatch.setattr(doc, "dropped_inherited_lib_path", lambda: dropped_lib_path)
-        monkeypatch.setattr(doc, "_load_llama_class", lambda: object if runtime_ok else None)
+        monkeypatch.setattr(
+            doc, "_load_llama_class", loader or (lambda: object if runtime_ok else None)
+        )
         monkeypatch.setattr(
             doc, "_platform_libs_dirname", lambda: "macos_arm64" if platform_supported else None
         )
@@ -749,6 +753,67 @@ class TestDoctorEmbeddings:
         # A COMPLETE payload that still fails to load must not be blamed on
         # packaging — that would send the user reinstalling for nothing.
         assert "incomplete" not in out
+
+    def test_doctor_names_why_the_loader_refused_the_runtime(
+        self, tmp_path, capsys, monkeypatch, caplog
+    ):
+        """A refusal the loader states only in its log record is named in the row."""
+        from kiro_crew import embeddings_native
+
+        caplog.set_level(logging.WARNING, logger=embeddings_native.logger.name)
+
+        def refusing_loader():
+            embeddings_native.logger.warning(
+                "Bundled Linux x86_64 llama.cpp runtime requires CPU features %s; "
+                "this host is missing %s.",
+                "avx2, fma",
+                "avx2",
+            )
+            return None
+
+        self._run_doctor(
+            tmp_path, monkeypatch, runtime_ok=False, model_present=False, loader=refusing_loader
+        )
+        out = capsys.readouterr().out
+        row = out.split("runtime:     ❌ vendored runtime failed to load\n", 1)[1]
+        assert row.startswith(
+            "               Bundled Linux x86_64 llama.cpp runtime requires CPU features "
+            "avx2, fma; this host is missing avx2.\n"
+        )
+
+    def test_doctor_names_the_refusal_under_an_error_log_level(
+        self, tmp_path, capsys, monkeypatch, caplog
+    ):
+        """``agent.log_level=ERROR`` neither hides the refusal nor logs it anywhere."""
+        from kiro_crew import embeddings_native
+
+        loader_log = embeddings_native.logger
+        # What _setup_cli_logging does with that setting: kiro_crew, the parent.
+        caplog.set_level(logging.ERROR, logger="kiro_crew")
+        # At NOTSET the handler shows any loader record that propagates to root.
+        caplog.handler.setLevel(logging.NOTSET)
+        before = (loader_log.level, loader_log.propagate)
+
+        def refusing_loader():
+            embeddings_native.logger.warning(
+                "Bundled Linux x86_64 llama.cpp runtime requires CPU features %s; "
+                "this host is missing %s.",
+                "avx2, fma",
+                "avx2",
+            )
+            return None
+
+        self._run_doctor(
+            tmp_path, monkeypatch, runtime_ok=False, model_present=False, loader=refusing_loader
+        )
+        out = capsys.readouterr().out
+        row = out.split("runtime:     ❌ vendored runtime failed to load\n", 1)[1]
+        assert row.startswith(
+            "               Bundled Linux x86_64 llama.cpp runtime requires CPU features "
+            "avx2, fma; this host is missing avx2.\n"
+        )
+        assert [r for r in caplog.records if r.name == loader_log.name] == []
+        assert (loader_log.level, loader_log.propagate) == before
 
     def test_doctor_names_the_missing_native_libs(self, tmp_path, capsys, monkeypatch):
         """An incomplete shipped payload names the absent files.
@@ -934,6 +999,88 @@ class TestDoctorEmbeddings:
         out = capsys.readouterr().out
         assert "model url:   ❌ unreachable" in out
         assert "Check network connectivity" in out
+
+
+class TestDoctorRefusedEmbeddingModel:
+    """The Vector Memory section says so when the loader refuses a present model file."""
+
+    REMEDY = "Replace the link with a plain copy"
+
+    @pytest.fixture
+    def models(self, tmp_path, _floor_monkeypatch):
+        import kiro_crew.cli_doctor as doc
+        import kiro_crew.embeddings as emb
+
+        _pin_default_config(_floor_monkeypatch)
+        _floor_monkeypatch.delenv("LLAMA_CPP_LIB_PATH", raising=False)
+        root = tmp_path / "models"
+        root.mkdir()
+        gguf = root / "model.gguf"
+        gguf.write_bytes(b"GGUF" + b"\0" * 2048)
+        _floor_monkeypatch.setattr(emb, "models_dir", lambda: root)
+        _floor_monkeypatch.setattr(doc, "default_model_path", lambda: gguf)
+        _floor_monkeypatch.setattr(doc, "model_file_present", lambda path=None: True)
+        _floor_monkeypatch.setattr(doc, "resolve_custom_model", lambda: None)
+        _floor_monkeypatch.setattr(doc, "_load_llama_class", lambda: object)
+        _floor_monkeypatch.setattr(emb, "ollama_backend_selected", lambda memory=None: False)
+        return gguf
+
+    @staticmethod
+    def _section(capsys):
+        from kiro_crew.doctor_checks import features
+
+        issues: list[str] = []
+        features._doctor_vector_memory(issues)
+        return capsys.readouterr().out, issues
+
+    @staticmethod
+    def _refuse(monkeypatch, message):
+        from kiro_crew import sandbox
+
+        def refuse(path, *, fd):
+            raise sandbox.SandboxCeilingUnsealable(message)
+
+        monkeypatch.setattr(sandbox, "require_unaliased_model_file", refuse)
+
+    def test_a_refused_model_file_is_a_row_with_the_reason_and_remedy(
+        self, models, capsys, _floor_monkeypatch
+    ):
+        self._refuse(_floor_monkeypatch, f"the verified model file has two names. {self.REMEDY}.")
+        out, issues = self._section(capsys)
+        assert "model load:  ❌ the loader refuses this model file" in out
+        assert (
+            f"Refusing to load the embedding model: the verified model file has two names. {self.REMEDY}."
+            in out
+        )
+        assert "meaning-based recall" in out
+        assert issues == ["embedding model refused"]
+
+    def test_a_second_hard_link_is_refused_in_the_row(self, models, capsys):
+        alias = models.with_name("alias.gguf")
+        try:
+            os.link(models, alias)
+        except OSError:
+            pytest.skip("hard links are not available here")
+        if os.stat(models).st_nlink < 2:
+            pytest.skip("this file system does not count hard links")
+        out, issues = self._section(capsys)
+        assert "model load:  ❌" in out
+        assert "embedding model refused" in issues
+
+    def test_a_lone_model_file_reports_no_refusal(self, models, capsys):
+        out, issues = self._section(capsys)
+        assert f"model:       ✅ {models}" in out
+        assert "model load:" not in out
+        assert "embedding model refused" not in issues
+
+    def test_a_server_backend_does_not_judge_the_file(self, models, capsys, _floor_monkeypatch):
+        import kiro_crew.embeddings as emb
+
+        self._refuse(_floor_monkeypatch, f"two names. {self.REMEDY}.")
+        _floor_monkeypatch.setattr(emb, "ollama_backend_selected", lambda memory=None: True)
+        out, issues = self._section(capsys)
+        assert "model load:" not in out
+        assert "embedding model refused" not in issues
 
 
 class TestModelUrlUnreachableCause:

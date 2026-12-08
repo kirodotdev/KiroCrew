@@ -22,8 +22,8 @@ The modules, lowest layer first:
     What a cutover tells the operator: its dry-run plan, the remedy when the
     service cannot be driven, and the one-level undo binding.
 ``target``
-    The cutover's target check: a worktree of the running checkout's own
-    repository, a real directory the operator owns, holding the package.
+    The cutover's target check: a worktree root of its own repository, a real
+    directory the operator owns, holding the package.
 ``cutover``
     The single-flight cutover and its restart, the committed latch, staged cancel,
     undo, and the live and staged pointer state.

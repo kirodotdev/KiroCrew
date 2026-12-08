@@ -1,0 +1,228 @@
+# Publishes the newest KAS engine release to the KAS CDN and proposes its pin
+# (#20727). packaging/kas-al2/README.md "Automated publish" is the procedure.
+#
+# Runs on a schedule and by hand only, from main of this repository, in the
+# `kas-publish` environment, and only while the repository variable
+# KAS_PUBLISH is `dry-run` or `live`; it never runs for a pull request or a
+# fork. A dry run (KAS_PUBLISH=dry-run, or a manual run with dry_run on) builds
+# and prints the uploads, and uploads and opens nothing.
+#
+# THE ENGINE IS NOT THIS REPOSITORY'S CODE. Its payload is staged under
+# $RUNNER_TEMP, outside the checkout (scripts/kas_bundle_build.py refuses a
+# path inside it); it is never printed, never committed and never uploaded as
+# a run artifact. Only the CDN receives it, one conditional put per file, so a
+# published object is never replaced. test/test_kas_publish_workflow.py pins
+# these rules.
+#
+# Every account, bucket and registry name is an environment secret; the AWS
+# side and the GitHub settings this needs are in packaging/kas-al2/README.md.
+name: KAS Publish
+
+on:
+  schedule:
+    - cron: "17 16 * * *" # daily, 16:17 UTC
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "@kiro/agent version to publish (empty: the newest)"
+        required: false
+        default: ""
+      dry_run:
+        description: "Build and print the uploads; upload nothing, open nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# One run at a time, never cancelled: a cancelled run can leave a release half
+# uploaded, which only the next run's conditional puts finish.
+concurrency:
+  group: kas-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish the newest engine and propose its pin
+    if: >-
+      github.repository == 'kirodotdev/KiroCrew' && github.ref == 'refs/heads/main' &&
+      (vars.KAS_PUBLISH == 'dry-run' || vars.KAS_PUBLISH == 'live')
+    runs-on: ubuntu-24.04
+    # The AWS role trusts only this environment's OIDC subject; the environment
+    # allows only main.
+    environment: kas-publish
+    timeout-minutes: 120
+    permissions:
+      contents: write # push the bump branch
+      pull-requests: write # open the bump PR, where the repository allows it
+      issues: write # otherwise, link it on #20727
+      id-token: write # the AWS role
+    env:
+      DRY_RUN: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) || vars.KAS_PUBLISH != 'live' }}
+    steps:
+      # persist-credentials retained: kas_pin_bump.py pushes the bump branch.
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      # kas_bundle_publish.py runs each local Node it publishes; the linux-arm64
+      # AL2 Node runs here through qemu, with the arm64 glibc as its root.
+      - name: Install zstd and arm64 emulation
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd qemu-user-static libc6-arm64-cross
+          echo "QEMU_LD_PREFIX=/usr/aarch64-linux-gnu" >> "$GITHUB_ENV"
+
+      - name: AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_KAS_PUBLISH_ROLE_ARN }}
+          aws-region: us-west-2
+
+      - name: Read the pin and find the newest engine
+        id: plan
+        env:
+          WANT: ${{ inputs.version }}
+          REGISTRY_DOMAIN: ${{ secrets.KAS_REGISTRY_DOMAIN }}
+          REGISTRY_OWNER: ${{ secrets.KAS_REGISTRY_OWNER }}
+          REGISTRY_REPOSITORY: ${{ secrets.KAS_REGISTRY_REPOSITORY }}
+          REGISTRY_REGION: ${{ secrets.KAS_REGISTRY_REGION }}
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/kas"
+          mkdir -p "$stage"
+          echo "STAGE=$stage" >> "$GITHUB_ENV"
+          read -r pin al2_from al2_sha < <(python3 - <<'EOF'
+          import sys
+          sys.path.insert(0, "scripts")
+          import kas_pin_bump as b
+          p = b.read_pin((b.REPO / b.PIN_FILE).read_text(encoding="utf-8"))
+          print(p["version"], p["version"] + p["al2_suffix"], p["al2_sha256"])
+          EOF
+          )
+          node="${pin#*-node}"
+          cdn="$(sed -n 's/^KAS_BUNDLE_DEFAULT_URL = "\(https:\/\/[^"]*\)"$/\1/p' src/kiro_crew/config/sections_agent_fields.py)"
+          [ -n "$cdn" ] || { echo "::error::cannot read KAS_BUNDLE_DEFAULT_URL"; exit 1; }
+          # A read token for the engine's package registry, valid for this run only.
+          ca=(--domain "$REGISTRY_DOMAIN" --domain-owner "$REGISTRY_OWNER" --region "$REGISTRY_REGION")
+          token="$(aws codeartifact get-authorization-token ${ca[@]+"${ca[@]}"} --duration-seconds 3600 \
+            --query authorizationToken --output text)"
+          echo "::add-mask::$token"
+          endpoint="$(aws codeartifact get-repository-endpoint ${ca[@]+"${ca[@]}"} \
+            --repository "$REGISTRY_REPOSITORY" --format npm --query repositoryEndpoint --output text)"
+          echo "::add-mask::$endpoint"
+          (
+            umask 077
+            printf '@kiro:registry=%s\n@amzn:registry=%s\n//%s:_authToken=%s\n' \
+              "$endpoint" "$endpoint" "${endpoint#https://}" "$token" > "$stage/npmrc"
+          )
+          engine="${WANT:-$(npm view @kiro/agent version --userconfig "$stage/npmrc")}"
+          [[ "$engine" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::unexpected engine version: $engine"; exit 1; }
+          version="$engine-node$node"
+          # kas_bundle_publish.py puts manifest.json after every file it lists, so a
+          # served manifest is a finished release; a half one is rebuilt (to the same
+          # bytes) and its uploads finished.
+          served() { curl -fsSI -o /dev/null "$cdn/kas/$1/manifest.json"; }
+          build=true
+          normal_served=false
+          al2_served=false
+          served "$version" && normal_served=true
+          served "$version-al2" && al2_served=true
+          if [ "$version" = "$pin" ]; then
+            echo "The pin already names $version; nothing to do."
+            build=none
+          elif [ "$normal_served" = true ] && [ "$al2_served" = true ]; then
+            echo "$version and $version-al2 are already published; only the PR is left."
+            build=false
+          fi
+          {
+            echo "engine=$engine"
+            echo "version=$version"
+            echo "node=$node"
+            echo "al2_from=$al2_from"
+            echo "al2_sha=$al2_sha"
+            echo "cdn=$cdn"
+            echo "build=$build"
+            echo "normal_served=$normal_served"
+            echo "al2_served=$al2_served"
+          } >> "$GITHUB_OUTPUT"
+          echo "pinned $pin, newest $version, build=$build, dry run=$DRY_RUN" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Package the engine
+        if: steps.plan.outputs.build == 'true'
+        env:
+          ENGINE: ${{ steps.plan.outputs.engine }}
+        run: |
+          set -euo pipefail
+          python3 scripts/kas_bundle_build.py --version "$ENGINE" --npmrc "$STAGE/npmrc" \
+            --work "$STAGE/work" --out "$STAGE/drop"
+          rm -rf "$STAGE/work" "$STAGE/npmrc"
+
+      - name: Take the AL2 pieces from the pinned AL2 release
+        if: steps.plan.outputs.build == 'true'
+        env:
+          CDN: ${{ steps.plan.outputs.cdn }}
+          AL2_FROM: ${{ steps.plan.outputs.al2_from }}
+          AL2_SHA: ${{ steps.plan.outputs.al2_sha }}
+          NODE: ${{ steps.plan.outputs.node }}
+        run: |
+          set -euo pipefail
+          rc=0
+          python3 scripts/kas_al2_reuse.py --cdn-base "$CDN" --from-version "$AL2_FROM" \
+            --from-sha256 "$AL2_SHA" --node-version "$NODE" --kas-dir "$STAGE/drop" --out "$STAGE/al2" || rc=$?
+          if [ "$rc" -eq 3 ]; then
+            echo "::error::This release changes the Node or onnxruntime-node: rebuild the AL2 pieces (KAS AL2 Build) and publish by hand."
+          fi
+          exit "$rc"
+
+      - name: Publish both releases (add-only)
+        if: steps.plan.outputs.build == 'true'
+        env:
+          CDN: ${{ steps.plan.outputs.cdn }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          NODE: ${{ steps.plan.outputs.node }}
+          BUCKET: ${{ secrets.KAS_PUBLISH_BUCKET }}
+          NORMAL_SERVED: ${{ steps.plan.outputs.normal_served }}
+          AL2_SERVED: ${{ steps.plan.outputs.al2_served }}
+        run: |
+          set -euo pipefail
+          upload=(--s3 "s3://$BUCKET" --cdn-base "$CDN")
+          [ "$DRY_RUN" = true ] && upload+=(--dry-run)
+          mapfile -t al2 < "$STAGE/al2/publish-args.txt"
+          # A release whose manifest is served is finished: it is never published twice.
+          if [ "$NORMAL_SERVED" != true ]; then
+            python3 scripts/kas_bundle_publish.py --kas-dir "$STAGE/drop" --version "$VERSION" \
+              --node-version "$NODE" --out "$STAGE/publish" ${upload[@]+"${upload[@]}"}
+          fi
+          if [ "$AL2_SERVED" != true ]; then
+            python3 scripts/kas_bundle_publish.py --kas-dir "$STAGE/drop" --version "$VERSION-al2" \
+              --node-version "$NODE" --out "$STAGE/publish" ${al2[@]+"${al2[@]}"} ${upload[@]+"${upload[@]}"}
+          fi
+
+      - name: Propose the pin
+        if: steps.plan.outputs.build != 'none' && env.DRY_RUN != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CDN: ${{ steps.plan.outputs.cdn }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch -q --depth 1 origin +refs/heads/main:refs/remotes/origin/main
+          python3 scripts/kas_pin_bump.py --cdn-base "$CDN" --version "$VERSION" \
+            --al2-version "$VERSION-al2" --open-pr
+
+      - name: Remove the staged engine
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/kas"

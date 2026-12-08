@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { RotateCw, SendHorizontal, X } from 'lucide-react'
 import { api, type DashboardManifest } from '../../api/client'
+import { RemountOnHostMove } from '../../components/AdoptPaneHost'
 import { apiErrorCode, isNotFoundError } from '../../api/apiError'
 import { retryPolicy } from '../../api/queryClient'
 import { Badge, Btn, IconButton } from '../../components/ui'
@@ -21,7 +22,9 @@ import CrewDashboardEmpty from './CrewDashboardEmpty'
 import CrewDashboardLoading from './CrewDashboardLoading'
 import CrewDashboardBehindBand from './CrewDashboardBehindBand'
 import CrewDashboardDownload from './CrewDashboardDownload'
+import CrewDashboardRefresh, { CrewDashboardUpdated, lastWrittenAt } from './CrewDashboardRefresh'
 import { applyPushedRead, withIslandRead, type DashboardRead } from './dashboardDownloadFile'
+import { useClearOnLaterRead } from './useClearOnLaterRead'
 import { CREW_DASHBOARD_SANDBOX } from '../../lib/crewDashboardSandbox'
 
 // The grant set lives in lib/crewDashboardSandbox.ts so the artifact viewer can
@@ -277,7 +280,15 @@ export function dashboardQueryKey(target: DashboardTarget): readonly string[] {
     : [SESSION_DASHBOARD_QUERY_PREFIX, target.slot]
 }
 
-export default function CrewDynamicDashboard({ target, displayName, avatar, onAct, onActKeep, onSend, preview = false, onPreviewGone, onPreviewLoaded, onOpenProfileTab, onOpenLink, dashboardSlug = '', relayWheel = false }: {
+/** In a kept host that moves (the Dashboard tab of the chat's side panel across
+ *  a fold), the browser reloads the frame onto its spent single-use document
+ *  URL, a 404, so the dashboard starts over with a new document instead
+ *  (`RemountOnHostMove`). */
+export default function CrewDynamicDashboard(props: ComponentProps<typeof CrewDashboardFrame>) {
+  return <RemountOnHostMove><CrewDashboardFrame {...props} /></RemountOnHostMove>
+}
+
+function CrewDashboardFrame({ target, displayName, avatar, onAct, onActKeep, onSend, running = false, preview = false, onPreviewGone, onPreviewLoaded, onOpenProfileTab, onOpenLink, dashboardSlug = '', relayWheel = false }: {
   target: DashboardTarget
   /** Claim a link the page asked for, after the link bridge's frame, URL and click
    *  checks and before its in-app and new-tab opens: answer true for a link the
@@ -306,6 +317,8 @@ export default function CrewDynamicDashboard({ target, displayName, avatar, onAc
    *  NOT fill, since a resend could run the turn twice if it did land. Absent: a page's
    *  `send` behaves as `act`. */
   onSend?: (text: string) => Promise<'sent' | 'off' | 'refused' | 'failed' | 'unknown'>
+  /** The crewmate's own thread is running a turn: how long the Refresh button shows progress. */
+  running?: boolean
   /** Render the STAGED page instead of the adopted one. Its own cache entry, so the
    *  live tab never shows a page nobody applied; still under the `member-dashboard`
    *  prefix, so the frame that says the page changed refetches it too. */
@@ -327,8 +340,13 @@ export default function CrewDynamicDashboard({ target, displayName, avatar, onAc
   const frameRef = useRef<HTMLIFrameElement | null>(null)
   /** A gap recovery that did not arrive. The page keeps its values; this says they
    *  are older than the record, which nothing else on screen can say: the read
-   *  that would have moved them never came. */
+   *  that would have moved them never came. Cleared by a whole read that arrives,
+   *  or by a page read that started after it was set and succeeded
+   *  (`useClearOnLaterRead`). */
   const [refetchError, setRefetchError] = useState<string | null>(null)
+  /** How many whole-read asks have failed. Each one restarts the later-read check,
+   *  since a read already out when it failed may predate its gap. */
+  const [refetchFailures, setRefetchFailures] = useState(0)
   /** A whole-read request is in flight. The notice's Retry is disabled on it, which is
    *  what acknowledges the press: the notice itself stays up until the read arrives, so
    *  without this nothing on screen changes and the button reads as dead. */
@@ -370,8 +388,9 @@ export default function CrewDynamicDashboard({ target, displayName, avatar, onAc
   const timingRef = useRef<DashboardLoadTiming | null>(null)
   const timingLabel =
     target.kind === 'member' ? `member:${target.slug}` : `session:${target.slot}`
+  const queryKey = [...dashboardQueryKey(target), locale, staged ? 'preview' : 'live']
   const { data, dataUpdatedAt, isLoading, isError, isFetching, error, refetch } = useQuery({
-    queryKey: [...dashboardQueryKey(target), locale, staged ? 'preview' : 'live'],
+    queryKey,
     queryFn: async () => {
       // A live load only; a staged/preview read is a person action, not the
       // every-open path #20952 is about, so it is not timed.
@@ -485,9 +504,11 @@ export default function CrewDynamicDashboard({ target, displayName, avatar, onAc
         // never arrived leaves nothing on the page saying so. The notice sits beside
         // the page rather than over it, and a retry that fails again leaves it there.
         setRefetchError(apiErrorCode(err) || 'refetch_failed')
+        setRefetchFailures(n => n + 1)
       })
       .finally(() => setRefetchPending(false))
   }, [memberSlug, memberName])
+  useClearOnLaterRead(refetchError ? refetchFailures : 0, queryKey, setRefetchError)
 
   // The page's options, and its request for a whole read. Only a message from THIS
   // frame's window counts: any other window posting the same shape is ignored.
@@ -1146,6 +1167,12 @@ export default function CrewDynamicDashboard({ target, displayName, avatar, onAc
   )
   const timer = useRef<number | null>(null)
 
+  // The band is only ever about a page on probation. A read that names the page on
+  // screen again, as a rollback does, leaves none, so the band goes with it.
+  useEffect(() => {
+    if (!probating) setReverted(false)
+  }, [probating])
+
   // Promoted at once, for the reason above. Separate from the probation effect so the
   // two paths cannot both act on one candidate.
   useEffect(() => {
@@ -1258,8 +1285,12 @@ export default function CrewDynamicDashboard({ target, displayName, avatar, onAc
       </IconButton>
     </div>
   ) : null
-  // The badge rows above the page, so the floating Download control sits below them.
+  // The badge rows above the page, so the floating controls sit below them.
   const badgeRows = cardSendBadge ? 1 : 0
+  // When the crewmate last wrote a value on the page on screen, for the "Updated" line.
+  const writtenAt = useMemo(() => (shown ? lastWrittenAt(islandRead(shown.html)) : 0), [shown])
+  const updatedId = useId()
+  const updatedShown = liveMember && writtenAt > 0
 
   // `!shown`: a new query key (a language switch) loads with nothing cached, and
   // a page already on screen stays mounted through it. Unmounting it here meant a
@@ -1390,19 +1421,28 @@ export default function CrewDynamicDashboard({ target, displayName, avatar, onAc
     )
   }
 
-  // The Download control floats over the top-right corner (below): a send notice
-  // keeps clear of it so the notice's dismiss button is never under it.
-  const sendNoticeClass = target.kind === 'member' && !preview ? 'shrink-0 m-2 mr-12' : 'shrink-0 m-2'
-
   return (
     <div className="group relative h-full min-h-0 flex flex-col" data-testid="crew-dashboard-frame" data-preview={preview ? 'true' : undefined}>
       {cardSendBadge}
+      {updatedShown && <CrewDashboardUpdated id={updatedId} writtenAt={writtenAt} />}
       {target.kind === 'member' && !preview && (
         // The bot's live page only: a staged preview is not the page anyone keeps,
         // and a session's page is not a bot's Dashboard. Floated over the page's
         // top-right corner and shown on hover, so it takes no row of its own; a
         // device with no hover and a keyboard focus both keep it visible.
         <div className="absolute right-2 top-2 z-10 flex max-w-[80%] items-start justify-end gap-2" style={badgeRows ? { top: `${2.25 * badgeRows}rem` } : undefined}>
+          <CrewDashboardRefresh
+            scope={target.slug}
+            name={displayName}
+            running={running}
+            describedBy={updatedShown ? updatedId : undefined}
+            // A new send clears the last one's notices, as a page's own send does.
+            onSend={onSend && ((text: string) => { setSendFailed(false); setSendUnsure(null); return onSend(text) })}
+            onAct={onAct}
+            onRefused={setSendFailed}
+            onUnsure={setSendUnsure}
+            className="border border-border bg-bg-elevated shadow-sm opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
+          />
           <CrewDashboardDownload
             name={displayName}
             ready={visibleIsCurrent}
@@ -1419,172 +1459,178 @@ export default function CrewDynamicDashboard({ target, displayName, avatar, onAc
           />
         </div>
       )}
-      {sendFailed && (
-        // The reply is already in the chat box (the fallback ran), so this only says
-        // why the click did not send it, for a refusal (busy) as for a failure. Not when the
-        // person switched one-click sends off: nothing went wrong, so nothing is flagged.
-        // No hand-off: the hand-off navigates to /chat, which would unmount the Members
-        // page and discard the unsent draft this fallback just placed in the composer.
-        <ErrorNotice
-          message={i18nT('pages.membersPage.dashboard_send_failed')}
-          onDismiss={() => setSendFailed(false)}
-          className={sendNoticeClass}
-          testId="crew-dashboard-send-error"
-        />
-      )}
-      {sendUnsure && (
-        // Delivery was indeterminate (a dropped or offline connection). The reply is
-        // NOT in the composer -- a resend could run the turn twice if it did land -- so
-        // this only says to check the thread, rather than claiming it sent or failed.
-        // No hand-off: the agent hand-off navigates to /chat, which would unmount the
-        // Members page and discard its unsaved Profile and crew-editor drafts; this
-        // notice is advisory and needs no navigation, so it keeps the hand-off off.
-        <ErrorNotice
-          message={i18nT('pages.membersPage.dashboard_send_unsure', {
-            reply: sendUnsure.length > 80 ? `${sendUnsure.slice(0, 79)}…` : sendUnsure,
-          })}
-          onDismiss={() => setSendUnsure(null)}
-          className={sendNoticeClass}
-          testId="crew-dashboard-send-unsure"
-        />
-      )}
-      {broken && (
-        // The page on screen is the last one that parsed. Banded, never replaced: the
-        // alternative is blanking a working page because a NEWER copy is broken.
-        <div
-          className="shrink-0 border-b border-border p-2 flex items-start gap-2"
-          data-testid="crew-dashboard-broken-band"
-        >
-          {/* No hand-off: the Members page's unsaved Profile and crew-editor
-              drafts, as at the isError branch above. It matters more in a BAND
-              than in the dead ends: a working page is on screen behind this, and
-              navigating away would discard the drafts to fix a banner. */}
+      {/* The in-flow rows, the send notices and the page's bands, start below the
+          floating controls on a bot's live page, so a dismiss or a Retry is never
+          under them; the "Updated" line, when it shows, already holds the controls.
+          With none of them showing the box is empty and takes no room. */}
+      <div className={`shrink-0 flex flex-col empty:hidden${target.kind === 'member' && !preview && !updatedShown ? ' pt-10' : ''}`} data-testid="crew-dashboard-rows">
+        {sendFailed && (
+          // The reply is already in the chat box (the fallback ran), so this only says
+          // why the click did not send it, for a refusal (busy) as for a failure. Not when the
+          // person switched one-click sends off: nothing went wrong, so nothing is flagged.
+          // No hand-off: the hand-off navigates to /chat, which would unmount the Members
+          // page and discard the unsent draft this fallback just placed in the composer.
           <ErrorNotice
-            message={i18nT('pages.membersPage.dashboard_kept_last_good')}
-            className="flex-1 min-w-0"
-            testId="crew-dashboard-broken-kept"
+            message={i18nT('pages.membersPage.dashboard_send_failed')}
+            onDismiss={() => setSendFailed(false)}
+            className="shrink-0 m-2"
+            testId="crew-dashboard-send-error"
           />
-          <Btn onClick={() => void refetch()} className="shrink-0">
-            <RotateCw className="lucide-inline" aria-hidden />
-            {i18nT('pages.membersPage.webview_retry')}
-          </Btn>
-        </div>
-      )}
-      {reverted && (
-        // THE KEPT-PAGE BAND, above the frame and never over it: the document on
-        // screen keeps every pixel it earned. It is about a newer page that did not
-        // load at all; a field that did not resolve draws no band anywhere, because
-        // that is the crewmate's to fix and its turn block tells it.
-        <div
-          className="shrink-0 border-b border-border p-2 flex items-start gap-2"
-          data-testid="crew-dashboard-kept-band"
-        >
-          {/* No hand-off: the Members page's unsaved Profile and crew-editor
-              drafts, as at the isError branch above. */}
+        )}
+        {sendUnsure && (
+          // Delivery was indeterminate (a dropped or offline connection). The reply is
+          // NOT in the composer -- a resend could run the turn twice if it did land -- so
+          // this only says to check the thread, rather than claiming it sent or failed.
+          // No hand-off: the agent hand-off navigates to /chat, which would unmount the
+          // Members page and discard its unsaved Profile and crew-editor drafts; this
+          // notice is advisory and needs no navigation, so it keeps the hand-off off.
           <ErrorNotice
-            message={i18nT('pages.membersPage.dashboard_kept_last_good')}
-            className="flex-1 min-w-0"
-            testId="crew-dashboard-kept"
+            message={i18nT('pages.membersPage.dashboard_send_unsure', {
+              reply: sendUnsure.length > 80 ? `${sendUnsure.slice(0, 79)}…` : sendUnsure,
+            })}
+            onDismiss={() => setSendUnsure(null)}
+            className="shrink-0 m-2"
+            testId="crew-dashboard-send-unsure"
           />
-          <Btn aria-disabled={probe.pending || undefined} onClick={() => { if (!probe.pending) probe.retry() }} className={`shrink-0 ${HELD_RETRY}`}>
-            <RotateCw className="lucide-inline" aria-hidden />
-            {i18nT('pages.membersPage.webview_retry')}
-          </Btn>
-        </div>
-      )}
-      {failed && (
-        <div
-          className="shrink-0 border-b border-border p-2 flex items-start gap-2"
-          data-testid="crew-dashboard-mint-error-band"
-        >
-          {/* No hand-off: the Members page's unsaved Profile and crew-editor
-              drafts, as at the isError branch above. */}
-          <ErrorNotice
-            // ONE sentence for one situation. This band and the kept-page band above
-            // both mean "the page you are looking at is the last one that loaded", so
-            // they say it in the same words; two wordings for one state left a reader
-            // deciding whether they were two different problems.
-            message={i18nT(
-              url
-                ? 'pages.membersPage.dashboard_kept_last_good'
-                : 'pages.membersPage.dashboard_render_error',
-            )}
-            className="flex-1 min-w-0"
-            testId="crew-dashboard-mint-error"
-          />
-          <Btn aria-disabled={pending || undefined} onClick={() => { if (!pending) retry() }} className={`shrink-0 ${HELD_RETRY}`}>
-            <RotateCw className="lucide-inline" aria-hidden />
-            {i18nT('pages.membersPage.webview_retry')}
-          </Btn>
-        </div>
-      )}
-      {/* THE PAGE-WIDE "may be behind" band, drawn here so no page can hide it. The
-          refetch band below says the same thing more precisely, with a Retry; when it
-          is up this one stands down rather than say it twice, but stays mounted so a
-          drop seen meanwhile is not forgotten. */}
-      <CrewDashboardBehindBand readAt={dataUpdatedAt} staleAfterMs={DASHBOARD_BEHIND_AFTER_MS} hidden={Boolean(refetchError) || isError} />
-      {isError && !refetchError && (
-        // THE LATEST RE-READ FAILED, and the page from the last good one stays on
-        // screen. Removing it here was a true reload: the next good read built a
-        // brand-new frame. Cleared by the next good read.
-        <div
-          className="shrink-0 border-b border-border p-2 flex items-start gap-2"
-          data-testid="crew-dashboard-read-error-band"
-        >
-          {/* No hand-off: the Members page's unsaved Profile and crew-editor
-              drafts, as at the isError branch above. */}
-          <ErrorNotice
-            message={i18nT('pages.membersPage.dashboard_values_stale')}
-            className="flex-1 min-w-0"
-            testId="crew-dashboard-read-error"
-          />
-          <Btn aria-disabled={isFetching || undefined} onClick={() => { if (!isFetching) void refetch() }} className={`shrink-0 ${HELD_RETRY}`} data-testid="crew-dashboard-read-error-retry">
-            <RotateCw className="lucide-inline" aria-hidden />
-            {i18nT('pages.membersPage.webview_retry')}
-          </Btn>
-        </div>
-      )}
-      {refetchError && (
-        <div
-          className="shrink-0 border-b border-border p-2 flex items-start gap-2"
-          data-testid="crew-dashboard-refetch-error-band"
-        >
-          {/* The page keeps its values, which is right. What a reader cannot otherwise
-              learn is that those values are older than the record, because the read
-              that would have moved them never came.
-              Beside the page rather than over it, like the two bands above.
-
-              ITS OWN SENTENCE, not the kept-last-good one. That string says a newer
-              VERSION of the page did not load, which is a different situation with a
-              different remedy: here the page is the right one and only its numbers are
-              behind. Reusing it would tell the reader to expect a new page that is not
-              coming. */}
-          {/* No hand-off: the Members page's unsaved Profile and crew-editor
-              drafts, as at the two bands above. This notice only reports that the
-              values on screen are behind; nothing is discarded by showing it, and
-              the Retry beside it re-reads rather than navigating away. */}
-          <ErrorNotice
-            message={i18nT('pages.membersPage.dashboard_values_stale')}
-            className="flex-1 min-w-0"
-            testId="crew-dashboard-refetch-error"
-          />
-          {/* REDOES WHAT FAILED. The notice is raised by one thing -- the whole read
-              the page asked for did not arrive -- so this asks for that read again.
-              `refetch()` on the dashboard query would re-read the RECORD, which is not
-              what failed: the page on screen is the right page and only its numbers are
-              behind, so a reader would watch the notice clear with the same stale
-              values under it. */}
-          <Btn
-            aria-disabled={refetchPending || undefined}
-            onClick={() => { if (!refetchPending) askWholeRead() }}
-            className={`shrink-0 ${HELD_RETRY}`}
-            data-testid="crew-dashboard-refetch-retry"
+        )}
+        {broken && (
+          // The page on screen is the last one that parsed. Banded, never replaced: the
+          // alternative is blanking a working page because a NEWER copy is broken.
+          <div
+            className="shrink-0 border-b border-border p-2 flex items-start gap-2"
+            data-testid="crew-dashboard-broken-band"
           >
-            <RotateCw className="lucide-inline" aria-hidden />
-            {i18nT('pages.membersPage.webview_retry')}
-          </Btn>
-        </div>
-      )}
+            {/* No hand-off: the Members page's unsaved Profile and crew-editor
+                drafts, as at the isError branch above. It matters more in a BAND
+                than in the dead ends: a working page is on screen behind this, and
+                navigating away would discard the drafts to fix a banner. */}
+            <ErrorNotice
+              message={i18nT('pages.membersPage.dashboard_kept_last_good')}
+              className="flex-1 min-w-0"
+              testId="crew-dashboard-broken-kept"
+            />
+            <Btn onClick={() => void refetch()} className="shrink-0">
+              <RotateCw className="lucide-inline" aria-hidden />
+              {i18nT('pages.membersPage.webview_retry')}
+            </Btn>
+          </div>
+        )}
+        {reverted && (
+          // THE KEPT-PAGE BAND, above the frame and never over it: the document on
+          // screen keeps every pixel it earned. It is about a newer page that did not
+          // load at all; a field that did not resolve draws no band anywhere, because
+          // that is the crewmate's to fix and its turn block tells it.
+          <div
+            className="shrink-0 border-b border-border p-2 flex items-start gap-2"
+            data-testid="crew-dashboard-kept-band"
+          >
+            {/* No hand-off: the Members page's unsaved Profile and crew-editor
+                drafts, as at the isError branch above. */}
+            <ErrorNotice
+              message={i18nT('pages.membersPage.dashboard_kept_last_good')}
+              className="flex-1 min-w-0"
+              testId="crew-dashboard-kept"
+            />
+            <Btn aria-disabled={probe.pending || undefined} onClick={() => { if (!probe.pending) probe.retry() }} className={`shrink-0 ${HELD_RETRY}`}>
+              <RotateCw className="lucide-inline" aria-hidden />
+              {i18nT('pages.membersPage.webview_retry')}
+            </Btn>
+          </div>
+        )}
+        {failed && (
+          <div
+            className="shrink-0 border-b border-border p-2 flex items-start gap-2"
+            data-testid="crew-dashboard-mint-error-band"
+          >
+            {/* No hand-off: the Members page's unsaved Profile and crew-editor
+                drafts, as at the isError branch above. */}
+            <ErrorNotice
+              // ONE sentence for one situation. This band and the kept-page band above
+              // both mean "the page you are looking at is the last one that loaded", so
+              // they say it in the same words; two wordings for one state left a reader
+              // deciding whether they were two different problems.
+              message={i18nT(
+                url
+                  ? 'pages.membersPage.dashboard_kept_last_good'
+                  : 'pages.membersPage.dashboard_render_error',
+              )}
+              className="flex-1 min-w-0"
+              testId="crew-dashboard-mint-error"
+            />
+            <Btn aria-disabled={pending || undefined} onClick={() => { if (!pending) retry() }} className={`shrink-0 ${HELD_RETRY}`}>
+              <RotateCw className="lucide-inline" aria-hidden />
+              {i18nT('pages.membersPage.webview_retry')}
+            </Btn>
+          </div>
+        )}
+        {/* THE PAGE-WIDE "may be behind" band, drawn here so no page can hide it. The
+            refetch band below says the same thing more precisely, with a Retry; when it
+            is up this one stands down rather than say it twice, but stays mounted so a
+            drop seen meanwhile is not forgotten. */}
+        <CrewDashboardBehindBand readAt={dataUpdatedAt} staleAfterMs={DASHBOARD_BEHIND_AFTER_MS} hidden={Boolean(refetchError) || isError} />
+        {isError && !refetchError && (
+          // THE LATEST RE-READ FAILED, and the page from the last good one stays on
+          // screen. Removing it here was a true reload: the next good read built a
+          // brand-new frame. Cleared by the next good read.
+          <div
+            className="shrink-0 border-b border-border p-2 flex items-start gap-2"
+            data-testid="crew-dashboard-read-error-band"
+          >
+            {/* No hand-off: the Members page's unsaved Profile and crew-editor
+                drafts, as at the isError branch above. */}
+            <ErrorNotice
+              message={i18nT('pages.membersPage.dashboard_values_stale')}
+              className="flex-1 min-w-0"
+              testId="crew-dashboard-read-error"
+            />
+            <Btn aria-disabled={isFetching || undefined} onClick={() => { if (!isFetching) void refetch() }} className={`shrink-0 ${HELD_RETRY}`} data-testid="crew-dashboard-read-error-retry">
+              <RotateCw className="lucide-inline" aria-hidden />
+              {i18nT('pages.membersPage.webview_retry')}
+            </Btn>
+          </div>
+        )}
+        {refetchError && (
+          <div
+            className="shrink-0 border-b border-border p-2 flex items-start gap-2"
+            data-testid="crew-dashboard-refetch-error-band"
+          >
+            {/* The page keeps its values, which is right. What a reader cannot otherwise
+                learn is that those values are older than the record, because the read
+                that would have moved them never came.
+                Beside the page rather than over it, like the two bands above.
+
+                ITS OWN SENTENCE, not the kept-last-good one. That string says a newer
+                VERSION of the page did not load, which is a different situation with a
+                different remedy: here the page is the right one and only its numbers are
+                behind. Reusing it would tell the reader to expect a new page that is not
+                coming. */}
+            {/* No hand-off: the Members page's unsaved Profile and crew-editor
+                drafts, as at the two bands above. This notice only reports that the
+                values on screen are behind; nothing is discarded by showing it, and
+                the Retry beside it re-reads rather than navigating away. */}
+            <ErrorNotice
+              message={i18nT('pages.membersPage.dashboard_values_stale')}
+              className="flex-1 min-w-0"
+              testId="crew-dashboard-refetch-error"
+            />
+            {/* REDOES WHAT FAILED. The notice is raised by one thing -- the whole read
+                the page asked for did not arrive -- so this asks for that read again.
+                The page on screen is the right page and only its numbers are behind,
+                so the press asks for those numbers rather than re-reading the record.
+                A record read that lands later clears the notice too, because its
+                values go into the page (`useClearOnLaterRead`). */}
+            <Btn
+              aria-disabled={refetchPending || undefined}
+              onClick={() => { if (!refetchPending) askWholeRead() }}
+              className={`shrink-0 ${HELD_RETRY}`}
+              data-testid="crew-dashboard-refetch-retry"
+            >
+              <RotateCw className="lucide-inline" aria-hidden />
+              {i18nT('pages.membersPage.webview_retry')}
+            </Btn>
+          </div>
+        )}
+      </div>
       {url ? [
         <iframe
           // THE GRANT IS PART OF THE FRAME'S IDENTITY, and it has to be.

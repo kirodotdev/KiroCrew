@@ -85,7 +85,7 @@ export interface ChatMessageListProps {
   /** Whether error notices inside the list (a failed approval decision, a
    *  refused tool-output copy) offer the "Ask the agent" hand-off. The hand-off
    *  navigates to the main chat, so a host holding unsaved local state the
-   *  navigation would drop (ChatEmbed's composer draft) passes `false`.
+   *  navigation would drop (ChatEmbed's staged files) passes `false`.
    *  Default `true`. Renderers read it as `ctx.handOff`. */
   handOff?: boolean
   /** Whether a tool row opens its input/output panel on click. Default
@@ -403,7 +403,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
     const wrapper = (children: React.ReactNode, isUser = false) => (
       <div key={key} className="px-4 mx-auto w-full py-1" style={{ maxWidth: `var(--mc-content-width, ${contentWidth})` }} data-chat-scope="">
         <div ref={markRef} data-jump-target={jumpTarget} className={`group flex flex-col min-w-0 ${isUser ? 'items-end has-[[data-user-side=start]]:items-start' : ''}${ring}`}>
-          <div className={`chat-message-body flex flex-col gap-0.5 min-w-0 overflow-hidden max-w-full pb-1 -mb-1 ${isUser ? 'items-end has-[[data-user-side=start]]:items-start' : ''}`}>
+          <div className={`chat-message-body flex flex-col gap-0.5 min-w-0 overflow-clip max-w-full pb-1 -mb-1 ${isUser ? 'items-end has-[[data-user-side=start]]:items-start' : ''}`}>
             {children}
           </div>
         </div>

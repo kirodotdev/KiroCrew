@@ -980,11 +980,16 @@ test("dashboard:pick-folder rejects when the dialog fails to open, without namin
 // ── external terminal ─────────────────────────────────────────────────────
 
 /** A stand-in for external-terminal.js that records what the registrar asks. */
-function fakeExternalTerminal({ installed = ["kitty", "wezterm"], launchResult = { ok: true, app: "kitty" } } = {}) {
+function fakeExternalTerminal({
+  installed = ["kitty", "wezterm"],
+  launchResult = { ok: true, app: "kitty" },
+  platformHasTerminals = true,
+} = {}) {
   const calls = [];
   const labels = { kitty: "kitty", wezterm: "WezTerm" };
   return {
     calls,
+    platformHasTerminals: () => platformHasTerminals,
     detectTerminals: () => {
       calls.push(["detect"]);
       return installed.map((id) => ({ id, label: labels[id] || id }));
@@ -1052,6 +1057,16 @@ test("external-terminal:detect lists the installed allowlisted apps only", async
     capable: true,
   });
   assert.equal(h.store.writes.length, 0, "the pick lives in gateway config, not the shell's store");
+});
+
+// Windows has no allowlisted app, so Settings would offer a picker whose only
+// choice is None. Not capable hides the row instead.
+test("external-terminal:detect answers a platform with no allowlisted app as not capable", async () => {
+  const ext = fakeExternalTerminal({ platformHasTerminals: false });
+  const h = harness({ externalTerminal: ext });
+  h.registrar.registerShell();
+  assert.deepEqual(await h.handlers.get("external-terminal:detect")(wslEvent()), { apps: [], capable: false });
+  assert.deepEqual(ext.calls, [], "nothing is probed on a platform with no allowlisted app");
 });
 
 test("external-terminal:detect still rejects when detection itself fails on a local window", async () => {
@@ -1417,6 +1432,55 @@ test("registerUpdater owns the preload's update handlers and preserves lazy gate
   });
   assert.equal(h.handlers.get("update:set-auto-download")({}, false).ok, true);
   assert.equal(h.store.data.autoDownloadUpdates, false);
+});
+
+test("update reminders turned off keep the update-found notification quiet until they are on again", () => {
+  let deps;
+  const h = harness({
+    storeValues: { updateReminders: false },
+    initAutoUpdate(options) {
+      deps = options;
+      return updaterHandle();
+    },
+  });
+  h.registerUpdater(h.registrar);
+
+  deps.notifyUpdateFound("3.0.0", { autoDownload: false });
+  assert.equal(h.notifications.length, 0, "reminders are off: nothing is raised");
+  assert.equal(h.store.data.lastNudgedVersion, undefined, "a quiet find is not recorded as notified");
+
+  assert.deepEqual(h.handlers.get("update:set-reminders")({}, "yes"), {
+    ok: false,
+    error: "invalid value: string",
+  });
+  assert.equal(h.store.data.updateReminders, false, "a refused value stores nothing");
+
+  // On again, as the dashboard also sends while the gateway requires the update.
+  assert.deepEqual(h.handlers.get("update:set-reminders")({}, true), { ok: true });
+  assert.equal(h.store.data.updateReminders, true);
+  deps.notifyUpdateFound("3.0.0", { autoDownload: false });
+  assert.equal(h.notifications.length, 1, "the version found while off is notified once on");
+  assert.equal(h.notifications[0].shown, 1);
+  deps.notifyUpdateFound("3.0.0", { autoDownload: false });
+  assert.equal(h.notifications.length, 1, "still once per version");
+
+  assert.deepEqual(h.handlers.get("update:set-reminders")({}, false), { ok: true });
+  deps.notifyUpdateFound("3.1.0", { autoDownload: true });
+  assert.equal(h.notifications.length, 1, "off again: the next version is quiet");
+});
+
+test("a shell that never stored the reminders switch raises the update-found notification", () => {
+  let deps;
+  const h = harness({
+    initAutoUpdate(options) {
+      deps = options;
+      return updaterHandle();
+    },
+  });
+  h.registerUpdater(h.registrar);
+  deps.notifyUpdateFound("3.0.0", { autoDownload: false });
+  assert.equal(h.notifications.length, 1);
+  assert.equal(h.store.data.lastNudgedVersion, "3.0.0");
 });
 
 test("update:set-channel refuses while the policy requires a channel, and hands it to the updater", () => {

@@ -15,13 +15,15 @@ import { useTerminalEnabled } from '../utils/terminalRegistry'
 import { Toggle, SearchInput, FilteredEmpty } from './ui'
 import ErrorNotice from './ErrorNotice'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { useKeyboardLayout } from '../hooks/useNavShortcutHint'
 import { shortcutPlatform, useShortcutBindings } from '../hooks/useKeyboardShortcuts'
 import { matchShortcutEvent } from '../lib/shortcutRegistry'
 
 import { i18nT } from '../i18n/t'
 
-// Escape stays on the modal's own document listener, which clears the search
+// Escape stays on the modal's own Escape-stack layer, which clears the search
 // before it closes, so the trap is wired with Escape off and a no-op in its place.
 const NO_ESCAPE = () => {}
 /**
@@ -325,6 +327,7 @@ export const PANEL_TOGGLE_LABEL_KEY: Record<PanelToggleId, string> = {
   'terminal-prev': 'hooks.useKeyboardShortcuts.previous_terminal',
   'terminal-next': 'hooks.useKeyboardShortcuts.next_terminal',
   'side-terminal': 'hooks.useKeyboardShortcuts.toggle_side_terminal',
+  'stop-turn': 'hooks.useKeyboardShortcuts.stop_reply',
   'terminal-clear': 'hooks.useKeyboardShortcuts.clear_terminal',
 }
 
@@ -437,23 +440,19 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
   const normalizedQuery = searchQuery.trim().toLowerCase()
   const queryWithoutPlus = normalizedQuery.replace(/\+/g, ' ').replace(/\s+/g, ' ').trim()
 
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (searchQuery) {
-          setSearchQuery('')
-        } else {
-          onClose()
-        }
-      }
-    }
-    document.addEventListener('keydown', handler)
-    return () => document.removeEventListener('keydown', handler)
-  }, [onClose, searchQuery])
-
   // Tab stays inside the dialog and focus returns to the opener on close.
   const dialogRef = useRef<HTMLDivElement>(null)
   useDialogFocusTrap(dialogRef, NO_ESCAPE, { handleEscape: false })
+  // Escape answers through the page-wide Escape stack (#25202): the modal is
+  // the newest layer, so one press clears its search or closes it, and a
+  // flyout or menu still open underneath stays open. A press from inside
+  // another dialog in front is that dialog's.
+  useEscapeLayer(true, e => {
+    if (e.isComposing || escapeFromAnotherDialog(e, dialogRef.current)) return 'yield'
+    if (searchQuery) setSearchQuery('')
+    else onClose()
+    return 'take'
+  }, ESCAPE_PRIORITY.dialog)
   // The search box takes the first focus, not the trap's first control (the
   // close button). Declared after the trap, so it runs after the trap's
   // focus-in, which has already captured the opener to restore.
@@ -464,7 +463,7 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
   // Keep keystrokes inside the dialog away from the page's global shortcuts,
   // as `Modal` does: one of those (the command palette) would open a second
   // trapped overlay that fights this one for Tab. Two keys still travel:
-  // Escape, for the listener above, and the chord that opened this dialog,
+  // Escape, for the layer above, and the chord that opened this dialog,
   // which closes it again.
   const bindings = useShortcutBindings()
   const isolateKeys = (e: React.KeyboardEvent) => {
@@ -552,8 +551,8 @@ export default function ShortcutsModal({ onClose }: { onClose: () => void }) {
 
   return (
     // Backdrop click-to-dismiss is a supplementary mouse affordance; keyboard
-    // users close via Escape, already wired through the document keydown
-    // listener above, so the dialog role stays keyboard-accessible.
+    // users close via Escape, already wired through the Escape-stack
+    // layer above, so the dialog role stays keyboard-accessible.
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
     <div ref={dialogRef} className="fixed inset-0 z-[100] flex items-center justify-center bg-bg/60 backdrop-blur-xs animate-rise p-safe" role="dialog" aria-modal="true" aria-label={i18nT('components.shortcutsModal.keyboard_shortcuts')} onClick={onClose} onKeyDown={isolateKeys}>
       {/* onClick only stops propagation so inner clicks don't hit the backdrop

@@ -373,6 +373,10 @@ async def _build_roster(state: DashboardState | None) -> BoardAnswer:
     Takes the gateway state, never the request: the build is shared and outlives the
     caller that started it.
     """
+    from kiro_crew import crew_pause as _crew_pause
+
+    # The pause file is read before the rows: a row's ``paused`` reads it in memory.
+    await _crew_pause.ensure_loaded()
     # Loaded WITH the digest of the bytes it was parsed from. Every config-derived row
     # field below comes from this one load, and the per-row reconcile that writes them
     # into the member log runs several awaited reads later, so a save landing in
@@ -486,6 +490,12 @@ async def _build_roster(state: DashboardState | None) -> BoardAnswer:
                 # Whether the sessions its thread opens stay in the person's own
                 # session list (crew_mode.list_view); its Sessions list's switch.
                 "show_sessions_in_list": bool(agent_cfg.show_sessions_in_list),
+                # The prompts the Bot's empty chat offers as buttons. Masked like the
+                # other free text, but a masked value is left out rather than shown as
+                # the sentinel, because a press sends the text.
+                "starters": [
+                    s for s in getattr(agent_cfg, "starters", None) or [] if _roster_mask(s) == s
+                ],
                 # Whether the PERSON created this crewmate: the crew manager's
                 # own origin (`source == "kirocrew"`) AND a member id, which is
                 # assigned when its member memory is allocated. Both create
@@ -500,6 +510,9 @@ async def _build_roster(state: DashboardState | None) -> BoardAnswer:
                 # The rule is owned by `members.is_person_created_crewmate`, which the
                 # `kirocrew.inventory.members` gauge counts with too.
                 "dashboard_created": members_mod.is_person_created_crewmate(name, agent_cfg),
+                # Whether the config saves a member id for this row. A Hooks-page hook
+                # scoped to a bot matches that id, so the picker offers only these.
+                "has_member_id": bool(getattr(agent_cfg, "member_id", "")),
                 # A crew's IDENTITY: who it is, and the phrasings that should
                 # reach it. Both are operator-authored prose already stored on the
                 # crew, and both are needed off-config — a roster that shows a
@@ -540,6 +553,9 @@ async def _build_roster(state: DashboardState | None) -> BoardAnswer:
         # from the live slot only so the roster never opens a transcript for it.
         row["participants"] = ordered_participants(slot) if slot is not None else []
         row["participants_dropped"] = participants_dropped(slot) if slot is not None else 0
+        # A Bot paused from its profile: its thread is a paused root. Omitted otherwise.
+        if slot_key and _crew_pause.root_paused(slot_key):
+            row["paused"] = True
         # Read BEFORE the roster observation and the transcript read below: a
         # slot with unflushed rows has speech on the member log the disk does
         # not hold yet, so its speech-only read must not become a correction.

@@ -41,12 +41,13 @@ const slots = [{
 
 /** Read the portal container, the motion wrapper, and the panel root together.
  *  The wrapper is `#activity-bar-slot > div` — ChatSidePanels portals the motion.div
- *  into the App shell's actbar grid area, and the panel root is its only child. */
+ *  into the App shell's actbar grid area. The panel root sits inside it, in the
+ *  kept host the column adopts (AdoptPaneHost), behind box-less wrappers. */
 async function measure(page) {
   return page.evaluate(() => {
     const host = document.getElementById('activity-bar-slot')
     const wrap = host?.firstElementChild
-    const panel = wrap?.firstElementChild
+    const panel = wrap?.querySelector('[data-testid="side-panel-root"]')
     const box = el => {
       if (!el) return null
       const r = el.getBoundingClientRect()

@@ -76,17 +76,19 @@ describe('VoiceDictationPanel', () => {
     expect(screen.queryByText('Esc to cancel, Enter to send')).toBeNull()
   })
 
+  it('names Enter as the send under submit-on-release once the user edited the capture', () => {
+    render(<VoiceDictationPanel sampleRef={sampleRef} streaming submitOnRelease edited onSelectDevice={() => {}} />)
+    expect(screen.getByText('Esc to cancel, Enter to send')).toBeTruthy()
+    expect(screen.queryByText(/click the mic to send/)).toBeNull()
+  })
+
   it('promises Enter-to-send only in streaming mode', () => {
     render(<VoiceDictationPanel sampleRef={sampleRef} streaming onSelectDevice={() => {}} />)
     expect(screen.getByText('Esc to cancel, Enter to send')).toBeTruthy()
   })
 
-  it('says editing resumes on stop only while streaming fills the text box', () => {
-    const { rerender } = render(<VoiceDictationPanel sampleRef={sampleRef} streaming onSelectDevice={() => {}} />)
-    expect(screen.getByText('Editing resumes when you stop')).toBeTruthy()
-    rerender(<VoiceDictationPanel sampleRef={sampleRef} onSelectDevice={() => {}} />)
-    expect(screen.queryByTestId('voice-dictation-edit-locked')).toBeNull()
-    rerender(<VoiceDictationPanel sampleRef={sampleRef} streaming gestureDriven onSelectDevice={() => {}} />)
+  it('never says the text box is locked while streaming fills it', () => {
+    render(<VoiceDictationPanel sampleRef={sampleRef} streaming onSelectDevice={() => {}} />)
     expect(screen.queryByTestId('voice-dictation-edit-locked')).toBeNull()
   })
 

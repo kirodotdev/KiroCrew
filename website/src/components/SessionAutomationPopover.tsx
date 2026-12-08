@@ -200,6 +200,14 @@ function describeDuration(secs: number): string {
   return fmtUnit(secs, 'second', { unitDisplay: 'long' })
 }
 
+/* The command-line tool each of these kinds reads its provider through, and the
+   command that signs it in, for a `provider_setup` stop. Same words as the stop
+   notification (`_notify_nudge_expired`). Tool and command names, not copy. */
+const PROVIDER_SETUP_TOOLS: Readonly<Record<string, { tool: string; command: string }>> = {
+  github_pull_request: { tool: 'gh', command: 'gh auth login' },
+  gitlab_merge_request: { tool: 'glab', command: 'glab auth login' },
+}
+
 function FieldError({ id, message }: { id: string; message?: string }) {
   return message ? <p id={id} role="status" aria-live="polite" className={errorClass}>{message}</p> : null
 }
@@ -596,8 +604,9 @@ export default function SessionAutomationPopover({
         <PopoverContent
           side="top"
           align="start"
-          className="w-[min(calc(100vw-1rem),32rem)] max-h-[min(80vh,42rem)] overflow-y-auto p-4 text-[12px]"
+          className="w-[min(calc(100vw-1rem),32rem)] max-h-[min(80vh,42rem)] flex flex-col p-0 text-[12px]"
         >
+        <div className="min-h-0 overflow-y-auto px-4 pt-4 pb-1">
         <div className="flex items-start justify-between gap-3 mb-3">
           <div className="min-w-0">
             <h2 className="flex items-center gap-2 text-sm font-semibold text-text">
@@ -623,7 +632,7 @@ export default function SessionAutomationPopover({
         ) : null}
 
         {monitor ? (
-          <div className="mb-4 rounded-lg border border-border bg-bg p-3 space-y-3">
+          <div className="mb-4 last:mb-0 rounded-lg border border-border bg-bg p-3 space-y-3">
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant={terminal ? (status === 'success' ? 'ok' : status === 'blocked' ? 'err' : 'warn') : 'aim'}>
                 {statusLabel}
@@ -683,6 +692,15 @@ export default function SessionAutomationPopover({
                   <div className="mt-0.5 font-mono break-words text-muted" translate="no">
                     {terminal.reason || terminal.outcome}
                   </div>
+                  {terminal.reason === 'provider_setup' && Object.hasOwn(PROVIDER_SETUP_TOOLS, monitor.monitorKind) ? (
+                    // A stopped monitor shows no edit form, so the hand-off loses no draft.
+                    <ErrorNotice
+                      message={i18nT('components.sessionAutomationPopover.provider_setup_hint', PROVIDER_SETUP_TOOLS[monitor.monitorKind])}
+                      askAgent
+                      className="mt-1"
+                      testId="monitor-provider-setup-hint"
+                    />
+                  ) : null}
                   {terminal.stoppedAt > 0 ? (
                     <div className="mt-0.5 text-muted">{fmtDateTimeNumeric(terminal.stoppedAt)}</div>
                   ) : null}
@@ -884,8 +902,13 @@ export default function SessionAutomationPopover({
             </Btn>
           </div>
         ) : null}
+        </div>
 
-        <div className="mt-4 flex flex-wrap justify-end gap-2">
+        {/* Outside the scroll body, so a tall panel cannot push these actions
+            below its edge, where no scrollbar shows at rest. The body's 4px
+            bottom plus this row's 12px top make the 16px gap above it, with
+            room for the last field's focus ring. */}
+        <div className="flex shrink-0 flex-wrap justify-end gap-2 px-4 pb-4 pt-3">
           {!monitor ? (
             <>
               <Btn

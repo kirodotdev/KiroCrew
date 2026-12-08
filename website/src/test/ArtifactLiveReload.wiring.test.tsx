@@ -66,10 +66,10 @@ const watchStreams = () =>
   MockEventSource.instances.filter((es) => es.url.startsWith('/api/file-watch?'))
 
 /**
- * Fire one watch frame. Real timers on purpose: the surfaces under test mount a
- * query graph whose settling RTL drives through `waitFor`, and swapping in fake
- * timers there fights that. The hook's debounce is short enough to simply wait
- * out — the `waitFor` deadline below covers it.
+ * Fire one watch frame. Real timers: the surfaces under test mount a query graph
+ * whose settling RTL drives through `waitFor`, and fake timers installed before
+ * it settles fight that. The hook's debounce is short enough to wait out — the
+ * `waitFor` deadline below covers it.
  */
 async function signalFileChange(): Promise<void> {
   const stream = watchStreams()[0]
@@ -109,6 +109,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   MockEventSource.instances = []
   vi.unstubAllGlobals()
 })
@@ -143,6 +144,35 @@ describe('ArtifactDetailPage live-reload', () => {
       () => expect(screen.getByTestId('body-native')).toHaveTextContent(AFTER),
       { timeout: WAIT_MS },
     )
+  })
+
+  /**
+   * Open the page, then deliver the stream's connect-time frame: `api_file_watch`
+   * answers a connect with the file as it is (it compares against an initial
+   * empty string), and `useFileWatch` marks that frame `initial`. The fake clock
+   * goes on after the render settles and runs the debounce out.
+   */
+  async function openWithConnectFrame(fetched: string, onDisk: string): Promise<number> {
+    vi.mocked(api.artifact).mockResolvedValue(mkArtifact({ content: fetched }))
+    renderPage()
+    expect(await screen.findByTestId('body-native')).toBeInTheDocument()
+    await waitFor(() => expect(watchStreams()).toHaveLength(1))
+    vi.useFakeTimers()
+    await act(async () => {
+      watchStreams()[0].onmessage?.({ data: JSON.stringify({ content: onDisk, mtime: 1 }) })
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(WAIT_MS) })
+    return vi.mocked(api.artifact).mock.calls.length
+  }
+
+  it.each([1_000, 100_000, 500_000])('reads an unchanged %i-character file once on open', async (size) => {
+    const body = 'x'.repeat(size)
+    const gets = await openWithConnectFrame(body, body)
+    expect(gets, `${gets} GET /api/artifacts/${SLUG} (${gets * size} characters of content) to open one unchanged ${size}-character file`).toBe(1)
+  })
+
+  it('re-reads when the file changed between the artifact read and the stream connect', async () => {
+    expect(await openWithConnectFrame(BEFORE, AFTER)).toBe(2)
   })
 
   it('opens no watch stream for an artifact that is not file-backed', async () => {

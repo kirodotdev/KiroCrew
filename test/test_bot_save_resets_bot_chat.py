@@ -2,8 +2,9 @@
 
 The Bot's chat can hold a model and effort of its own that outrank the Bot's profile
 on every turn, and that chat shows no control for them. A save of the Bot's
-``model`` or ``reasoning_effort`` through ``PUT /api/agents/{name}`` (the editor and
-the Bot's ``set_model`` card) clears that field's own value in the Bot's own chat,
+``model`` or ``reasoning_effort`` through ``PUT /api/agents/{name}`` (the editor, the
+Profile card and the Bot's ``set_model`` card) that changes the stored value clears
+that field's own value in the Bot's own chat,
 so the turn's selection (``slot.model or <Bot's model>``, and the effort override
 ``slot.reasoning_effort or None``) lands on the Bot's value.
 """
@@ -24,6 +25,7 @@ BOT = "atlas"
 KEY = "member-atlas-0123456789ab"
 BOT_MODEL = "claude-opus-5.5"
 OLD_MODEL = "claude-opus-4.8"
+NEW_MODEL = "claude-sonnet-5"
 
 
 def _turn_selection(slot, cfg: KiroCrewConfig) -> tuple[str, str | None]:
@@ -82,10 +84,10 @@ async def _put(app, body) -> None:
 class TestTheEditorSave:
     @pytest.mark.asyncio
     async def test_saving_the_bots_effort_moves_the_chat_onto_it(self, bot):
-        await _put(bot.app, {"reasoning_effort": "medium"})
+        await _put(bot.app, {"reasoning_effort": "high"})
 
         assert bot.chat.reasoning_effort == ""
-        assert _turn_selection(bot.chat, KiroCrewConfig.load())[1] == "medium"
+        assert _turn_selection(bot.chat, KiroCrewConfig.load())[1] == "high"
         # The live session started on "max" is restarted at the next turn, not now.
         assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
         bot.state.sessions.reset.assert_not_called()
@@ -94,10 +96,10 @@ class TestTheEditorSave:
 
     @pytest.mark.asyncio
     async def test_saving_the_bots_model_moves_the_chat_onto_it(self, bot):
-        await _put(bot.app, {"model": BOT_MODEL})
+        await _put(bot.app, {"model": NEW_MODEL})
 
         assert bot.chat.model == ""
-        assert _turn_selection(bot.chat, KiroCrewConfig.load())[0] == BOT_MODEL
+        assert _turn_selection(bot.chat, KiroCrewConfig.load())[0] == NEW_MODEL
         assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
         bot.state.sessions.reset.assert_not_called()
         assert bot.chat.reasoning_effort == "max"
@@ -111,18 +113,36 @@ class TestTheEditorSave:
         bot.chat.model = own_model
         setattr(bot.chat, record, OLD_MODEL)
 
-        await _put(bot.app, {"model": BOT_MODEL})
+        await _put(bot.app, {"model": NEW_MODEL})
 
         assert bot.chat.model == ""
         assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
 
     @pytest.mark.asyncio
-    async def test_a_resave_with_unchanged_values_still_clears(self, bot):
-        # The editor sends both fields on every save; these equal the stored ones.
-        await _put(bot.app, {"model": BOT_MODEL, "reasoning_effort": "medium", "display_name": ""})
+    @pytest.mark.parametrize(
+        "body",
+        [
+            # A rename or description edit that still carries the stored values.
+            {"model": BOT_MODEL, "reasoning_effort": "medium", "display_name": "Atlas"},
+            {"description": "unrelated"},
+            # A card or a Profile row naming the value the Bot already has.
+            {"model": BOT_MODEL},
+            {"reasoning_effort": "medium"},
+        ],
+    )
+    async def test_a_save_that_changes_neither_keeps_the_chats_picks(self, bot, body):
+        await _put(bot.app, body)
 
-        assert (bot.chat.model, bot.chat.reasoning_effort) == ("", "")
-        assert _turn_selection(bot.chat, KiroCrewConfig.load()) == (BOT_MODEL, "medium")
+        assert (bot.chat.model, bot.chat.reasoning_effort) == (OLD_MODEL, "max")
+        assert _turn_selection(bot.chat, KiroCrewConfig.load()) == (OLD_MODEL, "max")
+        assert not bot.chat._pending_reset_history_key
+
+    @pytest.mark.asyncio
+    async def test_a_model_change_with_the_stored_effort_clears_only_the_model(self, bot):
+        # The effort in the body equals the Bot's, so the chat's own effort stays.
+        await _put(bot.app, {"model": NEW_MODEL, "reasoning_effort": "medium"})
+
+        assert (bot.chat.model, bot.chat.reasoning_effort) == ("", "max")
 
     @pytest.mark.asyncio
     async def test_an_auto_bot_model_leaves_the_chat_inheriting(self, bot):
@@ -133,7 +153,7 @@ class TestTheEditorSave:
 
     @pytest.mark.asyncio
     async def test_a_model_pick_made_after_the_save_wins_until_the_next_save(self, bot):
-        await _put(bot.app, {"model": BOT_MODEL})
+        await _put(bot.app, {"model": NEW_MODEL})
         assert bot.chat.model == ""
         # `/model` typed in the chat afterwards.
         bot.chat.model = OLD_MODEL
@@ -155,8 +175,8 @@ class TestTheEditorSave:
         await _put(
             bot.app,
             {
-                "model": BOT_MODEL,
-                "reasoning_effort": "medium",
+                "model": NEW_MODEL,
+                "reasoning_effort": "high",
                 "worker_model": "auto",
                 "worker_reasoning_effort": "low",
             },
@@ -187,7 +207,7 @@ class TestTheEditorSave:
         )
         bot.chat._pending_model_pick = pick
 
-        await _put(bot.app, {saved: BOT_MODEL if saved == "model" else "medium"})
+        await _put(bot.app, {saved: NEW_MODEL if saved == "model" else "high"})
 
         # The pick stays queued; apply_pending_model_pick drops the half whose
         # generation moved and keeps the other.
@@ -236,7 +256,7 @@ class TestTheEditorSave:
         await _put(bot.app, {"model": BOT_MODEL, "reasoning_effort": "medium"})
 
         bot.state.sessions.refresh_defaults.assert_not_awaited()
-        assert (bot.chat.model, bot.chat.reasoning_effort) == ("", "")
+        assert (bot.chat.model, bot.chat.reasoning_effort) == (OLD_MODEL, "max")
 
     @pytest.mark.asyncio
     async def test_a_worker_pair_save_alone_leaves_the_bots_chat_alone(self, bot):
@@ -275,16 +295,13 @@ class TestAClosedBotChat:
         )
         bot.state._slots.clear()
 
-        await _put(bot.app, {"reasoning_effort": "medium"})
+        await _put(bot.app, {"reasoning_effort": "high"})
 
         meta = await asyncio.to_thread(log.get_metadata, history_key)
         assert (meta["model"], meta["reasoning_effort"]) == (OLD_MODEL, "")
         restored = await rehydrate_slot_from_history_async(bot.state, key, adopt_closed=True)
         assert restored is not None
         assert restored.reasoning_effort == ""
-
-
-NEW_MODEL = "claude-sonnet-5"
 
 
 @pytest.fixture()
@@ -338,6 +355,32 @@ class TestAnEditOutsideTheDashboard:
         assert bot.chat._pending_reset_history_key == f"dashboard:{KEY}"
         bot.state.sessions.reset.assert_not_called()
         assert bot.chat.reasoning_effort == "max"
+
+    @pytest.mark.asyncio
+    async def test_a_hand_edited_auto_spelling_keeps_the_chats_model(self, bot, watcher):
+        _edit(model="auto")
+
+        await watcher(_edit(model=""))
+
+        assert bot.chat.model == OLD_MODEL
+        assert bot.chat.reasoning_effort == "max"
+        assert not bot.chat._pending_reset_history_key
+
+    @pytest.mark.asyncio
+    async def test_an_auto_save_and_its_watcher_keep_the_chats_model(self, bot, watcher):
+        _edit(model="auto")
+        before = KiroCrewConfig.load()
+        assert before.agents[BOT].model == "auto"
+
+        await _put(bot.app, {"model": "auto"})
+        assert KiroCrewConfig.load().agents[BOT].model == ""
+        assert bot.chat.model == OLD_MODEL
+
+        await watcher(before)
+
+        assert bot.chat.model == OLD_MODEL
+        assert bot.chat.reasoning_effort == "max"
+        assert not bot.chat._pending_reset_history_key
 
     @pytest.mark.asyncio
     async def test_a_hand_edited_effort_moves_the_chat_onto_it(self, bot, watcher):

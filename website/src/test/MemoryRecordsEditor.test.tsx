@@ -115,14 +115,12 @@ describe('memory record editing in both lineages', () => {
   ])('explains an empty $store with its actual ownership', async ({ store, privateMemory }) => {
     records = []
     renderWithProviders(<MemoryRecordsEditor store={store} privateMemory={privateMemory} />)
-    await screen.findByText(privateMemory ? 'A fresh start for this member' : 'No memories yet')
+    await screen.findByText('No memories yet')
     if (privateMemory) {
-      expect(screen.getByText('Member memory (V2) grows as you work. Copy selected memories here; the source stays unchanged.')).toBeVisible()
-      expect(screen.queryByText('No memories yet')).toBeNull()
+      expect(screen.getByText(i18nT('memoryV2.empty_body'))).toBeVisible()
     } else {
       expect(screen.getByText('Saved facts, lessons, and experiences appear here.')).toBeVisible()
-      expect(screen.queryByText('A fresh start for this member')).toBeNull()
-      expect(screen.queryByText(/Member memory grows/)).toBeNull()
+      expect(screen.queryByText(i18nT('memoryV2.empty_body'))).toBeNull()
       expect(screen.queryByText(/the source stays unchanged/)).toBeNull()
     }
     expect(screen.queryByRole('checkbox', { name: 'Select this page' })).toBeNull()
@@ -644,7 +642,7 @@ it.each(['custom_or_registered', 'unknown', 'reference_identity'])('shows select
   // or the search is still settling, and swallows clicks then. Wait for that
   // real gate to clear, which toBeEnabled never reflects.
   await waitFor(() => expect(recall).not.toHaveAttribute('aria-busy'))
-  const explanation = 'Context the member would receive for this task. Search results below are for browsing and editing.'
+  const explanation = 'Context the bot would receive for this task. Search results below are for browsing and editing.'
   expect(screen.queryByText(explanation)).not.toBeInTheDocument()
   expect(api.memoryRecall).not.toHaveBeenCalled()
   fireEvent.click(recall)
@@ -822,4 +820,15 @@ it.each(['default', 'member-review'])('restores an earlier %s version through a 
   expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeVisible()
   fireEvent.click(confirm)
   await waitFor(() => expect(api.memoryEditApply).toHaveBeenCalledWith(store, 'restore-preview'))
+})
+
+it('offers Recall on a named store with no owner when the caller allows it', async () => {
+  api.memoryRecall.mockResolvedValue({ retrieval: { facts: [], episodes: [] } })
+  renderWithProviders(<MemoryRecordsEditor store="legacy-team" canRecall />)
+  await screen.findByText('Contact 0: old@example.com')
+  fireEvent.change(screen.getByRole('textbox', { name: 'Search memory' }), { target: { value: 'checklist' } })
+  const recall = await screen.findByRole('button', { name: i18nT('memoryV2.recall') })
+  await waitFor(() => expect(recall).not.toHaveAttribute('aria-busy'))
+  fireEvent.click(recall)
+  await waitFor(() => expect(api.memoryRecall).toHaveBeenCalledWith('checklist', 'legacy-team'))
 })

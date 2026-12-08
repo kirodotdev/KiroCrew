@@ -9,7 +9,7 @@ import { shallowEqual } from 'react-redux'
 import { useAppSelector } from '../../store'
 import type { CrewWorkFacts } from '../../types'
 import { i18nT } from '../../i18n/t'
-import { crewNeedsYou, crewWorkCounts, longestStalledWork, stalledWorkKeys, useCrewWorkClock } from '../../lib/crewWork'
+import { crewNeedsYou, crewWorkCounts, hasModelTurn, longestStalledWork, stalledWorkKeys, useCrewWorkClock } from '../../lib/crewWork'
 import { crewRootOf } from '../../lib/crewMode'
 import { crewRowCounts, summarizeCrewWorkers, type CrewRowCount } from '../../lib/crewWorkers'
 import { useCrewWorkerSummary } from '../../pages/chat/command-center/CrewWorkerList'
@@ -54,7 +54,10 @@ export function useCrewRootAttention(root: string, work: CrewWorkFacts | null | 
     // The crew members whose live row waits on a tool approval, as one string so
     // the selector compares by value.
     const live = st.dashboard.slots.filter(x => x.pending_approval && crewRootOf(x) === root).map(x => x.key).join(' ')
-    return { person: counts?.person ?? 0, stalled: handling ? 0 : counts?.stalled ?? 0, keys: handling ? '' : stalledWorkKeys(work, st.dashboard.slots, now), live }
+    // The asked workers whose live row shows a model turn: only that drops a ledger ask.
+    const asked = work?.person_workers ?? []
+    const turns = asked.length ? st.dashboard.slots.filter(x => asked.includes(x.key) && hasModelTurn(x)).map(x => x.key).join(' ') : ''
+    return { person: counts?.person ?? 0, stalled: handling ? 0 : counts?.stalled ?? 0, keys: handling ? '' : stalledWorkKeys(work, st.dashboard.slots, now), live, turns }
   }, shallowEqual)
   // A stalled line's duration reads the clock: step it once a minute while shown.
   const [, setMinute] = useState(0)
@@ -72,7 +75,7 @@ export function useCrewRootAttention(root: string, work: CrewWorkFacts | null | 
   // the parts drawn never add up to more workers than the crew has.
   const stalledWorkers = new Set(stall.keys ? stall.keys.split(' ').map(p => p.slice(0, p.lastIndexOf('@'))).filter(Boolean) : [])
   const stalledWaiting = (lastWorkers ?? []).filter(w => (w.group === 'waiting' || w.group === 'with_conductor') && stalledWorkers.has(w.key)).length
-  const needsYou = crewNeedsYou(lastWorkers, stall.live ? stall.live.split(' ') : [], stall.person, work?.person_workers) + rootOwes
+  const needsYou = crewNeedsYou(lastWorkers, stall.live ? stall.live.split(' ') : [], stall.person, work?.person_workers, stall.turns ? stall.turns.split(' ') : []) + rootOwes
   const member = longest ? lastWorkers?.find(w => w.key === longest.worker) : undefined
   return {
     failed,

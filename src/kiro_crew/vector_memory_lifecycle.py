@@ -38,7 +38,7 @@ from kiro_crew.boot_timing import timed_step
 from kiro_crew.memory_index import changelog as index_changelog
 from kiro_crew.memory_index.store_index import index_log_unwanted
 from kiro_crew.owner_only_files import prepare_owner_only_sqlite
-from kiro_crew.sqlite_uri import read_only_uri
+from kiro_crew.sqlite_uri import read_only_uri, read_write_uri
 
 if TYPE_CHECKING:
     from types import FrameType
@@ -451,7 +451,7 @@ def _init_database(self: VectorMemoryStore) -> None:
     if expected is not None:
         # mode=rw is intentional: admission never provisions a missing file.
         self._db = sqlite3.connect(
-            self._db_path.resolve().as_uri() + "?mode=rw",
+            read_write_uri(self._db_path.resolve()),
             uri=True,
             check_same_thread=False,
         )
@@ -462,6 +462,35 @@ def _init_database(self: VectorMemoryStore) -> None:
         self._memory_version = 2
         self._db.execute("PRAGMA busy_timeout=5000")
         self._wal_kept_on_close = sqlite_wal.keep_wal_on_close(self._db)
+        # A store provisioned before the search path index gets it once, here. Every
+        # statement is correct without it, so a busy store keeps the next open's try.
+        if not self._db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name='memory_fts_path'"
+        ).fetchone():
+            try:
+                self._db.execute(memory_schema.MEMBER_FTS_PATH_INDEX_SQL)
+            except sqlite3.OperationalError as exc:
+                logger.warning(
+                    "member memory: could not add the search path index to %s; will retry: %s",
+                    self._db_path,
+                    exc,
+                )
+        # A store provisioned before records kept an incarnation token gets the table
+        # here, before any write: every accepted write records a token in it.
+        if not self._db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name='memory_record_incarnation'"
+        ).fetchone():
+            from kiro_crew.memory_record_metadata import INCARNATION_TABLE_SQL
+
+            try:
+                with self._db:
+                    self._db.execute(INCARNATION_TABLE_SQL)
+            except sqlite3.OperationalError as exc:
+                logger.warning(
+                    "member memory: could not add the incarnation table to %s; will retry: %s",
+                    self._db_path,
+                    exc,
+                )
         # This path skips _schema_steps, so it strips a switched-off index's log here.
         if index_log_unwanted(self):
             index_changelog.strip_now(self.db)

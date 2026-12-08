@@ -28,6 +28,7 @@ from kiro_crew.cron_service.model import (
     validate_auto_pause_after_failures,
 )
 from kiro_crew.cron_service.schedule import compute_next_run_ts, is_due, next_wake_secs
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 # ``add_job`` imports this module on first use, and it binds ``sel`` by name at import.
 # Imported here, before any test below replaces ``kiro_crew.sel.sel``, so that binding is
@@ -387,7 +388,7 @@ class TestStore:
         again = CronService(base_dir=tmp_path)
         again._load()
         assert again.get_job(job.id).auto_pause_after_failures == _AUTO_PAUSE_THRESHOLD
-        assert "auto_pause_after_failures" not in (tmp_path / "crons.json").read_text(
+        assert "auto_pause_after_failures" not in (tmp_path / _CRONS_FILE).read_text(
             encoding="utf-8"
         )
 

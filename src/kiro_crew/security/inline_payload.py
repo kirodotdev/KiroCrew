@@ -266,7 +266,10 @@ def _fold_inline_literals(payload: str) -> str:
             continue
         quote = "'" if "'" not in text else '"'
         out.append(raw[cursor:left])
-        out.append(f"{quote}{text}{quote}".encode())
+        # A value can hold a lone surrogate (a ``\ud800`` escape evaluates to one),
+        # which strict UTF-8 cannot encode. ``surrogatepass`` keeps the bytes, and the
+        # replacing decode below reads them as U+FFFD, which no name matches.
+        out.append(f"{quote}{text}{quote}".encode("utf-8", "surrogatepass"))
         cursor = right
     out.append(raw[cursor:])
     return b"".join(out).decode("utf-8", "replace")

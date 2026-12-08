@@ -126,7 +126,7 @@ def turn_had_policy_block(messages: Sequence[Mapping[str, object]], index: int) 
     Both quirks are the twin's, kept on purpose.
     """
     from kiro_crew.dashboard.chat_utils import HOST_DECLINE_CAUSE_META_KEY
-    from kiro_crew.dashboard.state_parts.injected_turns import REFUSAL_INBAND_RECOVERY_PREFIX
+    from kiro_crew.dashboard.state import REFUSAL_INBAND_RECOVERY_PREFIX
 
     blocked = False
     for i in range(min(index, len(messages) - 1), -1, -1):

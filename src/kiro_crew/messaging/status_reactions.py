@@ -87,7 +87,7 @@ def tool_to_phase(tool_name: str, tool_kind: str = "") -> str:
             return PHASE_BROWSING
     # An MCP tool arrives fully qualified (mcp__example-mcp__Bash), and the base
     # name is what the classification knows.
-    base = tool_name.split("__")[-1] if "__" in tool_name else tool_name
+    base = tool_name.split("__")[-1]
     if base in _CODING_TOOLS:
         return PHASE_CODING
     if base in _WEB_TOOLS:

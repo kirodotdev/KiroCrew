@@ -42,6 +42,7 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew.config import integration_sections
 from kiro_crew.config import sections as S
 
 DOC = Path(__file__).parent.parent / "src" / "kiro_crew" / "docs" / "configuration.md"
@@ -77,6 +78,7 @@ SECTION_CLASS: dict[str, str] = {
     "tunnel": "TunnelConfig",
     "heartbeat": "HeartbeatConfig",
     "monitoring": "MonitoringConfig",
+    "app_updates": "AppUpdatesConfig",
 }
 
 #: ``| `sec.key` | … | `default` |`` — the shape every per-section table row uses.
@@ -94,7 +96,7 @@ def doc_text() -> str:
 
 def _field_defaults(cls_name: str) -> dict[str, object]:
     """``{field name: default}`` for one config dataclass, factories resolved."""
-    cls = getattr(S, cls_name)
+    cls = getattr(S, cls_name, None) or getattr(integration_sections, cls_name)
     out: dict[str, object] = {}
     for field in dataclasses.fields(cls):
         if field.default is not dataclasses.MISSING:

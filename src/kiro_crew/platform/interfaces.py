@@ -1238,6 +1238,11 @@ BUILTIN_PROVISIONER_ID = "aws_ec2"
 # one import path: ``interfaces_runtime`` (runtime-service / frontend) and
 # ``interfaces_structural`` (install / structural, and the feature apps).
 from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-exported
+    DECISION_MODEL_FIRST,
+    DECISION_MODEL_HIDDEN,
+    DECISION_MODEL_LAST,
+    DECISION_MODEL_OFFERED,
+    DECISION_MODEL_UNAVAILABLE,
     PROVIDER_ACTION_LOGIN,
     AcceptanceCheckProvider,
     AudioChunk,
@@ -1246,6 +1251,11 @@ from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-expo
     CloudInstancePolicy,
     CloudInstancePolicyProvider,
     DashboardContributor,
+    DecisionCall,
+    DecisionModelEntry,
+    DecisionModelOffer,
+    DecisionModelRegistry,
+    DecisionRefused,
     FeedbackTrackerProvider,
     JailProvider,
     MobileConnectMethod,

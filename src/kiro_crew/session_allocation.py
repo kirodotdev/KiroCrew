@@ -59,6 +59,10 @@ else:
 
 ProviderFactory = Callable[..., LLMProvider]
 
+#: An eager start's announcement: the event it sets when it returns, its start
+#: priority, whether it is a resume prefetch, its reservation token and its task.
+SpeculativeStart = tuple[asyncio.Event, StartPriority, bool, object, "asyncio.Task[Any] | None"]
+
 
 @dataclass(frozen=True, slots=True)
 class AllocationConstants:
@@ -224,6 +228,10 @@ class SessionRegistryState:
     #: request held at the door waits on. Created by ``begin_ending``, removed
     #: with the fence (waiters hold their own reference to it).
     ending_lifted: dict[str, asyncio.Event] = field(default_factory=dict)
+    #: Per fenced key whose holder also refuses a person's send while it holds it, the
+    #: refusal code a send is answered with (``begin_ending(refuse_sends=)``). Removed
+    #: with the fence.
+    send_refusals: dict[str, str] = field(default_factory=dict)
     #: Reservation tokens past the cold start's SPAWN DOOR (the pre-spawn fence
     #: check in ``get_or_create``) -- or holding a warm-pool claim, a live process
     #: from the claim on -- and not yet through registration: the span in
@@ -236,14 +244,14 @@ class SessionRegistryState:
     spawning_reservations: set[object] = field(default_factory=set)
     #: Per key, the event a speculative (eager) allocation sets when it returns,
     #: registered or not, its start priority, whether it is a resume prefetch
-    #: (``speculative_resume``) and its reservation token. A real claim that
-    #: finds no live session but finds this waits for it and claims what it
-    #: registered, instead of cold-starting a second process for the key: when
-    #: of no higher priority, or when the start is a resume prefetch past its
-    #: spawn door (token in ``spawning_reservations``). Removed by its caller.
-    speculative_starts: dict[str, tuple[asyncio.Event, StartPriority, bool, object]] = field(
-        default_factory=dict
-    )
+    #: (``speculative_resume``), its reservation token and the task running it. A
+    #: real claim that finds no live session but finds this waits for it and
+    #: claims what it registered, instead of cold-starting a second process for
+    #: the key: when of no higher priority, or when the start is a resume prefetch
+    #: past its spawn door (token in ``spawning_reservations``). A FOREGROUND
+    #: claim's wait on a BACKGROUND prefetch is bounded, and ends by cancelling
+    #: that task (``joined_start``). Removed by its caller.
+    speculative_starts: dict[str, SpeculativeStart] = field(default_factory=dict)
     #: Per key, the reservation token and the agent of a cold start that has fixed
     #: its agent and not yet registered its session. Written only by that start
     #: (``_get_or_create_impl``), under the key the caller gave it, and removed when
@@ -403,6 +411,7 @@ from kiro_crew import _facade_mirror  # noqa: E402
 from kiro_crew.session_allocation_parts import companions as _sa_companions  # noqa: E402
 from kiro_crew.session_allocation_parts import eviction as _sa_eviction  # noqa: E402
 from kiro_crew.session_allocation_parts import get_or_create as _sa_get_or_create  # noqa: E402
+from kiro_crew.session_allocation_parts import joined_start as _sa_joined_start  # noqa: E402
 
 
 class SessionAllocationService:
@@ -617,7 +626,7 @@ class SessionAllocationService:
             )
         return "; ".join(reasons) if reasons else None
 
-    def begin_ending(self, key: str) -> None:
+    def begin_ending(self, key: str, *, refuse_sends: str = "") -> None:
         """Raise the per-key ending fence: nothing lands under *key* until ``end_ending``.
 
         The run that owned the key is being ended by a caller that holds its
@@ -642,9 +651,12 @@ class SessionAllocationService:
         consistent, and the caller must be able to raise the fence before its
         first await. One fence per key, owned by the run claim's taker; a
         second ``begin_ending`` on a fenced key adds the reservations it now
-        sees.
+        sees. With *refuse_sends* the fence also turns a person's send to the key
+        away, answered with that code (:meth:`send_refusal`), until it lifts.
         """
         folded = self._owner._fold_key(key)
+        if refuse_sends:
+            self.state.send_refusals[folded] = refuse_sends
         pending = set(self._allocation_reservations.get(folded, ()))
         self.state.ending_keys.setdefault(folded, set()).update(pending)
         self.state.invalidated_reservations.update(pending)
@@ -663,10 +675,15 @@ class SessionAllocationService:
         """
         folded = self._owner._fold_key(key)
         self.state.ending_keys.pop(folded, None)
+        self.state.send_refusals.pop(folded, None)
         self.state.refused_spawns.pop(folded, None)
         lifted = self.state.ending_lifted.pop(folded, None)
         if lifted is not None:
             lifted.set()
+
+    def send_refusal(self, key: str) -> str:
+        """The code a person's send to *key* is refused with while its fence holds it, or ``""``."""
+        return self.state.send_refusals.get(self._owner._fold_key(key), "")
 
     async def wait_for_ending_fence(self, key: str, deadline: float | None) -> float | None:
         """Hold the caller until *key*'s ending fence lifts, bounded; return the wait's deadline.
@@ -831,6 +848,7 @@ class SessionAllocationService:
     _get_session_agent = _sa_companions._get_session_agent
     _parent_runtime_kwargs = _sa_companions._parent_runtime_kwargs
     is_session_sharing_eligible = _sa_companions.is_session_sharing_eligible
+    session_sharing_refusal = _sa_companions.session_sharing_refusal
     _parent_aws_profile = _sa_companions._parent_aws_profile
     aws_profile_split_possible = _sa_companions.aws_profile_split_possible
     project_aws_profile = _sa_companions.project_aws_profile
@@ -858,6 +876,9 @@ class SessionAllocationService:
     get_or_create = _sa_get_or_create.get_or_create
     _remember_capability_failure = _sa_get_or_create._remember_capability_failure
     _get_or_create_impl = _sa_get_or_create._get_or_create_impl
+    # Waiting on an eager start a claim joined:
+    # ``kiro_crew.session_allocation_parts.joined_start``.
+    _wait_for_joined_start = _sa_joined_start._wait_for_joined_start
 
     async def open_task_session(
         self,
@@ -1050,13 +1071,13 @@ class SessionAllocationService:
             owner._ensure_cleanup_task()
         try:
             provider = (
-                # The step's own agent, so a fresh conversation (a pool worker's
-                # reuse) keeps it instead of falling back to the host's.
+                # Both pass the step's own agent, so the provider reads the agent its session was
+                # created with, not the shared runtime founder's, and a fresh conversation keeps it.
                 self._deps.session_provider_type()(
                     handle, runtime, session_key=key, agent=agent or "", **identity
                 )
                 if host_chosen
-                else self._deps.session_provider_type()(handle, runtime)
+                else self._deps.session_provider_type()(handle, runtime, agent=agent or "")
             )
             # A live reload re-sends exactly the policy this SID stated.
             setattr(provider, "kas_memory_mode", handle.kas_memory_mode)
@@ -1723,6 +1744,7 @@ _ALLOCATION_OWNERS: tuple[str, ...] = (
     "kiro_crew.session_allocation_parts.eviction",
     "kiro_crew.session_allocation_parts.pool_claim",
     "kiro_crew.session_allocation_parts.scratch_cwd",
+    "kiro_crew.session_allocation_parts.joined_start",
     "kiro_crew.session_allocation_parts.get_or_create",
 )
 #: Project names this module bound before the owners existed that only the owners read.

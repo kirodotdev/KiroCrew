@@ -242,15 +242,23 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         resolved_skill_file,
     )
     from kiro_crew.dashboard.handlers._shared_workspace import (  # noqa: F401
+        _SUBAGENT_PARENT_DEPTH,
+        _effective_key_slot_project,
+        _folder_of,
         _get_active_workspace,
         _get_lessons,
         _get_memory,
         _get_skills,
         _lesson_caller_slot_key,
         _resolve_active_project,
+        _root_chat_key,
+        _run_of_key,
         _slot_project,
+        _started_from,
+        _subagent_parent,
         active_project_dir,
         active_project_state,
+        install_hook_scope_projects,
         requesting_slot_project,
         session_folder_steering_dirs,
         session_project_for_spawn_gate,
@@ -283,6 +291,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.history import memory_mode_from_header_line  # noqa: F401
     from kiro_crew.hooks import FileTooLargeError  # noqa: F401
     from kiro_crew.hooks import safe_read_file_bytes_nolink  # noqa: F401
+    from kiro_crew.link_screen_memo import ancestor_link_memo  # noqa: F401
     from kiro_crew.loop_lock import LoopBoundLock  # noqa: F401
     from kiro_crew.messaging.link import is_channel_session_key  # noqa: F401
     from kiro_crew.messaging.privacy_mode import hydrate as _hydrate_conv_flags  # noqa: F401

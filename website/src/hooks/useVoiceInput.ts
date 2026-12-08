@@ -7,6 +7,7 @@ import { acquireMicStream, activeDeviceId, humanizeMicError, createLevelMeter, c
 import { beginTranscription, settleTranscription, subscribeTranscripts, failedCapture, discardFailedCapture, takeFailedCapture } from './voiceTranscriptInbox'
 import type { SttModelProgress } from '../lib/sttProviders'
 import { i18nT } from '../i18n/t'
+import type { TranscriptParts } from '../lib/dictationText'
 
 function pickMimeType(): string {
   if (typeof MediaRecorder === 'undefined') return ''
@@ -117,7 +118,7 @@ export interface KeptRecording {
 
 interface Opts {
   streaming?: boolean
-  onPartial?: (text: string, sessionId: string | null) => void
+  onPartial?: (text: string, sessionId: string | null, parts: TranscriptParts) => void
   /** Fired when streaming semantic endpointing judges the utterance complete. */
   onEndpoint?: () => void
   /** Streaming capture stopped; final corrections may still arrive while typing. */
@@ -154,7 +155,15 @@ interface Opts {
  *  started it. */
 export type TranscriptOrigin = 'batch' | 'stream'
 
-export function useVoiceInput(onText: (text: string, sessionId: string | null, origin: TranscriptOrigin) => void, opts: Opts = {}) {
+export interface TranscriptDelivery {
+  (text: string, sessionId: string | null, origin: 'stream', parts: TranscriptParts): void
+  (text: string, sessionId: string | null, origin: 'batch'): void
+}
+
+export function useVoiceInput(
+  onText: TranscriptDelivery,
+  opts: Opts = {},
+) {
   const [recording, setRecording] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
   // The slot that owns the current voice session — set when a recording
@@ -261,11 +270,17 @@ export function useVoiceInput(onText: (text: string, sessionId: string | null, o
   const streamEnabled = !!opts.streaming && streamingSupported
   const optsPartial = opts.onPartial
   const streamOnPartial = useCallback(
-    (text: string) => { setPartial(text); optsPartial?.(text, streamSessionRef.current) },
+    (text: string, parts: TranscriptParts) => {
+      setPartial(text)
+      optsPartial?.(text, streamSessionRef.current, parts)
+    },
     [optsPartial],
   )
   const streamOnFinal = useCallback(
-    (text: string) => { setPartial(''); if (text) onText(text, streamSessionRef.current, 'stream') },
+    (text: string, parts: TranscriptParts) => {
+      setPartial('')
+      if (text) onText(text, streamSessionRef.current, 'stream', parts)
+    },
     [onText],
   )
   const optsEndpoint = opts.onEndpoint

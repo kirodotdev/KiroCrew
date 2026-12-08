@@ -632,15 +632,22 @@ def _settle_collected_on_slot(slot: Any, ids: set[str], subagents: Any = None) -
     other queued completion still plays as a turn: a duplicate at worst, never a
     loss.
     """
+    from kiro_crew.dashboard import stop_report_hold
+
     wanted = set(ids)
     owed: list[Any] = []
-    for item in list(slot._queue):
+    # A completion a person's Stop set aside (``stop_report_hold``) counts as queued.
+    held = list(getattr(slot, "_held_reports", None) or [])
+    for item in list(slot._queue) + held:
         meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
         card = meta.get(SUBAGENT_COMPLETION_META_KEY) if meta else None
         aid = card.get("agentId") if isinstance(card, dict) and card.get("kind") == "single" else ""
         if item.get("kind") != SUBAGENT_COMPLETION_KIND or aid not in wanted:
             continue
-        if slot.queue_remove_by_id(str(item.get("id") or "")) is None:
+        queue_id = str(item.get("id") or "")
+        if slot.queue_remove_by_id(queue_id) is None and not (
+            item in held and stop_report_hold.remove(slot, queue_id)
+        ):
             continue
         wanted.discard(aid)
         try:
@@ -871,6 +878,10 @@ async def _retry_failed_run(
             # And on the same backend: a retry on the default harness would be a
             # different experiment, and a quiet one.
             backend=getattr(old, "backend", None),
+            # And under the same guarantees: a required run (``require``) retried
+            # without them would start unchecked and could take a failover hop.
+            # The retry's cold start re-checks the harness (``required_harness``).
+            **({"require": list(old.require)} if getattr(old, "require", ()) else {}),
             approval_mode=old.approval_mode or None,
             silent=old.silent,
             # A retry must see the SAME context scope as the run it replaces —

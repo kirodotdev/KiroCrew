@@ -101,7 +101,9 @@ export function ComputerUseSetupStatus({
     ) : (
       <>{body}</>
     )
-  if (setupQ.isError) {
+  // A failed re-read while a document is held keeps the card (notice below); only a
+  // read that never answered is an error page.
+  if (setupQ.isError && !doc) {
     if (part === 'details') return null
     return wrap(
       <div className="flex flex-wrap items-center gap-3">
@@ -130,9 +132,20 @@ export function ComputerUseSetupStatus({
         ? 'pages.settings.computerUseSetup.continue_setup'
         : null
   const canRestart = doc.driver.installed && doc.driver.kind === 'upstream' && doc.state !== 'disabled'
+  // Run check exercises the upstream driver; the native driver has no such check.
+  const canVerify = (readiness === 'ready' || doc.problem?.code === 'verify_failed') && doc.driver.kind === 'upstream'
+  // The rows are the last ones read. The More card (`details`) shows no notice: the
+  // summary beside it carries it. Hand-off follows `handoff`, as for every notice here.
+  const rereadFailed = setupQ.isError && summary ? (
+    <div className="mb-2 flex flex-wrap items-center gap-3" data-testid="cu-status-reread-error">
+      <ErrorNotice className="flex-1 min-w-[16rem]" askAgent={handoff} message={i18nT('pages.sessionsTab.could_not_refresh')} />
+      <Btn onClick={() => setupQ.refetch()}>{i18nT('pages.settings.computerUseSetup.check_again')}</Btn>
+    </div>
+  ) : null
 
   return wrap(
         <div data-testid="cu-setup-status" data-state={doc.state} data-part={part}>
+          {rereadFailed}
           {summary && (
             <>
           <Row label={i18nT('pages.settings.computerUseSetup.row_status')}>
@@ -221,18 +234,21 @@ export function ComputerUseSetupStatus({
           )}
               <div className="flex flex-wrap items-center gap-2 pt-2">
             {canRestart && (
-              <Btn onClick={() => actionMut.mutate('restart_driver')} disabled={actionMut.isPending} busy={actionMut.isPending && actionMut.variables === 'restart_driver'}>
-                {i18nT('pages.settings.computerUseSetup.restart_action')}
-              </Btn>
+              <span className="inline-flex items-center gap-1.5">
+                <Btn onClick={() => actionMut.mutate('restart_driver')} disabled={actionMut.isPending} busy={actionMut.isPending && actionMut.variables === 'restart_driver'}>
+                  {i18nT('pages.settings.computerUseSetup.restart_action')}
+                </Btn>
+                {/* A row holds at most two controls: beside Run check, the hint is a line under the row. */}
+                {!canVerify && <span data-testid="cu-restart-hint" className="inline-flex"><InfoTip text={i18nT('pages.settings.computerUseSetup.restart_hint')} /></span>}
+              </span>
             )}
-            {/* Run check exercises the upstream driver; the native driver has no such check. */}
-            {(readiness === 'ready' || doc.problem?.code === 'verify_failed') && doc.driver.kind === 'upstream' && (
+            {canVerify && (
               <Btn onClick={() => actionMut.mutate('verify')} disabled={actionMut.isPending} busy={actionMut.isPending && actionMut.variables === 'verify'}>
                 {i18nT('pages.settings.computerUseSetup.verify_action')}
               </Btn>
             )}
               </div>
-              {canRestart && (
+              {canRestart && canVerify && (
                 <p className="m-0 pt-1 text-[12px] text-muted" data-testid="cu-restart-hint">{i18nT('pages.settings.computerUseSetup.restart_hint')}</p>
               )}
               {/* Restart driver and Run check are this instance's mutation, so its failure shows here. */}

@@ -255,6 +255,13 @@ class HistoryConsolidator:
         # first turn that reaches a provider releases it, once, through
         # :meth:`_release_environment_backoff`.
         self._env_backoff_pending = True
+        # Monotonic deadline of the process-wide wait a refused start of the shared
+        # consolidation session begins (see _call_llm), one base backoff window
+        # long. An answered turn and a Summarize now press end it at once. The lock
+        # makes the passes queued behind a refused start see the wait it began.
+        self._shared_session_wait_secs = _CONSOLIDATION_BACKOFF_BASE_SECS
+        self._shared_session_wait_until = 0.0
+        self._shared_session_lock = asyncio.Lock()
         # Transcript files whose rows are being counted off the loop, keyed by
         # file name like _busy so alias spellings of one transcript share one
         # claim. See _claim_count and _release_count.

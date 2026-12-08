@@ -142,7 +142,7 @@ def mate_lists_sessions(agent: Any) -> bool:
     """Whether Bot *agent*'s sessions stay in the person's lists, by the live config.
 
     On for every Bot while ``dashboard.show_bot_sessions_in_list`` is on; otherwise
-    the Bot's own ``show_sessions_in_list``, which the loader reads as on when the
+    the Bot's own ``show_sessions_in_list``, which the loader reads as off when the
     Bot's config leaves it unset. Off when no live config or Bot record is read, or
     the value is not a real bool. No I/O.
     """
@@ -591,6 +591,16 @@ def slot_is_crew_mode_root(slot: Any) -> bool:
     """
     row = _live_row(slot)
     return _row_is_root(row) and not _live_creator_of(row)
+
+
+def slot_is_mate_thread(slot: Any) -> bool:
+    """Whether live slot *slot* is a Bot's own thread, by its slot ``mode`` alone.
+
+    The rule :func:`_row_is_mate_root` applies to a row (app and remote rows left
+    out), read off the slot itself: unlike :func:`known_mate_roots` it needs no
+    slot-frame walk, so it holds from the first read after a restart.
+    """
+    return _row_is_mate_root(_live_row(slot))
 
 
 def in_crew_tree(row: Mapping[str, Any] | None) -> bool:

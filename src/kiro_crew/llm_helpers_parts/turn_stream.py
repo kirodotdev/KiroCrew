@@ -65,6 +65,7 @@ from kiro_crew.llm_helpers_parts.tool_approval import ToolApprovalPolicy, _resol
 from kiro_crew.llm_helpers_parts.turn_results import parse_llm_json
 from kiro_crew.llm_helpers_parts.turn_usage import (
     _TURN_BILLED_ATTR,
+    _TURN_BILLED_SO_FAR_ATTR,
     _attempt_usage,
     _billing_stats,
     _sum_usage,
@@ -190,6 +191,10 @@ async def stream_and_collect(
     undelivered_watch_key: str = "",
     on_event: Callable[[LLMEvent], Awaitable[None]] | None = None,
     spec_hooks: Any = None,
+    also_agent: str = "",
+    turn_floor: Callable[[LLMEvent], Awaitable[tuple[str, str] | None]] | None = None,
+    turn_withdrawal: Callable[[], tuple[str, str] | None] | None = None,
+    refused_text: str = "",
 ) -> str:
     """Stream a message through an LLM provider and collect the full response.
 
@@ -312,6 +317,19 @@ async def stream_and_collect(
             first on each permission request and refuse it on a block. The
             Hooks page's informational tool-call fire is unchanged. The caller
             fires the prompt and Stop events itself.
+        also_agent: A second name the hook gate judges each call under, beside
+            *agent*, the stricter verdict holding (``_resolve_permission``). Empty
+            (default) judges under *agent* alone.
+        turn_floor: The turn's own refusals, asked of every permission request
+            before any other check (``_resolve_permission``): a ``(reason,
+            mechanism)`` refuses the call. ``None`` (default) asks nothing.
+        turn_withdrawal: The turn's own authorization ending before an approval
+            without a person is sent (``_resolve_permission``): a ``(reason,
+            mechanism)`` refuses the call. ``None`` (default) withdraws nothing.
+        refused_text: What a refusal hop cut, with nothing answered after it, in an
+            earlier prompt of the same turn that this call continues (cron's post-token
+            resume). Put back when this prompt ends ``refusal`` with no text, as one
+            prompt would. Empty (default) carries nothing.
 
     Returns:
         The complete response text.
@@ -354,6 +372,11 @@ async def stream_and_collect(
     timed_out_sent = 0
     continued_text = ""
     continuation = ""
+    # What a refusal hop in an earlier prompt of this turn (a timed-out one, or the one
+    # *refused_text* comes from) cut with no answer after it yet: the continuation is
+    # the same turn, so a reply that then ends ``refusal`` with no text keeps the
+    # provider's words, as one prompt would.
+    refused_kept = refused_text
     # One prompt's text and its held opening: reset at the top of each pass below,
     # bound here so ``settle_echo_hold`` can rebind them.
     result_text = ""
@@ -373,7 +396,7 @@ async def stream_and_collect(
         result_text = ""
         # A refusal hop's cut in this prompt's text. What it cut still streamed, so
         # a guard below that replays only an attempt with no text counts it.
-        refusal = RefusalHopText()
+        refusal = RefusalHopText(kept=refused_kept)
         # The prompt's first text, held while it could still be the backend's
         # alternation placeholder (``messaging.alternation_echo``): the model
         # repeats it at the start of a turn after one that ended on a tool result.
@@ -467,6 +490,9 @@ async def stream_and_collect(
                             agent=agent,
                             app=app,
                             app_run=app_run,
+                            also_agent=also_agent,
+                            turn_floor=turn_floor,
+                            turn_withdrawal=turn_withdrawal,
                             on_decision=lambda outcome, mech, why: _decision.append(
                                 (outcome, mech, why)
                             ),
@@ -524,10 +550,14 @@ async def stream_and_collect(
                         tool_kind=event.tool_kind,
                         outcome="auto_approved",
                     )
+                    # The turn's own session names the caller, so a bot- or
+                    # folder-scoped hook is judged for this turn (a cron job's
+                    # turn gets no other PreToolUse fire).
                     await fire_tool_hooks(
                         get_global_hook_store(),
                         event.title,
                         event.tool_input,
+                        session_key=session_key or None,
                         raw_tool_params=getattr(event, "raw_tool_params", None),
                     )
                 elif event.kind == EVENT_STEER_CONSUMED:
@@ -567,6 +597,7 @@ async def stream_and_collect(
             settle_echo_hold()
             if continuing:
                 continued_text = _join_continued(continued_text, result_text)
+                refused_kept = refusal.kept
                 continue
             # kiro-cli's [STEERING steer-…] ack is protocol, not the answer.
             from kiro_crew.messaging.driver import strip_steering_markers
@@ -781,13 +812,18 @@ async def stream_and_collect(
             #
             # Billing is folded in on EVERY attempt, including the ones abandoned by a
             # retry: an attempt whose metering frame landed before the error was billed,
-            # and the retry replaces the stats object that carried it. The total is
-            # published on the attempt that is terminal -- the same `not retrying`
-            # condition the callbacks below use -- so one logical turn publishes once,
-            # whether it returns or raises.
+            # and the retry replaces the stats object that carried it. The sum so far is
+            # published as every attempt ends, for a reader during the turn
+            # (`turn_usage_so_far`). The total is published on the attempt that is
+            # terminal -- the same `not retrying` condition the callbacks below use -- so
+            # one logical turn publishes it once, whether it returns or raises.
             turn_billed = _sum_usage(
                 turn_billed, _attempt_usage(provider, since=attempt_stats_before)
             )
+            try:
+                setattr(provider, _TURN_BILLED_SO_FAR_ATTR, (_billing_stats(provider), turn_billed))
+            except Exception:
+                logger.debug("publishing the turn's usage so far failed", exc_info=True)
             if not retrying and not continuing:
                 try:
                     setattr(

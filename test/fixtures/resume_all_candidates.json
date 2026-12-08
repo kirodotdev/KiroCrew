@@ -68,7 +68,7 @@
         {
           "key": "reserved",
           "facts": {"transcript": "interrupted", "reserved": true},
-          "row": {"mode": "", "surface": "", "running": false, "interrupted": true, "interrupted_stale": false, "subagents_running": false, "executor": "local"}
+          "row": {"mode": "", "surface": "", "running": true, "interrupted": false, "interrupted_stale": false, "subagents_running": false, "executor": "local"}
         },
         {
           "key": "channel-turn",
@@ -106,7 +106,7 @@
           "row": {"mode": "orchestrator", "surface": "orchestrator", "running": false, "interrupted": true, "interrupted_stale": false, "subagents_running": false, "executor": "local"}
         }
       ],
-      "expected": ["cut-short", "start-failed", "reserved", "autopilot"]
+      "expected": ["cut-short", "start-failed", "autopilot"]
     },
     {
       "name": "a listed Crew Mode root keeps its workers out of the count",

@@ -79,6 +79,13 @@ async def api_chat_slot_work_item_get(request: web.Request) -> web.Response:
     return await remote_work_item.api_chat_slot_work_item_get(request)
 
 
+async def api_chat_slot_pinned_memory(request: web.Request) -> web.Response:
+    """The side panel's pinned-memory read, imported on first use, never at boot."""
+    from kiro_crew.dashboard.handlers import pinned_memory_panel
+
+    return await pinned_memory_panel.api_chat_slot_pinned_memory(request)
+
+
 async def api_chat_work_items_pull(request: web.Request) -> web.Response:
     """Remote dispatch's batch read for one hub conductor, imported on first use."""
     from kiro_crew.dashboard.handlers import remote_work_items_pull
@@ -158,6 +165,8 @@ def register(app: web.Application) -> None:
     )
     # Remote dispatch (Feature Preview): a hub reads and steers the work item this
     # crew's slot was born bound to. 404 with the preview off.
+    # The side panel's Pinned memory item: this chat's pins, whole; writes nothing.
+    app.router.add_get("/api/chat/slots/{slot}/pinned-memory", api_chat_slot_pinned_memory)
     app.router.add_get("/api/chat/slots/{slot}/work-item", api_chat_slot_work_item_get)
     app.router.add_patch("/api/chat/slots/{slot}/work-item", api_chat_slot_work_item_patch)
     # The same read for every item one hub conductor holds here, in one call.
@@ -211,6 +220,7 @@ def register(app: web.Application) -> None:
 
     # Optimizer
     app.router.add_post("/api/optimizer/optimize", handlers.handle_optimize)
+    app.router.add_get("/api/optimizer/instructions", handlers.handle_optimizer_instructions)
     app.router.add_post("/api/chat/slots/{slot}/model", chat.api_chat_slot_model)
     app.router.add_get("/api/chat/slots/{slot}/autocompact", chat.api_chat_slot_autocompact)
     app.router.add_post("/api/chat/slots/{slot}/autocompact", chat.api_chat_slot_autocompact)
@@ -226,6 +236,7 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/chat/slots/{slot}/steering", api_chat_slot_steering)
     app.router.add_post("/api/chat/slots/{slot}/ultracode", chat.api_chat_slot_ultracode)
     app.router.add_post("/api/chat/slots/{slot}/fast", chat.api_chat_slot_fast_mode)
+    app.router.add_post("/api/chat/slots/{slot}/auto-mode", chat.api_chat_slot_auto_mode)
     app.router.add_post("/api/chat/slots/{slot}/approve-for-me", chat.api_chat_slot_approve_for_me)
     app.router.add_put("/api/chat/slots/{slot}/steering", api_chat_slot_steering_switch)
     app.router.add_post("/api/chat/slots/{slot}/workspace", chat.api_chat_slot_workspace)

@@ -613,6 +613,22 @@ class TestTheKitFollowsTheClientsMount:
         assert client._member_dispatch_mounted is False
         assert not _has_kit(client._session_agent_spec)
 
+    @BACKENDS
+    def test_a_zero_tool_worker_spec_mounts_nothing_and_keeps_no_kit(self, composer, backend):
+        """The kit adds grants and a prompt, never a tool, so a worker whose spec
+        declares ``"tools": []`` stays tool-less: no session control, and its spec
+        projected again with no kit."""
+        from kiro_crew.config import paths
+
+        compose, _settings = composer
+        spec = {**BASE, "tools": [], "allowedTools": []}
+        name = mate_worker.MATE_WORKER_AGENT
+        (paths.mate_agents_dir() / f"{name}.json").write_text(json.dumps(spec), encoding="utf-8")
+        client = compose(backend)
+        assert client.spec_zero_tools is True
+        assert client._member_dispatch_mounted is False
+        assert not _has_kit(client._session_agent_spec)
+
     def test_a_narrowed_dashboard_server_on_pi_is_projected_again_without_the_kit(self, composer):
         """pi has no per-tool deny, so its client withholds a dashboard server with a
         tool switched off: a withhold only the composition makes, after the start's

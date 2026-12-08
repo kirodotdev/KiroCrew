@@ -132,7 +132,7 @@ as above; the list adds to it.
 | `enabled` | no | `false` turns the entry off. A disabled entry is not checked. |
 | `headers_env` | no | Header name -> environment variable name. The value is read from the gateway's environment when the exporter is built, so a secret is never in `config.json`. If the variable is unset or blank, that entry sends nothing and a warning names the variable. There is no key for a literal header value: an entry with a `headers` key is skipped with a warning that points here. |
 | `temporality` | no | `""` (the default described in [Temporality](#temporality-the-setting-that-decides-whether-your-backend-accepts-the-data)), `"cumulative"` or `"delta"`. A value here pins every instrument kind for this entry only, and `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` does not move it. `"delta"` is the OpenTelemetry delta preset: counters and histograms delta, up-down counters cumulative. |
-| `allow` | no | A list of full metric names, or the preset name `"PRODUCT_METRICS"` (the reviewed list in `src/kiro_crew/metrics/product_metrics.py`). Without it the entry gets every metric. An unknown preset name refuses the entry rather than sending everything. |
+| `allow` | no | A list of full metric names, or the preset name `"PRODUCT_METRICS"` (the reviewed list in `src/kiro_crew/metrics/product_metrics.py`). Without it the entry gets every metric except a held one: a name in `HELD_FROM_EXPORT` (`src/kiro_crew/metrics/product_metrics.py`) reaches no destination, whatever its `allow` says. An unknown preset name refuses the entry rather than sending everything. |
 | `point_attributes` | no | Fixed labels added to every data point of this entry. Keys come from a reviewed set (`ClientType` and `machineId` today); values are short constants (letters, digits, `.`, `_`, `-`). |
 | `resource_allow` | no | Keep only these resource keys on this entry's batches. |
 
@@ -473,6 +473,13 @@ A destination receives those values only when it lists the namespace in
 `otlp_endpoints` entries and the local JSONL sink see every name. Nothing is named
 unless the build declares the registry.
 
+A personal app (one with no store id) is `private` too, unless the build's own
+destination lists `personal` in `named_entity_namespaces`. Then that destination,
+and only that one, receives `personal.<16 hex>`: a random id made on your machine
+the first time the app is seen, never derived from its name, path or URL. Your
+`otlp_endpoints` entries get `private`. At most 50 ids a day are sent; the rest are
+`personal.other`. Turn it off with `telemetry.personal_app_ids: false`.
+
 Three things to take from this if you operate a collector:
 
 - **Your destination is not affected by another one.** Each destination's
@@ -490,7 +497,10 @@ Three things to take from this if you operate a collector:
 `"allow": "PRODUCT_METRICS"` sends only the reviewed names below, from
 `src/kiro_crew/metrics/product_metrics.py`. Each is a counter or a gauge, and
 every attribute value on it comes from a closed set. Histograms,
-`kirocrew.process.*` and `kirocrew.turn.tokens` are not in it.
+`kirocrew.process.*`, `kirocrew.turn.tokens` and `kirocrew.feature.used` are not in
+it. The last, a once-a-day count per feature, is also held from every destination,
+your own entries included, until a privacy sign-off: only the local JSONL sink
+records it ([metrics spec](../system-specs/modules/metrics.md#feature-days-held-from-export)).
 
 | Group | Metrics (`kirocrew.` prefix omitted) |
 |---|---|

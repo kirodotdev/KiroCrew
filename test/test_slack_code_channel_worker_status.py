@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 import test_slack_code_channel_workspace as _ws
+from code_channel_tree_helpers import channel_tree
 from slack_code_channels_helpers import store_channel_binding
 
 from kiro_crew.slack.code_channels import binding as cc_binding
@@ -123,8 +124,8 @@ def test_turning_code_channels_off_mid_run_clears_the_worker_status(
 
 def _channel_worktree(h, dash) -> str:
     record = h.svc._store.get("T1", "C1")
-    assert record is not None and record.worktree
-    return record.worktree
+    assert record is not None
+    return str(channel_tree(record))
 
 
 def test_an_unfiled_worker_on_the_worktree_is_watched(tmp_path, repo, audits, monkeypatch, slack):

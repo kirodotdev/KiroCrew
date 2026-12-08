@@ -468,7 +468,8 @@ describe("first-download installer design contract", () => {
   it("cross-fades native pages without stalling extraction and enforces an install-time ceiling", () => {
     const assistedInstallerTemplate = fs.readFileSync(ASSISTED_INSTALLER_TEMPLATE, "utf8");
     assert.doesNotMatch(installer, /Page custom/);
-    assert.doesNotMatch(installer, /NSD_(?:Create|Kill)Timer|Sleep\s+\d+/);
+    // The one Sleep is the uninstall retry; the "deletes the app executable" test pins where it sits.
+    assert.deepEqual(installer.match(/NSD_(?:Create|Kill)Timer|Sleep\s+\d+/g), ["Sleep 500"]);
     assert.match(installer, /KIRO_SPI_GETCLIENTAREAANIMATION/);
     assert.match(installer, /SystemParametersInfoW/);
     assert.match(installer, /AnimateWindow\(p \$HWNDPARENT, i \$\{KIRO_FADE_IN_MS\}, i \$0/);
@@ -596,6 +597,24 @@ describe("first-download installer design contract", () => {
     }
   });
 
+  it("deletes the app executable with retries before the uninstall's single delete pass", () => {
+    // customUnInstall is inserted before the template's one RMDir /r $INSTDIR,
+    // so the retried delete of the executable runs first. A
+    // customUnInstallSection would add a components page to every interactive
+    // uninstall (installer.nsi inserts MUI_UNPAGE_COMPONENTS for it).
+    const uninstaller = fs.readFileSync(UNINSTALLER_TEMPLATE, "utf8");
+    const hook = uninstaller.search(/^\s*!insertmacro customUnInstall\r?$/m);
+    const removal = uninstaller.search(/^\s*RMDir \/r \$INSTDIR\r?$/m);
+    assert.ok(hook > 0 && removal > hook, "customUnInstall must run before RMDir /r $INSTDIR");
+    assert.doesNotMatch(installer, /customUnInstallSection/);
+
+    const unInstall = normalizedNsisBlock(installer, /!macro customUnInstall\r?\n[\s\S]*?!macroend/);
+    assert.match(
+      unInstall,
+      /^!macro customUnInstall\n\$\{ifNot\} \$\{isUpdated\}\n[\s\S]*\$\{For\} \$R0 1 20\nDelete "\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}"\n\$\{IfNot\} \$\{FileExists\} "\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}"\n\$\{ExitFor\}\n\$\{EndIf\}\nSleep 500\n\$\{Next\}\n\$\{endIf\}\n!macroend$/
+    );
+  });
+
   it("discloses the external Kiro CLI prerequisite before first launch", () => {
     // A fresh install launches the app from the native finish page. The default
     // backend needs Kiro CLI, but the desktop bundle deliberately does not
@@ -721,7 +740,11 @@ describe("first-download installer design contract", () => {
     assert.match(buildScript, /DLLs\/_tkinter\.pyd DLLs\/tcl\*\.dll DLLs\/tk\*\.dll/);
     assert.match(
       buildScript,
-      /precompile_windows\.py" \\\r?\n\s*--root "\$out" --module kiro_crew\.cli_server/
+      /precompile_windows\.py" \\\r?\n\s*--root "\$out" --module kiro_crew\.cli_server --module kiro_crew\.mcp_gateway\.stub\r?$/m
+    );
+    assert.match(
+      buildWorkflow,
+      /precompile_windows\.py --root \$out --module kiro_crew\.cli_server --module kiro_crew\.mcp_gateway\.stub\r?$/m
     );
   });
 
@@ -839,7 +862,8 @@ describe("first-download installer design contract", () => {
       installer,
       /Function KiroAbortPre[\s\S]*?\$KiroVisibleUpdate == 1[\s\S]*?Abort[\s\S]*?FunctionEnd[\s\S]*?!define MUI_PAGE_FUNCTION_ABORTWARNING KiroAbortPre/
     );
-    assert.doesNotMatch(installer, /NSD_(?:Create|Kill)Timer|Sleep\s+\d+/);
+    // The one Sleep is the uninstall retry; the "deletes the app executable" test pins where it sits.
+    assert.deepEqual(installer.match(/NSD_(?:Create|Kill)Timer|Sleep\s+\d+/g), ["Sleep 500"]);
   });
 
   it("never relocates the install root on an update", () => {
@@ -1183,15 +1207,45 @@ describe("first-download installer design contract", () => {
     assert.match(atomic, /^CreateDirectory "\$PLUGINSDIR\\old-install\$R0\\\$R2"$/m);
     assert.match(atomic, /^Rename "\$INSTDIR\$R0\\\$R2" "\$PLUGINSDIR\\old-install\$R0\\\$R2"$/m);
 
-    // The walk deletes only a .pyc inside __pycache__, and only one over a limit.
+    // The walk deletes only a .pyc inside __pycache__ or a file of the bundled
+    // engine's Node distribution other than node.exe and the LICENSE beside it,
+    // and only one over a limit.
     const clear = code.match(/Function KiroClearUnmovableFiles\n[\s\S]*?FunctionEnd/)[0];
     assert.match(clear, /\$\{If\} \$R3 > \$\{KIRO_MAX_MOVE_DIR\}\nStrCpy \$R5 1/);
     assert.match(clear, /StrCpy \$R4 \$R0 "" -12\n\$\{If\} \$R4 == "\\__pycache__"/);
-    const deletes = [...clear.matchAll(/^Delete .*$/gm)];
-    assert.equal(deletes.length, 1);
+    // $R6: the segment right after \resources\backend-dist\kas\<version> is node.
+    assert.match(clear, /^Push \$R6$[\s\S]*^Pop \$R6\nPop \$R5$/m);
     assert.match(
       clear,
-      /\$\{If\} \$R3 > \$\{KIRO_MAX_MOVE_PATH\}\n\$\{OrIf\} \$R5 == 1\nStrCpy \$R3 \$R2 "" -4\n\$\{If\} \$R4 == 1\n\$\{AndIf\} \$R3 == "\.pyc"\nDelete "\$KiroWalkRoot\$R0\\\$R2"\n\$\{EndIf\}/
+      /StrCpy \$R6 0\nStrCpy \$R3 \$R0 28\n\$\{If\} \$R3 == "\\resources\\backend-dist\\kas\\"\nStrCpy \$R3 27\n\$\{Do\}\nIntOp \$R3 \$R3 \+ 1\nStrCpy \$R2 "\$R0\\" 1 \$R3\n\$\{LoopUntil\} \$R2 == "\\"\nStrCpy \$R2 "\$R0\\" 6 \$R3\n\$\{If\} \$R2 == "\\node\\"\nStrCpy \$R6 1\n\$\{EndIf\}\n\$\{EndIf\}/
+    );
+    // The same scan in JS (StrCpy past the end yields ""; LogicLib == ignores
+    // case): only the node directory and what is below it are flagged.
+    const kasPrefix = "\\resources\\backend-dist\\kas\\";
+    assert.equal(kasPrefix.length, 28);
+    const nodeFlag = dir => {
+      if (dir.slice(0, 28).toLowerCase() !== kasPrefix) return 0;
+      const padded = `${dir}\\`;
+      let at = 27;
+      do at += 1; while (padded.substr(at, 1) !== "\\");
+      return padded.substr(at, 6).toLowerCase() === "\\node\\" ? 1 : 0;
+    };
+    const kasDir = `${kasPrefix}0.66.117-node22.23.4`;
+    assert.equal(nodeFlag(`${kasDir}\\node`), 1);
+    assert.equal(nodeFlag(`${kasDir}\\NODE\\node-v22.23.4-win-x64\\node_modules\\npm\\lib`), 1);
+    assert.equal(nodeFlag(kasDir), 0);
+    assert.equal(nodeFlag(`${kasDir}\\nodes`), 0);
+    assert.equal(nodeFlag(`${kasDir}\\bundle`), 0);
+    assert.equal(nodeFlag(`${kasDir}\\bundle\\node`), 0);
+    assert.equal(nodeFlag(`${kasPrefix}node`), 0);
+    assert.equal(nodeFlag(`${kasPrefix}node\\node`), 1);
+    assert.equal(nodeFlag("\\resources\\backend-dist\\kirocrew-backend\\Lib\\node"), 0);
+    assert.equal(nodeFlag(""), 0);
+    const deletes = [...clear.matchAll(/^Delete .*$/gm)];
+    assert.equal(deletes.length, 2);
+    assert.match(
+      clear,
+      /\$\{If\} \$R3 > \$\{KIRO_MAX_MOVE_PATH\}\n\$\{OrIf\} \$R5 == 1\nStrCpy \$R3 \$R2 "" -4\n\$\{If\} \$R4 == 1\n\$\{AndIf\} \$R3 == "\.pyc"\nDelete "\$KiroWalkRoot\$R0\\\$R2"\n\$\{EndIf\}\n\$\{If\} \$R6 == 1\n\$\{AndIf\} \$R2 != "node\.exe"\n\$\{IfNot\} \$\{FileExists\} "\$KiroWalkRoot\$R0\\node\.exe"\n\$\{OrIf\} \$R2 != "LICENSE"\nDelete "\$KiroWalkRoot\$R0\\\$R2"\n\$\{EndIf\}\n\$\{EndIf\}\n\$\{If\} \$\{FileExists\} "\$KiroWalkRoot\$R0\\\$R2"/
     );
     // A root is walked only when it holds this app's executable.
     const root = code.match(/Function KiroClearUnmovableRoot\n[\s\S]*?FunctionEnd/)[0];
@@ -1313,6 +1367,17 @@ describe("first-download installer design contract", () => {
       runtimeScript.indexOf("check_windows_path_budget.py") <
         runtimeScript.indexOf('Invoke-SilentReinstall "Re-install with nothing running"')
     );
+  });
+
+  it("names what ran from the install tree and what is still held when the uninstall leaves residue", () => {
+    const snapshot = runtimeScript.indexOf("$runningAtUninstall = @(Get-InstallTreeProcesses)");
+    const uninstall = runtimeScript.indexOf("$uninstallProcess = Start-Process");
+    assert.ok(snapshot >= 0, "the script snapshots the install tree's processes");
+    assert.ok(uninstall >= 0, "the script starts the uninstaller");
+    assert.ok(snapshot < uninstall, "the snapshot is taken before the uninstall starts");
+    assert.ok(runtimeScript.includes("running from the install tree when the uninstall started"));
+    assert.ok(runtimeScript.includes("deletable now: "));
+    assert.ok(runtimeScript.includes("still held: "));
   });
 
   it("reuses the shipped logo and opening-animation ghost artwork", () => {

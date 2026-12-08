@@ -204,17 +204,28 @@ def test_the_routes_that_serve_an_app_credential() -> None:
     """The whole list, so a route joins it only by a change to this test."""
     assert crew_api_auth.APP_SERVED_ROUTES == {
         MODELS,
+        ("POST", "/v1/responses"),
+        ("GET", "/v1/responses/{response_id}"),
+        ("GET", "/v1/responses/{response_id}/input_items"),
         ("GET", "/v1/crew/grant"),
         ("GET", "/v1/crew/bots"),
+        ("GET", "/v1/crew/bots/{bot_id}/goals"),
+        ("GET", "/v1/crew/bots/{bot_id}/reports"),
+        ("GET", "/v1/crew/chats"),
         ("GET", "/v1/crew/capabilities"),
         ("GET", "/v1/crew/info"),
+        ("GET", "/v1/crew/artifacts"),
+        ("POST", "/v1/crew/artifacts"),
+        ("GET", "/v1/crew/artifacts/{artifact_id}"),
+        ("PATCH", "/v1/crew/artifacts/{artifact_id}"),
+        ("DELETE", "/v1/crew/artifacts/{artifact_id}"),
+        ("GET", "/v1/crew/artifacts/{artifact_id}/versions"),
+        ("GET", "/v1/crew/artifacts/{artifact_id}/comments"),
+        ("POST", "/v1/crew/artifacts/{artifact_id}/comments"),
     }
     for key in crew_api_auth.APP_SERVED_ROUTES:
         assert ROUTES[key].api_tier == PUBLIC and not ROUTES[key].entitlements
     assert crew_api_auth.app_owner_only_routes() == {
-        "/v1/responses",
-        "/v1/responses/{response_id}",
-        "/v1/responses/{response_id}/input_items",
         "/v1/responses/{response_id}/cancel",
         "/v1/conversations",
         "/v1/conversations/{conversation_id}",
@@ -276,20 +287,20 @@ async def test_an_app_credential_reaches_only_the_listed_routes_the_gateway_regi
     [
         # The row admits it, and no route serves an app: refused, and the row says why.
         (
-            "GET",
-            "/v1/crew/artifacts/{artifact_id}",
-            "artifacts:read",
+            "POST",
+            "/v1/crew/bots/{bot_id}/wake",
+            "bots:wake",
             "owner_only",
             "owner_only:no-app-route",
             crew_api_auth.APP_CREDENTIAL_REFUSED,
         ),
         (
-            "GET",
-            "/v1/crew/artifacts/{artifact_id}",
+            "POST",
+            "/v1/crew/bots/{bot_id}/wake",
             "responses:write",
             "insufficient_scope",
             "insufficient_scope",
-            "needs artifacts:read",
+            "needs bots:wake",
         ),
         # A route that serves the owner alone today is refused by tier, whatever
         # the row would admit.

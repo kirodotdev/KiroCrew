@@ -55,6 +55,9 @@ def _get_hook_store(state: DashboardState):
 
         state._hook_store = ScriptHookStore()
         set_global_hook_store(state._hook_store)
+        from kiro_crew.dashboard.handlers._shared import install_hook_scope_projects
+
+        install_hook_scope_projects(state)
     return state._hook_store
 
 
@@ -140,6 +143,18 @@ async def _mutate_hook_store(operation, *args):
         raise _StoreUnavailable(str(exc)) from exc
 
 
+def _bot_configured(member_id: str) -> bool:
+    """Whether *member_id* is still one configured bot. Blocking (reads the config)."""
+    from kiro_crew.context import KiroCrewConfig
+    from kiro_crew.execution_context import member_config_for_id
+
+    try:
+        member_config_for_id(KiroCrewConfig.load(), member_id)
+    except ValueError:
+        return False
+    return True
+
+
 @_store_failure_guard
 async def api_hooks_create(request: web.Request) -> web.Response:
     """POST /api/hooks — create a new script hook."""
@@ -170,10 +185,30 @@ async def api_hooks_create(request: web.Request) -> web.Response:
     except ValidationError as exc:
         return web.json_response({"error": str(exc), "code": "invalid_hook"}, status=400)
 
+    from kiro_crew.dashboard.handlers.request_hook import REQ_CARD_HOOK_CREATE
+    from kiro_crew.hook_scope import FolderMoved
+
+    card_press = request.get(REQ_CARD_HOOK_CREATE) is True
+    if card_press:
+        bot = str(validated.get("scope_bot") or "")
+        if bot and not await asyncio.to_thread(_bot_configured, bot):
+            # The bot the card offered was deleted while it waited: a hook scoped to it
+            # would match no session, so store nothing.
+            return web.json_response(
+                {"error": "the bot on the card was deleted", "code": "bot_deleted"},
+                status=409,
+            )
     try:
-        hook = await _mutate_hook_store(store.create, validated)
+        # On a card press the store checks the folder still resolves to itself and
+        # saves that checked value, so no second resolution can widen the scope.
+        hook = await _mutate_hook_store(
+            functools.partial(store.create, confirmed_folder=card_press), validated
+        )
     except _StoreUnavailable:
         return _store_unavailable_response()
+    except FolderMoved as exc:
+        # The folder now resolves elsewhere than the card showed: nothing was stored.
+        return web.json_response({"error": str(exc), "code": "folder_moved"}, status=409)
     except ValueError as exc:
         # store.create enforces the same invariants as store.update via the
         # shared validator, so it can raise ValueError. The HOOK_CREATE_SCHEMA

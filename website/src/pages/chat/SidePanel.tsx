@@ -1,6 +1,6 @@
 import { batchCloseConfirm } from '../../components/TabCloseMenu'
 import { useConfirm } from '../../components/ConfirmDialog'
-import { useState, useRef, useEffect, useCallback, useMemo, Fragment, type ReactNode } from 'react'
+import { useState, useRef, useEffect, useCallback, useMemo, Fragment, type ComponentProps, type ReactNode } from 'react'
 import { useScrollEdges } from '../../hooks/useScrollEdges'
 import { AllTabsMenu } from '../../components/AllTabsMenu'
 import { useSidePanelTabNav } from './SidePanelTabNav'
@@ -60,9 +60,12 @@ import { selectSlotSubagents, selectSlotToolLog } from '../../store/chatSlice'
 import type { ExtractedLink } from '../../utils/extractChatLinks'
 import type { PullRequestLink } from '../../utils/pullRequestLinks'
 import type { ChatPin } from '../../api/pins'
+import type { SubagentActivity } from '../../types'
+import { sameSubagentsApartFrom } from '../../lib/subagentListEquality'
 
 import { i18nT } from '../../i18n/t'
 import { UI_LOCATION_ATTR, uiLocation } from '../../uiLocations/uiLocation'
+import PinnedMemoryTab, { PINNED_MEMORY_VIEW, useChatPinnedMemoryShown } from './PinnedMemoryTab'
 import { AddMenuItem, NEW_MENU_DESC_KEY, NEW_MENU_LABEL_KEY, newMenuSections, type AddMenuKind, type SidePanelWithholdable } from './SidePanelAddMenu'
 import { DraggableTabItem, TabChip } from './SidePanelTabChip'
 import type { MarkdownPanelHandle } from '../../components/MarkdownPanel'
@@ -85,6 +88,53 @@ export type { SidePanelWithholdable }
 export { CHAT_PANE_MIN_W, SIDE_PANEL_MIN_W, SIDE_PANEL_RESERVED_W, sidePanelEffectiveWidth, sidePanelFillWidth } from './useSidePanelSize'
 
 const VIEW_KINDS = new Set<TabKind>(['changes', 'issues', 'links', 'files', 'artifacts', 'subagents', 'workflows', 'logs', 'crewlog', 'context', 'side', 'git', 'summary', 'pins'])
+
+/** Sub-agents the launcher's badge counts as running. Narrower than the store's
+ *  `isActiveSubagent`, which also counts a `pending` card. */
+function countRunningSubagents(subagents: Record<string, SubagentActivity>): number {
+  let n = 0
+  for (const a of Object.values(subagents)) if (a.status === 'running' || a.status === 'tool') n++
+  return n
+}
+
+/** A launcher view's live count: a quiet accent pill when non-zero, nothing
+ *  otherwise. It selects its own string, so a streamed frame re-renders this
+ *  pill alone and only when the string changes. */
+function LauncherBadge({ kind, slot }: { kind: AddMenuKind; slot: string }) {
+  const badge = useAppSelector(s => {
+    if (kind === 'subagents') {
+      const n = countRunningSubagents(selectSlotSubagents(s, slot))
+      return n > 0 ? `${n} running` : null
+    }
+    if (kind === 'logs') {
+      const n = selectSlotToolLog(s, slot).length
+      return n > 0 ? `${n} calls` : null
+    }
+    return null
+  })
+  return badge ? <span className="ml-auto text-[10px] px-2 py-0.5 rounded-full bg-accent-subtle text-accent font-medium shrink-0">{badge}</span> : null
+}
+
+/** Whether two sub-agent maps hold the same agents, equal apart from the text a
+ *  streamed chunk appends on every frame, which only the Sub-agents view draws.
+ *  Maps whose agents sit in another order compare unequal: one extra render. */
+const sameAgentsApartFromStreamedText = sameSubagentsApartFrom(new Set(['streaming', 'thinking']))
+function sameMapApartFromStreamedText(a: Record<string, SubagentActivity>, b: Record<string, SubagentActivity>): boolean {
+  return a === b || sameAgentsApartFromStreamedText(Object.values(a), Object.values(b))
+}
+
+/** An activity view fed its session's sub-agent map and tool log, subscribed
+ *  here so their per-frame moves re-render this view and not the panel. Every
+ *  streamed chunk replaces the map, so a view other than Sub-agents keeps still
+ *  while only an agent's streamed text moves. */
+function SlotActivityViewer(props: Omit<ComponentProps<typeof ActivityViewer>, 'subagents' | 'toolLog'>) {
+  const subagents = useAppSelector(
+    s => selectSlotSubagents(s, props.slot),
+    props.view === 'subagents' ? undefined : sameMapApartFromStreamedText,
+  )
+  const toolLog = useAppSelector(s => selectSlotToolLog(s, props.slot))
+  return <ActivityViewer {...props} subagents={subagents} toolLog={toolLog} />
+}
 
 export interface SidePanelLeadingTab {
   /** Stable id — the value `usePanelTabs` stores as `activeId` while this tab is
@@ -252,6 +302,13 @@ interface SidePanelProps {
    *  Members page calls Files "Workspace": there it is the mate's own
    *  directory). Only the displayed title changes; the tab id stays the kind. */
   viewTitles?: Partial<Record<ViewKind, string>>
+  /** More sessions whose agent browser the Preview tab shows, besides `slot`.
+   *  The Members page passes the Bot's own sessions, whose browsing its
+   *  thread draws no card for. */
+  browserFollowKeys?: readonly string[]
+  /** The display titles of `browserFollowKeys`, by key: the big view's header
+   *  names the session whose browser it shows. */
+  browserFollowTitles?: Readonly<Record<string, string>>
   /** Pin Summary (`dashboard.side_panel_pin_summary`); see `usePinnedViews`. */
   pinSummary?: boolean
   /** Reports the tab the strip actually SHOWS whenever it changes — the stored
@@ -304,7 +361,7 @@ export default function SidePanel({
   slotTitle, chatMode,
   expanded, fillWidth, canDockBottom = true,
   leadingTabs, segments, extraReserveW = 0, defaultWidth = 460, hiddenViews: hostHiddenViews, onActiveTabChange, pinSummary = false,
-  viewTitles, onOpenHistorySearch,
+  viewTitles, onOpenHistorySearch, browserFollowKeys, browserFollowTitles,
 }: SidePanelProps) {
   const { tabs, activeId: storedActiveId, openView, openPanelTab, openTerminal, openFolder, setActive, closeTab, patchTab, setOrder } = tabsCtl
   // Whether this build offers conductor mode, subscribed so the edition lock redraws
@@ -320,12 +377,19 @@ export default function SidePanel({
     return crewModeRoot(row) || !!crewRootOf(row)
   })
   const [hasDashboardDraft, setHasDashboardDraft] = useState(false)
+  // Pinned memory exists only while the preview is on and the chat pins one, or
+  // its read failed and says so. A stored tab stays stored, withheld, for when
+  // the chat pins again.
+  const hasPinnedMemory = useChatPinnedMemoryShown(slot)
   // A conductor mode chat withholds the Dashboard unless it holds an unsent
   // answer. A stored tab stays stored for when the chat leaves conductor mode.
-  const hiddenViews = useMemo<ReadonlySet<SidePanelWithholdable> | undefined>(
-    () => (crewMode && !hasDashboardDraft ? new Set<SidePanelWithholdable>([...(hostHiddenViews ?? []), 'command-center']) : hostHiddenViews),
-    [crewMode, hasDashboardDraft, hostHiddenViews],
-  )
+  const hiddenViews = useMemo<ReadonlySet<SidePanelWithholdable> | undefined>(() => {
+    const withheld: SidePanelWithholdable[] = [
+      ...(crewMode && !hasDashboardDraft ? ['command-center' as const] : []),
+      ...(hasPinnedMemory ? [] : [PINNED_MEMORY_VIEW]),
+    ]
+    return withheld.length ? new Set<SidePanelWithholdable>([...(hostHiddenViews ?? []), ...withheld]) : hostHiddenViews
+  }, [crewMode, hasDashboardDraft, hasPinnedMemory, hostHiddenViews])
   // A permanent panel has no close control and answers Escape with nothing —
   // the views' `onToggle` still needs a function, so it gets a no-op.
   const closable = !!onClose
@@ -341,13 +405,11 @@ export default function SidePanel({
   // EVERY app frame, every slot, rendered from one stable-keyed list below so a
   // chat switch cannot change a frame's React key and remount its iframe.
   const allAppTabs = useAllAppTabs()
-  // Subscribed HERE rather than passed down from ChatPage. Both maps are
-  // mutated per streamed sub-agent / tool chunk, and this panel is closed by
-  // default — holding the subscription in ChatPage re-rendered the whole page
-  // for data nothing was displaying. This component only mounts while the
-  // panel is open, so the subscription now costs nothing when it is closed.
-  const subagents = useAppSelector(s => selectSlotSubagents(s, slot))
-  const toolLog = useAppSelector(s => selectSlotToolLog(s, slot))
+  // The sub-agent map and the tool log move on every streamed sub-agent frame
+  // and tool row, so neither ChatPage nor this panel subscribes to them: a
+  // subscription here re-renders the panel and every tab it keeps mounted per
+  // frame. Only what draws them does (`SlotActivityViewer`, `LauncherBadge`),
+  // and both mount only inside this open panel, so a closed panel costs nothing.
   const { remote: remoteEnvironment, error: environmentError } = useSlotEnvironmentPlacement(slot)
   const terminalEnabled = useTerminalEnabled() && remoteEnvironment !== undefined
   const placementRef = useRef(remoteEnvironment)
@@ -1044,15 +1106,9 @@ export default function SidePanel({
               <div className="text-[22px] text-muted font-semibold">{i18nT('pages.chat.sidePanel.pick_a_panel_to_view')}</div>
               <div className="grid grid-cols-2 gap-2.5 w-full">
               {menuItems.map(item => {
-                // Live badges from data already flowing into the panel — a
-                // quiet accent pill when non-zero, muted otherwise. Files
-                // carries none: it browses the project tree rather than
-                // listing what this session touched, so there is no count.
-                const badge = item.kind === 'subagents' && Object.values(subagents).some(s => s.status === 'running' || s.status === 'tool')
-                  ? `${Object.values(subagents).filter(s => s.status === 'running' || s.status === 'tool').length} running`
-                  : item.kind === 'logs' && toolLog.length > 0
-                    ? `${toolLog.length} calls`
-                    : null
+                // Live badges come from `LauncherBadge`. Files carries none:
+                // it browses the project tree rather than listing what this
+                // session touched, so there is no count.
                 const descKey = NEW_MENU_DESC_KEY[item.kind]
                 return (
                   <button
@@ -1063,9 +1119,7 @@ export default function SidePanel({
                     <div className="flex items-center gap-2.5 w-full text-text">
                       <span className="shrink-0 opacity-80">{item.icon}</span>
                       <span className="text-[13px] font-medium">{i18nT(NEW_MENU_LABEL_KEY[item.kind])}</span>
-                      {badge && (
-                        <span className="ml-auto text-[10px] px-2 py-0.5 rounded-full bg-accent-subtle text-accent font-medium shrink-0">{badge}</span>
-                      )}
+                      <LauncherBadge kind={item.kind} slot={slot} />
                     </div>
                     {descKey && (
                       <div className="text-[11px] text-muted leading-snug">{i18nT(descKey)}</div>
@@ -1176,6 +1230,15 @@ export default function SidePanel({
               </div>
             )
           }
+          // The memories this chat pins, whole (`PinnedMemoryTab`).
+          if (t.kind === PINNED_MEMORY_VIEW) {
+            if (!isActive || panelHidden) return null
+            return (
+              <div key={`${t.id}:${slot}`} className="absolute inset-0">
+                <PinnedMemoryTab slot={slot ?? null} />
+              </div>
+            )
+          }
           // The pinned Files tab renders the file-browser home directly — it
           // is not one of ActivityViewer's multiplexed session views.
           if (t.kind === 'files') {
@@ -1237,10 +1300,9 @@ export default function SidePanel({
             if (!isActive || panelHidden) return null
             return (
               <div key={t.id} className="absolute inset-0">
-                <ActivityViewer
+                <SlotActivityViewer
                   view={t.kind as 'changes' | 'issues' | 'links' | 'artifacts' | 'subagents' | 'workflows' | 'logs' | 'crewlog' | 'context' | 'side' | 'git' | 'summary' | 'pins'}
                   open onToggle={() => { void closePanel() }} slot={slot}
-                  subagents={subagents} toolLog={toolLog}
                   sources={sources}
                   selectedSourceUrl={selectedSourceUrl}
                   onSelectSource={onSelectSource}
@@ -1277,6 +1339,8 @@ export default function SidePanel({
                 // editor answer Escape and Cmd+S.
                 tab={t} active={isActive && !panelHidden}
                 slot={slot}
+                browserFollowKeys={browserFollowKeys}
+                browserFollowTitles={browserFollowTitles}
                 onClose={() => handleCloseTab(t.id)}
                 onPanelHandle={registerPanelHandle}
                 onContentChange={(c) => patchTab(t.id, { content: c, placeholder: undefined })}

@@ -350,6 +350,7 @@ async def test_kiro_chromium_is_launched_with_a_mock_keystore(
         for flag in supervisor._KEYSTORE_ARGS:
             assert flag in argv, flag
         assert "--use-mock-keychain" in argv and "--password-store=basic" in argv
+        assert "--disable-component-extensions-with-background-pages" in argv
         assert (supervisor._HEADLESS_ARG in argv) is headless
         assert supervisor._NO_SANDBOX_ARG not in argv
         assert f"--user-data-dir={sup.profile_dir}" in argv
@@ -443,14 +444,18 @@ def test_clearing_the_restored_session_never_follows_a_link(tmp_path: Path) -> N
 
 def _fake_helpers() -> types.ModuleType:
     mod = types.ModuleType("helpers")
-    mod.goto_url = lambda url: {"frameId": "f", "url": url}  # type: ignore[attr-defined]
     mod.page_info = lambda: {"url": "about:blank"}  # type: ignore[attr-defined]
 
     def boom(*_a, **_kw):
         raise RuntimeError("Session with given id not found")
 
+    def cdp(method, **params):
+        if method == "Page.navigate":
+            return {"frameId": "f", "url": params["url"]}
+        return boom()
+
     mod.click_at_xy = boom  # type: ignore[attr-defined]
-    mod.cdp = boom  # type: ignore[attr-defined]
+    mod.cdp = cdp  # type: ignore[attr-defined]
     mod.upload_file = lambda path: "never"  # type: ignore[attr-defined]
     return mod
 

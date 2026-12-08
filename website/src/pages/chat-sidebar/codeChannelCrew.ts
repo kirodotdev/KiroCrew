@@ -37,7 +37,7 @@ import type { Slot } from './types'
 import type { WorkAggregate } from '../../types'
 import { citedCreatorOf } from './conductor'
 import { isPeerRow, sessionRowIdentity } from './rowIdentity'
-import { hasLiveSessionWork } from '../chat/sessionLane'
+import { hasLiveSessionWork, hasRunningWork, onlyWaitsForAdmission } from '../chat/sessionLane'
 import { crewModeRoot } from '../../lib/crewMode'
 
 /** A member's state as its own row reads it from the slot list. */
@@ -83,7 +83,7 @@ export function crewSignalsFrom(src: {
 export function memberState(s: Slot, sig: CrewSignals): CrewStateKey {
   if (s.pending_approval || s.needs_input || sig.subagentApprovals(s) > 0) return 'needs_you'
   if (s.interrupted && !hasLiveSessionWork(s)) return 'interrupted'
-  if (sig.isRunning(s) || hasLiveSessionWork(s)) return 'working'
+  if ((sig.isRunning(s) && !onlyWaitsForAdmission(s)) || hasRunningWork(s)) return 'working'
   return 'idle'
 }
 

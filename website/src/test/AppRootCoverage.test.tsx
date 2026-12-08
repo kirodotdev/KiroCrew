@@ -15,6 +15,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { namedCeiling } from './namedCeiling'
+import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 import { setUpdateProgress, sseConnected, sseDisconnected } from '../store/dashboardSlice'
 
 vi.mock('../pages/ChatPage', () => ({ default: () => <div data-testid="chat-page">ChatPage</div> }))
@@ -421,6 +422,54 @@ describe('App — update progress overlay', () => {
     }
   })
 
+  it('a container below the minimum version gets its prompt, though it reports no update', async () => {
+    // The lazy prompt mounted on `update_available` alone, which a container
+    // never sets, so its prompt never reached the page of a real dashboard.
+    const pull = 'docker pull ghcr.io/kirodotdev/kirocrew:0.4.1'
+    vi.mocked(api.status).mockResolvedValue({
+      ...STATUS, update_available: null, update_can_apply: false, update_managed_by: 'container',
+      update_required: true, update_min_version: '0.4.1', update_required_by_policy: true,
+      update_image_version: '0.4.1', update_image_command: pull,
+    } as never)
+    localStorage.setItem('mc-last-version', '0.4.0')
+    renderWithProviders(<App />, { route: '/chat' })
+    // Chain: the status answers, the lazy UpdateFoundModal import resolves, and it opens without a verdict record.
+    const prompt = await screen.findByRole('dialog', { name: 'Update required' }, namedCeiling('IMAGE_PROMPT_READY', 5000))
+    expect(within(prompt).getByText(pull)).toBeInTheDocument()
+  })
+
+  it('keeps the required container prompt exclusive when a desktop download finishes', async () => {
+    const pull = 'docker pull ghcr.io/kirodotdev/kirocrew:0.4.1'
+    vi.mocked(api.status).mockResolvedValue({
+      ...STATUS, update_available: null, update_can_apply: false, update_managed_by: 'container',
+      update_required: true, update_min_version: '0.4.1', update_required_by_policy: true,
+      update_image_version: '0.4.1', update_image_command: pull,
+    } as never)
+    const onState = vi.fn<(cb: (state: UpdateState) => void) => () => void>(() => () => {})
+    const previousBridge = window.updateAPI
+    ;(window as unknown as { updateAPI?: unknown }).updateAPI = {
+      onState, getInfo: async () => ({ channel: 'stable', autoDownload: true }),
+      armsOnQuit: true, install: vi.fn(),
+    }
+    localStorage.setItem('mc-last-version', '0.4.0')
+    const { unmount, queryClient } = renderWithProviders(<App />, { route: '/chat' })
+    try {
+      // Chain: status arrives, then the lazy container prompt mounts.
+      const prompt = await screen.findByRole('dialog', { name: 'Update required' }, namedCeiling('IMAGE_PROMPT_READY', 5000))
+      // The desktop feed can finish a build still below the connected container's floor.
+      await act(async () => { onState.mock.calls[0][0]({ state: 'downloaded', version: '0.4.0' }) })
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0), namedCeiling('SHELL_QUERIES_SETTLED', 5000))
+      expect(queryClient.getQueryData(['update-state'])).toEqual({ state: 'downloaded', version: '0.4.0' })
+      expect(screen.getAllByRole('dialog', { hidden: true })).toEqual([prompt])
+      expect(within(prompt).getByText(pull)).toBeInTheDocument()
+      expect(screen.queryByRole('dialog', { name: 'Update ready', hidden: true })).toBeNull()
+      expect(prompt.contains(document.activeElement)).toBe(true)
+    } finally {
+      unmount()
+      window.updateAPI = previousBridge
+    }
+  })
+
   it.each(['failed', 'error'] as const)('treats the %s step as terminal', async (step) => {
     // The apply worker pushes `failed` from its outer handler and `error` from
     // its per-step handlers (a fast-forward that will not apply, pip refusing
@@ -661,6 +710,6 @@ describe('App — Developer page route', () => {
 
   it('still serves the old /developer route', async () => {
     renderWithProviders(<App />, { route: '/developer' })
-    expect(await screen.findByTestId('developer-page')).toBeInTheDocument()
+    expect(await screen.findByTestId('developer-page', undefined, LAZY_ROUTE_CHUNK)).toBeInTheDocument()
   })
 })

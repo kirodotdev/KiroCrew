@@ -23,7 +23,8 @@ busy the nudge waits for its thread to go idle, for a bounded time, and one
 crewmate holds at most one waiting nudge: a newer save replaces it. After a
 person's Stop in the thread it also waits for the next turn that starts in the
 thread (a person's message, a scheduled check-in, a cron or patrol turn, a queued
-entry) to end, and the bound starts again when that turn ends the hold.
+entry) to end, and the bound starts again when that turn ends the hold. While
+the Bot is paused it waits the same way until Resume.
 
 Every nudge names the ``kirocrew-mate`` card tools only when the crewmate's
 sessions load them (:func:`kiro_crew.member_mate_tools.member_has_mate_tools`);
@@ -160,8 +161,9 @@ async def _wait_and_send(state: Any, slug: str, member: str, build: Build) -> st
         binding = await asyncio.to_thread(members_mod.read_dm_binding, slug)
         slot_key = binding.get("slot_key", "") if binding else ""
         slot, skip = _idle_thread(state, slot_key, member)
-        if mate_thread_wakes.stop_held(state, slot_key):
-            slot = None  # a person's Stop: wait for the thread's next turn to end
+        # The live slot: a paused Bot's thread keeps its queue, so it reads busy.
+        if mate_thread_wakes.wake_held(state, slot_key, state.get_slot(slot_key)):
+            slot = None  # a person's Stop or a pause: wait until the hold ends
             deadline = loop.time() + WAIT_SECS  # the bound starts again after the hold
         if slot is not None:
             try:
@@ -177,8 +179,8 @@ async def _wait_and_send(state: Any, slug: str, member: str, build: Build) -> st
                 return "skipped: nothing left to talk about"
             # The read ran off the loop: a turn may have started meanwhile.
             again, skip = _idle_thread(state, slot_key, member)
-            if mate_thread_wakes.stop_held(state, slot_key):
-                continue  # a Stop during the reads: the next pass re-arms the bound and waits
+            if mate_thread_wakes.wake_held(state, slot_key, again):
+                continue  # a Stop or pause during the reads: the next pass re-arms and waits
             if again is slot:
                 dispatch_hidden_turn(state, slot, prompt, human_seen=True)
                 return "started"
@@ -214,7 +216,7 @@ def milestones_prompt(
     """The hidden turn after the user confirms the crewmate's milestones card.
 
     Without the ``kirocrew-mate`` tools (*has_mate_tools*) the check-ins are
-    described and left to the user's Goals tab instead of ``set_check_ins``.
+    described and left to the user's Schedules tab instead of ``set_check_ins``.
     *dashboard_line* is ``goal_reminder.dashboard_line`` (the build line or the
     one-time page offer), added last: confirming the milestones is the moment a crewmate first knows what
     its page would be about.

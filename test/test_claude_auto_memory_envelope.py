@@ -58,6 +58,7 @@ def _options(client: AcpClient) -> dict:
 def test_a_restricted_session_turns_auto_memory_off(tmp_path, mode):
     """Both the process env and the flag tier carry the switch."""
     assert _options(_client(tmp_path, mode)) == {
+        "settingsDelivery": "argv",
         "env": _OFF,
         "settings": {"env": _OFF, "permissions": {"ask": _SCHEDULER_ASKS}},
     }
@@ -80,7 +81,10 @@ def test_a_settings_tier_cannot_turn_the_switch_back_on(tmp_path, mode):
 def test_a_persistent_session_keeps_its_empty_envelope(tmp_path):
     assert _client(tmp_path, "persistent")._claude_session_meta() == {
         "claudeCode": {
-            "options": {"settings": {"permissions": {"ask": _SCHEDULER_ASKS}}},
+            "options": {
+                "settingsDelivery": "argv",
+                "settings": {"permissions": {"ask": _SCHEDULER_ASKS}},
+            },
             "emitRawSDKMessages": _RAW_SDK_FILTER,
         }
     }
@@ -199,6 +203,7 @@ def test_a_memory_withholding_subagent_turns_auto_memory_off(tmp_path):
     assert provider._client.backend == ACP_BACKEND_CLAUDE
     assert provider._client.memory_mode == "persistent"
     assert _options(provider._client) == {
+        "settingsDelivery": "argv",
         "env": _OFF,
         "settings": {"env": _OFF, "permissions": {"ask": _SCHEDULER_ASKS}},
         "strictMcpConfig": True,

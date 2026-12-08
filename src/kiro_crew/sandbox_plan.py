@@ -208,7 +208,8 @@ class PlanHost:
     #: Every rename-sensitive ancestor of those parents.
     voice_runtime_ancestor_guards: tuple[str, ...] = ()
     #: kiro-cli's own trusted files, sealed read-only: the agents tree, its user MCP
-    #: registry (``settings/mcp.json``) and every installed app's ``app.json``.
+    #: registry (``settings/mcp.json``), the user's hooks directory and every installed
+    #: app's ``app.json``.
     kiro_agents_targets: tuple[str, ...] = ()
     #: The project MCP files of :attr:`SandboxRequest.project_folder`, sealed
     #: read-only. Two FILES in the person's own folder, so unlike the other seals they
@@ -921,14 +922,22 @@ def stand_in_roots(uid: int) -> list[str]:
 
 
 def path_ancestor_guards(paths: Iterable[str]) -> list[str]:
-    """Each of *paths* and every ancestor of it below the filesystem root, once each."""
-    guards: list[str] = []
+    """Each of *paths* and every ancestor of it below the filesystem root, once each.
+
+    A climb stops at the first entry already listed: the climb that listed it went on to
+    the root, so every ancestor above it is listed too, in the same order. Callers pass
+    many paths under the same few parents.
+    """
+    guards: dict[str, None] = {}
     for item in paths:
         current = os.path.normpath(item)
-        while os.path.dirname(current) != current:
-            guards.append(current)
-            current = os.path.dirname(current)
-    return list(dict.fromkeys(guards))
+        while current not in guards:
+            parent = os.path.dirname(current)
+            if parent == current:
+                break
+            guards[current] = None
+            current = parent
+    return list(guards)
 
 
 def operator_readonly_layer(

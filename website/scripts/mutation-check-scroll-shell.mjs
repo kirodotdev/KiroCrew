@@ -147,113 +147,112 @@ if (deadExclusions.length) {
 if (process.argv.includes('--list')) {
   for (const t of targets) console.log(`${t.i + 1}: ${t.skip ? `[SKIP: ${t.skip}] ` : ''}${t.line.trim().slice(0, 100)}`)
   console.log(`\n${targets.filter(t => !t.skip).length} mutation targets, ${targets.filter(t => t.skip).length} scoped out`)
-  process.exit(0)
-}
+} else {
+  /** Thrown when vitest did not run to completion — the caller must restore the
+   *  mutant FIRST and only then exit. process.exit() inside this function would
+   *  skip the caller's finally block and leave a mutated source file on disk
+   *  (this exact failure happened: mutant #1's giant assertion diff overflowed
+   *  the execSync pipe buffer, the truncated output carried no failure summary,
+   *  and the abort path exited without restoring). */
+  class InfraError extends Error {}
 
-/** Thrown when vitest did not run to completion — the caller must restore the
- *  mutant FIRST and only then exit. process.exit() inside this function would
- *  skip the caller's finally block and leave a mutated source file on disk
- *  (this exact failure happened: mutant #1's giant assertion diff overflowed
- *  the execSync pipe buffer, the truncated output carried no failure summary,
- *  and the abort path exited without restoring). */
-class InfraError extends Error {}
+  /** Verdicts come from the JSON reporter ON DISK, not from parsing the pipe: a
+   *  red toContain against a whole-file source dump prints the entire file per
+   *  failing test (tens of MB with ANSI codes), which overflows any reasonable
+   *  pipe buffer and truncates away the console summary line. The JSON file is
+   *  immune to that, and lets us demand NAMED failing tests as the evidence. */
+  const RESULT_FILE = resolve(tmpdir(), `mutation-scroll-shell-${process.pid}.json`)
+  const run = () => {
+    rmSync(RESULT_FILE, { force: true })
+    let exitedNonzero = false
+    try {
+      execSync(`npx vitest run ${SUITES.join(' ')} --silent --reporter=json --outputFile="${RESULT_FILE}"`, { stdio: 'pipe', timeout: 120_000, maxBuffer: 64 * 1024 * 1024 })
+    } catch (err) {
+      if (err.killed || err.signal) throw new InfraError(`vitest did not run to completion (${err.signal || 'timeout'})`)
+      exitedNonzero = true
+    }
+    let report
+    try {
+      report = JSON.parse(readFileSync(RESULT_FILE, 'utf8'))
+    } catch {
+      throw new InfraError('vitest produced no readable JSON report — runner/config error, not a red test')
+    }
+    if (!exitedNonzero && report.numFailedTests === 0 && report.numFailedTestSuites === 0) return 'green'
+    // NAMED failing tests are the strong evidence — a pin went red.
+    if (report.numFailedTests > 0) return 'caught-test'
+    // A suite that fails to COLLECT (deleted line broke the import surface)
+    // names no test and exercises no pin; it could never ship (tsc/CI), but it
+    // must not be laundered into the pin-caught number.
+    if (report.numFailedTestSuites > 0) return 'caught-collect'
+    throw new InfraError('vitest exited nonzero but its report names no failing test — infra error')
+  }
 
-/** Verdicts come from the JSON reporter ON DISK, not from parsing the pipe: a
- *  red toContain against a whole-file source dump prints the entire file per
- *  failing test (tens of MB with ANSI codes), which overflows any reasonable
- *  pipe buffer and truncates away the console summary line. The JSON file is
- *  immune to that, and lets us demand NAMED failing tests as the evidence. */
-const RESULT_FILE = resolve(tmpdir(), `mutation-scroll-shell-${process.pid}.json`)
-const run = () => {
-  rmSync(RESULT_FILE, { force: true })
-  let exitedNonzero = false
-  try {
-    execSync(`npx vitest run ${SUITES.join(' ')} --silent --reporter=json --outputFile="${RESULT_FILE}"`, { stdio: 'pipe', timeout: 120_000, maxBuffer: 64 * 1024 * 1024 })
-  } catch (err) {
-    if (err.killed || err.signal) throw new InfraError(`vitest did not run to completion (${err.signal || 'timeout'})`)
-    exitedNonzero = true
-  }
-  let report
-  try {
-    report = JSON.parse(readFileSync(RESULT_FILE, 'utf8'))
-  } catch {
-    throw new InfraError('vitest produced no readable JSON report — runner/config error, not a red test')
-  }
-  if (!exitedNonzero && report.numFailedTests === 0 && report.numFailedTestSuites === 0) return 'green'
-  // NAMED failing tests are the strong evidence — a pin went red.
-  if (report.numFailedTests > 0) return 'caught-test'
-  // A suite that fails to COLLECT (deleted line broke the import surface)
-  // names no test and exercises no pin; it could never ship (tsc/CI), but it
-  // must not be laundered into the pin-caught number.
-  if (report.numFailedTestSuites > 0) return 'caught-collect'
-  throw new InfraError('vitest exited nonzero but its report names no failing test — infra error')
-}
+  console.log('baseline run (must be green)...')
+  if (run() !== 'green') { console.error('baseline is RED — fix the suites before mutation-checking'); process.exit(2) }
 
-console.log('baseline run (must be green)...')
-if (run() !== 'green') { console.error('baseline is RED — fix the suites before mutation-checking'); process.exit(2) }
+  const survivors = []
+  let caughtParse = 0
+  let caughtTest = 0
+  let caughtCollect = 0
+  let done = 0
+  const active = targets.filter(t => !t.skip)
+  // Crash/termination safety: while a mutant is on disk the working tree is
+  // corrupted (one deleted line, possibly uncommitted). Restore in finally AND
+  // on every catchable termination signal — SIGTERM/SIGHUP during execSync
+  // would otherwise bypass finally and leave the deleted line on disk.
+  // Restoration is GUARDED: it only overwrites the file if it still holds the
+  // mutant we wrote. An editor autosave landing during the vitest window means
+  // the file is no longer ours to clobber — warn and leave it for the human.
+  let restore = null
+  const safeRestore = (r) => {
+    let now
+    try { now = readFileSync(r.file, 'utf8') } catch { return }
+    if (now === r.mutated) { writeFileSync(r.file, r.original); return }
+    if (now !== r.original) console.error(`NOT restoring ${r.file}: it changed while a mutant was on disk (concurrent edit?) — recover the deleted line manually`)
+  }
+  for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+    process.on(sig, () => { if (restore) safeRestore(restore); process.exit(code) })
+  }
+  for (const t of active) {
+    const original = readFileSync(t.file, 'utf8')
+    const mutated = original.split('\n')
+    mutated.splice(t.i, 1)
+    const mutatedSrc = mutated.join('\n')
+    done++
+    if (!parses(mutatedSrc)) {
+      caughtParse++
+      console.log(`[${done}/${active.length}] caught (parse)  L${t.i + 1}`)
+      continue
+    }
+    let verdict
+    restore = { file: t.file, original, mutated: mutatedSrc }
+    try {
+      writeFileSync(t.file, mutatedSrc)
+      verdict = run()
+    } finally {
+      safeRestore(restore)
+      restore = null
+    }
+    if (verdict === 'green') {
+      survivors.push(t)
+      console.log(`[${done}/${active.length}] SURVIVED  L${t.i + 1}: ${t.line.trim().slice(0, 90)}`)
+    } else if (verdict === 'caught-collect') {
+      caughtCollect++
+      console.log(`[${done}/${active.length}] caught (collect) L${t.i + 1}`)
+    } else {
+      caughtTest++
+      console.log(`[${done}/${active.length}] caught (test)   L${t.i + 1}`)
+    }
+  }
 
-const survivors = []
-let caughtParse = 0
-let caughtTest = 0
-let caughtCollect = 0
-let done = 0
-const active = targets.filter(t => !t.skip)
-// Crash/termination safety: while a mutant is on disk the working tree is
-// corrupted (one deleted line, possibly uncommitted). Restore in finally AND
-// on every catchable termination signal — SIGTERM/SIGHUP during execSync
-// would otherwise bypass finally and leave the deleted line on disk.
-// Restoration is GUARDED: it only overwrites the file if it still holds the
-// mutant we wrote. An editor autosave landing during the vitest window means
-// the file is no longer ours to clobber — warn and leave it for the human.
-let restore = null
-const safeRestore = (r) => {
-  let now
-  try { now = readFileSync(r.file, 'utf8') } catch { return }
-  if (now === r.mutated) { writeFileSync(r.file, r.original); return }
-  if (now !== r.original) console.error(`NOT restoring ${r.file}: it changed while a mutant was on disk (concurrent edit?) — recover the deleted line manually`)
-}
-for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
-  process.on(sig, () => { if (restore) safeRestore(restore); process.exit(code) })
-}
-for (const t of active) {
-  const original = readFileSync(t.file, 'utf8')
-  const mutated = original.split('\n')
-  mutated.splice(t.i, 1)
-  const mutatedSrc = mutated.join('\n')
-  done++
-  if (!parses(mutatedSrc)) {
-    caughtParse++
-    console.log(`[${done}/${active.length}] caught (parse)  L${t.i + 1}`)
-    continue
+  // Parse-caught mutants are guaranteed by the tsc push/CI gate, not by the
+  // pins — report the split so the headline number cannot launder one as the
+  // other (a net that is mostly parse-caught has few real teeth).
+  console.log(`\n=== mutation report: ${caughtParse + caughtTest + caughtCollect}/${active.length} caught (${caughtTest} by tests, ${caughtParse} by parse/tsc, ${caughtCollect} by collection failure), ${survivors.length} survived, ${targets.length - active.length} scoped out ===`)
+  if (survivors.length) {
+    console.log('SURVIVORS (add a pin or scope out with a reason):')
+    for (const s of survivors) console.log(`  L${s.i + 1}: ${s.line.trim()}`)
+    process.exit(1)
   }
-  let verdict
-  restore = { file: t.file, original, mutated: mutatedSrc }
-  try {
-    writeFileSync(t.file, mutatedSrc)
-    verdict = run()
-  } finally {
-    safeRestore(restore)
-    restore = null
-  }
-  if (verdict === 'green') {
-    survivors.push(t)
-    console.log(`[${done}/${active.length}] SURVIVED  L${t.i + 1}: ${t.line.trim().slice(0, 90)}`)
-  } else if (verdict === 'caught-collect') {
-    caughtCollect++
-    console.log(`[${done}/${active.length}] caught (collect) L${t.i + 1}`)
-  } else {
-    caughtTest++
-    console.log(`[${done}/${active.length}] caught (test)   L${t.i + 1}`)
-  }
+  console.log('net verified: every in-scope line deletion turns at least one test red')
 }
-
-// Parse-caught mutants are guaranteed by the tsc push/CI gate, not by the
-// pins — report the split so the headline number cannot launder one as the
-// other (a net that is mostly parse-caught has few real teeth).
-console.log(`\n=== mutation report: ${caughtParse + caughtTest + caughtCollect}/${active.length} caught (${caughtTest} by tests, ${caughtParse} by parse/tsc, ${caughtCollect} by collection failure), ${survivors.length} survived, ${targets.length - active.length} scoped out ===`)
-if (survivors.length) {
-  console.log('SURVIVORS (add a pin or scope out with a reason):')
-  for (const s of survivors) console.log(`  L${s.i + 1}: ${s.line.trim()}`)
-  process.exit(1)
-}
-console.log('net verified: every in-scope line deletion turns at least one test red')

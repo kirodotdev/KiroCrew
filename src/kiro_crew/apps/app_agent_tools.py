@@ -128,14 +128,18 @@ def _first_party_apps() -> frozenset[str]:
         return frozenset()
 
 
-def _adopted_first_party_apps(installed: Iterable[str], builtin: frozenset[str]) -> frozenset[str]:
-    """The installed former built-ins adopted from their pin: see the module docstring's Trust.
+def adopted_first_party_apps(
+    names: Iterable[str], builtin: frozenset[str] = frozenset()
+) -> frozenset[str]:
+    """Those of *names* that are former built-ins adopted from their pin, *builtin* aside.
 
-    Only a name the wheel copy declares tools for (or, once deleted, its pin row's frozen
-    block, :func:`shipped_tools`) is asked, so a host with no such adopted record reads
-    no config here.
+    See the module docstring's Trust. Only a name the wheel copy declares tools for (or,
+    once deleted, its pin row's frozen block, :func:`shipped_tools`) is asked, so a host
+    with no such adopted record reads no config here. The tool gate's agent-to-app map
+    keeps the agents of the same apps (``builtin_adoption_gate._publish``), so the gate
+    knows an adopted app's own agents exactly when this set names the app.
     """
-    candidates = {t.app for t in shipped_tools()}.intersection(installed) - builtin
+    candidates = {t.app for t in shipped_tools()}.intersection(names) - builtin
     if not candidates:
         return frozenset()
     from kiro_crew.apps.builtin_adoption_gate import adopted_under_pin_trust
@@ -295,7 +299,7 @@ def declared_tools() -> tuple[DeclaredTool, ...]:
     rows = _fingerprint(str(apps_dir()))
     trusted = _first_party_apps() if rows else frozenset()
     adopted = (
-        _adopted_first_party_apps((row[0] for row in rows[1:]), trusted) if rows else frozenset()
+        adopted_first_party_apps((row[0] for row in rows[1:]), trusted) if rows else frozenset()
     )
     key = (rows, trusted, adopted)
     with _cache_lock:
@@ -360,12 +364,19 @@ def _third_party_manifest(name: str) -> AppManifest | None:
 
 
 def _third_party_names(installed: list[str]) -> list[str]:
-    """The *installed* names that are not first party, not adopted, and no shipped app's."""
-    trusted = _first_party_apps()
+    """The *installed* names that are not first party, not adopted, and no shipped app's.
+
+    A shipped app's name is never third party, so the first-party names, which read
+    every built-in's install record, are read only when some other name is asked.
+    """
     # Adopted candidates come from shipped_tools(), so shipped names already exclude them.
     # Its apps add a deleted copy's pin-frozen name; it reads no record, so no get_app.
     shipped = frozenset(_shipped_first_party_roots()) | {t.app for t in shipped_tools()}
-    return [n for n in installed if n not in trusted and n not in shipped]
+    rest = [n for n in installed if n not in shipped]
+    if not rest:
+        return []
+    trusted = _first_party_apps()
+    return [n for n in rest if n not in trusted]
 
 
 def is_third_party(name: str) -> bool:

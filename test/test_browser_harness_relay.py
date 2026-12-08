@@ -360,6 +360,37 @@ async def test_the_tab_ledger_records_at_the_create_reply_and_turns_focus_emulat
 
 
 @pytest.mark.asyncio
+async def test_a_tab_the_browser_detaches_leaves_no_relay_session_behind(
+    relay: CdpRelay, browser: FakeBrowser
+) -> None:
+    # Chrome sends ``Target.detachedFromTarget`` (then ``targetDestroyed``) when an
+    # adopted tab closes. The session's callback goes with it, so a gateway that
+    # browses for days holds no dead entry per tab it ever opened.
+    async with Client(relay) as client:
+        for n in range(1, 4):
+            tid = f"T-agent{n}" if n > 1 else "T-agent"
+            await client.send({"id": n, "method": "Target.createTarget", "params": {}})
+            assert (await client.recv())["result"]["targetId"] == tid
+            await _until(lambda: tid in relay.adopted_sessions())
+        assert [relay.owns_session(sid) for sid in ("S1", "S2", "S3")] == [True] * 3
+        await browser.emit({"method": "Target.detachedFromTarget", "params": {"sessionId": "S2"}})
+        await browser.emit({"method": "Target.targetDestroyed", "params": {"targetId": "T-agent2"}})
+        await _until(lambda: relay.agent_targets() == ["T-agent", "T-agent3"])
+        assert [relay.owns_session(sid) for sid in ("S1", "S2", "S3")] == [True, False, True]
+        # A daemon client still hears of the detach.
+        assert (await client.recv())["method"] == "Target.detachedFromTarget"
+        # A detach naming a session the relay never owned changes nothing.
+        await browser.emit({"method": "Target.detachedFromTarget", "params": {"sessionId": "S9"}})
+        assert (await client.recv())["params"] == {"sessionId": "S9"}
+        assert [relay.owns_session(sid) for sid in ("S1", "S2", "S3", "S9")] == [
+            True,
+            False,
+            True,
+            False,
+        ]
+
+
+@pytest.mark.asyncio
 async def test_a_create_context_opens_the_daemon_s_tab_in_that_context_only(
     relay: CdpRelay, browser: FakeBrowser
 ) -> None:

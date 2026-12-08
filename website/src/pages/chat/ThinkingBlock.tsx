@@ -1,16 +1,19 @@
-import { memo, useCallback, useEffect, useRef, useState, type WheelEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type WheelEvent } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { ChevronRight, Sparkles } from 'lucide-react'
-import { useRowDisclosure } from './rowDisclosure'
+import { Check, ChevronRight, Copy, Sparkles, X } from 'lucide-react'
+import { useRowDisclosure, useRowScroll } from './rowDisclosure'
 import { ROW_PILL_BUTTON_CLASS, ROW_PILL_WRAPPER_CLASS, ROW_RAIL_CLASS } from './rowPill'
 import { useStreamIdle } from './ChatFooter'
 import { loadChatConfig } from './ChatSettings'
 import { useSmoothStream } from '../../hooks/useSmoothStream'
+import { AppendOnlyText } from '../../components/AppendOnlyText'
 import { useReasoningStartsExpanded } from '../../hooks/useToolCallsStartExpanded'
 import { followsAfterScroll, isAtTailEnd, tailPosition, type TailPosition } from './tailFollow'
 
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
+import { copyToClipboard } from '../../utils/clipboard'
+import ErrorNotice from '../../components/ErrorNotice'
 
 /** Newest slice of the reasoning kept for the one-line live preview. Bounded so
  *  a long trace does not put tens of kB of nowrap text in the DOM on every
@@ -22,6 +25,14 @@ const LIVE_TAIL_CHARS = 240
  *  there a late hand-off shows a redundant indicator, here a short window makes
  *  the line appear and vanish across the gap between two reasoning bursts. */
 const PREVIEW_IDLE_MS = 1200
+
+/** True while the reader holds a non-collapsed selection whose both ends lie
+ *  inside `el`. */
+function selectionHeldIn(el: HTMLElement): boolean {
+  const sel = window.getSelection()
+  if (!sel || sel.isCollapsed || !sel.anchorNode || !sel.focusNode) return false
+  return el.contains(sel.anchorNode) && el.contains(sel.focusNode)
+}
 
 /** The tail of the trace as a single line: whatever the model just wrote, with
  *  newlines collapsed so a multi-line thought still reads as one line. */
@@ -61,6 +72,26 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
   // The body's position as of the last scroll event or pin, so a scroll event
   // can tell an upward move from a downward one. null = nothing observed yet.
   const lastPos = useRef<TailPosition | null>(null)
+  // The two refs above, kept outside the row like the open state.
+  const { read: readScroll, write: writeScroll } = useRowScroll(disclosureKey)
+  const remember = useCallback((el: HTMLElement) => {
+    writeScroll({ top: el.scrollTop, following: autoScroll.current })
+  }, [writeScroll])
+
+  // The row remounts while open when its turn regroups (the first tool call
+  // wraps a loose reasoning row into TurnBlock, a different parent) and when
+  // the virtualiser recycles it. Fresh refs would put a following box at its
+  // top, where the latch effect below reads a settled trace and releases, so
+  // the box goes back where it was with its latch. A layout effect: a row that
+  // mounts open has no height animation to hide a frame painted at the top.
+  useLayoutEffect(() => {
+    const el = bodyRef.current
+    const saved = readScroll()
+    if (!el || !saved) return
+    el.scrollTop = saved.following ? el.scrollHeight : saved.top
+    autoScroll.current = saved.following
+    lastPos.current = tailPosition(el)
+  }, [readScroll])
 
   // Liveness is derived from the content GROWING rather than from the slot's
   // running flag: one turn keeps a single reasoning block, so a burst that
@@ -115,32 +146,40 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
   // as the subagent output pane in ActivityViewer.
   // useEffect is safe despite writing scroll position: the panel mounts inside an
   // AnimatePresence animating height in from 0, so there is no painted frame for
-  // a scrollTop-0 flash to land on.
+  // a scrollTop-0 flash to land on. A selection the reader holds inside the box
+  // pauses the pin so the selected text does not slide under the pointer; the
+  // latch itself is untouched, and the next chunk after the selection collapses
+  // follows again.
   useEffect(() => {
     if (!expanded || !streaming) return
     const el = bodyRef.current
-    if (el && autoScroll.current) {
+    if (el && autoScroll.current && !selectionHeldIn(el)) {
       el.scrollTop = el.scrollHeight
       lastPos.current = tailPosition(el)
+      remember(el)
     }
-  }, [expanded, content, shown, streaming])
+  }, [expanded, content, shown, streaming, remember])
 
   // Latch on where the reader IS -- deliberately NOT on `content`: an append
   // commits a taller box before liveness flips, so re-deriving would stop follow.
   // It only releases: a pause between bursts must not re-arm a reader who
   // scrolled up inside the slack, or the next burst pins them back down.
   useEffect(() => {
-    if (!expanded) { autoScroll.current = true; lastPos.current = null; return }
+    if (!expanded) { autoScroll.current = true; lastPos.current = null; writeScroll(undefined); return }
     const el = bodyRef.current
-    if (el && !streaming) autoScroll.current = autoScroll.current && isAtTailEnd(el)
-  }, [expanded, streaming])
+    if (el && !streaming) {
+      autoScroll.current = autoScroll.current && isAtTailEnd(el)
+      remember(el)
+    }
+  }, [expanded, streaming, writeScroll, remember])
 
   const onBodyScroll = useCallback(() => {
     const el = bodyRef.current
     if (!el) return
     autoScroll.current = followsAfterScroll(el, lastPos.current, autoScroll.current)
     lastPos.current = tailPosition(el)
-  }, [])
+    remember(el)
+  }, [remember])
 
   // An upward wheel is the reader leaving the end before its scroll event
   // lands: a chunk committing in that gap would otherwise pin them back down
@@ -149,8 +188,35 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
   // pinch-zoom, which scrolls nothing either.
   const onBodyWheel = useCallback((e: WheelEvent<HTMLDivElement>) => {
     const el = e.currentTarget
-    if (e.deltaY < 0 && !e.ctrlKey && el.scrollHeight > el.clientHeight) autoScroll.current = false
-  }, [])
+    if (e.deltaY < 0 && !e.ctrlKey && el.scrollHeight > el.clientHeight) {
+      autoScroll.current = false
+      remember(el)
+    }
+  }, [remember])
+
+  // The Copy press's outcome, shown on its icon for 1.5s like the chat's other
+  // copy buttons. It copies `content`, the whole raw trace, never `shown`: the
+  // smoothing buffer trails the stream, and a press mid-stream takes what has
+  // arrived so far.
+  const [copyOutcome, setCopyOutcome] = useState<'idle' | 'ok' | 'failed'>('idle')
+  // A refused write is also reported through ErrorNotice under the header, as
+  // the chat's message rows do: the icon flip fades after 1.5s, the notice stays
+  // until dismissed or the next press settles.
+  const [copyFailed, setCopyFailed] = useState(false)
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current) }, [])
+  const copyReasoning = () => {
+    const flash = (ok: boolean) => {
+      setCopyOutcome(ok ? 'ok' : 'failed')
+      setCopyFailed(!ok)
+      if (copyTimer.current) clearTimeout(copyTimer.current)
+      copyTimer.current = setTimeout(() => setCopyOutcome('idle'), 1500)
+    }
+    copyToClipboard(content).then(flash, () => flash(false))
+  }
+  const copyLabel = copyOutcome === 'ok' ? i18nT('pages.chat.userMessage.copied')
+    : copyOutcome === 'failed' ? i18nT('pages.chat.userMessage.copy_failed')
+      : i18nT('pages.chat.thinkingBlock.copy_reasoning')
 
   if (!content) return null
 
@@ -219,7 +285,28 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
           >{tail}</span>
         )}
       </button>
+      {expanded && (
+        <button
+          type="button"
+          onClick={copyReasoning}
+          className="shrink-0 self-start mt-0.5 p-1 rounded text-muted hover:text-text transition-colors cursor-pointer bg-transparent border-none focus-ring-accent"
+          title={copyLabel}
+          aria-label={copyLabel}
+        >
+          {copyOutcome === 'ok' ? <Check size={14} className="text-ok" />
+            : copyOutcome === 'failed' ? <X size={14} className="text-danger" />
+              : <Copy size={14} />}
+        </button>
+      )}
       </div>
+      {/* No hand-off: ThinkingBlock also renders inside chat hosts (ChatEmbed, the
+          side chat) whose composer draft is unsent text a navigation would
+          discard (same ruling as the message rows). */}
+      <ErrorNotice
+        message={copyFailed ? i18nT('pages.settings.remoteCrewPanel.copy_failed') : null}
+        onDismiss={() => setCopyFailed(false)}
+        className="mt-1"
+      />
       <AnimatePresence initial={false}>
         {expanded && (
           <motion.div
@@ -238,18 +325,18 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
                 opacity modifier: the theme colours are raw var() references,
                 so Tailwind opacity variants silently generate nothing. */}
             <div className={`${ROW_RAIL_CLASS} border-l-[color-mix(in_srgb,var(--accent)_70%,transparent)]`}>
-              <div ref={bodyRef} onScroll={onBodyScroll} onWheel={onBodyWheel} data-testid="thinking-body" className="max-h-[360px] overflow-auto">
-                {/* The RAIL spans the row so its edge aligns with the tool
-                    payload box, but the prose inside is capped at a readable
-                    measure — reasoning is sentences, not code, and ~140-char
-                    lines across the full column are harder to read than the
-                    alignment is worth. */}
-                <div
-                  className="py-1 max-w-[65ch] text-[12px] text-muted leading-5 whitespace-pre-wrap"
+              {/* The RAIL spans the row so its edge aligns with the tool
+                  payload box, but the scroll box is capped at a readable
+                  measure — reasoning is sentences, not code. The cap sits on
+                  the scroll box, not the prose, so its scrollbar and wheel
+                  area end where the text does; the 12px font rides with it
+                  because `ch` is measured in the element's own font. */}
+              <div ref={bodyRef} onScroll={onBodyScroll} onWheel={onBodyWheel} data-testid="thinking-body" className="max-h-[360px] max-w-[65ch] overflow-auto text-[12px] leading-5">
+                <AppendOnlyText
+                  text={shown}
+                  className="py-1 text-muted whitespace-pre-wrap"
                   style={{ wordBreak: 'break-word' }}
-                >
-                  {shown}
-                </div>
+                />
               </div>
             </div>
           </motion.div>

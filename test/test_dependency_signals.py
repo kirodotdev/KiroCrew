@@ -332,10 +332,9 @@ class TestAcpProviderAdapter:
         assert sig is not None and sig.kind == KIND_CONCURRENCY_EXCEEDED and sig.retryable
 
     def test_usage_limit_is_quota_exhausted_and_terminal(self) -> None:
-        sig = classify_exception(
-            self._err("Your monthly usage limit has been reached", transient=False)
-        )
-        assert sig is not None and sig.kind == KIND_QUOTA_EXHAUSTED and sig.terminal
+        for msg in ("Your monthly usage limit has been reached", "You've hit your usage limit."):
+            sig = classify_exception(self._err(msg, transient=False))
+            assert sig is not None and sig.kind == KIND_QUOTA_EXHAUSTED and sig.terminal, msg
 
     def test_auth_shapes_are_terminal(self) -> None:
         for msg in ("AccessDeniedException: no", "session has expired, please sign in", "HTTP 401"):

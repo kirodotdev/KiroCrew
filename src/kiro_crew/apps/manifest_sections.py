@@ -82,6 +82,12 @@ class CronEntry:
     # delay (up to 59 minutes on a daily job), for a job whose time the user
     # chose on purpose -- a report wanted ready at 06:50, not near 07:40.
     strict_schedule: bool = False
+    # Consecutive failed runs before the scheduler pauses the job (0..10000).
+    # None = the scheduler default of 5; 0 = never pause, for the one job an
+    # app cannot recover without, such as the job that re-arms its other jobs.
+    # A job that keeps failing past the default still backs off (5 minutes,
+    # doubling to an hour) until a run succeeds.
+    auto_pause_after_failures: int | None = None
     # Schedule-page folder NAME to file the job in (names, not ids: a manifest
     # is portable across installs, and folder ids are minted per-machine by the
     # dashboard). Resolved against existing folders at registration; a name
@@ -143,6 +149,8 @@ class CronEntry:
             d["timeout_secs"] = self.timeout_secs
         if self.strict_schedule:
             d["strict_schedule"] = True
+        if self.auto_pause_after_failures is not None:
+            d["auto_pause_after_failures"] = self.auto_pause_after_failures
         if not self.persistent_session:
             d["persistent_session"] = False
         if self.silent:
@@ -227,6 +235,16 @@ class CronEntry:
                 invalid.append(key)
             return False
 
+        def _int_or_none(key: str, v: Any) -> int | None:
+            # None is "not set", which 0 cannot be here: 0 turns the pause off.
+            # A float is refused rather than truncated, so 0.5 never reads as 0.
+            if v is None:
+                return None
+            if isinstance(v, bool) or not isinstance(v, int):
+                invalid.append(key)
+                return None
+            return v
+
         entry = cls(
             name=_str_or_empty(data.get("name")),
             every=_int_or_zero("every", data.get("every", 0)),
@@ -247,6 +265,9 @@ class CronEntry:
             persistent_session=bool(data.get("persistent_session", True)),
             silent=bool(data.get("silent", False)),
             strict_schedule=_bool_or_false("strict_schedule", data.get("strict_schedule")),
+            auto_pause_after_failures=_int_or_none(
+                "auto_pause_after_failures", data.get("auto_pause_after_failures")
+            ),
             # STRICT boolean: "enabled" gates whether a cron fires at all, so a
             # type slip (the string "false" is truthy) must not silently
             # re-enable a disabled-by-design cron. Non-boolean values are
@@ -257,6 +278,24 @@ class CronEntry:
         )
         entry.type_invalid_fields = invalid
         return entry
+
+    def script_spec_error(self) -> str:
+        """Why ``script`` is not a ``"<path>.py:<func>"`` spec, or ``""``.
+
+        Registration runs an app's script cron only from a ``.py`` file in its
+        own bundle, and refuses any other spec with a warning in the gateway log
+        alone, so the shape is checked here too, where install and update report.
+        """
+        if not self.script:
+            return ""
+        path, sep, func = self.script.rpartition(":")
+        if sep and path.lower().endswith(".py") and func.isidentifier():
+            return ""
+        return (
+            f"cron entry {self.name!r}: script {self.script!r} must be 'path.py:func', a "
+            "Python file in the app and the function to call (e.g. 'scripts/tick.py:run'); "
+            "a shell command goes in 'command' instead"
+        )
 
 
 @dataclass
@@ -543,6 +582,10 @@ class HooksConfig:
     #: Called with ``(ctx, event)`` when a browser tab the app's own agent opened
     #: finishes playing (``dashboard/handlers/browser_media_watch.py``).
     on_browser_media_ended: str = ""  # e.g. "backend.hooks:on_media_ended"
+    #: Called with ``(ctx, event)`` once, with the first automatic title of a session
+    #: one of the app's ``sessionCreateItems`` rows created
+    #: (``dashboard/app_title_notice.py``).
+    on_session_title_ready: str = ""  # e.g. "backend.hooks:on_title_ready"
 
     # Validation pattern: dotted identifiers separated by colon
     _HOOK_PATH_RE = re.compile(
@@ -552,7 +595,13 @@ class HooksConfig:
     def validate(self) -> list[str]:
         """Validate hook path formats. Returns list of errors."""
         errors: list[str] = []
-        for field_name in ("routes", "on_startup", "on_shutdown", "on_browser_media_ended"):
+        for field_name in (
+            "routes",
+            "on_startup",
+            "on_shutdown",
+            "on_browser_media_ended",
+            "on_session_title_ready",
+        ):
             value = getattr(self, field_name)
             if value and not self._HOOK_PATH_RE.match(value):
                 errors.append(
@@ -571,6 +620,8 @@ class HooksConfig:
             d["on_shutdown"] = self.on_shutdown
         if self.on_browser_media_ended:
             d["on_browser_media_ended"] = self.on_browser_media_ended
+        if self.on_session_title_ready:
+            d["on_session_title_ready"] = self.on_session_title_ready
         return d
 
     @classmethod
@@ -580,6 +631,7 @@ class HooksConfig:
             on_startup=str(data.get("on_startup", "")),
             on_shutdown=str(data.get("on_shutdown", "")),
             on_browser_media_ended=str(data.get("on_browser_media_ended", "")),
+            on_session_title_ready=str(data.get("on_session_title_ready", "")),
         )
 
 
@@ -810,6 +862,40 @@ class Permissions:
     awsCli: list[str] = field(default_factory=list)  # noqa: N815
     #: ``awsCli`` present but not a list of strings. Not serialized.
     bad_aws_cli: bool = False
+    #: The Dynamic Workflows the app ships (``workflows/<id>.py``) and may run as itself
+    #: through ``ctx.workflows`` (``apps/workflows_sdk.py``): their ids, invalid ones and
+    #: repeats dropped (``apps/app_workflows.py``). A staged grant family: an install
+    #: approves them, an update that adds one waits for the owner. Shown at the trust
+    #: prompt.
+    workflows: list[str] = field(default_factory=list)
+    #: May create Bots of its own, run their turns and retire them, never another Bot,
+    #: through ``ctx.members`` (``apps/app_members_sdk.py``). A staged grant family
+    #: (``apps/members_grant.py``): shown at the trust prompt, held on an update that
+    #: adds it, read on every call.
+    members: bool = False
+    #: May run a pooled agent task unattended through ``ctx.turns.pool().run(...,
+    #: unattended=True)`` (``apps/agent_turn_unattended.py``). A staged grant family
+    #: (``apps/unattended_grant.py``): shown at the trust prompt, held on an update that
+    #: adds it, read before every unattended task.
+    unattended: bool = False
+    #: May post and edit its own messages in a Slack channel the owner configured, and
+    #: reply under a thread it started, through ``ctx.slack`` (``apps/slack_sdk.py``).
+    #: A staged grant family (``apps/slack_grant.py``): shown at
+    #: the trust prompt, held on an update that adds it, read on every call.
+    slack: bool = False
+    #: The gateway's own records the app reads or edits, each an entry of the frozen
+    #: table in ``apps/host_data_grants.py`` (the deploy profile registry, the artifact
+    #: library). An explicit-only staged family; read on every call; shown at the trust
+    #: prompt.
+    hostData: list[str] = field(default_factory=list)  # noqa: N815
+    #: ``hostData`` present but not a list of strings. Not serialized.
+    bad_host_data: bool = False
+    #: The harness guarantees the app's runs may require (``ctx.spawn.run(require=)``,
+    #: ``apps/harness_requirements.py``). An explicit-only staged family, shown at the
+    #: trust prompt; an unknown name is kept here and grants nothing.
+    harnessRequirements: list[str] = field(default_factory=list)  # noqa: N815
+    #: ``harnessRequirements`` present but not a list of strings. Not serialized.
+    bad_harness_requirements: bool = False
     # WS cross-app visibility opt-in: app names (or ["*"]) allowed to use
     # slots:app:<this-app> / subagent:app:<this-app> declarations to observe
     # this app's slots and subagents. Empty list = no cross-app visibility.
@@ -875,6 +961,18 @@ class Permissions:
             d["githubCli"] = list(self.githubCli)
         if self.awsCli:
             d["awsCli"] = list(self.awsCli)
+        if self.workflows:
+            d["workflows"] = list(self.workflows)
+        if self.members:
+            d["members"] = True
+        if self.unattended:
+            d["unattended"] = True
+        if self.slack:
+            d["slack"] = True
+        if self.hostData:
+            d["hostData"] = list(self.hostData)
+        if self.harnessRequirements:
+            d["harnessRequirements"] = list(self.harnessRequirements)
         if self.exposeToApps:
             d["exposeToApps"] = self.exposeToApps
         return d
@@ -905,6 +1003,7 @@ class Permissions:
         # imports this module before it lists its tools but parses no manifest there,
         # and `test_mcp_listing_import_budget.py` caps the modules that listing loads.
         # The browser verb reader is deferred for the same reason.
+        from kiro_crew.apps.app_workflows import declared_workflows
         from kiro_crew.apps.browser_sdk import declared_verbs as browser_verbs
         from kiro_crew.apps.chat_launch import parse_chat_launch
         from kiro_crew.apps.github_cli_commands import declared_commands as github_cli_commands
@@ -915,6 +1014,10 @@ class Permissions:
         ops_ok = isinstance(raw_ops, list) and all(isinstance(e, str) for e in raw_ops)
         raw_aws = data.get("awsCli", [])
         aws_ok = isinstance(raw_aws, list) and all(isinstance(e, str) for e in raw_aws)
+        raw_host = data.get("hostData", [])
+        host_ok = isinstance(raw_host, list) and all(isinstance(e, str) for e in raw_host)
+        raw_reqs = data.get("harnessRequirements", [])
+        reqs_ok = isinstance(raw_reqs, list) and all(isinstance(e, str) for e in raw_reqs)
         raw_recipes = data.get("browserRecipes", [])
         recipes_ok = isinstance(raw_recipes, list)
         return cls(
@@ -951,6 +1054,14 @@ class Permissions:
             githubCli=github_cli_commands(data.get("githubCli")),  # noqa: N815
             awsCli=list(raw_aws) if aws_ok else [],  # noqa: N815
             bad_aws_cli=not aws_ok,
+            workflows=declared_workflows(data.get("workflows")),
+            members=data.get("members") is True,
+            unattended=data.get("unattended") is True,
+            slack=data.get("slack") is True,
+            hostData=list(raw_host) if host_ok else [],  # noqa: N815
+            bad_host_data=not host_ok,
+            harnessRequirements=list(raw_reqs) if reqs_ok else [],  # noqa: N815
+            bad_harness_requirements=not reqs_ok,
             exposeToApps=_granted_list(data.get("exposeToApps")),  # noqa: N815
         )
 

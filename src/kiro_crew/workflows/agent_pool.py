@@ -62,12 +62,13 @@ from kiro_crew.workflows.agent_exec import (
     WorkflowEffortInvalid,
     WorkflowSpawnRefused,
     apply_step_effort,
-    persist_step_usage_row,
     step_backend_kwargs,
     step_effort_kwargs,
+    step_gate_app_kwargs,
     step_on_event,
     step_session_name,
     step_text,
+    step_usage_row,
     vet_step_spawn,
 )
 from kiro_crew.workflows.shared_nodes import acquire_step_session
@@ -105,6 +106,7 @@ async def _run_step(
     key: str,
     timeout: Optional[float] = None,
     stop: Optional[StepStopWatch] = None,
+    app: str = "",
 ) -> str:
     """Stream one workflow agent step through ``provider`` and redact its output.
 
@@ -123,7 +125,8 @@ async def _run_step(
 
     A caller that writes the turn's usage row passes its own ``stop`` and calls
     ``stop.raise_if_interrupted()`` after that write, so a turn cut off from outside
-    is still billed; without one, a cut-off turn raises here.
+    is still billed; without one, a cut-off turn raises here. *app* is the app a run an
+    app started belongs to, whose profile the gate judges the step's calls under.
     """
     watch = stop if stop is not None else StepStopWatch()
     refusals: list[str] = []
@@ -134,8 +137,9 @@ async def _run_step(
         approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
         max_turns=_MAX_TURNS_PER_STEP,
         on_complete=watch.on_complete,
-        on_event=step_on_event(key, refusals, opts, provider),
+        on_event=watch.observe(step_on_event(key, refusals, opts, provider)),
         spec_hooks=SessionSpecGate(provider, key),
+        **step_gate_app_kwargs(app),
     )
     text = await (asyncio.wait_for(coro, timeout) if timeout is not None else coro)
     if stop is None:
@@ -163,8 +167,12 @@ class _WorkflowSessionWorker:
         context_builder: Any = None,
         effort: Optional[str] = None,
         parent_session_key: str = "",
+        app: str = "",
     ) -> None:
         self._sessions = sessions
+        # The app a run an app started belongs to (``ExecutionContext.app``): its
+        # session runs under that app's governance and its calls are judged under it.
+        self._app = app
         # The run's launching chat: its KAS process may host this worker's
         # session (``shared_nodes``).
         self._parent_session_key = parent_session_key
@@ -200,6 +208,7 @@ class _WorkflowSessionWorker:
             extra_env=self._extra_env,
             effort_kwargs=self._effort_kwargs,
             memory_scope=self._memory_scope,
+            **shared_nodes.owning_app_kwargs(self._app),
         )
         self._provider = provider
         provider.set_delete_delay(delete_delay)
@@ -259,16 +268,18 @@ class _WorkflowSessionWorker:
         # started right before the turn so session reuse is not charged to it.
         _turn_t0 = time.monotonic()
         stop = StepStopWatch()
-        result = await _run_step(self._provider, prompt, key=self._key, timeout=timeout, stop=stop)
         # Per-turn usage row on the warm pool's REAL key (wf-pool:…), through the
         # same shared writer the cold path uses — surface/trigger "workflow".
-        await persist_step_usage_row(
+        async with step_usage_row(
             slot_key=self._key,
             model=self._model or "",
             provider=self._provider,
             agent=self._agent or "",
-            elapsed_ms=int((time.monotonic() - _turn_t0) * 1000),
-        )
+            turn_t0=_turn_t0,
+        ):
+            result = await _run_step(
+                self._provider, prompt, key=self._key, timeout=timeout, stop=stop, app=self._app
+            )
         stop.raise_if_interrupted()
         if self._memory_scope is not None:
             await self._memory_scope.validate()
@@ -460,6 +471,7 @@ def build_pooled_agent_fn(
                 context_builder=context_builder,
                 effort=effort,
                 parent_session_key=session_key,
+                app=app,
             )
 
         return WorkerPool(
@@ -519,6 +531,7 @@ def build_pooled_agent_fn(
             extra_env=extra_env,
             **effort_kwargs,
             **backend_kwargs,
+            **shared_nodes.owning_app_kwargs(app),
         )
         try:
             if named is not None and not is_new:
@@ -547,17 +560,17 @@ def build_pooled_agent_fn(
             # Wall clock for this turn only (acp leaves TurnUsage.duration_ms at 0).
             _turn_t0 = time.monotonic()
             stop = StepStopWatch()
-            result = await _run_step(provider, prompt, key=key, stop=stop)
             # Per-turn usage row on this overflow session's REAL key
             # (wf-unpooled:… or the named session= key), through the same shared
             # writer the cold and pooled paths use — surface/trigger "workflow".
-            await persist_step_usage_row(
+            async with step_usage_row(
                 slot_key=key,
                 model=opts.get("model") or default_model or "",
                 provider=provider,
                 agent=opts.get("agent") or default_agent or "",
-                elapsed_ms=int((time.monotonic() - _turn_t0) * 1000),
-            )
+                turn_t0=_turn_t0,
+            ):
+                result = await _run_step(provider, prompt, key=key, stop=stop, app=app)
             stop.raise_if_interrupted()
             if memory_scope is not None:
                 await memory_scope.validate()

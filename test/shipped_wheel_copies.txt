@@ -7,12 +7,6 @@
 # A pull request that deletes a wheel copy removes that app's line here. The list
 # only shrinks: Kiro Crew accepts no new built-in app.
 auto-improvement
-auto-research
 aws-control
-code-review-sage
-crew-companion
 dev-fleet
-file-explorer
-issue-radar
-ops-mission-control
 workflows

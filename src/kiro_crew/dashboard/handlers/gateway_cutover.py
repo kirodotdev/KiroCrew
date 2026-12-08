@@ -175,8 +175,11 @@ async def api_gateway_cutover(request: web.Request) -> web.Response:
             "undo_conflicts_with_expected_staged",
             "undo and expected_staged are mutually exclusive",
         )
-    from kiro_crew.gateway_cutover import cutover
+    from kiro_crew.gateway_cutover import cutover, target
 
+    # Read before the cutover, which can hand this process to its restart: the row names
+    # the repository the target belongs to (its git common directory), not just the path.
+    repository = await target.repository_of(path)
     result = await cutover.make_live(
         path, dry_run is True, expected_staged=expected_staged, undo=undo is True
     )
@@ -187,7 +190,7 @@ async def api_gateway_cutover(request: web.Request) -> web.Response:
         request,
         CUTOVER_OPERATION,
         outcome,
-        resources=redact(path),
+        resources=redact(f"{path} repository={repository or 'unknown'}"),
         error="" if ok else redact(f"{result.get('code', '')}: {result.get('error', '')}"),
     )
     return web.json_response(result)

@@ -56,7 +56,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event_name == 'release' && !github.event.release.prerelease &&
       startsWith(github.event.release.tag_name, 'v'))
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -176,7 +176,13 @@ jobs:
           helm package "$CHART_DIR" --destination "$RUNNER_TEMP/dist"
           PACKAGE="$RUNNER_TEMP/dist/${CHART}-${VERSION}.tgz"
           test -f "$PACKAGE"
-          PUSH_OUT=$(helm push "$PACKAGE" "$REGISTRY" 2>&1)
+          # set -e would end the step at a failed assignment before the echo,
+          # hiding helm's own error: print it on the failure path too.
+          PUSH_OUT=$(helm push "$PACKAGE" "$REGISTRY" 2>&1) || {
+            echo "$PUSH_OUT"
+            echo "::error::helm push failed."
+            exit 1
+          }
           echo "$PUSH_OUT"
           DIGEST=$(echo "$PUSH_OUT" | awk '$1 == "Digest:" {print $2}')
           if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then

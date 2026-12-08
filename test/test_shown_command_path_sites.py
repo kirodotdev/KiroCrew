@@ -50,7 +50,6 @@ _MANAGED_MACHINE_PATHS = (
 #: ``(file under src/kiro_crew, value expression)``: what the raw value holds instead.
 _LISTED_RAW_VALUES = {
     ("apps/builtins/auto_improvement/backend/deps.py", "binary"): "gh or glab",
-    ("apps/builtins/code_review_sage/sage_lib/discovery.py", "path"): "a GitHub API path",
     ("apps/builtins/dev_fleet/scratch_worktrees.py", "path"): "prose ahead of a quoted command",
     ("apps/builtins/dev_fleet/scratch_worktrees.py", "repo"): "prose ahead of a quoted command",
     ("browser_harness/helper_worker.py", "_FOLDER_INPUT_FLAG"): "a JavaScript property name",

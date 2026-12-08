@@ -93,6 +93,7 @@ from kiro_crew.platform import allowed_commands as allowed_commands_mod
 from kiro_crew.platform import allowed_paths as allowed_paths_mod
 from kiro_crew.platform.tool_names import KIRO_TOOL_ALIASES, canonical_kiro_cli_tool_name
 from kiro_crew.platform.tools_settings_aliases import (
+    _TOOLS_SETTINGS_CANONICAL,
     _TOOLS_SETTINGS_FAMILY,
     canonical_tools_settings,
 )
@@ -1061,8 +1062,9 @@ def projection_accepts(raw: Any) -> bool:
 
 
 def projection_dropped_rules(raw: Any) -> list[int]:
-    """The indices of the ``allow`` rules a relayed *raw* leaves out for an ``exclude``
-    too long to send, asked as quietly as :func:`projection_accepts`.
+    """The indices of the ``allow`` rules a relayed *raw* leaves out alone, asked as
+    quietly as :func:`projection_accepts`: one whose ``exclude`` is too long to send,
+    and one for kiro-cli's AWS tool, which KAS does not have.
 
     For the session-start notice, so a grant that keeps prompting is named. Empty
     for a block refused whole, which that notice names as ``permissions`` instead.
@@ -1122,6 +1124,28 @@ def _skip_bundle(
 _DROPPED: dict[str, Any] = {}
 
 
+def _drop_aws_allow(
+    agent_id: str, where: str, capability: str, audit_decision: _AuditDecision
+) -> None:
+    """Report one authored ``allow`` for kiro-cli's AWS tool, left out alone."""
+    if audit_decision is _asking_only or isinstance(audit_decision, RefusalReason):
+        return
+    audit_decision(
+        f"the authored `permissions` {where}",
+        "withheld",
+        f"an allow for kiro-cli's AWS tool ({capability!r}), which KAS does not have",
+    )
+    # The authored spelling stays in the audit row only: the log names the rule by index.
+    logger.warning(
+        "agent %r: not relaying %s of its `permissions` block -- an allow for "
+        "kiro-cli's AWS tool, which KAS does not have: AWS calls run as `aws` "
+        "shell commands under the shell's own rules, so what that allow covered "
+        "keeps prompting; the rest of the block still travels",
+        agent_id,
+        where,
+    )
+
+
 def _drop_rule(agent_id: str, where: str, count: int, audit_decision: _AuditDecision) -> None:
     """Report one authored ``allow`` left out for an ``exclude`` list too long to send."""
     if audit_decision is _asking_only or isinstance(audit_decision, RefusalReason):
@@ -1169,7 +1193,9 @@ def _parse_rule(
     A ``match`` over :data:`_MAX_PATTERNS_PER_RULE` patterns is accepted here and
     split on the way out (:func:`_split_authored_rule`). An ``allow`` whose
     ``exclude`` is over that bound returns :data:`_DROPPED`: it cannot be split, and
-    leaving one allow out only narrows the block.
+    leaving one allow out only narrows the block. So does an ``allow`` for kiro-cli's
+    AWS tool in any of its spellings: KAS has no such tool, an AWS call there is an
+    ``aws`` shell command under the shell's own rules, so the allow grants nothing.
 
     Every other failure here is fatal to the BLOCK, not to the rule: a block that is
     half relayed is a policy nobody wrote, and the half that survives is the half
@@ -1199,6 +1225,16 @@ def _parse_rule(
         )
         return None
     capability = entry.get("capability")
+    if (
+        isinstance(capability, str)
+        and capability not in KAS_CAPABILITIES
+        and _TOOLS_SETTINGS_CANONICAL.get(capability) == "use_aws"
+        and entry.get("effect") == "allow"
+    ):
+        # Only an allow: a `deny` or `ask` naming the AWS tool is a limit its
+        # author wrote, so it still costs the block rather than vanishing.
+        _drop_aws_allow(agent_id, where, capability, audit_decision)
+        return _DROPPED
     if not isinstance(capability, str) or capability not in KAS_CAPABILITIES:
         _refuse_block(
             agent_id,

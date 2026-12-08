@@ -4,9 +4,11 @@
  *
  * The dialog is `aria-modal`, so focus left behind on the page, or a Tab that
  * walks out of it, reaches controls hidden behind the overlay. Escape stays
- * owned by AboutPanel.tsx (it refuses while an apply is in flight).
+ * owned by AboutPanel.tsx (it refuses while an apply is in flight), as a layer
+ * on the Escape stack (#25202), so one press closes only the dialog.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import type { ReactNode } from 'react'
 import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -14,6 +16,7 @@ import { store } from '../store'
 import { sseStatus } from '../store/dashboardSlice'
 import { MemoryRouter } from 'react-router-dom'
 import { AboutPanel } from '../pages/settings/AboutPanel'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 
 const BLANK_STATUS = {
   uptime: '1m', sessions: 0, messages: 0, cron_jobs: 0, subagents: 0, lessons: 0,
@@ -41,7 +44,14 @@ function stubFetch() {
   }))
 }
 
-async function openConfirm() {
+/** A lower layer, as the sidebar flyout or a list menu registers one, open
+ *  before the dialog. */
+function Below({ log, priority }: { log: string[]; priority: number }) {
+  useEscapeLayer(true, () => { log.push('below'); return 'take' }, priority)
+  return null
+}
+
+async function openConfirm(below?: ReactNode) {
   store.dispatch(sseStatus({ ...BLANK_STATUS, update_available: true, update_can_apply: true } as never))
   stubFetch()
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -49,6 +59,7 @@ async function openConfirm() {
     <Provider store={store}>
       <QueryClientProvider client={qc}>
         <MemoryRouter>
+          {below}
           <AboutPanel />
         </MemoryRouter>
       </QueryClientProvider>
@@ -57,7 +68,8 @@ async function openConfirm() {
   const trigger = await screen.findByRole('button', { name: /^Update(?! the gateway)/ })
   trigger.focus()
   fireEvent.click(trigger)
-  const dialog = await screen.findByRole('dialog')
+  // The update confirm, not a harness dialog a test renders beside it.
+  const dialog = (await screen.findAllByRole('dialog')).find(d => d.getAttribute('aria-label') !== 'foreign')!
   // Wait for the pre-apply check to land so the dialog's controls settle.
   await within(dialog).findByRole('button', { name: /^Update when I restart$/i })
   return { trigger, dialog }
@@ -99,6 +111,40 @@ describe('AboutPanel update confirm focus', () => {
     fireEvent.keyDown(document.body, { key: 'Tab' })
     expect(document.activeElement).toBe(close)
     fireEvent.click(close)
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it.each([
+    { name: 'flyout', priority: ESCAPE_PRIORITY.flyout },
+    { name: 'list menu', priority: ESCAPE_PRIORITY.menu },
+  ])('one Escape closes the dialog and leaves the $name under it to the next press', async ({ priority }) => {
+    const log: string[] = []
+    await openConfirm(<Below log={log} priority={priority} />)
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(log).toEqual([])
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(log).toEqual(['below'])
+  })
+
+  it('leaves a press from inside another dialog in front to that dialog', async () => {
+    const foreign = vi.fn()
+    await openConfirm((
+      // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- test harness listener only
+      <div role="dialog" aria-label="foreign" onKeyDown={e => { if (e.key === 'Escape') foreign() }}>
+        <input aria-label="foreign field" />
+      </div>
+    ))
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'foreign field' }), { key: 'Escape' })
+    expect(foreign).toHaveBeenCalledTimes(1)
+    expect(screen.getAllByRole('dialog')).toHaveLength(2)
+  })
+
+  it('keeps the dialog on Escape while the update runs', async () => {
+    const { dialog } = await openConfirm()
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Update when I restart$/i }))
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: /close/i })).toHaveAttribute('aria-disabled', 'true'))
+    fireEvent.keyDown(document.body, { key: 'Escape' })
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 

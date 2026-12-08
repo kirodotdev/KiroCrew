@@ -231,6 +231,9 @@ class KiroPrerequisiteService:
             dict.fromkeys((*self._crew_hidden_dirs, *(str(path) for path in auth_store_dirs)))
         )
         self._probe_environment: dict[str, str] = {}
+        # The ``KIROCREW_KIRO_BIN`` override's Windows ``realpath``, read off-loop
+        # with the candidates (``kiro_prerequisite_candidate._probe_filesystem_state``).
+        self._resolved_override = ""
         self._run = process_runner or _run_process
         self._audit = audit_writer or _write_audit
         # Injected like the runner and clock above so a test states which specs
@@ -409,7 +412,7 @@ class KiroPrerequisiteService:
         kiro-cli at all completes here. The install probe below answers from the same reader on that route.
         """
         from kiro_crew.acp_backends import selectable_backend_values
-        from kiro_crew.agent_sdk.backend_install import INSTALLED, probe_backend
+        from kiro_crew.agent_sdk.backend_install import probe_backend, startable_now
         from kiro_crew.agent_sdk.backends import (
             ACP_BACKEND_KAS,
             ACP_BACKENDS_INDEPENDENT_SETUP,
@@ -452,7 +455,7 @@ class KiroPrerequisiteService:
         if backend not in selectable_backend_values():
             return False
         state = await asyncio.to_thread(probe_backend, backend)
-        if state.installed != INSTALLED or state.restart_required:
+        if not startable_now(state, unknown_blocks=True):
             return False
         status = await self._dashboard_snapshot()
         kas_load_rejected: list[str] = []
@@ -514,7 +517,10 @@ class KiroPrerequisiteService:
 
         def sandbox_facts() -> tuple[bool, bool, list[str]]:
             from kiro_crew.agent_sdk.backends import registered_backends
-            from kiro_crew.agent_sdk.tool_gate import configured_harness_sandbox_mode, is_enforced
+            from kiro_crew.agent_sdk.tool_gate import (
+                configured_harness_sandbox_mode,
+                sandbox_floor_refusal,
+            )
 
             available = sandbox.detect_backend() != "none"
             # Whether a session could START with no OS backend: the platform
@@ -527,18 +533,17 @@ class KiroPrerequisiteService:
                 sandbox.unsandboxed_exec_permitted_by()
             ) and not sandbox._floor_mandates_sandbox(sandbox._governance_sandbox_floor())
             mask_applies = sandbox.credential_mask_applies(sandbox.configured_sandbox_mode())
-            # Where the configured tier drops the mask, a harness whose
-            # ``agent.harness_sandbox`` floor applies it is not held back.
+            # Where the configured tier drops the mask, a harness is held back only
+            # when the session start refuses it (``sandbox_floor_refusal``): one whose
+            # ``agent.harness_sandbox`` floor applies the mask, or one the Windows
+            # harness mask runs, is not.
             blocked = (
                 []
                 if mask_applies
                 else sorted(
                     backend
                     for backend in registered_backends()
-                    if is_enforced(backend)
-                    and not sandbox.credential_mask_applies(
-                        configured_harness_sandbox_mode(backend)
-                    )
+                    if sandbox_floor_refusal(backend, configured_harness_sandbox_mode(backend))
                 )
             )
             return available, unsandboxed_permitted, blocked
