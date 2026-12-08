@@ -45,6 +45,9 @@ logger = logging.getLogger("kiro_crew.instances.ssh_tunnel_manager")
 #: How much of a failed re-mint's error text is kept for the route to show.
 _REFRESH_ERROR_MAX_CHARS = 600
 
+#: Shortest wait before retrying a failed proactive re-mint.
+_REMINT_RETRY_FLOOR_SECS = 60.0
+
 
 def _bounded(text: str) -> str:
     """*text* cut to ``_REFRESH_ERROR_MAX_CHARS``, keeping both ends.
@@ -914,15 +917,21 @@ async def _token_refresh_loop(self: SshTunnelManager, instance_id: str) -> None:
             await asyncio.sleep(delay)
             # A failed re-mint is only terminal once the instance is not
             # connected (dropped from _tunnels).
-            if not await self._refresh_token_once(instance_id) and instance_id not in self._tunnels:
+            refreshed = await self._refresh_token_once(instance_id)
+            if not refreshed and instance_id not in self._tunnels:
                 return
             # Re-derive rather than keep the value this loop started with: every
             # store rewrites the stored lifetime, and for a chained crew it is
             # the shorter of the parent's answer and our record, so a TTL lowered
             # on either side has to move the schedule. A FAILED refresh stored
-            # nothing, so this reads back the same number and the deliberate
-            # retry-at-the-same-interval behaviour is unchanged.
+            # nothing, so this reads back the same number.
             delay = self._refresh_delay(instance_id) or delay
+            if not refreshed:
+                # A full interval after a failure lands past the token's expiry;
+                # retry inside what is left of it.
+                left = self.token_ttl_remaining(instance_id)
+                if left is not None:
+                    delay = min(delay, max(_REMINT_RETRY_FLOOR_SECS, left / 2))
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # never let the refresh loop crash silently
