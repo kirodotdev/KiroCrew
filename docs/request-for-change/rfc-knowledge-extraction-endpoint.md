@@ -17,8 +17,10 @@ superseded-by: []
 Status: draft. Nothing is on main; acceptance is requested from a maintainer.
 It answers [#44580](https://github.com/kirodotdev/KiroCrew/issues/44580), which
 was routed to this process. Every code reference below was read at
-`3384beb2fe`. An implementation of sections D1-D7 exists on a local branch
-(`feat/knowledge-extraction-openai-endpoint`, not pushed, no pull request). The
+`3384beb2fe`; the passages about `knowledge.extraction_backend` (sections 2,
+D6, 6 and 9) were read again at `827b35bd22` on 2026-12-08, after that setting
+merged. An implementation of sections D1-D7 exists on the author's fork
+(branch `feat/knowledge-extraction-openai-endpoint`, no pull request). The
 measurements in section 2 ran on an earlier build with the same request shape,
 apart from the one re-run that section names.
 
@@ -54,14 +56,19 @@ failed endpoint fails the ingest job and nothing is sent anywhere else.
 - The pool runs every chunk as a turn on an agent harness. `LLMPool._create_worker`
   (`knowledge/llm_pool.py`) builds an `AcpWorker` on the harness
   `_get_acp_backend` resolves from `agent.acp_backend`, or a `SessionWorker` on
-  the background runtime for KAS (`knowledge/llm_pool_session.py`). The gateway
+  the background runtime for KAS (`knowledge/llm_pool_session.py`), or since
+  [#49054](https://github.com/kirodotdev/KiroCrew/pull/49054) a `RuntimeWorker`
+  on the pool's own KAS process (`knowledge/llm_pool_runtime.py`). The gateway
   builds the pool in `setup_knowledge_routes`
   (`dashboard/handlers/knowledge_lifecycle.py`).
 - The accepted
   [rfc-knowledge-extraction-backend](rfc-knowledge-extraction-backend.md) adds
   `knowledge.extraction_backend`, which picks **which harness** extraction runs
-  on. Nothing of it is built. It adds no worker path, so it does not change
-  what a harness turn costs.
+  on. It is on main since 2026-12-06
+  ([#46562](https://github.com/kirodotdev/KiroCrew/pull/46562), and #49054 for
+  a `kas` pick). Every worker it selects is still a harness turn, with that
+  harness's own prompt and no reply schema, so it changes which harness a
+  chunk costs and not what a harness turn costs.
 - Two background workloads already reach a model without a harness:
   - Memory embeddings call an Ollama server directly
     (`embeddings_ollama.py`, `memory.embedding_provider = "ollama_http"`,
@@ -88,9 +95,9 @@ failed endpoint fails the ingest job and nothing is sent anywhere else.
 
 ### Measurement
 
-`knowledge.extraction_backend` is not built, but the pool already follows
-`agent.acp_backend`, so `agent.acp_backend: "pi"` runs the worker path a harness
-pick will run. Both sides ran on 2026-11-29 on one laptop (Ryzen AI Max+ 395,
+The runs predate `knowledge.extraction_backend`. They set
+`agent.acp_backend: "pi"`, which builds the `AcpWorker` a `pi` pick builds now;
+they were not repeated with the pick itself. Both sides ran on 2026-11-29 on one laptop (Ryzen AI Max+ 395,
 AC power) against the same Lemonade server and model
 (`gemma-4-26B-A4B-it-qat`, Q4_K_XL, 8,192 tokens per slot), over the same 26
 chunks from 10 markdown files, pool size 1, one side after the other. Token
@@ -259,13 +266,16 @@ partial extraction.
 `LLMPool` gains one optional constructor argument, a worker factory that
 `_create_worker` asks first. The gateway's extraction pool passes it; Research
 Lab's pool does not. `Worker`, `AcpWorker` and `SessionWorker` are unchanged.
-On the local branch this is 9 added lines in `llm_pool.py`.
+On the branch this is 5 added lines in `llm_pool.py`. Main has that file at
+1,995 of its 2,000-line cap, so the worker's start lives in the endpoint
+module and the pool returns the worker the factory hands back.
 
 With `extraction_provider` set, no harness runs for extraction and
-`knowledge.extraction_backend` does not apply. With it empty, that RFC's
-Phase 1 works exactly as written. The two changes meet in the `LLMPool`
-constructor and the `setup_knowledge_routes` call, one keyword argument each,
-and either can merge first.
+`knowledge.extraction_backend` does not apply: `_create_worker` asks the
+factory first and returns before the pick is read, which a test on the branch
+pins. With `extraction_provider` empty, the pick works exactly as on main. The
+two meet in the `LLMPool` constructor and the `setup_knowledge_routes` call,
+one keyword argument each (`backend_key` on main, `worker_factory` here).
 
 ### D7. LTS
 
@@ -324,7 +334,8 @@ Exit criteria:
 
 - The control writes `knowledge.extraction_provider` and
   `knowledge.extraction_endpoint_model` and never shows or stores an address.
-- With `knowledge.extraction_backend` on main, the two controls cannot both
+- The Knowledge settings tab already carries the Extraction Harness control
+  for `knowledge.extraction_backend` (#46562). The two controls cannot both
   read as active.
 
 ## 7. Backward compatibility
@@ -354,7 +365,7 @@ Extraction sends untrusted document text to a model.
 
 ## 9. Alternatives considered
 
-- **A harness pick only (`knowledge.extraction_backend`).** It keeps the
+- **A harness pick only (`knowledge.extraction_backend`, on main).** It keeps the
   per-call harness prompt and has no reply schema; section 2 measures it. It
   works against a server with a large context slot and a prefix cache, and it
   stays the right answer for anyone who wants extraction on a hosted harness.
