@@ -251,7 +251,9 @@ The router answers a claimed step request in this order:
    turn named (`note_chat_session`); before any turn named one, only the Hooks
    page's hooks fire. A step whose plan names no agent is refused, and so is one
    whose hooks cannot be read. A refusal is rejected; a held rule keeps the request for a
-   person. A plan handoff (`_meta.kiro.toolId` `update_workflow`, no command) that
+   person, and so does a call only a person may approve (`person_ask`, as the chat
+   turn asks it: an organization's `ask` on a Kiro Agent web term, a first use of the
+   AWS access tool). A plan handoff (`_meta.kiro.toolId` `update_workflow`, no command) that
    passes these checks is held for a person whatever the chat's mode.
 7. A person's earlier "Always" in this step session (`_step_grant_key`, at most 64
    per step and 512 step sessions) allows it once.

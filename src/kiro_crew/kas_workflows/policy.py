@@ -279,8 +279,9 @@ async def step_gate(
     then, with *fire_hooks*, the PreToolUse hooks a Kiro Agent turn of the step's
     *agent* in its ACP session *step_session* fires on the chat's session
     *provider* (:func:`kiro_crew.agent_sdk.turn_pre_tool_block.turn_pre_tool_block`),
-    a block refusing; then a moved Bot's held rules (``mate_held_rules.held_for``),
-    which hold the call for a person. The gate and the held rules judge the call
+    a block refusing; then a moved Bot's held rules (``mate_held_rules.held_for``)
+    and the calls only a person may approve (``person_ask``), which hold the call
+    for a person. The gate and the held rules judge the call
     as the chat's turn would, with *chat*, the chat's ``(agent, app)``, and again
     as the step's *agent* with no app when it is another agent with a profile bound
     to it: either refusal refuses, either hold holds.
@@ -306,11 +307,16 @@ async def step_gate(
         if blocked:
             return StepGate(refusal=f"PreToolUse hook: {blocked}")
     held = await asyncio.to_thread(_held, event, session_key, chat[0], agent)
-    # An organization's ``ask`` on a KAS web call: only a person answers it, as on
-    # a chat turn (``web_ask_rule.needs_person``).
-    from kiro_crew.web_ask_rule import held_phrases
+    # A call only a person may approve (an organization's ``ask`` on a KAS web
+    # call, a first use of the AWS access tool), as on a chat turn
+    # (``person_ask.needs_person``). Asked on a copy: the AWS source rewrites the
+    # event's input into the text its own approval shows, and a held step's
+    # re-checks judge the call's input.
+    import copy
 
-    return StepGate(held=held or bool(held_phrases(event)))
+    from kiro_crew import person_ask
+
+    return StepGate(held=held or bool(await person_ask.held_phrases(copy.copy(event))))
 
 
 def deny_reason(command: str) -> str | None:
