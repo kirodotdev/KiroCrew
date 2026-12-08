@@ -19,6 +19,7 @@ import {
 } from './graphPicture'
 import { fmtNumber } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
+import { registerModuleStateReset } from '../../../lib/moduleStateReset'
 import { graphBuildSteps } from './graphBuildSteps'
 import type { GraphLoadSteps } from './GraphLoading'
 import { layoutBuild } from './nodeCache'
@@ -161,6 +162,7 @@ const notify = () => { for (const l of listeners) l() }
 export function __resetGraphPicturesForTests(): void {
   stopJobs(); checking.clear(); pictures.clear(); generations.clear(); goneIds.clear(); unchecked.clear(); afterDrop.clear(); failures.clear(); namesFailures.clear(); failedAt.clear(); looked.clear(); naming.clear(); lastOverview.clear(); forgets.clear(); swaps.clear(); drops.clear()
 }
+registerModuleStateReset(__resetGraphPicturesForTests)
 
 /** The server refused this store's graph (its owner gate answered 403; not a lapsed
  *  sign-in, which a refresh recovers): what this browser kept for the store is not
