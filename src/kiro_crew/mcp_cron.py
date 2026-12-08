@@ -32,6 +32,7 @@ from kiro_crew.cron_service.identity import agent_sequence_dispatches  # noqa: F
 from kiro_crew.cron_service.identity import cron_session_key_is_stable
 from kiro_crew.cron_service.model import _JOB_TIMEOUT_SECS, CronJob
 from kiro_crew.cron_service.schedule import (
+    ONE_SHOT_TIME_IGNORED_WARNING,
     format_schedule,
     get_local_tz,
     is_valid_skip_date,
@@ -1154,7 +1155,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         return (
             f"Added job: {job.id} ({job.name}) [{sched_str}]. "
             f"Tell the user: scheduled for {sched_str}.{caveats}"
-            + (" Note: at/delay/at_time is not used; the job repeats." if ignored else "")
+            + (f" Note: {ONE_SHOT_TIME_IGNORED_WARNING}." if ignored else "")
             + _sub_floor_timeout_note(timeout_secs_val)
             + _never_fires_note(job)
         )
