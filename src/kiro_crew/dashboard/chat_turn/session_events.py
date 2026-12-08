@@ -171,6 +171,9 @@ async def _on_compaction_status(turn: _ChatTurn, event) -> None:
             turn._compaction_dropped_leak = _compaction_dropped_leak
             _drop_wire_tail(turn)
             turn.assistant_text = _cleared_segment_text(slot)
+            # Text that did not start with the deferred segment is dropped
+            # here, so that deferral ends here too (see _cut_segment).
+            turn._deferred_cut_text = ""
 
 
 def _schedule_pinned_memory(turn: _ChatTurn, event) -> bool:

@@ -178,3 +178,40 @@ async def test_reply_kept_after_a_reset_ends_a_deferred_cut(reset):
     assert seen == [""], seen
     assert sum(_ANSWER in text for text in saved) == 1, saved
     assert any(_AFTER in text for text in saved), saved
+
+
+_SECOND = "The second run printed 2."
+_COMPACTION = (
+    AcpEvent(kind=EVENT_COMPACTION_STATUS, text="started"),
+    AcpEvent(kind=EVENT_COMPACTION_STATUS, text="completed", title="summary"),
+)
+_TWO_COMPACTIONS_THEN_END = (
+    _text(_ANSWER),
+    *_COMPACTION,
+    _text(_SECOND),
+    *_COMPACTION,
+    _text(_AFTER),
+    AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN),
+)
+
+
+@pytest.mark.asyncio
+async def test_both_replies_kept_across_two_compactions_after_a_steer_cut():
+    seen: list[str] = []
+    saved, stranded = await _run(_DEFERRED, _steer(seen), _TWO_COMPACTIONS_THEN_END)
+    assert sum(_ANSWER in text for text in saved) == 1, saved
+    assert sum(_SECOND in text for text in saved) == 1, saved
+    assert stranded == []
+
+
+@pytest.mark.asyncio
+async def test_text_after_a_terminal_that_met_a_record_it_did_not_match_is_kept():
+    """A real compaction terminal resets pending text that does not start with
+    the record. The record ends there too, so the next terminal saves what
+    streamed after it."""
+
+    def _unmatched(ctx) -> None:
+        ctx.slot._steer_segment_cut.args[0]._deferred_cut_text = "a segment that is gone"
+
+    saved, _stranded = await _run(_PLAIN, Do(_unmatched), _TWO_COMPACTIONS_THEN_END)
+    assert sum(_SECOND in text for text in saved) == 1, saved
