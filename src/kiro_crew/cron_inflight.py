@@ -214,7 +214,7 @@ class RunningMarker:
     #: :class:`CutRunNotice`); ``None`` on every other marker.
     notice: CutRunNotice | None = None
     #: The writing image's id (:data:`_IMAGE`); ``None`` on a marker an older
-    #: build wrote.
+    #: build wrote, which names this process only from before an exec.
     image: str | None = None
     #: There is no run-token field: the token that keys a marker to its run is
     #: carried by the file NAME alone (see :func:`marker_path`), which is where
@@ -242,9 +242,12 @@ class RunningMarker:
         process cannot probe (the crash dump's own identity settles that case).
 
         A marker this process's previous image wrote is ``False``: no run
-        survives the exec of an in-app restart, which kept the pid."""
+        survives the exec of an in-app restart, which kept the pid. That
+        includes a marker with no image id: this image stamps every marker it
+        writes, so one naming this process without it was written by an older
+        build before the exec -- the update that installed this one."""
         alive = pid_identity_alive(self.pid, self.pid_domain, self.pid_start)
-        if alive and self.pid == os.getpid() and self.image not in (None, _IMAGE):
+        if alive and self.pid == os.getpid() and self.image != _IMAGE:
             return False
         return alive
 
