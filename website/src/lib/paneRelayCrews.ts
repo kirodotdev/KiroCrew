@@ -14,6 +14,7 @@
 import type { RelayCrewEntry } from '../api/client'
 import type { AppDispatch } from '../store'
 import { relayPaneOpened, type RelayTab } from '../store/instancesSlice'
+import { relayCrewHidden } from './hiddenRelayCrews'
 
 /** The chat page's query that opens a relay Crew from the top bar (TeamCrewsGroup's
  *  `useOpenFromNote`), as a "You've been added" note's Open does (`relay_viewer/crew_notices.py`). */
@@ -30,18 +31,24 @@ export type PaneRelayCrew = Omit<RelayCrewEntry, 'crewUrl' | 'unseen'> & {
   current: boolean
 }
 
-/** The rows this window sends a pane: every listed Crew, in the list's order. */
-export function paneRelayCrews(crews: readonly RelayCrewEntry[], tabs: readonly RelayTab[], active: string | null): PaneRelayCrew[] {
-  return crews.map(c => ({
-    endpointId: c.endpointId,
-    name: c.name,
-    crewType: c.crewType,
-    presence: c.presence,
-    relayConnectionStatus: c.relayConnectionStatus,
-    lastSeenAt: c.lastSeenAt ?? null,
-    open: tabs.some(t => t.id === c.endpointId),
-    current: active === c.endpointId,
-  }))
+/** The rows this window sends a pane: every listed Crew the top bar's group shows
+ *  (none it hides, `lib/hiddenRelayCrews.ts`), in the list's order. */
+export function paneRelayCrews(
+  crews: readonly RelayCrewEntry[], tabs: readonly RelayTab[], active: string | null, hidden: ReadonlySet<string> = new Set(),
+): PaneRelayCrew[] {
+  return crews.flatMap(c => {
+    const open = tabs.some(t => t.id === c.endpointId)
+    return relayCrewHidden(c, hidden, open) ? [] : [{
+      endpointId: c.endpointId,
+      name: c.name,
+      crewType: c.crewType,
+      presence: c.presence,
+      relayConnectionStatus: c.relayConnectionStatus,
+      lastSeenAt: c.lastSeenAt ?? null,
+      open,
+      current: active === c.endpointId,
+    }]
+  })
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '')

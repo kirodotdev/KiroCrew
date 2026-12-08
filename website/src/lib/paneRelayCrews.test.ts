@@ -16,6 +16,15 @@ describe('paneRelayCrews', () => {
     ])
   })
 
+  it('leaves out a row hidden on this device only while it is offline and not open', () => {
+    const offline = { relayConnectionStatus: 'NOT_CONNECTED' }
+    const rows = paneRelayCrews(
+      [entry(), entry({ endpointId: 'ep-2', ...offline }), entry({ endpointId: 'ep-3', ...offline }), entry({ endpointId: 'ep-4', ...offline })],
+      [{ id: 'ep-3', name: 'Lab' }], null, new Set(['ep-1', 'ep-2', 'ep-3']),
+    )
+    expect(rows.map(r => r.endpointId)).toEqual(['ep-1', 'ep-3', 'ep-4'])
+  })
+
   it('narrows an untrusted payload element by element', () => {
     expect(parsePaneRelayCrews(undefined)).toEqual([])
     expect(parsePaneRelayCrews([null, 3, { name: 'no id' }, { endpointId: 'ep-1', name: 7, open: 'yes', lastSeenAt: 'x' }])).toEqual([

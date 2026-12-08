@@ -17,6 +17,7 @@ import {
 } from '../utils/errorReport'
 import { __resetInstanceFailuresForTests } from '../utils/instanceFailureReport'
 import { mockConnectedCd1 } from './InstancesViewportTestUtils'
+import { setHiddenRelayCrews } from '../lib/hiddenRelayCrews'
 import { CHAT_COMPLETE_NOTIFY_KEY, saveChatCompleteNotify } from '../hooks/chatCompleteNotify'
 import { namedCeiling } from './namedCeiling'
 
@@ -778,6 +779,29 @@ describe('InstancesViewport', () => {
     expect(screen.getByTestId('search').textContent).toBe('?relay_crew=ep-1')
     expect(openPane).not.toHaveBeenCalled()
     // A pane not in front gets no rows: its switcher is not on screen.
+    await waitFor(() => expect(post.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'mc-host-model', relayCrews: [] }))
+  })
+
+  it('relays no offline Remote Crew row this device hid to the SSH pane in front (#46322)', async () => {
+    ;(window as { relayCrewAPI?: unknown }).relayCrewAPI = { open: vi.fn(), openPane: vi.fn(), closePane: vi.fn(), setPaneInactive: vi.fn(), onPaneEvent: () => () => {} }
+    onTestFinished(() => {
+      delete (window as { relayCrewAPI?: unknown }).relayCrewAPI
+      setHiddenRelayCrews([])
+    })
+    vi.mocked(api.relayViewerCrews).mockResolvedValue({
+      crews: [{ endpointId: 'ep-off', name: 'Old Lab', crewType: 'PERSONAL', presence: 'OFFLINE', relayConnectionStatus: 'DISCONNECTED', crewUrl: '' }],
+    })
+    mockConnectedCd1()
+    const store = createTestStore({
+      instances: { warm: { 'cd-1': { port: 7778, token: 'tok' } }, activeId: 'cd-1', mru: ['cd-1'], unread: {}, ready: { 'cd-1': true } },
+    })
+    renderWithProviders(<InstancesViewport />, { store })
+    await waitFor(() => expect(document.querySelector('iframe')).toBeTruthy())
+    const post = vi.fn()
+    Object.defineProperty(document.querySelector('iframe'), 'contentWindow', { get: () => ({ postMessage: post }) })
+    act(() => { store.dispatch(setWarm({ id: 'cd-1', conn: { port: 7778, token: 'tok' } })) })
+    await waitFor(() => expect(post.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'mc-host-model', relayCrews: [{ endpointId: 'ep-off' }] }))
+    act(() => { setHiddenRelayCrews(['ep-off']) })
     await waitFor(() => expect(post.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'mc-host-model', relayCrews: [] }))
   })
 
