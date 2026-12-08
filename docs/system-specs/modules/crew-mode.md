@@ -1909,7 +1909,10 @@ does. After a `cleared` outcome the route drops each held entry whose user row i
 already in the transcript (`row_already_written`), since its cancel is refused and
 nothing else removes it; the row stays, and the `queue_cancel` frame carries no content.
 A `queued` clear drops nothing, and a held entry with no written row stays queued.
-Otherwise it runs existing paths in order: `stop_slot_turn` on a running turn, a second
+Otherwise it runs existing paths in order: `stop_slot_turn` on a running turn, held first
+as a person's Stop holds the thread (`hold_after_stop`), so a worker report, user action,
+app wake or notice waiting on that turn is not started on the conversation being dropped
+and waits for the next turn that starts in the thread; a second
 `stop_slot_turn` when the turn has not ended within the wait (its hard-kill escalation,
 which frees a stuck process), then the typed `/clear` path
 (`_answer_slash_without_channel`): the discard with replay off, the plan dropped, the
@@ -6069,7 +6072,8 @@ the Bot (`app_wakes`, written by `dashboard/app_bot_wake.py`, see
 `app`, after an owed upgrade notice and after the reports. While the app is stopping
 (`mate_welcome.app_is_stopping`) no hidden turn starts and reports stay pending.
 A person's Stop holds the thread the same way: `POST /api/chat/slots/{slot}/stop`
-without an app token marks it (`hold_after_stop`, `_mate_stop_holds`, in memory),
+without an app token marks it (`hold_after_stop`, `_mate_stop_holds`, in memory), as
+does a Fresh start that stops a running turn,
 and until the next turn starts in the thread (a person's message, a scheduled
 check-in, a cron or patrol turn, a queued entry: the dispatch gates in
 `chat_turn/turn_dispatch_gates.py` call `release_stop_hold` for every turn

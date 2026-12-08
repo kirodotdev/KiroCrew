@@ -233,6 +233,14 @@ async def api_member_fresh_start(request: web.Request) -> web.Response:
         return _queue_pending(name)
 
     if _turn_busy(state, slot, key):
+        # Held as a person's Stop holds the thread, before the stop: the stopped
+        # turn's end would otherwise start a pending worker report, user action or
+        # app wake on the conversation this drops. It waits for the next turn that
+        # starts in the thread. Imported here: a module-level name would join the
+        # members facade's served set.
+        from kiro_crew.dashboard import mate_thread_wakes
+
+        mate_thread_wakes.hold_after_stop(state, slot)
         for _attempt in range(2):
             await ch.stop_slot_turn(
                 state, slot, cancel_key=ch._cancel_target(slot), source="members.fresh_start"
