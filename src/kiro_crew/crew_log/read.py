@@ -556,6 +556,22 @@ def slot_chain(head_sid: str) -> session_tree.ChainReading:
     return _TREE.chain(head_sid)
 
 
+def read_unit_projection(session_id: str, name: str) -> "projections.Projection | None":
+    """*name* folded for *session_id*, or ``None`` when the unit has no crew log.
+
+    A unit with no log and a log that holds only its header both fold to seq 0, so
+    the fold alone cannot tell "nothing recorded yet" from "no such unit". A seq-0
+    fold asks the store, by a stat, the question :func:`read_page` asks by opening.
+    Asked AFTER the fold, so a log removed while it ran still reads as missing, and a
+    fold that folded something costs no stat. A held listing's refusal of a log that
+    will not open is raised inside the fold.
+    """
+    result = projections.read_projection(session_id, name)
+    if result.seq == 0 and not projections.CrewLog.exists(KIND_SESSION, session_id):
+        return None
+    return result
+
+
 def read_page(session_id: str, start: int, end: int) -> dict[str, Any]:
     """One range of entries with their refs resolved. Blocking; runs off the loop."""
     handle = projections.open_session_log(session_id)

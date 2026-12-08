@@ -60,7 +60,7 @@ Every failure is a typed code, never a traceback.
 | Code | Means |
 |---|---|
 | `crew_log_disabled` | Session crew-log emission is off because `KIROCREW_CREW_LOG` is set to a falsy or unrecognised value. Unset it (or remove it from `~/.kiro/crew/.env`) and restart the gateway. |
-| `unknown_unit` | No session log for that unit. |
+| `unknown_unit` | No session log for that unit, from `crew_log_read` and `crew_log_projection` alike. A log with no entries yet is not this: its fold answers at seq 0. |
 | `unresolvable_key` | The key names no live ACP session, so no unit is receiving its work right now. |
 | `unknown_projection` | Not one of the six folds. |
 | `slot_projection` | HTTP 400: that projection is keyed by slot, not by session, so a per-unit read refuses it. |

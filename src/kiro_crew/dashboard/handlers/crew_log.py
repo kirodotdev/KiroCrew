@@ -822,6 +822,11 @@ async def api_crew_log_unit_projection(request: web.Request) -> web.Response:
         )
 
     def _respond(result: Any) -> web.Response:
+        # A unit with no log is the page route's 404, not an empty fold at seq 0.
+        if result is None:
+            return web.json_response(
+                {"error": f"no session crew log for {unit!r}", "code": "unknown_unit"}, status=404
+            )
         # The fold is named by the unit it was folded from, which the reader needs
         # and the fold itself does not carry.
         return web.json_response({"session_id": unit, **result.to_dict()})
@@ -829,7 +834,7 @@ async def api_crew_log_unit_projection(request: web.Request) -> web.Response:
     return await _offload_then_recheck(
         request,
         "session_crew_log.projection",
-        functools.partial(projections.read_projection, unit, name),
+        functools.partial(_crew_log_read().read_unit_projection, unit, name),
         _respond,
         unit=unit,
     )

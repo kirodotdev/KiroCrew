@@ -759,7 +759,10 @@ already holds. A second, unit-keyed door serves the `kirocrew-crew-log` MCP serv
 over the same `read_page` and projection reads, on the strict internal transport
 only: `GET /api/crew-log/sessions` lists units, `GET /api/crew-log/resolve` answers
 which unit a caller's key lands in, and `GET /api/crew-log/units/{unit}/page` and
-`/projection/{name}` are the unit-keyed forms of the two above.
+`/projection/{name}` are the unit-keyed forms of the two above. Both answer 404
+`unknown_unit`, after the scope check, for a unit with no log, so a fold never
+reports seq 0 for a unit that does not exist; a log holding only its header still
+folds to seq 0.
 
 That second door asks for a valid strict session identity and then a SCOPE: a
 session reads its own unit, the unit of any session it dispatched -- transitively,
