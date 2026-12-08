@@ -420,6 +420,12 @@ async def _generate_locked(
         assistant_excerpt_chars=cfg.session_summary.assistant_excerpt_chars,
     )
     user_turns = count_user_turns(turns)
+    # The cadence counts user turns since the mark, which holds only while the
+    # content the mark was counted on is still there. A rewind or a Regenerate
+    # rewrites it (the generation moves) and leaves the count the same or lower,
+    # so the mark would refuse every pass until the count passed it again.
+    if generation != getattr(slot, "_summary_mark_generation", 0):
+        slot._summary_turn_mark = 0
 
     # Re-run the gates now that the turn count is known. This second pass is not
     # redundant: the awaits above (flush, mtime, transcript read) are suspension
@@ -439,6 +445,7 @@ async def _generate_locked(
         # summary is still exactly right and the pass would cost tokens for
         # an identical result.
         slot._summary_turn_mark = user_turns
+        slot._summary_mark_generation = generation
         return False
 
     prompt = _build_prompt(render_bounded_input(turns), ui_language_tag(cfg))
@@ -523,6 +530,7 @@ async def _generate_locked(
     if still_current is not None and not still_current():
         return False
     slot._summary_turn_mark = user_turns
+    slot._summary_mark_generation = generation
     logger.info(
         "Session summary stored for %s (%d intents, %d user turns)",
         key,

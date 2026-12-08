@@ -250,7 +250,7 @@ indistinguishable from one that is broken.
 | `memory_mode` | Incognito or temporary: no derived artifact from this conversation (mirrors `history.INCOGNITO_MEMORY_MODES` — the transcript is kept for the user's own History, and a summary is exactly the kind of model-produced artifact the mode withholds). Checked on the live slot AND on the on-disk line (`ConversationLog.derive_messages_chained` validates the line and reads the rows under one lock hold, failing closed on an unreadable line), because the rows come from disk and the file can be stricter than the slot that kept it in memory. The panel read applies the same two gates while holding the transcript lock across its `.intents` sidecar read, so a summary cached before a same-key restricted recreation is not served. The sidecar is retained rather than deleted: a later persistent holder may legitimately reuse it if its transcript signature still matches. |
 | `stop_reason:<r>` | The turn did not cleanly end |
 | `too_few_turns` | Below `min_user_turns` |
-| `cadence` | Fewer than `regenerate_after_turns` since the last pass |
+| `cadence` | Fewer than `regenerate_after_turns` since the last pass. The count is kept with the content generation it was taken on; a rewind, Regenerate or rotation since then moves the generation, and the next pass is not held by it |
 
 **Only a clean `end_turn` qualifies — and the marker is fail-closed.** Timeout,
 cancel-unacked, tool-stall and stale-recover all describe a turn that was cut
@@ -567,4 +567,5 @@ addition later; if one is ever added it must be registered inline in
 | `test_session_summary_storage.py` | Sidecar round-trip, invalidation, transcript-untouched, delete reaping |
 | `test_session_summary_generate.py` | Gating, caching, failure containment, prompt trap coverage, the UI-language slot |
 | `test_session_summary_api.py` | Status codes, error `code`, stale flag, never-generates |
+| `test_session_summary_after_rewrite.py` | The cadence after a rewind or Regenerate rewrites the transcript |
 | `test_mcp_dashboard_session_summary.py` | The `session_summary` MCP reader |
