@@ -649,6 +649,10 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
             # unset. So a rebuild's ``_reconcile_bindings`` binds no one to it.
             for name in ("worker_session_key", "worker_instance_id"):
                 item[name] = item.get(name) or None
+        if action == "bind":
+            # The bound worker has not reported, so any wake_at held here was left by
+            # an earlier worker, as the store's bind drops it.
+            item.pop("wake_at", None)
         if action in ("bind", "retire"):
             # Where remote ingest stands belongs to one binding.
             for name in _WORK_PEER_KEYS:

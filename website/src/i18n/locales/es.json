@@ -3190,6 +3190,7 @@
       "agent_cycle_hint_mac": "Agente siguiente: ⌥⇧A · Anterior: ⌥⇧Z",
       "compacting_context_stop_unavailable": "Compactando el contexto — no se puede detener hasta que termine",
       "click_again_to_force_stop_resets_session": "Haz clic de nuevo para forzar la detención (reinicia la sesión; tus mensajes se quedan, el agente conserva un extracto reciente)",
+      "stop_generation_key": "Detener la generación ({{keys}})",
       "model_inherited_default": "Esta sesión usa el modelo predeterminado ({{name}}). No tiene un modelo propio, así que cambia si cambia el predeterminado. Haz clic para fijar uno.",
       "model_set_by_agent": "Esta sesión usa el modelo que fija su agente ({{name}}), no el modelo predeterminado. Haz clic para elegir uno para este chat.",
       "model_set_by_agent_mark": "agente",
@@ -8615,6 +8616,7 @@
       "toggle_side_terminal": "Mostrar u ocultar el terminal del panel lateral",
       "previous_terminal": "Terminal anterior",
       "next_terminal": "Terminal siguiente",
+      "stop_reply": "Detener la respuesta",
       "clear_terminal": "Borrar el terminal",
       "toggle_dictation_mute": "Silenciar o activar el dictado"
     },

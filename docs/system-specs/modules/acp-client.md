@@ -4049,6 +4049,13 @@ spec the same way kiro-cli v2 does where the wire allows it:
   or an `excludedTools` entry names a built-in), the engine's bundled agents
   whose own tool list reaches further (`ENGINE_WIDE_AGENTS`:
   `general-task-execution`, `custom-agent-creator`) are denied the same way.
+  The entry can start a sub-agent by the generic tool (`mounts_subagent_tool`)
+  or only by per-agent `subagent/<name>` entries, which kiro-cli v3 lists
+  instead of it and KAS files under `subagent_<name>` (`_lists_per_agent_tool`);
+  a narrowed entry of either shape gets the deny. Without the generic tool, a
+  wide agent whose per-agent tool the file itself mounts
+  (`_mounts_per_agent_tool`) stays reachable, as a name it gives
+  `availableAgents` does.
   The notice names one of them only when the spec's `tools` name it as
   `subagent/<name>`: KAS runs a sub-agent inside
   its parent's permission rules but with its own tool list. A parent that sets `availableAgents`, or mounts
@@ -7064,7 +7071,17 @@ a spawn started now takes the relay, because where kiro-cli cannot run a restart
 keeps the engine. The engine card shows its restart line only then, and no
 restart pill. It is false before the first spawn and with nothing saved, and it
 judges the last spawn only: once a newer process has started on the saved engine
-it is false, though an older chat keeps its engine until the restart. A message for a runtime's own
+it is false, though an older chat keeps its engine until the restart. The dashboard
+polls this reply, and its route and sign-in questions each ask the shared sign-in
+resolver, which reads kiro-cli's sign-in store (`lts_sign_in._kiro_cli_entry`, audit
+id `lts_sign_in.kiro_cli_store`, a synchronous SEL row per read). So the handler
+builds the whole reply in one worker thread inside
+`lts_sign_in.one_kiro_cli_store_read`: the first resolver read that returns answers
+every question in that reply and is audited as every read is, a read that raises is
+read and audited again, and the next reply reads afresh
+(`test/test_kas_bundle_sign_in_reads.py`). The relay check's own reader
+(`kas_route.kiro_cli_signed_out`, through `identity_fingerprint`) is not part of
+that block. A message for a runtime's own
 failure names the route that runtime's harness recorded (`KasHarness.spawn_route`,
 read as `AcpRuntime.kas_spawn_route`), never this slot, which another chat's spawn
 can move first; `kirocrew doctor` prints a `route:` row computed

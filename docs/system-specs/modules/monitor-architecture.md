@@ -183,7 +183,8 @@ renders all three on every bind reply. A `session_create`
 (`POST /api/session-control/create`, not a dry run) is a dispatch too and runs
 the same `ensure_patrol` on its caller, with the same fields on its reply. A
 caller that holds no work ledger gets nothing armed (`no-ledger`): the watch
-would read nothing and fire on its timer, so the reply says what fits instead. A
+would read nothing and fire on its timer, so the reply says what fits instead;
+over a loop a person stopped it answers `user-stopped` with the kept-stop note. A
 crew caller is still refused: neither route can tell the session's own turn
 from a cron, app or sub-agent turn on the same session key, and the only path
 that can (`session_directive_apply`, through `DIRECTIVE_TOOLS` and

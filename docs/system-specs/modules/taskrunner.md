@@ -1011,9 +1011,11 @@ error `The step reported failure in <file>: <reason>`, quoting a `reason`,
 `error` or `message` string from the file, redacted and bounded. A file that is
 missing, unreadable, outside the work directory once symlinks resolve, larger
 than `STATUS_FILE_MAX_BYTES`, not valid JSON or not a JSON object fails it the
-same way, because the step said it would write it. The gateway reads it, not the
-step, so the read goes through `hooks.safe_read_file_bytes_nolink` held to the work
-directory: a sensitive path (`~/.aws/credentials` in a work directory that is the
+same way, because the step said it would write it. The bytes go to `json.loads`
+whole, so UTF-8, UTF-16 or UTF-32, with or without a byte-order mark, is read as
+written. The gateway reads it, not the step, so the read goes through
+`hooks.safe_read_file_bytes_nolink` held to the work directory: a sensitive
+path (`~/.aws/credentials` in a work directory that is the
 home directory), a hardlinked inode, or a FIFO or other non-regular file is refused
 without being read or opened for blocking, and that refusal (`could not be read
 safely`) fails the step too. Any other status, or none,
@@ -1309,11 +1311,15 @@ Fingerprints are comparison-only; `task.error` always keeps the raw text.
 2. **Git context** (git runs) — `git_coord.get_state_summary()` (log + diff stat)
 3. **Working memory** (whenever non-empty, git or not) — `run.memory.summary()`
 4. **Full Execution Plan (follow strictly)** — every task by group, passed ones
-   marked done and the current one marked, with dependencies and a short description
+   marked done and the current one marked, with dependencies and a short description;
+   a step a revised plan replaced (`superseded`) is left out
 5. **Original Context** (`run.original_input`) or else **Original Spec**
    (`run.spec_content`), first 2000 characters
 6. **Current Task (N/M)** — title and description
 7. **Previous Attempt Failed** (attempt > 1 with an error) — the previous error
+   (a process death or a dependency wait re-runs the same attempt, so the re-run
+   keeps the error that attempt started with; a death adds its own line, quoting
+   only the re-run attempt's own partial output)
 8. **Resume (do not restart)** (whenever `resume_hint` is set, at any attempt) —
    the instruction to inspect current repository and session state first
 9. **Instructions** — the closing rules, git or non-git variant
@@ -1340,7 +1346,7 @@ Independent review using separate session (`taskrunner:{task_id}:review`):
 - Separate session = no bias from having written the code
 - The generic review prompt is used only for a non-git run, or a git run whose commit failed
 - **Fails closed.** A review that raises, or a git run whose step left no diff (unless its commit failed), sets `task.error` to start with `_REVIEW_UNVERIFIED` and FAILS the step: no revert and no re-run, because a re-run would repeat any push or CR the step made and pass without a review
-- Only a real `{"ok": false}` verdict → revert commit → re-run the step once → re-commit on success
+- Only a real `{"ok": false}` verdict → revert commit → re-run the step once → re-commit on success; a re-run that fails sends the usual `Error: Task N/M failed` notice and failure lesson
 - A step whose declared status file fails it never reaches the review (see Declared step status)
 
 ## Tool Approval

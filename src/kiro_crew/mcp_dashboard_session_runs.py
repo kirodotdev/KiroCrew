@@ -648,17 +648,26 @@ def _run_session_end_wait(args: dict[str, Any], ctx: ToolContext) -> str:
 
 def _run_session_retry(args: dict[str, Any], ctx: ToolContext) -> str:
     try:
-        resp = ctx.client.post(
-            "/api/session-control/retry",
-            {"target": args["target"]},
-            session_key=ctx.caller_key,
-        )
+        retried = _post_once(ctx, "/api/session-control/retry", {"target": args["target"]})
     except DashboardError as refused:
+        if refused.body.get("transport_error"):
+            return lost_reply_error(
+                "retry",
+                "failed turn may still have been started again",
+                "read the target with session_read_message",
+                refused,
+            )
         return f"Error: could not retry that session's turn: {refused.error}"
+    resp = retried.resp
     target = resp.get("target", args["target"])
+    twice = (
+        f" Warning: {possible_double('the turn may have been retried twice')}."
+        if retried.resent_unprotected
+        else ""
+    )
     return redact(
         f"\U0001f501 Retry started in `{target}`. Its transcript shows the resume row; "
-        "read it with session_read_message."
+        f"read it with session_read_message.{twice}"
     )
 
 

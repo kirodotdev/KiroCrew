@@ -880,14 +880,18 @@ def main() -> None:
     # A member store written before member identities existed cannot be resolved
     # until its identity is published, and no command can do it later: the
     # resolvers refuse the store outright. So every CLI command runs it here, in
-    # the sync prologue, BEFORE it resolves a member. Three commands are exempt:
+    # the sync prologue, BEFORE it resolves a member. Four commands are exempt:
     # `gateway`, whose boot path admits no new work (the dashboard socket must
     # accept requests first) and which runs the same repair in its post-readiness
     # memory worker instead; `doctor`, the read-only triage command, which
-    # reports the same stores; and the mcp-* stdio servers, children of a gateway
-    # that already ran it. A no-op scan of the loaded config when there is
-    # nothing to repair; never raises.
-    if args.command not in ("gateway", "doctor") and not args.command.startswith("mcp-"):
+    # reports the same stores; `security report`, which writes only its own
+    # evidence file and so must not rewrite the config first; and the mcp-*
+    # stdio servers, children of a gateway that already ran it. A no-op scan of
+    # the loaded config when there is nothing to repair; never raises.
+    is_security_report = args.command == "security" and args.sec_action == "report"
+    if args.command not in ("gateway", "doctor") and not (
+        args.command.startswith("mcp-") or is_security_report
+    ):
         from kiro_crew.memory_stores import repair_legacy_member_stores
 
         repair_legacy_member_stores()

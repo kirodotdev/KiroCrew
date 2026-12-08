@@ -5265,7 +5265,9 @@ non-bulk work without an explicit budget expires after 30 seconds. This stops
 queued work and coalesced waits, but cannot interrupt an in-flight native call.
 Bulk inference and bulk coalescing have no implicit deadline, so shared duty-cycle
 cooldowns cannot expire unattended repair work. An explicit caller budget still
-applies to every priority, including recall's nine seconds. Expired work leaves
+applies to every priority, including recall's nine seconds. The budget refuses
+only inference and coalesced waits: a cached vector is returned after it expires,
+since a cache hit waits for nothing. Expired work leaves
 vectors NULL and eligible for the next repair; failures are not cached.
 Model loading remains asynchronous and is not charged to this queue-wait budget.
 An interactive caller promotes an existing queued bulk job. Promotion cannot

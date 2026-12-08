@@ -47,6 +47,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     EVENT_TOOL_CALL_UPDATE,
     STOP_REASON_CANCEL_UNACKED,
     STOP_REASON_CANCELLED,
+    STOP_REASON_MAX_TURN_REQUESTS,
     classify_stop_reason,
 )
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
@@ -88,15 +89,36 @@ class StepStopWatch:
     request or output cap, a refusal, the ``error:`` family, an unknown reason, as
     ``classify_stop_reason`` reads them), so the step fails instead of recording
     the cut-off text as its result.
+
+    A turn ``stream_and_collect`` stopped reading at ``_MAX_TURNS_PER_STEP`` tool
+    calls ends with no completion; :meth:`observe` counts the calls since the last
+    completion, so that turn fails as a request cap too.
     """
 
     def __init__(self) -> None:
         self.stop_reason = ""
+        self._calls_since_complete = 0
 
     def on_complete(self, event: Any) -> None:
         self.stop_reason = str(getattr(event, "stop_reason", "") or "")
 
+    def observe(
+        self, on_event: Callable[[Any], Awaitable[None]]
+    ) -> Callable[[Any], Awaitable[None]]:
+        """*on_event*, counting tool calls per prompt as ``stream_and_collect`` does."""
+
+        async def _observe(event: Any) -> None:
+            if event.kind == EVENT_TOOL_CALL:
+                self._calls_since_complete += 1
+            elif event.kind == EVENT_COMPLETE:
+                self._calls_since_complete = 0
+            await on_event(event)
+
+        return _observe
+
     def raise_if_interrupted(self) -> None:
+        if self._calls_since_complete > _MAX_TURNS_PER_STEP:
+            self.stop_reason = STOP_REASON_MAX_TURN_REQUESTS
         if self.stop_reason in _INTERRUPTED_STOP_REASONS:
             raise WorkflowStepInterrupted(
                 f"agent turn was stopped before it finished ({self.stop_reason})"
@@ -635,7 +657,7 @@ def build_agent_fn(
                     approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
                     max_turns=_MAX_TURNS_PER_STEP,
                     on_complete=stop.on_complete,
-                    on_event=step_on_event(key, refusals, opts, provider),
+                    on_event=stop.observe(step_on_event(key, refusals, opts, provider)),
                     spec_hooks=SessionSpecGate(provider, key),
                     **step_gate_app_kwargs(app),
                 )
