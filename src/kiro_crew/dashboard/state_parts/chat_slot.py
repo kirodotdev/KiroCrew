@@ -1379,7 +1379,8 @@ class _ChatSlot:
         a re-pin would be a display that names the wrong model, and there are
         too many writers to keep an explicit reset at each one.
 
-        DISPLAY only. This is never a write source: the pin is deliberately
+        Read for display and for the model a turn's usage row names
+        (``turn_stats``). This is never a write source: the pin is deliberately
         KEPT when withheld (it is inert and self-heals on re-upgrade), and the
         pin-to-agent row writes ``slot.model`` itself.
         """

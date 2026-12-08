@@ -982,6 +982,11 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
         _crew_model = provider_active_model(client)
     elif _deferred_model_pick:
         _crew_model = _turn_model or provider_active_model(client)
+    elif slot.model_withheld is True:
+        # The session withheld the pin at spawn and runs on the backend default;
+        # the pin is kept only for a re-upgrade (``_settle_session_model``), so
+        # the row bills what served, as the cron path blanks a refused pin.
+        _crew_model = provider_active_model(client)
     else:
         _crew_model = slot.model
     _record_model = engine_attributed_model(_crew_model, client)
@@ -1427,7 +1432,9 @@ async def _persist_abnormal_turn_usage(
         if not usage_has_billing(usage):
             return False
         _provider_name = capabilities_of(client).provider_seam
-        _record_model = read_turn_model(client) or slot.model
+        # A pin the session withheld never ran (see ``_on_complete``).
+        _pin = "" if slot.model_withheld is True else slot.model
+        _record_model = read_turn_model(client) or _pin
         _ctx_used, _ctx_window = read_context_tokens(client)
         await persist_token_record_async(
             slot.key,
