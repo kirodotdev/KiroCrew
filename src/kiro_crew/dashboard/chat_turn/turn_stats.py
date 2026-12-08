@@ -72,7 +72,10 @@ if TYPE_CHECKING:
         _native_subagent_close_all,
     )
     from kiro_crew.dashboard.chat_turn.recovery import _answer_text_only
-    from kiro_crew.dashboard.chat_turn.stop_recovery import _stale_replay_vetoed
+    from kiro_crew.dashboard.chat_turn.stop_recovery import (
+        _stale_replay_vetoed,
+        _stop_vetoes_stall_recovery,
+    )
     from kiro_crew.dashboard.chat_turn.tool_rows import _MAX_TCID_SOURCES
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _report_consumed, _wt_collect
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
@@ -881,8 +884,8 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
     # turn that is actually re-driven in place, so a stall takes the
     # terminal stall_exhausted label when its 3-attempt budget is
     # already spent ("Session stuck") OR when it is a NESTED turn
-    # (depth > 0) or a stale replay the person's newer intent vetoes,
-    # which those branches never re-queue — it dies
+    # (depth > 0), a stale replay the person's newer intent vetoes or a
+    # stall the person stopped, which those branches never re-queue — it dies
     # with "please retry", a user-visible fault that must reach
     # fault_rate. Only this surface maintains such a budget; every
     # other surface's outcome comes from its stop reason alone.
@@ -897,7 +900,11 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
             or _stale_replay_vetoed(turn)
         )
     elif event.stop_reason == STOP_REASON_TOOL_STALL:
-        _turn_exhausted = _prompt_depth > 0 or slot._tool_stall_retries >= STOP_RECOVERY_MAX_RETRIES
+        _turn_exhausted = (
+            _prompt_depth > 0
+            or slot._tool_stall_retries >= STOP_RECOVERY_MAX_RETRIES
+            or _stop_vetoes_stall_recovery(turn)
+        )
     else:
         _turn_exhausted = False
     # Model + provider for the row AND the metric attributes, resolved
