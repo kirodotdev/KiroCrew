@@ -245,14 +245,23 @@ class ManagerHarness:
             self.mgr._admission.set_fairness_settings(settings)
         self.finish: dict[str, asyncio.Future] = {}
         self.started: list[str] = []
+        # Set once a started run has passed its spawn record and marked its row.
+        self._past_record: dict[str, asyncio.Event] = {}
         harness = self
 
         async def _run(_self, info: SubagentInfo) -> None:
             harness.started.append(info.id)
-            # As the real run does (``_run_inner``): the run goes on only once the
-            # spawn's folder write, which runs on a worker thread, has landed.
-            await _self._await_spawn_record(info)
-            _self._admission.taskq_mark(info, "running")
+            past = harness._past_record.setdefault(info.id, asyncio.Event())
+            past.clear()
+            try:
+                # As the real run does (``_run_inner``): the run goes on only once
+                # the spawn's folder write, which runs on a worker thread, has landed.
+                await _self._await_spawn_record(info)
+                _self._admission.taskq_mark(info, "running")
+            finally:
+                # Set however the wait ends, so settle() never waits on a run a
+                # test cancelled before its record landed.
+                past.set()
             fut = harness.finish.setdefault(info.id, asyncio.get_event_loop().create_future())
             outcome = await fut
             info.done = True
@@ -324,16 +333,20 @@ class ManagerHarness:
         for _ in range(rounds):
             await asyncio.sleep(0)
         # A spawn's folder write runs on a worker thread, and what the start
-        # records (the ``spawned`` log line, the audit row) follows it on the
-        # loop: a count of loop steps does not cover a thread. Wait on the
-        # signal itself, then let the steps it released run.
+        # records (the ``spawned`` log line, the audit row) and the run's
+        # ``running`` mark follow it on the loop: a count of loop steps does not
+        # cover a thread. Wait on the signals themselves -- every spawn record
+        # still in flight, and every started run until it has passed its own,
+        # since a record can land inside the steps above while the run it
+        # released has not resumed yet -- then let the steps they released run.
         pending = [
             info._spawn_record
             for info in list(self.mgr._agents.values())
             if info._spawn_record is not None and not info._spawn_record.done()
         ]
-        if pending:
-            await finished(asyncio.gather(*pending), "the spawn records")
+        waiting = [event.wait() for event in self._past_record.values() if not event.is_set()]
+        if pending or waiting:
+            await finished(asyncio.gather(*pending, *waiting), "the spawn records")
             for _ in range(rounds):
                 await asyncio.sleep(0)
 
