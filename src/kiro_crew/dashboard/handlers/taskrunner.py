@@ -1025,7 +1025,9 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
             lines.append(f"- {lesson}")
 
     # Status-specific prompt
-    failed_steps = [s for s in run.tasks if s.status == TaskStatus.FAILED]
+    # A failed step a revised plan replaced (``superseded``) is not what the run
+    # ended on: its line above keeps its error, and the revised steps decide.
+    failed_steps = [s for s in run.tasks if s.status == TaskStatus.FAILED and not s.superseded]
     if run.status == "completed" and not failed_steps:
         lines.append(
             "\n---\nThis task completed successfully. Review the changes in "
