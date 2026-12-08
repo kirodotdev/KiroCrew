@@ -383,7 +383,7 @@ function CredentialsBody({ ask, busy, send }: { ask: QuickAsk; busy: boolean; se
         <Field label={i18nT('pages.chat.quickAsk.label_username_optional')}>
           {id => (
             <div className="flex min-w-0 gap-1.5">
-              <input id={id} ref={userRef} aria-label={i18nT('pages.chat.quickAsk.label_username_optional')} className={inputCls} maxLength={VALUE_MAX} autoComplete="off" autoCapitalize="none" spellCheck={false}
+              <input id={id} ref={userRef} aria-label={i18nT('pages.chat.quickAsk.label_username_optional')} className={inputCls} maxLength={VALUE_MAX} autoComplete="username" autoCapitalize="none" spellCheck={false}
                 onInput={e => setUserEmpty(!e.currentTarget.value)} onFocus={keepInView} data-testid="quick-ask-username" />
               {rem.saved && userEmpty && !matched && <UseSavedChip value={rem.saved} target={userRef} onUsed={() => setUserEmpty(false)} />}
             </div>
@@ -393,7 +393,7 @@ function CredentialsBody({ ask, busy, send }: { ask: QuickAsk; busy: boolean; se
       {typing && (
         <Field label={i18nT('pages.chat.quickAsk.label_password')}>
           {id => (
-            <input id={id} ref={passRef} aria-label={i18nT('pages.chat.quickAsk.label_password')} type="password" className={inputCls} maxLength={VALUE_MAX} autoComplete="new-password" required
+            <input id={id} ref={passRef} aria-label={i18nT('pages.chat.quickAsk.label_password')} type="password" className={inputCls} maxLength={VALUE_MAX} autoComplete="current-password" required
               onFocus={keepInView} data-testid="quick-ask-password" />
           )}
         </Field>
@@ -451,7 +451,7 @@ function SignInBody({ ask, busy, send }: { ask: QuickAsk; busy: boolean; send: S
       {typing && mode !== 'none' && (
         <Field label={userLabel}>
           {id => (
-            <input id={id} ref={userRef} aria-label={userLabel} className={inputCls} maxLength={VALUE_MAX} inputMode="email" autoComplete="off" autoCapitalize="none" spellCheck={false}
+            <input id={id} ref={userRef} aria-label={userLabel} className={inputCls} maxLength={VALUE_MAX} inputMode="email" autoComplete="username" autoCapitalize="none" spellCheck={false}
               onFocus={keepInView} data-testid="quick-ask-username" />
           )}
         </Field>
@@ -459,7 +459,7 @@ function SignInBody({ ask, busy, send }: { ask: QuickAsk; busy: boolean; send: S
       {typing && (
         <Field label={i18nT('pages.chat.quickAsk.label_password')}>
           {id => (
-            <input id={id} ref={passRef} aria-label={i18nT('pages.chat.quickAsk.label_password')} type="password" className={inputCls} maxLength={VALUE_MAX} autoComplete="new-password"
+            <input id={id} ref={passRef} aria-label={i18nT('pages.chat.quickAsk.label_password')} type="password" className={inputCls} maxLength={VALUE_MAX} autoComplete="current-password"
               onFocus={keepInView} data-testid="quick-ask-password" />
           )}
         </Field>
