@@ -44,6 +44,7 @@ import { formatToken } from '../utils/pasteTokens'
 import { openPopout, __resetForTests as resetChatPopouts } from '../utils/chatPopout'
 import { performSlotSwitch } from '../lib/slotSwitch'
 import { clearSlotSuccession, commitSlotSuccession, recordSlotSuccession } from '../utils/slotSuccession'
+import { __resetColdPrefillForTests as resetColdPrefill } from '../pages/chat/page/composerHost'
 import { captureUrlToken } from '../lib/urlToken'
 import { bindSlotReadSender, flushSlotRead, _resetSlotReadRelayForTest } from '../lib/slotReadRelay'
 import { i18nT } from '../i18n/t'
@@ -204,6 +205,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 beforeEach(() => {
   delete (window as Window & { __mc_chat_launch?: unknown }).__mc_chat_launch
   clearSlotSuccession()
+  resetColdPrefill()
   // A test that switches to a touch pointer must not carry it into the next one.
   vi.mocked(window.matchMedia).mockReset()
   vi.mocked(window.matchMedia).mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList)
@@ -277,6 +279,32 @@ describe('ChatPage — /chat?new=1&prefill= stages a draft to confirm', { timeou
     recordSlotSuccession(NEW_SLOT, 'chat-old', { pending: true })
     await act(async () => { await store.dispatch(switchSlot('chat-old')) })
     commitSlotSuccession(NEW_SLOT)
+    const confirm = await screen.findByTestId('cold-prefill-confirm')
+    expect(composer().value).toBe('')
+    clock.stepPastDelay()
+    await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Put in message box' })) })
+    await waitFor(() => expect(composer().value).toBe(PROMPT))
+    expect(sendChat).not.toHaveBeenCalled()
+  })
+
+  it('keeps the draft when the operator leaves the chat page before choosing', async () => {
+    const clock = holdInputDelayClock()
+    const store = await renderAt(`/chat?new=1&prefill=${encodeURIComponent(PROMPT)}`)
+    await screen.findByTestId('cold-prefill-confirm')
+    // Another dashboard page unmounts ChatPage; coming back mounts it on the same chat.
+    cleanup()
+    await act(async () => {
+      render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })}>
+          <Provider store={store}>
+            <ThemeProvider>
+              <MemoryRouter initialEntries={['/chat']}><NavigationProbe /><ChatPage /></MemoryRouter>
+            </ThemeProvider>
+          </Provider>
+        </QueryClientProvider>,
+      )
+    })
+    expect(store.getState().chat.activeSlot).toBe(NEW_SLOT)
     const confirm = await screen.findByTestId('cold-prefill-confirm')
     expect(composer().value).toBe('')
     clock.stepPastDelay()

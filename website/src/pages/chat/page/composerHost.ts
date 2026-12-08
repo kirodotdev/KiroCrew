@@ -99,6 +99,18 @@ export function useComposerDraftState({
   }
 }
 
+type ColdPrefillDraft = { slotKey: string; prompt: string }
+
+/** The cold-link draft and its send slot, held for the tab's lifetime so a
+ *  ChatPage unmount (another page of the dashboard) does not lose them. */
+const coldPrefillHeld: { draft: ColdPrefillDraft | null; sendSlot: string | null } = { draft: null, sendSlot: null }
+
+/** Test-only: forget the held cold-link draft between tests. */
+export function __resetColdPrefillForTests(): void {
+  coldPrefillHeld.draft = null
+  coldPrefillHeld.sendSlot = null
+}
+
 /**
  * The state every outside-the-keyboard intake writes into: the prefill hint and its
  * expiry, the auto-send and app-launch send requests, the new-session and signed-token
@@ -115,11 +127,21 @@ export function useComposerIntakeRefs() {
   // it. Keyed by the session the link created, so it shows only on that session
   // and never on another chat. An app's own openChat launch and the in-app
   // `pendingInput` seeders do not go through here.
-  const [coldPrefillDraft, setColdPrefillDraft] = useState<{ slotKey: string; prompt: string } | null>(null)
+  // Kept outside the page (`coldPrefillHeld`) so leaving the chat page before a
+  // choice, for Settings say, does not drop it; a reload still does.
+  const [coldPrefillDraft, setColdPrefillDraftState] = useState(() => coldPrefillHeld.draft)
+  const setColdPrefillDraft = useCallback((draft: ColdPrefillDraft | null) => {
+    coldPrefillHeld.draft = draft
+    setColdPrefillDraftState(draft)
+  }, [])
   // The session whose composer holds a confirmed cold-link prompt not yet sent.
   // Its first send ignores a press briefly after the prompt lands and after the
   // window gains focus; cleared once that composer is empty (sent or cleared).
-  const [coldPrefillSendSlot, setColdPrefillSendSlot] = useState<string | null>(null)
+  const [coldPrefillSendSlot, setColdPrefillSendSlotState] = useState(() => coldPrefillHeld.sendSlot)
+  const setColdPrefillSendSlot = useCallback((slot: string | null) => {
+    coldPrefillHeld.sendSlot = slot
+    setColdPrefillSendSlotState(slot)
+  }, [])
   // Whether the user has edited the seeded composer. The hint's expiry is armed
   // by that first edit, not by the seed's arrival: a hand-off's error report is
   // a dozen lines the user reads before touching anything, and a clock started
