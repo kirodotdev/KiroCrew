@@ -75,6 +75,7 @@ from kiro_crew.dashboard.session_control_parts.target_authorization import (
     _refuse_moved_caller_identity,
 )
 from kiro_crew.dashboard.session_control_parts.worker_skills import trigger_skills_for_child
+from kiro_crew.dashboard.slot_persistence.metadata_codec import _titled
 from kiro_crew.dashboard.state import (
     MAX_LIVE_SLOTS,
     SlotOrigin,
@@ -1517,7 +1518,8 @@ async def create_session(
                         "workspace": slot.workspace,
                         "agent": slot.agent or "",
                         "project": slot.project or "",
-                        "title": slot.title or "",
+                        # The save path's rule: an untitled slot's `title` is its key.
+                        "title": slot.title if _titled(slot) else "",
                         "memory_mode": getattr(slot, "memory_mode", "persistent"),
                         # The committed selection namespace, only when the caller
                         # stated one -- the metadata codec writes `agent_kind` the same

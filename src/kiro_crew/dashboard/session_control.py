@@ -560,6 +560,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.dashboard.session_activity import session_activity  # noqa: F401
     from kiro_crew.dashboard.session_activity import session_execution_active  # noqa: F401
     from kiro_crew.dashboard.slot_color import write_slot_color  # noqa: F401
+    from kiro_crew.dashboard.slot_persistence.metadata_codec import _titled  # noqa: F401
     from kiro_crew.dashboard.slot_queue_repository import is_held_queue_entry  # noqa: F401
     from kiro_crew.dashboard.state import MAX_LIVE_SLOTS  # noqa: F401
     from kiro_crew.dashboard.state import SlotOrigin  # noqa: F401
