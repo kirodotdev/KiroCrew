@@ -4526,6 +4526,11 @@ The drain copies it onto the user row, and a merged row keeps every entry's bloc
 (`merged_pastes`), so the row draws the `[ Paste #N ]` chips after a reload or on
 another device, as a dispatched send's row does. A bot's chat queues every send
 (`responsive_chat.accept`), so without it the row came back as the whole paste.
+A composer send steered into the running reply (every send in a Bot's chat
+while it answers) keeps them too: `steer_into_running_turn` puts the checked
+blocks and the send's knowledge envelope mark on the steer row, its
+`steer_push` frame and the entry a teardown requeue writes, and a steer taken
+back to the queue keeps the blocks on its entry.
 A block whose text the message holds only after trimming both ends (the send path
 strips the message) keeps the trimmed text. The durable queue copy leaves the
 blocks out (`durable_queue_entries`), since each repeats a span of the entry's

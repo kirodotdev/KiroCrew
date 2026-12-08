@@ -60,6 +60,7 @@ from kiro_crew.dashboard.chat_delivery import (
     quote_meta,
     steer_origin_kwargs,
 )
+from kiro_crew.dashboard.chat_paste_meta import paste_meta
 from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -412,6 +413,7 @@ def take_back(state: "DashboardState", slot: "_ChatSlot", record: SteerRetract) 
             quote=quote_meta(held).get("quote"),
             banner=banner_meta(held).get(CHAT_BANNER_META_KEY, ""),
             knowledge=knowledge_meta(held),
+            pastes=paste_meta(held, record.message),
             # The steer's own server-named author, so the queued entry, its frame
             # and its drained row still name the person who sent it.
             author=queue_author_meta(held).get("author"),

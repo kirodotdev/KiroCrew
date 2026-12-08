@@ -5,7 +5,7 @@ import { useMemo, type MutableRefObject } from 'react'
 import type { QueryClient } from '@tanstack/react-query'
 import { store, type AppDispatch } from '../../store'
 import { markSlotUnread } from '../../store/dashboardSlice'
-import { sseChatMessage, appendSlotMessage, setSlotStatusDetail, sseToolActivity, markToolReturned, queueEntryQuote, queueEntryBanner, selectSlotToolLog } from '../../store/chatSlice'
+import { sseChatMessage, appendSlotMessage, setSlotStatusDetail, sseToolActivity, markToolReturned, queueEntryQuote, queueEntryBanner, queueEntryKnowledgeEnvelope, selectSlotToolLog } from '../../store/chatSlice'
 import { dispatchMcNotification, APPROVAL_KIND, shouldChimeOnPermissionRow } from '../notificationEvent'
 import { chatMessageMarksUnread, isMemberThreadSlot, memberThreadRowMarksUnread, noteMemberThreadRow, unreadWatermarkTs } from '../unreadOnAttention'
 import { appsMutingSessions, isSlotMuted } from '../sessionMute'
@@ -206,6 +206,10 @@ export function useChatStream({ dispatch, queryClient, buffers, voice, reconnect
       // tab would draw the blockquote as body text until a reload.
       const steerQuote = queueEntryQuote(steerMeta).quote
       const steerBanner = queueEntryBanner(steerMeta).banner
+      // The paste blocks and knowledge mark the send carried, so another tab
+      // draws the paste chips and hides the knowledge block as a reload does.
+      const steerPastes = steerMeta && typeof steerMeta === 'object' ? (steerMeta as { pastes?: unknown }).pastes : undefined
+      const steerKnowledge = queueEntryKnowledgeEnvelope(steerMeta)
       // The gateway-set cross-session sender of a peer's steer (`meta.relay`),
       // validated the way the transcript reads it, so the live row draws the
       // same incoming card a reload does.
@@ -215,7 +219,7 @@ export function useChatStream({ dispatch, queryClient, buffers, voice, reconnect
       const steerAuthor = messageAuthor(steerMeta && typeof steerMeta === 'object' ? (steerMeta as Record<string, unknown>) : undefined)
       dispatch(appendSlotMessage({
         slot: (data as { slot?: string }).slot || store.getState().chat.activeSlot || '',
-        message: { role: 'user', content: (data as { content?: string }).content || '', cls: 'msg msg-u', meta: { steer: true, ...(typeof steerSid === 'string' && steerSid ? { sendId: steerSid } : {}), ...(typeof steerState === 'string' && steerState ? { steerState } : {}), ...(typeof steerMid === 'string' && steerMid ? { mid: steerMid } : {}), ...(steerRetract ? { steerRetract: true } : {}), ...(Array.isArray(steerFiles) ? { files: steerFiles } : {}), ...(Array.isArray(steerDirs) ? { dirs: steerDirs } : {}), ...(steerQuote ? { quote: steerQuote } : {}), ...(steerBanner ? { banner: steerBanner } : {}), ...(steerRelay ? { relay: steerRelay } : {}), ...(steerAuthor ? { author: steerAuthor } : {}) }, ts: (data as { ts?: string }).ts },
+        message: { role: 'user', content: (data as { content?: string }).content || '', cls: 'msg msg-u', meta: { steer: true, ...(typeof steerSid === 'string' && steerSid ? { sendId: steerSid } : {}), ...(typeof steerState === 'string' && steerState ? { steerState } : {}), ...(typeof steerMid === 'string' && steerMid ? { mid: steerMid } : {}), ...(steerRetract ? { steerRetract: true } : {}), ...(Array.isArray(steerFiles) ? { files: steerFiles } : {}), ...(Array.isArray(steerDirs) ? { dirs: steerDirs } : {}), ...(steerQuote ? { quote: steerQuote } : {}), ...(steerBanner ? { banner: steerBanner } : {}), ...(Array.isArray(steerPastes) && steerPastes.length ? { pastes: steerPastes } : {}), ...steerKnowledge, ...(steerRelay ? { relay: steerRelay } : {}), ...(steerAuthor ? { author: steerAuthor } : {}) }, ts: (data as { ts?: string }).ts },
       }))
       // Steering is the other way to type into a busy session, so it
       // settles the rank exactly like a queued send. The server appends a
