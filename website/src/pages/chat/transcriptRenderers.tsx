@@ -586,12 +586,14 @@ export function createTranscriptRenderers(
     {
       // The gateway's KAS workflow turn markers (launch / reconnect / observe):
       // machinery rows, drawn as one quiet notice instead of a user bubble.
+      // It is a `user` row, so a crewmate's chat draws its time line as the
+      // `user` entry below does.
       id: 'kas_turn_marker',
       roles: ['user'],
       match: m => parseKasTurnMarker(m) !== null,
       render: (m, ctx) => {
         const marker = parseKasTurnMarker(m)
-        return marker ? ctx.row(<KasTurnMarkerRow key={ctx.key} marker={marker} />, true) : null
+        return marker ? (crewmate ? withTimeBreak : keepNode)(m, ctx, ctx.row(<KasTurnMarkerRow key={ctx.key} marker={marker} />, true)) : null
       },
     },
     {
