@@ -323,7 +323,9 @@ class _TransientCompactionRetryGuard(Renderer):
       landed, exactly the guard the dashboard's transient siblings use. A
       consumed mid-turn steer counts too: the backend folded a correction the
       replayed ``user_text`` does not carry, so re-running the original prompt
-      would silently discard what the user was told was accepted;
+      would silently discard what the user was told was accepted. Text that
+      is only the adapter's control notices (``OutputEvent.control_notice``)
+      does not count: it is neither the model's output nor a side effect;
     * the provider must report ``last_compaction_transient`` as ``True`` --
       compared against ``True``, not read for truthiness, so a provider that
       never set the attribute (or exposes an auto-created stand-in for it)
@@ -410,7 +412,7 @@ class _TransientCompactionRetryGuard(Renderer):
             self._held_done = event
             self.retries_used += 1
             return
-        if event.kind in _EMITTED_KINDS:
+        if event.kind in _EMITTED_KINDS and not event.control_notice:
             self.emitted = True
         await self.inner.dispatch(event)
 
@@ -431,6 +433,24 @@ class _TransientCompactionRetryGuard(Renderer):
     def drop_held(self) -> None:
         """Forget the withheld completion: the replay's own DONE supersedes it."""
         self._held_done = None
+
+    async def retract_abandoned(self) -> None:
+        """Take back what the abandoned attempt wrote, before the replay writes.
+
+        The replay writes into the same renderer, so the abandoned attempt's
+        notices would otherwise read "Compacting failed" above the answer, once
+        per attempt (``Renderer.retract_text``). It can await the network (Webex
+        edits its status frame), so the pipeline calls it BEFORE its last Stop
+        and ``/new`` look, never between that look and ``driver.run``.
+        """
+        # Defensive lookup, as for the other reads of the wrapped renderer above.
+        retract = getattr(self.inner, "retract_text", None)
+        if not callable(retract):
+            return
+        try:
+            await retract()
+        except Exception:  # noqa: BLE001: a display step must not cost the replay
+            logger.debug("retry guard: retracting the abandoned notices failed", exc_info=True)
 
 
 class ChannelTurns:
@@ -1312,13 +1332,17 @@ class ChannelTurns:
                     **driver_extra,
                 )
                 if replaying and retry_guard is not None:
+                    # The take-back may await the network, so it goes first: nothing
+                    # this pipeline awaits then sits between the look below and
+                    # ``driver.run`` (the driver's own pre-prompt hook waits remain).
+                    await retry_guard.retract_abandoned()
                     # Last look before the replay opens a prompt: a Stop issued at any
                     # point since the turn began -- including inside the reset gap --
                     # means the user does not want this message run, and a ``/new``
                     # means the conversation it belonged to is over. Either way the
                     # completion the guard held is delivered instead, so the channel
-                    # finalizes the abandoned reply exactly as a permanent failure
-                    # would.
+                    # finalizes the abandoned reply as a permanent failure would,
+                    # less the notices the take-back above removed.
                     stopped = session_stop_generation(sessions, session_key) != stop_gen_at_entry
                     superseded = (
                         session_conversation_generation(sessions, session_key) != conv_gen_at_entry

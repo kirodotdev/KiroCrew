@@ -441,6 +441,24 @@ class WhatsAppRenderer(Renderer):
         self._resume_typing()
         self._schedule_flush()
 
+    async def retract_text(self) -> None:
+        """Drop the forming text; the live bubble, if open, is edited into the replay's.
+
+        Every placement renders the live segment from the joined ``_buf``, so the
+        next flush or the final pass rewrites an open bubble with the replay's
+        text in place of the notices. Only while nothing is final: a sealed chunk
+        or a fold cannot be taken back, and their offsets index this buffer.
+        shortcut: a reply already past its first seal keeps the notices; a
+        notice-only attempt never reaches one (they are far shorter than a message).
+        A bubble whose edit is refused, or whose edit window closed before the
+        replay writes, is closed by ``_show`` and keeps them too.
+        """
+        if self._sealed_count or self._sealed_segments or self._segment_start:
+            return
+        if self._fold_at is not None:
+            return
+        self._buf.clear()
+
     def _schedule_flush(self) -> None:
         """Arm one coalescing flush. Single-flight by construction.
 
