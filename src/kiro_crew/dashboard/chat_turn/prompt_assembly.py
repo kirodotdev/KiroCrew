@@ -153,7 +153,6 @@ async def _session_replay_history(
     _provider_has_history: bool,
     _current_replay_message: dict | None,
     reset_out: list[bool] | None = None,
-    rotation_configured: bool = False,
 ) -> str | None:
     """The provider-agnostic history replay a cold-start turn carries, or ``""``.
 
@@ -161,8 +160,8 @@ async def _session_replay_history(
     the provider resumed its own native session or an explicit conversation reset
     asked for a cold start without history. *reset_out*, when given, gets ``True``
     appended when it was the reset, so the caller can keep the rest of the session
-    context from quoting the forgotten turns too. *rotation_configured* is
-    ``build_session_replay``'s, passed when a rotation compaction is configured.
+    context from quoting the forgotten turns too. A rotation successor's first
+    replay uses the window its rotation projected and clips its newest row.
     """
     compressed: str | None = ""
     # Provider-agnostic session replay: Kiro Crew's conversation_log
@@ -198,6 +197,9 @@ async def _session_replay_history(
                 window_for_provider_client,
             )
 
+            _rotation_replay_window = state.sessions.rotation_replay_owed(session_key)
+            if type(_rotation_replay_window) is not int or _rotation_replay_window <= 0:
+                _rotation_replay_window = 0
             # The cold start a context-cap trim began (context_cap) replays a longer
             # tail, behind the trim note, the ledger snapshot and the tool pointers.
             _trim_seed = _take_context_cap_seed(session_key)
@@ -215,9 +217,9 @@ async def _session_replay_history(
                     current_message=_current_replay_message,
                     exclude_messages=regenerate_replaced_rows(slot)
                     + [q["_responsive_row"] for q in slot._queue if _held_row(slot, q)],
-                    model_window=window_for_provider_client(client),
+                    model_window=_rotation_replay_window or window_for_provider_client(client),
                     **_budget,
-                    rotation_configured=rotation_configured,
+                    clip_newest=bool(_rotation_replay_window),
                 )
                 or ""
             )
@@ -836,7 +838,6 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             _provider_has_history=_provider_has_history,
             _current_replay_message=_current_replay_message,
             reset_out=_conversation_reset,
-            rotation_configured=bool(turn._rotation_method),
         )
         # Whether text this message's sender did not write reaches the prompt (see
         # its use below). A cold start's replay is built from the log and the slot's
@@ -1456,12 +1457,16 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             else:
                 from kiro_crew.dashboard.chat_persistence import _build_history_prefix
 
+                _rotation_replay_window = state.sessions.rotation_replay_owed(session_key)
+                if type(_rotation_replay_window) is not int or _rotation_replay_window <= 0:
+                    _rotation_replay_window = 0
                 history = await asyncio.to_thread(
                     _build_history_prefix,
                     slot,
                     conversation_log=state.conversation_log,
                     current_message=_current_replay_message,
-                    rotation_configured=bool(turn._rotation_method),
+                    model_window=_rotation_replay_window or None,
+                    clip_newest=bool(_rotation_replay_window),
                 )
                 full_message = history + full_message
                 turn.full_message = full_message

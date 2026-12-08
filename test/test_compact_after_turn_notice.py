@@ -26,12 +26,14 @@ from kiro_crew.acp.types import (
     AcpEvent,
 )
 from kiro_crew.config import KiroCrewConfig
+from kiro_crew.context_assembly.replay import _merge_candidates, _quota_tail_newest_first
 from kiro_crew.dashboard.chat_runner import (
     COMPACT_AFTER_TURN_METHOD_KEY,
     COMPACT_AFTER_TURN_NOTICE_KIND,
     _run_chat,
 )
 from kiro_crew.session import SessionManager
+from kiro_crew.session_compaction_methods import is_rotation_notice
 
 KEY = "dashboard:compact-after-turn"
 
@@ -65,6 +67,8 @@ def _state_and_slot(tmp_path: Path, events: list[AcpEvent], *, due: bool):
     state.sessions.set_approval_policy = MagicMock()
     state.sessions.check_context_usage = MagicMock()
     state.sessions.compaction_due_after_turn = MagicMock(return_value=due)
+    # An ordinary tab on a backend the coordinator compacts by method.
+    state.sessions.reaches_method_ladder = MagicMock(return_value=True)
     state.sessions.effective_autocompact_pct = MagicMock(return_value=40.0)
     state.sessions.get_slack_link = MagicMock(return_value=(None, None))
     state.sessions.record_failure = AsyncMock()
@@ -210,17 +214,63 @@ async def test_the_row_records_a_configured_rotation_method(tmp_path, monkeypatc
         assert COMPACT_AFTER_TURN_METHOD_KEY not in rows[0]["meta"]
 
 
-@pytest.mark.parametrize("session", ["claude", "cron_linked"])
+@pytest.mark.parametrize(("method", "rotated"), [("soft", True), ("native", False)])
+@pytest.mark.asyncio
+async def test_after_turn_notice_replay_follows_the_rotation_method(
+    tmp_path, monkeypatch, method, rotated
+):
+    """Replay omits a rotation's display notice before applying its row quota."""
+    from dataclasses import replace
+
+    from kiro_crew.dashboard import chat_runner
+
+    real = KiroCrewConfig.load()
+    pinned = replace(real, session=replace(real.session, compaction_method=method))
+    monkeypatch.setattr(chat_runner.KiroCrewConfig, "load", staticmethod(lambda: pinned))
+    events = [
+        *_tool_round("tc-1"),
+        AcpEvent(kind=EVENT_TEXT_CHUNK, text="Done."),
+        AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+    ]
+    state, slot, _client = _state_and_slot(tmp_path, events, due=True)
+
+    await _run_chat(state, slot, "do the long task")
+
+    notice = {**_notice_rows(slot)[0], "ts": "2026-12-18T12:00:02+00:00"}
+    rows = [
+        {"role": "user", "content": "keep this question", "ts": "2026-12-18T12:00:01+00:00"},
+        notice,
+        {"role": "assistant", "content": "keep this answer", "ts": "2026-12-18T12:00:03+00:00"},
+    ]
+    expected = (
+        ["keep this question", "keep this answer"]
+        if rotated
+        else [notice["content"], "keep this answer"]
+    )
+
+    assert is_rotation_notice(notice) is rotated
+    assert [
+        row["content"] for row in _merge_candidates(rows, [], conv_max=2, inject_max=0)
+    ] == expected
+    assert [
+        row["content"]
+        for row in _quota_tail_newest_first(
+            reversed(rows), conv_max=2, inject_max=0, skip_rotation_notices=True
+        )
+    ] == expected
+
+
+@pytest.mark.parametrize("session", ["off_the_ladder", "cron_linked"])
 @pytest.mark.asyncio
 async def test_a_session_that_never_rotates_gets_no_rotation_wording(
     tmp_path, monkeypatch, session
 ):
     """``soft`` is configured, but this session always runs ``native``: the
-    coordinator compacts a Claude backend in place and hands a key the seed
-    writer refuses (a cron-linked tab) to ``native``. The row is main's."""
+    coordinator never hands its compaction to the method ladder (a Claude
+    backend, KAS at the global threshold), or hands a key the seed probe
+    refuses (a cron-linked tab) to ``native``. The row is main's."""
     from dataclasses import replace
 
-    from kiro_crew import session as session_module
     from kiro_crew.dashboard import chat_runner
 
     real = KiroCrewConfig.load()
@@ -231,11 +281,9 @@ async def test_a_session_that_never_rotates_gets_no_rotation_wording(
         AcpEvent(kind=EVENT_TEXT_CHUNK, text="Done."),
         AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
     ]
-    state, slot, client = _state_and_slot(tmp_path, events, due=True)
-    if session == "claude":
-        monkeypatch.setattr(
-            session_module, "_is_claude_backend", lambda provider: provider is client
-        )
+    state, slot, _client = _state_and_slot(tmp_path, events, due=True)
+    if session == "off_the_ladder":
+        state.sessions.reaches_method_ladder = MagicMock(return_value=False)
     else:
         slot.linked_session_key = "cron:job-7"
 

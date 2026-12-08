@@ -225,18 +225,28 @@ def _effective_window(window_tokens: int | None) -> int:
     return window_tokens
 
 
-def startup_context_chars() -> int:
-    """Ceiling, in characters, on the session context a fresh session receives.
+_STARTUP_CONTEXT_CAP_FIELDS = (
+    "base",
+    "lessons_startup",
+    "prefs_startup",
+    "skills",
+    "project_skill_bodies",
+    "steering",
+)
 
-    The three allowances a fresh session's context is admitted up to: the shared
-    discretionary pool (``_CONTEXT_BUDGET_BASE``), the standing-rule tier admitted
-    beside it (``_LESSONS_STARTUP_CAP``) and the ``pref.*`` rows admitted beside it
-    (``_PREFS_STARTUP_CAP``). All three are window-independent. A rotation
-    compaction projects where its successor starts from this figure plus the
-    tail it carries; a thread's own history allowance and provider-side overhead
-    sit outside it.
+
+def startup_context_chars(window_tokens: int | None) -> int:
+    """Capped Crew context, in characters, admitted to a fresh session.
+
+    The projection counts ``base``, ``lessons_startup``, ``prefs_startup``,
+    ``skills``, ``project_skill_bodies`` and ``steering`` from the builder's cap
+    resolver. Fixed framing with no separate cap spends ``base``. The successor's
+    first confirmed reading covers uncapped per-turn blocks and provider overhead.
     """
-    return _CONTEXT_BUDGET_BASE + _LESSONS_STARTUP_CAP + _PREFS_STARTUP_CAP
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    caps = ctx._resolve_caps(window_tokens)
+    return sum(getattr(caps, field) for field in _STARTUP_CONTEXT_CAP_FIELDS)
 
 
 @functools.lru_cache(maxsize=16)

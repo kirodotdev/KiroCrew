@@ -354,8 +354,8 @@ class TestTimer:
     async def test_a_fire_with_soft_set_compacts_in_place(self, cfg, clock):
         """An idle compaction never rotates: a rotation is a restart, and the idle
         trigger takes only the non-destructive branch. With ``soft`` set and a seed
-        writer that would let the key rotate, the real fire still sends ``/compact``,
-        asks the writer nothing and keeps the session."""
+        probe that would let the key rotate, the real fire still sends ``/compact``,
+        asks the probe nothing and keeps the session."""
         cfg.session.compaction_method = "soft"
         asked: list[str] = []
 
@@ -364,9 +364,9 @@ class TestTimer:
             return True
 
         async with _managed(cfg, clock, _provider_factory()) as mgr:
-            mgr.set_compaction_seed_writer(SimpleNamespace(supports=supports))
+            mgr.set_compaction_seed_probe(supports)
             provider = await _turn(mgr)
-            # A window figure, so a rotation that ran would reach the writer.
+            # A window figure, so a rotation that ran would reach the probe.
             provider.context_window_tokens = lambda: 1_000_000
             mgr.sched.advance(255)
             await _drain(mgr)

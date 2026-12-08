@@ -74,22 +74,24 @@ async def try_rotation(
 async def rotate(
     coordinator: CompactionCoordinator, method: str, key: str, session: Any, pct: float
 ) -> str:
-    """Run the rotation method: restart the session so its successor re-seeds from the transcript.
+    """Run a rotation with startup I/O off-loop and loop-local projection arithmetic.
 
+    A committed rotation retires any pending native keep record before its first notice.
     Returns ``unavailable`` / ``insufficient`` to hand to ``native``, else
     the terminal result of the walk: ``recycled``; ``busy`` when a turn
     still holds the semaphore (``native`` needs it too, so it could not run
     either); ``absent`` when the key changed owners during the wait;
-    ``cancelled`` when a user Stop landed during the hold; or ``failed``
-    when the successor did not start.
+    ``cancelled`` when a user Stop landed during the hold or restart; or
+    ``failed`` when the successor did not start.
     """
+    logger = coordinator._deps.logger
     window = session.provider.context_window_tokens()
     if window <= 0:
         # No window figure: nothing to project from, and the successor's
         # replay would size its tail from the reference window blind.
         return OUTCOME_UNAVAILABLE
-    writer = coordinator.state.seed_writer
-    if writer is None or not writer.supports(key):
+    probe = coordinator.state.seed_probe
+    if probe is None or not probe(key):
         # The successor is re-seeded from the dashboard transcript by its
         # replay, and nothing else re-seeds it -- a cron job, hook, subagent
         # or channel session recycled here would come back with zero turns,
@@ -99,8 +101,14 @@ async def rotate(
         # arithmetic (insufficient) that could never have mattered here.
         return OUTCOME_UNAVAILABLE
     # The tail the successor carries is the replay's own budget for this
-    # window: one figure, shared with the replay itself.
-    projected = project_rotation(window, estimate_tokens(replay_budget_chars(window)))
+    # window: one figure, shared with the replay itself. Startup caps and member
+    # metadata may read config or durable state, so resolve both off the loop.
+    startup_overhead_chars = await asyncio.to_thread(_startup_overhead_chars, window, key)
+    projected = project_rotation(
+        window,
+        estimate_tokens(replay_budget_chars(window)),
+        startup_overhead_chars,
+    )
     if not method_sufficient(
         projected,
         threshold_pct=coordinator.effective_autocompact_pct(key),
@@ -131,6 +139,16 @@ async def rotate(
         # and the counter name the rotation, so the successor's replay leaves
         # those notices out.
         coordinator.state.rotating[key] = method
+        # Every compaction notice takes the key's pending keep record, so a Native
+        # attempt's record is retired before this rotation's first notice (the
+        # sub-agent wait's). The decisions package is optional, and this seam must
+        # not make a committed rotation fail.
+        try:
+            from kiro_crew.decisions.points.compaction_keep import begin_attempt
+
+            begin_attempt(key)
+        except Exception:
+            logger.debug("Session %s rotation left the keep record untouched", key, exc_info=True)
         # The key can change owners while this rotation waits; checking under
         # the registry lock keeps stale work from recycling its successor.
         async with coordinator._owner._lock:
@@ -150,36 +168,83 @@ async def rotate(
         # The restart every other path takes: the successor starts first and
         # inherits the turns queued behind this hold, then the old session is
         # recycled. It is seeded lazily: its first real turn replays the
-        # transcript.
-        result = await coordinator._restart_held(key, session, pct)
+        # transcript. On a backend with no ``/compact`` the restart is labelled
+        # as ``_recycle_unmanaged`` labels it, so a failed start offers none.
+        # circular import: ``session_compaction`` imports this module at load.
+        from kiro_crew.session_compaction import _compaction_unmanaged_backend
+
+        uncompactable = _compaction_unmanaged_backend(session.provider) is not None
+        successors: list[Any] = []
+        result = await coordinator._restart_held(
+            key,
+            session,
+            pct,
+            uncompactable=uncompactable,
+            successor_out=successors,
+        )
         if result != "recycled":
             # The successor did not start: the old session keeps its key and
             # its context, and ``_restart_held`` has armed the cooldown.
             return result
+        if _stopped():
+            # A Stop during the restart reset the new session: nothing this
+            # rotation measured may be armed on what replaced it.
+            return await coordinator._settle_cancelled(key, pct)
         # The projection judged this rotation BEFORE it ran; the successor
         # has not answered a turn yet, so its real starting usage is read on
         # its first confirmed turn, through the same deferred verdict the
         # native path uses. That reading arms the failure cooldown when the
         # rotation freed too little, as it does for ``native``.
-        coordinator.state.pending_verdict[key] = pct
+        # Only the session this restart started gets them, and only while it
+        # holds the key; ``_restart_held`` released its lease in its last
+        # synchronous step, so no successor turn has read them yet.
+        successor = successors[0] if successors else None
+        if successor is not None and coordinator._owner._sessions.get(key) is successor:
+            successor.rotation_replay_window = window
+            coordinator.state.pending_verdict[key] = pct
         return "recycled"
     finally:
         coordinator.state.rotating.pop(key, None)
         # Release ONLY a permit this task still owns. A hard Stop during the
         # hold popped the session and handed its permit to a woken claimant;
         # a second release here would raise in that claimant's own release.
-        # The release clears the holder record in the same step, as every
-        # other holding does, so ``compaction_waits_for_turn`` never reads a
-        # task that has let the permit go.
-        if not coordinator._owner.absorb_orphaned_release(key):
+        # The Stop's record says so, or, once the successor claim in
+        # ``_restart_held`` has adopted that record, the ``turn_owner`` it
+        # cleared. The release clears the holder record in the same step, as
+        # every other holding does, so ``compaction_waits_for_turn`` never
+        # reads a task that has let the permit go.
+        if (
+            not coordinator._owner.absorb_orphaned_release(key)
+            and session.turn_owner is asyncio.current_task()
+        ):
             session.semaphore.release()
             session.turn_owner = None
 
 
-def project_rotation(window: int, carried_tokens: int) -> float | None:
-    """Usage the successor would start at; ``None`` only for a window of 0, which the caller rules out."""
+def _startup_overhead_chars(window: int, session_key: str) -> int:
+    """Resolve startup caps plus the member envelope; may read config and files."""
+    return startup_context_chars(window) + _member_envelope_chars(session_key)
+
+
+def _member_envelope_chars(session_key: str) -> int:
+    """The fixed essentials envelope for a member-owned session, else zero."""
+    from kiro_crew.execution_context import read_session_execution
+
+    execution = read_session_execution(session_key)
+    if execution is None or not (execution.member_id or execution.selection_kind == "member"):
+        return 0
+    from kiro_crew.context_assembly.member import essential_envelope_cap
+
+    # The generated-prompt allowance needs the builder's project and template
+    # inputs. The coordinator has neither exact input, so the deferred verdict
+    # covers that residual.
+    return essential_envelope_cap()
+
+
+def project_rotation(window: int, carried_tokens: int, startup_overhead_chars: int) -> float | None:
+    """Pure usage projection from an already-resolved startup overhead."""
     return project_pct_after(
         window_tokens=window,
         carried_tokens=carried_tokens,
-        overhead_tokens=estimate_tokens(startup_context_chars()),
+        overhead_tokens=estimate_tokens(startup_overhead_chars),
     )

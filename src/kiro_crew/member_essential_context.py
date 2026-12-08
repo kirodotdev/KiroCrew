@@ -1969,6 +1969,7 @@ def render_essentials(
     ``ESSENTIAL_MAX_CHARS``.
     """
     from kiro_crew.context import _neutralize_structural_markers, _scrub_member_payload
+    from kiro_crew.context_assembly.member import essential_envelope_cap
 
     parts = [
         "[V2 ESSENTIAL CONTEXT — current member identity and admitted project guides. "
@@ -1987,7 +1988,7 @@ def render_essentials(
         )
     parts.append("[END V2 ESSENTIAL CONTEXT]\n\n")
     result = "".join(parts)
-    cap = ESSENTIAL_MAX_CHARS + allowance
+    cap = essential_envelope_cap(allowance)
     if len(result) > cap:
         largest = sorted(documents, key=lambda item: len(item[1]), reverse=True)[:3]
         names = ", ".join(f"{source} ({len(body)} characters)" for source, body in largest)

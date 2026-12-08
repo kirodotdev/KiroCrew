@@ -16,17 +16,22 @@ import asyncio
 import contextlib
 import dataclasses
 import logging
+import threading
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_DEEPSEEK, ACP_BACKEND_KAS
+from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.messaging.queue_drain import QUEUED_CHANNEL_KEY
 from kiro_crew.session import SessionManager
 from kiro_crew.session_compaction import (
     COMPACT_OUTCOME_CANCELLED,
+    COMPACT_OUTCOME_RESTARTED_UNCOMPACTABLE,
     COMPACT_OUTCOME_WAITING_FOR_SUBAGENTS,
 )
 from kiro_crew.testing.wait import async_wait_until, await_until
@@ -39,6 +44,21 @@ def cfg() -> KiroCrewConfig:
     c = KiroCrewConfig()
     c.session.timeout_secs = 2
     return c
+
+
+@pytest.fixture
+def scored(monkeypatch):
+    from kiro_crew.decisions.points import compaction_keep
+
+    seen: list[tuple[str, int, str]] = []
+
+    async def _score(key: str, attempt: int = 0, *, before: str = "") -> None:
+        seen.append((key, attempt, before))
+
+    compaction_keep.reset_records()
+    monkeypatch.setattr(compaction_keep, "score_compaction", _score)
+    yield seen
+    compaction_keep.reset_records()
 
 
 async def _drain_background(mgr: SessionManager) -> None:
@@ -58,15 +78,15 @@ async def _managed(cfg: KiroCrewConfig, provider_factory: Any):
         await mgr.close_all()
 
 
-class _Writer:
-    """A ``SeedWriter`` fake: ``supports`` answers *supports*, or raises *raises*."""
+class _SeedProbe:
+    """A seed probe fake: answers *supports*, or raises *raises*, and records each key."""
 
     def __init__(self, *, supports: bool = True, raises: BaseException | None = None) -> None:
         self.supported = supports
         self.raises = raises
         self.asked: list[str] = []
 
-    def supports(self, key: str) -> bool:
+    def __call__(self, key: str) -> bool:
         self.asked.append(key)
         if self.raises is not None:
             raise self.raises
@@ -222,7 +242,7 @@ class TestRotationRestart:
         gate = asyncio.Event()
         async with _managed(cfg, _provider_factory()) as mgr:
             mgr.set_compact_callback(cb)
-            mgr.set_compaction_seed_writer(_Writer())
+            mgr.set_compaction_seed_probe(_SeedProbe())
             provider, _, _ = await _live_session(mgr)
             runs = _SharedSubagent(KEY, gate)
             mgr.set_child_teardown_handler(runs)
@@ -253,12 +273,20 @@ class TestRotationRestart:
         leaves the sub-agent to the Stop (which stopped the one sharing its
         process), and does not release the permit a second time (the turn
         semaphore is bounded, so a double release raises)."""
+        from kiro_crew.decisions.points.compaction_keep import (
+            begin_attempt,
+            publish_record,
+            take_record,
+        )
+
         cfg.session.compaction_method = "soft"
         calls, cb = _callback_recorder()
         gate = asyncio.Event()
+        # A Native attempt's keep record, still pending when this rotation starts.
+        publish_record(KEY, {"point": "compaction.keep"}, begin_attempt(KEY))
         async with _managed(cfg, _provider_factory()) as mgr:
             mgr.set_compact_callback(cb)
-            mgr.set_compaction_seed_writer(_Writer())
+            mgr.set_compaction_seed_probe(_SeedProbe())
             await mgr.get_or_create(KEY)
             mgr.release(KEY)
             runs = _SharedSubagent(KEY, gate)
@@ -281,6 +309,8 @@ class TestRotationRestart:
             assert calls[-1][4] == "soft"
             assert KEY not in mgr._compaction.state.pending_verdict
             assert KEY not in mgr._compaction.state.rotating
+            # Retired before the waiting notice, the rotation's first, could take it.
+            assert take_record(KEY) is None
             gate.set()
 
     @pytest.mark.asyncio
@@ -294,7 +324,7 @@ class TestRotationRestart:
         gate = asyncio.Event()
         async with _managed(cfg, _provider_factory()) as mgr:
             mgr.set_compact_callback(cb)
-            mgr.set_compaction_seed_writer(_Writer())
+            mgr.set_compaction_seed_probe(_SeedProbe())
             _, session, _ = await _live_session(mgr)
             mgr.set_child_teardown_handler(_SharedSubagent(KEY, gate))
             _cotenant_wait(mgr, 30.0)
@@ -325,7 +355,7 @@ class TestRotationRestart:
         gate = asyncio.Event()
         async with _managed(cfg, _provider_factory()) as mgr:
             mgr.set_compact_callback(cb)
-            mgr.set_compaction_seed_writer(_Writer())
+            mgr.set_compaction_seed_probe(_SeedProbe())
             _, session, _ = await _live_session(mgr)
             mgr.set_child_teardown_handler(_SharedSubagent(KEY, gate))
             _cotenant_wait(mgr, 30.0)
@@ -343,6 +373,131 @@ class TestRotationRestart:
             assert successor is not session
             assert [entry[0] for entry in successor.queue] == ["ts-1"]
 
+    @pytest.mark.asyncio
+    async def test_a_hard_stop_during_the_restart_settles_cancelled_and_arms_nothing(
+        self, cfg
+    ) -> None:
+        """A hard Stop while the rotation starts its successor resets the held
+        session. The stale rotation settles cancelled, leaves both deferred state
+        fields clear, and releases the old permit only once."""
+        cfg.session.compaction_method = "soft"
+        calls, cb = _callback_recorder()
+        base = _provider_factory()
+        entered, opened = asyncio.Event(), asyncio.Event()
+        made: list[Any] = []
+
+        def factory(*args: Any, **kwargs: Any) -> Any:
+            provider = base(*args, **kwargs)
+            made.append(provider)
+            if len(made) == 2:  # the successor the rotation starts
+
+                async def _start(*_args: Any, **_kwargs: Any) -> None:
+                    entered.set()
+                    await opened.wait()
+
+                provider.start.side_effect = _start
+            return provider
+
+        async with _managed(cfg, factory) as mgr:
+            mgr.set_compact_callback(cb)
+            mgr.set_compaction_seed_probe(_SeedProbe())
+            await mgr.get_or_create(KEY)
+            mgr.release(KEY)
+            session = mgr._sessions[KEY]
+            task = asyncio.ensure_future(mgr.compact_if_needed(KEY))
+            await await_until(entered, what="the successor's start")
+
+            assert await mgr.stop_turn(KEY, force=True) == "hard"
+            opened.set()
+            try:
+                assert await await_until(task, what="the rotation") == "cancelled"
+            except ValueError as exc:
+                pytest.fail(f"the rotation released the reset session's permit again: {exc}")
+            await _drain_background(mgr)
+
+            assert not session.semaphore.locked()
+            successor = mgr._sessions[KEY]
+            assert successor is not session and not successor.semaphore.locked()
+            assert successor.rotation_replay_window == 0
+            assert KEY not in mgr._compaction.state.pending_verdict
+            assert (calls[-1][2], calls[-1][3], calls[-1][4]) == (
+                False,
+                COMPACT_OUTCOME_CANCELLED,
+                "soft",
+            )
+
+    @pytest.mark.asyncio
+    async def test_a_replacement_registered_during_restart_is_not_armed(
+        self, cfg, monkeypatch
+    ) -> None:
+        """Only the exact successor started by the rotation may receive its replay
+        window and deferred verdict."""
+        cfg.session.compaction_method = "soft"
+        replacements: list[Any] = []
+        async with _managed(cfg, _provider_factory()) as mgr:
+            mgr.set_compaction_seed_probe(_SeedProbe())
+            await _live_session(mgr)
+            coordinator = mgr._compaction
+            real_restart = coordinator._restart_held
+
+            async def _restart_then_replace(key, held, pct, **kwargs):
+                result = await real_restart(key, held, pct, **kwargs)
+                started = kwargs["successor_out"][0]
+                assert mgr._sessions[key] is started
+                assert await mgr.reset(key)
+                await mgr.get_or_create(key)
+                mgr.release(key)
+                replacements.append(mgr._sessions[key])
+                return result
+
+            monkeypatch.setattr(coordinator, "_restart_held", _restart_then_replace)
+
+            assert await mgr.compact_if_needed(KEY) == "recycled"
+
+            assert mgr._sessions[KEY] is replacements[0]
+            assert replacements[0].rotation_replay_window == 0
+            assert KEY not in coordinator.state.pending_verdict
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("supported", "method"), [(True, "soft"), (False, "native")], ids=["rotation", "recycle"]
+    )
+    async def test_a_failed_start_on_a_backend_with_no_compact_never_offers_it(
+        self, cfg, supported: bool, method: str
+    ) -> None:
+        """deepseek has no ``/compact``, and its new session fails to start. The
+        rotation's restart, and the unmanaged recycle native takes when the rotation
+        steps aside, both report ``restarted_uncompactable``, whose notice offers no
+        ``/compact``. The old session keeps its key."""
+        cfg.session.compaction_method = "soft"
+        calls, cb = _callback_recorder()
+        base = _provider_factory()
+        made: list[Any] = []
+
+        def factory(*args: Any, **kwargs: Any) -> Any:
+            if made:
+                raise RuntimeError("successor could not start")
+            provider = base(*args, **kwargs)
+            provider.manual_compact_unsupported_backend = ACP_BACKEND_DEEPSEEK
+            provider.compaction_unmanaged_backend = ACP_BACKEND_DEEPSEEK
+            provider.capabilities = capabilities_for(ACP_BACKEND_DEEPSEEK)
+            made.append(provider)
+            return provider
+
+        async with _managed(cfg, factory) as mgr:
+            mgr.set_compact_callback(cb)
+            mgr.set_compaction_seed_probe(_SeedProbe(supports=supported))
+            provider, session, spy = await _live_session(mgr)
+
+            assert await mgr.compact_if_needed(KEY) == "failed"
+
+            assert calls == [(KEY, 92.0, False, COMPACT_OUTCOME_RESTARTED_UNCOMPACTABLE, method)]
+            assert mgr._sessions[KEY] is session, "the old session keeps its key"
+            assert session.rotation_replay_window == 0
+            provider.stream_command.assert_not_called()
+            provider.shutdown.assert_not_awaited()
+            assert not spy.locked()
+
 
 class TestRotationIdentity:
     @pytest.mark.asyncio
@@ -352,7 +507,7 @@ class TestRotationIdentity:
         calls, cb = _callback_recorder()
         async with _managed(cfg, _provider_factory()) as mgr:
             mgr.set_compact_callback(cb)
-            mgr.set_compaction_seed_writer(_Writer())
+            mgr.set_compaction_seed_probe(_SeedProbe())
             provider, session, _ = await _live_session(mgr)
             await session.semaphore.acquire()
             # Named the way a real turn names itself, so the reset records this
@@ -391,11 +546,11 @@ class TestDefaultOrderIsNative:
     @pytest.mark.asyncio
     async def test_native_only_dispatches_in_place_and_reads_no_rotation_seam(self, cfg) -> None:
         """The default is ``native`` alone: ``/compact`` is streamed under the
-        semaphore, the window is never read, and no seed writer is consulted."""
+        semaphore, the window is never read, and no seed probe is consulted."""
         assert cfg.session.compaction_method == "native"
-        writer = _Writer()
+        probe = _SeedProbe()
         async with _managed(cfg, _provider_factory()) as mgr:
-            mgr.set_compaction_seed_writer(writer)
+            mgr.set_compaction_seed_probe(probe)
             provider, _, spy = await _live_session(mgr)
 
             assert await mgr.compact_if_needed(KEY) == "ok"
@@ -404,7 +559,7 @@ class TestDefaultOrderIsNative:
             provider.context_window_tokens.assert_not_called()
             assert spy.acquires == 1
             assert KEY in mgr._sessions, "an in-place compaction keeps the session"
-            assert writer.asked == [], "native asks the rotation surface nothing"
+            assert probe.asked == [], "native asks the rotation surface nothing"
 
     @pytest.mark.asyncio
     async def test_native_compaction_names_itself_to_the_callback(self, cfg) -> None:
@@ -428,9 +583,9 @@ class TestSoft:
         is a restart: with ``soft`` configured it still compacts in place and asks
         the rotation surface nothing."""
         cfg.session.compaction_method = "soft"
-        writer = _Writer()
+        probe = _SeedProbe()
         async with _managed(cfg, _provider_factory()) as mgr:
-            mgr.set_compaction_seed_writer(writer)
+            mgr.set_compaction_seed_probe(probe)
             provider, session, _ = await _live_session(mgr)
 
             outcome = await mgr._compaction._run_method_ladder(KEY, session, 92.0, idle=True)
@@ -438,20 +593,20 @@ class TestSoft:
             assert outcome == "ok"
             provider.stream_command.assert_called_once_with("/compact")
             provider.shutdown.assert_not_awaited()
-            assert writer.asked == [], "an idle compaction asks the rotation surface nothing"
+            assert probe.asked == [], "an idle compaction asks the rotation surface nothing"
             assert mgr._sessions[KEY] is session
 
     @pytest.mark.asyncio
     async def test_soft_recycles_without_a_model_call(self, cfg) -> None:
-        """A dashboard surface (the registered writer answers ``supports``) is the
+        """A dashboard surface (the installed probe answers ``True``) is the
         one place soft may run: the successor is re-seeded from that transcript,
         so the rotation spends no model call."""
         cfg.session.compaction_method = "soft"
         calls, cb = _callback_recorder()
-        writer = _Writer()
+        probe = _SeedProbe()
         async with _managed(cfg, _provider_factory()) as mgr:
             mgr.set_compact_callback(cb)
-            mgr.set_compaction_seed_writer(writer)
+            mgr.set_compaction_seed_probe(probe)
             provider, session, spy = await _live_session(mgr)
 
             assert await mgr.compact_if_needed(KEY) == "recycled"
@@ -464,10 +619,11 @@ class TestSoft:
             successor = mgr._sessions[KEY]
             assert successor is not session
             assert successor.first_turn.is_new, "the successor replays on its first turn"
+            assert successor.rotation_replay_window == 1_000_000
             assert spy.acquires == 1, "rotation excludes turns like the in-place path"
             assert not spy.locked(), "the semaphore is released after the recycle"
             assert session.turn_owner is None, "the release clears the holder record"
-            assert writer.asked == [KEY], "the surface was asked before the projection"
+            assert probe.asked == [KEY], "the surface was asked before the projection"
             # The callback is told it was a rotation: the successor carries only
             # the tail, and the notice has to say so rather than claim a summary.
             # A rotation is a recycle to the outcome arm as well; ``method`` is
@@ -475,8 +631,169 @@ class TestSoft:
             assert calls == [(KEY, 92.0, True, "recycled", "soft")]
 
     @pytest.mark.asyncio
-    async def test_soft_without_a_seed_writer_hands_straight_to_native(self, cfg, caplog) -> None:
-        """No writer is registered (a gateway with no dashboard), so no surface
+    @pytest.mark.parametrize(
+        ("configured", "expected"),
+        [
+            ((25_000, 0), "recycled"),
+            ((1_000_000, 0), "ok"),
+            ((0, 1_000_000), "ok"),
+        ],
+        ids=["small-index-keeps-soft", "large-index-uses-native", "large-project-uses-native"],
+    )
+    async def test_soft_projection_uses_the_builder_skill_allowances(
+        self, cfg, monkeypatch, configured, expected
+    ) -> None:
+        from kiro_crew.context_assembly import budget as context_budget
+
+        monkeypatch.setattr(context_budget, "_policy_skill_allowances", lambda: (0, 0))
+        monkeypatch.setattr(context_budget, "_configured_skill_allowances", lambda: configured)
+        cfg.session.compaction_method = "soft"
+        cfg.session.autocompact_pct = 27.0
+        async with _managed(cfg, _provider_factory(window=200_000)) as mgr:
+            mgr.set_compaction_seed_probe(_SeedProbe())
+            provider, _, _ = await _live_session(mgr)
+
+            assert await mgr.compact_if_needed(KEY) == expected
+
+            if expected == "recycled":
+                provider.stream_command.assert_not_called()
+                provider.shutdown.assert_awaited_once()
+            else:
+                provider.stream_command.assert_called_once_with("/compact")
+                provider.shutdown.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_soft_resolves_configured_startup_allowances_off_loop(
+        self, cfg, monkeypatch
+    ) -> None:
+        from kiro_crew.config import load_memo
+
+        loop_thread = threading.get_ident()
+        loaded_on: list[int] = []
+        real_load = KiroCrewConfig.load
+
+        def tracked_load(cls):
+            loaded_on.append(threading.get_ident())
+            return real_load()
+
+        cfg.session.compaction_method = "soft"
+        async with _managed(cfg, _provider_factory()) as mgr:
+            mgr.set_compaction_seed_probe(_SeedProbe())
+            await _live_session(mgr)
+            load_memo.forget("skills.allowances")
+            monkeypatch.setattr(KiroCrewConfig, "load", classmethod(tracked_load))
+
+            assert await mgr.compact_if_needed(KEY) == "recycled"
+
+            assert loaded_on, "the empty skill-allowance memo must force a config load"
+            assert loop_thread not in loaded_on
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("member_chat", [False, True], ids=["non-member", "member"])
+    async def test_only_a_member_chat_counts_the_member_envelope(
+        self, cfg, monkeypatch, member_chat: bool
+    ) -> None:
+        from kiro_crew import execution_context
+        from kiro_crew.context_assembly import member as context_member
+
+        execution = (
+            SimpleNamespace(member_id=None, selection_kind="member") if member_chat else None
+        )
+        envelope_cap = MagicMock(return_value=100_000)
+        seen: list[str] = []
+
+        def read_execution(key: str):
+            seen.append(key)
+            return execution
+
+        cfg.session.compaction_method = "soft"
+        cfg.session.autocompact_pct = 30.0
+        async with _managed(cfg, _provider_factory(window=200_000)) as mgr:
+            mgr.set_compaction_seed_probe(_SeedProbe())
+            provider, _, _ = await _live_session(mgr)
+            monkeypatch.setattr(execution_context, "read_session_execution", read_execution)
+            monkeypatch.setattr(context_member, "essential_envelope_cap", envelope_cap)
+
+            outcome = await mgr.compact_if_needed(KEY)
+
+            assert seen and set(seen) == {
+                KEY
+            }, "rotation and successor read the same folded key as the builder"
+            if member_chat:
+                assert outcome == "ok"
+                envelope_cap.assert_called_once_with()
+                provider.stream_command.assert_called_once_with("/compact")
+                provider.shutdown.assert_not_awaited()
+            else:
+                assert outcome == "recycled"
+                envelope_cap.assert_not_called()
+                provider.stream_command.assert_not_called()
+                provider.shutdown.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_soft_rotation_schedules_no_shadow_score(self, cfg, scored) -> None:
+        cfg.session.compaction_method = "soft"
+        probe = _SeedProbe()
+        async with _managed(cfg, _provider_factory()) as mgr:
+            mgr.set_compaction_seed_probe(probe)
+            provider, _, _ = await _live_session(mgr)
+
+            assert await mgr.compact_if_needed(KEY) == "recycled"
+            await _drain_background(mgr)
+
+            assert probe.asked == [KEY]
+            provider.stream_command.assert_not_called()
+            assert scored == []
+
+    @pytest.mark.asyncio
+    async def test_soft_retires_a_pending_native_keep_score(self, cfg, scored) -> None:
+        from kiro_crew.decisions.points.compaction_keep import (
+            begin_attempt,
+            pending_count,
+            publish_record,
+            take_record,
+        )
+
+        attempt = begin_attempt(KEY)
+        publish_record(KEY, {"point": "compaction.keep"}, attempt)
+        assert pending_count() == 1
+        cfg.session.compaction_method = "soft"
+        async with _managed(cfg, _provider_factory()) as mgr:
+            mgr.set_compaction_seed_probe(_SeedProbe())
+            await _live_session(mgr)
+
+            assert await mgr.compact_if_needed(KEY) == "recycled"
+
+        assert take_record(KEY) is None
+        assert scored == []
+
+    @pytest.mark.asyncio
+    async def test_soft_refusal_scores_once_before_the_native_arm(
+        self, cfg, scored, monkeypatch
+    ) -> None:
+        cfg.session.compaction_method = "soft"
+        probe = _SeedProbe(supports=False)
+        compacted: list[str] = []
+        async with _managed(cfg, _provider_factory()) as mgr:
+            mgr.set_compaction_seed_probe(probe)
+            await _live_session(mgr)
+
+            async def _in_place(_key, _session, _pct):
+                compacted.append(datetime.now(timezone.utc).isoformat())
+                return "ok"
+
+            monkeypatch.setattr(mgr, "_compact_in_place", _in_place)
+            assert await mgr.compact_if_needed(KEY) == "ok"
+            await _drain_background(mgr)
+
+            assert probe.asked == [KEY]
+            assert len(scored) == 1
+            cut = datetime.fromisoformat(scored[0][2])
+            assert compacted and all(datetime.fromisoformat(when) >= cut for when in compacted)
+
+    @pytest.mark.asyncio
+    async def test_soft_without_a_seed_probe_hands_straight_to_native(self, cfg, caplog) -> None:
+        """No probe is installed (a gateway with no dashboard), so no surface
         holds a transcript the successor could be re-seeded from: a soft recycle
         would come back with zero turns. The method is unavailable and native
         summarizes in place; the session is never recycled."""
@@ -502,20 +819,20 @@ class TestSoft:
         assert calls == [(KEY, 92.0, True, "compacted", "native")]
 
     @pytest.mark.asyncio
-    async def test_soft_on_a_surface_the_writer_does_not_support_hands_straight_to_native(
+    async def test_soft_on_a_surface_the_probe_refuses_hands_straight_to_native(
         self, cfg, caplog
     ) -> None:
-        """The one registered writer holds no transcript for this key (a cron
+        """The dashboard holds no transcript for this key (a cron
         job with no tab, a hook, a subagent, a channel-born session): the
         dashboard replay is the only thing that re-seeds a soft successor.
         Asked BEFORE the projection, answered False, the method is unavailable
         and native keeps the history."""
         cfg.session.compaction_method = "soft"
         calls, cb = _callback_recorder()
-        writer = _Writer(supports=False)
+        probe = _SeedProbe(supports=False)
         async with _managed(cfg, _provider_factory()) as mgr:
             mgr.set_compact_callback(cb)
-            mgr.set_compaction_seed_writer(writer)
+            mgr.set_compaction_seed_probe(probe)
             provider, _, spy = await _live_session(mgr)
             with caplog.at_level("INFO", logger="kiro_crew.session"):
                 assert await mgr.compact_if_needed(KEY) == "ok"
@@ -524,7 +841,7 @@ class TestSoft:
             provider.shutdown.assert_not_awaited()
             assert KEY in mgr._sessions, "no rotation ran, so the session was not recycled"
             assert not spy.locked()
-        assert writer.asked == [KEY]
+        assert probe.asked == [KEY]
         attempted = [
             m.split("compaction method ")[1].split(":")[0]
             for m in (rec.getMessage() for rec in caplog.records)
@@ -535,12 +852,12 @@ class TestSoft:
         assert calls == [(KEY, 92.0, True, "compacted", "native")]
 
     @pytest.mark.asyncio
-    async def test_soft_without_a_seed_writer_is_unavailable_at_any_window(
+    async def test_soft_without_a_seed_probe_is_unavailable_at_any_window(
         self, cfg, caplog
     ) -> None:
         """Availability is a property of the surface and is answered before the
         projection: at a window where the tail alone would not clear the band,
-        a no-writer soft still says unavailable, never insufficient, so the log
+        a no-probe soft still says unavailable, never insufficient, so the log
         names the reason that would have held at every window."""
         cfg.session.compaction_method = "soft"
         cfg.session.autocompact_pct = 15.0
@@ -558,7 +875,7 @@ class TestSoft:
     async def test_soft_falls_through_to_native_when_the_window_is_unknown(self, cfg) -> None:
         cfg.session.compaction_method = "soft"
         async with _managed(cfg, _provider_factory(window=0)) as mgr:
-            mgr.set_compaction_seed_writer(_Writer())
+            mgr.set_compaction_seed_probe(_SeedProbe())
             provider, _, _ = await _live_session(mgr)
 
             assert await mgr.compact_if_needed(KEY) == "ok"
@@ -578,29 +895,29 @@ class TestSoft:
         """
         cfg.session.compaction_method = "soft"
         cfg.session.autocompact_pct = 15.0
-        writer = _Writer()
+        probe = _SeedProbe()
         async with _managed(cfg, _provider_factory(window=100_000)) as mgr:
-            mgr.set_compaction_seed_writer(writer)
+            mgr.set_compaction_seed_probe(probe)
             provider, _, _ = await _live_session(mgr)
 
             assert await mgr.compact_if_needed(KEY) == "ok"
 
             provider.stream_command.assert_called_once_with("/compact")
             provider.shutdown.assert_not_awaited()
-            assert writer.asked == [KEY], "the surface was asked before the projection"
+            assert probe.asked == [KEY], "the surface was asked before the projection"
 
     @pytest.mark.asyncio
     async def test_a_held_turn_defers_the_whole_compaction(self, cfg, monkeypatch) -> None:
         """The rotation meets the held turn and answers busy, so nothing runs after it.
 
-        Only the rotation asks the seed writer, so the ask proves the busy came
+        Only the rotation asks the seed probe, so the ask proves the busy came
         from the rotation's own wait, not from the native path.
         """
         cfg.session.compaction_method = "soft"
         monkeypatch.setattr("kiro_crew.session.COMPACT_WAIT_TIMEOUT_SECS", 0.01)
-        writer = _Writer()
+        probe = _SeedProbe()
         async with _managed(cfg, _provider_factory()) as mgr:
-            mgr.set_compaction_seed_writer(writer)
+            mgr.set_compaction_seed_probe(probe)
             provider, session, _ = await _live_session(mgr)
             await session.semaphore.acquire()
             try:
@@ -608,7 +925,7 @@ class TestSoft:
             finally:
                 session.semaphore.release()
 
-            assert writer.asked == [KEY]
+            assert probe.asked == [KEY]
             provider.stream_command.assert_not_called()
             provider.shutdown.assert_not_awaited()
             assert KEY in mgr._sessions
@@ -617,7 +934,7 @@ class TestSoft:
     async def test_each_attempted_method_logs_its_outcome(self, cfg, caplog) -> None:
         cfg.session.compaction_method = "soft"
         async with _managed(cfg, _provider_factory(window=0)) as mgr:
-            mgr.set_compaction_seed_writer(_Writer())
+            mgr.set_compaction_seed_probe(_SeedProbe())
             await _live_session(mgr)
             with caplog.at_level("INFO", logger="kiro_crew.session"):
                 await mgr.compact_if_needed(KEY)
@@ -633,9 +950,9 @@ class TestSoft:
         # rotation that raises (a surface hook that fails) is one more way of
         # stepping aside, not the end of the walk.
         cfg.session.compaction_method = "soft"
-        writer = _Writer(raises=OSError("slot registry unreadable"))
+        probe = _SeedProbe(raises=OSError("slot registry unreadable"))
         async with _managed(cfg, _provider_factory()) as mgr:
-            mgr.set_compaction_seed_writer(writer)
+            mgr.set_compaction_seed_probe(probe)
             provider, _, spy = await _live_session(mgr)
             with caplog.at_level(logging.WARNING, logger="kiro_crew.session"):
                 assert await mgr.compact_if_needed(KEY) == "ok"
@@ -675,13 +992,13 @@ class TestSoft:
         native restart does when it raises."""
         cfg.session.compaction_method = "soft"
         async with _managed(cfg, _provider_factory()) as mgr:
-            mgr.set_compaction_seed_writer(_Writer())
+            mgr.set_compaction_seed_probe(_SeedProbe())
             _, session, spy = await _live_session(mgr)
             coordinator = mgr._compaction
             real_restart = coordinator._restart_held
 
-            async def _restart_then_raise(key, held, pct):
-                assert await real_restart(key, held, pct) == "recycled"
+            async def _restart_then_raise(key, held, pct, **kwargs):
+                assert await real_restart(key, held, pct, **kwargs) == "recycled"
                 raise RuntimeError("recycle shutdown failed")
 
             monkeypatch.setattr(coordinator, "_restart_held", _restart_then_raise)
@@ -705,7 +1022,7 @@ class TestRotationVerdict:
     async def test_a_rotation_arms_the_deferred_verdict(self, cfg) -> None:
         cfg.session.compaction_method = "soft"
         async with _managed(cfg, _provider_factory()) as mgr:
-            mgr.set_compaction_seed_writer(_Writer())
+            mgr.set_compaction_seed_probe(_SeedProbe())
             await _live_session(mgr)
             assert await mgr.compact_if_needed(KEY) == "recycled"
             state = mgr._compaction.state
@@ -717,7 +1034,7 @@ class TestRotationVerdict:
         and no cooldown is armed."""
         cfg.session.compaction_method = "soft"
         async with _managed(cfg, _provider_factory(successor_pct=30.0)) as mgr:
-            mgr.set_compaction_seed_writer(_Writer())
+            mgr.set_compaction_seed_probe(_SeedProbe())
             await _live_session(mgr)
             assert await mgr.compact_if_needed(KEY) == "recycled"
             await _live_session(mgr)  # the successor's first turn
@@ -734,7 +1051,7 @@ class TestRotationVerdict:
         it does for native, and the walk after the cooldown rotates again."""
         cfg.session.compaction_method = "soft"
         async with _managed(cfg, _provider_factory(successor_pct=92.0)) as mgr:
-            mgr.set_compaction_seed_writer(_Writer())
+            mgr.set_compaction_seed_probe(_SeedProbe())
             await _live_session(mgr)
             assert await mgr.compact_if_needed(KEY) == "recycled"
             successor, _, spy = await _live_session(mgr)
@@ -772,23 +1089,92 @@ def _cross_again(mgr: SessionManager) -> Any:
     return provider
 
 
-class TestSeedWriterRegistration:
+class TestSeedProbeRegistration:
     @pytest.mark.asyncio
-    async def test_replacing_a_registered_writer_warns(self, cfg, caplog) -> None:
+    async def test_replacing_an_installed_probe_warns(self, cfg, caplog) -> None:
         async with _managed(cfg, _provider_factory()) as mgr:
-            first = _Writer()
-            second = _Writer()
-            mgr.set_compaction_seed_writer(first)
+            first = _SeedProbe()
+            second = _SeedProbe()
+            mgr.set_compaction_seed_probe(first)
             with caplog.at_level("WARNING", logger="kiro_crew.session"):
-                mgr.set_compaction_seed_writer(second)
-            assert mgr._compaction.state.seed_writer is second
-        assert any("seed writer already registered" in r.getMessage() for r in caplog.records)
+                mgr.set_compaction_seed_probe(second)
+            assert mgr._compaction.state.seed_probe is second
+        assert any("seed probe already installed" in r.getMessage() for r in caplog.records)
 
     @pytest.mark.asyncio
-    async def test_clearing_the_writer_does_not_warn(self, cfg, caplog) -> None:
+    async def test_clearing_the_probe_does_not_warn(self, cfg, caplog) -> None:
         async with _managed(cfg, _provider_factory()) as mgr:
-            mgr.set_compaction_seed_writer(_Writer())
+            mgr.set_compaction_seed_probe(_SeedProbe())
             with caplog.at_level("WARNING", logger="kiro_crew.session"):
-                mgr.set_compaction_seed_writer(None)
-            assert mgr._compaction.state.seed_writer is None
-        assert not [r for r in caplog.records if "seed writer" in r.getMessage()]
+                mgr.set_compaction_seed_probe(None)
+            assert mgr._compaction.state.seed_probe is None
+        assert not [r for r in caplog.records if "seed probe" in r.getMessage()]
+
+
+class TestReachesTheMethodLadder:
+    """``reaches_method_ladder`` answers what a threshold crossing then does.
+
+    A dashboard turn reports ``soft`` only for a session the coordinator would
+    rotate, so the predicate must agree with the real walk: for each backend, a
+    crossing with ``soft`` configured reaches the rotation exactly when the
+    predicate says so. KAS at the global threshold summarizes on its own, so the
+    gate declines it; a threshold chosen for the session makes Crew compact it
+    through the ladder. A Claude backend compacts in place. A ``cc_managed``
+    session is declined by the gate's first rung, before the capabilities read.
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("backend", "expected"),
+        [
+            ("kiro", True),
+            ("kas", False),
+            ("kas_with_threshold", True),
+            ("claude", False),
+            ("cc_managed", False),
+        ],
+    )
+    async def test_it_agrees_with_a_threshold_crossing(
+        self, cfg, monkeypatch, backend: str, expected: bool
+    ) -> None:
+        cfg.session.compaction_method = "soft"
+        async with _managed(cfg, _provider_factory()) as mgr:
+            mgr.set_compaction_seed_probe(_SeedProbe())
+            provider, _, _ = await _live_session(mgr)
+            if backend.startswith("kas"):
+                # KAS's capability answers, set explicitly: a bare mock
+                # attribute reads as no answer at all.
+                provider.harness_managed_compaction_backend = ACP_BACKEND_KAS
+                provider.compaction_unmanaged_backend = None
+                provider.compaction_self_managed = True
+                provider.harness_compact_verb_advertised = True
+            if backend == "kas_with_threshold":
+                mgr.set_autocompact_pct(KEY, 50.0)
+            if backend == "claude":
+                provider.capabilities = capabilities_for(ACP_BACKEND_CLAUDE)
+            if backend == "cc_managed":
+                # The provider keeps the default capabilities, which would answer
+                # True: only the gate's cc_managed rung can decline it.
+                co = mgr._compaction
+                co._deps = dataclasses.replace(co._deps, is_cc_managed=lambda _p: True)
+            rotate = AsyncMock(return_value="absent")
+            monkeypatch.setattr(mgr._compaction, "_rotate", rotate)
+
+            assert mgr.reaches_method_ladder(KEY, provider) is expected
+            await mgr.compact_if_needed(KEY)
+
+            assert rotate.await_count == int(expected)
+
+    @pytest.mark.asyncio
+    async def test_a_reading_that_waits_leaves_the_path_as_it_is(self, cfg) -> None:
+        """A compaction in flight or a cooldown declines one reading; the next
+        crossing still takes the ladder, so the answer stays True."""
+        cfg.session.compaction_method = "soft"
+        async with _managed(cfg, _provider_factory()) as mgr:
+            provider, _, _ = await _live_session(mgr)
+            state = mgr._compaction.state
+            state.compacting.add(KEY)
+            assert mgr.reaches_method_ladder(KEY, provider) is True
+            state.compacting.discard(KEY)
+            state.cooldown_until[KEY] = 10**12
+            assert mgr.reaches_method_ladder(KEY, provider) is True

@@ -636,9 +636,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         if slot.memory_store or isinstance(exc, UnknownMemoryStore):
             raise _MemoryUnavailable(f"memory_unavailable: {exc}") from exc
 
-    # Read once for the turn: the replay and the mid-turn compaction notice both
-    # read it off the turn, narrowed after the session claim to the sessions the
-    # coordinator would rotate (``_rotation_method_for_session``).
+    # Read once for the turn's mid-turn compaction notice, then narrow it after
+    # the session claim to the sessions the coordinator would rotate
+    # (``_rotation_method_for_session``).
     turn._rotation_method = configured_rotation_method(loaded_cfg)
 
     _require_current_binding(turn)

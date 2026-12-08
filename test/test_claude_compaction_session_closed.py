@@ -93,7 +93,7 @@ async def _compacting(monkeypatch, error: BaseException):
     mgr.release(key)
     notices: list[tuple[bool, str]] = []
 
-    async def _cb(key, pct, *, success, outcome="compacted"):
+    async def _cb(key, pct, *, success, outcome="compacted", method="native"):
         notices.append((success, outcome))
 
     mgr.set_compact_callback(_cb)
@@ -197,7 +197,7 @@ async def test_a_claude_session_that_left_while_compaction_waited_for_its_turn_e
     key = mgr._fold_key(KEY)
     notices: list[tuple[bool, str]] = []
 
-    async def _cb(key, pct, *, success, outcome="compacted"):
+    async def _cb(key, pct, *, success, outcome="compacted", method="native"):
         notices.append((success, outcome))
 
     mgr.set_compact_callback(_cb)

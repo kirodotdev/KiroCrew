@@ -94,8 +94,10 @@ class TestCompactionMethod:
         # promise it. "would not free enough hands to" garden-paths on "free
         # enough hands".
         assert "soft runs in dashboard tabs only" in help_text
-        # A rotation holds the tab for its running sub-agents, then stops them.
-        assert "running sub-agents" in help_text and "stops any still running" in help_text
+        # A rotation holds the tab for sub-agents that share the chat's
+        # process, then stops them.
+        assert "share the chat's process" in help_text
+        assert "stops any still running" in help_text
         assert "shake" not in help_text
         assert "enough hands" not in help_text
         assert len(help_text.split()) <= 125

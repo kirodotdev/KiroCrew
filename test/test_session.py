@@ -128,6 +128,25 @@ class TestSessionManager:
         await mgr.close_all()
 
     @pytest.mark.asyncio
+    async def test_rotation_replay_window_lasts_until_first_turn_history_settles(self, cfg):
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        await mgr.get_or_create("thread1")
+        mgr.release("thread1")
+        session = mgr._sessions["thread1"]
+
+        assert mgr.rotation_replay_owed("thread1") == 0
+        session.rotation_replay_window = 200_000
+        assert mgr.rotation_replay_owed("thread1") == 200_000
+        assert mgr.rotation_replay_owed("thread1") == 200_000, "a read does not clear it"
+        assert mgr.consume_first_turn_history_owed("thread1") is False
+        assert mgr.rotation_replay_owed("thread1") == 0, "history settlement clears it"
+
+        for invalid in (-1, True, object()):
+            session.rotation_replay_window = invalid
+            assert mgr.rotation_replay_owed("thread1") == 0
+        await mgr.close_all()
+
+    @pytest.mark.asyncio
     async def test_first_turn_history_owed_tolerates_an_unknown_key(self, cfg):
         """A settle can fire for a session that has since been evicted; the
         helpers answer the safe default and never raise."""
