@@ -189,6 +189,18 @@ class TestRunAws:
         assert "aws CLI not found" in err
         assert out == ""
 
+    @pytest.mark.parametrize("posix", [True, False])
+    def test_aws_cli_missing_names_a_restart_only_on_windows(self, monkeypatch, posix):
+        monkeypatch.setattr(aws, "IS_POSIX", posix)
+        monkeypatch.setattr(aws, "wrap_argv", lambda argv, mode: (argv, ""))
+
+        def raise_fnf(*a, **k):
+            raise FileNotFoundError("aws not found")
+
+        monkeypatch.setattr(aws, "popen_limited", raise_fnf)
+        _rc, _out, err = aws.run_aws(["sts", "get-caller-identity"])
+        assert ("restart Kiro Crew" in err) is not posix
+
     def test_env_credentials_hint_when_env_auth(self, monkeypatch):
         monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "x")
         hint = aws.env_credentials_hint()
