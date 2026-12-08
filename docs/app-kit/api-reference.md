@@ -4671,7 +4671,7 @@ Silent background context for LLM — content appears in the next user-initiated
 | Method | Returns | Description |
 |--------|---------|-------------|
 | `inject_context(slot_id, content, *, source=None, ephemeral=True, max_age=None)` | `—` (no body) | Inject context (`slot_id=None` = buffer locally) |
-| `flush_pending_context(slot_id)` | `int` | Flush buffered entries to a slot; returns the count the Gateway refused for good and dropped. A `context_not_queued` or `context_secret_shaped` entry is dropped (not re-buffered) so it never blocks later sends; a transient failure is re-buffered and raised |
+| `flush_pending_context(slot_id)` | `int` | Flush buffered entries to a slot; returns the count the Gateway refused for good and dropped. A `context_not_queued`, per-source `capacity_reached` or `context_secret_shaped` entry is dropped (not re-buffered) so it never blocks later sends; a transient failure is re-buffered and raised |
 | `set_default_slot(slot_id)` | `None` | Auto-flush pending context on `send_message` |
 | `pending_context_count` | `int` | Number of buffered context entries |
 
@@ -4788,11 +4788,14 @@ the cookie to its own listen port, so a port-less URL matches only when the
 Gateway listens on the scheme-default port. Pass an explicit port when it listens
 elsewhere, including behind a reverse proxy that removes the port from Host.
 
-Core requests retry 429 responses for every HTTP method, with one carve-out: a
+Core requests retry 429 responses for every HTTP method, with two carve-outs: a
 `429` carrying code `context_not_queued` (a full pending-context queue) is **not**
 retried — only a turn drains that queue, so backoff cannot clear it — and surfaces
-as the `CONTEXT_NOT_QUEUED` error code. They retry 5xx responses and
-transport failures only for `GET`, `PUT`, and `DELETE`; `POST` and `PATCH` are not replayed
+as the `CONTEXT_NOT_QUEUED` error code. A `429` carrying code `capacity_reached`
+from `POST /api/chat/slots/{slot}/context` (the entry's source already holds the
+per-source maximum) is not retried either, for the same reason; it surfaces as
+`RATE_LIMITED` with `body["code"] == "capacity_reached"`. They retry 5xx
+responses and transport failures only for `GET`, `PUT`, and `DELETE`; `POST` and `PATCH` are not replayed
 when the server may already have applied them. A 401/403 refusal may still refresh authentication
 and replay once because the Gateway rejected the request before applying it.
 
@@ -4866,12 +4869,13 @@ does so before each reconnect.
 | none (client-side) | `set_default_slot(slot)` |
 
 When `send_message` targets the default slot it flushes buffered context first.
-An entry the Gateway refuses for good (`context_not_queued` or
-`context_secret_shaped`) is dropped so it cannot block the send, and the send
-still goes through. Read the `last_flush_dropped` property after the call to see
-how many entries that send dropped: `send_message` resets it to 0 before it
-sends, and a direct `flush_pending_context` call sets it too, including when the
-flush raises on a transient failure.
+An entry the Gateway refuses for good (`context_not_queued`, the per-source
+`capacity_reached` or `context_secret_shaped`) is dropped so it cannot block
+the send, and the send still goes through. Read the `last_flush_dropped`
+property after the call to see how many entries that send dropped:
+`send_message` resets it to 0 before it sends, and a direct
+`flush_pending_context` call sets it too, including when the flush raises on a
+transient failure.
 
 ```python
 await mc.send_message("slot-1", "hello")
@@ -4908,7 +4912,7 @@ All `kirocrew-client` errors are `KiroCrewError` instances with `code`,
 | `AUTH_EXPIRED` | 401/403 response | No (calls on_auth_expired if set) |
 | `VALIDATION_ERROR` | Invalid input | No |
 | `NOT_FOUND` | 404 response | No |
-| `RATE_LIMITED` | 429 response | Yes (Retry-After or backoff) |
+| `RATE_LIMITED` | 429 response | Yes (Retry-After or backoff), except a pending-context 429 with code `capacity_reached` (per-source maximum): no, only a turn drains it |
 | `CONTEXT_NOT_QUEUED` | 429 with code `context_not_queued` (pending-context queue full) | No (only a turn drains the queue) |
 | `CONTEXT_SECRET_SHAPED` | 400 with code `context_secret_shaped` (credential-shaped pending context) | No (the same bytes are always refused) |
 | `SERVER_ERROR` | 5xx response | `GET`/`PUT`/`DELETE`: yes; `POST`/`PATCH`: no |
