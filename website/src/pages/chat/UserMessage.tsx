@@ -43,6 +43,7 @@ import { useRowDisclosure } from './rowDisclosure'
 import { revealComposer } from './composerFocus'
 import type { SteerRetractAction, SteerRetractRefusalNotice } from '../../hooks/useSteerRetract'
 import { useChatSetting } from '../../hooks/useChatSetting'
+import { useSteerLabelKey } from '../../hooks/useSteerWaitingLabel'
 // Steer bubbles play a one-shot entrance (slide-in + ring pulse) when they land.
 // The chat transcript is virtualized, so a row can remount when scrolled away and
 // back; without this guard the entrance would replay every time. Module-level set
@@ -152,6 +153,11 @@ interface UserMessageProps {
    *  send while the member works is a steer), the badge would label every
    *  such send with the mechanics the surface exists to hide. */
   hideSteerBadge?: boolean
+  /** The slot whose turn a pending mid-turn message waits on, for a host that
+   *  has the slot but must not turn on the row's slot-keyed controls (copy link,
+   *  queued label) by passing `slotKey`. Display only: it picks the pending
+   *  row's label. Defaults to `slotKey`. */
+  steerSlot?: string
   /** Bubble colour. `default` is the single-chat page's neutral `bg-card`
    *  surface. `accent` fills the bubble with the theme accent and sets its text
    *  to `--accent-fg` — the iMessage pairing a crewmate's chat uses (#17839),
@@ -198,7 +204,7 @@ interface UserMessageProps {
   steerActionRequestFailed?: boolean
 }
 
-const UserMessage = memo(function UserMessage({ content, meta, timestamp: timestampProp, timestampTitle, renderContent, canEdit, messageIndex, messageTs, onEditResend, doubleClickToEdit = false, slotKey, slotTitle, editSkillPicker, sessions, onSessionOpen, mode, pinned, onTogglePin, onShowPins, onReplyInThread, slotRunning, showQueuedSend, continuesRun, hideSteerBadge, tone = 'default', editRequest, onEditConsumed, onQuoteMessage, onJumpToQuote, onJumpToQuotedText, onSteerAction, steerActionPending, steerActionRefusal, steerActionRequestFailed }: UserMessageProps) {
+const UserMessage = memo(function UserMessage({ content, meta, timestamp: timestampProp, timestampTitle, renderContent, canEdit, messageIndex, messageTs, onEditResend, doubleClickToEdit = false, slotKey, slotTitle, editSkillPicker, sessions, onSessionOpen, mode, pinned, onTogglePin, onShowPins, onReplyInThread, slotRunning, showQueuedSend, continuesRun, hideSteerBadge, steerSlot, tone = 'default', editRequest, onEditConsumed, onQuoteMessage, onJumpToQuote, onJumpToQuotedText, onSteerAction, steerActionPending, steerActionRefusal, steerActionRequestFailed }: UserMessageProps) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // Settings -> Chat -> Show Timestamps, read here so every surface that draws
   // this bubble follows it, as AssistantMessage does.
@@ -303,6 +309,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
   // confirmed badge: "Steering…" and "runs as its own message" are the same
   // steer/queue vocabulary the steer-only surface exists to hide.
   const pendingSteer = !hideSteerBadge && steerMeta && !!slotRunning && (steerState === 'written' || (steerOptimistic && !steerState))
+  const steerLabelKey = useSteerLabelKey(steerSlot ?? slotKey, pendingSteer)
   // `superseded` keeps the requeued label: the shared turn grouping skips that
   // row, and a surface that still draws it shows what main showed.
   const requeuedSteer = !hideSteerBadge && steerMeta
@@ -1009,7 +1016,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
                   <span className="inline-flex items-center gap-1 animate-pulse" role={steerActionPending ? 'status' : undefined}>
                     {steerActionPending
                       ? <><SteerActionIcon action={steerActionPending} /> {i18nT(STEER_IN_FLIGHT_KEY[steerActionPending])}</>
-                      : <><Target size={12} className="shrink-0" /> {i18nT('pages.chat.userMessage.steering')}</>}
+                      : <><Target size={12} className="shrink-0" /> {i18nT(steerLabelKey)}</>}
                   </span>
                   {!steerActionPending && <InfoTip text={i18nT('pages.chat.userMessage.redirecting_the_running_turn_not_yet_confirmed')} />}
                 </span>
