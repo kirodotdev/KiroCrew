@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import type React from 'react'
-import { BookOpen, Folder, Paperclip } from 'lucide-react'
+import { BookOpen, Folder } from 'lucide-react'
 
+import { FILE_TILE_BOX, FileTileFace } from '../../components/chat-input/AttachmentTile'
 import Clickable from '../../components/Clickable'
 import ErrorNotice from '../../components/ErrorNotice'
 import { revealOrOpen, useRevealFailure } from '../../components/FilePathMenu'
@@ -270,7 +271,7 @@ function renderUserContentInner(opts: UserContentRenderOpts) {
     // and a chip of one message never read the same.
     const labels = buildFileLabels(orderedFiles)
     out.push(
-      <div key="msg-cards" className="flex flex-col gap-1.5 mt-1">
+      <div key="msg-cards" className="flex flex-wrap gap-2 mt-1">
         {unreferenced.map((p, i) => (
           <FileAttachmentCard key={`msg-c${i}`} fullPath={p} label={labels.get(p) || p} onFileOpen={onFileOpen} />
         ))}
@@ -450,17 +451,11 @@ function FileMentionChip({ label, fullPath, onOpen }: { label: string; fullPath:
 
 /** Block card for a single user-attached (non-image) file. Clickable to open
  *  the file in the host's viewer; without a handler it is an inert card (see
- *  FileMentionChip for why). Styled after the agent-side download card (see
- *  components/FileCard.tsx) but carries no size/mime — a user attachment only
- *  has a path here. */
+ *  FileMentionChip for why). It draws the composer tray's file tile face
+ *  (type glyph, name, type label), so the file looks the same after send. */
 function FileAttachmentCard({ fullPath, label, onFileOpen }: { fullPath: string; label: string; onFileOpen?: (path: string) => void }) {
-  const base = 'flex items-center gap-2.5 max-w-full bg-card border border-border rounded-lg px-3 py-2 text-sm no-underline text-text animate-scale-in'
-  const body = (
-    <>
-      <Paperclip size={15} className="shrink-0 text-muted" />
-      <span className="font-medium truncate">{label}</span>
-    </>
-  )
+  const base = `${FILE_TILE_BOX} max-w-full no-underline animate-scale-in`
+  const body = <FileTileFace name={fullPath} label={label} />
   const shown = shownPath(fullPath, label)
   if (!onFileOpen) {
     // The tooltip says WHERE the file opens, because the card looks exactly
@@ -472,7 +467,7 @@ function FileAttachmentCard({ fullPath, label, onFileOpen }: { fullPath: string;
     // selection. Pinned by pointerOnlyPath.a11y.test.tsx (#13855).
     const inert = i18nT('pages.chatPage.attached_file_inert', { path: shown })
     return (
-      <span className={base} title={inert}>
+      <span data-sent-attach-card="" className={base} title={inert}>
         <span aria-hidden="true" className="flex items-center gap-2.5 min-w-0">{body}</span>
         <span className="sr-only select-none">{inert}</span>
       </span>
@@ -480,7 +475,8 @@ function FileAttachmentCard({ fullPath, label, onFileOpen }: { fullPath: string;
   }
   return (
     <Clickable
-      className={`${base} hover:border-accent transition-colors cursor-pointer`}
+      data-sent-attach-card=""
+      className={`${base} hover:ring-accent transition-colors cursor-pointer focus-ring-accent`}
       title={shown}
       onClick={() => onFileOpen(fullPath)}
       aria-label={i18nT('pages.chatPage.open_file', { path: shown })}
@@ -575,7 +571,7 @@ function renderFileSegment(opts: FileSegmentOpts) {
   ]
 
   const cards = allCardPaths.length ? (
-    <div key={`${keyBase}-cards`} className="flex flex-col gap-1.5 mt-1 first:mt-0">
+    <div key={`${keyBase}-cards`} className="flex flex-wrap gap-2 mt-1 first:mt-0">
       {allCardPaths.map((p, i) => (
         <FileAttachmentCard key={`${keyBase}-c${i}`} fullPath={p} label={labels.get(p) || p} onFileOpen={onFileOpen} />
       ))}
