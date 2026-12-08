@@ -430,7 +430,21 @@ async def api_chat_slot_reset_conversation(request: web.Request) -> web.Response
     # probes the semaphore atomically with the session pop, so a turn admitted
     # after the guards above answered False is refused here instead of being
     # torn down mid-lease.
-    discarded = await state.sessions.discard_conversation(key, replay=replay, skip_if_busy=True)
+    #
+    # ``refuse_if``: a start in flight on the key with no session registered
+    # yet (the tab's resume prefetch loading the old conversation after a focus
+    # or reload) has nothing to pop, so the discard would only clear the
+    # pointer and the start would then register the old conversation and map
+    # it again. Read under the discard's lock, where starts reserve the key, so
+    # a start that reserves while the discard waits for that lock is seen too.
+    # Refused like a starting turn; a press once the load lands takes.
+    discarded = await state.sessions.discard_conversation(
+        key,
+        replay=replay,
+        skip_if_busy=True,
+        refuse_if=lambda: state.sessions._has_allocation_reservation(key)
+        and not state.sessions.has_session(key),
+    )
     if not discarded:
         sel().log_api_access(
             caller=request.get("app", "") or "dashboard",

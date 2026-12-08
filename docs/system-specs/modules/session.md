@@ -4379,7 +4379,15 @@ Three properties the route holds, each of which fails silently if broken:
   same `turn_in_flight` 409. It closes the edge the fast paths share: a turn
   holding the semaphore before its prompt is in flight is invisible to
   `has_active_turn`. This is the same contract the sibling reload route rests
-  on, so the two teardowns keep one notion of "busy". Of the route's refusal
+  on, so the two teardowns keep one notion of "busy". The same call also
+  passes `refuse_if`, read in the same lock hold: it refuses when the key has
+  a start in flight and no session registered (an allocation reservation and
+  no `has_session`). The tab's resume prefetch after a focus or reload
+  `session/load`s the old conversation there; the discard would pop nothing,
+  and the start would then register the old conversation and map its id again
+  while the route had answered `reset: true`. Starts reserve under that lock,
+  so one that reserves while the discard waits for it is refused too. A press
+  once the load lands takes. Of the route's refusal
   paths, only the atomic one emits a SEL `denied` record — it is the sole
   refusal that occurs after the route has committed to the teardown; the
   fast-path 409s are pre-checks and stay unlogged, as they are on the sibling.
