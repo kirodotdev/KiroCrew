@@ -8647,6 +8647,8 @@
       "sync_app_from_its_source_directory": "从源目录同步应用",
       "trust_repository_and_update": "信任该仓库并更新",
       "local_only_refusal": "“{{app}}”是从这台电脑上的文件夹安装的。较新的版本发布在 {{repository}}。要更新，请信任该仓库。更新会替换文件夹中的副本，并保留应用数据。",
+      "git_missing_refusal": "安装或更新“{{app}}”需要 git，但运行 {{productName}} 的机器上没有安装 git。请下载并安装 git，然后重试。",
+      "download_git": "下载 git",
       "tags": "标签",
       "this_app_requires_macos_and_needs_to_be_installe": "此应用需要 macOS，且必须安装在你的本地机器上。在 Mac 终端中运行：",
       "this_will_remove_the_app_and_all_its_registered": "会移除此应用及其注册的所有资源。",

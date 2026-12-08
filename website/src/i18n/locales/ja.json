@@ -8647,6 +8647,8 @@
       "sync_app_from_its_source_directory": "ソースディレクトリからアプリを同期",
       "trust_repository_and_update": "リポジトリを信頼してアップデートする",
       "local_only_refusal": "「{{app}}」はこのコンピューター上のフォルダーからインストールされました。新しいバージョンが {{repository}} で公開されています。アップデートするには、そのリポジトリを信頼してください。アップデートするとフォルダーのコピーが置き換えられ、アプリのデータは残ります。",
+      "git_missing_refusal": "「{{app}}」のインストールやアップデートには git が必要ですが、{{productName}} が動作しているマシンに git がインストールされていません。git をダウンロードしてインストールしてから、もう一度お試しください。",
+      "download_git": "git をダウンロード",
       "tags": "タグ",
       "this_app_requires_macos_and_needs_to_be_installe": "このアプリには macOS が必要で、ローカルマシンにインストールする必要があります。Mac のターミナルで次を実行してください:",
       "this_will_remove_the_app_and_all_its_registered": "これはアプリとそのすべての登録されたリソースを削除します。",
