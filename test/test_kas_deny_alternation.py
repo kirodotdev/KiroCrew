@@ -105,16 +105,25 @@ def test_the_split_is_bounded():
     assert len(deny_alternatives("(a|b)" * 6)) == 64
 
 
-def test_a_split_deny_lifts_no_shell_grant():
-    """The deny now travels, but Crew still cannot read it, so a shell grant beside
-    it stays at the prompt exactly as before: nothing new runs unasked."""
+def test_a_group_split_deny_lifts_the_shell_grant_after_checking_it():
+    """The deny travels, and Crew reads a group alternation, so the shell grant
+    beside it is recorded and the gate answers only a command the deny does not
+    name (test_kas_spec_denies pins the refusal). A top-level ``|`` still keeps
+    every grant beside it at the prompt."""
     from kiro_crew.acp.kas_permissions import CREW_SPEC_DENIES_KEY
 
     out = kas_agents.to_client_custom_agent(
         "a", _spec(["(rm|shred) .*"], allowedTools=["shell"]), "p"
     )
+    record = out[CREW_SPEC_DENIES_KEY]
+    assert record["builtins"] == ["execute_bash"]
+    assert record["deniedCommands"] == ["(rm|shred) .*"]
     assert "execute_bash" not in out.get("_crewAnsweredBuiltins", ())
-    assert CREW_SPEC_DENIES_KEY not in out
+
+    unread = kas_agents.to_client_custom_agent(
+        "a", _spec(["rm .*|shred .*"], allowedTools=["shell"]), "p"
+    )
+    assert CREW_SPEC_DENIES_KEY not in unread
 
 
 def test_a_bot_worker_holds_its_shell_only_for_an_unsplit_deny():
@@ -123,6 +132,55 @@ def test_a_bot_worker_holds_its_shell_only_for_an_unsplit_deny():
 
     spec = {"toolsSettings": {"shell": {"deniedCommands": ["(rm|shred) .*", "a.*|b.*"]}}}
     assert mate_spec_policy.unjudged_denies(spec) == ["a.*|b.*"]
+
+
+# ── what the gate reads ───────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "^(echo|printf) y$",
+        "^.*tool (sub|subcommand) (merge|clone)( .*)?$",
+        "(curl|wget)+",
+    ],
+)
+def test_a_grouped_alternation_is_read_and_refusable(entry: str):
+    """A ``|`` inside a group reads alike in Rust and here, so the deny row can
+    judge the entry (the issue's own two entries, and a repeated group)."""
+    from kiro_crew.acp.kas_spec_denies import _refusable_deny
+    from kiro_crew.platform.allowed_commands import parse_deny
+
+    assert parse_deny(entry) is not None
+    assert _refusable_deny(entry)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    ["rm .*|shred .*", r"\Arm .*|shred .*\z", "^a|b$"],
+)
+def test_a_top_level_alternation_stays_unread(entry: str):
+    from kiro_crew.acp.kas_spec_denies import _refusable_deny
+    from kiro_crew.platform.allowed_commands import parse_deny
+
+    assert parse_deny(entry) is None
+    assert not _refusable_deny(entry)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [".*>.*", "cat <.*", r".*\x3e.*", r"curl .*\x7c *sh"],
+)
+def test_an_entry_every_match_of_which_names_a_composition_character_is_not_refusable(
+    entry: str,
+):
+    """The deny row judges plain commands only, so an entry whose every match holds
+    a redirect or separator could never refuse: parsed, not text-scanned."""
+    from kiro_crew.acp.kas_spec_denies import _refusable_deny
+    from kiro_crew.platform.allowed_commands import parse_deny
+
+    assert parse_deny(entry) is not None
+    assert not _refusable_deny(entry)
 
 
 # ── a top-level alternation ───────────────────────────────────────────────────

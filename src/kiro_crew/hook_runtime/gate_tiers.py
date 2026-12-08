@@ -1554,8 +1554,8 @@ def _tier_spec_unjudged_denies(facts: GateFacts, tier: GateTier) -> ToolHookResu
     no-match. The earlier ``spec-denies`` row uses that same judge to refuse
     matches. A deny holds on every policy.
 
-    shortcut: an entry with a regex alternation (``(\\s|$)``) is unjudged; teach
-    ``allowed_commands.parse`` alternation inside a group to refuse only matches.
+    shortcut: an entry with a top-level regex alternation (``a|b``) is unjudged;
+    teach ``allowed_commands.parse`` to anchor it branch by branch, as Rust does.
     """
     call = facts.call
     unjudged = call.spec_unjudged_denies
