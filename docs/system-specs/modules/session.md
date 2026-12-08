@@ -3494,12 +3494,13 @@ on the human's own words); and a banner whose count appears in the human's own
 words this turn (the message and each steer they typed, in any language: a
 request to translate a sentence that holds the figure names no topic word the
 gate knows) or in a tool result delivered to the model this turn
-(`_turn_tool_result_texts`), with the same number however the digits are grouped
-or scripted (Arabic-Indic `٨١٥٤` names the same whole number as ASCII `8154`, as
-does the integral decimal `8154.0`) and in any case, wording or language: such a
-reply may be echoing, reformatting, translating or repeating text the turn can
-see, so it stays the answer. A count in neither the human's own words this turn
-nor a tool result this turn is the provider's own figure.
+(`_turn_tool_result_texts`), matched plainly as the banner wrote it: such a
+reply may be echoing or repeating text the turn can see, so it stays the
+answer. An echo that regroups the digits (a comma the banner did not
+write) or writes them in another script does not carry that exact run and
+is demoted to a notice row rather than kept as the answer. A count in
+neither the human's own words this turn nor a tool result this turn is the
+provider's own figure.
 
 No completeness check is needed, because nothing matched is deleted -- only
 demoted. When the keep signals do not fire, a typed provider recovery (below)
