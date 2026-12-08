@@ -28,6 +28,7 @@ from collections import Counter
 from typing import Callable, Iterator, Sequence
 
 from kiro_crew.constants import md_link_destination
+from kiro_crew.messaging.graphemes import joins_previous
 from kiro_crew.preview_text import drop_format_chars
 
 _ANSI_SGR = re.compile(r"\x1b\[[0-9;]*m")
@@ -1139,7 +1140,11 @@ def safe_split_offset(
         return len(text)
     offset, step = limit, 0
     while offset > 0:
-        if not severs_a_credential([text[:offset], text[offset:]], redactor, present):
+        # A cut inside a flag, a ZWJ sequence or before a combining mark is as unsafe
+        # as a severed key: the two halves show broken glyphs.
+        if not joins_previous(text, offset) and not severs_a_credential(
+            [text[:offset], text[offset:]], redactor, present
+        ):
             return offset
         step = 1 if step == 0 else step * 2
         offset = limit - step
