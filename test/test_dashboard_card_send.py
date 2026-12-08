@@ -324,6 +324,8 @@ async def test_the_profile_switch_turns_it_off(env):
     [
         "",
         "   ",
+        "\u200b",
+        " \u2060\ufeff ",
         "a" * (card_send.CARD_MAX_CHARS + 1),
         "a\u0007b",
         "a\x00b",

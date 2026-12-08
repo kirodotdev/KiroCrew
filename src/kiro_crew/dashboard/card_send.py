@@ -313,7 +313,11 @@ def claims_card_origin(body: dict) -> bool:
 
 def valid_card_text(text: str) -> bool:
     """The host's ``actText`` rules, re-applied on the server."""
-    return bool(text) and len(text) <= CARD_MAX_CHARS and not _has_control(text)
+    from kiro_crew.validation import strip_hidden_unicode
+
+    # Text that is only hidden characters would run as an empty tagged turn.
+    shown = strip_hidden_unicode(text).strip()
+    return bool(shown) and len(text) <= CARD_MAX_CHARS and not _has_control(text)
 
 
 def card_turn_text(text: str) -> str:
