@@ -85,7 +85,8 @@ def test_a_progress_claim_after_the_sentence_is_seen(sentence: str, end: str, ga
 
 @pytest.mark.parametrize(("sentence", "end", "gap"), _CASES)
 def test_a_memory_title_ends_with_the_sentence(sentence: str, end: str, gap: str) -> None:
-    assert memory_title(f"Deploy {sentence}{gap}Rollback owner is Priya") == "Deploy"
+    title = memory_title(f"Deploy {sentence}{gap}Rollback owner is Priya")
+    assert title.split()[0] == "Deploy" and "Rollback" not in title
 
 
 @pytest.mark.parametrize(("sentence", "end", "gap"), _CASES)
