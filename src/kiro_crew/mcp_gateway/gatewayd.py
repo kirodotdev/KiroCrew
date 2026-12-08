@@ -269,6 +269,7 @@ from kiro_crew.mcp_gateway.daemon.identity import (  # noqa: F401
 from kiro_crew.mcp_gateway.daemon.launch import (  # noqa: F401
     _LAUNCH_APPROVAL_SNAPSHOT,
     _OWNER_PORT_DECLINES_WARNED,
+    CHAT_IDENTITY_ENV,
     OwnerPortUnproven,
     TargetResolver,
     _approval_env_identity,
