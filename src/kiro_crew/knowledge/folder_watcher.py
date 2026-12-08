@@ -1592,7 +1592,7 @@ class FolderWatcher:
     def _hash_file(path: str) -> str | None:
         try:
             resolved = str(Path(path).resolve())
-            if is_sensitive_canonical_path(resolved):
+            if is_sensitive_path(resolved):
                 return None
             h = hashlib.sha256()
             with open_shared(resolved) as f:

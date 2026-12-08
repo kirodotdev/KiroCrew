@@ -210,6 +210,42 @@ async def test_a_resolver_stall_over_the_folder_keeps_its_items(store, vault):
 
 
 @pytest.mark.asyncio
+async def test_a_new_or_edited_file_during_a_stall_is_retried_not_failed(store, vault):
+    # During a cooldown the walk still sees every file, but ``_hash_file`` keeps the
+    # bounded gate: a new or edited file gets no hash and waits for the next scan,
+    # rather than reaching the on-loop TOCTOU re-check and staying ``failed``.
+    from kiro_crew.security import paths, paths_resolver
+
+    fw, source = await _indexed(store, vault)
+    (vault / "added.md").write_text("# Added\nnew note")
+    edited = vault / "note1.md"
+    edited.write_text("# One\nedited note")
+    st = edited.stat()
+    os.utime(edited, (st.st_atime, st.st_mtime + 10))
+    prefix = paths._stall_prefix(str(vault))
+    paths._mark_stalled(prefix, 2.0)
+
+    stats = await fw.scan_source(source)
+
+    assert stats["deleted"] == 0
+    statuses = {
+        r["file_path"]: r["status"]
+        for r in store.db.execute(
+            "SELECT file_path, status FROM folder_file_state WHERE source_id = ?",
+            (source["id"],),
+        )
+    }
+    assert "failed" not in statuses.values()
+
+    paths_resolver._path_resolve_degraded.pop(prefix, None)
+    fw.pipeline.ingest_file.reset_mock()
+    after = await fw.scan_source(source)
+
+    assert after["deleted"] == 0
+    assert fw.pipeline.ingest_file.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_a_file_on_the_sensitive_fence_is_not_indexed_during_a_stall(store):
     # The crew home is a per-test tmp dir here; ``diag`` is on its fence.
     from kiro_crew.security import paths

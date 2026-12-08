@@ -814,7 +814,7 @@ class TestHashFileSecurity:
         fw = FolderWatcher(store, pipeline)
         f = tmp_path / "normal.md"
         f.write_text("hello")
-        with patch("kiro_crew.knowledge.folder_watcher.is_sensitive_canonical_path", return_value=True):
+        with patch("kiro_crew.knowledge.folder_watcher.is_sensitive_path", return_value=True):
             result = fw._hash_file(str(f))
         assert result is None
 
