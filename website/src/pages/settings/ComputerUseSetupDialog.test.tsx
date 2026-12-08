@@ -345,10 +345,16 @@ describe('ComputerUseSetupDialog', () => {
     expect(screen.queryByTestId('cu-open-setup')).not.toBeInTheDocument()
   })
 
-  it('explains Restart driver in one line beside it', async () => {
+  it('explains Restart driver in one line under the row while Run check shares it', async () => {
+    // Restart driver and Run check are the row's two controls, so the hint is
+    // a line rather than a third control.
     getSetup.mockResolvedValue(setupDoc('ready', { driver: { kind: 'upstream', installed: true, healthy: true } }))
     renderWithProviders(<ComputerUseSetupStatus onOpenSetup={vi.fn()} permissions={grants()} part="details" />)
-    expect(await screen.findByTestId('cu-restart-hint')).toHaveTextContent(/only if computer use stops responding/i)
+    const hint = await screen.findByTestId('cu-restart-hint')
+    expect(hint.tagName).toBe('P')
+    expect(hint).toHaveTextContent(/only if computer use stops responding/i)
+    expect(screen.getByRole('button', { name: /restart driver/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /run check/i })).toBeInTheDocument()
   })
 
   it('shows the setup problem through an error notice in the card, never as a limitation', async () => {

@@ -82,7 +82,7 @@
       "label": "Browser isolation",
       "tab": "browser",
       "route": "/settings/browser?highlight=key%3Abrowser.isolation",
-      "hint": "Isolated gives each chat its own browser container: separate cookies, site storage and cache, that no other chat can see, discarded when the chat ends. On a desktop its tabs open in their own window. Shared lets every chat use the one browser as it is.",
+      "hint": "Isolated gives each chat its own browser, with cookies and storage no other chat sees, discarded when the chat ends. Shared lets every chat use one browser.",
       "configKey": "browser.isolation",
       "guidable": true
     },
@@ -91,7 +91,7 @@
       "label": "Max frame rate",
       "tab": "browser",
       "route": "/settings/browser?highlight=key%3Abrowser.live.max_fps",
-      "hint": "60 is the most this machine streams. Nothing is sent while the card is off screen.",
+      "hint": "Nothing is sent while the card is off screen.",
       "configKey": "browser.live.max_fps",
       "guidable": true
     },
@@ -100,7 +100,7 @@
       "label": "Quality",
       "tab": "browser",
       "route": "/settings/browser?highlight=key%3Abrowser.live.quality",
-      "hint": "Auto adapts to your link: a slow link lowers the frame rate first and keeps the picture sharp.",
+      "hint": "On a slow link, Auto lowers the frame rate before the sharpness.",
       "configKey": "browser.live.quality",
       "guidable": true
     },
@@ -109,7 +109,7 @@
       "label": "Run with no window",
       "tab": "browser",
       "route": "/settings/browser?highlight=browser.run-with-no-window",
-      "hint": "Kiro’s Chromium runs with no window, for a machine with no display. Turning this off keeps Kiro’s Chromium, with a window.",
+      "hint": "For a machine with no display. Off shows Kiro’s Chromium in a window.",
       "guidable": true
     },
     {
@@ -1683,7 +1683,7 @@
       "tab": "computer-use",
       "route": "/settings/computer-use?highlight=computer-use.attach-screenshots",
       "description": "Windows with a password field are never captured.",
-      "hint": "Also capture the target window and pass its file path. The accessibility tree stays the primary channel; windows containing a password field are never captured.",
+      "hint": "Also captures the target window and gives the agent its file path. The agent reads the window's controls first. A window with a password field is never captured.",
       "guidable": false
     },
     {
@@ -1691,7 +1691,7 @@
       "label": "Enable computer use",
       "tab": "computer-use",
       "route": "/settings/computer-use?highlight=computer-use.enable-computer-use",
-      "hint": "Let the agent read desktop app windows through accessibility and act on their controls. Off until you turn it on here — an agent cannot enable it.",
+      "hint": "Lets the agent read desktop app windows and use their controls. An agent cannot turn it on.",
       "guidable": false
     },
     {
@@ -1699,7 +1699,7 @@
       "label": "Max tree nodes",
       "tab": "computer-use",
       "route": "/settings/computer-use?highlight=computer-use.max-tree-nodes",
-      "hint": "How many controls one window reading returns. A window with more than this gets truncated, and the agent is told so. Raise it for dense apps (a spreadsheet, an IDE); lower it to spend fewer tokens per reading.",
+      "hint": "The most controls the agent reads from one window. Raise it for crowded apps. Lower it to use fewer tokens.",
       "guidable": false
     },
     {
@@ -1707,7 +1707,7 @@
       "label": "Screenshot width",
       "tab": "computer-use",
       "route": "/settings/computer-use?highlight=computer-use.screenshot-width",
-      "hint": "Longest edge of the screenshot, in pixels. Smaller is cheaper and faster to read; larger keeps small text legible if the agent has to fall back to the image.",
+      "hint": "Longest screenshot edge, in pixels. Smaller is cheaper; larger keeps small text readable.",
       "guidable": false
     },
     {
@@ -1715,7 +1715,7 @@
       "label": "Show cursor motion",
       "tab": "computer-use",
       "route": "/settings/computer-use?highlight=computer-use.show-cursor-motion",
-      "hint": "Draw a cursor that glides to each target and pulses when it clicks, so you can follow along on screen. Purely visual — it changes nothing about what the agent is allowed to do, and it only appears for clicks that move the real pointer.",
+      "hint": "Shows a cursor that glides and pulses for clicks that move your real pointer. Other clicks show no cursor. Visual only.",
       "guidable": false
     },
     {
@@ -1755,7 +1755,7 @@
       "label": "Remember MCP sign-ins across sessions",
       "tab": "connections",
       "route": "/settings/connections?highlight=key%3Aagent.kas_persist_mcp_sign_in",
-      "hint": "When on, new chats on the Kiro Agent backend reuse the MCP server sign-ins you already made. When off, each new chat asks you to sign in again; sign-ins already saved are not erased, only left unused, and new chats can use them again if you turn this back on. A saved sign-in works in every chat on this Kiro Crew, including those of people you share it with. Takes effect after Kiro Crew restarts; your chats and their history are kept.",
+      "hint": "New Kiro Agent chats reuse your saved MCP sign-ins, also in chats of people you share Kiro Crew with. Off, each new chat asks you to sign in again, and your saved sign-ins are kept.",
       "configKey": "agent.kas_persist_mcp_sign_in",
       "guidable": false
     },
@@ -2798,6 +2798,7 @@
       "label": "Start new chats on a profile",
       "tab": "session-environments",
       "route": "/settings/session-environments?highlight=key%3Asession_environments.default_profile",
+      "hint": "On: new dashboard chats start on the profile chosen below. Off: they run on this machine.",
       "configKey": "session_environments.default_profile",
       "guidable": true
     },
@@ -2806,6 +2807,7 @@
       "label": "Stop workspaces when Kiro Crew shuts down",
       "tab": "session-environments",
       "route": "/settings/session-environments?highlight=key%3Asession_environments.stop_on_shutdown",
+      "hint": "On: Kiro Crew stops your workspaces when it shuts down. Off: they keep running, so chats reconnect faster after a restart. Coder's own auto-stop still applies.",
       "configKey": "session_environments.stop_on_shutdown",
       "guidable": true
     },
