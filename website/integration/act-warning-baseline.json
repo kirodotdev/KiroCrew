@@ -16,7 +16,6 @@
   "src/test/ChatPage.sid.test.tsx",
   "src/test/ChatPage.widgetPrefill.test.tsx",
   "src/test/ChatPageDrafts.test.tsx",
-  "src/test/ChatPageW3Coverage.test.tsx",
   "src/test/FolderConfigModal.test.tsx",
   "src/test/LexicalComposerInput.test.tsx",
   "src/test/MarkdownPanelCoverage.test.tsx",
