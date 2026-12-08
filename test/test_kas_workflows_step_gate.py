@@ -547,24 +547,43 @@ def test_a_steps_note_names_its_agent_redacted():
 
 
 @pytest.mark.parametrize("globs", (["fs_write"], ["write_file"], ["Write File"], ["execute_bash"]))
-def test_the_step_gate_reads_what_a_chat_turn_reads(globs):
-    # The step's event and a chat turn's event for the same KAS call get the same
-    # gate inputs and the same verdict, whatever the rule.
-    from test_tool_call_classification_kas import _kas_builtin_flow
+@pytest.mark.asyncio
+async def test_the_step_gate_reads_what_a_chat_turn_reads(globs, tmp_path):
+    # Given: a chat whose agent file limits its shell and its writes, its own session
+    # having recorded them, and the chat turn's event for a KAS write that session built
+    from test_kas_workflows_step_spec_limits import chat_event, chat_provider, chat_session
 
     from kiro_crew.hooks import HookManager, HooksConfig, hook_gate_kwargs
-    from kiro_crew.kas_workflows.step_identity import StepToolCalls
+    from kiro_crew.kas_workflows.policy import StepGate
 
-    chat = _kas_builtin_flow(
-        "write_file",
-        title="Write File",
-        kind="edit",
-        raw_input={"path": "notes/out.txt", "text": "x"},
+    limits = {
+        "shell": {"denyByDefault": True, "allowedCommands": ["git status"]},
+        "fs_write": {"fallbackAction": "deny", "allowedPaths": ["out"]},
+    }
+    handle = chat_session(tmp_path, limits)
+    chat = chat_event(handle, _EDIT_FRAME, _EDIT_REQ)
+    handed: list[Any] = []
+
+    async def _gate(event, _session_key, **_kw):
+        handed.append(event)
+        return StepGate()
+
+    router = make_router(gate=_gate, identity=None, audit=lambda **_kw: None)
+    name_chat_session(router)
+    router.note_chat_session(
+        "chat-1",
+        chat_provider(handle, tmp_path),
+        mode=lambda _: ("normal", "normal"),
+        identity=lambda: ("", "", "dashboard:chat-1"),
     )
-    calls = StepToolCalls()
-    calls.observe("s0", _EDIT_FRAME)
-    step, why = calls.event_for(_EDIT_REQ)
-    assert why is None
+    rt = FakeRuntime()  # held: the router keeps the step's runtime by a weak reference
+    sink = router.sink_for(rt)
+    sink.on_notification(wire.NOTIFY_NODE_START, _STEP_START)
+    # When: a step of the chat's run asks for the same write
+    await _ask_framed(sink, 1, _EDIT_FRAME, _EDIT_REQ)
+    await async_wait_until(lambda: handed)
+    # Then: the gate is handed the chat turn's inputs and gives the same verdict, whatever the rule
+    [step] = handed
     assert hook_gate_kwargs(step) == hook_gate_kwargs(chat)
     gate = HookManager(HooksConfig(auto_deny_tools=list(globs)))
     assert (

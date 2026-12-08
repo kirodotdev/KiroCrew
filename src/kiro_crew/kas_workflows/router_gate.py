@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Collection, Mapping
 from kiro_crew.kas_workflows import router_answers as _r_answers
 from kiro_crew.kas_workflows import router_base, wire
 from kiro_crew.kas_workflows.router_base import PendingApproval
+from kiro_crew.kas_workflows.step_identity import with_chat_session_rules
 
 if TYPE_CHECKING:
     from kiro_crew.kas_workflows.router import KasWorkflowRouter
@@ -169,11 +170,16 @@ async def _step_refusal(
     # Judged under the key the chat's own turn is judged under, not the slot name
     # the router's maps are keyed by.
     chat = _chat_identity(self, slot_key)
+    provider = self._slot_provider.get(slot_key)
     try:
+        # With what the chat's own session stamps on its agent's requests: the agent
+        # file's limits only Kiro Crew's gate applies. On a copy, so a held step's
+        # re-check reads the chat's session as it is then.
+        judged = with_chat_session_rules(provider, event, params)
         verdict = await self._gate(
-            event,
+            judged,
             chat[2] if chat else "",
-            provider=self._slot_provider.get(slot_key),
+            provider=provider,
             agent=self.mirror.step_agent(*owner) or "",
             chat=chat[:2] if chat else None,
             step_session=step_session if isinstance(step_session, str) else "",
