@@ -11,6 +11,8 @@ no file-change chip. The shapes read here are the live ones:
 * claude ``Write`` ``{file_path, content}``, ``Edit``
   ``{file_path, old_string, new_string, replace_all}`` and ``MultiEdit``
   ``{file_path, edits}``; deepseek's ``write`` sends claude's ``Write`` shape;
+* MiMo Code ``notebook_edit`` and claude ``NotebookEdit``
+  ``{notebook_path, cell_id, new_source, cell_type, edit_mode}``;
 * Copilot CLI ``apply_patch``, whose ``rawInput`` is the patch text itself.
 
 Each of these frames arrives before the call's permission request, so the write
@@ -46,6 +48,10 @@ _HARNESS_WRITE_SHAPES: tuple[tuple[str, frozenset[str]], ...] = (
     ("file_path", frozenset({"file_path", "content"})),
     ("file_path", frozenset({"file_path", "old_string", "new_string", "replace_all"})),
     ("file_path", frozenset({"file_path", "edits"})),
+    (
+        "notebook_path",
+        frozenset({"notebook_path", "cell_id", "new_source", "cell_type", "edit_mode"}),
+    ),
 )
 
 _PATCH_FILE_HEADERS = ("*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: ")
