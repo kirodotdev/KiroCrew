@@ -41,6 +41,11 @@ import logging
 import os
 from typing import TYPE_CHECKING, Any, Callable
 
+from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    STOP_CLASS_CANCELLED,
+    STOP_CLASS_SUCCEEDED,
+    classify_stop_reason,
+)
 from kiro_crew.constants import (
     OPTIONS_RE_TRAILER,
     relocate_glued_tail_marker,
@@ -101,6 +106,8 @@ _EDIT_INTERVAL_S = 2.5
 _MIN_FIRST_FLUSH_CHARS = 24
 
 _ERROR_TEXT = "Something went wrong on my side. Please try again."
+#: The stop classes a turn reads as done on; every other class closes as failed.
+_ENDED_WELL = frozenset({STOP_CLASS_SUCCEEDED, STOP_CLASS_CANCELLED})
 
 
 def _strip_options(text: str) -> str:
@@ -738,7 +745,11 @@ class WhatsAppRenderer(Renderer):
     async def _finish(self, stop_reason: str) -> None:
         await self._cancel_flush()
         await self._stop_typing()
-        ok = stop_reason != "error"
+        # Only a succeeded or cancelled stop reads as done. Every other class is a
+        # failure: the ``error:`` family the ACP layer synthesises (a tool stall,
+        # a pipe death), a refusal, the limit and timeout stops, and the bare
+        # ``error`` this renderer's own teardown passes.
+        ok = classify_stop_reason(stop_reason).name in _ENDED_WELL
         self.failed = not ok
         body = self.text()
         if self._unprompted and _is_silence(body):
