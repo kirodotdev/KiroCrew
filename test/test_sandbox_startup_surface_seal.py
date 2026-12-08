@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import sandbox, sandbox_seatbelt, sandbox_tiers
+from kiro_crew import sandbox, sandbox_seatbelt, sandbox_startup_seals
 from kiro_crew.sandbox_plan import (
     BACKEND_NAMESPACE,
     BACKEND_SEATBELT,
@@ -73,9 +73,9 @@ def test_the_resolver_names_the_start_up_files_that_exist(tmp_path: Path) -> Non
     (site / "sitecustomize.py").write_text("\n", encoding="utf-8")
     (local_bin / "kirocrew").write_text("#!/bin/sh\n", encoding="utf-8")
 
-    lexical = sandbox_tiers.startup_surface_targets_for(
+    lexical = sandbox_startup_seals.startup_surface_targets_for(
         str(prefix), str(bin_dir / "python"), (str(site),), str(local_bin)
-    ) + sandbox_tiers._existing_pth_files((str(site),))
+    ) + sandbox_startup_seals._existing_pth_files((str(site),))
 
     assert str(prefix / "pyvenv.cfg") in lexical
     assert str(bin_dir / "kirocrew") in lexical

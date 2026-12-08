@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import sandbox_seatbelt, sandbox_tiers
+from kiro_crew import sandbox_seatbelt, sandbox_startup_seals
 from kiro_crew.sandbox_plan import (
     BACKEND_NAMESPACE,
     BACKEND_SEATBELT,
@@ -63,7 +63,7 @@ def _host(**overrides: object) -> PlanHost:
 
 
 def test_the_resolver_normalizes_and_dedupes_site_dirs() -> None:
-    out = sandbox_tiers.site_package_dir_targets_for((SITE_A, SITE_A + "/", "", SITE_B))
+    out = sandbox_startup_seals.site_package_dir_targets_for((SITE_A, SITE_A + "/", "", SITE_B))
     assert out == [os.path.normpath(SITE_A), os.path.normpath(SITE_B)]
 
 
@@ -77,7 +77,7 @@ def test_the_user_site_is_listed_only_when_the_interpreter_enables_it(
     monkeypatch.setattr(site, "getsitepackages", lambda: [SITE_A])
     monkeypatch.setattr(site, "getusersitepackages", lambda: user_site)
     monkeypatch.setattr(site, "ENABLE_USER_SITE", enabled)
-    out = sandbox_tiers._gateway_site_dirs()
+    out = sandbox_startup_seals._gateway_site_dirs()
     expected = [SITE_A, user_site] if enabled is True else [SITE_A]
     assert out == [os.path.normpath(p) for p in expected]
 
@@ -93,11 +93,11 @@ def test_the_gateway_site_resolver_names_the_prefix_both_spellings(
     linked = tmp_path / "link"
     make_dir_link(linked, home)
     monkeypatch.setattr(paths, "data_home", lambda: linked)
-    sandbox_tiers._resolved_gateway_site_targets.cache_clear()
+    sandbox_startup_seals._resolved_gateway_site_targets.cache_clear()
     try:
-        out = list(sandbox_tiers._resolved_gateway_site_targets())
+        out = list(sandbox_startup_seals._resolved_gateway_site_targets())
     finally:
-        sandbox_tiers._resolved_gateway_site_targets.cache_clear()
+        sandbox_startup_seals._resolved_gateway_site_targets.cache_clear()
     assert str(linked / "gateway-site") in out
     assert str((home / "gateway-site").resolve()) in out
 
@@ -109,11 +109,11 @@ def test_the_gateway_site_resolver_creates_an_absent_root_and_names_it(
 
     home = tmp_path / "fresh-home"
     monkeypatch.setattr(paths, "data_home", lambda: home)
-    sandbox_tiers._resolved_gateway_site_targets.cache_clear()
+    sandbox_startup_seals._resolved_gateway_site_targets.cache_clear()
     try:
-        out = sandbox_tiers._resolved_gateway_site_targets()
+        out = sandbox_startup_seals._resolved_gateway_site_targets()
     finally:
-        sandbox_tiers._resolved_gateway_site_targets.cache_clear()
+        sandbox_startup_seals._resolved_gateway_site_targets.cache_clear()
     assert (home / "gateway-site").is_dir()
     assert str(home / "gateway-site") in out
 
@@ -129,7 +129,7 @@ def test_an_enabled_user_site_is_created_so_it_can_be_sealed(
     monkeypatch.setattr(site, "ENABLE_USER_SITE", enabled)
     # The suite pins the function to a no-op (it would touch the real HOME); the real
     # one runs here against the tmp path above.
-    ensure = sandbox_tiers._ensure_enabled_user_site
+    ensure = sandbox_startup_seals._ensure_enabled_user_site
     getattr(ensure, "__wrapped__", ensure)()
     assert user_site.is_dir() is enabled
 

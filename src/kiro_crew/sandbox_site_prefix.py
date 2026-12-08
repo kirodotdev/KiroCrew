@@ -5,7 +5,7 @@ Two directories under the data home, with different sandbox dispositions:
 * :func:`gateway_site_prefix` -- ``<data home>/gateway-site``, with one subdirectory per
   interpreter version (:func:`gateway_site_dir`). The gateway unpacks
   verified wheels here and imports from here, so it is **sealed read-only to every
-  sandboxed child** (``sandbox_tiers._resolved_gateway_site_targets``) and the gateway
+  sandboxed child** (``sandbox_startup_seals._resolved_gateway_site_targets``) and the gateway
   adds it to its own ``sys.path`` with a plain append. Only the gateway writes it.
 
 * :func:`provisioning_staging_dir` -- ``<data home>/provisioning-staging``. A
@@ -15,7 +15,7 @@ Two directories under the data home, with different sandbox dispositions:
   into ``gateway-site`` (:mod:`kiro_crew.provisioning_wheels`).
 
 The gateway's own ``site-packages`` stay sealed read-only to children
-(``sandbox_tiers._resolved_site_package_dir_targets``); provisioning writes here, not
+(``sandbox_startup_seals._resolved_site_package_dir_targets``); provisioning writes here, not
 there, so sealing ``site-packages`` whole costs no provisioning.
 """
 

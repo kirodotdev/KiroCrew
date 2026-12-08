@@ -134,6 +134,7 @@ logger = logging.getLogger(__name__)
 #: indexes them, so no reader can find one half-built.
 _CARVED_OWNERS: tuple[str, ...] = (
     "kiro_crew.sandbox_leaves",
+    "kiro_crew.sandbox_startup_seals",
     "kiro_crew.sandbox_tiers",
     "kiro_crew.sandbox_precreate",
     "kiro_crew.sandbox_seals",
@@ -729,6 +730,17 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _sweep_one_md_notebook_state_dir,
         live_target_pointer_unfitness,
     )
+    from kiro_crew.sandbox_startup_seals import (  # noqa: F401
+        _LAUNCHER_NAME,
+        _ensure_enabled_user_site,
+        _existing_pth_files,
+        _gateway_site_dirs,
+        _resolved_gateway_site_targets,
+        _resolved_site_package_dir_targets,
+        _resolved_startup_surface_targets,
+        site_package_dir_targets_for,
+        startup_surface_targets_for,
+    )
     from kiro_crew.sandbox_tiers import (  # noqa: F401
         _AGENT_DENIED_ENV_KEYS,
         _APP_BACKEND_OWNED_LEAVES,
@@ -738,7 +750,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _CGROUP_AGENTS_SLICE,
         _IN_SANDBOX_LEVEL_VAR,
         _IN_SANDBOX_MARKER,
-        _LAUNCHER_NAME,
         _PACKAGED_INSTALL_DIR_NAMES,
         _POD_HOST_CREW_SECRET_LEAVES,
         _POD_OS_HOME_GRANT_STORE_LEAVES,
@@ -760,11 +771,8 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _clamp_sandbox_mode,
         _clamp_sandbox_mode_to_floor,
         _crew_home_alias_roots,
-        _ensure_enabled_user_site,
-        _existing_pth_files,
         _floor_mandates_sandbox,
         _gateway_package_dir,
-        _gateway_site_dirs,
         _governance_sandbox_floor,
         _install_root_targets_cached,
         _install_root_targets_with,
@@ -777,12 +785,9 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _readonly_layer_from,
         _relocated_crew_targets,
         _relocated_policy_cache_dirs,
-        _resolved_gateway_site_targets,
         _resolved_install_root_targets,
         _resolved_kiro_agents_targets,
         _resolved_mate_ledger_targets,
-        _resolved_site_package_dir_targets,
-        _resolved_startup_surface_targets,
         _resolves_to,
         _sandbox_policy,
         app_backend_secret_mask_targets,
@@ -797,8 +802,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         effective_sandbox_mode,
         enterprise_policy_cache_view,
         install_root_targets_for,
-        site_package_dir_targets_for,
-        startup_surface_targets_for,
         warn_readonly_layer_unenforced,
     )
     from kiro_crew.sandbox_unavailable import (  # noqa: F401

@@ -78,6 +78,7 @@ from kiro_crew import (
     sandbox_slice,
     sandbox_spawn,
     sandbox_staging,
+    sandbox_startup_seals,
     sandbox_tiers,
     sandbox_unavailable,
     sandbox_workspace,
@@ -99,6 +100,7 @@ _CARVED: dict[str, ModuleType] = {
     m.__name__: m
     for m in (
         sandbox_leaves,
+        sandbox_startup_seals,
         sandbox_tiers,
         sandbox_precreate,
         sandbox_seals,
@@ -162,14 +164,16 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _CREW_SANDBOX_VISIBLE_LEAVES _crew_home_entries _CREW_HIDDEN_DIRS _CREW_READONLY_TARGETS
         _CREW_CHILD_WITHHELD_LEAVES _CREW_CHILD_READABLE_LEAVES crew_host_runtime_leaves
         """.split()),
-    "kiro_crew.sandbox_tiers": tuple("""
-        _resolved_kiro_agents_targets _resolved_mate_ledger_targets
-        _PACKAGED_INSTALL_DIR_NAMES install_root_targets_for
-        _install_root_targets_with _install_root_targets_cached _resolved_install_root_targets
+    "kiro_crew.sandbox_startup_seals": tuple("""
         _LAUNCHER_NAME startup_surface_targets_for _existing_pth_files
         _resolved_startup_surface_targets
         site_package_dir_targets_for _resolved_site_package_dir_targets
         _resolved_gateway_site_targets _gateway_site_dirs _ensure_enabled_user_site
+        """.split()),
+    "kiro_crew.sandbox_tiers": tuple("""
+        _resolved_kiro_agents_targets _resolved_mate_ledger_targets
+        _PACKAGED_INSTALL_DIR_NAMES install_root_targets_for
+        _install_root_targets_with _install_root_targets_cached _resolved_install_root_targets
         _bundled_kas_targets_cached _bundled_kiro_cli_targets_cached _bundled_root_spellings
         _gateway_package_dir _APP_BACKEND_OWNED_LEAVES app_backend_visible_targets
         app_backend_secret_mask_targets
@@ -431,6 +435,7 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
             "kiro_crew.sandbox_seals",
             "kiro_crew.sandbox_seatbelt",
             "kiro_crew.sandbox_staging",
+            "kiro_crew.sandbox_startup_seals",
             "kiro_crew.sandbox_tiers",
             "kiro_crew.sandbox_workspace",
         }

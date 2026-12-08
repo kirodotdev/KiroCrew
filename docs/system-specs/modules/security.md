@@ -3089,9 +3089,9 @@ past 300 s, crashes, exits non-zero or replies malformed counts as an incomplete
 with coverage unproven, so that pass reclaims no directory. The rest is carved into owner modules, each with one
 job: `sandbox_leaves` names the crew-home leaves and the data-home prefixes and holds each
 leaf's `HIDDEN` / `READONLY` / `VISIBLE` disposition, with the leaves a foreign child is
-withheld or may read (`crew_host_runtime_leaves`); `sandbox_tiers` each tier's mask lists
-and carve-outs (the install-root, the gateway's start-up-surface files and its
-``site-packages`` directories, kiro-agents and
+withheld or may read (`crew_host_runtime_leaves`); `sandbox_startup_seals` the gateway's
+start-up-surface files, its ``site-packages`` directories and its `gateway-site` prefix;
+`sandbox_tiers` each tier's mask lists and carve-outs (the install-root, kiro-agents and
 app-backend targets), the environment
 scrubs, and the configured mode with the governance-floor clamp; `sandbox_precreate` the
 leaves the launcher may create or no-follow pin before sealing, and what it creates them
@@ -3228,7 +3228,7 @@ Tightening only: no read+write row, mask or core disposition reads a declaration
 The gateway's own start-up files are read-only to every sandboxed child, in every tier,
 on both launchers. These are the files the gateway's interpreter loads at start-up: the
 whole `site-packages` directory (carried on `PlanHost.sealed_site_dir_targets` from
-`sandbox_tiers._resolved_site_package_dir_targets`, so every file in it, present or new,
+`sandbox_startup_seals._resolved_site_package_dir_targets`, so every file in it, present or new,
 is covered), plus the venv `pyvenv.cfg`, the `bin` entry script, and the
 `~/.local/bin/kirocrew` command (and its target when it is a symlink; carried on `PlanHost.startup_surface_targets` from
 `_resolved_startup_surface_targets`). Each target is resolved per process and listed only

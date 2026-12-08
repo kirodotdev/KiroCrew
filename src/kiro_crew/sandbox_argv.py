@@ -79,6 +79,11 @@ from kiro_crew.sandbox_staging import (
     _sweep_legacy_auth_store_temps,
     _sweep_legacy_md_notebook_temps,
 )
+from kiro_crew.sandbox_startup_seals import (
+    _resolved_gateway_site_targets,
+    _resolved_site_package_dir_targets,
+    _resolved_startup_surface_targets,
+)
 from kiro_crew.sandbox_tiers import (
     _AGENT_DENIED_ENV_KEYS,
     _CC_EXPOSE_FILES,
@@ -94,12 +99,9 @@ from kiro_crew.sandbox_tiers import (
     _pod_host_crew_secret_targets,
     _relocated_crew_targets,
     _relocated_policy_cache_dirs,
-    _resolved_gateway_site_targets,
     _resolved_install_root_targets,
     _resolved_kiro_agents_targets,
     _resolved_mate_ledger_targets,
-    _resolved_site_package_dir_targets,
-    _resolved_startup_surface_targets,
     _sandbox_policy,
     configured_readonly_layer,
 )
