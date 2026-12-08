@@ -506,29 +506,40 @@ def _session_touched(art: "Artifact", session_key: str) -> bool:
 
 
 def _fold_session_keys(session_keys: Iterable[str]) -> frozenset[str]:
-    """Fold each session key to the spelling :func:`_session_touched` compares.
+    """Fold each session key of a multi-session scope through :func:`_scope_key`.
 
     Done once for a whole scope, so :func:`_session_touched_any` costs one set
-    lookup per provenance record however many sessions the scope spans.
+    lookup per provenance record however many sessions the scope spans. The
+    scope names archived sessions by their transcript stem (``cron_<id>``) while
+    provenance holds the session key (``cron:<id>``), so both sides go through
+    the stem fold too, which :func:`_session_touched` does not apply.
     """
-    return frozenset(_strip_session_scope(k) for k in session_keys if k)
+    return frozenset(_scope_key(k) for k in session_keys if k)
+
+
+def _scope_key(key: str) -> str:
+    """*key* folded by :func:`_strip_session_scope`, then to its transcript stem."""
+    from kiro_crew.history_files import transcript_stem
+
+    return transcript_stem(_strip_session_scope(key))
 
 
 def _session_touched_any(art: Artifact, wants: frozenset[str]) -> bool:
     """True when ANY session in ``wants`` originated or left an event on ``art``.
 
     The set form of :func:`_session_touched`, for a scope that spans several
-    sessions (every chat filed in one sidebar folder). ``wants`` holds keys
-    already folded by :func:`_fold_session_keys`. An empty set matches
+    sessions (every chat filed in one sidebar folder), comparing through
+    :func:`_scope_key`. ``wants`` holds keys already folded by
+    :func:`_fold_session_keys`. An empty set matches
     nothing: a scope over zero sessions is an empty view, never the whole
     library.
     """
     if not wants:
         return False
-    if art.session_key and _strip_session_scope(art.session_key) in wants:
+    if art.session_key and _scope_key(art.session_key) in wants:
         return True
     return any(
-        _strip_session_scope(str(e.get("session_id") or "")) in wants
+        _scope_key(str(e.get("session_id") or "")) in wants
         for e in art.events
         if e.get("session_id")
     )

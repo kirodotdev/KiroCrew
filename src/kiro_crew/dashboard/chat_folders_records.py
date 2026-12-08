@@ -204,14 +204,24 @@ def chat_folder_subtree_ids(state: DashboardState, folder_id: str) -> frozenset[
 def live_slot_names_in_folders(state: DashboardState, folder_ids: frozenset[str]) -> set[str]:
     """Names of the open chat slots filed in any of *folder_ids*.
 
+    A slot whose turns run on a linked session (a cron job's ``cron-<id>`` tab
+    runs on ``cron:<id>``) also contributes that session key, because that is
+    the key an artifact its turns saved records as its origin.
+
     Reads the live slot table, so it runs on the event loop that mutates it.
     """
     slots = getattr(state, "_slots", None)
     if not folder_ids or not isinstance(slots, dict):
         return set()
-    return {
-        str(name) for name, slot in list(slots.items()) if _slot_home_folder_id(slot) in folder_ids
-    }
+    names: set[str] = set()
+    for name, slot in list(slots.items()):
+        if _slot_home_folder_id(slot) not in folder_ids:
+            continue
+        names.add(str(name))
+        linked = getattr(slot, "linked_session_key", "")
+        if isinstance(linked, str) and linked:
+            names.add(linked)
+    return names
 
 
 def archived_session_names_in_folders(
