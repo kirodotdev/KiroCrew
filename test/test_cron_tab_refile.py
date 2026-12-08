@@ -217,12 +217,19 @@ class TestRemintKeepsTheStoredFolder:
 
 
 def _mark_closed_tab(state: DashboardState) -> None:
-    """Give the closed ``cron:job42`` line a pin, a known tag and a colour."""
+    """Give the closed ``cron:job42`` line a pin, a known tag, a colour and both mutes."""
     log = state.conversation_log
     state._tags = [{"id": "tag00001", "name": "daily"}]
     log.update_metadata(
         "cron:job42",
-        {"pinned": True, "tags": ["tag00001"], "color_index": 3, "color_hex": "#a1b2c3"},
+        {
+            "pinned": True,
+            "tags": ["tag00001"],
+            "color_index": 3,
+            "color_hex": "#a1b2c3",
+            "muted": True,
+            "mutes_opened": True,
+        },
     )
 
 
@@ -235,14 +242,18 @@ def _assert_marked(state: DashboardState) -> None:
         3,
         "#a1b2c3",
     )
+    assert (slot.muted, slot.mutes_opened) == (True, True)
     meta = state.conversation_log.get_metadata("cron:job42")
     assert meta["pinned"] is True and meta["tags"] == ["tag00001"]
     assert meta["color_index"] == 3 and meta["color_hex"] == "#a1b2c3"
+    assert meta.get("muted") is True and meta.get("mutes_opened") is True
 
 
 class TestRemintKeepsTheStoredMarks:
     @pytest.mark.asyncio
-    async def test_run_start_keeps_the_pin_tags_and_colour(self, tmp_path, monkeypatch) -> None:
+    async def test_run_start_keeps_the_pin_tags_colour_and_mute(
+        self, tmp_path, monkeypatch
+    ) -> None:
         from kiro_crew.dashboard.cron_inject import ensure_cron_slot
 
         state = await asyncio.to_thread(_closed_tab, tmp_path, monkeypatch)
@@ -252,7 +263,7 @@ class TestRemintKeepsTheStoredMarks:
         _assert_marked(state)
 
     @pytest.mark.asyncio
-    async def test_to_chat_for_a_deleted_job_keeps_the_pin_tags_and_colour(
+    async def test_to_chat_for_a_deleted_job_keeps_the_pin_tags_colour_and_mute(
         self, tmp_path, monkeypatch
     ) -> None:
         from kiro_crew.dashboard.handlers.cron import api_cron_to_chat

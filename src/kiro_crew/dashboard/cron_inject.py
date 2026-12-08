@@ -702,8 +702,8 @@ def _bind_cron_slot(
 
     ``stored_line`` is the transcript's readable metadata line
     (:func:`stored_cron_line`), read off the loop by the caller. A tab minted
-    again after a close is filed back in its folder and takes its pin, tags and
-    colour, so its first save does not write the tab unfiled and unmarked over
+    again after a close is filed back in its folder and takes its pin, tags,
+    colour and mute, so its first save does not write the tab unfiled and unmarked over
     the person's choices; the job's own folder still wins.
     """
     link_key = session_key or f"cron:{job.id}"
@@ -902,7 +902,7 @@ def inject_cron_result_to_dashboard(
     job's ``cron:{id}`` tab.
 
     ``stored_line`` is :func:`_bind_cron_slot`'s: the line a tab minted again
-    takes its folder, pin, tags and colour from.
+    takes its folder, pin, tags, colour and mute from.
 
     ``run_ts`` is the epoch that identifies a run which recorded no result
     (:mod:`kiro_crew.dashboard.cron_run_ending`). The job's
@@ -1340,7 +1340,7 @@ async def stored_cron_line(state: DashboardState, job_id: str) -> dict[str, Any]
     """Off-loop read of the job's closed tab's metadata line; ``{}`` if unread.
 
     Read only while the job has no tab, the one case :func:`_bind_cron_slot`
-    mints it and needs the line's folder, pin, tags and colour. A failed or
+    mints it and needs the line's folder, pin, tags, colour and mute. A failed or
     unreadable read answers ``{}``: the tab lands unfiled and unmarked.
     """
     log = state.conversation_log

@@ -1,6 +1,6 @@
 """What a new tab of a closed chat takes from that chat's saved line as its own.
 
-The metadata line holds the pin, the tags and the colour as the tab's own settings,
+The metadata line holds the pin, the tags, the colour and the mute as the tab's own settings,
 not the conversation's: across live tabs on one conversation they stay per tab. A
 binder that mints a tab for a closed chat and reads its line by hand, instead of
 through the codec's restore (the workflow result tab, a re-minted cron tab), seeds
@@ -20,11 +20,13 @@ _MARK_READERS = (
     codec._read_tags,
     codec._read_color_index,
     codec._read_color_hex,
+    codec._read_muted,
+    codec._read_mutes_opened,
 )
 
 
 def seed_tab_marks(state: Any, slot: Any, meta: Mapping[str, Any]) -> None:
-    """Give the just-minted *slot* the pin, tags and colour of the READABLE line *meta*."""
+    """Give the just-minted *slot* the pin, tags, colour and mute of the READABLE line *meta*."""
     purpose = codec.Restore(name=slot.key)
     line = dict(meta)
     read = codec._Read(

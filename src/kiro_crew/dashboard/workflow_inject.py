@@ -503,7 +503,7 @@ def _mint_result_tab(
         slot.memory_store = execution.store.legacy_name
         _seed_line_binding(slot, line or {}, agent_kind)
     # The chips-off switch comes from the same read, or stays on disk; the pin,
-    # tags and colour are the line's, which a new tab starts from.
+    # tags, colour and mute are the line's, which a new tab starts from.
     if line is not None:
         _restore_source_links_off(slot, line)
         seed_tab_marks(state, slot, line)

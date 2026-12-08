@@ -171,15 +171,20 @@ async def test_fallback_slot_keeps_the_closed_chats_name_folder_and_binding(worl
 
 
 @pytest.mark.asyncio
-async def test_fallback_slot_keeps_the_closed_chats_pin_tags_and_colour(world):
+async def test_fallback_slot_keeps_the_closed_chats_pin_tags_colour_and_mute(world):
     # The line holds these as the tab's own: a result tab that did not start
-    # from them would save the chat unpinned, untagged and uncoloured.
+    # from them would save the chat unpinned, untagged, uncoloured and unmuted.
     scope = await WorkflowScope.admit("wf_marks", world.builder, "dashboard:alice")
     state = State()
     state._tags = [{"id": "tag00001"}]
     state.conversation_log = _MetadataLog(
         _closed_chat_line(
-            pinned=True, tags=["tag00001", "gone0001"], color_index=4, color_hex="#A1B2C3"
+            pinned=True,
+            tags=["tag00001", "gone0001"],
+            color_index=4,
+            color_hex="#A1B2C3",
+            muted=True,
+            mutes_opened=True,
         ),
         True,
     )
@@ -194,6 +199,7 @@ async def test_fallback_slot_keeps_the_closed_chats_pin_tags_and_colour(world):
     slot = state.get_slot("workflow-wf_marks")
     assert (slot.pinned, slot.tags) == (True, ["tag00001"])
     assert (slot.color_index, slot.color_hex) == (4, "#a1b2c3")
+    assert (slot.muted, slot.mutes_opened) == (True, True)
 
 
 @pytest.mark.asyncio

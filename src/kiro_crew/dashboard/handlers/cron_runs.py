@@ -245,8 +245,8 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
                 mark_turn_timeout_unread(state, slot)
                 # So is its chips-off switch.
                 _mark_source_links_off_unread(slot)
-                # The folder the closed tab was filed in, and its pin, tags and
-                # colour, set before the read below so a flush during it keeps them.
+                # The folder the closed tab was filed in, and its pin, tags, colour
+                # and mute, set before the read below so a flush during it keeps them.
                 seed_minted_cron_tab(state, slot, stored_line)
                 if state.conversation_log is not None:
                     try:
