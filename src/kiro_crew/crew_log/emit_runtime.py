@@ -1571,6 +1571,27 @@ def forget_child_origin(agent_id: str) -> "tuple[str, int]":
         return (found[0], found[1])
 
 
+def _release_landed_handle(session_id: str, landed: bool) -> None:
+    """Drop *session_id*'s cached handle and its write lease once an entry LANDED.
+
+    An ``on_settled`` hook for a write after which this process serves the unit no
+    more. A handle a live turn still writes through is kept, and so is every handle
+    when the write did not land (see ``on_session_closed`` for why). A later write
+    reopens a handle and takes the lease again.
+    """
+    if not landed:
+        return
+    tracker = _tracker_instance
+    dropped: "Any" = None
+    with _lock:
+        if tracker is not None:
+            dropped = tracker.pop_unless_live(_open, session_id)
+        else:
+            dropped = _open.pop(session_id, None)
+    if dropped is not None:
+        dropped.release_ownership()
+
+
 def _forget_session(session_id: str) -> None:
     tracker = _tracker_instance
     with _lock:
@@ -1691,17 +1712,7 @@ def on_session_closed(
     ) -> None:
         if _existing is not None:
             _existing(landed)
-        if not landed:
-            return
-        tracker = _tracker_instance
-        dropped: "Any" = None
-        with _lock:
-            if tracker is not None:
-                dropped = tracker.pop_unless_live(_open, session_id)
-            else:
-                dropped = _open.pop(session_id, None)
-        if dropped is not None:
-            dropped.release_ownership()
+        _release_landed_handle(session_id, landed)
 
     _write(
         session_id,

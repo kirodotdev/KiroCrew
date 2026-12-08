@@ -23,6 +23,7 @@ from kiro_crew.crew_log.emit_runtime import (
     _hand_over,
     _handle,
     _queue_tail_repair,
+    _release_landed_handle,
     _remember,
     _report,
     _submit,
@@ -388,13 +389,11 @@ def on_open_tab_unrestored(
 ) -> None:
     """Record that this session's tab was listed as open but did not come back.
 
-    The durable account of a dashboard startup that could not rebuild a tab. Before
-    this, a tab that vanished left NOTHING anywhere: no ``session/closed``, because
-    the gateway did not stop serving the session; no delete, because nothing was
-    deleted; and the restore's own ``logger.warning`` goes to a rotated gateway log
-    that is gone long before anyone asks what happened. So the only account of a lost
-    working set was the user noticing it, which is how a loss of sixteen tabs went
-    from happening to being understood with nothing in between.
+    The durable account of a dashboard startup that could not rebuild a tab. Without
+    it a vanished tab leaves no ``session/closed`` and only a ``logger.warning`` in a
+    rotated gateway log. No session serves the unit, so the handle this write opens
+    is let go once the entry lands: a held write lease would make History's permanent
+    delete answer ``owned`` and leave the conversation's log on disk.
 
     It is emitted on the DROPPED session's own log rather than on a gateway-wide one
     because that is where a reader goes: the question is always "what happened to this
@@ -416,6 +415,7 @@ def on_open_tab_unrestored(
         "session/unrestored",
         {"listed": int(listed), "restored": int(restored), "kept": int(kept)},
         src=_SRC_GATEWAY,
+        on_settled=functools.partial(_release_landed_handle, session_id),
     )
 
 
