@@ -228,7 +228,13 @@ errored (`consecutive_start_failures`, `consecutive_failed_cycles`), or when the
 revision is unknown (empty, or unreadable on load). A `gh-pr` watch waits
 `_REVIEW_WAIT_QUIET_FLOOR` (40) ticks while its whole reading only waits on a reviewer: open, not a
 draft, `MERGEABLE`, every check finished with none failed, and
-`REVIEW_REQUIRED` (`gate._pr_waits_only_on_review`). A mergeability GitHub is still
+`REVIEW_REQUIRED`, or an empty review decision with merge state `BLOCKED`, which
+is what a branch rule requiring no approving review count reports while the merge
+waits on a maintainer (`gate._pr_waits_only_on_review`). That reading cannot tell a
+reviewer wait from a `BLOCKED` the owner could clear, and the longer floor is
+accepted for both. A board read whole whose passed list is longer than the
+reading keeps (only the `checks:incomplete` marker in `unknown`) still counts as
+every check finished. A mergeability GitHub is still
 computing (`UNKNOWN`) reads as its last settled value there, as in the reading
 digest, so a recompute does not cut the wait short. An unchanged reading then
 still skips the judge, because `_unchanged_reading_skips_judge` compares the
