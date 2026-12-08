@@ -80,10 +80,10 @@ async def _turn_kas_workflows(
             state.push_slots_update()
             return _Flow.END
         if _run_from_channel:
-            # Narrowed as a channel steer narrows the turn it reaches
-            # (``chat_delivery``): the turn's own calls and a run its model starts
-            # keep the ``--approval yolo`` grant away, as the run's steps do.
-            slot._turn_channel_narrowed = True
+            # The turn's own calls and a run its model starts keep the
+            # ``--approval yolo`` grant away, as the run's steps do; nothing else
+            # about the turn reads this mark.
+            slot._turn_run_from_channel = True
     # An ordinary turn on a chat whose workflow run lost its Kiro Agent process
     # (a restart) re-attaches the run in the background; a no-op otherwise.
     # With the switch off an interrupted run stays parked, as the routes refuse

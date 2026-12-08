@@ -46,9 +46,10 @@ def _kas_turn_channel_reader(slot: Any) -> Callable[[], bool]:
 
     The router keeps the answer with each run its chat's model starts, for the
     run's whole life, and hands it to :func:`_kas_step_mode_reader`. True while a
-    channel message opened the running turn or was steered into it (the two flags
-    ``yolo_reaches`` reads during a turn), and when no turn runs: a run first seen
-    then cannot be put on a dashboard turn.
+    channel message opened the running turn or was steered into it, or the turn
+    reads the end of a run channel content started (the flags ``yolo_reaches``
+    reads during a turn), and when no turn runs: a run first seen then cannot be
+    put on a dashboard turn.
     """
 
     def read() -> bool:
@@ -56,7 +57,7 @@ def _kas_turn_channel_reader(slot: Any) -> Callable[[], bool]:
             return True
         return any(
             getattr(slot, name, False) is True
-            for name in ("_turn_channel_origin", "_turn_channel_narrowed")
+            for name in ("_turn_channel_origin", "_turn_channel_narrowed", "_turn_run_from_channel")
         )
 
     return read

@@ -378,6 +378,7 @@ class _ChatSlot:
         "_steer_owner_origin",
         "_turn_channel_narrowed",
         "_turn_channel_origin",
+        "_turn_run_from_channel",
         "_turn_user_sent",
         "_run_automation_started",
         "_turn_owner_sent",
@@ -780,6 +781,7 @@ class _ChatSlot:
     _steer_owner_origin: dict[str, bool]
     _turn_channel_narrowed: bool
     _turn_channel_origin: bool
+    _turn_run_from_channel: bool
     _turn_user_sent: bool
     # True until a turn or steer not positively established as automation runs.
     # The final ``chat_done`` reports and resets it as ``automation_started``.

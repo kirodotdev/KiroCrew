@@ -4,7 +4,8 @@ When a run ends, Kiro Agent wakes the run's parent session with a model turn no
 client sent, and the chat reads it as an observe turn. A run channel content
 started keeps the ``gateway --approval yolo`` grant from its steps; its end's turn
 is held to the same: neither that turn's own calls nor the steps of a run its
-model starts take the grant. A run a dashboard turn started is unchanged.
+model starts take the grant, and so for a run whose origin was not kept. Nothing
+else about that turn changes, and a run a dashboard turn started is unchanged.
 
 Driven through a real ``_run_chat`` on the chat's slot task, with a scripted
 provider (``chat_runner_coverage_helpers``) and the dashboard's own readers.
@@ -27,14 +28,17 @@ from chat_runner_coverage_helpers import (
     _settle,
     _slot,
 )
-from kas_workflow_helpers import FakeRuntime, make_router, name_chat_session
+from kas_workflow_helpers import FakeRuntime, listed_run, make_router, name_chat_session
 from test_kas_workflows_step_gate import PERM, _sent, _shell
 
+from kiro_crew import session_directive
+from kiro_crew.acp.types import EVENT_TOOL_CALL, EVENT_TOOL_RESULT
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.server import _apply_startup_yolo
 from kiro_crew.kas_workflows import policy
 from kiro_crew.kas_workflows import router as router_mod
 from kiro_crew.kas_workflows import wire
+from kiro_crew.providers.base import LLMEvent
 from kiro_crew.safety_override import reset_singleton
 from kiro_crew.testing.wait import async_wait_until
 
@@ -76,8 +80,10 @@ def chat(tmp_path, monkeypatch):
     reset_singleton()
 
 
-def _ended_run(router, slot, *, from_channel: bool) -> FakeRuntime:
-    """Run ``w-old``, started by channel content or by a dashboard turn, ends."""
+def _ended_run(router, slot, *, origin: str) -> FakeRuntime:
+    """Run ``w-old`` ends: started by ``"channel"`` content, by a ``"dashboard"`` turn,
+    or, for ``"no-record"``, read from Kiro Agent's run list after a gateway restart,
+    so no start of it was seen."""
     rt = FakeRuntime()
     sink = router.sink_for(rt)
     # The chat's turn that started the run, as its reader answers then.
@@ -86,12 +92,15 @@ def _ended_run(router, slot, *, from_channel: bool) -> FakeRuntime:
         None,
         lambda _: ("normal", "normal"),
         identity=lambda: ("", "", f"dashboard:{slot.key}"),
-        turn_channel=lambda: from_channel,
+        turn_channel=lambda: origin == "channel",
     )
-    sink.on_notification(
-        wire.NOTIFY_RUN_START,
-        {"workflowId": "w-old", "workflowName": "deploy", "parentSessionId": PARENT},
-    )
+    if origin == "no-record":
+        listed_run(router, "w-old", "running", PARENT)
+    else:
+        sink.on_notification(
+            wire.NOTIFY_RUN_START,
+            {"workflowId": "w-old", "workflowName": "deploy", "parentSessionId": PARENT},
+        )
     sink.on_notification(
         wire.NOTIFY_RUN_COMPLETE,
         {
@@ -119,14 +128,16 @@ async def _observe_turn(state, slot, client, message: str, observed) -> None:
     await _settle(slot)
 
 
-@pytest.mark.parametrize(("from_channel", "approved"), [(True, False), (False, True)])
+@pytest.mark.parametrize(
+    ("origin", "approved"), [("channel", False), ("no-record", False), ("dashboard", True)]
+)
 @pytest.mark.asyncio
 async def test_the_run_end_turns_own_call_takes_the_grant_only_for_a_dashboard_run(
-    chat, from_channel, approved
+    chat, origin, approved
 ):
-    # Given: run w-old, started by channel content or by a dashboard turn, has ended
+    # Given: run w-old has ended, started by channel content, of no kept origin or by the dashboard
     state, client, slot, router, started = chat
-    _ended_run(router, slot, from_channel=from_channel)
+    _ended_run(router, slot, origin=origin)
     await async_wait_until(lambda: started)
     [(key, message)] = started
     assert key == slot.key
@@ -144,14 +155,14 @@ async def test_the_run_end_turns_own_call_takes_the_grant_only_for_a_dashboard_r
         client.approve_tool.assert_not_awaited()
 
 
-@pytest.mark.parametrize(("from_channel", "expected"), [(True, "held"), (False, "yes")])
+@pytest.mark.parametrize(
+    ("origin", "expected"), [("channel", "held"), ("no-record", "held"), ("dashboard", "yes")]
+)
 @pytest.mark.asyncio
-async def test_a_run_the_run_end_turns_model_starts_inherits_the_origin(
-    chat, from_channel, expected
-):
-    # Given: run w-old, started by channel content or by a dashboard turn, has ended
+async def test_a_run_the_run_end_turns_model_starts_inherits_the_origin(chat, origin, expected):
+    # Given: run w-old has ended, started by channel content, of no kept origin or by the dashboard
     state, client, slot, router, started = chat
-    rt = _ended_run(router, slot, from_channel=from_channel)
+    rt = _ended_run(router, slot, origin=origin)
     await async_wait_until(lambda: started)
     [(_key, message)] = started
     sink = router.sink_for(rt)
@@ -178,3 +189,45 @@ async def test_a_run_the_run_end_turns_model_starts_inherits_the_origin(
     await async_wait_until(lambda: router.approvals() or rt.responses)
     # Then: the grant approves it only when a dashboard turn started w-old
     assert (_sent(rt) or ["held"])[0] == expected
+
+
+def _quiet_end() -> list[LLMEvent]:
+    """Kiro Agent's model calls Kiro Crew's quiet-end tool, which answers its marker."""
+    marker = session_directive.encode("nothing_to_do", {}, "Quiet end requested.")
+    return [
+        LLMEvent(
+            kind=EVENT_TOOL_CALL,
+            tool_call_id="tc-quiet",
+            title="nothing_to_do",
+            tool_name="nothing_to_do",
+            mcp_server_name=session_directive.CORE_MCP_SERVER,
+        ),
+        LLMEvent(
+            kind=EVENT_TOOL_RESULT, tool_call_id="tc-quiet", tool_output=marker, tool_final=True
+        ),
+    ]
+
+
+@pytest.mark.parametrize("origin", ["channel", "no-record", "dashboard"])
+@pytest.mark.asyncio
+async def test_the_run_end_turn_ends_quietly_whatever_the_runs_origin(chat, origin):
+    # Given: run w-old has ended, started by channel content, of no kept origin or by the dashboard
+    state, client, slot, router, started = chat
+    _ended_run(router, slot, origin=origin)
+    await async_wait_until(lambda: started)
+    [(_key, message)] = started
+
+    async def observed():
+        for event in _quiet_end():
+            yield event
+        yield _complete()
+
+    # When: the chat's observe turn reads Kiro Agent's turn, whose model ends it quietly
+    await _observe_turn(state, slot, client, message, observed)
+    # Then: the quiet end is applied for every origin: the run's origin narrows the grant only
+    rows = [
+        m
+        for m in slot.messages
+        if m.get("role") == "tool" and (m.get("meta") or {}).get("tool_name") == "nothing_to_do"
+    ]
+    assert rows and all(m["meta"].get("ends_turn") is True for m in rows)

@@ -194,10 +194,15 @@ Every run has a visible parent, the chat it belongs to:
   woke or was started afresh for this turn. The observe turn inherits the origin
   the router kept for its run (step 8 of "A step's request"): the token carries it
   (`prepare_observe`'s `from_channel`, `observe_from_channel`, read before the token
-  is spent), and for a run channel content started the turn is narrowed as a
-  channel steer narrows a turn (`_turn_channel_narrowed`), so neither its own calls
-  nor the steps of a run its model starts take the `gateway --approval yolo` grant.
-  A run a dashboard turn or the launch route started leaves the turn as it was. A
+  is spent), and for a run channel content started, or one with no kept origin,
+  the turn carries the slot's `_turn_run_from_channel` mark, so neither its own
+  calls nor the steps of a run its model starts take the `gateway --approval yolo`
+  grant. Only the grant's reach (`yolo_reaches`) and the origin reader of a run the
+  turn's model starts read that mark; nothing else about the turn changes (a quiet
+  end, a directive's producer, the guide routes and the deny-rules override read
+  the channel marks of a channel message or steer only). The turn's start and end
+  clear it. A run a dashboard turn or the launch route started leaves the turn as
+  it was. A
   first claim of a session whose process
   drives a run under it (`KasWorkflowRouter.drives_a_run_under`) is not started
   afresh: the launch route starts a run on a chat's session without its first claim, so
