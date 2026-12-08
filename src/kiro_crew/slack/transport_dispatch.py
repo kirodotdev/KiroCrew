@@ -265,6 +265,19 @@ def _dashboard_live_view(
     return DashboardLiveRenderer(sink)
 
 
+def _rearm_first_turn(
+    sessions: Any, session_key: str, provider: Any, *, is_new: bool, resumed: bool
+) -> None:
+    """Hand a new session's first turn back when this turn's prompt never went out.
+
+    Probed on the session manager itself, like ``turn_bracket.rearm_first_turn``,
+    which stays inside the channel turn pipeline.
+    """
+    rearm = getattr(sessions, "rearm_first_turn", None)
+    if is_new and callable(rearm):
+        rearm(session_key, provider, resumed=resumed)
+
+
 def flat_dm_session_key(channel: str, thread_ts: str | None, *, enabled: bool) -> str | None:
     """The channel-scoped session key a direct message belongs to.
 
@@ -1107,6 +1120,15 @@ async def handle_message_transport(
             )
         else:
             full_message = text
+        if session_stop_generation(sessions, session_key) != _stop_gen_at_entry:
+            # A Stop while the prompt was being built had no provider turn to
+            # cancel, and a sender without script hooks has nothing else that
+            # reads the count before the prompt goes out. Nothing was prompted:
+            # the first turn the claim took is given back, and the ``finally``
+            # re-arms the reinjection flag for a turn that never landed.
+            _rearm_first_turn(sessions, session_key, client, is_new=is_new, resumed=resumed)
+            await renderer.dispatch(OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED))
+            return
 
         # ── PreToolUse security gate (channel-neutral predicate) ──
         # Mirrors native handle_message's hooks.on_tool_call: enforces the
@@ -1581,10 +1603,7 @@ async def handle_message_transport(
         logger.exception("transport_dispatch: error handling message")
         Stats().inc_message_failed()
         if client and _acquired and isinstance(exc, EmbedAdmissionTimeout):
-            # Probed: the session manager's own hand-back (`turn_bracket.rearm_first_turn`).
-            _rearm = getattr(sessions, "rearm_first_turn", None)
-            if is_new and callable(_rearm):
-                _rearm(session_key, client, resumed=resumed)
+            _rearm_first_turn(sessions, session_key, client, is_new=is_new, resumed=resumed)
         if client and _acquired:
             # A dying runtime reaches this generic handler as one more exception,
             # so without the attribution question every tenant of one process

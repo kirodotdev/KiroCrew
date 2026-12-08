@@ -1338,6 +1338,29 @@ class ChannelTurns:
                         return self._outcome(verdict, monitor, acquired=True)
                     # The replay's own completion supersedes the one the guard held.
                     retry_guard.drop_held()
+                elif (
+                    monitor is None
+                    and session_stop_generation(sessions, session_key) != stop_gen_at_entry
+                ):
+                    # A Stop while the prompt was being built (a busy memory pool can
+                    # hold the build for a minute) had no provider turn to cancel,
+                    # and a turn without script hooks (a group, a guest) has nothing
+                    # else that reads the count before the prompt goes out. Ended
+                    # the way a Stop during ``prepare`` is: nothing was prompted, so
+                    # nothing is recorded, and the first turn the claim took and the
+                    # stopped turn the restore took are given back. A monitor wake
+                    # keeps its own handling: an owner's wake is stopped by its script
+                    # hooks, and a group's wake runs, since an abandoned wake retires
+                    # its monitor.
+                    rearm_first_turn(
+                        sessions, session_key, provider, is_new=is_new, resumed=resumed
+                    )
+                    bracket.rearm_cancelled_turn()
+                    await renderer.dispatch(
+                        OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED)
+                    )
+                    verdict = Verdict.ABANDONED
+                    return self._outcome(verdict, monitor, acquired=True)
                 accumulated = await driver.run(full_message)
 
                 # Defensive lookup, like every other attribute read on this seam: a
