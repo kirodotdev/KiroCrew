@@ -161,6 +161,14 @@ test("saveRemoteCrewConfig defaults the binary path and keeps a stored name", ()
   });
 });
 
+test("saveRemoteCrewConfig stores an SSH alias with an underscore", () => {
+  for (const host of ["my_host", "_box", "host_1.example.com"]) {
+    const store = fakeStore();
+    assert.deepStrictEqual(saveRemoteCrewConfig(store, 5476, { host }), { saved: true, error: null }, host);
+    assert.strictEqual(store.data.remoteHosts[5476].host, host);
+  }
+});
+
 // A rejected form must leave the launch untouched: a half-written entry would
 // make the next attempt dial a crew the user never finished naming.
 const REFUSED_CASES = [

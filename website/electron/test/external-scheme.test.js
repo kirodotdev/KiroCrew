@@ -91,6 +91,8 @@ describe("classifyNavigation", () => {
       "vscode://vscode-remote/wsl+Ubuntu/home/me/a.ts",
       "vscode://vscode-remote/ssh-remote+-oProxyCommand=x/a.ts",
       "vscode://vscode-remote/ssh-remote+me@dev-box/a.ts",
+      // The remote crew form takes `_` in a host; this gate keeps the DNS grammar.
+      "vscode://vscode-remote/ssh-remote+my_host/a.ts",
       "vscode://vscode-remote/ssh-remote+dev-box",
       "vscode://file/Users/me/../../etc/passwd",
       "vscode://file/Users/me/%2e%2e/etc/passwd",

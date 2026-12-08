@@ -1,6 +1,6 @@
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
-const { HOSTNAME_RE, BINPATH_RE, REMOTE_PORT_RE, REMOTE_PATH_RE, validateRemoteSettings } = require("../validation");
+const { HOSTNAME_RE, SSH_HOST_RE, BINPATH_RE, REMOTE_PORT_RE, REMOTE_PATH_RE, validateRemoteSettings } = require("../validation");
 
 describe("HOSTNAME_RE", () => {
   it("accepts valid corp hostnames", () => {
@@ -14,6 +14,10 @@ describe("HOSTNAME_RE", () => {
     assert.ok(HOSTNAME_RE.test("localhost"));
     assert.ok(HOSTNAME_RE.test("clouddesk"));
     assert.ok(HOSTNAME_RE.test("dev-box"));
+  });
+
+  it("refuses an underscore, which only the remote crew host takes", () => {
+    assert.ok(!HOSTNAME_RE.test("my_host"));
   });
 
   it("rejects dangerous hostnames", () => {
@@ -33,6 +37,34 @@ describe("HOSTNAME_RE", () => {
 
   it("accepts shortest valid FQDN (a.b)", () => {
     assert.ok(HOSTNAME_RE.test("a.b"));
+  });
+});
+
+describe("SSH_HOST_RE", () => {
+  // ssh and the backend's ssh_host check both take an underscore anywhere in a
+  // label, so an alias such as `Host my_host` must save from the form.
+  it("accepts SSH config aliases and host names with underscores", () => {
+    for (const host of ["my_host", "_box", "box_", "host_1.example.com", "a._b_.c"]) {
+      assert.ok(SSH_HOST_RE.test(host), host);
+    }
+  });
+
+  it("accepts the hosts HOSTNAME_RE accepts", () => {
+    for (const host of ["myhost.corp.example.com", "clouddesk", "dev-box", "a", "a.b", "10.0.0.1"]) {
+      assert.ok(HOSTNAME_RE.test(host), host);
+      assert.ok(SSH_HOST_RE.test(host), host);
+    }
+  });
+
+  // A colon, a space or `;` is outside the backend's ssh_host character set; a
+  // hyphen at a label edge, an empty label and user@host stay refused as before.
+  it("still refuses what an underscore does not make valid", () => {
+    for (const host of [
+      "host:2222", "::1", "my host", "-_box", "_-.example.com", "user@host", "my_host;id", "a__b..c",
+      "-oProxyCommand=bad", "host$(cmd).com", "host`cmd`.com", "host|pipe.com", "host-.example.com",
+    ]) {
+      assert.ok(!SSH_HOST_RE.test(host), host);
+    }
   });
 });
 
