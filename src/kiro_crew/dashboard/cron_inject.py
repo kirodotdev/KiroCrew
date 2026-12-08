@@ -13,8 +13,10 @@ import math
 import time
 import uuid
 from collections.abc import Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.chat_attachments import same_text_modulo_images
 from kiro_crew.dashboard.chat_persistence import (
     _restore_dismissed_source_links,
     _validate_turn_timeout_secs,
@@ -36,6 +38,7 @@ from kiro_crew.dashboard.state import (
 )
 from kiro_crew.dashboard.tab_marks import seed_tab_marks
 from kiro_crew.history import append_rows_if_absent_off_loop, latest_transcript_ts
+from kiro_crew.history_files import transcript_stem
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 
@@ -922,6 +925,31 @@ def inject_cron_result_to_dashboard(
     # under a single ``atomic_appends`` hold -- see the flush for why.
     durable_rows: list[tuple[str, str, str, str | None]] = []
     durable_meta: list[dict[str, Any] | None] = []
+    # Where the transcript these rows go to stores its pictures. Derived from the
+    # name alone: this runs on the event loop, so it touches no file.
+    sessions_dir = getattr(state.conversation_log, "_dir", None)
+    durable_stem = transcript_stem(session_key or f"cron:{job.id}")
+
+    def _shown(msg: dict[str, Any], role: str, content: str) -> bool:
+        """Whether *msg* already is the row *role*/*content*.
+
+        A saved row's pictures name the transcript's stored copy (the slot save
+        writes it back into the live row, and a tab hydrated from disk reads it),
+        while a re-surfaced ``job.last_result`` names the path the run wrote. So
+        two rows that differ only there are one row
+        (:func:`~kiro_crew.chat_attachments.same_text_modulo_images`).
+        """
+        existing = msg.get("content")
+        if existing == content:
+            return True
+        return (
+            msg.get("role") == role
+            and isinstance(existing, str)
+            and isinstance(sessions_dir, Path)
+            and same_text_modulo_images(
+                existing, content, sessions_dir=sessions_dir, stem=durable_stem
+            )
+        )
 
     def _reflect(role: str, content: str, cls: str, meta: dict[str, Any] | None = None) -> None:
         """Put one row in the live slot and queue it for the durable write.
@@ -929,7 +957,7 @@ def inject_cron_result_to_dashboard(
         ``meta`` rides the append itself, so the live broadcast carries it too,
         and the durable copy, so a restart before the slot save keeps it.
         """
-        if any(msg.get("content") == content for msg in slot.messages):
+        if any(_shown(msg, role, content) for msg in slot.messages):
             return
         # The durable copy must carry the SAME ``meta.mid`` the window copy is
         # minted (read off the append's return via ``row_mid``): an id-less
