@@ -924,7 +924,7 @@ async def _handle_resume_choice(
         for k in list(_resume_locks):
             if evicted >= _RESUME_LOCKS_EVICTED_PER_PASS:
                 break
-            if not _resume_locks[k].locked():
+            if _resume_locks[k].idle():
                 _resume_locks.pop(k, None)
                 evicted += 1
 

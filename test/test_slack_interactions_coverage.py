@@ -14,6 +14,7 @@ writes land in the per-test ``KIROCREW_HOME`` that ``conftest.py`` pins.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -1428,6 +1429,28 @@ class TestResumeChoice:
         assert _audit_ops(audit, "slack.session_resume") == []
 
     @pytest.mark.asyncio
+    async def test_eviction_keeps_a_lock_just_handed_to_a_waiter(
+        self, resume_orch: MagicMock, audit: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        busy = ix.LoopBoundLock()
+        await busy.acquire()
+
+        async def _waiter() -> None:
+            async with busy:
+                await asyncio.sleep(0)
+
+        task = asyncio.create_task(_waiter())
+        await asyncio.sleep(0)  # queued on the held lock
+        locks = {"busy": busy, **{f"idle-{i}": ix.LoopBoundLock() for i in range(1000)}}
+        monkeypatch.setattr(ix, "_resume_locks", locks)
+        busy.release()  # handed to the waiter, which has not resumed yet
+        await ix._handle_resume_choice(
+            _payload(), _choice(key="other"), "C1", "m1", "U1", mode="carrier"
+        )
+        await task
+        assert ix._resume_locks.get("busy") is busy
+
+    @pytest.mark.asyncio
     async def test_non_owner_rejected(
         self, resume_orch: MagicMock, monkeypatch: pytest.MonkeyPatch, sel_log: MagicMock
     ) -> None:
@@ -1588,10 +1611,8 @@ class TestResumeChoice:
 
     @pytest.mark.asyncio
     async def test_evicts_unlocked_locks_when_map_grows(self, resume_orch: MagicMock) -> None:
-        import asyncio as _asyncio
-
         for i in range(1100):
-            ix._resume_locks[f"stale{i}"] = _asyncio.Lock()
+            ix._resume_locks[f"stale{i}"] = ix.LoopBoundLock()
         await ix._handle_resume_choice(_payload(), _choice(), "C1", "m1", "U1", mode="dm")
         # 200 evicted, plus this call's own key added.
         assert len(ix._resume_locks) == 901

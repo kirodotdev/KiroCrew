@@ -209,6 +209,23 @@ async def test_loop_bound_lock_acquire_release_locked_surface() -> None:
     assert lock.locked() is False
 
 
+@pytest.mark.asyncio
+async def test_loop_bound_lock_idle_is_false_while_held_or_waited_on() -> None:
+    """idle() is stricter than not locked(): a handed-over lock is still in use."""
+    lock = LoopBoundLock()
+    assert lock.idle() is True  # never bound
+    await lock.acquire()
+    assert lock.idle() is False  # held
+    waiter = asyncio.ensure_future(lock.acquire())
+    await asyncio.sleep(0)  # the waiter queues behind the holder
+    lock.release()  # hands the lock to the waiter, which has not resumed
+    assert lock.locked() is False
+    assert lock.idle() is False  # waiter still queued
+    await waiter
+    lock.release()
+    assert lock.idle() is True
+
+
 def test_loop_bound_lock_locked_outside_a_loop_reports_any_holder() -> None:
     """Sync status probes work outside any loop, and see a held lock."""
     lock = LoopBoundLock()
