@@ -2246,7 +2246,10 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   into something that is not a document (an unterminated key block masks to the
   end of the text): with nothing to pair against, the page's placeholders would
   replace the stored values. A marked save to a record that is no longer a
-  `canvas` is written as sent, as the scope pin says.
+  `canvas` is written as sent, as the scope pin says. A write that changes only
+  the kind rotates the content token (`ArtifactStore.update`), so a masked save
+  made against the old kind answers 409 instead of writing its placeholders over
+  the stored values (`TestMergeScope`).
 
   The page keeps the text it typed: a save's reply is masked, but the page never
   takes it over its own copy. A credential typed into the canvas therefore stays

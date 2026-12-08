@@ -744,6 +744,21 @@ class TestMergeScope:
         assert resp.status == 200
         assert isolated_store.get("board").content == save
 
+    @pytest.mark.asyncio
+    async def test_a_kind_only_change_makes_an_outstanding_masked_save_stale(
+        self, isolated_store, patch_restricted
+    ) -> None:
+        save, token = self._masked_save(isolated_store, kind="canvas")
+        isolated_store.update("board", kind="json", snapshot=False)
+        resp = await api_artifact_update(
+            _request(
+                body={"content": save, "expected_token": token, "placeholders_token": token},
+                match={"slug": "board"},
+            )
+        )
+        assert resp.status == 409
+        assert ONE in isolated_store.get("board").content
+
 
 class TestPastedThenEditedNote:
     """A note whose words were replaced never keeps another note's credential."""

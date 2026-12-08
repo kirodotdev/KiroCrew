@@ -550,6 +550,10 @@ def update(
             new_kind = _validate_kind(kind)
             kind_changed = new_kind != art.kind
             art.kind = new_kind
+            if kind_changed and content is None:
+                # A save made against the old kind (a masked canvas autosave) must not
+                # land on the new one: a kind-only change rotates the token so it 409s.
+                art.content_token = self._rotate_content_token_locked(slug)
             # An explicit kind stops re-detection from content on later saves.
             art.kind_auto = False
         if webapp_metadata is not None:
