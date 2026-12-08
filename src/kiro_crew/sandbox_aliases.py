@@ -187,10 +187,23 @@ def _hardlink_refused_leaves() -> frozenset[str]:
     return _CREW_HARDLINK_REFUSED_LEAVES | frozenset(_app_declared_leaves()) | _declared_dir_files()
 
 
+#: Per masked home and declared directory: the most entries :func:`_declared_dir_files`
+#: reads, and the most regular files it keeps. Each kept file with a second link starts an
+#: alias walk of every masked home on each spawn, and an absent legacy home is one the agent
+#: can create and fill, so without a bound a planted directory stalls every later spawn.
+#: A built-in keeps a handful of files in its declared directory.
+#: shortcut: files past the bound in one directory are not judged for a second hard link;
+#: raise the bound when an app keeps more files than this in a declared directory.
+_DECLARED_DIR_SCAN_MAX_ENTRIES = 256
+_DECLARED_DIR_MAX_FILES = 32
+
+
 def _declared_dir_files() -> frozenset[str]:
     """Each regular file directly inside a declared mask directory, under any masked home.
 
     Read per call, so a file the app wrote since the last spawn is judged by the next one.
+    Bounded per home and directory (:data:`_DECLARED_DIR_MAX_FILES`), so a directory the
+    agent planted in a home it created adds a fixed amount of work to each spawn.
     shortcut: one level deep, which is every layout a built-in uses; walk deeper when an app
     nests files in a declared directory.
     """
@@ -198,18 +211,23 @@ def _declared_dir_files() -> frozenset[str]:
     dir_leaves = credential_masks.declared_crew_dir_leaves()
     for root in _masked_crew_home_roots():
         for leaf in dir_leaves:
-            base = os.path.join(root, leaf)
+            kept = 0
             try:
-                names = os.listdir(base)
+                with os.scandir(os.path.join(root, leaf)) as entries:
+                    for scanned, entry in enumerate(entries, start=1):
+                        if scanned > _DECLARED_DIR_SCAN_MAX_ENTRIES:
+                            break
+                        try:
+                            if not entry.is_file(follow_symlinks=False):
+                                continue
+                        except OSError:
+                            continue
+                        found.add(f"{leaf}/{entry.name}")
+                        kept += 1
+                        if kept >= _DECLARED_DIR_MAX_FILES:
+                            break
             except OSError:
                 continue
-            for name in names:
-                try:
-                    info = os.lstat(os.path.join(base, name))
-                except OSError:
-                    continue
-                if stat.S_ISREG(info.st_mode):
-                    found.add(f"{leaf}/{name}")
     return frozenset(found)
 
 

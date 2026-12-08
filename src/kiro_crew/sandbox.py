@@ -267,6 +267,8 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _CREW_ALIAS_CHAIN_DEGRADE_LEAVES,
         _CREW_ALIAS_TOLERATED_LEAVES,
         _CREW_HARDLINK_REFUSED_LEAVES,
+        _DECLARED_DIR_MAX_FILES,
+        _DECLARED_DIR_SCAN_MAX_ENTRIES,
         _AliasMask,
         _app_data_dir_settled,
         _app_declared_leaves,

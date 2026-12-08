@@ -142,6 +142,21 @@ class TestAMaskedCredentialLeafRefusesASecondHardLink:
         assert "apps/md-notebook/data/state/pat" in files
         assert not {f for f in files if f.endswith(("/nested", "/pointer"))}
 
+    def test_a_planted_declared_directory_adds_a_bounded_number_of_files(self, crew_home):
+        """Files planted in a declared directory cannot grow the set without bound.
+
+        Each file in the set with a second link starts an alias walk of every masked home on
+        each spawn, so an unbounded count would let the agent stall every later spawn.
+        """
+        store = crew_home / "apps/md-notebook/data/state"
+        store.mkdir(parents=True)
+        for n in range(sandbox_aliases._DECLARED_DIR_SCAN_MAX_ENTRIES + 50):
+            (store / f"planted-{n:04d}").write_bytes(b"x")
+
+        files = sandbox_aliases._declared_dir_files()
+
+        assert len(files) <= sandbox_aliases._DECLARED_DIR_MAX_FILES
+
     @pytest.mark.parametrize("leaf", sorted(sandbox._CREW_HARDLINK_REFUSED_LEAVES))
     def test_one_link_is_accepted(self, crew_home, leaf):
         """The ordinary case must not refuse, or the rule is a blanket outage."""
