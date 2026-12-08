@@ -5989,7 +5989,10 @@ Its rules are in [subagent](subagent.md), *Isolated runs: a worktree of their ow
 
 **A worker reports back on its own** (`dashboard/mate_thread_wakes.py`), so the
 conductor dispatches and ends its turn. Every top-level turn end calls
-`note_turn_end`. When the slot's `_created_by` names a live Bot thread and
+`note_turn_end`, a structured monitor's wake turn included: it runs at
+`_prompt_depth` 1 to stay inside the watch's one budgeted turn, but it is the
+outermost frame on its slot (`_TurnExit.monitor_wake`). When the slot's
+`_created_by` names a live Bot thread and
 this process witnessed the link (`_lineage_minted`, or `_reports_to_creator`
 stamped by `session_send`), the thread is woken with ONE hidden turn
 (`mate_welcome.dispatch_hidden_turn`, `human_seen=False`) built by

@@ -130,6 +130,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     state = turn.state
     turn_exit = turn.turn_exit
     turn_exit.depth = _prompt_depth
+    turn_exit.monitor_wake = turn.monitor_completion is not None
     # Who caused this turn, for the session ledger. Bound COMPLETELY here, before
     # anything that can fail: ``_queue_recovery`` stamps this value, and the
     # handlers that call it also serve failures raised during pre-turn setup --
