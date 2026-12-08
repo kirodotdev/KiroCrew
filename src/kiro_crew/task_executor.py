@@ -21,8 +21,6 @@ from kiro_crew.agent_sdk import CONTEXT_EVENT_COMPACTION
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
     STOP_CLASS_CANCELLED,
     STOP_CLASS_FAILED,
-    STOP_CLASS_RECOVERING,
-    STOP_CLASS_STALLED,
     STOP_RECOVERY_MAX_RETRIES,
     RefusalHopText,
     classify_stop_reason,
@@ -68,7 +66,6 @@ from kiro_crew.messaging.dispatch import (
 )
 from kiro_crew.messaging.driver import strip_steering_markers
 from kiro_crew.messaging.link import telemetry_channel_of
-from kiro_crew.messaging.renderer import split_options_trailer
 from kiro_crew.parent_turns import note_turn_landed
 from kiro_crew.platform import redact_log_via_context
 from kiro_crew.providers.base import (
@@ -103,6 +100,14 @@ from kiro_crew.task_models import (
 from kiro_crew.task_planner import group_parallel_tasks
 from kiro_crew.task_status_file import fail_on_declared_failure
 from kiro_crew.task_test_program import _test_command_start_problem, windows_batch_argv
+from kiro_crew.task_turn_outcome import (  # noqa: F401 - re-exported
+    _ANSWER_HINT,
+    _ContextOverflow,
+    _pause_on_options,
+    _recovery_delay,
+    _reset_session_quietly,
+    _TurnNotCompleted,
+)
 from kiro_crew.task_unattended import (
     HEADLESS_DENY_REASON,
     HEADLESS_RUNG,
@@ -116,44 +121,6 @@ if TYPE_CHECKING:
     from kiro_crew.taskq.adapters.runner import Admitted
 
 _MID_STREAM_COMPACT_PCT = 90.0
-
-
-class _ContextOverflow(Exception):
-    """Raised when context usage exceeds threshold mid-stream."""
-
-
-class _TurnNotCompleted(Exception):
-    """The stream ended on a non-success stop reason (stall, cancel, error).
-
-    The task runner consumes the same ACP completions as the main chat and
-    the sub-agent run, so it maps them through the same classifier
-    (``classify_stop_reason``). Raised INSIDE the attempt's try, and handled by
-    its own branch in :func:`execute_task`: a ``stalled`` / ``recovering``
-    class re-runs the turn after the recovery ladder's L3 delay (the row is
-    ``recovering`` meanwhile), a ``cancelled`` or non-retryable ``failed``
-    class ends the step FAILED with its partial preserved, and a retryable
-    ``error:`` class goes through the existing bounded retry ladder.
-    """
-
-    def __init__(
-        self, stop_class: str, stop_reason: str, *, partial: bool, retryable: bool = False
-    ) -> None:
-        self.stop_class = stop_class
-        self.stop_reason = stop_reason
-        self.partial = partial
-        self.retryable = retryable
-        note = " — partial output preserved in the task result" if partial else ""
-        super().__init__(f"turn ended {stop_class} (stop_reason={stop_reason!r}){note}")
-
-    @property
-    def recoverable(self) -> bool:
-        return self.stop_class in (STOP_CLASS_STALLED, STOP_CLASS_RECOVERING)
-
-
-async def _recovery_delay(secs: float) -> None:
-    """Module seam for the ladder's wait between a stalled turn and its re-run."""
-    if secs > 0:
-        await asyncio.sleep(secs)
 
 
 if TYPE_CHECKING:
@@ -174,19 +141,6 @@ def _step_mcp_problems(provider: object) -> str:
         if problems and never_reported
         else problems or never_reported
     )
-
-
-async def _reset_session_quietly(sessions: "SessionManager", session_key: str) -> None:
-    """Reset the ACP session for the next turn; a reset that fails is not fatal.
-
-    Every re-prompt of a session whose previous turn did not finish goes through
-    one, because a StreamReader another coroutine is still waiting on answers
-    ``readuntil() called while another coroutine is already waiting``.
-    """
-    try:
-        await sessions.reset(session_key)
-    except Exception:
-        logger.debug("Session reset before a re-run failed", exc_info=True)
 
 
 async def _end_stalled_step(
@@ -339,36 +293,6 @@ async def _check_error_loop(
             run=run,
         )
     return False
-
-
-_ANSWER_HINT = "Edit this step with your answer, then Resume."
-
-
-async def _pause_on_options(run: Project, task: Task, on_notify: Callable) -> bool:
-    """Pause *run* when *task*'s reply ends with an ``[OPTIONS: ...]`` ask.
-
-    No one reads a step's turn live, so a step that ends by asking the user to
-    choose has not finished. Like a denied approval, it goes back to PENDING and
-    the run pauses, so the steps after it never start; the question is the
-    step's error, which the Task Runner page shows on the step. Read before
-    verification, so a test command never runs for a step that only asked.
-    """
-    body, choices = split_options_trailer(task.result or "")
-    if not choices:
-        return False
-    tail = body.rsplit("\n\n", 1)[-1].strip()[:240]
-    question = f"{tail} [{' | '.join(choices)}]".strip()
-    task.status = TaskStatus.PENDING
-    task.error = f"Waiting on input: {question}\n{_ANSWER_HINT}"
-    if run.status == "running":
-        run.status = "paused"
-        run.error = f"Task {task.index} is waiting on input — paused: {question}"
-    await on_notify(
-        f"Task {task.index} needs input",
-        f"{task.title}\n{question}\n{_ANSWER_HINT}",
-        run=run,
-    )
-    return True
 
 
 async def execute_single_task(

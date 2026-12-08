@@ -74,6 +74,7 @@ taskrunner.py        (orchestrator: the TaskRunner class)
 ├── task_planner.py  (LLM decomposition + task parsing + parallel grouping)
 ├── task_executor.py (task execution + retries + tests + self-review)
 ├── task_test_program.py (how the test command's program is found)
+├── task_turn_outcome.py (how a step's turn ended: overflow, stall re-run, options pause)
 └── task_reporter.py (status + notifications + progress checkpoints + resume context)
 ```
 
@@ -85,6 +86,7 @@ taskrunner.py        (orchestrator: the TaskRunner class)
 | `task_planner.py` | `decompose()`, `parse_tasks()`, `normalize_cross_group_deps()`, `group_parallel_tasks()`, `plan_to_chat_context()`, `update_plan_tasks()`, `auto_name()` | LLM spec decomposition, task parsing, dependency normalization, parallel grouping, plan-to-chat formatting |
 | `task_executor.py` | `execute_task()`, `build_task_prompt()`, `self_review()`, `run_tests()`, `check_context()` | Task execution with retry/recovery budgets, prompt building, context compaction, test running, self-review |
 | `task_test_program.py` | `_test_command_start_problem()`, `windows_batch_argv()` | The test command's pre-spawn check (the work directory; on POSIX also the program) and its Windows batch-file lookup (see Test verification) |
+| `task_turn_outcome.py` | `_ContextOverflow`, `_TurnNotCompleted`, `_recovery_delay()`, `_reset_session_quietly()`, `_ANSWER_HINT`, `_pause_on_options()` | How a step's turn ended: the two exceptions `execute_task()` handles, the stalled turn's wait and session reset before its re-run, and the pause on a reply that ends with an `[OPTIONS:]` ask; `task_executor.py` re-exports every name |
 | `task_reporter.py` | `NotifyCallback`, `notify()`, `build_status()`, `save_progress()`, `load_checkpoint()`, `build_resume_context()`, `format_completion_summary()` | Notification contract, status reporting, TASK_PROGRESS.md checkpointing, resume context |
 | `taskrunner.py` | `TaskRunner` | Orchestrator — the class, its constructor and properties; its run lifecycle, `_try_replan`, watchdog and run persistence (`_persist_runs`/`_load_runs`) are bound from the `taskrunner_parts/` owners below; delegates decomposition/execution/reporting to the helper modules |
 
