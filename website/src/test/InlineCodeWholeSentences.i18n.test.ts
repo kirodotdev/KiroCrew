@@ -16,6 +16,18 @@ import { i18next } from '../i18n/all'
 const SRC = path.resolve(__dirname, '..')
 const LANGS = ['de', 'es', 'fr', 'it', 'pt', 'ru', 'ja', 'ko', 'zh-CN', 'hi', 'bn']
 
+/** Sentences once built from catalog pieces around bold text, now one message each. */
+const BOLD_SENTENCES: Array<[string, string, string[]]> = [
+  ['pages.artifactDeployPage.authenticate_in_your_terminal', 'pages/ArtifactDeployPage.tsx', ['<b>', '</b>', '<options/>']],
+  ['pages.artifactDeployPage.enter_profile_then_save_and_verify', 'pages/ArtifactDeployPage.tsx', ['<b>', '</b>']],
+  ['pages.artifactDeployPage.confirm_gate_audit_detail', 'pages/ArtifactDeployPage.tsx', ['<b>', '</b>']],
+  ['pages.artifactDetailPage.forked_from_owner', 'pages/ArtifactDetailPage.tsx', ['<owner/>']],
+  ['pages.artifactDetailPage.heads_up_regenerated_by_cron', 'pages/ArtifactDetailPageBody.tsx', ['<strong>', '</strong>']],
+  ['pages.artifactDetailPage.tip_select_text_or_comments_panel', 'pages/ArtifactDetailPageBody.tsx', ['<strong>', '</strong>']],
+  ['pages.artifactDetailPage.tip_comments_panel_or_agent_chat', 'pages/ArtifactDetailPageBody.tsx', ['<strong>', '</strong>']],
+  ['pages.projectDetailPage.approval_required_task_waiting', 'pages/ProjectDetailPage.tsx', ['<strong>', '</strong>', '<title/>', '{{index}}']],
+]
+
 /** Each new message, its source file, and the elements it must carry. */
 const MESSAGES: Array<[string, string, string[]]> = [
   ['components.mcpCustomServerModal.paste_config_hint', 'components/McpCustomServerModal.tsx', ['<servers/>', '<map/>', '<command/>', '<args/>', '<env/>', '<url/>', '<headers/>']],
@@ -38,6 +50,7 @@ const MESSAGES: Array<[string, string, string[]]> = [
   ['pages.settings.teamsPanel.public_host_required_detail', 'pages/settings/TeamsPanel.tsx', ['<strong>', '</strong>', '<localhost/>', '<host/>']],
   ['pages.settings.teamsPanel.side_load_app_with_bot_id', 'pages/settings/TeamsPanel.tsx', ['<field/>']],
   ['pages.settings.instancesPanel.only_needed_if_installed_non_standard', 'pages/settings/InstanceFormFields.tsx', ['<bin/>', '<cmd/>', '<path/>', '<tilde/>']],
+  ...BOLD_SENTENCES,
 ]
 
 /** Sentences once rendered as two catalog pieces joined by an English space, now one message. */
@@ -83,6 +96,36 @@ describe('sentences around inline code are whole messages', () => {
       }
     }
     expect(t('ja', 'pages.settings.instancesPanel.only_needed_if_installed_non_standard')).toContain('<cmd/> を実行してください（通常は <path/>）。')
+    for (const [key] of BOLD_SENTENCES) {
+      for (const lng of ['ja', 'zh-CN']) {
+        expect(t(lng, key), `${lng} ${key}`).not.toMatch(/[。）：]\s|<\/(b|strong)>\s[^\x00-\x7F]|[^\x00-\x7F]\s<(b|strong)>/)
+      }
+    }
+  })
+
+  it('keeps the English of each sentence once built around bold text', () => {
+    expect(t('en', 'pages.artifactDeployPage.enter_profile_then_save_and_verify')).toBe(
+      '<b>2. Enter the profile name + region below</b> and click <b>Save</b>, then <b>Verify access</b>.',
+    )
+    expect(t('en', 'pages.artifactDetailPage.forked_from_owner')).toBe("Forked from <owner/>'s artifact")
+    expect(t('en', 'pages.artifactDetailPage.tip_comments_panel_or_agent_chat')).toBe(
+      'Tip: use the <strong>Comments</strong> panel to comment, or <strong>Agent chat</strong> to chat with the agent.',
+    )
+  })
+
+  it('leaves none of the bold-text sentence pieces in their files', () => {
+    for (const [piece, file] of [
+      ['pages.artifactDeployPage.and_click', 'pages/ArtifactDeployPage.tsx'],
+      ['pages.artifactDeployPage.takes_a_site_down_fast_url_404_reversible', 'pages/ArtifactDeployPage.tsx'],
+      ['pages.artifactDeployPage.in_your_terminal_kirocrew_never_sees_your_keys_p', 'pages/ArtifactDeployPage.tsx'],
+      ['pages.artifactDetailPage.s_artifact', 'pages/ArtifactDetailPage.tsx'],
+      ["pages.artifactDetailPage.heads_up'", 'pages/ArtifactDetailPageBody.tsx'],
+      ['pages.artifactDetailPage.panel_to_add_one', 'pages/ArtifactDetailPageBody.tsx'],
+      ['pages.artifactDetailPage.to_chat_with_the_agent', 'pages/ArtifactDetailPageBody.tsx'],
+      ['pages.projectDetailPage.approval_required\'', 'pages/ProjectDetailPage.tsx'],
+    ]) {
+      expect(fs.readFileSync(path.join(SRC, file), 'utf8'), `${file} ${piece}`).not.toContain(piece)
+    }
   })
 
   it('renders each joined sentence through one translator call in its file', () => {
