@@ -107,6 +107,81 @@ def test_windows_examples_use_windows_separators() -> None:
     assert not offenders, "Windows examples must use \\.kiro\\crew:\n  " + "\n  ".join(offenders)
 
 
+# ── No ``${NAME:-default}`` in a path position ───────────────────────────────
+# kirocrew-prepare-pr states the rule ("Never put a `${VAR:-default}` in a path
+# position") and references/rationale.md gives the reason: the agent safety
+# filter resolves ``$HOME`` but cannot evaluate a ``:-`` default, so it refuses
+# the whole call and ends the turn before the script runs. Every skill that
+# hands an agent a command is held to that rule, not only the one stating it.
+DEFAULT_EXPANSION_IN_PATH = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*:-[^}]*\}/")
+
+# Shrink-only: the markdown lines that break the rule on main today, keyed on
+# (repo-relative file, the expansion as written). Fixing one means deleting its
+# row; a new one fails the test below.
+DEFAULT_EXPANSION_BASELINE = frozenset(
+    {
+        ("skills/gateway-restart/SKILL.md", "${KIROCREW_HOME:-$HOME/.kiro/crew}/"),
+        (
+            "src/kiro_crew/builtin_skills/ios-simulator-preview/SKILL.md",
+            "${KIROCREW_HOME:-$HOME/.kiro/crew}/",
+        ),
+        (
+            "src/kiro_crew/builtin_skills/web-verify/SKILL.md",
+            "${KIROCREW_HOME:-$HOME/.kiro/crew}/",
+        ),
+    }
+)
+
+
+def _skill_markdown() -> list[Path]:
+    """Every skill markdown file a product install ships, plus top-level skills/."""
+    files = [p for p in _skill_files() if p.suffix == ".md"]
+    deploy = REPO_ROOT / "src" / "kiro_crew" / "deploy" / "skills"
+    files += sorted(p for p in deploy.rglob("*.md") if p.is_file())
+    return files
+
+
+def _default_expansions_in_paths(files: list[Path]) -> set[tuple[str, str]]:
+    found: set[tuple[str, str]] = set()
+    for path in files:
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        for match in DEFAULT_EXPANSION_IN_PATH.finditer(path.read_text(encoding="utf-8")):
+            found.add((rel, match.group(0)))
+    return found
+
+
+def test_no_skill_puts_a_default_expansion_in_a_path() -> None:
+    files = _skill_markdown()
+    assert any("deploy/skills" in p.as_posix() for p in files), "deploy skills not scanned"
+    found = _default_expansions_in_paths(files)
+    new = sorted(found - DEFAULT_EXPANSION_BASELINE)
+    fixed = sorted(DEFAULT_EXPANSION_BASELINE - found)
+    assert not new, (
+        "A skill puts a ${NAME:-default} expansion in a path. The agent safety "
+        "filter cannot evaluate the default and refuses the call. Resolve the "
+        "path first (echo it in its own command) and write the absolute path:\n  "
+        + "\n  ".join(f"{f}: {e}" for f, e in new)
+    )
+    assert not fixed, (
+        "These baseline rows no longer occur; delete them from "
+        "DEFAULT_EXPANSION_BASELINE:\n  " + "\n  ".join(f"{f}: {e}" for f, e in fixed)
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "flagged"),
+    [
+        ('SKILL_DIR="${KIROCREW_HOME:-$HOME/.kiro/crew}/skills/x"', True),
+        ("python3 ${TOOLS:-/opt/t}/run.py", True),
+        ("Never put a `${VAR:-default}` in a path position", False),
+        ('SKILL_DIR="$HOME/.kiro/crew/skills/x"', False),
+        ("cd ${DIR}/sub", False),
+    ],
+)
+def test_default_expansion_pattern(text: str, flagged: bool) -> None:
+    assert bool(DEFAULT_EXPANSION_IN_PATH.search(text)) is flagged
+
+
 def test_migration_exemption_is_narrow() -> None:
     """The exemption must not become a loophole for real instruction paths."""
     # An instruction line is still caught...
@@ -191,6 +266,5 @@ def test_shipped_user_docs_do_not_name_the_legacy_home() -> None:
 
     assert not offenders, (
         f"Shipped user docs must state the current data home ({CURRENT_HOME_POSIX}). "
-        "If a line documents the migration, say so explicitly:\n  "
-        + "\n  ".join(offenders)
+        "If a line documents the migration, say so explicitly:\n  " + "\n  ".join(offenders)
     )
