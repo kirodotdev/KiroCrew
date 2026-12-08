@@ -476,7 +476,7 @@ const LEGACY: readonly Legacy[] = [
   },
   { re: /^ℹ\uFE0F? Kiro Agent did not reply to the workflow in this chat\.$/u, token: 'workflow_no_reply' }, // emoji-ok: the gateway's workflow no-reply notice
   {
-    re: /^ℹ\uFE0F? The model returned an internal status instead of an answer, and the automatic continuation is unavailable or already spent\. Send your request again to get the answer\.$/u, // emoji-ok: the gateway's own notice text this legacy pattern matches
+    re: /^\u2139\uFE0F? The model returned an internal status instead of an answer, and the automatic continuation is unavailable or already spent\. Send your request again to get the answer\.$/u,
     token: 'provider_budget_artifact_give_up',
   },
   {
