@@ -12598,7 +12598,13 @@
       "delete_history_session_jobs_many": "As tarefas agendadas {{jobs}} enviam os resultados para este chat. Ao excluir o chat, as tarefas vão para a página Agendamentos, onde continuam rodando sem chat.",
       "delete_history_session_jobs_other": "As tarefas agendadas {{jobs}} enviam os resultados para este chat. Ao excluir o chat, as tarefas vão para a página Agendamentos, onde continuam rodando sem chat.",
       "recently_closed": "Fechadas recentemente",
-      "no_recently_closed": "Nenhuma sessão fechada recentemente"
+      "no_recently_closed": "Nenhuma sessão fechada recentemente",
+      "search_in_folder": "Pesquisar nesta pasta",
+      "search_scope_chip": "Pasta: {{folder}}",
+      "clear_search_scope": "Pesquisar em todas as pastas em vez de {{folder}}",
+      "search_in_folder_placeholder": "Pesquisar em {{folder}}…",
+      "no_sessions_in_folder_match": "Nenhuma sessão em {{folder}} corresponde",
+      "search_scan_cut_short_folder": "Pesquisadas as {{searched}} sessões mais recentes de {{total}} em {{folder}}; as sessões mais antigas ali não foram pesquisadas."
     },
     "connectionsPage": {
       "action_failed": "Falha na ação: {{error}}",

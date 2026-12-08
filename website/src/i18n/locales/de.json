@@ -12282,7 +12282,13 @@
       "delete_history_session_jobs_one": "Der geplante Job {{jobs}} liefert seine Ergebnisse in diesen Chat. Wird der Chat gelöscht, wandert der Job auf die Seite „Zeitplan“ und läuft dort ohne Chat weiter.",
       "delete_history_session_jobs_other": "Die geplanten Jobs {{jobs}} liefern ihre Ergebnisse in diesen Chat. Wird der Chat gelöscht, wandern die Jobs auf die Seite „Zeitplan“ und laufen dort ohne Chat weiter.",
       "recently_closed": "Kürzlich geschlossen",
-      "no_recently_closed": "Keine kürzlich geschlossenen Sitzungen"
+      "no_recently_closed": "Keine kürzlich geschlossenen Sitzungen",
+      "search_in_folder": "In diesem Ordner suchen",
+      "search_scope_chip": "Ordner: {{folder}}",
+      "clear_search_scope": "In allen Ordnern statt nur in {{folder}} suchen",
+      "search_in_folder_placeholder": "In {{folder}} suchen…",
+      "no_sessions_in_folder_match": "Keine Sitzungen in {{folder}} passen",
+      "search_scan_cut_short_folder": "Die {{searched}} neuesten von {{total}} Sitzungen in {{folder}} wurden durchsucht; ältere Sitzungen dort wurden nicht durchsucht."
     },
     "connectionsPage": {
       "action_failed": "Aktion fehlgeschlagen: {{error}}",

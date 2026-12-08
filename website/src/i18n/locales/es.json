@@ -12598,7 +12598,13 @@
       "delete_history_session_jobs_many": "Las tareas programadas {{jobs}} envían sus resultados a este chat. Al eliminar el chat, las tareas pasan a la página Programación, donde siguen ejecutándose sin chat.",
       "delete_history_session_jobs_other": "Las tareas programadas {{jobs}} envían sus resultados a este chat. Al eliminar el chat, las tareas pasan a la página Programación, donde siguen ejecutándose sin chat.",
       "recently_closed": "Cerradas recientemente",
-      "no_recently_closed": "No hay sesiones cerradas recientemente"
+      "no_recently_closed": "No hay sesiones cerradas recientemente",
+      "search_in_folder": "Buscar en esta carpeta",
+      "search_scope_chip": "Carpeta: {{folder}}",
+      "clear_search_scope": "Buscar en todas las carpetas en lugar de {{folder}}",
+      "search_in_folder_placeholder": "Buscar en {{folder}}…",
+      "no_sessions_in_folder_match": "Ninguna sesión de {{folder}} coincide",
+      "search_scan_cut_short_folder": "Se buscó en las {{searched}} sesiones más recientes de {{total}} en {{folder}}; las sesiones más antiguas de esa carpeta no se buscaron."
     },
     "connectionsPage": {
       "action_failed": "La acción falló: {{error}}",

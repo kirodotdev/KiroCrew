@@ -12598,7 +12598,13 @@
       "delete_history_session_jobs_many": "Les tâches planifiées {{jobs}} envoient leurs résultats dans ce chat. Supprimer le chat les déplace vers la page Planification, où elles continuent de tourner sans chat.",
       "delete_history_session_jobs_other": "Les tâches planifiées {{jobs}} envoient leurs résultats dans ce chat. Supprimer le chat les déplace vers la page Planification, où elles continuent de tourner sans chat.",
       "recently_closed": "Fermées récemment",
-      "no_recently_closed": "Aucune session fermée récemment"
+      "no_recently_closed": "Aucune session fermée récemment",
+      "search_in_folder": "Rechercher dans ce dossier",
+      "search_scope_chip": "Dossier : {{folder}}",
+      "clear_search_scope": "Rechercher dans tous les dossiers au lieu de {{folder}}",
+      "search_in_folder_placeholder": "Rechercher dans {{folder}}…",
+      "no_sessions_in_folder_match": "Aucune session correspondante dans {{folder}}",
+      "search_scan_cut_short_folder": "Recherche effectuée dans les {{searched}} sessions les plus récentes sur {{total}} dans {{folder}} ; les sessions plus anciennes de ce dossier n’ont pas été recherchées."
     },
     "connectionsPage": {
       "action_failed": "Échec de l’action : {{error}}",

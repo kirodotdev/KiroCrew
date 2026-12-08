@@ -12282,7 +12282,13 @@
       "delete_history_session_jobs_one": "शेड्यूल किया गया जॉब {{jobs}} अपने नतीजे इस चैट में भेजता है। चैट हटाने पर जॉब शेड्यूल पेज पर चला जाता है और बिना चैट के चलता रहता है।",
       "delete_history_session_jobs_other": "शेड्यूल किए गए जॉब {{jobs}} अपने नतीजे इस चैट में भेजते हैं। चैट हटाने पर ये जॉब शेड्यूल पेज पर चले जाते हैं और बिना चैट के चलते रहते हैं।",
       "recently_closed": "हाल ही में बंद किए गए",
-      "no_recently_closed": "हाल ही में बंद किया गया कोई सत्र नहीं"
+      "no_recently_closed": "हाल ही में बंद किया गया कोई सत्र नहीं",
+      "search_in_folder": "इस फ़ोल्डर में खोजें",
+      "search_scope_chip": "फ़ोल्डर: {{folder}}",
+      "clear_search_scope": "केवल {{folder}} के बजाय सभी फ़ोल्डर में खोजें",
+      "search_in_folder_placeholder": "{{folder}} में खोजें…",
+      "no_sessions_in_folder_match": "{{folder}} में कोई सत्र मेल नहीं खाता",
+      "search_scan_cut_short_folder": "{{folder}} के {{total}} सत्रों में से सबसे हाल के {{searched}} खोजे गए; वहाँ के पुराने सत्र नहीं खोजे गए।"
     },
     "connectionsPage": {
       "action_failed": "कार्रवाई विफल: {{error}}",
