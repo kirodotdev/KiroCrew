@@ -1253,6 +1253,88 @@ def _hook_tool_matches(matcher: str, tool_name: str) -> bool:
     return any(_tool_matches(alt, tool_name) for alt in _hook_matcher_alternatives(matcher))
 
 
+#: Bounds for a regex tool matcher (``matcher_mode == "regex"`` on a PreToolUse /
+#: PostToolUse hook). The pattern comes from a hook file in a checkout the owner
+#: turned on, so it is treated as untrusted: it is length-capped, and the match
+#: runs in a short-lived child that is killed at the deadline, the way
+#: :func:`_context_matches` bounds a message regex.
+_TOOL_REGEX_MAX_LEN = 512
+_TOOL_REGEX_MAX_NAMES = 32
+_TOOL_REGEX_NAME_MAX_LEN = 512
+_TOOL_REGEX_TIMEOUT_SECS = 2.0
+
+#: Child source: exit 0 when the pattern finds a match in any name, 1 when it
+#: finds none, 3 for an invalid pattern.
+_TOOL_REGEX_CHILD_SRC = (
+    "import json,re,sys\n"
+    "d=json.load(sys.stdin)\n"
+    "try:\n"
+    "    p=re.compile(d['p'])\n"
+    "except re.error:\n"
+    "    sys.exit(3)\n"
+    "sys.exit(0 if any(p.search(n) for n in d['n']) else 1)\n"
+)
+
+
+def _regex_tool_match_names(names: Iterable[str]) -> list[str]:
+    """The names a regex tool matcher is tried against.
+
+    A regex matcher is written against tool names, as Kiro's own engine matches it.
+    The kind names a spec matcher also meets (``@builtin``, ``@builtin/<name>``,
+    ``@<server>``, ``@mcp`` and the tool tags such as ``read``) are left out except
+    an ``@server/tool`` form, because a negative pattern such as "every tool but
+    the reads" would otherwise match a read call through its ``@builtin`` kind.
+    """
+    out: list[str] = []
+    for name in names:
+        if not isinstance(name, str) or not name:
+            continue
+        if name.startswith("@") and ("/" not in name or name.startswith("@builtin/")):
+            continue
+        out.append(name)
+    return list(dict.fromkeys(out))
+
+
+def _hook_tool_regex_matches(pattern: str, names: Iterable[str]) -> bool:
+    """Whether the regex *pattern* finds a match in one of the call's *names*.
+
+    ``re.search`` semantics, case-sensitive, as a JavaScript ``RegExp.test`` reads a
+    Kiro hook file's matcher. Fails closed (``False``, the hook does not run) when
+    the pattern is too long or invalid, the names are too many, or the match does
+    not finish in time; each of those is logged.
+    """
+    candidates = _regex_tool_match_names(names)
+    if not candidates:
+        return False
+    if len(pattern) > _TOOL_REGEX_MAX_LEN or len(candidates) > _TOOL_REGEX_MAX_NAMES:
+        logger.warning("Hook regex tool matcher skipped: pattern or name list too long")
+        return False
+    candidates = [n[:_TOOL_REGEX_NAME_MAX_LEN] for n in candidates]
+    import json as _json
+    import subprocess as _subprocess
+    import sys as _sys
+
+    try:
+        proc = _subprocess.run(  # noqa: S603 - fixed argv, own interpreter
+            [_sys.executable, "-I", "-c", _TOOL_REGEX_CHILD_SRC],
+            input=_json.dumps({"p": pattern, "n": candidates}).encode("utf-8"),
+            capture_output=True,
+            timeout=_TOOL_REGEX_TIMEOUT_SECS,
+        )
+    except _subprocess.TimeoutExpired:
+        logger.warning("Hook regex tool matcher timed out: %s", pattern[:80])
+        return False
+    except (OSError, _subprocess.SubprocessError):
+        logger.warning("Hook regex tool matcher could not run: %s", pattern[:80], exc_info=True)
+        return False
+    if proc.returncode == 0:
+        return True
+    if proc.returncode == 1:
+        return False
+    logger.warning("Hook regex tool matcher is invalid: %s", pattern[:80])
+    return False
+
+
 def _has_global_inline_flags(pattern: str) -> bool:
     """True when *pattern* starts with a global Python flag directive."""
     return _GLOBAL_INLINE_FLAGS_RE.match(pattern) is not None

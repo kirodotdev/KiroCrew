@@ -701,6 +701,17 @@ kiro-cli, or once you press **Turn on** on the project hooks notice in a chat in
 that folder. After a Turn on, editing, adding or renaming a file turns off all
 of that folder's project hooks, its agent file's included, until you press it again.
 
+In those files a tool `matcher` written as a regular expression, as kiro-cli reads
+it (`^(?!(?:read|grep)$)` for every tool but those two), runs as one: a matcher
+with regex syntax (`^ $ ( ) [ ] { } | + \`) that is not a plain tool name or glob
+is kept in regex mode instead of being dropped. It must compile, fit on one line
+and stay under 512 characters. It is evaluated against the tool's names in a
+separate process that is stopped after 2 seconds; a pattern that does not finish
+or cannot be evaluated counts as no match, and the hook does not run for that
+call. While a `PreToolUse` hook with a regex matcher is on, Crew treats it as
+covering every tool, so calls it would otherwise auto-approve ask for permission
+instead and the hook runs at that gate.
+
 ## `register_hook` is a different thing
 
 The `register_hook` MCP tool is **not** a lifecycle hook, despite the name. It

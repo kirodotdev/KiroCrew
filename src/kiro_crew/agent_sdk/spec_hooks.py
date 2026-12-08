@@ -253,7 +253,9 @@ def _matcher_ok(matcher: object) -> bool:
     Both are length-capped. The extra kinds are accepted here only: kiro-cli runs
     its spec's ``hooks`` itself and never reaches this conversion. The materialized
     spec has its own rule (``agent_materialization.kiro_hooks._kiro_cli_matcher_ok``),
-    which also takes an app bridge's ``@<app>:<server>`` name.
+    which also takes an app bridge's ``@<app>:<server>`` name. A hook document
+    (the array form, a ``.kiro/hooks/*.json`` file) may also carry a regular
+    expression: :func:`_document_matcher_ok`.
     """
     # circular import: agent imports hooks, which this module imports at load time.
     from kiro_crew.agent import _MAX_MATCHER_LEN, _hook_matcher_ok
@@ -265,6 +267,44 @@ def _matcher_ok(matcher: object) -> bool:
         and len(matcher) <= _MAX_MATCHER_LEN
         and _SPEC_MATCHER_RE.fullmatch(matcher) is not None
     )
+
+
+#: Bound on a regex tool matcher's length; the match itself is bounded at fire time
+#: (``hook_runtime.tool_identity._hook_tool_regex_matches``).
+_MAX_REGEX_MATCHER_LEN = 512
+
+#: Characters that only a regular expression uses. A document matcher with none of
+#: them that the name/glob rule refuses (``sh;rm``, ``@github/create;issue``) is a
+#: malformed name, not a regex, and stays dropped.
+_REGEX_SYNTAX = frozenset("^$()[]{}|+\\")
+
+
+def _regex_matcher_ok(matcher: object) -> bool:
+    """Whether *matcher* is a tool matcher written as a regular expression.
+
+    Kiro reads a hook document's ``matcher`` as a regex (AWS AI-DLC's guard is
+    ``^(?!(?:read|fs_read|...)$)``, "every tool but the reads"). One that uses
+    regex syntax, compiles, is a single line and is within the length cap is kept
+    and matched in regex mode; dropping it would retire a guard Kiro runs.
+    """
+    if not isinstance(matcher, str) or not matcher or len(matcher) > _MAX_REGEX_MATCHER_LEN:
+        return False
+    if any(ch in matcher for ch in "\n\r\x00") or not _REGEX_SYNTAX.intersection(matcher):
+        return False
+    try:
+        re.compile(matcher)
+    except (re.error, RecursionError, OverflowError):
+        return False
+    return True
+
+
+def _document_matcher_ok(matcher: object) -> bool:
+    """A hook document's matcher rule: :func:`_matcher_ok`, or a regex (:func:`_regex_matcher_ok`).
+
+    Only documents take a regex. The object form keeps names and globs, so a
+    matcher there that is neither still drops its hook.
+    """
+    return _matcher_ok(matcher) or _regex_matcher_ok(matcher)
 
 
 def _matcher_names_a_kas_tool(matcher: str) -> bool:
@@ -598,7 +638,14 @@ def overlong_spec_hook_commands(
 
 
 def _hook(
-    agent_id: str, event: str, index: int, entry: dict, timeout: int, max_output_size: int = 0
+    agent_id: str,
+    event: str,
+    index: int,
+    entry: dict,
+    timeout: int,
+    max_output_size: int = 0,
+    *,
+    allow_regex: bool = False,
 ) -> ScriptHook | None:
     command = entry.get("command")
     if isinstance(command, str) and len(command) > _MAX_COMMAND_LEN:
@@ -614,15 +661,18 @@ def _hook(
         _reject(agent_id, event, command, "no usable command")
         return None
     matcher = entry.get("matcher") if event in _TOOL_EVENTS else None
-    if matcher is not None and not _matcher_ok(matcher):
+    matcher_ok = _document_matcher_ok if allow_regex else _matcher_ok
+    if matcher is not None and not matcher_ok(matcher):
         # Dropped whole, as the materialized spec's merge drops it: running the
         # hook with no matcher would widen it to every tool.
         _reject(agent_id, event, command, "invalid matcher")
         return None
+    regex = isinstance(matcher, str) and bool(matcher) and not _matcher_ok(matcher)
     if (
         event in _TOOL_EVENTS
         and isinstance(matcher, str)
         and matcher
+        and not regex
         and not _matcher_names_a_kas_tool(matcher)
     ):
         # Kept, not dropped: the matcher still meets a harness tool of that name (an
@@ -641,6 +691,7 @@ def _hook(
         name=f"{agent_id} spec hook ({event} #{index + 1})",
         event=event,
         matcher=matcher if isinstance(matcher, str) else "",
+        matcher_mode="regex" if regex else "glob",
         command=command,
         timeout=timeout,
         max_output_size=max_output_size,
@@ -739,7 +790,7 @@ def _from_documents(
         )
     out: list[ScriptHook] = []
     index = -1
-    docs = normalize_spec_hooks(hooks, matcher_ok=_matcher_ok)
+    docs = normalize_spec_hooks(hooks, matcher_ok=_document_matcher_ok)
     unfired = ("PreCompact", "PostCompact", "SubagentStop")
     names = iter(with_stable_names([d for d in docs if d.get("trigger") not in unfired]))
     for doc in docs:
@@ -780,6 +831,7 @@ def _from_documents(
             index,
             {"command": command, "matcher": doc.get("matcher")},
             _normalize_hook_timeout(doc.get("timeout")),  # seconds, clamped like Hooks-page hooks
+            allow_regex=True,
         )
         if hook is not None:
             # Pure side-count: a runnable hook met at the cap goes in ``cap_overflow`` and is still

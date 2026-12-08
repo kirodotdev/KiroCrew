@@ -1471,8 +1471,11 @@ def pre_tool_hook_matchers(
         return ("*",)
     key = str(session_key or "")
     scope = scope_of(key) if key and any(is_scoped(h) for h in hooks) else ("", "")
+    # A regex matcher (``matcher_mode == "regex"``) is not a glob the projection can
+    # read, so it counts as covering every call: withholding costs a permission
+    # request, and the gate then fires the hook with its regex.
     return tuple(
-        h.matcher
+        "*" if getattr(h, "matcher_mode", "glob") == "regex" else h.matcher
         for h in hooks
         if h.enabled
         and h.event == HOOK_EVENT_PRE_TOOL_USE
