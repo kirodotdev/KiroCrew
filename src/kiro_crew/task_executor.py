@@ -1750,6 +1750,11 @@ async def check_context(session_key: str, sessions: "SessionManager") -> None:
         logger.debug("Context check failed", exc_info=True)
 
 
+def _is_review_rejection(value: Any) -> bool:
+    """A ``self_review`` verdict that rejects the step: ``{"ok": false, ...}``."""
+    return isinstance(value, dict) and value.get("ok") is False
+
+
 @trace_surfaces.rooted(trace_surfaces.TRIGGER_TASK)
 async def self_review(
     run: Project,
@@ -1829,6 +1834,9 @@ async def self_review(
             prompt,
             on_event=person_only_directive_refuser(review_key, []),
             spec_hooks=SessionSpecGate(client, review_key),
+            # Fails closed: any {"ok": false} in a prose reply is the verdict, so no
+            # quoted {"ok": true} or other JSON can outrank a real rejection.
+            prefer=_is_review_rejection,
         )
 
         # ── Per-turn usage row: self-review is a separate model turn. ──

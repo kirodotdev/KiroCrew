@@ -198,6 +198,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.llm_helpers_parts.turn_results import (  # noqa: F401
         _JSON_DECODER,
         _extract_json_of_type,
+        _first_match_of,
         _parse_llm,
         parse_llm_json,
         parse_llm_json_list,

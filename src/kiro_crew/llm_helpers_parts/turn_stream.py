@@ -870,12 +870,13 @@ async def stream_and_collect_json(
     allow_image: bool = True,
     on_event: Callable[[LLMEvent], Awaitable[None]] | None = None,
     spec_hooks: Any = None,
+    prefer: Callable[[Any], bool] | None = None,
 ) -> dict | None:
     """Stream a message and parse the response as JSON.
 
     Combines ``stream_and_collect`` with ``parse_llm_json``.
     Returns parsed dict or None on failure. *on_event* and *spec_hooks* are
-    handed to ``stream_and_collect`` unchanged.
+    handed to ``stream_and_collect`` unchanged, *prefer* to ``parse_llm_json``.
     """
     text = await stream_and_collect(
         provider,
@@ -888,4 +889,4 @@ async def stream_and_collect_json(
         on_event=on_event,
         spec_hooks=spec_hooks,
     )
-    return parse_llm_json(text)
+    return parse_llm_json(text, prefer)

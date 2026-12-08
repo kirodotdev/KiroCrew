@@ -82,14 +82,32 @@ def _extract_json_of_type(
     return fallback
 
 
-def _parse_llm(text: str, expected_type: type) -> dict | list | None:
+def _first_match_of(prefer: Callable[[Any], bool]) -> Callable[[Any], bool]:
+    """A predicate that holds only for the first value *prefer* holds for."""
+    matched: list[bool] = []
+
+    def first(value: Any) -> bool:
+        if matched or not prefer(value):
+            return False
+        matched.append(True)
+        return True
+
+    return first
+
+
+def _parse_llm(
+    text: str, expected_type: type, prefer: Callable[[Any], bool] | None = None
+) -> dict | list | None:
     """Parse JSON from LLM output, tolerating fences and surrounding prose.
 
     Background turns (e.g. memory consolidation) run on a shared lite session,
     which on the Claude Code backend is not persona-scoped like kiro's no-tools
     lite agent, so the model may wrap the JSON in prose. When a strict parse
     fails, extract the first top-level value of the type so consolidation does
-    not silently no-op.
+    not silently no-op. With *prefer*, the prose scan returns a value of the
+    shape the caller asked for (see ``_extract_json_of_type``), not a value the
+    reply only quotes before it: the first such value when they differ, and the
+    first value of the type when there is none.
     """
     text = text.strip()
     if not text:
@@ -102,7 +120,9 @@ def _parse_llm(text: str, expected_type: type) -> dict | list | None:
             return data  # type: ignore[return-value]
         return None
     except json.JSONDecodeError:
-        result = _extract_json_of_type(text, expected_type)
+        result = _extract_json_of_type(text, expected_type, prefer)
+        if result is None and prefer is not None:
+            result = _extract_json_of_type(text, expected_type, _first_match_of(prefer))
         if result is None:
             # The reply can quote the user's chat or a secret from it, so the
             # line names its size and the type wanted, never its text.
@@ -114,9 +134,12 @@ def _parse_llm(text: str, expected_type: type) -> dict | list | None:
         return result
 
 
-def parse_llm_json(text: str) -> dict | None:
-    """Parse JSON dict from LLM output, stripping markdown fences if present."""
-    return _parse_llm(text, dict)  # type: ignore[return-value]
+def parse_llm_json(text: str, prefer: Callable[[Any], bool] | None = None) -> dict | None:
+    """Parse JSON dict from LLM output, stripping markdown fences if present.
+
+    *prefer* picks the dict of the expected shape out of prose (``_parse_llm``).
+    """
+    return _parse_llm(text, dict, prefer)  # type: ignore[return-value]
 
 
 def parse_llm_json_list(text: str) -> list | None:

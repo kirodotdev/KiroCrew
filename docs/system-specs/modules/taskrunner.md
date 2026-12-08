@@ -1347,6 +1347,7 @@ Independent review using separate session (`taskrunner:{task_id}:review`):
 - The generic review prompt is used only for a non-git run, or a git run whose commit failed
 - **Fails closed.** A review that raises, or a git run whose step left no diff (unless its commit failed), sets `task.error` to start with `_REVIEW_UNVERIFIED` and FAILS the step: no revert and no re-run, because a re-run would repeat any push or CR the step made and pass without a review
 - Only a real `{"ok": false}` verdict → revert commit → re-run the step once → re-commit on success; a re-run that fails sends the usual `Error: Task N/M failed` notice and failure lesson
+- A reply with prose around its JSON fails closed: any top-level object with `ok` set to `false` is the verdict (the first, when they differ), so neither a JSON line the reviewer quotes from the diff nor a quoted `{"ok": true}` outranks a real rejection; a quoted `{"ok": false}` fixture before an `{"ok": true}` verdict rejects, which costs one re-run
 - A step whose declared status file fails it never reaches the review (see Declared step status)
 
 ## Tool Approval
