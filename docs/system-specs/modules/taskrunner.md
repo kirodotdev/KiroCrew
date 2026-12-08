@@ -1333,7 +1333,7 @@ Independent review using separate session (`taskrunner:{task_id}:review`):
 - Separate session = no bias from having written the code
 - The generic review prompt is used only for a non-git run, or a git run whose commit failed
 - **Fails closed.** A review that raises, or a git run whose step left no diff (unless its commit failed), sets `task.error` to start with `_REVIEW_UNVERIFIED` and FAILS the step: no revert and no re-run, because a re-run would repeat any push or CR the step made and pass without a review
-- Only a real `{"ok": false}` verdict → revert commit → re-run the step once → re-commit on success
+- Only a real `{"ok": false}` verdict → revert commit → re-run the step once → re-commit on success; a re-run that fails sends the usual `Error: Task N/M failed` notice and failure lesson
 - A step whose declared status file fails it never reaches the review (see Declared step status)
 
 ## Tool Approval
