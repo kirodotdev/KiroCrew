@@ -79,6 +79,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # the internal secret for an attested session (handlers/pinned_memory.py). It
     # reads and changes only that session's pinned memory.
     ("POST", "/api/pinned-memory"): RouteAccess("memory.pinned_memory.change", UNSTABLE),
+    # Owner or the session itself.
+    ("PUT", "/api/lessons/trigger"): RouteAccess("lessons.trigger", UNSTABLE),
     # App token, owner dashboard or internal caller may read (apps/browser_sites_routes.py).
     ("GET", "/api/apps/{name}/browser-sites"): RouteAccess("apps.browser_sites.read", UNSTABLE),
     # Owner dashboard only: 403 for an app token and an internal caller.

@@ -3,9 +3,9 @@ title: A lesson may carry a trigger, and Crew shows that lesson at the tool call
 status: draft
 author: tilakputta
 created: 2026-12-03
-last-audited: 2026-12-03
+last-audited: 2026-12-08
 audited-at: cb07e48b68
-doc-pr: null
+doc-pr: 46786
 implementation-prs: []
 tracking-issues: [46782]
 supersedes: []
@@ -14,7 +14,8 @@ superseded-by: []
 
 # RFC: Lesson triggers, checked at the tool call
 
-Status: draft. Nothing built. Answers
+Status: draft; the warning on chat permission requests is built behind the `off`
+default (#49815). Acceptance requested from a maintainer. Answers
 [#46782](https://github.com/kirodotdev/KiroCrew/issues/46782). Every code reference below was read at `cb07e48b68`
 and names a file and symbol, not a line.
 
@@ -28,13 +29,14 @@ A lesson may carry an optional **trigger**: a tool name plus an argument pattern
 (for shell, a pattern over the command). When a call matches, Crew shows that
 lesson to the agent at the call, whatever the session-start rule budget kept.
 
-- **warn** (the default): the call runs; the lesson text is steered into the
-  same turn once per session per trigger.
-- **block** (opt-in, set only by a person outside an agent session: the
-  dashboard Lessons table or `kirocrew learn` in their own terminal): the call is
-  refused with the lesson as the reason, as a `PreToolUse` exit-2 deny is today.
+- The call runs; the lesson text is steered into the same turn once per session
+  per trigger.
+- A trigger never refuses a call. A person who wants a matching call refused
+  approves a `PreToolUse` hook (`propose_hook`), which already refuses a call and
+  gives the agent the reason. The opt-in `block` action this RFC first proposed
+  was dropped in the build for that reason (#49815 review).
 - A lesson without a trigger behaves exactly as today.
-- Ships as a shadow stage first (`memory.lesson_triggers = shadow`): matches are
+- Ships as a shadow stage first (a host sets `memory.lesson_triggers = shadow`): matches are
   recorded and reported by `kirocrew memory shadow report --stage lesson_triggers`,
   nothing is shown or refused.
 
@@ -101,15 +103,14 @@ repeat.
 Goals:
 
 1. A lesson can name the call it is about, and the agent sees it at that call.
-2. Warning is the default; refusing is opt-in and limited to lessons the user
-   saved.
+2. A trigger only warns; refusing a call stays with `PreToolUse` hooks.
 3. No model call on the tool path; matching is deterministic and bounded.
 4. Measured in shadow before anything is shown.
 
 Non-goals:
 
-- **Not a policy tier.** A trigger never allows a call; it can only add a warning
-  or a refusal. Command policy, the argv floor, deny rules and approval mode are
+- **Not a policy tier.** A trigger never allows or refuses a call; it can only add
+  a warning. Command policy, the argv floor, deny rules and approval mode are
   evaluated first and unchanged.
 - **Not automatic trigger proposals.** Deriving triggers from recurring tool
   failures (#35330) is a later step; this RFC adds the field and the check.
@@ -118,7 +119,7 @@ Non-goals:
   the call. The two share no state.
 - **Not a warning before the first matching call executes.** On warn the call
   runs; the lesson arrives in the same turn at the next model step. Stopping the
-  first call is what block is for.
+  first call is what a `PreToolUse` hook is for.
 - **Not a new user-facing hook grammar.** The argument-condition grammar is the
   one `rfc-owner-approval-rules.md` (#42183) proposes, if accepted; otherwise a
   subset described in 4.1.
@@ -135,8 +136,7 @@ An optional `trigger` object on the lesson value:
   "trigger": {
     "tool": "shell",
     "command": "2>&1",
-    "match": "contains",
-    "action": "warn"
+    "match": "contains"
   }
 }
 ```
@@ -144,21 +144,17 @@ An optional `trigger` object on the lesson value:
 - `tool`: a canonical tool identity (`shell`, `fs_write`, `web_fetch`) or an MCP
   form `@server/tool`. Matched against the trusted names from
   `pre_tool_match_names` only, never the model-written title.
-- For `shell`: `command` plus `match` in `contains` | `prefix` | `regex`. `prefix`
-  is argv-token prefix (`git push --force`), read with the same tokenizer as
-  command policy; `regex` is `re.search` with a 200-character cap, compiled once,
-  refused at write time if it does not compile.
+- For `shell`: `command` plus `match` in `contains` | `prefix`. `prefix`
+  matches the argv start of any command in the line: the command is split at
+  newlines and at `&&` `||` `|` `;` `&` `|&` (quoted text is not split), and the
+  pattern is read the same way, so `~` and `$HOME` expand on both sides. There is
+  no `regex` kind: Python's `re` holds the GIL while it backtracks, so an
+  agent-written pattern could stall the gateway.
 - For other tools: optional `arg` (a top-level argument key) and `value` with the
   same `match` kinds, applied to the string form of that argument.
-- `action`: `warn` (default) or `block`.
+- There is no `action` key: every trigger warns.
 - Validation at every writer (`learn_add`, `learn_update`, the Lessons table, CLI
-  `kirocrew learn`): unknown keys refused. `block` is accepted only from the
-  Lessons table and the CLI. Every MCP `learn_add` and `learn_update` refuses
-  `block`, whatever source it stores. The stored source is not enough, because
-  `gate_learn_add_turn` (`memory_origin_gate.py`) records an agent's `learn_add`
-  as `user_explicit` whenever the triggering turn is human, when there is no live
-  chat, and when the origin gate is `off`. An MCP write may clear a `block` back to
-  `warn` but never set it.
+  `kirocrew learn`): unknown keys refused.
 - A lesson's identity stays `(rule, repo_scope)`; the trigger is an attribute.
   `learn_update` on an existing lesson sets or clears it in place. `keep_one`
   already compares the whole stored value, "a field added later" included
@@ -176,62 +172,73 @@ One new module, `lesson_triggers.py`, holds the compiled trigger index for a sto
 It is called at the same two places `PreToolUse` already runs, after the
 existing hooks and policy:
 
-1. **Permission requests** (chat `_pre_tool_hooks_refused`; sub-agent, task,
-   cron and channel `permission_pre_tool_block`). A `block` hit goes through the
-   existing `_reject_hook_blocked` with the lesson as the reason, so audit,
-   in-band steer and fallback recovery are the ones deny already uses. A `warn`
-   hit is steered in-band with `_steer_policy_notice` (cause
-   `lesson_trigger`) and the call proceeds.
-2. **Auto-approved tool-call frames** (`tool_rows.py` `_on_tool_call` path). Only `warn` can
-   act here; the warning is steered into the turn.
+1. **Permission requests** (chat: the hook gate, the hook auto-approve rung and
+   `_pre_tool_hooks_refused`; sub-agent, task, cron and channel
+   `permission_pre_tool_block`). A hit is steered in-band as advice
+   (`_steer_repeat_loop_notice`) and the call proceeds.
+2. **Auto-approved tool-call frames** (`tool_rows.py` `_on_tool_call` path). The
+   warning is steered into the turn.
 
-Block needs the call to reach a permission request. The coverage projection
-treats each `block` trigger's `tool` as a `PreToolUse` matcher in
-`hook_gated_capabilities`, so only those capabilities lose auto-approval.
-`warn` triggers add nothing to the projection and cost no extra permission
-requests.
+Triggers add nothing to the coverage projection (`hook_gated_capabilities`) and
+cost no extra permission requests.
 
 Surfaces with no mid-turn steer (a backend that cannot steer, a channel with no
-open turn) record the hit and carry the warning in the existing refusal fallback
-continuation for `block`; a `warn` there is recorded only.
+open turn) record the hit only, and the lesson is not marked shown there.
 
 ### 4.3 Once per session
 
-A warn hit is shown once per `(session_key, lesson key)`; a later match in the
-same session is recorded, not shown. A block hit refuses every matching call.
-State lives in the session's slot, not the store, so a new session warns again.
+A hit is shown once per `(session_key, lesson key)`; a later match in the same
+session is recorded, not shown. A lesson is marked shown only once its notice is
+delivered. State lives in memory, not the store, so a new session warns again.
 
 ### 4.4 Shadow first
 
-`memory.lesson_triggers`: `off` | `shadow` (default) | `enforce`, added to
+`memory.lesson_triggers`: `off` (default) | `shadow` | `enforce`, added to
 `config/memory_sections.py` beside `inject_lessons_per_turn`, and a
 `Stage("lesson_triggers", "receipts:lesson_triggers", ...)` in
 `memory_shadow_report.py` `STAGES`. Shadow records each hit (lesson key, tool identity,
-action, whether the lesson was in this session's rule block) and joins it with
+whether the lesson was in this session's rule block) and joins it with
 what followed: a re-teach (`learn_add` of the same lesson within the bar) or a
 refusal of the same call. Enforce is turned on per host after the report passes
-the existing bar (`DAYS_BAR`, session-start count). `shadow` is the default so the
-report has data. Its cost on the tool path is the lookup in §7, and a host with no
-lesson that carries a trigger skips the check entirely. If step 2 measures any
-visible cost, the default moves to `off` until the report bar is met.
+the existing bar (`DAYS_BAR`, session-start count). `off` is the default, as for
+every other shadow stage; a host sets `shadow` to collect report data. Its cost on
+the tool path is the lookup in §7, and a host with no lesson that carries a trigger
+skips the check entirely.
 
 ### 4.5 Surfaces
 
 - `learn_add` / `learn_update` accept `trigger`; `learn_list` shows
-  `(trigger: shell contains "2>&1", warn)`.
+  `(trigger: shell contains "2>&1")`.
 - The Memory page Lessons table shows and edits the trigger
   (`website/src/pages/overview/MemoryTab.tsx`, `memoryListView.ts`,
   `api/client/memory.ts`).
-- The transcript shows a hook-style row: "Lesson: <first 80 chars>" for warn,
-  "(lesson blocked)" for block.
+- The transcript shows a hook-style row: "Lesson: <first 80 chars>".
 
 ## 5. Rollout
 
-1. RFC (this PR).
+1. RFC ([#46786](https://github.com/kirodotdev/KiroCrew/pull/46786), merged).
 2. Field, validation and writers; shadow stage; no runtime effect (`shadow`).
 3. Warn path on permission requests and tool-call frames.
-4. Block path and the coverage projection change.
-5. Lessons table editing. Then a docs PR marks this RFC accepted.
+4. Lessons table editing.
+
+Steps 2 and 3 for chat permission requests ship together, behind the `off`
+default, while this RFC stays a draft: the `trigger` field and its validation
+(`lesson_triggers.py`), `PUT /api/lessons/trigger` and the `learn_add` tool's
+`trigger`, `memory.lesson_triggers` (default `off`, as every shadow stage
+defaults), the shadow stage, and
+the warning on chat permission requests, read from the memory store the session is
+bound to.
+Only the built-in agent is checked: a custom agent can opt out of stored lessons
+(`includeCrossSessionContext`), so it gets no trigger check yet. A Temporary
+chat, or a session whose memory provider replaces Crew's, reads no
+Crew lessons, so it gets no trigger check.
+The shadow stage counts into `memory_lesson_trigger_log:counts:<day>` in the
+store's `memory_meta` like the other write stages, because injection receipts
+are written only while a prompt is composed and a tool call is outside one.
+A lesson scoped to one repository is not checked yet, because a call does not say
+which repository it runs in. Still to come: the check on sub-agent, task, cron and
+channel permission requests (`permission_pre_tool_block`), the warn on auto-approved
+tool-call frames, `learn_update` setting a trigger, and Lessons table editing.
 
 ## 6. Backward compatibility
 
@@ -245,21 +252,16 @@ lesson value.
 
 - **Who may set a trigger:** anyone who may write a lesson today (the agent via
   `learn_add`, the owner on the Memory page, apps with the memory-writes grant).
-  **Who may set `block`:** only a person, through the dashboard Lessons table or
-  `kirocrew learn` run from their own terminal. Every MCP `learn_add` and
-  `learn_update` refuses `block`, whatever source it would store, because an
-  agent's own `learn_add` is usually stored as `user_explicit`
-  (`memory_origin_gate.py` `gate_learn_add_turn`). So a prompt-injected
-  `learn_add` cannot turn off a tool the user relies on. It can only add a warning.
+  A trigger cannot refuse a call, so a prompt-injected `learn_add` cannot turn off
+  a tool the user relies on. It can only add a warning.
 - **A trigger never loosens anything.** It runs after command policy, the argv
-  floor, deny rules, the owner's hooks and approval mode, and can only add a warn
-  or a refusal. A trigger cannot answer a permission request with allow.
+  floor, deny rules, the owner's hooks and approval mode, and can only add a warn.
+  A trigger cannot answer a permission request with allow or deny.
 - **Matching uses trusted names.** `tool` matches the harness-written identity and
   trusted MCP server, never the model's title, so a call cannot dodge a trigger by
   renaming its description.
-- **Regex is bounded.** A 200-character cap, compiled at write time, and matched
-  against at most the first 16 KB of the command or argument, so a stored pattern
-  cannot stall the tool path.
+- **No regex.** Matching is substring or argv prefix over at most 16 KiB of the
+  call, so no stored pattern can make a check run long.
 - **Lesson text is untrusted data.** The steered notice wraps it in the same
   scrubbed lesson frame the session-start block uses, so a lesson cannot pose as a
   system instruction.
@@ -275,8 +277,11 @@ lesson value.
 - Raise the rule budget: tokens on every turn, and the lesson stays far from the
   call.
 - Warn as a bounce (refuse the first matching call, allow the retry): stops the
-  first mistake, but refuses calls the user did not ask to refuse; left to
-  `block`.
+  first mistake, but refuses calls the user did not ask to refuse; left to a
+  `PreToolUse` hook.
+- A `block` action on the trigger (this RFC's first draft): a second, separately
+  gated way to refuse a call next to the person-approved `PreToolUse` hook
+  (`propose_hook`). Dropped; a person who wants a call refused uses the hook.
 
 ## 9. Open questions
 
@@ -284,5 +289,5 @@ lesson value.
    or ship the subset in 4.1 and converge later?
 2. Should a pinned lesson (#46364) with a trigger still warn at the call, given
    it is already in the prompt? Proposed: yes; the call is the reminder.
-3. Should `block` on a lesson saved in one bot's store apply to that bot only?
-   Proposed: yes, triggers are read from the session's bound store.
+3. Should a trigger on a lesson saved in one bot's store apply to that bot only?
+   Built: yes, triggers are read from the session's bound store.
