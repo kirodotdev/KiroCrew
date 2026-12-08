@@ -139,13 +139,18 @@ def _load_favorite_projects(*, strict: bool = False) -> list[str]:
     DISPLAY, but `strict=True` raises `FavoritesUnreadable` instead: the write paths
     pass it, because writing back an empty snapshot would silently replace the
     user's whole list, which unlike the recents window cannot be rebuilt.
+
+    The read goes through `read_bytes_with_retry`, as the recents load does, so a
+    Windows sharing violation from a handle outside this process (an indexer or an
+    AV scanner on the file a write just renamed into place) is retried rather than
+    read as an unreadable list.
     """
 
     fp = _favorite_projects_path()
     if not fp.is_file():
         return []
     try:
-        stored = json.loads(fp.read_text(encoding="utf-8"))
+        stored = json.loads(read_bytes_with_retry(fp).decode("utf-8"))
     except Exception as exc:
         if strict:
             raise FavoritesUnreadable(str(exc)) from exc
