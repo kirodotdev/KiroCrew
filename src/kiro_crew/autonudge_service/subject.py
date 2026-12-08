@@ -279,6 +279,8 @@ def infer_subject(
     text. A brief naming several pull requests selects none, since a loop holds
     one monitor. Falling back rather than refusing keeps merge-retirement for the
     "blocked on #7" shape (instruction names its PR, brief names the blocker).
+    An instruction naming its pull request by number alone (``PR #42``) that
+    resolves nothing takes the brief's one entry only when the numbers match.
 
     Every candidate goes through :func:`targets.infer`, which refuses a shorthand
     wherever it comes from (``#123`` may be an issue; a slug has no host), so a brief
@@ -309,15 +311,23 @@ def infer_subject(
         only = listed[0]
         if not targets.names_pull_request(message):
             return only
-        if from_message is not None and (
-            from_message.kind,
-            from_message.subject,
-            from_message.host_key,
-        ) == (only.kind, only.subject, only.host_key):
+        named = from_message
+        if named is None:
+            # ``PR #42`` alone names its pull request by number and no repository;
+            # the brief's one entry supplies it when the numbers match.
+            named = targets.resolve_bare(message, [only.subject])
+        # A ``"default"`` host means the instruction named none, so it agrees with
+        # the brief's entry and the brief's pinned host is kept. A stored loop
+        # resolves through its monitor's hostless slug, so arm and tick agree.
+        if (
+            named is not None
+            and (named.kind, named.subject) == (only.kind, only.subject)
+            and named.host_key in (only.host_key, "default")
+        ):
             return only
         # The instruction names a pull request, so it decides (see the docstring).
-        # ``from_message`` is ``None`` for a hostless shorthand or two subjects; the
-        # brief must not resolve an ambiguity ``targets.infer`` refuses, or the
+        # ``from_message`` is ``None`` for a hostless shorthand or two subjects; a
+        # brief naming a DIFFERENT pull request must not resolve that, or the
         # blocker would become the watched subject.
         logger.info(
             "AutoNudge: a judge brief and an instruction disagree about the pull "

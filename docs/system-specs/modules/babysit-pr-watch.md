@@ -38,7 +38,12 @@ the same pull request. The judge brief's `targets` list is read first, because
 `autonudge_judge.parse_targets` reads it first and asks about nothing else once it is
 present. A brief naming exactly one public GitHub pull request supplies the subject
 when the instruction names none, which is what makes a loop armed as "Babysit PR
-13936" with the URL in its brief watchable at all. Otherwise the INSTRUCTION decides:
+13936" with the URL in its brief watchable at all. It also supplies the repository when
+the instruction names that same pull request by number alone (`PR #13936`), resolved as
+the bare number is against a session log, so the arm and the stored loop agree. When
+the numbers match, the brief's entry is the subject with its pinned host, even where a
+session log names the same pull request without a host or names the number in two
+repositories. Otherwise the INSTRUCTION decides:
 when it names its own pull request the watch stays on that one even if the brief names
 a different one, since a brief naming a blocker is an evidence scope and not a subject
 declaration. A brief naming two or more pull requests leaves the instruction deciding,
