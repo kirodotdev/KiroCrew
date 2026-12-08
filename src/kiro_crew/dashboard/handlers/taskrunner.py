@@ -1049,7 +1049,9 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
         f"The run's work is on branch `{run.branch_name}` in `{folder}`; that branch "
         "is not checked out there. Work in a separate worktree of that branch "
         f"(`git -C {folder} worktree add <new folder> {run.branch_name}`), and never "
-        "check out the branch in, or edit files of, that checkout."
+        "check out the branch in, or edit files of, that checkout. When done, remove "
+        f"that worktree (`git -C {folder} worktree remove <new folder>`) so the run "
+        "can be retried."
     )
     if run.status == "completed" and not failed_steps:
         if worktree_gone:

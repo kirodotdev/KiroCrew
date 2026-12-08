@@ -114,6 +114,9 @@ async def _assert_prompt_points_at_the_branch(summary: str, run: TaskRun) -> Non
     assert "make the changes directly" not in prompt
     assert "Review the changes in" not in prompt
     assert f"worktree add <new folder> {run.branch_name}" in prompt
+    # A retry re-adds the run's own worktree on its branch, which git refuses while
+    # another worktree holds it.
+    assert f"git -C {where.group(2)} worktree remove <new folder>" in prompt
 
 
 @requires_git
