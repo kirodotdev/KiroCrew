@@ -809,8 +809,9 @@ turn does.
 Once `get_or_create` returns or raises, the background start takes the steps below, in
 `_spawn_admitted_prefetch` and on the way out of `_eager_spawn`. Where the route takes
 a step, it calls the background start's own function, never a copy: both claims end in
-`_keep_claimed_session`, which answers whether the session stays registered. The last
-three rows are steps a turn takes after its claim.
+`_keep_claimed_session`, which answers whether the session stays registered. Rows 19
+to 21 are steps a turn takes after its claim, and row 22 is a close that stops the
+session after it.
 
 | # | Step after the claim | What the launch route does | Why |
 |---|---|---|---|
@@ -835,6 +836,7 @@ three rows are steps a turn takes after its claim.
 | 19 | The project MCP server cards for a refused start (`offer_cards_for_refused_start`), offered by a turn's claim, not by the background start | Does not take it | Only a Claude Code start raises them (`ClaudeHeldProjectServersUnroutable`), and a run needs a Kiro Agent session, so that chat is refused either way; the person's next message shows the cards with the turn's own refusal row |
 | 20 | The harness notice (`deliver_harness_notice`), delivered at a turn's claim that observes `is_new` | Does not take it | The route's claim is speculative, so the chat's next turn takes the first claim and delivers it, as after a background start |
 | 21 | The turn's other first-claim steps: the notices, `offer_project_mcp_cards`, the replay lease, the first-turn history debt, the spec hooks | Does not take them | They belong to the turn that takes the first claim, as in row 20 |
+| 22 | The chat is closed after the claim: by a person's close of its tab, or by the managed close of the sessions another chat still manages, when that chat is closed or its Bot is removed (`_close_managed`; for a removed Bot, `_close_member_thread_workers` in `dashboard/agent_admin/crew_removal.py`). Each runs `close_slot`, which removes the chat's session (`sessions.remove`) | Nothing of its own: the close removes the session either start made, and a run on it stops with it. A close while the claim runs is row 6 | No run is kept on a chat that is gone; the run stays listed in Customize > Workflows |
 
 The background start also stands down before its claim when the gateway began stopping
 during its awaits (`shutdown_event.is_set()`). The route does not read it, as a turn
