@@ -254,9 +254,13 @@ async def _withdraw_fork_child(
     pushed too, or other sidebars keep the row until the next frame. Never
     raises, so the caller's response and audit always run.
     """
+    from kiro_crew.members import note_session_backend_pick
+
     child_key = effective_session_key(new_slot)
     state._slots.pop(new_slot.key, None)
     state._restricted_keys.discard(child_key)
+    # The harness pick the shape published for the child goes with it.
+    note_session_backend_pick(new_slot.key, "")
     if announced:
         state.push_slots_update()
     try:
@@ -748,6 +752,16 @@ def _shape_fork_child(
     # an alias mistakenly stored as a template id share one carrier shape on
     # disk. Saving the stamp on the child lets a later read tell them apart.
     new_slot.agent_kind = str(getattr(slot, "agent_kind", "") or "")
+    # The harness the parent was created on (``session_create(backend=...)``) goes
+    # with the agent, model and effort that were judged against it. Published to
+    # the selection's pick table as the create does, so the child's first
+    # allocation hands it to the gate, and saved by the birth save.
+    backend = getattr(slot, "backend", "")
+    if isinstance(backend, str) and backend:
+        from kiro_crew.members import note_session_backend_pick
+
+        new_slot.backend = backend
+        note_session_backend_pick(new_slot.key, backend)
     new_slot.reasoning_effort = slot.reasoning_effort
     # Inherited beside the model it belongs to: the constructor takes `model` and
     # the routing choice is the other half of the same answer, so a fork of an
