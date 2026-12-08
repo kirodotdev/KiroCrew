@@ -1172,7 +1172,11 @@ def _copy_hidden_rows_to_history(
     copied = [_history_copy_row(row) for row in rows if row.get("role") in ("user", "assistant")]
     if not copied:
         return ""
-    from kiro_crew.dashboard.chat_fork import _bind_fork_execution, _fork_execution_context
+    from kiro_crew.dashboard.chat_fork import (
+        _bind_fork_execution,
+        _fork_execution_context,
+        _own_stored_pictures,
+    )
     from kiro_crew.dashboard.slot_persistence.metadata_line import close_identity
 
     source = (
@@ -1200,7 +1204,19 @@ def _copy_hidden_rows_to_history(
             },
         )
         _bind_fork_execution(source, copy_key, execution)
-        log.rewrite_session(copy_key, copied)
+        # A picture a row shows is a file in the job transcript's attachments
+        # folder (or another file of its chain), which that chat's delete purges,
+        # while the copy stays listed in History. As a fork does, the copy keeps
+        # its own copy of each such picture. One hold of the copy's lock covers
+        # the copy and the write, so a delete of the copy cannot purge between.
+        with log._locked(copy_key):
+            texts = [str(row["content"]) for row in copied if isinstance(row.get("content"), str)]
+            owned = iter(_own_stored_pictures(log, copy_key, key, texts))
+            copied = [
+                {**row, "content": next(owned)} if isinstance(row.get("content"), str) else row
+                for row in copied
+            ]
+            log.rewrite_session(copy_key, copied)
     except BaseException:
         _drop_history_copy(log, copy_key)
         raise
