@@ -209,9 +209,9 @@ _EXPLAIN = {
         "Build again"
     ),
     EXIT_RESTORE_FAILED: (
-        "the dependency tree could not be restored automatically; both the "
-        "partial tree and its backup were left in place — see the log for both "
-        "paths"
+        "the dependency tree could not be restored automatically; its backup "
+        "was left in place, along with any partial tree beside it — see the "
+        "log for each path"
     ),
     EXIT_FAILED: "the incoming lockfile could not be installed",
 }

@@ -577,7 +577,8 @@ class TestRunSteps:
         backup = tmp_path / "website" / ("node_modules" + _BACKUP)
         _tree(stash, "before")
         _refuse_rename_from(monkeypatch, backup, PermissionError(errno.EACCES, "denied"))
-        steps = [_echo_step("npm ci", 3, tmp_path, stash=stash)]
+        monkeypatch.setattr(sync_runner, "run_step", lambda st, cwd: (3, []))
+        steps = [{"label": "npm ci", "stash": str(stash)}]
 
         rc = sync_runner.run_steps(
             steps, str(tmp_path), reserved, "Verify dependencies", npm_preflight.EXIT_RESTORE_FAILED
