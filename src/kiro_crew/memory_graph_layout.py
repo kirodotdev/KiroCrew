@@ -135,6 +135,10 @@ CREATE TABLE redacted (
 ) WITHOUT ROWID;
 CREATE INDEX idx_redacted_k ON redacted(k);
 """
+#: The index a box select by disc reads (``LayoutSidecar.ids_in_discs``); made
+#: on a file built without it by the background pass (``ensure_disc_index``).
+DISC_INDEX = "CREATE INDEX IF NOT EXISTS idx_nodes_cluster_x ON nodes(cluster, x)"
+SCHEMA += DISC_INDEX + ";\n"
 
 #: ``(rows query, table kind)``: each query yields ``(id, embedding, tags)``.
 #: A bot store answers both through views over ``memory_items``.

@@ -58,7 +58,17 @@ async def test_the_overview_names_a_memory_forgotten_since_the_token_as_the_page
     token = first["gone_at"]
     assert "gone" not in first, "no token asked, no list"
     ids = await _page_ids(env)
+    from memory_graph_upkeep import after_upkeep
+
     _tier(env).delete_semantic("user.n3", "user_explicit")
+    # A read starts the catch-up, which takes it out of the file before the check
+    # is asked: the file's own record names it, once.
+    await after_upkeep(
+        lambda: api.api_memory_graph_overview(
+            request(env, query={"store": "member-alice"}, owner=True)
+        ),
+        _tier(env)._db_path,
+    )
 
     body = await _get(env, api.api_memory_graph_overview, gone_since=token)
 
@@ -121,3 +131,26 @@ def test_removed_since_keeps_the_newest_removals_and_refuses_an_older_token(env,
     assert side.removed_since(now)[2] == []
     assert side.removed_since(now + 1)[2] is None
     assert side._read("SELECT COUNT(*) FROM removed")[0][0] == 3
+
+
+@pytest.mark.asyncio
+async def test_a_memory_forgotten_but_still_in_the_layout_file_is_named_gone(env, monkeypatch):
+    from memory_graph_upkeep import settle
+
+    from kiro_crew import memory_graph_forgotten
+
+    await _ready(env)
+    tier = _tier(env)
+    await settle(tier._db_path)
+    token = (await _get(env, api.api_memory_graph_overview))["gone_at"]
+    ids = await _page_ids(env)
+    graph = memory_graph_service.graph_for(Path(tier._db_path))
+    (cluster,) = graph.sidecar._read("SELECT cluster FROM nodes WHERE id = 'user.n3'")[0]
+    # Forgotten in the store, not yet out of the file: the catch-up has not run, so
+    # the file names no removal and every reply already leaves the row out.
+    monkeypatch.setattr(memory_graph_forgotten, "forgotten_in", lambda _graph: {"user.n3": cluster})
+
+    body = await _get(env, api.api_memory_graph_overview, gone_since=token)
+
+    assert body["gone"] == [ids["user.n3"]]
+    assert body["gone_at"] == token

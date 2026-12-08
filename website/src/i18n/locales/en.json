@@ -7069,13 +7069,13 @@
       },
       "memoryGraphTab": {
         "loading_graph_data": "Loading graph data…",
+        "counting_selection": "Counting selection…",
         "memory_graph": "Memory Graph",
         "no_memory_data_to_visualize_add_preferences_proj": "No memory data to visualize. Add preferences, projects, or lessons first.",
         "refresh": "Refresh",
         "search_memory_nodes": "Search memory nodes",
         "search_nodes": "Search nodes…",
         "load_failed": "Could not load the memory graph",
-        "load_failed_unknown": "The read failed without a reason.",
         "retry": "Retry"
       },
       "memoryTab": {

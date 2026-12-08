@@ -1,10 +1,11 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Maximize2, Minus, Network as NetworkIcon, Plus, RefreshCw } from 'lucide-react'
+import { GraphTabShown } from './memoryPage/graphTabShown'
+import { Network as NetworkIcon, RefreshCw } from 'lucide-react'
 import type { Graph as CosmosGraph } from '@cosmos.gl/graph'
 import { api } from '../../api/client'
 import type { GraphBbox, GraphKind, GraphNodeRow } from '../../api/client/memory'
-import { Card, CardTitle, Btn, IconButton, IconButtonGroup } from '../../components/ui'
+import { Btn, Card, CardTitle } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { errMessage } from '../../utils/thunkError'
 import { i18nT } from '../../i18n/t'
@@ -15,21 +16,24 @@ import { useIsMobile } from '../../hooks/useIsMobile'
 import { useIsTouchDevice } from '../../hooks/useIsTouchDevice'
 import { useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { useJumpToMemories, type GraphBoxPick } from './memoryPage/memoryJump'
-import { CopyToMenu, boxSelection, useMemoryCopy } from './memoryPage/MemoryCopyTo'
+import { boxSelection, useMemoryCopy } from './memoryPage/MemoryCopyTo'
 import { MemoryGraphDetail } from './memoryPage/MemoryGraphDetail'
 import { GraphControls } from './memoryGraph/GraphControls'
+import { noticeText } from './memoryGraph/noticeText'
 import type { KindTab, SearchMode } from './memoryPage/memoryListView'
 import { attachGraphGestures, type Box } from './memoryGraphGestures'
 import {
   FETCH_MARGIN, LABEL_PX, MOTION_MS, MAX_LABELS, LINK_BUDGET, TOPIC_LINE_HEIGHT, labelGrid, topicLinePx, topicLinesFor, topicOrder, canvasLabel, memoryLines, contains, dotPxAt, drawnLinks, fitBox, linkAlpha, linkLevel, linkRule, linksInView, viewInk, hubLinkAlpha, topicLinks, withTopicLinks, labelBudget, zoomFromFit, nextInDirection, panBy, placeLabels, scanOnScreen, screenRectToBox, drawnInBox, DRAW_MARGIN, drawnLabel,
   morphStart, toScreen, visibleBox, zoomAt, type Dir, type DrawnLink, type LabelCandidate, type PlacedLabel, type ScreenMark, type Size, type TopicAnchor, type View,
 } from './memoryGraph/graphView'
-import { NodeCache, sameBuild } from './memoryGraph/nodeCache'
+import { NodeCache, neededTiles, sameBuild, type Tile } from './memoryGraph/nodeCache'
 import { KIND_SHAPE, KIND_SIZE, readGraphColors, topicColors, type GraphColors } from './memoryGraph/graphColors'
 import { silenceCosmosZoom } from './memoryGraph/cosmosZoom'
 import { GraphLoading } from './memoryGraph/GraphLoading'
 import { GraphAge } from './memoryGraph/GraphAge'
-import { clusterOf, dotsInBox, pictureRows, placeOf, readDetails } from './memoryGraph/graphPicture'
+import { GraphViewControls } from './memoryGraph/GraphViewControls'
+import { NO_DIM, SelectionDim, type DimSink } from './memoryGraph/SelectionDim'
+import { boxHoldsDot, discBoxes, discsMoved, dotsInBox, openedIn, pictureRows, picturedMatches, placeOf, reach, readDetails, readDrawnDetails, type DiscBox, type OpenedMemory } from './memoryGraph/graphPicture'
 import { __resetGraphPicturesForTests, useGraphPicture } from './memoryGraph/useGraphPicture'
 import { ActivityRunner, LINK_BOW, MEMORY_ACTIVITY_EVENT, type ActivityFrame } from './memoryGraph/graphActivityRunner'
 import { useForgetDerived } from './memoryGraph/useForgetDerived'
@@ -37,7 +41,8 @@ import { useGoneCheck } from './memoryGraph/useGoneCheck'
 import { useNewPicture } from './memoryGraph/useNewPicture'
 import { liveMark } from './memoryGraph/liveMarks'
 import { GraphLabel, GraphLabels } from './memoryGraph/GraphLabels'
-import { MIN_CANVAS, SEARCH_DEBOUNCE_MS, DENSE_LABELS, KEEP_TOPIC_PX, KEEP_RANK, MIN_ALPHA, SETTLE_MS, SWAP_MS, MORPH_MS, MOTION_GRACE_MS, REFRESH_RANK, HOLD_MAX_MS, FETCH_LANES, DETAIL_ROWS, DETAIL_MARGIN, CONTROLS_BOX, PAN_HINT_BOX, ZOOM_STEP, LINK_NEAR_PX, LINK_FAR_PX, LINK_TRACE, COSMOS_SPACE } from './memoryGraph/graphTabConfig'
+import { GraphBoxStatus } from './memoryGraph/GraphOverlay'
+import { MIN_CANVAS, canvasFloor, SEARCH_DEBOUNCE_MS, DENSE_LABELS, KEEP_TOPIC_PX, KEEP_RANK, MIN_ALPHA, SETTLE_MS, SWAP_MS, MORPH_MS, MOTION_GRACE_MS, REFRESH_RANK, HOLD_MAX_MS, FETCH_LANES, DETAIL_ROWS, DETAIL_MARGIN, CONTROLS_BOX, PAN_HINT_BOX, ZOOM_STEP, LINK_NEAR_PX, LINK_FAR_PX, LINK_TRACE, COSMOS_SPACE, SELECT_GIVE_UP_MS } from './memoryGraph/graphTabConfig'
 import { easeOut, lerp, litFrom, litLinkAlpha, litTopic, type Fade, type LitMatch, type Lit } from './memoryGraph/graphLight'
 import { SEARCH_DIM_MS } from './memoryGraph/graphSearchLight'
 import { apiErrorCode } from '../../api/apiError'
@@ -59,24 +64,11 @@ const topicPx = (width: number) => (width < 600 ? 13 : 15)
 /** The memories handed to the canvas, in the order cosmos.gl indexes them. */
 type Shown = { items: GraphNodeRow[] }
 
-type Tile = { key: string; box: GraphBbox }
 /** cosmos.gl with this repo's patch (scripts/cosmos-graph-activity.mjs). */
 type PatchedGraph = CosmosGraph & { setLinkColorsNow: (colors: Float32Array) => boolean }
 
 /** A memory's dot size for the view: smallest with the whole store in view. */
 const dotPx = (view: View, size: Size, bounds: GraphBbox | undefined) => dotPxAt(zoomFromFit(view, size, bounds))
-
-/**
- * The one "tile" the cache holds per kind filter: the whole stored picture. The
- * picture is in this page already (useGraphPicture), so it is taken whole, in the
- * server's order; the canvas still gets only the memories around the view
- * (drawnInBox). The other parameters stay for the callers' shape.
- */
-function neededTiles(_view: View, _size: Size, kinds: string[] | undefined, bounds: GraphBbox | undefined, _total: number, _inView: boolean) {
-  const kindKey = kinds?.join(',') || 'all'
-  if (!bounds) return { kindKey, tiles: [] as Tile[] }
-  return { kindKey, tiles: [{ key: 'whole', box: bounds }] }
-}
 
 /** Forget every picture this page holds: each test starts from an empty tab. */
 export const dropKeptTiles = () => { __resetGraphPicturesForTests() }
@@ -178,9 +170,19 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const boxPickRef = useRef(picked)
   boxPickRef.current = picked
   const [selectPending, setSelectPending] = useState(false)
+  const [touchSelect, setTouchSelect] = useState(false) // On a touch screen: one finger draws a box where it would pan, until a lifted box holds a drawn memory.
+  const [liftTook, setLiftTook] = useState(false) // The last box held a drawn memory when it was lifted: known before its count.
+  const touchSelectRef = useRef(touchSelect), dimSink = useRef<DimSink>(NO_DIM)
+  touchSelectRef.current = touchSelect
   const cancelGesture = useRef<(() => void) | null>(null)
   /** Bumped when a box count in flight no longer matches what is on screen. */
   const selectGen = useRef(0)
+  /** The picture a box drag began on (its shifts and drawn layout): its box means that one. */
+  const boxOn = useRef<{ shifts?: Float64Array; layout?: string } | null>(null)
+  /** The disc boxes the standing selection (counted or being counted) and its dim stand for. */
+  const dimBoxes = useRef<readonly DiscBox[] | null>(null)
+  /** Marks held or moving between two pictures: a box drawn now would mean neither. */
+  const marksMove = () => !!holdRef.current || motionRef.current.running
   /** The one check of a count's generation: nothing cleared or replaced the
    *  selection since the count was asked (`gen` was `selectGen` then). */
   const countIsCurrent = useCallback((gen: number) => gen === selectGen.current, [])
@@ -198,6 +200,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     cancelGesture.current?.()
     selectGen.current++
     setSelectPending(false); setPicked(null); setBox(null)
+    dimBoxes.current = null
   }, [])
   /** Count a kept box again (a swap of the same build, a forget): the same box,
    *  its count read now. One that comes back empty clears the selection. */
@@ -205,15 +208,16 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const gen = ++selectGen.current
     const recount = () => {
       const stamp = picRef.current.forgetStamp()
-      void api.memoryGraphSelect(store, kept.bbox.split(',').map(Number) as GraphBbox, kept.kinds, kept.q, kept.mode).then(r => {
+      setSelectPending(true)
+      void api.memoryGraphSelect(store, kept.boxes, kept.kinds, kept.q, kept.mode).then(r => {
         // Counted before a forget: the count may hold the memory; count again, writing nothing yet.
         if (picRef.current.startedBeforeForget(stamp)) { if (countIsCurrent(gen)) recount(); return }
         // The same rule as a fresh box: any placement of this build is the same box.
         const same = !!r.layout && sameBuild(r.layout, layoutRef.current)
         if (!takeSelection(gen, same && r.layout && r.count ? { ...kept, layout: r.layout, count: r.count } : null)) return
-        if (!same) clearSelection()
+        if (!same) { clearSelection(); liveFns.current.relayout(r.layout) }
         // A failed recount keeps the kept box shown, with its notice.
-      }, error => { if (countIsCurrent(gen)) setLiveError({ error, retry: () => recountRef.current(kept) }) })
+      }, error => { if (countIsCurrent(gen)) { setSelectPending(false); setLiveError({ error, retry: () => recountRef.current(kept) }) } })
     }
     recount()
   }, [clearSelection, countIsCurrent, store, takeSelection])
@@ -221,6 +225,13 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   recountRef.current = recountBox
   // Escape cancels a drag, a pending count or a selection through the shared stack.
   useEscapeLayer(picked !== null || box !== null || selectPending, clearSelection)
+  useEscapeLayer(touchSelect, () => setTouchSelect(false))
+  // Never "Counting selection…" for good: past SELECT_GIVE_UP_MS, the count it has.
+  useEffect(() => {
+    if (!selectPending) return
+    const timer = window.setTimeout(() => setSelectPending(false), SELECT_GIVE_UP_MS)
+    return () => window.clearTimeout(timer)
+  }, [selectPending])
   // Escape closes an opened memory first; the graph behind it keeps its view.
   useEscapeLayer(opened !== null, () => setOpened(null))
   /** The names on the canvas live in their own layer (GraphLabels): placing them
@@ -271,7 +282,10 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const flyIntoTopic = useCallback((id: string) => {
     const c = clustersRef.current.find(t => `c${t.id}` === id)
     if (!c) return false
-    liveFns.current.flyTo(fitBox([c.x - c.r, c.y - c.r, c.x + c.r, c.y + c.r], sizeRef.current))
+    // Its disc as drawn: out to its farthest memory, past the server's radius when one lies there.
+    const p = picRef.current.picture, at = p ? p.topics.findIndex(t => t.id === c.id) : -1
+    const r = p && at >= 0 ? reach(p)[at] : c.r
+    liveFns.current.flyTo(fitBox([c.x - r, c.y - r, c.x + r, c.y + r], sizeRef.current))
     return true
   }, [])
   const flyIntoTopicAt = useCallback((e: MouseEvent) => {
@@ -282,9 +296,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     for (const l of labelsRef.current) {
       // Topic names are the centred labels; a memory's title is not.
       if (!l.centred) continue
-      const at = drawnAt(l)
-      if (!at?.shown) continue
-      const bx = at.x, by = at.y
+      const drawn = drawnAt(l)
+      if (!drawn?.shown) continue
+      const bx = drawn.x, by = drawn.y
       if (x < bx || y < by || x > bx + l.box.width || y > by + l.box.height) continue
       if (flyIntoTopic(l.id)) return true
     }
@@ -317,7 +331,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // The store's picture: drawn at once from what was stored, read again in the
   // background and swapped in whole (useGraphPicture). Nothing here reads dots
   // from the network; a view's titles and links are read for it (readDetails).
-  const pic = useGraphPicture(store)
+  // Coming back to the Graph tab counts as an open (the page keeps the tab mounted).
+  const shownTab = useContext(GraphTabShown)
+  const pic = useGraphPicture(store, { shown: shownTab })
   const picRef = useRef(pic)
   picRef.current = pic
   const overview = pic.overview
@@ -391,6 +407,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const { cx, cy, k } = viewRef.current, { width: w, height: h } = sizeRef.current
     handedViewRef.current = { cx, cy, k }
     g.setViewTransform({ k, x: w / 2 - k * cx + k * o.ox - (k * w) / 2, y: h / 2 + k * cy - k * o.oy - (k * h) / 2 })
+    dimSink.current.place(viewRef.current, sizeRef.current)
   }, [])
 
   const measureRef = useRef<{ ctx: CanvasRenderingContext2D | null; family: string; widths: Map<string, number> } | null>(null)
@@ -471,7 +488,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const budget = marks.length === 0 ? MAX_LABELS : labelBudget(zoom)
     // Topic names: one per cell of a grid about 2 names wide by 3 names tall.
     const nameH = Math.round(topicPx(size.width) * TOPIC_LINE_HEIGHT * 2 + topicPx(size.width) * 0.5)
-    const avoid = touchRef.current ? [CONTROLS_BOX(size)] : [CONTROLS_BOX(size), PAN_HINT_BOX(size)]
+    const avoid = touchRef.current ? [CONTROLS_BOX(size, true)] : [CONTROLS_BOX(size), PAN_HINT_BOX(size)]
     const grid = labelGrid(size, topicLinePx(size.width), nameH)
     const placed = placeLabels(cands, size, budget, widthOf, marks, marks.length ? undefined : grid, avoid)
     // A sparse view can have no title that fits; keep naming its topics then.
@@ -769,9 +786,11 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     if (run.running) { run.again = true; return }
     run.running = true
     const gen = fetchGen.current, stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
-    readDetails(store, visibleBox(viewRef.current, sizeRef.current, DETAIL_MARGIN), askKinds).then(({ rows, layout }) => {
-      if (gen !== fetchGen.current || picRef.current.picture !== picture) return
-      if (atOtherBuild(layout)) { liveFns.current.relayout(); return }
+    // By disc: each disc's part of the view, in the build's frame.
+    readDrawnDetails(store, picture, visibleBox(viewRef.current, sizeRef.current, DETAIL_MARGIN), askKinds).then(({ rows, stale, other }) => {
+      // A reply of another build says nothing about this picture's dots: none is marked read.
+      if (stale) liveFns.current.relayout(other)
+      if (stale || gen !== fetchGen.current || picRef.current.picture !== picture) return
       // The view's rows have been read: one that did not come back gets none, and is not asked again.
       const got = new Set(rows.map(r => r.id))
       // Names and links change; the points the canvas holds do not.
@@ -792,15 +811,17 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
    *  when it joined the picture's rows. */
   const naming = useRef(new Set<string>())
   const nameDot = useCallback((node: GraphNodeRow, named: () => void) => {
-    if (node.label || naming.current.has(node.id)) return
-    // Read where the current picture places it: the row hovered or focused may be from before a swap.
-    const at = placeOf(picRef.current.picture, node.id)
-    if (!at) return
+    // Read where the current picture places it, in the build's frame, at the moment
+    // of the read: the row hovered or focused may be from before a swap.
+    const place = placeOf(picRef.current.picture, node.id)
+    if (node.label || naming.current.has(node.id) || !place) return
+    const at = [place.x, place.y] as const
     naming.current.add(node.id)
-    const e = 0.01, stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
+    // Read at its own place, in the build's frame, not where its disc is drawn.
+    const e = 0.01, [x, y] = at, stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
     let again = false
-    readDetails(store, [at.x - e, at.y - e, at.x + e, at.y + e]).then(({ rows, layout }) => {
-      if (atOtherBuild(layout)) { liveFns.current.relayout(); return }
+    readDetails(store, [x - e, y - e, x + e, y + e]).then(({ rows, layout }) => {
+      if (atOtherBuild(layout)) { liveFns.current.relayout(layout); return }
       const fresh = rows.find(r => r.id === node.id)
       const took = fresh ? picRef.current.addDetails([fresh], stamp, swap) : false
       // Read before a forget or a swap: asked again.
@@ -948,6 +969,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
 
   /** Keep the memories drawn until every tile in view is read again (`HOLD_MAX_MS`). */
   const holdPicture = useCallback(() => {
+    // A box being drawn means the picture it began on: a new one ends it, dots shown or not.
+    cancelGesture.current?.()
     const shown = shownRef.current
     if (!shown.items.length) return
     const hold = { at: performance.now(), from: new Map(shown.items.map(n => [n.id, [n.x, n.y] as const])) }
@@ -957,8 +980,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     window.setTimeout(() => { if (cosmosRef.current && holdRef.current === hold) liveFns.current.refreshShown('tiles') }, HOLD_MAX_MS + 50)
   }, [])
   /** A reply of another build (a search, a box count): the server rebuilt the
-   *  layout, so the picture is read again in the background and swapped in whole. */
-  const relayout = useCallback(() => { picRef.current.refresh() }, [])
+   *  layout. The picture stays until the person presses Refresh, which shows it is due. */
+  const relayout = useCallback((layout?: string) => { picRef.current.noteLayout(layout) }, [])
   /** Light reads only with motion allowed and the tab in view. */
   const syncActivity = useCallback(() => {
     activityRef.current?.setRunning(!reducedRef.current && document.visibilityState !== 'hidden' && onScreenRef.current)
@@ -1006,16 +1029,21 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       if (cosmosRef.current) liveFns.current.placeOverlay()
       return
     }
+    const before = drawnPicture.current
     drawnPicture.current = pic.picture
     // The first picture is drawn by the canvas's mount.
     if (was === undefined) return
     // No canvas (an empty picture took it away): nothing to draw now, but what was
     // read for the old picture goes, so a canvas made for a later one reads afresh.
     if (!cosmosRef.current) { fetchGen.current++; cacheRef.current.clear(); return }
-    // A box over a swap of the same build is counted again at the new layout (the
-    // hand-off names it); another build's picture has cleared it (useNewPicture).
-    const kept = boxPickRef.current
-    if (was !== overview?.layout && kept && sameBuild(was, overview?.layout)) recountBox(kept)
+    // A box over a swap of the same build is counted again at the new layout, and one
+    // still being counted keeps its count (it names its layout); another build's
+    // picture has cleared it (useNewPicture). A box whose discs the new picture draws
+    // at another shift is cleared, as at its lift: its dim would no longer lie over
+    // what it selects.
+    const kept = boxPickRef.current, shown = dimBoxes.current
+    if (shown && before && pic.picture && discsMoved(before, pic.picture, shown)) clearSelection()
+    else if (was !== overview?.layout && kept && sameBuild(was, overview?.layout)) recountBox(kept)
     // One step: the drawn marks hold until the view's tiles are read from the new
     // picture, then each moves from where it was (at once under reduced motion).
     fetchGen.current++; holdPicture(); cacheRef.current.clear()
@@ -1120,7 +1148,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         const topicLines = title && topic ? fit(topic) : null
         const lines = title && (topicLines ? [...title, ...topicLines] : title)
         const text = topicLines ? `${label} · ${topic}` : label
-        const avoid = touchRef.current ? [CONTROLS_BOX(size)] : [CONTROLS_BOX(size), PAN_HINT_BOX(size)]
+        const avoid = touchRef.current ? [CONTROLS_BOX(size, true)] : [CONTROLS_BOX(size), PAN_HINT_BOX(size)]
         const placed = lines ? placeLabels([{ id: 'hover', at, text, lines, rank: 1, centred: true }], size, 1, widthOf, [], undefined, avoid)[0] : undefined
         hoverShownRef.current = !!placed
         setHover(placed ?? null)
@@ -1224,27 +1252,48 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     }, {
       overNode: () => hoveredRef.current !== null,
       onBox: setBox,
+      // A drag begun while the marks move means no picture; one begun at rest means the drawn one.
+      onBoxStart: () => { const p = picRef.current.picture; boxOn.current = { shifts: p?.shifts, layout: drawnLayoutRef.current }; if (marksMove()) cancelGesture.current?.() },
       onClear: clearSelection,
+      touchBox: () => touchSelectRef.current,
       onSelect: area => {
-        const b = screenRectToBox(viewRef.current, sizeRef.current, area)
+        // Marks that moved since the drag began, or another picture drawn: the box means neither.
+        const on = boxOn.current, p0 = picRef.current.picture
+        if (marksMove() || !on || on.shifts !== p0?.shifts || on.layout !== drawnLayoutRef.current) { clearSelection(); return }
+        const b = screenRectToBox(viewRef.current, sizeRef.current, area); dimSink.current.mark(b)
+        // A fresh box drops the standing pick at the lift, through the one clear: the dim, the chip and its actions all name this box.
+        clearSelection()
+        // The box took a drawn memory: the switch goes off here, at the lift, never when the count
+        // is back, and the finger pans again. A box over nothing leaves it drawing, and dims nothing
+        // while it is counted.
+        const drawnDots = picRef.current.picture
+        const took = !!drawnDots && boxHoldsDot(drawnDots, b, kindsRef.current, searchRef.current ? litRef.current?.set.glow : undefined)
+        setLiftTook(took)
+        if (touchSelectRef.current && took) setTouchSelect(false)
         // Counted at the revision on screen: a box drawn over a held picture is the old one's.
-        const bbox = b.join(','), drawnLayout = drawnLayoutRef.current, askSearch = searchRef.current, askMode = modeRef.current
+        const drawnLayout = drawnLayoutRef.current, askSearch = searchRef.current, askMode = modeRef.current
         const gen = ++selectGen.current, askKinds = kindsRef.current
+        // Asked by disc: each disc the box meets, with the box moved back into the
+        // build's frame by that disc's shift, so the server counts what is drawn in it.
+        const p = picRef.current.picture
+        const boxes = p ? discBoxes(p, b) : []
+        dimBoxes.current = boxes
         const select = () => {
           // A box drawn over another build's held picture means that build's memories.
           if (!sameBuild(layoutRef.current, drawnLayout)) { clearSelection(); return }
+          if (!boxes.length) { clearSelection(); return }
           setSelectPending(true)
           const stamp = picRef.current.forgetStamp()
-          void api.memoryGraphSelect(store, b, askKinds, askSearch || undefined, askMode).then(r => {
+          void api.memoryGraphSelect(store, boxes, askKinds, askSearch || undefined, askMode).then(r => {
             // Counted before a forget: the count may hold the memory; count again, writing nothing yet.
             if (picRef.current.startedBeforeForget(stamp)) { if (countIsCurrent(gen)) select(); return }
             // Under one build every other memory kept its place, so a count from a newer
             // placement (a memory written elsewhere since) is the same box: it is taken at
             // the layout the server counted under, which the hand-off names (`memory_edit` checks it).
             const same = sameBuild(r.layout, drawnLayout)
-            if (!takeSelection(gen, same && r.count && r.layout ? { bbox, layout: r.layout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch, mode: askMode } : {}) } : null)) return
-            // Counted on another build: the box means other memories now, and the build is read.
-            if (!same) { clearSelection(); liveFns.current.relayout() }
+            if (!takeSelection(gen, same && r.count && r.layout ? { boxes, layout: r.layout, count: r.count, kinds: askKinds, ...(askSearch ? { q: askSearch, mode: askMode } : {}) } : null)) return
+            // Counted on another build: the box means other memories now; only Refresh brings that build.
+            if (!same) { clearSelection(); liveFns.current.relayout(r.layout) }
           })
             .catch(error => {
               if (!takeSelection(gen, null)) return
@@ -1315,7 +1364,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     while (page && !/(auto|scroll)/.test(getComputedStyle(page).overflowY)) page = page.parentElement
     const fit = () => {
       const bottom = page ? page.getBoundingClientRect().bottom : window.innerHeight
-      setHeight(Math.max(MIN_CANVAS, Math.floor(bottom - el.getBoundingClientRect().top - 32)))
+      setHeight(Math.max(canvasFloor(page ? page.clientHeight : window.innerHeight), Math.floor(bottom - el.getBoundingClientRect().top - 32)))
     }
     fit()
     window.addEventListener('resize', fit)
@@ -1346,17 +1395,21 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       if (!live) return
       // Asked before a forget: its matches and counts may still hold the memory; ask again.
       if (picRef.current.startedBeforeForget(stamp)) { setReloads(n => n + 1); return }
-      if (!sameBuild(r.layout, layoutRef.current)) { liveFns.current.relayout(); return }
-      setLit({ set: litFrom(r.matches), total: r.total, matches: r.matches })
+      // Another build: its places are not the picture's. The lights go and Refresh is due.
+      if (!sameBuild(r.layout, layoutRef.current)) { setLit(null); liveFns.current.relayout(r.layout); return }
+      // Only hits the picture holds light, each where the picture draws it.
+      const p = picRef.current.picture
+      const matches = p ? picturedMatches(p, r.matches) : []
+      setLit({ set: litFrom(matches), total: r.total, matches })
       // The camera fits what lit up, wherever in the store it is: for a new query
       // only. The same query read again over a swap updates the lights and leaves
       // the camera where the person put it.
       const asked = [search, mode, kinds?.join() ?? ''].join('\u0000')
       const fresh = flownFor.current !== asked
       flownFor.current = asked
-      if (fresh && r.matches.length) {
+      if (fresh && matches.length) {
         let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
-        for (const m of r.matches) { x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x); y1 = Math.max(y1, m.y) }
+        for (const m of matches) { x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x); y1 = Math.max(y1, m.y) }
         flyTo(fitBox([x0, y0, x1, y1], sizeRef.current, 64))
       }
     }).catch(error => {
@@ -1498,17 +1551,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const held = heldHoverRef.current; heldHoverRef.current = null; held?.()
   }, [pic.answering])
   useGoneCheck(pic.picture !== null, store, pic.checks, () => picRef.current.checkGone(), ids => { if (ids.length) { cacheRef.current.forgetAll(ids); if (cosmosRef.current) liveFns.current.refreshShown('tiles') } dropOpened(o => ids.includes(o.id)) })
-  /** The opened memory as the drawn picture names it: its id under the build it was
-   *  opened at (`at`); after a rebuild named every memory anew, the row with its record
-   *  (`ref`). Null: the picture holds no row of it with its record read. */
-  const openedNow = (o: { id: string; ref?: string; cluster: number; at?: string }) => {
-    const p = picRef.current
-    // Its topic as the picture draws it now: a same-build re-read may have placed it in another one.
-    const now = p.picture ? clusterOf(p.picture, o.id) : undefined
-    if (now !== undefined || sameBuild(o.at, layoutRef.current)) return { id: o.id, cluster: now ?? o.cluster }
-    for (const row of p.liveDetails()?.values() ?? []) if (o.ref && row.ref === o.ref) return { id: row.id, cluster: row.cluster }
-    return null
-  }
+  const openedNow = (o: OpenedMemory) => openedIn(picRef.current.picture, picRef.current.liveDetails(), layoutRef.current, o)
   // What the screen worked out from the picture is worked out again on a forget, here only.
   useForgetDerived(pic.forgets, {
     keptBox: () => { const kept = boxPickRef.current; if (kept) recountBox(kept) },
@@ -1533,17 +1576,19 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // exact record again before it shows any text, and one gone since closes and
     // leaves the picture (onForgotten).
     if (node.ref) { setOpened({ id: node.id, ref: node.ref, record: node.record, cluster: node.cluster, at: layoutRef.current }); return }
-    // Read where the current picture places it, at the moment of the read: the pressed
-    // row may be from before a swap that moved it. A dot the picture no longer holds opens nothing.
+    // Read where the current picture places it, at the moment of the read, in the
+    // build's frame (not where its disc is drawn): the pressed row may be from
+    // before a swap that moved it. A dot the picture no longer holds opens nothing.
     const at = placeOf(picRef.current.picture, node.id)
     if (!at) return
     const e = 0.01
     const stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
     readDetails(store, [at.x - e, at.y - e, at.x + e, at.y + e]).then(({ rows, layout }) => {
+      liveFns.current.relayout(layout)
       if (seq !== tapSeq.current) return
       // Read before a forget: asked again.
       if (picRef.current.startedBeforeForget(stamp)) { openRef.current(node); return }
-      if (atOtherBuild(layout)) { liveFns.current.relayout(); return }
+      if (atOtherBuild(layout)) return
       const fresh = rows.find(r => r.id === node.id)
       // Only an answer for the layout that gave the place, lacking it, says it is gone;
       // a build under way or a layout that moved says nothing about it, and it stays.
@@ -1578,7 +1623,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     if (!at) return
     const e = 0.01, x = at.x, y = at.y, stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
     readDetails(store, [x - e, y - e, x + e, y + e]).then(({ rows, layout }) => {
-      if (atOtherBuild(layout)) { liveFns.current.relayout(); return }
+      if (atOtherBuild(layout)) { liveFns.current.relayout(layout); return }
       const fresh = rows.find(r => r.id === id)
       const took = fresh ? picRef.current.addDetails([fresh], stamp, swap) : false
       // Read before a forget or a swap: asked again.
@@ -1599,8 +1644,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     mode={mode} onMode={setMode} search={searchInput} onSearch={setSearchInput} kind={kind} counts={counts} onKind={k => { setKind(k); clearSelection() }} />
   /** A read that failed over a picture already drawn (or an empty one): it stays, and says so. */
   const loadError = <ErrorNotice askAgent testId="memory-graph-load-error" className="mb-3 w-full" messagePlacement="below"
-    title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(pic.error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')}
-    actions={<button type="button" aria-disabled={pic.refreshing || undefined} className="aria-disabled:opacity-50 aria-disabled:cursor-default" onClick={() => { if (!pic.refreshing) pic.refresh() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />
+    {...noticeText(i18nT('pages.overview.memoryGraphTab.load_failed'), pic.error)}
+    actions={<button type="button" aria-disabled={pic.refreshing || undefined} className="aria-disabled:opacity-50 aria-disabled:cursor-default" onClick={() => { if (!pic.refreshing) pic.refresh({ reconcile: true }) }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />
   // The title never breaks inside itself. On a phone the age and Refresh always
   // have their own line under it, so a read's longer words in the age's slot
   // never wrap the row and move what is under it; wider, they wrap only when the
@@ -1613,7 +1658,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const title = <CardTitle className="flex-wrap gap-y-1">
     {name}
     {/* Shown with the first frame of dots (never an age over an empty canvas), held unseen in its place until then. */}
-    {(overview || rereading) && <span className={rereading || drawn || !ready || canvasError != null ? 'contents' : 'invisible'}><GraphAge savedAt={rereading ? shownSavedAt.current : pic.picture?.savedAt} refreshing={pic.refreshing} bar={pic.bar} steps={pic.steps} onRefresh={reload} held={rereading} /></span>}
+    {(overview || rereading) && <span className={rereading || drawn || !ready || canvasError != null ? 'contents' : 'contents invisible'}><GraphAge savedAt={rereading ? shownSavedAt.current : pic.picture?.savedAt} refreshing={pic.refreshing} bar={pic.bar} steps={pic.steps} due={pic.due} onRefresh={reload} held={rereading} /></span>}
   </CardTitle>
   // The opened detail, with its edit box and typed text, is mounted by its own state,
   // never by which state the page is in: one portal into one element (`detailHost`),
@@ -1631,8 +1676,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   // A first read that failed, with nothing stored to draw. A failed background read keeps the picture and says so above it.
   if (failed) return withDetail(<Card>{title}<div className="mb-3 flex flex-col items-start gap-2">
     {pic.refreshing ? <GraphLoading progress={pic.bar} steps={pic.steps} />
-      : <ErrorNotice askAgent testId="memory-graph-load-error" title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(pic.error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')} messagePlacement="below" className="w-full" />}
-    <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={pic.refreshing || undefined} onClick={() => { if (!pic.refreshing) pic.refresh() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</Btn>
+      : <ErrorNotice askAgent testId="memory-graph-load-error" {...noticeText(i18nT('pages.overview.memoryGraphTab.load_failed'), pic.error)} messagePlacement="below" className="w-full" />}
+    <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={pic.refreshing || undefined} onClick={() => { if (!pic.refreshing) pic.refresh({ reconcile: true }) }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</Btn>
   </div>{detailRoom}</Card>)
   // The full-page bar: only a first open with nothing stored, once that is known.
   // While the browser's store has not answered: the title alone.
@@ -1655,7 +1700,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       title={i18nT('memoryPage.meaning_unavailable')} message={errMessage(meaningUnavailable)} onDismiss={() => setMeaningUnavailable(null)}
       actions={<button type="button" onClick={() => setMode('words')}>{i18nT('memoryPage.search_words_instead')}</button>} />}
     {liveError && <ErrorNotice askAgent testId="memory-graph-read-error" className="mb-3 w-full" messagePlacement="below"
-      title={i18nT('pages.overview.memoryGraphTab.load_failed')} message={errMessage(liveError.error) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')}
+      {...noticeText(i18nT('pages.overview.memoryGraphTab.load_failed'), liveError.error)}
       actions={<button type="button" onClick={() => { const { retry } = liveError; setLiveError(null); retry() }}><RefreshCw className="lucide-inline" /> {i18nT('pages.overview.memoryGraphTab.retry')}</button>} />}
     {copy.status && <div className="mb-3">{copy.status}</div>}
     <div ref={wrapRef} className="relative">
@@ -1668,48 +1713,33 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       : <div key="canvas" ref={canvasRef} tabIndex={0} role="application" aria-roledescription={i18nT('pages.overview.memoryGraphTab.memory_graph')}
         aria-label={i18nT('pages.overview.memoryGraphTab.memory_graph')} aria-describedby="memory-graph-keys"
         onKeyDown={onKey} onBlur={() => setFocusId(null)} data-testid="memory-graph-canvas"
-        className="relative w-full overflow-hidden rounded-md border border-border bg-bg-elevated focus-ring" style={{ height }} />}
+        className={`relative w-full overflow-hidden rounded-md border ${touchSelect ? 'border-accent' : 'border-border'} bg-bg-elevated focus-ring`}
+        style={touch ? { height, transition: 'none' } : { height }} />}
       {canvasError != null && <div className="absolute inset-x-3 top-3">
         <ErrorNotice askAgent testId="memory-graph-canvas-error" messagePlacement="below"
-          title={i18nT('pages.overview.memoryGraphTab.canvas_unavailable')} message={errMessage(canvasError) || i18nT('pages.overview.memoryGraphTab.load_failed_unknown')} />
+          {...noticeText(i18nT('pages.overview.memoryGraphTab.canvas_unavailable'), canvasError)} />
       </div>}
       <p id="memory-graph-keys" className="sr-only">{i18nT('pages.overview.memoryGraphTab.keyboard_hint')}</p>
       <p className="sr-only" aria-live="polite">{focusedText}</p>
       {/* inset-px: the canvas's border, so the overlay's origin is the drawing's. */}
       <div aria-hidden="true" className="pointer-events-none absolute inset-px overflow-hidden">
         {canvasError == null && <GraphLabels sink={labelSink} initial={labelsRef} track={trackLabel} focused={focusId} />}
+        <SelectionDim sink={dimSink} on={!box && (picked !== null || (selectPending && liftTook))} view={viewRef} size={sizeRef} />
         {hover && <GraphLabel label={hover} reduced testId="memory-graph-hover" />}
         {box && <div data-testid="memory-graph-box" className="absolute rounded-sm border border-accent bg-[color-mix(in_srgb,var(--accent)_12%,transparent)]" style={{ left: box.x, top: box.y, width: box.width, height: box.height }} />}
       </div>
       {held && <div className="pointer-events-none absolute inset-x-4 top-4 animate-rise-late"><GraphLoading /></div>}
       {rereading && <div data-testid="memory-graph-rereading" className="pointer-events-none absolute inset-x-4 top-4 animate-rise-late"><GraphLoading progress={pic.bar} steps={pic.steps} /></div>}
       {drawn && canvasError == null && !touch && <p data-testid="memory-graph-pan-hint" className="pointer-events-none absolute bottom-3 left-3 m-0 rounded-md border border-border bg-card px-2 py-1 text-[12px] text-text shadow-sm">{i18nT('pages.overview.memoryGraphTab.hold_space_to_pan')}</p>}
-      {drawn && canvasError == null && <div className="absolute bottom-3 right-3 flex flex-col items-center gap-2">
-        <IconButtonGroup>
-          <IconButton aria-label={i18nT('pages.overview.memoryGraphTab.fit_view')} aria-keyshortcuts="0" onClick={fitAll}><Maximize2 size={16} aria-hidden="true" /></IconButton>
-        </IconButtonGroup>
-        <IconButtonGroup className="flex-col">
-          <IconButton aria-label={i18nT('components.canvas.zoom_in')} aria-keyshortcuts="+" onClick={() => zoomBy(1 / ZOOM_STEP)}><Plus size={16} aria-hidden="true" /></IconButton>
-          <IconButton aria-label={i18nT('components.canvas.zoom_out')} aria-keyshortcuts="-" onClick={() => zoomBy(ZOOM_STEP)}><Minus size={16} aria-hidden="true" /></IconButton>
-        </IconButtonGroup>
-      </div>}
+      {drawn && canvasError == null && <GraphViewControls onFit={fitAll} onZoom={zoomBy} select={touch ? { on: touchSelect, toggle: () => setTouchSelect(on => !on) } : undefined} />}
       {/* The opened detail sits here when the graph is shown (see `detailHost`). */}
       <div ref={anchorDetail} />
       <div className="pointer-events-none absolute left-3 right-3 top-3 flex flex-col items-start gap-2">
-        {/* How many memories are lit, said once, where the box count is. */}
-        {lit && !picked && <div role="status" data-testid="memory-graph-lit" className="pointer-events-auto rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-text tabular-nums shadow-sm">
-          {i18nT('memoryPage.graph_found', { count: lit.total, formatted: fmtNumber(lit.total) })}
-        </div>}
-        {/* Wraps on a narrow canvas, so Copy to… never falls outside it. */}
-        {picked && <div role="status" className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-[13px] text-text shadow-sm">
-          <span className="tabular-nums">{i18nT('memoryPage.graph_selected', { count: picked.count, formatted: fmtNumber(picked.count) })}</span>
-          {jump && <Btn primary className="min-h-8 whitespace-nowrap" onClick={() => jump([], undefined, picked)}>{i18nT('memoryPage.show_in_memories')}</Btn>}
-          <CopyToMenu store={store || 'default'} count={picked.count} disabled={copy.running} className="min-h-8 whitespace-nowrap" onPick={target => {
-            const pick = picked
+        <GraphBoxStatus store={store || 'default'} litTotal={lit ? lit.total : null} picked={picked} pending={selectPending} touch={touch} onClear={clearSelection}
+          onShow={jump ? pick => jump([], undefined, pick) : undefined} copying={copy.running} onCopy={(target, pick) => {
             clearSelection()
             void copy.start(target, { selection: boxSelection(pick), count: pick.count })
           }} />
-        </div>}
       </div>
     </div>
   </Card>)

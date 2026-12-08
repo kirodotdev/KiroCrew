@@ -202,8 +202,8 @@ describe('the box selection: one clear, one writer', () => {
     await drawn()
     const canvas = screen.getByTestId('memory-graph-canvas')
     pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
-    pointer('pointermove', window, { clientX: 200, clientY: 150 })
-    pointer('pointerup', window, { clientX: 200, clientY: 150 })
+    pointer('pointermove', window, { clientX: 450, clientY: 300 })
+    pointer('pointerup', window, { clientX: 450, clientY: 300 })
     expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1)
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zebra' } })
     await act(async () => { answer({ status: 'ready', layout: 'L1', count: 99 }) })
@@ -218,8 +218,8 @@ describe('the box selection: one clear, one writer', () => {
     await drawn()
     const canvas = screen.getByTestId('memory-graph-canvas')
     pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
-    pointer('pointermove', window, { clientX: 200, clientY: 150 })
-    pointer('pointerup', window, { clientX: 200, clientY: 150 })
+    pointer('pointermove', window, { clientX: 450, clientY: 300 })
+    pointer('pointerup', window, { clientX: 450, clientY: 300 })
     expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1)
     fireEvent.keyDown(target === 'page' ? document.body : canvas, { key: 'Escape' })
     await act(async () => { answer({ status: 'ready', layout: 'L1', count: 99 }) })
@@ -227,12 +227,12 @@ describe('the box selection: one clear, one writer', () => {
     expect(screen.queryByTestId('memory-graph-box')).toBeNull()
   })
 
-  /** A box drawn and let go: its count is asked. */
+  /** A box drawn over a disc and let go: its count is asked. */
   const drawBox = (from = 10) => {
     const canvas = screen.getByTestId('memory-graph-canvas')
     pointer('pointerdown', canvas, { button: 0, clientX: from, clientY: from })
-    pointer('pointermove', window, { clientX: from + 190, clientY: from + 140 })
-    pointer('pointerup', window, { clientX: from + 190, clientY: from + 140 })
+    pointer('pointermove', window, { clientX: from + 440, clientY: from + 290 })
+    pointer('pointerup', window, { clientX: from + 440, clientY: from + 290 })
   }
   // Every gesture that clears or replaces the selection: a count asked before it
   // and answered after it does not bring the selection back.
@@ -273,21 +273,27 @@ describe('the box selection: one clear, one writer', () => {
     expect(screen.getByText(/5 selected/)).toBeTruthy()
   })
 
-  it('after Copy to, a late count of a newer box does not bring a selection back', async () => {
+  it('keeps Copy to off while a newer box is counted, and Copy to clears the selection it copies', async () => {
     vi.mocked(api.memoryGraphSelect).mockResolvedValueOnce({ status: 'ready', layout: 'L1', count: 7 } as never)
     renderTab()
     await drawn()
     drawBox()
-    const status = await screen.findByRole('status')
+    const status = (await screen.findByText(/7 selected/)).closest('[role="status"]') as HTMLElement
     let late: (v: unknown) => void = () => {}
     vi.mocked(api.memoryGraphSelect).mockReturnValueOnce(new Promise(r => { late = r }) as never)
     drawBox(20)
-    fireEvent.pointerDown(within(status).getByRole('button', { name: /^Copy to…/ }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    // The newer box dropped the old selection at its lift: while it is counted no Copy to
+    // is on the page, so nothing can act on a count that is not in.
+    expect(status.isConnected).toBe(false)
+    expect(screen.queryByRole('button', { name: /^Copy to…/ })).toBeNull()
+    await act(async () => { late({ status: 'ready', layout: 'L1', count: 5 }) })
+    const now = (await screen.findByText(/5 selected/)).closest('[role="status"]') as HTMLElement
+    fireEvent.pointerDown(within(now).getByRole('button', { name: /^Copy to…/ }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
     const menu = await screen.findByRole('menu')
     fireEvent.click(await within(menu).findByRole('menuitem', { name: /juniper/ }))
     await waitFor(() => expect(api.memoryCopyJobStart).toHaveBeenCalled())
-    await act(async () => { late({ status: 'ready', layout: 'L1', count: 99 }) })
-    expect(screen.queryByText(/99 selected/)).toBeNull()
+    // Copy to cleared the selection through the one clear: nothing is selected after it.
+    await waitFor(() => expect(screen.queryByText(/5 selected/)).toBeNull())
   })
 
   it('closes the opened detail on a page event only through its one closer', () => {
