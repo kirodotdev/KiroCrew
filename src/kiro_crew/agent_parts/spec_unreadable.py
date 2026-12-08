@@ -21,9 +21,11 @@ from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from kiro_crew.agent import (
+        CrewConfigUnreadable,
         _AgentSpecUnreadable,
         _conductor_spec_held,
         _install_sibling_specs,
+        _refilter_kept_main_spec,
         logger,
         managed_mcp,
     )
@@ -100,7 +102,7 @@ def _spec_hold_open() -> bool:
 
 def _skip_unreadable_main_spec(
     path: Path,
-    exc: _AgentSpecUnreadable,
+    exc: "_AgentSpecUnreadable | CrewConfigUnreadable",
     refresh_forks: bool | Literal["defer"],
     *,
     clean: bool,
@@ -126,6 +128,12 @@ def _skip_unreadable_main_spec(
     The warning is once per episode, and so is the sibling pass unless the
     governance generation moves: the config watcher retries a failed
     default-model change every tick, and each retry lands here.
+
+    A rebuild that read the main spec but cannot read the crew's ``config.json``
+    (*exc* is :class:`CrewConfigUnreadable`) ends here too: a spec built without
+    the file would lose the user's hooks, so it is kept the same way, and the
+    sibling pass also re-filters the kept main spec through the current ceiling
+    (:func:`_refilter_kept_main_spec`).
     """
     global _conductor_spec_held, _main_spec_unreadable, _main_spec_skip_generation
     global _main_spec_episode_revision, _main_spec_held_pass_at
@@ -133,18 +141,29 @@ def _skip_unreadable_main_spec(
 
     cause = exc.__cause__
     errno_ = getattr(cause, "errno", None)
+    config_unreadable = isinstance(exc, CrewConfigUnreadable)
     with _main_spec_episode_lock:
         first_skip = not _main_spec_unreadable
         _conductor_spec_held = True
         _main_spec_unreadable = True
         _main_spec_episode_revision += 1
-        first_warning = _first_main_spec_warning(f"read:{errno_}")
-    (logger.warning if first_warning else logger.debug)(
-        "cannot read the existing agent spec %s (%s); leaving it in place "
-        "instead of resetting it to defaults until a rebuild can read it",
-        path,
-        exc,
-    )
+        first_warning = _first_main_spec_warning(
+            f"{'config' if config_unreadable else 'read'}:{errno_}"
+        )
+    if config_unreadable:
+        (logger.warning if first_warning else logger.debug)(
+            "%s; keeping the agent spec %s as it is, re-filtered through the current "
+            "governance ceiling, until a rebuild can read the config",
+            exc,
+            path,
+        )
+    else:
+        (logger.warning if first_warning else logger.debug)(
+            "cannot read the existing agent spec %s (%s); leaving it in place "
+            "instead of resetting it to defaults until a rebuild can read it",
+            path,
+            exc,
+        )
     # The sibling pass runs on the first skip of an episode and again only when
     # the governance generation moved since the last one: the config watcher
     # retries a pending default-model change every tick, and each retry lands
@@ -166,8 +185,10 @@ def _skip_unreadable_main_spec(
     if first_skip or generation != _main_spec_skip_generation or held_retry_due:
         try:
             gated_off = managed_mcp._gated_off_servers()
-            sibling_held = _install_sibling_specs(
-                refresh_forks, gated_off, clean=clean, mirror_main=False
+            main_held = config_unreadable and not _refilter_kept_main_spec(path)
+            sibling_held = (
+                _install_sibling_specs(refresh_forks, gated_off, clean=clean, mirror_main=False)
+                or main_held
             )
         finally:
             # Again after, raise or not: the sibling steps settle the memo to the

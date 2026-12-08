@@ -23,6 +23,8 @@ if TYPE_CHECKING:
     _conductor_installers_held: bool
     _conductor_spec_held: bool
 
+    from pathlib import Path
+
     from kiro_crew.agent import (
         _HEARTBEAT_AGENT_FILENAME,
         WORKER_AGENT_FILENAME,
@@ -479,3 +481,41 @@ def _refilter_kept_mirrors() -> bool:
                 exc_info=True,
             )
     return ok
+
+
+def _refilter_kept_main_spec(path: Path) -> bool:
+    """Drop what the current ceiling forbids from the kept ``kirocrew.json`` at *path*.
+
+    Runs in place of the main spec's write while the crew's ``config.json`` cannot be
+    read (:class:`CrewConfigUnreadable`): a spec built without it would lose the user's
+    hooks, so the spec on disk is kept, but its grants still owe the current ceiling.
+    The same two passes as :func:`_refilter_kept_mirrors`, under the same locks; the
+    KAS ``permissions`` block is left as it is, the primary spec's rule. Written back
+    only when a pass removed something. Returns False when the spec could not be read
+    or written, so the caller holds the ceiling memo and the next rebuild retries.
+    """
+    from kiro_crew.apps.bridges import _mcp_lock  # noqa: PLC0415 - boot path
+
+    try:
+        with agents_spec_lock(path.parent), _mcp_lock():
+            config = _read_spec_capped(path)
+            if not isinstance(config, dict):
+                raise ValueError(f"{path} could not be read as an agent spec")
+            governed = json.loads(json.dumps(config))
+            fork_refresh._apply_governance_passes(governed, source="_refilter_kept_main_spec")
+            if governed != config:
+                _atomic_json_write(path, governed)
+                logger.info(
+                    "re-filtered %s through the current governance ceiling; the crew "
+                    "config could not be read, so it was not rebuilt",
+                    path,
+                )
+    except Exception:
+        logger.warning(
+            "could not re-filter %s through the current governance ceiling; the next "
+            "rebuild retries",
+            path,
+            exc_info=True,
+        )
+        return False
+    return True

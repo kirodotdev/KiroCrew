@@ -242,7 +242,11 @@ from kiro_crew.agent_parts.spec_rebuild import (
     retry_held_conductor_specs,
     sync_aim_packages,
 )
-from kiro_crew.agent_parts.spec_siblings import _install_sibling_specs, _refilter_kept_mirrors
+from kiro_crew.agent_parts.spec_siblings import (
+    _install_sibling_specs,
+    _refilter_kept_main_spec,
+    _refilter_kept_mirrors,
+)
 from kiro_crew.agent_parts.spec_unreadable import (
     HELD_SIBLING_PASS_RETRY_SECS,
     _first_main_spec_warning,

@@ -52,13 +52,17 @@ READERS = {
     ("agent_materialization/kiro_hooks.py", "unsent_kiro_hook_rows"): "default",
     ("agent_materialization/managed_mcp.py", "_read_mcp_registry_mode"): "default",
     ("agent_materialization/mcp_aliases.py", "_connection_tool_aliases_enabled"): "default",
-    ("agent_parts/spec_upgrades.py", "_claim_propagated_model"): "default",
+    ("agent_parts/spec_upgrades.py", "_global_agent_model"): "default",
     ("cli_commands_security.py", "_security"): "default",
+    ("dashboard/state_parts/dashboard_services.py", "effective_max_background_turns"): "default",
     ("dashboard/handlers/tailnet_mobile.py", "_overlay_overrides"): "default",
     ("dashboard/handlers/terminal_session.py", "_read_terminal_config"): "default",
     ("embeddings_settings.py", "_read_memory_config"): "default",
     ("knowledge/llm_pool.py", "_read_config"): "default",
+    ("mcp_gateway/pool.py", "_resolve_spill_threshold"): "default",
+    ("mcp_gateway/read_limits.py", "config_read_buffer_limit"): "default",
     ("metrics/inventory_gauges.py", "read_voice_providers"): "default",
+    ("resource_status.py", "_xdist_cap_config"): "default",
     ("slack/handler_runtime/commands.py", "_bang_voice"): "default",
     ("slack/handler_runtime/voice.py", "load_voice_reply_config"): "default",
     ("slack/handler_runtime/voice.py", "apply_voice_reply_change"): "default",
@@ -194,6 +198,56 @@ def test_a_spec_refresh_fails_rather_than_dropping_the_users_hooks(tmp_path: Pat
             agent_mod._refresh_dynamic_fields(
                 {"name": "kirocrew", "prompt": "p", "mcpServers": {}, "hooks": {}}
             )
+
+
+def test_a_rebuild_under_an_unreadable_config_keeps_the_hooks_and_narrows_the_grants(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held_flag
+) -> None:
+    """The kept spec keeps the user's hooks and still goes through a tightened ceiling.
+
+    Mutation pin: letting ``CrewConfigUnreadable`` escape ``rebuild_agent_config`` before
+    the sibling pass (or skipping the in-place re-filter of the kept spec) leaves the
+    withheld grant on disk.
+    """
+    from agent_helpers import _run_install
+
+    from kiro_crew.platform import governance
+
+    cfg_dir = _bundled_defaults(tmp_path)
+    guard = _guard(tmp_path)
+    config = _write(
+        tmp_path / "empty_mc_config.json",
+        {
+            "agent": {
+                "kiro_hooks_autoimport": False,
+                "kiro_hooks": {"preToolUse": [{"command": str(guard)}]},
+            }
+        },
+    )
+    spec = _run_install(tmp_path, cfg_dir)
+    kept = json.loads(spec.read_text(encoding="utf-8"))
+    assert str(guard) in _hook_commands(kept)
+    # A grant an earlier, looser ceiling left on the spec.
+    kept["allowedTools"].append("@kirocrew-core/learn_list")
+    spec.write_text(json.dumps(kept), encoding="utf-8")
+    still_allowed = [ref for ref in kept["allowedTools"] if not ref.startswith("@kirocrew-core")]
+    assert still_allowed
+
+    def _ceiling(ref: str) -> bool:
+        return not ref.startswith("@kirocrew-core")
+
+    monkeypatch.setattr(held_flag, "_may_auto_approve", _ceiling)
+    monkeypatch.setattr(governance, "may_skip_gate_now", _ceiling)
+    # The dashboard-author install, derived from a fresh build, fails too, and that
+    # fails the rebuild after the other passes ran, so the ceiling stays pending.
+    with _unreadable(config), pytest.raises(held_flag.CrewConfigUnreadable):
+        _run_install(tmp_path, cfg_dir)
+
+    after = json.loads(spec.read_text(encoding="utf-8"))
+    assert "@kirocrew-core/learn_list" not in after["allowedTools"]
+    assert all(ref in after["allowedTools"] for ref in still_allowed)
+    assert str(guard) in _hook_commands(after)
+    assert held_flag._main_spec_unreadable is True
 
 
 @pytest.mark.parametrize("readable", [True, False], ids=["control", "config-unreadable"])

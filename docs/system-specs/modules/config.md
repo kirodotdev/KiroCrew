@@ -240,7 +240,10 @@ autoimported scripts in `build_agent_config` and `_refresh_dynamic_fields`, the 
 OAuth client in `default_spec_commit`) reads through `spec_build._load_crew_config`: a file
 that is there and cannot be read, with no endorsed copy standing in, raises
 `CrewConfigUnreadable` instead of reading as absent, so the build fails and the spec on disk
-is kept; a fork refresh records the fork failed. Every other raw reader of the file keeps its
+is kept. `rebuild_agent_config` ends such a cycle the way it ends one whose main spec cannot be
+read (`_skip_unreadable_main_spec`): the kept `kirocrew.json` and its mirrors are re-filtered
+through the current ceiling in place, the sibling installs and the fork pass still run, and a
+fork refresh records each fork failed. Every other raw reader of the file keeps its
 default, and `test/test_crew_config_unreadable.py` lists each one with what it answers. The
 pending diff and Apply compare values type-strictly (`strict_json_equal`: `true` is not `1`),
 and an on-disk document nested past `MAX_DOCUMENT_NESTING` (or one the decoder cannot parse
