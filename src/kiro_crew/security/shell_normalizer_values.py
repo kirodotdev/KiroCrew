@@ -58,11 +58,15 @@ def _protected_name_scan(tokens: "list[str]", start: int) -> "tuple[str, bool]":
         walk = _shell_quote_walk(token, state=state, ansi=ansi)
         depth += walk.paren_delta
         m = _SELF_NAME_RE.search(token)
-        if m:
-            return m.group(0), opened
+        found = (m.group(0), m.start()) if m else None
         for verb in _KILL_BY_NAME_PROGRAMS:
-            if verb in token:
-                return verb, opened
+            if not found and verb in token:
+                found = (verb, token.index(verb))
+        if found:
+            # A quote the token opens before the name counts as well: with a glued
+            # separator (``…)";<name>``) the name shares the token that opened it.
+            before = _shell_quote_walk(token[: found[1]], state=state, ansi=ansi)
+            return found[0], opened or before.end_state != 0
         state, ansi = walk.end_state, walk.end_ansi
         opened = opened or state != 0
         if depth <= 0 and state == 0 and token is not tokens[start]:

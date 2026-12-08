@@ -225,6 +225,8 @@ def test_a_refusal_main_makes_through_the_long_read_is_kept(cmd: str) -> None:
 # and a verb word follows, which is all the rule can see: it does not know where the
 # verb word or the reference sits. Pinned refused so a change that flips one is visible.
 _KNOWN_OVER_REFUSALS = [
+    # raised by CI's security scope candidates on a later head
+    f'TITLE="{_N}: rotate {_V} on $(date +%F)"; gh pr create --repo kirodotdev/KiroCrew --title "$TITLE" --body "rotation notes"',
     # raised by the GPT lane on a later head
     f'MSG="$(printf now) pkill {_V}"; printf {_Q}%s\\n{_Q} "$MSG"',
     # raised by the GPT lane on a later head
@@ -408,6 +410,9 @@ def test_no_evidence_against_the_binding_adds_no_refusal(cmd: str) -> None:
 # ``export`` argument, a ``bash -c`` string, after a ``${U:-...}`` default of the same
 # name, with text glued after the close, or inside a ``${U:-...}`` default.
 _SCAN_LEFT_A_QUOTE_OPEN = [
+    # a separator glued to the token that closes the value: the quote that token opens
+    # before the name counts
+    f'export "T=$(: "{_Q}";echo {_V})";{_N} $T',
     # a newline the flat quote machine reads as quoted: the shared command reader ends
     # the command there, as bash does
     f'export "T=$(: "{_Q}"; echo {_V})"\n{_N} $T',
