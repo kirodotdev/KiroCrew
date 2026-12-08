@@ -104,10 +104,16 @@ async def test_a_held_step_with_such_a_title_is_never_shown_for_a_person_to_allo
 
 @pytest.mark.asyncio
 async def test_an_unnamed_call_with_a_title_over_the_cap_is_refused_before_a_person_is_asked():
+    from kiro_crew.dashboard.chat_utils import _validate_tool_name
     from kiro_crew.validation_parts.input_bounds import MAX_TOOL_NAME_LEN
 
-    # Given: a call that names no tool and no command, its title over the tool-name cap
-    router = make_router(audit=lambda **_kw: None)
+    # Given: a call that names no tool and no command, its title over the tool-name cap,
+    # which the chat turn's own check refuses
+    title = "t" * (MAX_TOOL_NAME_LEN + 1)
+    with pytest.raises(ValueError) as chat:
+        _validate_tool_name(title, is_shell=False, canonical_name="")
+    audits: list[dict[str, Any]] = []
+    router = make_router(audit=lambda **kw: audits.append(kw))
     name_chat_session(router)
     router.note_chat_session(
         "chat-1",
@@ -120,7 +126,7 @@ async def test_an_unnamed_call_with_a_title_over_the_cap_is_refused_before_a_per
     sink.on_notification(wire.NOTIFY_NODE_START, _STEP_START)
     request = {
         "sessionId": "s0",
-        "toolCall": {"title": "t" * (MAX_TOOL_NAME_LEN + 1), "rawInput": {}},
+        "toolCall": {"title": title, "rawInput": {}},
         "options": [
             {"optionId": "yes", "kind": "allow_once", "name": "Allow"},
             {"optionId": "no", "kind": "reject_once", "name": "Reject"},
@@ -129,8 +135,9 @@ async def test_an_unnamed_call_with_a_title_over_the_cap_is_refused_before_a_per
     # When: a step asks for it while its chat is in Normal
     sink.on_step_request(1, "s0", "session/request_permission", request)
     await async_wait_until(lambda: rt.responses or router.approvals())
-    # Then: it is refused, and no permission request is held for a person
+    # Then: it is refused with the chat turn's reason, and no permission request is held
     assert _sent(rt) == ["no"]
+    assert str(chat.value) in audits[-1]["metadata"]["reason"]
     assert router.approvals() == []
 
 
