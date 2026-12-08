@@ -297,3 +297,186 @@ async def test_a_non_download_write_does_not_cut_off_a_live_download(monkeypatch
     assert path == "/models/ggml-large.bin"
     assert store.status["step"] == "ready"
     assert store.status["model"] == "large"
+
+
+_PATH = "/models/ggml-base.bin"
+
+
+def _gated_store(monkeypatch, loop):
+    """A store whose first transfer of "base" blocks on a gate, ticks once, then lands."""
+    monkeypatch.delenv(models.SKIP_DOWNLOAD_ENV, raising=False)
+    store = models.ModelStore()
+    gate = SimpleNamespace(
+        started=asyncio.Event(),  # set from the worker thread, awaited on the loop
+        checked=asyncio.Event(),  # the retry ran its first existence check
+        completed=asyncio.Event(),  # the thread ran on_complete
+        in_check=asyncio.Event(),  # the retry is re-checking the landed file
+        release=threading.Event(),
+        after_complete=threading.Event(),
+        hold_check=None,  # an asyncio.Event the landed re-check parks on, if set
+        retrying=False,
+        landed=False,
+        fail=False,
+        calls=0,
+        tick_status=None,
+        transfer=None,
+        retry=None,
+    )
+    gate.after_complete.set()
+
+    def _park(event: threading.Event, what: str) -> None:
+        if not event.wait(timeout=30):
+            raise TimeoutError(f"the test never released {what}")
+
+    def _blocking_download(_model, on_progress, on_complete=None):
+        gate.calls += 1
+        if gate.calls > 1:
+            return _PATH
+        loop.call_soon_threadsafe(gate.started.set)
+        _park(gate.release, "the first transfer")
+        on_progress(50, 100)
+        gate.tick_status = dict(store.status)
+        if gate.fail:
+            raise RuntimeError("transfer failed")
+        gate.landed = True
+        if on_complete is not None:
+            on_complete()
+        loop.call_soon_threadsafe(gate.completed.set)
+        _park(gate.after_complete, "the landed transfer")
+        return _PATH
+
+    async def _on_disk(_model):
+        if gate.retrying:
+            gate.checked.set()
+        if not gate.landed:
+            return None, False
+        if gate.hold_check is not None:
+            gate.in_check.set()
+            await gate.hold_check.wait()
+        store._set(step="ready", model="base", total=100)  # as _accept_existing does
+        return _PATH, False
+
+    monkeypatch.setattr(store, "_accept_existing_or_refuse", _on_disk)
+    monkeypatch.setattr(models, "_download_blocking", _blocking_download)
+    return store, gate
+
+
+def _running_transfer(store):
+    """The store's running transfer of "base", or None (also for a store without one)."""
+    return getattr(store, "_transfers", {}).get("base", (0, None))[1]
+
+
+async def _cancel_then_park_a_retry(store, gate):
+    """Cancel the first caller, then start a retry and keep it once it has decided.
+
+    The retry runs from its first existence check to its first real suspension
+    before this wakes, so by then it has started a transfer or joined the first.
+    """
+    model = SimpleNamespace(name="base", size_bytes=100)
+    first = asyncio.create_task(store.ensure(model))
+    await asyncio.wait_for(gate.started.wait(), 30)
+    gate.transfer = _running_transfer(store)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    gate.retrying = True
+    gate.retry = asyncio.create_task(store.ensure(model))
+    await asyncio.wait_for(gate.checked.wait(), 30)
+
+
+async def _settle(gate) -> None:
+    """Release every park, then end the retry and the first transfer."""
+    gate.release.set()
+    gate.after_complete.set()
+    if gate.hold_check is not None:
+        gate.hold_check.set()
+    pending = [t for t in (gate.retry, gate.transfer) if t is not None]
+    for task in pending:
+        if task is gate.retry and not task.done():
+            task.cancel()
+    await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), 30)
+
+
+@pytest.mark.asyncio
+async def test_a_retry_after_a_cancel_joins_the_running_transfer(monkeypatch) -> None:
+    store, gate = _gated_store(monkeypatch, asyncio.get_running_loop())
+    try:
+        await _cancel_then_park_a_retry(store, gate)
+        assert store.status["step"] == "downloading"
+        gate.release.set()
+        path = await asyncio.wait_for(gate.retry, 30)
+    finally:
+        await _settle(gate)
+    assert gate.calls == 1
+    assert path == _PATH
+    assert gate.tick_status["step"] == "downloading"
+    assert gate.tick_status["downloaded_bytes"] == 50
+    assert store.status["step"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_a_retry_after_a_cancelled_transfer_fails_starts_a_new_one(monkeypatch) -> None:
+    store, gate = _gated_store(monkeypatch, asyncio.get_running_loop())
+    gate.fail = True
+    try:
+        await _cancel_then_park_a_retry(store, gate)
+        gate.release.set()
+        path = await asyncio.wait_for(gate.retry, 30)
+    finally:
+        await _settle(gate)
+    assert gate.calls == 2
+    assert path == _PATH
+    assert store.status["step"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_retry_hands_the_transfer_back(monkeypatch) -> None:
+    store, gate = _gated_store(monkeypatch, asyncio.get_running_loop())
+    try:
+        await _cancel_then_park_a_retry(store, gate)
+        gate.retry.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await gate.retry
+        assert store.status["step"] == "failed"
+        assert store.status["error"] == "download cancelled"
+    finally:
+        await _settle(gate)
+    assert gate.calls == 1
+    assert store.status["step"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_a_retry_cancelled_between_landing_and_return_reports_ready(monkeypatch) -> None:
+    store, gate = _gated_store(monkeypatch, asyncio.get_running_loop())
+    gate.after_complete.clear()
+    try:
+        await _cancel_then_park_a_retry(store, gate)
+        gate.release.set()
+        await asyncio.wait_for(gate.completed.wait(), 30)
+        gate.retry.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await gate.retry
+    finally:
+        await _settle(gate)
+    assert gate.calls == 1
+    assert store.status["step"] == "ready"
+    assert _running_transfer(store) is None
+
+
+@pytest.mark.asyncio
+async def test_a_retry_cancelled_while_checking_the_landed_file_reports_ready(
+    monkeypatch,
+) -> None:
+    store, gate = _gated_store(monkeypatch, asyncio.get_running_loop())
+    gate.hold_check = asyncio.Event()
+    try:
+        await _cancel_then_park_a_retry(store, gate)
+        gate.release.set()
+        await asyncio.wait_for(gate.in_check.wait(), 30)
+        gate.retry.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await gate.retry
+    finally:
+        await _settle(gate)
+    assert gate.calls == 1
+    assert store.status["step"] == "ready"
