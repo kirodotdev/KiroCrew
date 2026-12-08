@@ -47,12 +47,14 @@ async function tab() {
   }
   let now = Date.UTC(2026, 11, 8, 9, 0, 0)
   let reloads = 0
+  let pages = 0
 
   /** A page load of build *build*; `loaded` are the chunks that arrive with a 2xx. */
   function load(build: string, loaded: string[] = []) {
     // Each page load comes well after the cooldown of the last reload.
     now += 60_000
     vi.setSystemTime(now)
+    pages += 1
     let listener: ((e: unknown) => void) | null = null
     let reloaded = false
     const win = {
@@ -65,10 +67,11 @@ async function tab() {
     new Function(
       'window', 'sessionStorage', 'isCatalogChunkError', 'isSpeculativeTerminalChunkError', 'isSpeculativeAppRegistryChunkError',
       'isSpeculativePublishPanelChunkError', 'isKatexChunkError', 'reloadKeepingSafe', 'settleReloadBudget', 'runningEntryScript',
-      'failedChunkUrl', 'takeReload', 'watchChunkLoaded', code,
+      'failedChunkUrl', 'takeReload', 'watchChunkLoaded', 'performance', code,
     )(
       win, sessionStorage, () => false, () => false, () => false, () => false, () => false,
       () => { reloaded = true; reloads += 1 }, settleReloadBudget, () => entry(build), failedChunkUrl, takeReload, watch,
+      { timeOrigin: 1_000 * pages },
     )
     expect(listener).not.toBeNull()
     return {
@@ -96,15 +99,28 @@ describe('stale-chunk reload budget across page loads (main.tsx)', () => {
     expect(t.reloads()).toBe(4)
   })
 
-  it('reloads again after a gateway restart once the failed chunk has loaded', async () => {
+  it('reloads again after gateway restarts once each failed chunk has loaded', async () => {
     const t = await tab()
-    // Same build, the fetch failed while the gateway restarted; after the reload
-    // the same chunk arrives, which proves the reload worked.
+    // Same build each time: the fetch failed while the gateway restarted. The
+    // reloaded page loads the chunk, so the next failure gets the whole budget.
     expect(t.load('A').chunkFails('CrewEditorModal-x')).toBe(true)
-    for (let i = 0; i < MAX_RELOADS; i++) {
-      expect(t.load('A', [chunk('CrewEditorModal-x')]).chunkFails('CrewEditorModal-x')).toBe(true)
-    }
+    // A later failure of another chunk in the page where it arrived.
+    expect(t.load('A', [chunk('CrewEditorModal-x')]).chunkFails('Schedule-y')).toBe(true)
+    // The failed chunk arrives; the same chunk fails again in a later page.
+    t.load('A', [chunk('Schedule-y')])
+    expect(t.load('A').chunkFails('Schedule-y')).toBe(true)
+    t.load('A', [chunk('Schedule-y')])
+    expect(t.load('A').chunkFails('Members-z')).toBe(true)
     expect(t.reloads()).toBe(MAX_RELOADS + 1)
+  })
+
+  it('stops when the failed chunk arrives but fails again in the same page (its own import is missing)', async () => {
+    const t = await tab()
+    expect(t.load('A').chunkFails('Page-p')).toBe(true)
+    expect(t.load('A', [chunk('Page-p')]).chunkFails('Page-p')).toBe(true)
+    expect(t.load('A', [chunk('Page-p')]).chunkFails('Page-p')).toBe(true)
+    expect(t.load('A', [chunk('Page-p')]).chunkFails('Page-p')).toBe(false)
+    expect(t.reloads()).toBe(MAX_RELOADS)
   })
 
   it('stops after three reloads when the same chunk keeps failing on the same build', async () => {
@@ -148,18 +164,54 @@ describe('preloadReloadBudget', () => {
 
   it('does not reload when storage is blocked', () => {
     const blocked = () => { throw new Error('SecurityError') }
-    expect(takeReload(blocked, 1_000_000, { entry: entry('A'), chunk: chunk('P') })).toBe(false)
+    expect(takeReload(blocked, 1_000_000, { entry: entry('A'), chunk: chunk('P'), id: 'p' })).toBe(false)
   })
 
   it('keeps the count when the failed record is unreadable or names nothing', () => {
     const s = memory()
     s.m.set(RELOAD_COUNT_KEY, '3')
     s.m.set(RELOAD_FAILED_KEY, '{not json')
-    settleReloadBudget({ store: s.get, entry: entry('B'), watchChunkLoaded: () => { throw new Error('not reached') } })
+    settleReloadBudget({ store: s.get, entry: entry('B'), page: 'p', watchChunkLoaded: () => { throw new Error('not reached') } })
     expect(s.m.get(RELOAD_COUNT_KEY)).toBe('3')
     s.m.set(RELOAD_FAILED_KEY, JSON.stringify({ entry: '', chunk: '' }))
-    settleReloadBudget({ store: s.get, entry: entry('B'), watchChunkLoaded: () => { throw new Error('not reached') } })
+    settleReloadBudget({ store: s.get, entry: entry('B'), page: 'p', watchChunkLoaded: () => { throw new Error('not reached') } })
     expect(s.m.get(RELOAD_COUNT_KEY)).toBe('3')
+  })
+
+  it('ignores a proof that arrives after a later failure replaced the record', () => {
+    const s = memory()
+    expect(takeReload(s.get, 100_000, { entry: entry('A'), chunk: chunk('P'), id: 'p1' })).toBe(true)
+    let late: (() => void) | null = null
+    settleReloadBudget({ store: s.get, entry: entry('A'), page: 'p2', watchChunkLoaded: (_url, onLoaded) => { late = onLoaded } })
+    expect(takeReload(s.get, 200_000, { entry: entry('A'), chunk: chunk('Q'), id: 'p2' })).toBe(true)
+    late!()
+    expect(JSON.parse(s.m.get(RELOAD_FAILED_KEY)!)).toEqual({ entry: entry('A'), chunk: chunk('Q'), by: 'p2' })
+    expect(s.m.get(RELOAD_COUNT_KEY)).toBe('2')
+  })
+
+  it('does not take a chunk that fails in a page, and arrives after, as proof for a later page', () => {
+    // Its own import is missing, and the page saw the failure before the arrival.
+    const s = memory()
+    expect(takeReload(s.get, 100_000, { entry: entry('A'), chunk: chunk('P'), id: 'p1' })).toBe(true)
+    let arrived: (() => void) | null = null
+    settleReloadBudget({ store: s.get, entry: entry('A'), page: 'p2', watchChunkLoaded: (_url, onLoaded) => { arrived = onLoaded } })
+    expect(takeReload(s.get, 200_000, { entry: entry('A'), chunk: chunk('P'), id: 'p2' })).toBe(true)
+    arrived!()
+    settleReloadBudget({ store: s.get, entry: entry('A'), page: 'p3', watchChunkLoaded: () => {} })
+    expect(takeReload(s.get, 300_000, { entry: entry('A'), chunk: chunk('P'), id: 'p3' })).toBe(true)
+    expect(takeReload(s.get, 400_000, { entry: entry('A'), chunk: chunk('P'), id: 'p4' })).toBe(false)
+  })
+
+  it('drops a proof when the proving page then fails on that chunk inside the cooldown', () => {
+    const s = memory()
+    expect(takeReload(s.get, 100_000, { entry: entry('A'), chunk: chunk('P'), id: 'p1' })).toBe(true)
+    // p2 is the reload: P arrives (proof), then P fails again 2 s after p1's reload.
+    settleReloadBudget({ store: s.get, entry: entry('A'), page: 'p2', watchChunkLoaded: (_url, onLoaded) => onLoaded() })
+    expect(takeReload(s.get, 102_000, { entry: entry('A'), chunk: chunk('P'), id: 'p2' })).toBe(false)
+    // A later page failing on P is not helped by p2's proof.
+    settleReloadBudget({ store: s.get, entry: entry('A'), page: 'p3', watchChunkLoaded: () => {} })
+    expect(takeReload(s.get, 200_000, { entry: entry('A'), chunk: chunk('P'), id: 'p3' })).toBe(true)
+    expect(s.m.get(RELOAD_COUNT_KEY)).toBe('2')
   })
 
   it('takes only a 2xx Resource Timing entry for the exact chunk as proof', () => {

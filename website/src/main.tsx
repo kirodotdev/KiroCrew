@@ -116,7 +116,9 @@ captureSafeReload()
 
 // Give the stale-chunk reload below its whole budget again once this load
 // proves the last reload worked (lib/preloadReloadBudget.ts).
-settleReloadBudget({ store: () => sessionStorage, entry: runningEntryScript(), watchChunkLoaded })
+// One id per page load: Resource Timing's origin of this document.
+const preloadPageId = String(performance.timeOrigin)
+settleReloadBudget({ store: () => sessionStorage, entry: runningEntryScript(), page: preloadPageId, watchChunkLoaded })
 
 // Auto-recover from stale lazy-chunk errors after a frontend rebuild.
 // Vite fires `vite:preloadError` on window when a dynamic import() of a
@@ -143,7 +145,7 @@ window.addEventListener('vite:preloadError', (event) => {
   // Bail (let the error surface via ErrorBoundary) if we reloaded very recently,
   // or have reloaded too many times in a row without a load that proved the
   // reload worked, or cannot count the reload (lib/preloadReloadBudget.ts).
-  const page = { entry: runningEntryScript(), chunk: failedChunkUrl(preloadError, window.location.href) }
+  const page = { entry: runningEntryScript(), chunk: failedChunkUrl(preloadError, window.location.href), id: preloadPageId }
   if (!takeReload(() => sessionStorage, Date.now(), page)) return
   // Prevent Vite from throwing the unhandled preload error before we reload.
   event.preventDefault()

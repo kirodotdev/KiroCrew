@@ -56,8 +56,8 @@ async function harness(opts: { safe: boolean; speculativeRegistry?: boolean; spe
     setItem: (k: string, v: string) => { store.set(k, v) },
   }
   new Function(
-    'window', 'sessionStorage', 'isCatalogChunkError', 'isSpeculativeTerminalChunkError', 'isSpeculativeAppRegistryChunkError', 'isSpeculativePublishPanelChunkError', 'isKatexChunkError', 'reloadKeepingSafe', 'runningEntryScript', 'failedChunkUrl', 'takeReload', code,
-  )(win, sessionStorage, () => false, () => false, () => !!opts.speculativeRegistry, () => !!opts.speculativePublishPanel, () => !!opts.katex, () => reloadKeepingSafe(win as unknown as Window), () => null, failedChunkUrl, takeReload)
+    'window', 'sessionStorage', 'isCatalogChunkError', 'isSpeculativeTerminalChunkError', 'isSpeculativeAppRegistryChunkError', 'isSpeculativePublishPanelChunkError', 'isKatexChunkError', 'reloadKeepingSafe', 'runningEntryScript', 'failedChunkUrl', 'takeReload', 'preloadPageId', code,
+  )(win, sessionStorage, () => false, () => false, () => !!opts.speculativeRegistry, () => !!opts.speculativePublishPanel, () => !!opts.katex, () => reloadKeepingSafe(win as unknown as Window), () => null, failedChunkUrl, takeReload, 'page-1')
   expect(listener).not.toBeNull()
   const preventDefault = vi.fn()
   listener!({ payload: new Error('Failed to fetch dynamically imported module'), preventDefault })

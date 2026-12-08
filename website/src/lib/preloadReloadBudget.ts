@@ -12,14 +12,19 @@
  * resets the same way once a boot succeeds). A load proves it when either:
  * - it runs another build than the page that reloaded (the entry script URL
  *   differs): the reload picked up the new build it was for; or
- * - the chunk that failed has since arrived with a 2xx status in this page.
- * A chunk that is really missing does neither: its build is unchanged and it
- * keeps answering an error, so the count keeps rising and stops at the cap.
+ * - the chunk that failed has since arrived with a 2xx status, and the next
+ *   failure is another chunk or comes in a later page. A chunk that arrives but
+ *   whose own import is missing fails again, under its own URL, in the page it
+ *   arrived in, before or after the arrival is seen; neither order is proof,
+ *   so the count keeps rising.
+ * A chunk that is really missing never gives either proof, so the count keeps
+ * rising and stops at the cap.
  */
 
 export const RELOADED_AT_KEY = 'vite-preload-reloaded-at'
 export const RELOAD_COUNT_KEY = 'vite-preload-reload-count'
-/** The page that last reloaded: its entry script and the chunk that failed. */
+/** The page that last reloaded: its entry script, the chunk that failed, and
+ *  the page in which that chunk later arrived with a 2xx (`proven`). */
 export const RELOAD_FAILED_KEY = 'vite-preload-reload-failed'
 export const RELOAD_COOLDOWN_MS = 10_000
 export const MAX_RELOADS = 3
@@ -41,24 +46,48 @@ export function failedChunkUrl(error: unknown, base: string): string {
   }
 }
 
+interface FailedRecord { entry?: unknown; chunk?: unknown; by?: unknown; proven?: unknown }
+
+function readFailed(store: GetStore): FailedRecord | null {
+  try {
+    const raw = store().getItem(RELOAD_FAILED_KEY)
+    const parsed: unknown = raw ? JSON.parse(raw) : null
+    return parsed && typeof parsed === 'object' ? parsed as FailedRecord : null
+  } catch {
+    return null
+  }
+}
+
 /**
- * Whether to reload for a stale-chunk error. A yes is already counted, with the
- * page's entry script and the failed chunk kept for `settleReloadBudget`. A
- * count that cannot be written is a no: without it nothing stops a loop.
+ * Whether to reload for a stale-chunk error in page *page.id*. A yes is already
+ * counted, with the page's entry script and the failed chunk kept for
+ * `settleReloadBudget`. A count that cannot be written is a no: without it
+ * nothing stops a loop.
  */
-export function takeReload(store: GetStore, now: number, page: { entry: string | null; chunk: string }): boolean {
+export function takeReload(store: GetStore, now: number, page: { entry: string | null; chunk: string; id: string }): boolean {
   let last = 0
   let count = 0
   try {
     last = Number(store().getItem(RELOADED_AT_KEY) || 0)
     count = Number(store().getItem(RELOAD_COUNT_KEY) || 0)
   } catch { /* storage blocked (privacy/partitioned) — treat as a first attempt */ }
+  const failed = readFailed(store)
+  const proven = failed && typeof failed.proven === 'string' ? failed.proven : ''
+  // The last failed chunk arrived in some page; unless it is this page failing
+  // on that same chunk again, the reload that brought it worked.
+  if (proven && !(proven === page.id && failed?.chunk === page.chunk)) count = 0
+  // Every failure replaces the record, so a proof never outlives the failure
+  // that followed it, and `by` keeps this page from proving its own failure.
+  try {
+    store().setItem(RELOAD_FAILED_KEY, JSON.stringify({ entry: page.entry ?? '', chunk: page.chunk, by: page.id }))
+  } catch {
+    return false
+  }
   if (now - last < RELOAD_COOLDOWN_MS || count >= MAX_RELOADS) return false
   try {
     const s = store()
     s.setItem(RELOADED_AT_KEY, String(now))
     s.setItem(RELOAD_COUNT_KEY, String(count + 1))
-    s.setItem(RELOAD_FAILED_KEY, JSON.stringify({ entry: page.entry ?? '', chunk: page.chunk }))
     return true
   } catch {
     return false
@@ -66,37 +95,39 @@ export function takeReload(store: GetStore, now: number, page: { entry: string |
 }
 
 /**
- * At boot: give the budget back once this load proves the last reload worked
- * (see the module doc). `watchChunkLoaded` calls back when the chunk arrives
- * with a 2xx status; the cooldown stamp is kept either way.
+ * At boot of page *page*: give the budget back when this page runs another
+ * build than the one that reloaded, or else note this page as `proven` once the
+ * failed chunk arrives with a 2xx (`watchChunkLoaded`); `takeReload` then judges
+ * that proof at the next failure. The cooldown stamp is kept either way.
  */
 export function settleReloadBudget(deps: {
   store: GetStore
   entry: string | null
+  page: string
   watchChunkLoaded: (url: string, onLoaded: () => void) => void
 }): void {
   const { store } = deps
-  let failed: { entry?: unknown; chunk?: unknown } | null = null
-  try {
-    const raw = store().getItem(RELOAD_FAILED_KEY)
-    failed = raw ? JSON.parse(raw) : null
-  } catch {
-    return
-  }
-  if (!failed || typeof failed !== 'object') return
-  const reset = () => {
+  const failed = readFailed(store)
+  if (!failed) return
+  const { entry, chunk } = failed
+  if (typeof entry === 'string' && entry && deps.entry && entry !== deps.entry) {
     try {
       const s = store()
       s.removeItem(RELOAD_COUNT_KEY)
       s.removeItem(RELOAD_FAILED_KEY)
     } catch { /* storage blocked: the cap stays, as before */ }
-  }
-  const { entry, chunk } = failed
-  if (typeof entry === 'string' && entry && deps.entry && entry !== deps.entry) {
-    reset()
     return
   }
-  if (typeof chunk === 'string' && chunk) deps.watchChunkLoaded(chunk, reset)
+  if (typeof chunk !== 'string' || !chunk) return
+  deps.watchChunkLoaded(chunk, () => {
+    // Only the record this page started with, and never a failure of this page:
+    // its chunk arrived but its import still failed (a missing import of its own).
+    const now = readFailed(store)
+    if (!now || now.chunk !== chunk || now.proven || now.by === deps.page) return
+    try {
+      store().setItem(RELOAD_FAILED_KEY, JSON.stringify({ ...now, proven: deps.page }))
+    } catch { /* storage blocked: the cap stays, as before */ }
+  })
 }
 
 /** `watchChunkLoaded` for the browser: Resource Timing's status of *url* in this page. */
