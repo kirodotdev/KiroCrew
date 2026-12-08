@@ -160,15 +160,18 @@ def _screen_event(event: Any, params: Mapping[str, Any] | None) -> Any | None:
 def step_input_denial(event: Any, params: Mapping[str, Any] | None = None) -> str | None:
     """Why a step's tool call is refused on its inputs, or None when nothing refuses it.
 
-    The chat turn's own screen (:func:`~kiro_crew.llm_helpers_parts.tool_approval.
+    The chat turn's tool-name check (``dashboard.chat_utils._validate_tool_name``),
+    then its own screen (:func:`~kiro_crew.llm_helpers_parts.tool_approval.
     tool_input_screen`: the title tier, then the tool-input tier with its path,
     shell and deny-rule checks and its size ceiling) over *event*, the step's
     identity event (:mod:`kiro_crew.kas_workflows.step_identity`), with the
-    request's own inputs added (:func:`_screen_event`).
+    request's own inputs added (:func:`_screen_event`). The router runs it at
+    admission and again before the mode sweep's or a person's allow.
 
     Fails closed: inputs that cannot be rendered, or a screen that raises, refuse.
     Blocking: call it off the loop.
     """
+    from kiro_crew.dashboard.chat_utils import _validate_tool_name
     from kiro_crew.hooks import effective_denied_regexes_from_config
     from kiro_crew.llm_helpers_parts.tool_approval import tool_input_screen
 
@@ -176,6 +179,17 @@ def step_input_denial(event: Any, params: Mapping[str, Any] | None = None) -> st
     title = event.title if isinstance(event.title, str) else ""
     if not title:
         return "the tool call carried no title"  # as the chat turn refuses it
+    try:
+        # The chat turn's tool-name check, which its gate runs before a person is
+        # asked and every approving rung runs again: a title that cleans to nothing,
+        # or an unnamed non-shell call's title over the cap, is refused.
+        _validate_tool_name(
+            title,
+            is_shell=bool(getattr(event, "is_shell", False)),
+            canonical_name=str(getattr(event, "tool_name", "") or ""),
+        )
+    except ValueError as e:
+        return str(e)
     # The event as the chat turn screens it, then the request's own inputs too.
     hit = tool_input_screen(event, None, title, title, regexes)
     if hit is not None:

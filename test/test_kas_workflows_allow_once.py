@@ -152,9 +152,11 @@ async def test_no_path_answers_a_step_tool_allow_always(shape, site):
 
 @pytest.mark.parametrize(
     # An unreadable command is refused by the chat turn's gate before any card
-    # (test_an_unreadable_command_is_never_auto_approved_under_trust).
+    # (test_an_unreadable_command_is_never_auto_approved_under_trust), and so is
+    # an over-cap title on a call that names no tool, by its tool-name check
+    # (test_kas_workflows_step_tool_name.py).
     "shape",
-    ["over-cap-command", "over-cap-tool-id", "over-cap-title"],
+    ["over-cap-command", "over-cap-tool-id"],
 )
 @pytest.mark.asyncio
 async def test_an_always_with_no_grant_key_is_one_call_and_says_so(shape):

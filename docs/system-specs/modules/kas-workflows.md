@@ -233,8 +233,10 @@ The router answers a claimed step request in this order:
    same engine: the step's `tool_call` frames, seen before its request, are parsed
    by the chat path's own parser into `StepToolCalls` caches, and the request is
    built into an event by the chat path's own builder. A request with no trusted
-   identity is refused. The event then meets the chat turn's checks: the title and
-   tool-input screen (`llm_helpers_parts.tool_approval.tool_input_screen`, which
+   identity is refused. The event then meets the chat turn's checks: the tool-name
+   check its gate and every approving rung run (`chat_utils._validate_tool_name`: a
+   title that cleans to nothing, or an unnamed non-shell call's title over the cap,
+   is refused), the title and tool-input screen (`llm_helpers_parts.tool_approval.tool_input_screen`, which
    `policy.step_input_denial` shares with the chat path), the tool gate
    (`HookManager.on_tool_call`), the PreToolUse hooks and a moved Bot's held rules
    (`policy.step_gate`), all under the session key the chat's turns run on
