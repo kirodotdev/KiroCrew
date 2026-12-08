@@ -1211,7 +1211,7 @@ export default function AppDetailPage() {
                 startAction('approve_grants')
                 const approved = fmtList([...stagedApi, ...stagedEvents, ...stagedBots, ...stagedLinkHosts, ...stagedLinkPatterns, ...(stagedFullUrl ? ['fullUrl'] : []), ...stagedMessageActions.map(e => messageActionGrantLabel(e, declaredMessageActions)), ...stagedOpenHosts, ...(stagedOpenFullUrl ? ['fullUrl'] : []), ...stagedComposerActions, ...stagedSelection.map(e => selectionActionGrantLabel(e, declaredSelectionActions)), ...(stagedWorkerAutoApprove ? ['workerAutoApprove'] : []), ...(stagedMembers ? ['members'] : []), ...(stagedUnattended ? ['unattended'] : []), ...(stagedSlack ? ['slack'] : []), ...stagedUserSessionReach, ...stagedDesktopCapabilities, ...stagedFrameSources, ...stagedBrowserSites, ...stagedKiroOperations, ...stagedConnectionCalls.map(connectionCallLabel), ...stagedGithubCli, ...stagedAwsCli.map(op => `aws ${op}`), ...stagedWorkflows, ...hostDataLabels(stagedHostData), ...stagedBrowserRecipes.map(e => recipeLine(e)?.name || e), ...stagedBrowser.map(v => browserVerbLine(v).replace(/\.$/, '')), ...stagedAgentTools.map(t => t.name)], { style: 'narrow' })
                 try {
-                  const result = await api.enableApp(app.name, false, {
+                  const consent = {
                     api: stagedApi,
                     events: stagedEvents,
                     bots: stagedBots,
@@ -1231,7 +1231,11 @@ export default function AppDetailPage() {
                     kiroOperations: stagedKiroOperations, ...(stagedConnectionCalls.length ? { connectionCalls: stagedConnectionCalls } : {}), ...(stagedAgentTools.length ? { agentTools: stagedAgentTools.map(t => t.entry) } : {}), ...(stagedGithubCli.length ? { githubCli: stagedGithubCli } : {}), ...(stagedAwsCli.length ? { awsCli: stagedAwsCli } : {}), ...(stagedWorkflows.length ? { workflows: stagedWorkflows } : {}), ...(stagedHostData.length ? { hostData: stagedHostData } : {}),
                     browserRecipes: stagedBrowserRecipes,
                     browser: stagedBrowser,
-                  }, false, stagedConnectionCalls.length ? connectionCallGrantsShown(app.connectionCallsGrant, stagedConnectionCalls) : undefined)
+                  }
+                  // The sign-in each Connection tool was shown under; the server refuses a stale one.
+                  const result = stagedConnectionCalls.length
+                    ? await api.enableApp(app.name, false, consent, false, connectionCallGrantsShown(app.connectionCallsGrant, stagedConnectionCalls))
+                    : await api.enableApp(app.name, false, consent)
                   setBackendRefusedMsg(appActionNotice(appDisplayName(app), result, 'enable'))
                   setGrantsApprovedMsg(i18nT('pages.appDetailPage.grants_approved', { entries: approved }))
                   await load({ keepView: true })

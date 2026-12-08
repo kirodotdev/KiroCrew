@@ -15,11 +15,6 @@ import logging
 
 from kiro_crew.apps import protected_app_state
 from kiro_crew.apps.admission import app_admission_denied
-from kiro_crew.apps.connection_call_grants import GRANT_FAMILY as CONNECTION_CALLS
-from kiro_crew.apps.connection_call_grants import (
-    ConnectionConsentRefused,
-    connection_consent_bindings,
-)
 from kiro_crew.apps.execution import app_execution_denied, shipped_builtin_app_root
 from kiro_crew.apps.host_exec_grants import grant_host_exec, host_exec_granted, revoke_host_exec
 from kiro_crew.apps.manager_records import (
@@ -275,7 +270,16 @@ def enable_app(
                 error_code="grants_manifest_unreadable",
             )
         declared = _declared_grant_entries(grant_source(live))
-        # Checked in full before anything is written: a refusal stores nothing.
+        # Checked in full before anything is written: a refusal stores nothing. Deferred:
+        # it reaches crew_oauth, which the MCP listing path must not load.
+        from kiro_crew.apps.connection_call_grants import (  # noqa: PLC0415
+            GRANT_FAMILY as CONNECTION_CALLS,
+        )
+        from kiro_crew.apps.connection_call_grants import (  # noqa: PLC0415
+            ConnectionConsentRefused,
+            connection_consent_bindings,
+        )
+
         calls_shown = {e for e in grants_consent.get(CONNECTION_CALLS, ()) if isinstance(e, str)}
         call_bindings: dict[str, str] = {}
         calls_consented = [e for e in declared[CONNECTION_CALLS] if e in calls_shown]

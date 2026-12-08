@@ -1,4 +1,4 @@
-import type { ConnectionCallsGrant } from './connectionCallLabel'
+import type { ConnectionCallsGrant } from './connectionCallGrant'
 import { i18nT } from '../../i18n/t'
 import type { BackendStatus } from '../../utils/backendStatus'
 import type { AgentToolGrant } from './agentTools'

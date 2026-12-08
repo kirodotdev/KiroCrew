@@ -5,7 +5,7 @@
  * app's page: each family's entries outside the approved set are "staged". Pure,
  * and never imports the page.
  */
-import { connectionCallSelectable } from './connectionCallLabel'
+import { connectionCallSelectable } from './connectionCallGrant'
 import type {
   ComposerActionGrantRow,
   LinkOpenGrantRow,
