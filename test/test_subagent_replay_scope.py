@@ -487,6 +487,7 @@ class TestTheHandlerReplaysOnlyWhatTheSocketViews:
         restore_pending: bool = False,
         owners: dict[str, str] | None = None,
         until=lambda _sent: True,
+        native: list[dict] | None = None,
     ):
         replayed: list[list[str]] = []
         active = {"now": 0, "peak": 0}
@@ -549,7 +550,7 @@ class TestTheHandlerReplaysOnlyWhatTheSocketViews:
             state.ready = False
             state.slot_list_rebuilding = True
             state.startup_tabs_rebuilt = asyncio.Event()
-        state.native_subagent_snapshots.return_value = []
+        state.native_subagent_snapshots.return_value = native or []
         state.subagents = manager
         state._ws_client_allowed.return_value = True
 
@@ -889,6 +890,73 @@ def _recorded_cuts(monkeypatch) -> list[dict]:
 
     monkeypatch.setattr(dashboard_ws, "read_fold_subagent_records", recording)
     return cuts
+
+
+def _workflow_card(status: str) -> tuple[list[dict], list[dict]]:
+    """A Workflow agent's card after one roster sync: its live frames, its replay records."""
+    from kiro_crew.acp.raw_sdk_workflow_cards import BackgroundCardRow
+    from kiro_crew.dashboard.chat_runner import _native_subagent_sync
+    from kiro_crew.dashboard.state import DashboardState
+
+    row = BackgroundCardRow(
+        sessionId="w1",
+        sessionName="p",
+        agentName="reviewer",
+        initialQuery="review the parser change in full and report every finding",
+        status={"type": status, "message": ""},
+        label="Parser review",
+        model="probe-model",
+        result="looks fine",
+        background=True,
+    )
+    state = MagicMock()
+    slot = SimpleNamespace(
+        key="slot-1", _native_subagent_tracker={}, _native_subagent_output={}, _acp_client=None
+    )
+    state._slots = {slot.key: slot}
+    _native_subagent_sync(state, slot, [row], slot._native_subagent_tracker)
+    live = [{"type": c.args[0], "data": c.args[1]} for c in state.broadcast_ws.call_args_list]
+    return live, DashboardState.native_subagent_snapshots(state)
+
+
+def _card_frames(sent: list[dict], card_id: str) -> list[dict]:
+    """The frames *sent* drew the card with, single frames and batches alike."""
+    frames = [f["data"] for f in sent if f.get("type") in ("subagent_done", "subagent_snapshot")]
+    for batch in (f for f in sent if f.get("type") == "subagent_snapshot_batch"):
+        frames += [item["data"] for item in batch["data"]["items"]]
+    return [f for f in frames if f.get("id") == card_id]
+
+
+class TestAReplayedNativeCardKeepsItsLabelAndModel:
+    """A card's replay through ``api_ws`` carries the label and model its live frames do.
+
+    The replay spreads only a native record's ``frame_extras`` past its fixed fields.
+    """
+
+    @pytest.mark.parametrize("status", ["working", "completed"])
+    def test_the_replayed_frame_carries_the_live_label_and_model(
+        self, monkeypatch, status: str
+    ) -> None:
+        live, records = _workflow_card(status)
+        carried = {
+            (f["data"].get("label"), f["data"].get("model"))
+            for f in live
+            if f["type"] in ("subagent_spawn", "subagent_done")
+        }
+        assert carried == {("Parser review", "probe-model")}, f"live frames: {live!r}"
+        card_id = str(records[0]["id"])
+        driver = TestTheHandlerReplaysOnlyWhatTheSocketViews()
+        _replayed, _peak, fake = driver._drive(
+            monkeypatch,
+            [{"type": "subscribe_subagents", "slots": []}],
+            [],
+            set(),
+            expect_ids=set(),
+            until=lambda sent: bool(_card_frames(sent, card_id)),
+            native=records,
+        )
+        [frame] = _card_frames(fake.sent, card_id)
+        assert (frame.get("label"), frame.get("model")) == carried.pop(), f"replayed: {frame!r}"
 
 
 def _small_retain_limit(monkeypatch) -> int:
