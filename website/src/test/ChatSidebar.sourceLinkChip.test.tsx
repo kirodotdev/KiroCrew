@@ -274,10 +274,26 @@ describe('ChatSidebar – PR chip', () => {
     expect(marker.getAttribute('data-state')).toBe('pending_approval')
     expect(marker.getAttribute('role')).toBe('img')
     expect(marker.getAttribute('aria-label')).toBe('Needs approval')
+    expect(marker.querySelector('svg.lucide-shield-alert')).toBeTruthy()
     expect(marker.closest('[data-testid="session-compact-marks"]')).toBeTruthy()
     expect(screen.queryByText('Needs approval')).toBeNull()
     expect(screen.queryByText('Latest review update')).toBeNull()
     expect(screen.queryByText('#634')).toBeNull()
+  })
+
+  it('keeps an unanswered question visible on a title-only card', () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ compactSessionCards: true }))
+    const compactRows = [{ ...slots[1], needs_input: true, last_message: 'Latest review update' }] as ChatSlot[]
+
+    renderSidebar({ onOpenSource: took(), rows: compactRows })
+
+    const marker = screen.getByTestId('session-compact-attention')
+    expect(marker.getAttribute('data-state')).toBe('needs_input')
+    expect(marker.getAttribute('role')).toBe('img')
+    expect(marker.getAttribute('aria-label')).toBe('Needs your answer')
+    expect(marker.querySelector('svg.lucide-message-circle-question-mark')).toBeTruthy()
+    expect(marker.closest('[data-testid="session-compact-marks"]')).toBeTruthy()
+    expect(screen.queryByText('Latest review update')).toBeNull()
   })
 
   it('keeps an unread result visible on a title-only card', () => {

@@ -118,6 +118,7 @@ def test_hidden_rows_are_left_out_before_anything_is_counted(store):  # noqa: F8
         reply = tools.run(store, mode, "needle", None, _keep)
         assert reply["ids"] == ["key:project.zz"]
         assert tools.NOTE_MORE not in reply["context"]
+        assert tools.NOTE_MORE_OLDER not in reply["context"]
 
 
 def test_every_row_is_judged_at_one_instant(store, monkeypatch):  # noqa: F811
@@ -370,7 +371,260 @@ def test_latest_lists_the_newest_matches_of_all_by_the_date_shown(store, monkeyp
     reply = tools.run(store, "latest", "worktree", None, _keep)
     newest = [f"key:project.note{month:02d}" for month in (10, 9, 8, 7, 6, 5, 4)]
     assert reply["ids"][1:] == newest and not reply["ids"][0].startswith("key:")
-    assert tools.NOTE_MORE in reply["context"]
+    assert tools.NOTE_MORE_OLDER in reply["context"]
+
+
+def _dated(store, clock: list[str], rows: list[tuple[str, str, str]]) -> None:  # noqa: F811
+    """Write each ``(month, key, value)`` fact at the first of that month of 2026."""
+    for month, key, value in rows:
+        clock[0] = f"2026-{month}-01T00:00:00+00:00"
+        _fact(store, key, value)
+
+
+def _page_order(store, query: str) -> list[str]:  # noqa: F811
+    """The rows the Memory page's word search lists for *query*, in its order."""
+    page = memory_edit.list_records(store, {"q": query}, sort="match")
+    return [f"key:{entry['id']}" for entry in page["entries"]]
+
+
+# ---- words: the rows that mention an identifier first, newest first ------------------
+
+
+def test_words_lists_rows_mentioning_an_identifier_newest_first(store, monkeypatch):  # noqa: F811
+    clock = _clock(monkeypatch)
+    # The oldest matches best: both words are in its key too.
+    _dated(
+        store,
+        clock,
+        [
+            ("01", "project.merged_40434", "40434 merged in the build"),
+            ("03", "project.b", "build note: merged 40434"),
+            ("02", "project.c", "the build of 40434 was merged"),
+        ],
+    )
+    reply = tools.run(store, "words", "40434 merged", None, _keep)
+    assert reply["ids"] == ["key:project.b", "key:project.c", "key:project.merged_40434"]
+    assert tools.NOTE_NEWEST_FIRST.format("40434") in reply["context"]
+    # A query without an identifier keeps the page's best-match order.
+    plain = tools.run(store, "words", "build merged", None, _keep)
+    assert plain["ids"] == _page_order(store, "build merged")
+    assert plain["ids"][0] == "key:project.merged_40434"
+    assert tools.NOTE_NEWEST_FIRST.split("{}")[0] not in plain["context"]
+
+
+def test_words_lists_rows_mentioning_an_identifier_first_when_none_holds_every_word(
+    store, monkeypatch  # noqa: F811
+):
+    clock = _clock(monkeypatch)
+    _dated(
+        store,
+        clock,
+        [
+            ("01", "project.landed", "PR 40434 landed"),
+            ("02", "project.head", "merged head of main"),
+            ("03", "project.seen", "see PR 40434"),
+        ],
+    )
+    reply = tools.run(store, "words", "#40434 merged head", None, _keep)
+    # Mentioning rows first, newest first, ahead of a row holding more of the words.
+    assert reply["ids"] == ["key:project.seen", "key:project.landed", "key:project.head"]
+    context = reply["context"]
+    assert tools.NOTE_NO_WORDS in context
+    assert tools.NOTE_NEWEST_FIRST.format("#40434") in context
+    # Its rows are not ordered by the words they hold, so it does not say they are.
+    assert tools.NOTE_CLOSEST.split("{}")[0] not in context
+
+
+@pytest.mark.parametrize("query", ["2026 release plan", "port 7776"])
+def test_a_year_or_a_port_does_not_reorder_words(store, monkeypatch, query):  # noqa: F811
+    clock = _clock(monkeypatch)
+    _dated(
+        store,
+        clock,
+        [
+            ("01", "project.release_plan", "2026 release plan"),
+            ("02", "project.port", "port 7776"),
+            ("03", "project.later", "the release plan for 2026"),
+            ("04", "project.newer", "the port is 7776"),
+        ],
+    )
+    reply = tools.run(store, "words", query, None, _keep)
+    assert len(reply["ids"]) == 2 and reply["ids"] == _page_order(store, query)
+    # The best match is the older row, with the words in its key.
+    assert reply["ids"][0] in ("key:project.release_plan", "key:project.port")
+    assert tools.NOTE_NEWEST_FIRST.split("{}")[0] not in reply["context"]
+
+
+def test_a_bare_number_is_an_identifier_and_a_date_or_version_is_not(store):  # noqa: F811
+    def needles(query: str) -> list[str]:
+        return [ident.needle for ident in tools.identifier_tokens(query)]
+
+    for query in ("40434", "40434.", "is 40434, merged?", "why 40434?"):
+        assert needles(query) == ["40434"], query
+    for query in ("2026-11-22", "at 10:17:08", "0.14.0", "release/12345", "item40434", "40434th"):
+        assert needles(query) == [], query
+    assert needles("v0.14.0") == ["v0.14.0"]
+    assert needles("PR #40434 and 40434") == ["40434"]
+    assert all(ident.plain for ident in tools.identifier_tokens("40434"))
+    assert not any(ident.plain for ident in tools.identifier_tokens("#40434"))
+
+    _fact(store, "project.count", "the 40434 rows")
+    _fact(store, "project.pr", "PR 40434 merged")
+    _fact(store, "project.other", "PR 404345 merged")
+    _fact(store, "project.year", "planned for 2026 and v0.14 later")
+    reply = tools.run(store, "exact", "40434 merged", None, _keep)
+    # Rows that write it as a PR come first.
+    assert reply["ids"] == ["key:project.pr", "key:project.count"]
+    assert tools.NOTE_NOT_MENTIONED.format("40434") not in reply["context"]
+    for query in ("2026-11-22", "v0.14.0"):
+        missing = tools.run(store, "exact", query, None, _keep)
+        assert missing["ids"] == [] and tools.NOTE_NOT_MENTIONED.format(query) in missing["context"]
+
+
+def test_two_identifiers_list_the_first_ones_rows_first(store, monkeypatch):  # noqa: F811
+    clock = _clock(monkeypatch)
+    _dated(
+        store,
+        clock,
+        [("01", "project.a", "PR 111 alpha"), ("03", "project.b", "PR 222 alpha")],
+    )
+    reply = tools.run(store, "words", "#111 #222 alpha", None, _keep)
+    # The newer row names the second identifier, so it follows the first one's row.
+    assert reply["ids"] == ["key:project.a", "key:project.b"]
+    assert tools.NOTE_NEWEST_FIRST.format("#111") in reply["context"]
+
+
+def test_a_lone_digit_does_not_mention_an_issue_number(store, monkeypatch):  # noqa: F811
+    clock = _clock(monkeypatch)
+    loose = [
+        "v2 of the parser",
+        "step 2 of the setup",
+        "2 files changed",
+        "page 2 of the doc",
+        "retry 2 times",
+        "the 2 hosts",
+        "option 2 was picked",
+        "tier 2 support",
+        "room 2 booked",
+    ]
+    _dated(
+        store,
+        clock,
+        [("01", "project.login", "regression in the login form")]
+        + [(f"{month:02d}", f"project.n{month}", value) for month, value in enumerate(loose, 2)],
+    )
+    reply = tools.run(store, "words", "#2 regression login", None, _keep)
+    # More rows hold a lone 2 than a reply lists; none of them names issue 2.
+    assert reply["ids"] == ["key:project.login"]
+    assert tools.NOTE_NEWEST_FIRST.split("{}")[0] not in reply["context"]
+    # A row that spells it as an issue is listed first and named.
+    _dated(store, clock, [("11", "project.issue", "see issue 2 for it")])
+    spelled = tools.run(store, "words", "#2 regression login", None, _keep)
+    assert spelled["ids"] == ["key:project.issue", "key:project.login"]
+    assert tools.NOTE_NEWEST_FIRST.format("#2") in spelled["context"]
+
+
+def test_a_bare_number_is_mentioned_as_the_query_writes_it(store, monkeypatch):  # noqa: F811
+    clock = _clock(monkeypatch)
+    _dated(
+        store,
+        clock,
+        [("01", "project.crash", "crash in the build"), ("02", "project.count", "the 40434 rows")],
+    )
+    # Written bare, the number is mentioned by a row that holds it bare.
+    bare = tools.run(store, "words", "40434 crash", None, _keep)
+    assert bare["ids"] == ["key:project.count", "key:project.crash"]
+    assert tools.NOTE_NEWEST_FIRST.format("40434") in bare["context"]
+    # Written as a PR, it is not: that row holds a count.
+    led = tools.run(store, "words", "#40434 crash", None, _keep)
+    assert led["ids"] == ["key:project.crash"]
+    assert tools.NOTE_NEWEST_FIRST.split("{}")[0] not in led["context"]
+
+
+def test_an_identifier_the_redactor_hides_is_not_named(store, monkeypatch):  # noqa: F811
+    from kiro_crew.dashboard.handlers._shared_scrub import _redact_memory_field
+    from kiro_crew.testing import synthetic_credentials
+
+    clock = _clock(monkeypatch)
+    token = "7" + synthetic_credentials.synth(31, "0123456789abcdef")
+    _dated(store, clock, [("01", "project.a", f"sent Authorization: Bearer {token} once")])
+    reply = tools.run(store, "words", f"Authorization: Bearer {token}", None, _redact_memory_field)
+    assert reply["ids"] == ["key:project.a"] and token not in reply["context"]
+    # The order is still explained, without the identifier's text.
+    assert tools.NOTE_NEWEST_FIRST_UNNAMED in reply["context"]
+    # An ordinary identifier is still named.
+    _dated(store, clock, [("02", "project.b", "PR 40434 merged")])
+    named = tools.run(store, "words", "40434 merged", None, _redact_memory_field)
+    assert tools.NOTE_NEWEST_FIRST.format("40434") in named["context"]
+    assert tools.NOTE_NEWEST_FIRST_UNNAMED not in named["context"]
+    # A cut list does not name the hidden one either: it says only that more rows match.
+    _dated(store, clock, [("03", "project.c", f"sent Authorization: Bearer {token} twice")])
+    monkeypatch.setattr(tools, "ROW_LIMIT", 1)
+    cut = tools.run(store, "words", f"Authorization: Bearer {token}", None, _redact_memory_field)
+    assert cut["ids"] == ["key:project.c"] and token not in cut["context"]
+    assert cut["context"].split("\n\n")[-2] == tools.NOTE_MORE
+
+
+def test_a_file_name_or_a_path_is_not_a_bare_number(store):  # noqa: F811
+    _fact(store, "project.pr", "PR 40434 merged")
+    assert tools.run(store, "exact", "40434.log", None, _keep)["ids"] == []
+    assert tools.run(store, "exact", "logs\\40434\\build", None, _keep)["ids"] == []
+    assert tools.run(store, "exact", "build\\40434", None, _keep)["ids"] == []
+    # A sentence's closing punctuation still leaves it a number.
+    assert tools.run(store, "exact", "what about 40434.", None, _keep)["ids"] == ["key:project.pr"]
+
+
+def test_older_is_not_said_when_a_newer_mention_was_kept_out(store, monkeypatch):  # noqa: F811
+    clock = _clock(monkeypatch)
+    _dated(
+        store,
+        clock,
+        [("01", "project.a", "40434 merged first"), ("02", "project.b", "40434 merged again")],
+    )
+    monkeypatch.setattr(tools, "ROW_LIMIT", 1)
+    cut = tools.run(store, "words", "40434 merged", None, _keep)
+    assert cut["ids"] == ["key:project.b"]
+    assert tools.NOTE_MORE_MENTION_OLDER.format("40434") in cut["context"]
+    # A newer row mentions the number without holding every word, so it is not listed.
+    _dated(store, clock, [("03", "project.c", "PR 40434 reverted")])
+    again = tools.run(store, "words", "40434 merged", None, _keep)
+    assert again["ids"] == ["key:project.b"]
+    assert tools.NOTE_MORE_MENTION_OLDER.format("40434") not in again["context"]
+    assert tools.NOTE_MORE in again["context"]
+
+
+def test_a_cut_list_says_how_the_rows_left_out_are_dated(store, monkeypatch):  # noqa: F811
+    clock = _clock(monkeypatch)
+    monkeypatch.setattr(tools, "ROW_LIMIT", 2)
+    _dated(
+        store,
+        clock,
+        [
+            # The newest matches worst: neither word is in its key.
+            ("01", "project.alpha_one", "alpha"),
+            ("02", "project.alpha_two", "alpha"),
+            ("03", "project.zz", "alpha"),
+            # The oldest matches worst.
+            ("01", "project.zy", "beta"),
+            ("02", "project.beta_one", "beta"),
+            ("03", "project.beta_two", "beta"),
+            ("04", "project.r1", "PR 40434 merged"),
+            ("05", "project.r2", "PR 40434 merged"),
+            ("06", "project.r3", "PR 40434 merged"),
+        ],
+    )
+
+    def last(mode: str, query: str) -> str:
+        return tools.run(store, mode, query, None, _keep)["context"].split("\n\n")[-2]
+
+    assert last("latest", "alpha") == tools.NOTE_MORE_OLDER
+    assert last("words", "40434 merged") == tools.NOTE_MORE_MENTION_OLDER.format("40434")
+    newer = tools.run(store, "words", "alpha", None, _keep)
+    assert newer["ids"] == ["key:project.alpha_one", "key:project.alpha_two"]
+    assert newer["context"].split("\n\n")[-2] == tools.NOTE_MORE_NEWER
+    older = tools.run(store, "words", "beta", None, _keep)
+    assert older["ids"] == ["key:project.beta_one", "key:project.beta_two"]
+    assert older["context"].split("\n\n")[-2] == tools.NOTE_MORE
 
 
 def test_the_date_shown_is_the_instant_latest_orders_by():
@@ -895,11 +1149,12 @@ async def test_the_route_answers_a_mode_from_the_sessions_store(env, monkeypatch
     assert (await answer(q="alpha", mode="words", kind="fact"))[0] == 400
     # A filter that does not parse is refused too, not dropped.
     assert (await answer(q="alpha", mode="words", since="not-a-date"))[0] == 400
-    # The session's own memory also holds a notebook, which a mode does not read.
+    # The session's own memory also holds a notebook, which a mode reads too
+    # (test_memory_recall_notebook.py), so a mode answers here.
     assert env.tiers[""].set_semantic("project.alpha", "alpha", 1, "user_explicit") is None
-    for mode in tools.MODES[1:]:
+    for mode in ("words", "latest"):
         status, body = await answer(store="default", q="alpha", mode=mode)
-        assert (status, body["code"]) == (409, "memory_mode_not_supported")
+        assert (status, body["ids"]) == (200, ["key:project.alpha"])
     assert (await answer(store="default", q="alpha"))[0] == 200
     # The body is sent as written, not ASCII-escaped.
     assert tier.set_semantic("project.beta", "发布说明 beta", 1, "user_explicit") is None
@@ -916,3 +1171,24 @@ async def test_the_route_answers_a_mode_from_the_sessions_store(env, monkeypatch
         monkeypatch.setattr(chokepoints, "session_route", lambda *_a, route=route: route)
         status, body = await answer(q="alpha release", mode="words")
         assert (status, body["code"]) == (409, "memory_mode_not_supported")
+
+
+@pytest.mark.parametrize(
+    ("sentence", "rest"),
+    [
+        ("डिप्लॉय पूरा हुआ।", "रोलबैक "),
+        ("ریلیز تیار ہے۔", "رول بیک "),
+        ("هل الإصدار جاهز؟", "التراجع "),
+    ],
+    ids=["danda", "urdu-full-stop", "arabic-question-mark"],
+)
+def test_a_long_row_is_cut_at_a_non_latin_sentence_end(sentence: str, rest: str) -> None:
+    # These marks end a sentence before whitespace, as a "." does.
+    text = " ".join([sentence] * 50) + " " + rest * 400
+    cut = tools.cut_text(text, limit=tools.ROW_CHARS)
+    assert cut == " ".join([sentence] * 50) + " … [cut]"
+
+
+def test_a_long_row_is_cut_at_a_half_width_cjk_full_stop() -> None:
+    text = "完了しました｡" * 100 + "回滚" * 400
+    assert tools.cut_text(text) == "完了しました｡" * 100 + " … [cut]"

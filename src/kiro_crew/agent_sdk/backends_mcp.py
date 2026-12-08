@@ -43,10 +43,11 @@ from kiro_crew.agent_sdk.backends import (
 #: the array is the only channel CREW has onto the session's MCP surface (the harness
 #: mounts what its own user- and project-scope ``mcpServers`` and plugins declare
 #: beside it): an empty one means the harness works while every Crew tool is
-#: silently absent. The round trip is recorded live on claude-agent-acp 0.107.0
+#: silently absent. The round trip is recorded live on claude-agent-acp 0.113.0
 #: (``test/fixtures/acp_frames/claude/mcp-stdio-mount-live.jsonl``): one element
 #: shaped by ``_acp_server_entry`` mounted, and its tool ran as
-#: ``mcp__crew-probe__crew_probe_echo`` after a ``session/request_permission``.
+#: ``mcp__crew-probe__crew_probe_echo`` (titled ``crew-probe: crew_probe_echo``)
+#: after a ``session/request_permission``.
 #:
 #: codex-acp is the second member, and it joins on the same terms rather than on
 #: an exact likeness to claude: it does load a config file of its OWN
@@ -83,7 +84,7 @@ from kiro_crew.agent_sdk.backends import (
 # entry with pi's built-in MCP support (``pi.registerMcpServer``; the release that
 # carries it is ``PI_MIN_VERSION``). The array still travels on the wire because
 # the session report reads its roster from it. Captured as a ROUND TRIP against
-# pi-acp 0.0.35 over pi 1.6.1: ``test/fixtures/acp_frames/pi/mcp-stdio-mount-live.jsonl``
+# pi-acp 0.0.35 over pi 1.7.0: ``test/fixtures/acp_frames/pi/mcp-stdio-mount-live.jsonl``
 # -- the server is asked ``initialize``, ``tools/list`` and ``tools/call``, the call
 # raises ``session/request_permission`` through the gate first, and the tool's own
 # result reaches the turn. A same-named server in pi's own ``mcp.json`` (user-level,
@@ -91,7 +92,7 @@ from kiro_crew.agent_sdk.backends import (
 # refuses that name's tools.
 # goose is the fourth member and it joins on a ROUND TRIP rather than on an accepted
 # element, which is the distinction pi's exclusion exists to draw. Measured on
-# goose 1.50.1: one element shaped as ``acp.session_mcp.acp_server_element`` emits is
+# goose 1.61.1: one element shaped as ``acp.session_mcp.acp_server_element`` emits is
 # placed on ``session/new``, and goose asks the named stdio child ``initialize``,
 # ``notifications/initialized``, ``tools/list`` and ``tools/call``, with the tool's
 # own result arriving back on ``tool_call_update``. Its ``initialize`` advertises
@@ -386,7 +387,7 @@ ACP_BACKENDS_UNASKED_NATIVE_TOOLS = frozenset({ACP_BACKEND_ANTIGRAVITY, ACP_BACK
 # spec's ``tools`` is read beside the member mounts and ``_deny_zero_tools`` answers
 # every request with the reject option. Measured end to end on a zero-tool spec:
 # ``test/fixtures/acp_frames/pi/zero-tools-refused-live.jsonl`` (pi-acp 0.0.35 over
-# pi 1.6.1, driven through ``AcpClient``) holds a ``write``, a ``bash``, an MCP call
+# pi 1.7.0, driven through ``AcpClient``) holds a ``write``, a ``bash``, an MCP call
 # and a tool pi does not have, each ended ``failed`` with nothing on disk, and a
 # session with no gate extension is refused before its first prompt by the routing.
 #
@@ -401,11 +402,11 @@ ACP_BACKENDS_UNASKED_NATIVE_TOOLS = frozenset({ACP_BACKEND_ANTIGRAVITY, ACP_BACK
 # empty (``refuse_claude_zero_tool_mounts``), and an adapter below
 # ``CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION`` is stopped before its first prompt.
 # Membership also binds ``_deny_zero_tools``, for any request that still arrives.
-# Measured on claude-agent-acp 0.107.0, the installers' pin:
+# Measured on claude-agent-acp 0.113.0, the installers' pin:
 # ``test/fixtures/acp_frames/claude/zero-tools-refused-live.jsonl``. With a project
 # allow rule for Bash, Write and WebFetch in force, a prompt asking for all three
 # raised no ``tool_call`` and no permission request and nothing reached the disk;
-# the same session without the options ran all three unasked.
+# the same session without the options ran Bash and Write unasked.
 #
 # codex is NOT a member: its sessions are served by ``AcpRuntime`` /
 # ``AcpSessionHandle`` (``acp/runtime_class.py``, ``acp/session_handle_class.py``). The

@@ -153,6 +153,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "send_refusal": ("function", False, "f1d40e624ae4", "facade"),
     "session_generation": ("function", False, "028659ce42ac", "facade"),
     "session_keys": ("function", False, "602c14087aa8", "facade"),
+    "session_sharing_refusal": ("function", False, "2d09d5ecfcac", "companions"),
     "set_approval_policy": ("function", False, "33c822b68141", "facade"),
     "set_continuable_fallback": ("function", False, "b57343683ce0", "facade"),
     "spawn_in_flight": ("function", False, "4b576121a346", "facade"),

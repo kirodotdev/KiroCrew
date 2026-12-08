@@ -812,6 +812,7 @@ class TelegramClient:
     _album_flush_after = _client_albums._album_flush_after
     _flush_album = _client_albums._flush_album
     _flush_all_albums = _client_albums._flush_all_albums
+    _flush_sender_albums = _client_albums._flush_sender_albums
 
     async def close(self) -> None:
         """Gracefully shut down."""
@@ -1634,6 +1635,7 @@ class TelegramClient:
                     f"{inbound.chat_id}:{group_id}", inbound, update_id=update_id
                 )
                 return
+            self._flush_sender_albums(inbound)
             self._spawn_handler(inbound, (update_id,) if update_id else ())
 
         elif "callback_query" in update:

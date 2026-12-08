@@ -54,6 +54,10 @@ const OFF_STACK: Record<string, string> = {
     'a shortcut recorder: while recording it must see every key, Escape included, on window capture ahead of the stack, and stops it there, so the press reaches no layer',
   'hooks/useQuickSearchShortcut.ts':
     'a shortcut recorder: while recording it must see every key, Escape included, on window capture ahead of the stack, and stops it there, so the press reaches no layer',
+  'components/chat-input/keyboard.ts':
+    'its page-wide keydown listener only focuses the composer on `/`; its Escape is the prompt box\'s own onKeyDown, handed to the composer\'s gate, whose stack layer lives in ChatInput',
+  'components/chat-input/typingLockKeys.ts':
+    'its page-wide keydown listener only steers a running turn on the send key; its Escape is the locked prompt box\'s own onKeyDown, handed to the composer\'s gate, whose stack layer lives in ChatInput',
 }
 
 /** Listeners that predate the stack. They move onto it when they collide
@@ -64,25 +68,9 @@ const PREDATES_STACK = [
   'apps/crew-companion/GalleryPanel.tsx',
   'apps/crew-companion/panel.tsx',
   'apps/dev-fleet/DevFleetPageMenus.tsx',
-  'apps/file-explorer/FileExplorerPage.tsx',
-  'apps/issue-radar/components/PrList.tsx',
-  'apps/mochi/src/renderer/ContextMenu.tsx',
-  'apps/mochi/src/renderer/PackEditor.tsx',
-  'apps/mochi/src/renderer/WatchlistPanel.tsx',
-  'components/AgentSelector.tsx',
-  'components/AgentSkillsEditor.tsx',
-  'components/CommentThreadPopover.tsx',
-  'components/ImageCommentLayer.tsx',
-  'components/InlineStyledConfirm.tsx',
   'components/InstantTip.tsx',
   'components/MarkdownPanel.tsx',
-  'components/SelectionToolbar.tsx',
-  'components/chat-input/composerActions.tsx',
-  'components/chat-input/keyboard.ts',
-  'components/chat-input/typingLockKeys.ts',
-  'components/chat-input/voice.ts',
   'linkPreview/LinkPreviewLayer.tsx',
-  'pages/members/BotSessionsPanelTab.tsx',
 ]
 
 function escapeListeners(): { file: string; onStack: boolean }[] {

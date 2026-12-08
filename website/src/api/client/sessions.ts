@@ -35,6 +35,8 @@ export interface MessageSearchHit {
   ts?: string
   mid?: string
   snippet: string
+  /** `[start, end]` spans of `snippet` the query matched, in UTF-16 units. Absent from an older gateway. */
+  marks?: Array<[number, number]>
 }
 
 export interface MessageSearchResult {
@@ -65,6 +67,13 @@ export function createSessionsEndpoints({ get, post, del, j, jfetch: fetch, send
         /** false when the MCP reconcile FAILED before the restart: sessions did
          *  restart, but against a config that may not match the sources. */
         mcp_sync_ok: boolean
+        /** null when no shared MCP server is served (or no broker can run
+         *  here), or for a caller other than the owner's dashboard; false when
+         *  the broker did not come back or failed to start, so the shared
+         *  servers' restart cannot be confirmed. */
+        mcp_broker_restarted?: boolean | null
+        /** The shared servers whose restart cannot be confirmed. */
+        mcp_not_restarted?: string[]
       }>,
     sessionsMemory: () => fetch('/api/sessions/memory').then(j) as Promise<{
       sessions: {

@@ -63,14 +63,26 @@
     {
       "name": "file-explorer",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-file-explorer",
-      "commit": "9ccc81e91d2b86b5d5cde214c0bfdf3a71a570aa",
-      "version": "1.0.2",
-      "treeSha256": "93e6e4b74fecccc7a6eb57f769b186ca866f86dee5af85b55c75a7b8b4535396",
-      "archiveSha256": "f1cee8aacf8b35ca806182fb5b7d31b2824feb942d4eb397cb9b93dc4c454111",
-      "minAppSdkLevel": 1,
+      "commit": "864051f69c16992562f30ebd087644672a9b29fd",
+      "version": "1.0.3",
+      "treeSha256": "977aa98acbbc5eeb6f9bcdb124432de34c402c690045179a13e9edb02b30a2d3",
+      "archiveSha256": "5f15e57bf915cd3d0be73ef0e05468ae00894ce89329558ffa4b4e18380c21d6",
+      "minAppSdkLevel": 46,
       "legacyNav": {
         "route": "/file-explorer",
         "icon": "FolderTree"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/apps/file-explorer/api"
+          ]
+        },
+        "grants": {
+          "api": [
+            "/apps/file-explorer/api"
+          ]
+        }
       }
     },
     {
@@ -190,24 +202,418 @@
     {
       "name": "issue-radar",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-issue-radar",
-      "commit": "8e57db85e15e2d53fcd58808aeeac8f54734c6f3",
-      "version": "0.1.2",
-      "treeSha256": "b76d6f60298b6ac194876586a1ec19234fd37cbb4b325dbe8ea72a41123d2a55",
-      "archiveSha256": "02ed708cd9333301a710cdd7d7de03eebe50213e1d1758c96e66a462727729ac",
-      "minAppSdkLevel": 2,
+      "commit": "fb3dbc6534efc6e5dc9295a3b2d5eb39d24e8ea7",
+      "version": "0.1.6",
+      "treeSha256": "47abaa4783dd2433985c11f807609df269afc0d2f7601c4e39fdeb5e28360471",
+      "archiveSha256": "3bd9f08b5ead9d81d3d68ebc76a42adf525416ff934f51668a7c393dfa161f22",
+      "minAppSdkLevel": 53,
       "legacyNav": {
         "route": "/issue-radar",
         "icon": "Radar"
-      }
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/apps/issue-radar",
+            "/api/apps/issue-radar/*",
+            "=/api/usage/turns"
+          ],
+          "network": true,
+          "storage": true,
+          "agentTurns": true,
+          "chatSlots": true,
+          "githubCli": [
+            "GET user",
+            "GET users/{login}/events",
+            "GET repos/{owner}/{repo}",
+            "GET repos/{owner}/{repo}/issues",
+            "GET repos/{owner}/{repo}/issues/comments",
+            "GET repos/{owner}/{repo}/issues/{number}",
+            "GET repos/{owner}/{repo}/issues/{number}/timeline",
+            "GET repos/{owner}/{repo}/issues/{number}/dependencies/blocked_by",
+            "GET search/issues",
+            "GET repos/{owner}/{repo}/labels",
+            "GET repos/{owner}/{repo}/labels/{name}",
+            "GET repos/{owner}/{repo}/collaborators",
+            "GET repos/{owner}/{repo}/pulls",
+            "GET repos/{owner}/{repo}/pulls/{number}",
+            "GET repos/{owner}/{repo}/pulls/{number}/comments",
+            "GET repos/{owner}/{repo}/pulls/{number}/merge-async/{name}",
+            "GET repos/{owner}/{repo}/commits/{sha}/check-runs",
+            "GET repos/{owner}/{repo}/commits/{sha}/status",
+            "GET repos/{owner}/{repo}/actions/runs",
+            "GRAPHQL query repository.issues blockedBy timelineItems",
+            "GRAPHQL query repository.pullRequests summaries",
+            "GRAPHQL query repository.pullRequests mergeStateStatus",
+            "GRAPHQL query viewer search own open pull requests",
+            "PATCH repos/{owner}/{repo}/issues/{number}",
+            "POST repos/{owner}/{repo}/issues/{number}/labels",
+            "DELETE repos/{owner}/{repo}/issues/{number}/labels/{name}",
+            "POST repos/{owner}/{repo}/issues/{number}/comments",
+            "POST repos/{owner}/{repo}/labels",
+            "PATCH repos/{owner}/{repo}/pulls/{number}",
+            "POST repos/{owner}/{repo}/pulls/{number}/reviews",
+            "POST repos/{owner}/{repo}/pulls/{number}/comments/{id}/replies",
+            "PUT repos/{owner}/{repo}/pulls/{number}/merge-async",
+            "POST repos/{owner}/{repo}/actions/runs/{id}/cancel",
+            "POST repos/{owner}/{repo}/actions/runs/{id}/rerun",
+            "POST repos/{owner}/{repo}/actions/runs/{id}/rerun-failed-jobs",
+            "GRAPHQL mutation enablePullRequestAutoMerge",
+            "GRAPHQL mutation disablePullRequestAutoMerge"
+          ],
+          "workerAutoApprove": true
+        },
+        "grants": {
+          "api": [
+            "/api/apps/issue-radar",
+            "/api/apps/issue-radar/*",
+            "=/api/usage/turns"
+          ],
+          "workerAutoApprove": [
+            "ownSlots"
+          ],
+          "githubCli": [
+            "GET user",
+            "GET users/{login}/events",
+            "GET repos/{owner}/{repo}",
+            "GET repos/{owner}/{repo}/issues",
+            "GET repos/{owner}/{repo}/issues/comments",
+            "GET repos/{owner}/{repo}/issues/{number}",
+            "GET repos/{owner}/{repo}/issues/{number}/timeline",
+            "GET repos/{owner}/{repo}/issues/{number}/dependencies/blocked_by",
+            "GET search/issues",
+            "GET repos/{owner}/{repo}/labels",
+            "GET repos/{owner}/{repo}/labels/{name}",
+            "GET repos/{owner}/{repo}/collaborators",
+            "GET repos/{owner}/{repo}/pulls",
+            "GET repos/{owner}/{repo}/pulls/{number}",
+            "GET repos/{owner}/{repo}/pulls/{number}/comments",
+            "GET repos/{owner}/{repo}/pulls/{number}/merge-async/{name}",
+            "GET repos/{owner}/{repo}/commits/{sha}/check-runs",
+            "GET repos/{owner}/{repo}/commits/{sha}/status",
+            "GET repos/{owner}/{repo}/actions/runs",
+            "GRAPHQL query repository.issues blockedBy timelineItems",
+            "GRAPHQL query repository.pullRequests summaries",
+            "GRAPHQL query repository.pullRequests mergeStateStatus",
+            "GRAPHQL query viewer search own open pull requests",
+            "PATCH repos/{owner}/{repo}/issues/{number}",
+            "POST repos/{owner}/{repo}/issues/{number}/labels",
+            "DELETE repos/{owner}/{repo}/issues/{number}/labels/{name}",
+            "POST repos/{owner}/{repo}/issues/{number}/comments",
+            "POST repos/{owner}/{repo}/labels",
+            "PATCH repos/{owner}/{repo}/pulls/{number}",
+            "POST repos/{owner}/{repo}/pulls/{number}/reviews",
+            "POST repos/{owner}/{repo}/pulls/{number}/comments/{id}/replies",
+            "PUT repos/{owner}/{repo}/pulls/{number}/merge-async",
+            "POST repos/{owner}/{repo}/actions/runs/{id}/cancel",
+            "POST repos/{owner}/{repo}/actions/runs/{id}/rerun",
+            "POST repos/{owner}/{repo}/actions/runs/{id}/rerun-failed-jobs",
+            "GRAPHQL mutation enablePullRequestAutoMerge",
+            "GRAPHQL mutation disablePullRequestAutoMerge"
+          ],
+          "agentTools": [
+            "issue_radar_record_investigation@81390e3076114b1fa64a49de85fc58a927cf1af0d1e6eacea5016f8dfbbf8c70",
+            "issue_radar_crew_read@2f3f1cfbcf3cdae9567725668c62268f6334c8212f51b66fe4b8e0bfcbf852dc",
+            "issue_radar_crew_record@aaec88986d429fe83e7762e5e1d054b26ddbc07c76db59954881a57a6245619f"
+          ]
+        },
+        "agentTools": {
+          "route": "agent-tools",
+          "tools": [
+            {
+              "name": "issue_radar_record_investigation",
+              "description": "Record your conclusion on an Issue Radar investigation, so the verdict and summary appear on the issue's card instead of living only in this chat. Call this when you finish investigating an issue or PR opened via Issue Radar's Investigate button — the seed prompt names the owner, repo and number to pass back. Do NOT call it from a Review session: that prompt asks for a draft and forbids recording anything. This is the ONLY way to persist findings: a raw HTTP PUT to the same endpoint has no credential and is refused with 403. Local triage state only — nothing is written to GitHub or GitLab. Pass provider, host and kind with owner, repo and number: together they pick which record is written. Within one investigation run a write merges into the existing record, so a partial update is fine; the first findings written after the item's session changed (e.g. Start over) replace the previous run's findings.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "owner": {
+                    "type": "string",
+                    "description": "Repo owner / group",
+                    "maxLength": 500
+                  },
+                  "repo": {
+                    "type": "string",
+                    "description": "Repo / project name",
+                    "maxLength": 500
+                  },
+                  "number": {
+                    "type": "integer",
+                    "description": "Issue or PR number",
+                    "minimum": 1,
+                    "maximum": 1000000000
+                  },
+                  "provider": {
+                    "type": "string",
+                    "enum": [
+                      "github",
+                      "gitlab"
+                    ],
+                    "description": "Forge the repo lives on",
+                    "maxLength": 16
+                  },
+                  "host": {
+                    "type": "string",
+                    "description": "Forge host, e.g. github.com or a self-hosted GitLab",
+                    "maxLength": 253
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "issue",
+                      "pull"
+                    ],
+                    "description": "Which sequence the number belongs to. Matters on GitLab, where issue #5 and merge request !5 are unrelated items",
+                    "maxLength": 8
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "investigating",
+                      "resolved",
+                      "archived"
+                    ],
+                    "description": "Record status (default resolved)",
+                    "maxLength": 16
+                  },
+                  "verdict": {
+                    "type": "string",
+                    "description": "bug | feature | question | duplicate | needs-info",
+                    "maxLength": 500
+                  },
+                  "root_cause": {
+                    "type": "string",
+                    "description": "Root cause or the code area involved",
+                    "maxLength": 5000
+                  },
+                  "suggested_labels": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 500
+                    },
+                    "description": "Labels you recommend for this item",
+                    "maxItems": 20
+                  },
+                  "next_action": {
+                    "type": "string",
+                    "description": "Recommended next action",
+                    "maxLength": 5000
+                  },
+                  "summary": {
+                    "type": "string",
+                    "description": "One-paragraph summary",
+                    "maxLength": 5000
+                  }
+                },
+                "required": [
+                  "owner",
+                  "repo",
+                  "number",
+                  "provider",
+                  "host",
+                  "kind"
+                ]
+              }
+            },
+            {
+              "name": "issue_radar_crew_read",
+              "description": "Read your Issue Radar crew's ledger: the crew record, the repo's protocol settings, and every work item that is not finished — each with its phase, its `next` step, what was already tried and rejected, its worktree, branch, PR and last CI reading. Takes no arguments: the crew is resolved from this session, so you cannot read another crew's ledger. It also returns `skipped_numbers` and `recent_skips` — the SHARED skip index for this repository, written by every crew on it, not just you. CHECK an issue against `skipped_numbers` BEFORE you investigate it: a number in that list has already been passed on and re-investigating it is wasted work that every crew would repeat. `recent_skips` says why the recent passes happened. Your per-turn nudge already carries a snapshot, so call this for the two cases a snapshot cannot cover: a turn long enough that the snapshot has gone stale, and a resume after compaction or a gateway restart where you must re-establish what you were doing before writing anything. A ledger too large for one answer leaves out its oldest entries, least needed first (finished items, progress lines, skip reasons, answers, then unfinished items), and `omitted` counts them; `skipped_numbers` is never trimmed. This is the ONLY read path: a raw HTTP GET to the same endpoint has no credential and is refused with 403.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {}
+              },
+              "strictSession": true,
+              "maxResultChars": 60000
+            },
+            {
+              "name": "issue_radar_crew_record",
+              "description": "Record one step of Issue Radar crew work: it updates the work item AND appends one progress line, in a single call. There is deliberately no separate 'append event' tool — a phase must never move without a logged reason — so `event` and `event_kind` are REQUIRED whenever you pass `phase`. The ledger is your memory, not your report: write what a cold resume needs (`next` as an intent — 'add the Windows branch to _safe_chmod, the test already fails' — plus worktree, branch, base_sha, and any approach you tried and rejected). Fields you omit are left as an earlier write stored them, so a partial update is fine and is never a way to erase state. Setting `phase` to `skipped` also writes this repository's SHARED skip index, so every other crew sees the pass and none of them re-investigates the issue — pass `skip_scope` to say what kind of pass it was (architecture, new-feature, needs-design, needs-decision, needs-investigation, duplicate, already-fixed, not-reproducible, wrong-root-cause, breaking-change, gate-config, other) and put the real explanation in `why`, which is what the next crew reads. The crew and repo come from this session, not from arguments. To record that you checked the queue and took NOTHING, send `event_kind: sweep` with NO `number` — never invent an issue number for a cycle you did no work in. That writes one crew-level line and no work item, so it also takes none of the work-item fields. WARNING — `event` BECOMES PUBLIC: it is rendered into your claim comment on the forge as well as on your crew page. `why` is not posted to the forge, but it shows on your crew page and, for a skip, in the skip index every crew on this repo reads. Never put an absolute path, a host name or anything else about the machine you run on in either; worktree paths belong in `worktree`, which stays local. This is the ONLY write path: a raw HTTP PUT to the same endpoint has no credential and is refused with 403.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "number": {
+                    "type": "integer",
+                    "description": "Issue number this step belongs to. Omit it ONLY with `event_kind: sweep`, to record that you checked the queue and took nothing — never invent a number for that",
+                    "minimum": 1,
+                    "maximum": 1000000000
+                  },
+                  "phase": {
+                    "type": "string",
+                    "enum": [
+                      "addressing-review",
+                      "awaiting-ci",
+                      "awaiting-merge",
+                      "awaiting-reply",
+                      "claimed",
+                      "handed-back",
+                      "implementing",
+                      "investigating",
+                      "preempted",
+                      "resolved",
+                      "selected",
+                      "skipped",
+                      "yielded"
+                    ],
+                    "description": "Work-item phase. Requires `event` + `event_kind`. Only one item may be in `implementing` or `addressing-review` at a time — a second is refused",
+                    "maxLength": 32
+                  },
+                  "skip_scope": {
+                    "type": "string",
+                    "description": "Only with `phase: skipped`. What kind of pass this is, for the repo-wide shared skip index. Optional — an omitted or unrecognised value is recorded as `other`, and the pass is indexed either way. One of: already-fixed, architecture, breaking-change, duplicate, gate-config, needs-decision, needs-design, needs-investigation, new-feature, not-reproducible, other, wrong-root-cause",
+                    "maxLength": 32
+                  },
+                  "outcome": {
+                    "type": "string",
+                    "description": "Why it ended. Set only in a terminal phase",
+                    "maxLength": 500
+                  },
+                  "next": {
+                    "type": "string",
+                    "description": "The resumable intent — the concrete next step, not a status word",
+                    "maxLength": 5000
+                  },
+                  "decision": {
+                    "type": "string",
+                    "description": "What you decided to do",
+                    "maxLength": 5000
+                  },
+                  "why": {
+                    "type": "string",
+                    "description": "On what grounds",
+                    "maxLength": 5000
+                  },
+                  "tried_approach": {
+                    "type": "string",
+                    "description": "An approach you tried and rejected — appended, so a resumed turn does not re-walk it",
+                    "maxLength": 5000
+                  },
+                  "tried_rejected_because": {
+                    "type": "string",
+                    "description": "Why that approach was rejected",
+                    "maxLength": 5000
+                  },
+                  "worktree": {
+                    "type": "string",
+                    "description": "Absolute worktree path (local only, never made public)",
+                    "maxLength": 4096
+                  },
+                  "branch": {
+                    "type": "string",
+                    "description": "Working branch name",
+                    "maxLength": 255
+                  },
+                  "base_sha": {
+                    "type": "string",
+                    "description": "Base commit the branch was cut from",
+                    "maxLength": 64
+                  },
+                  "pr_number": {
+                    "type": "integer",
+                    "description": "PR / merge request number",
+                    "minimum": 1,
+                    "maximum": 1000000000
+                  },
+                  "ci_state": {
+                    "type": "string",
+                    "description": "Latest CI verdict, e.g. success / failure / pending",
+                    "maxLength": 32
+                  },
+                  "ci_passed": {
+                    "type": "integer",
+                    "description": "Checks passing",
+                    "minimum": 0,
+                    "maximum": 100000
+                  },
+                  "ci_total": {
+                    "type": "integer",
+                    "description": "Checks total",
+                    "minimum": 0,
+                    "maximum": 100000
+                  },
+                  "ci_round": {
+                    "type": "integer",
+                    "description": "Which CI round this is",
+                    "minimum": 0,
+                    "maximum": 1000
+                  },
+                  "ci_inherited_reds": {
+                    "type": "integer",
+                    "description": "Failures already red on the base — record these so you do not rebase at the base branch's own breakage",
+                    "minimum": 0,
+                    "maximum": 100000
+                  },
+                  "claim_comment_id": {
+                    "type": "integer",
+                    "description": "Id of your claim comment, so it can be edited in place",
+                    "minimum": 1,
+                    "maximum": 1000000000000000000
+                  },
+                  "labels_applied": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 500
+                    },
+                    "description": "Labels you applied, so a hand-back removes exactly those. Once you hold none, pass clear: [\"labels_applied\"] rather than an empty list, which some clients drop before it reaches the server",
+                    "maxItems": 20
+                  },
+                  "clear": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 32
+                    },
+                    "description": "Fields to EMPTY, by name — the only way to erase one, since an omitted field is left as stored. `pr_number` once the pull request is closed, `claim_comment_id` once the claim comment is gone, `next` when there is no next step, `labels_applied` once you hold no labels. A field both cleared and set in the same call keeps the set value. One of: base_sha, branch, ci_state, claim_comment_id, decision, labels_applied, next, outcome, pr_number, why, worktree",
+                    "maxItems": 16
+                  },
+                  "event": {
+                    "type": "string",
+                    "description": "PUBLIC one-line progress note, e.g. 'CI round 3 — 41/47 green, 6 inherited from main'. No paths, no host names",
+                    "maxLength": 500
+                  },
+                  "event_kind": {
+                    "type": "string",
+                    "enum": [
+                      "ci",
+                      "claim",
+                      "conflict",
+                      "handback",
+                      "implement",
+                      "investigate",
+                      "merge",
+                      "reply",
+                      "review",
+                      "skip",
+                      "sweep",
+                      "yield"
+                    ],
+                    "description": "Which kind of step this line records",
+                    "maxLength": 16
+                  }
+                },
+                "required": []
+              },
+              "strictSession": true,
+              "maxResultChars": 60000
+            }
+          ]
+        }
+      },
+      "legacySlotKeyPrefixes": [
+        "crew-"
+      ],
+      "legacyLogEntryTypes": [
+        "radar/recorded"
+      ]
     },
     {
       "name": "auto-improvement",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-improvement",
-      "commit": "0e1a22d2e10b49cef904d5839e9bb6d3ad2a4ab2",
-      "version": "1.0.3",
-      "treeSha256": "5b8647bce56b26c5fe7e440c85c42d30013168d45f04d28bbc3908bd417ef457",
-      "archiveSha256": "624d2681fc0ba9ac8edbe9791e03da3b4247f04cdcd2b0ee9f0958e760d02355",
-      "minAppSdkLevel": 2,
+      "commit": "7078677df2b6958fbb81064087ad50ad88fa6f31",
+      "version": "1.0.12",
+      "treeSha256": "4030f516fcf2b2693942156dd123f6d20a28cc53c27a694c03b3a0f3ffca02ee",
+      "archiveSha256": "2ff998b1ba043f41edeb6266365efcf2df5b24f62a412e27495048a3b8f35674",
+      "minAppSdkLevel": 36,
       "legacyNav": {
         "route": "/auto-improvement",
         "icon": "Brain"
@@ -243,7 +649,7 @@
             "/api/chat/slots"
           ],
           "agentTools": [
-            "design_tweak_update_thread@5a64bf635d64"
+            "design_tweak_update_thread@5a64bf635d64aaf9be38dfdc57baa31afc36ccdc21f5adbd613291a7bfd28b3e"
           ]
         },
         "agentTools": {
@@ -252,7 +658,7 @@
             {
               "name": "design_tweak_update_thread",
               "title": "Update design-tweak thread",
-              "description": "Report progress on one Design Tweak comment thread, so its dot in the live preview updates as you apply the batched edits. This is the ONLY way an agent session can update a thread: the raw `POST /thread` the skill once documented needs a dashboard credential the session does not hold (the credential-exfil safety floor blocks minting one), so it 403s and the dots never change. The MCP server process holds the credential and you never see one. Pass `request_id` (the request's id) and usually `comment_id` (the `cid` of the specific comment you are working) so the note lands on that comment's bubble; omit `comment_id` only for a note that spans the whole batch. Post a short `text` note when you start a comment and at each meaningful step; when that comment is finished, send `status='done'` so its dot turns green. `status` accepts only `done` \u2014 the tool reports forward progress and exposes no destructive thread action (it cannot clear or dismiss a request). `text` or `status` is required. Never write the request file yourself; progress is reported ONLY through this tool.",
+              "description": "Report progress on one Design Tweak comment thread, so its dot in the live preview updates as you apply the batched edits. This is the ONLY way an agent session can update a thread: the raw `POST /thread` the skill once documented needs a dashboard credential the session does not hold (the credential-exfil safety floor blocks minting one), so it 403s and the dots never change. The MCP server process holds the credential and you never see one. Pass `request_id` (the request's id) and usually `comment_id` (the `cid` of the specific comment you are working) so the note lands on that comment's bubble; omit `comment_id` only for a note that spans the whole batch. Post a short `text` note when you start a comment and at each meaningful step; when that comment is finished, send `status='done'` so its dot turns green. `status` accepts only `done` — the tool reports forward progress and exposes no destructive thread action (it cannot clear or dismiss a request). `text` or `status` is required. Never write the request file yourself; progress is reported ONLY through this tool.",
               "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -268,7 +674,7 @@
                   },
                   "text": {
                     "type": "string",
-                    "description": "A single short progress line, e.g. 'Editing styles.css \u2014 uppercasing .section-title'. Required unless `status` is given.",
+                    "description": "A single short progress line, e.g. 'Editing styles.css — uppercasing .section-title'. Required unless `status` is given.",
                     "maxLength": 2048
                   },
                   "status": {
@@ -389,11 +795,11 @@
     {
       "name": "dev-fleet",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-dev-fleet",
-      "commit": "9eb46b5fa9ce4409a9de87027b02620588cecef3",
-      "version": "1.0.1",
-      "treeSha256": "d23805a2bb02bd372e45f14cfeb0b8cc9cf6857ba82e8eea1a84d25699ff76ce",
-      "archiveSha256": "03a7a476e1d52a3fc58819d9489d77eb42147efb08c99187255c6e217ec5c7d6",
-      "minAppSdkLevel": 7,
+      "commit": "03dd8a8162b23c4696d781bed3161f2fc756022a",
+      "version": "1.0.3",
+      "treeSha256": "44851bebf6d84fc21334f86911dc4d9d1c2d0947e7cdfd6f1fdcd0da3f3ff6a6",
+      "archiveSha256": "e35b9af1d576fe1e58d74d2298f4f5929d42db172f914edc812afbdebf396586",
+      "minAppSdkLevel": 62,
       "legacyNav": {
         "route": "/dev-fleet",
         "icon": "Server"
@@ -610,14 +1016,124 @@
     {
       "name": "ops-mission-control",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-ops-mission-control",
-      "commit": "0872a9ddb9eb9d04ac9a0083eb54f14a7ede2e78",
-      "version": "0.1.2",
-      "treeSha256": "7f600663fda23d705c784347fd72e473c3bee535a78ca56b1a88bc9d68fdfc47",
-      "archiveSha256": "363a24f2f8300e16c1961e8dd8c279f46de725c28d9769dba4b60e8270428214",
-      "minAppSdkLevel": 10,
+      "commit": "25fc635db029cfde73da364e747c6431296cd24e",
+      "version": "0.2.5",
+      "treeSha256": "6a842900d943c9aa9a22c30e090e3cb7ead20add06895ba71880e0f36dc37b31",
+      "archiveSha256": "7b2a49019d2f575eb0312103fe3c7a5f6cfa7cf7ddeec02d54663c5dc7708818",
+      "minAppSdkLevel": 59,
       "legacyNav": {
         "route": "/ops-mission-control",
         "icon": "Radio"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/apps/ops-mission-control",
+            "/api/apps/ops-mission-control/*",
+            "/api/chat",
+            "/api/chat/*",
+            "/api/approvals",
+            "/api/approvals/*"
+          ],
+          "events": [
+            "slots",
+            "notification"
+          ],
+          "network": true,
+          "storage": true,
+          "cron": true,
+          "mcpTools": [
+            "cron_add",
+            "cron_list",
+            "send_message",
+            "spawn_run",
+            "learn_add",
+            "ops_mission_control_api"
+          ],
+          "webhookSource": true,
+          "slack": true
+        },
+        "grants": {
+          "api": [
+            "/api/apps/ops-mission-control",
+            "/api/apps/ops-mission-control/*",
+            "/api/chat",
+            "/api/chat/*",
+            "/api/approvals",
+            "/api/approvals/*"
+          ],
+          "events": [
+            "slots",
+            "notification"
+          ],
+          "slack": [
+            "configuredChannels"
+          ],
+          "agentTools": [
+            "ops_mission_control_api@f9ca1fe718864cb1c9edc263002b47823add681f2c819b806eff25b82380ab8c"
+          ]
+        },
+        "agentNames": [
+          "ops-mission-control-heartbeat",
+          "ops-mission-control-dispatch"
+        ],
+        "agentTools": {
+          "route": "agent-tools",
+          "tools": [
+            {
+              "name": "ops_mission_control_api",
+              "title": "Call Ops Mission Control",
+              "description": "Call the Ops Mission Control app's HTTP API with the gateway's own credential. This is the ONLY way an agent session reaches that API: raw HTTP has no credential and is refused with 403, and no CLI or environment variable provides one. Use it for every call an ops-mission-control SOP asks for — reading state/signals/incidents/rotation/ledger, claiming and transitioning incidents, arming the rotation, posting ledger entries. Paths are rooted at the app base (pass '/state', not the full URL) and only the SOP surface is reachable: provider configuration, settings, webhook ingest and the human proposal-decision routes are deliberately not callable from here.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "method": {
+                    "type": "string",
+                    "enum": [
+                      "GET",
+                      "POST"
+                    ],
+                    "description": "HTTP method"
+                  },
+                  "path": {
+                    "type": "string",
+                    "enum": [
+                      "/dispatch",
+                      "/handover",
+                      "/incident/action",
+                      "/incident/claim",
+                      "/incident/transition",
+                      "/incidents",
+                      "/ledger",
+                      "/ledger/contradictions",
+                      "/ledger/hygiene",
+                      "/rotation",
+                      "/rotation/arm",
+                      "/signals",
+                      "/state"
+                    ],
+                    "description": "API path relative to /api/apps/ops-mission-control. GET: /state /signals /incidents /handover /rotation /ledger /ledger/contradictions. POST: /dispatch /incident/transition /incident/claim /incident/action /rotation/arm /ledger /ledger/hygiene."
+                  },
+                  "query": {
+                    "type": "string",
+                    "maxLength": 512,
+                    "description": "Optional query string without the leading '?', GET only — e.g. 'status=investigating' or 'id=INV-42' on /incidents"
+                  },
+                  "body_json": {
+                    "type": "string",
+                    "maxLength": 32768,
+                    "description": "JSON object for POST bodies, serialized as a string — e.g. '{\"id\": \"INV-42\", \"status\": \"resolved\"}' for /incident/transition"
+                  }
+                },
+                "required": [
+                  "method",
+                  "path"
+                ]
+              },
+              "maxResultChars": 60000
+            }
+          ]
+        }
       }
     },
     {

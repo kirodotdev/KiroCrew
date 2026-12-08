@@ -1,7 +1,7 @@
 """Hook tests plant their scripts under a directory the hook-path class admits.
 
-``kiro_hooks._validate_hook_command`` refuses a hook path that holds a space, ``(``, ``)``,
-``~`` or other shell syntax, by design: the command comes from an LLM-writable config and a
+``kiro_hooks._validate_hook_command`` refuses a hook path that holds ``(``, ``)``, ``~`` or other
+shell syntax, and on POSIX a space, by design: the command comes from an LLM-writable config and a
 shell runs it. pytest's ``tmp_path`` and the suite's isolated kiro home both live under
 ``$TMPDIR``, so under a ``TMPDIR`` holding one of those characters no hook planted there can
 load. A test that expects the hook loaded then fails, and one that expects it refused passes
@@ -25,7 +25,7 @@ they pin is this directory too. They need exactly that: the product scans a cust
 plants.
 
 When the directory made there is refused anyway (a Windows temp folder under a profile folder
-whose name holds a space, or a short root whose account segment holds a non-ASCII letter),
+whose name holds a ``(``, or a short root whose account segment holds a non-ASCII letter),
 the test fails and names the refused character. It is never skipped: a hook test that skips
 under an unusual temp root stops running without anyone seeing it.
 ``test/test_hook_root_plant_sites.py`` holds every module that plants a hook to the import.

@@ -319,6 +319,13 @@ describe('query-string builders', () => {
     await api.agentResolvedModel('')
     expect(call().url).toBe('/api/agents/resolved-model?agent=')
   })
+
+  it('agentResolvedModel names the namespace a chat was stamped in only when it has one', async () => {
+    await api.agentResolvedModel('worker', undefined, 'template')
+    expect(call().url).toBe('/api/agents/resolved-model?agent=worker&kind=template')
+    await api.agentResolvedModel('worker', 'my-app', '')
+    expect(call(1).url).toBe('/api/agents/resolved-model?agent=worker&app=my-app')
+  })
 })
 
 describe('path encoding', () => {
@@ -425,6 +432,20 @@ describe('request bodies with conditionally-omitted keys', () => {
     )
     expect(call().url).toBe('/api/chat/slots')
     expect(call().body).toEqual({ agent: 'a', agent_kind: 'member', memory_mode: 'persistent' })
+  })
+
+  it('createChatSlot sends the Sessions New row only when one is named', async () => {
+    const row = { app: 'ws', id: 'new-workspace' }
+    await api.createChatSlot(
+      undefined, undefined, undefined, '', 'persistent', undefined, undefined, undefined,
+      undefined, true, undefined, false, undefined, false, '/mnt/ws', undefined, row,
+    )
+    expect(call().body).toEqual({
+      memory_mode: 'persistent', no_session_folder: true, project: '/mnt/ws',
+      session_create_item: row,
+    })
+    await api.createChatSlot(undefined, undefined, undefined, '', 'persistent')
+    expect(call(1).body).toEqual({ memory_mode: 'persistent' })
   })
 
   it('sessionStorageRestore adds the uid list only for a partial restore', async () => {

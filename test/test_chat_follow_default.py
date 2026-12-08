@@ -229,7 +229,7 @@ class TestCountAndConfirm:
         # Cleared like an explicit pick; later flushes keep the cleared model.
         assert (open_chat.model, open_chat.jev_route) == ("", False)
         assert open_chat._model_pick_gen == pick_gen + 1
-        state.flush_slot_now(open_chat)
+        await asyncio.to_thread(state.flush_slot_now, open_chat)
         assert _head(open_line)["model"] == ""
 
     @pytest.mark.asyncio
@@ -1335,7 +1335,7 @@ class TestTheNextTurn:
         """The crewmate's pin outranks the default, and its next turn would write it back."""
         cfg = _config(tmp_path, crew_model=CREW_PIN)
         runner_config(cfg)
-        _grant_researcher(cfg)
+        await asyncio.to_thread(_grant_researcher, cfg)
         state, _client = _turn_state(tmp_path)
         slot = self._pinned(state, OLD)
         slot.agent = "researcher"
@@ -1353,7 +1353,7 @@ class TestTheNextTurn:
     ):
         cfg = _config(tmp_path)
         runner_config(cfg)
-        _grant_researcher(cfg)
+        await asyncio.to_thread(_grant_researcher, cfg)
         state, _client = _turn_state(tmp_path)
         slot = self._pinned(state, OLD)
         slot.agent = "researcher"

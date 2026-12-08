@@ -22,8 +22,9 @@ Instance fields written: ``_active_run_id``, ``_active_tool_calls``,
 
 Instance fields read: ``_agent_accepts_image``, ``_batch_window``, ``_buffer``,
 ``_copilot_ambiguous_mcp_calls``, ``_copilot_unmatched_titles``, ``_engine_fallback``,
-``_last_activity``, ``_liveness_oracle``, ``_permission_gate_events``, ``_pid``,
-``_process``, ``_registered_session``, ``_sel_settled_tool_calls``, ``_sent_images``, ``_session_id``,
+``_last_activity``, ``_liveness_oracle``, ``_model``, ``_permission_gate_events``, ``_pid``,
+``_process``, ``_registered_session``, ``_resolved_model_id``, ``_retryable_stderr_line``,
+``_sel_settled_tool_calls``, ``_sent_images``, ``_session_id``,
 ``_session_key``, ``_steer_turn``, ``_turn_clock``, ``_turn_lock``.
 """
 
@@ -67,6 +68,7 @@ from kiro_crew.acp.client_turn_control import format_command_result, parse_slash
 from kiro_crew.acp.elicitation import is_elicitation_request
 from kiro_crew.acp.end_token import drop_end_token
 from kiro_crew.acp.engine_fallback import is_v2_model_fallback, normalize_kiro_v2
+from kiro_crew.acp.failure_text_hold import hold_failure_text
 from kiro_crew.acp.liveness import EVIDENCE_SAMPLING, VERDICT_WORKING, consult_offloaded
 from kiro_crew.acp.oauth_offline import with_google_offline_access
 from kiro_crew.acp.prompt_blocks import (
@@ -123,12 +125,14 @@ from kiro_crew.acp.types import (
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_FORBIDDEN_MODES,
     ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST,
+    ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR,
     ACP_BACKENDS_INLINE_COMPACTION,
     ACP_BACKENDS_RELOAD_DISPOSED_SESSION,
     prompt_command_issue,
 )
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.metrics.chat_runtime_share import record_turn_started
+from kiro_crew.platform.context import redact_log_via_context
 from kiro_crew.security import StreamRedactor, redact_credentials, redact_exfiltration_urls
 from kiro_crew.tracing import turn_anomalies
 from kiro_crew.tracing import turns as trace_turns
@@ -513,7 +517,13 @@ async def _prompt_loop(
                 # reasoning step, burning ~_STALE_TURN_TIMEOUT s per turn and
                 # reaping long subagent runs at the timeout.
                 last_seen = max(last_data_ts, self._last_activity)
-                if self._stale_eligible:
+                # A retryable provider error the backend logged since the last
+                # frame arms the cutoff before any text too, and ends the turn
+                # with that error instead of an empty success.
+                provider_line = self._retryable_stderr_line
+                if provider_line is not None and provider_line[0] <= last_data_ts:
+                    provider_line = None
+                if self._stale_eligible or provider_line is not None:
                     # Consult the liveness oracle on EVERY silent read once
                     # text has streamed — not only at the timeout. The oracle
                     # needs a prior sample to compute a movement delta (its
@@ -604,6 +614,23 @@ async def _prompt_loop(
                                 evidence,
                             )
                         else:
+                            if provider_line is not None:
+                                logged = redact_log_via_context(provider_line[1])
+                                logger.warning(
+                                    "Stale turn for req %d on session %s — no data for %.0fs "
+                                    "after the backend logged a retryable provider error: %s. "
+                                    "Cancelling it and raising that error.",
+                                    req_id,
+                                    self._session_key,
+                                    _idle_secs,
+                                    logged,
+                                )
+                                await self.cancel_session()
+                                _raise_acp_error(
+                                    {"message": provider_line[1], "data": provider_line[1]},
+                                    self._advertised_model_ids(),
+                                    backend=self.backend,
+                                )
                             logger.warning(
                                 "Stale turn detected for req %d on session %s — no data for %.0fs "
                                 "after text was streamed (liveness=%s: %s). Treating as complete.",
@@ -987,13 +1014,15 @@ async def stream_events(
     _turn_clock = getattr(self, "_turn_clock", None) or time.monotonic
     _sent_at = _turn_clock()
     _started = False
+    _turn_events = self._dispatch_prompt_events(req_id, timeout)
+    if self.backend in ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR:
+        # A credential failure's text arrives as a reply just before its error.
+        _turn_events = hold_failure_text(_turn_events)
     # aclosing(): a consumer that closes this stream early must close the
     # dispatcher too, so its finally records the turn's unanswered steers
     # as orphans before the next _send_prompt settles them.
     async with aclosing(
-        turn_anomalies.watched(
-            self, trace_turns.traced(self, self._dispatch_prompt_events(req_id, timeout))
-        )
+        turn_anomalies.watched(self, trace_turns.traced(self, _turn_events))
     ) as events:
         async for event in events:
             if not _started and not event.synthetic_completion:
@@ -1738,6 +1767,7 @@ async def _send_prompt(
         message,
         allow_image=allow_image,
         agent_accepts_image=self._agent_accepts_image,
+        model=self._resolved_model_id or self._model,
         sent_images=staged,
     )
     # A harness whose prompt parser runs ``/<name>`` as its own command can be told,

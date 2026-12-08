@@ -532,7 +532,12 @@ async def test_cross_surface_ladder_still_refuses_unroutable_channels(tmp_path):
         channel_type="telegram",
         capabilities=TransportCapabilities(supports_proactive_send=False),
         send_message=AsyncMock(return_value="mid-1"),
+        may_send_to=lambda conversation_id, thread_id=None, principal="": True,
     )
+    # The base transport's ``send_markdown`` is the plain send, and the roster
+    # admits the peer, so the assert below sees a send only the capability
+    # refusal can stop.
+    bound.send_markdown = bound.send_message
     state.register_channel_transport(bound)
     state.sessions.get_mirror_link = MagicMock(
         return_value=ChannelLink("telegram", channel_id="4242", thread_id=None)

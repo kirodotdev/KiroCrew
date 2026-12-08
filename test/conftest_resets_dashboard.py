@@ -7,6 +7,7 @@ its own. Plain module, never collected.
 from __future__ import annotations
 
 import sys
+from typing import Any
 
 from conftest_guards import per_test_guard
 
@@ -82,3 +83,91 @@ def _forget_seen_notifications_file(_floor_monkeypatch):
         # has no such global, and the guard must not turn every test there into a
         # setup error.
         _floor_monkeypatch.setattr(module, "_seen_file", None, raising=False)
+
+
+_DASH = "kiro_crew.dashboard."
+
+#: Module -> the dicts and ordered maps production code only fills in place. Each is a memo
+#: or a bounded note keyed by a url, path, key or session: dropping it costs a re-read.
+_CLEARED_IN_PLACE = {
+    _DASH + "handlers.link_meta": ("_CACHE",),
+    _DASH + "handlers.usage_outcome": ("_memo",),
+    _DASH + "handlers.artifacts_parts.remote_artifacts": ("_remote_comment_cache",),
+    _DASH + "handlers.knowledge_sync": ("_LIVE_SYNC_CLAIMS",),
+    _DASH + "state_parts.status_payload": ("_BUNDLE_ID_CACHE",),
+    _DASH + "terminal_commands": ("_cache",),
+    _DASH + "warm_task_brief_inputs": ("_live_cache",),
+    # Each test sees its own first scoped-hook miss logged.
+    "kiro_crew.hook_scope": ("_LOGGED_MISSES",),
+}
+
+#: Module -> name -> what it holds when emptied: a fresh dict (a callable), ``None`` or ``()``.
+#: Production code rebinds each of these to the value it just computed (a reply it may also
+#: hand to a caller), so the guard rebinds back instead of emptying the object a test may hold.
+#: A key or signature stored beside a value goes back with it, or the old key would match.
+_SYSTEM_MEMOS: dict[str, Any] = {
+    "_STATIC_SYSTEM_INFO": None,
+    "_metrics_cache": dict,
+    "_proc_scan_cache": dict,
+}
+_REBOUND_EMPTY: dict[str, dict[str, Any]] = {
+    _DASH + "handlers.usage": {"_CACHE": dict},
+    _DASH + "handlers.usage_context": {"_CONTEXT_CACHE": None, "_CONTEXT_CACHE_KEY": None},
+    _DASH + "handlers.usage_cost": {"_COST_CACHE": None, "_COST_CACHE_KEY": None},
+    _DASH + "handlers.usage_history": {"_TOKEN_CACHE": dict, "_TOKEN_CACHE_KEY": None},
+    _DASH + "handlers.usage_series": {"_SCAN_CACHE": None, "_SCAN_CACHE_KEY": None},
+    _DASH + "handlers.usage_sessions": {"_SESSIONS_CACHE": None},
+    _DASH + "handlers.usage_spend": {"_SLOT_SPEND_CACHE": dict, "_SLOT_SPEND_CACHE_SIG": ()},
+    _DASH + "handlers.telemetry": {"_CACHE": None, "_CACHE_KEY": None},
+    _DASH + "handlers_system": _SYSTEM_MEMOS,
+    _DASH + "handlers.updates_channel": {"_changelog_cache": None},
+    _DASH + "handlers_channel": {"_presets_cache": None},
+    _DASH + "handlers.codex_usage": {"_last_reading": None},
+    # ``install_hook_scope_projects`` closes over one test's ``DashboardState``.
+    "kiro_crew.hook_scope": {"_project_resolver": None, "_root_resolver": None},
+}
+
+
+@per_test_guard
+def _forget_dashboard_plain_caches():
+    """Start and end each test with these dashboard memos empty.
+
+    Each one is keyed by a url, path, session or data home, or is a single reading of the
+    machine or a data folder, and tests reuse those keys under a fresh home, so a value one
+    test filled would be answered to the next test on the same xdist worker: a usage total,
+    a link preview, a system metric. Left out on purpose: threads, tasks, futures, locks and
+    pools, the caches that hold a token, a grant, a sign-in or a redaction, and the ones
+    another reset in this file already owns. Cleared without each module's lock, since a
+    test may hold a replacement lock that refuses entry when this guard tears down. Read
+    from ``sys.modules`` so a test that never imports a module pays nothing.
+    """
+
+    def clear():
+        for name, attrs in _CLEARED_IN_PLACE.items():
+            module = sys.modules.get(name)
+            for attr in attrs if module is not None else ():
+                getattr(module, attr).clear()
+        for name, empties in _REBOUND_EMPTY.items():
+            module = sys.modules.get(name)
+            for attr, empty in empties.items() if module is not None else ():
+                setattr(module, attr, empty() if callable(empty) else empty)
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_crew_workers_cache():
+    """Give every test an EMPTY Crew worker list cache (``handlers.crew_workers``).
+
+    The list read keeps closed workers, titles and ledger facts per root, process-wide,
+    and tests reuse root keys with other data. Read from ``sys.modules``, so it never
+    loads the module for a test.
+    """
+    mod = sys.modules.get("kiro_crew.dashboard.handlers.crew_workers")
+    if mod is not None:
+        mod._reset_for_tests()
+    yield

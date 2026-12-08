@@ -19,6 +19,7 @@ import { i18nT } from '../../../../i18n/t'
 import { watchKindLabel, watchPriorityLabel, watchStatusLabel } from '../../i18nKeys'
 import { fmtDateFields } from '../../../../i18n/format'
 import { useDialogFocusTrap } from '../../../../hooks/useDialogFocusTrap'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../../../hooks/useEscapeLayer'
 
 // ── Editable fields type (exported for testing) ────────────────────────────
 
@@ -195,25 +196,21 @@ export const WatchlistPanel: React.FC<WatchlistPanelProps> = ({ visible, onClose
     api?.setWatchItemStatus?.(id, status)
   }, [])
 
-  useEffect(() => {
-    if (!visible) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        // The confirm overlay is the innermost layer, so it consumes Escape
-        // first. Without this, dismissing the dialog also closed the panel
-        // behind it — two layers unwound by one keystroke.
-        if (clearState === 'confirm' || clearState === 'failed') {
-          setClearState('idle')
-          return
-        }
-        const nav = escapeNavigation(selectedItemId)
-        if (nav.action === 'to-list') { setSelectedItemId(null); setEditDraft(null) }
-        else onClose()
-      }
+  // Escape answers through the page-wide Escape stack (#25202). The panel is
+  // docked beside the chat, so it ranks as a panel: a menu opened over it (the
+  // chat's context menu) answers first, and one press closes only that menu.
+  useEscapeLayer(visible, () => {
+    // The confirm overlay is the innermost layer, so it consumes Escape
+    // first. Without this, dismissing the dialog also closed the panel
+    // behind it — two layers unwound by one keystroke.
+    if (clearState === 'confirm' || clearState === 'failed') {
+      setClearState('idle')
+      return
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [visible, selectedItemId, onClose, clearState])
+    const nav = escapeNavigation(selectedItemId)
+    if (nav.action === 'to-list') { setSelectedItemId(null); setEditDraft(null) }
+    else onClose()
+  }, ESCAPE_PRIORITY.panel)
 
   // Panel always renders (width transitions between 0 and WATCHLIST_PANEL_WIDTH)
 
@@ -926,7 +923,7 @@ export const WatchlistPanel: React.FC<WatchlistPanelProps> = ({ visible, onClose
   )
 }
 
-// Escape stays on the panel's own window listener, which unwinds this confirm
+// Escape stays on the panel's own Escape layer, which unwinds this confirm
 // before the panel behind it, so the trap is wired with Escape off.
 const NO_ESCAPE = () => {}
 

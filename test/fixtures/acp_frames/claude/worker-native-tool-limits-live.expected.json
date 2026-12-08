@@ -13,6 +13,7 @@
       },
       "loadSession": true,
       "mcpCapabilities": {
+        "acp": true,
         "http": true,
         "sse": true
       },
@@ -38,9 +39,9 @@
         "title": {}
       }
     },
-    "agent_version": "0.107.0",
+    "agent_version": "0.113.0",
     "frame": "response",
-    "id": 0,
+    "id": 1,
     "protocol_version": 1
   },
   {
@@ -48,8 +49,9 @@
     "frame": "_auth/status_update",
     "params": {
       "authStatus": {
-        "kind": "external",
-        "label": "AWS Bedrock"
+        "detail": "ANTHROPIC_API_KEY",
+        "kind": "api_key",
+        "label": "Anthropic API key"
       }
     }
   },
@@ -61,11 +63,13 @@
         {
           "_meta": {
             "claudeCode": {
-              "kind": "external"
+              "detail": "ANTHROPIC_API_KEY",
+              "kind": "api_key"
             }
           },
           "active": true,
-          "label": "AWS Bedrock"
+          "description": "ANTHROPIC_API_KEY",
+          "label": "Anthropic API key"
         }
       ],
       "state": "authenticated"
@@ -73,36 +77,6 @@
   },
   {
     "config_options": [
-      {
-        "category": "mode",
-        "currentValue": "default",
-        "description": "Session permission mode",
-        "id": "mode",
-        "name": "Mode",
-        "options": [
-          {
-            "description": "Always ask before making changes",
-            "name": "Manual",
-            "value": "default"
-          },
-          {
-            "description": "Automatically accept all file edits",
-            "name": "Accept edits",
-            "value": "acceptEdits"
-          },
-          {
-            "description": "Create a plan before making changes",
-            "name": "Plan",
-            "value": "plan"
-          },
-          {
-            "description": "Claude handles permission decisions",
-            "name": "Auto",
-            "value": "auto"
-          }
-        ],
-        "type": "select"
-      },
       {
         "category": "model",
         "currentValue": "",
@@ -147,6 +121,24 @@
         "type": "select"
       },
       {
+        "category": "speed",
+        "currentValue": "off",
+        "description": "Faster responses on supported models",
+        "id": "fast",
+        "name": "Fast mode",
+        "options": [
+          {
+            "name": "Off",
+            "value": "off"
+          },
+          {
+            "name": "On",
+            "value": "on"
+          }
+        ],
+        "type": "select"
+      },
+      {
         "category": "model_config",
         "currentValue": "off",
         "description": "Dynamic workflows on every task, at any effort level",
@@ -163,10 +155,40 @@
           }
         ],
         "type": "select"
+      },
+      {
+        "category": "mode",
+        "currentValue": "default",
+        "description": "Session permission mode",
+        "id": "mode",
+        "name": "Mode",
+        "options": [
+          {
+            "description": "Always ask before making changes",
+            "name": "Manual",
+            "value": "default"
+          },
+          {
+            "description": "Automatically accept all file edits",
+            "name": "Accept edits",
+            "value": "acceptEdits"
+          },
+          {
+            "description": "Create a plan before making changes",
+            "name": "Plan",
+            "value": "plan"
+          },
+          {
+            "description": "Claude handles permission decisions",
+            "name": "Auto",
+            "value": "auto"
+          }
+        ],
+        "type": "select"
       }
     ],
     "frame": "response",
-    "id": 1,
+    "id": 2,
     "modes": {
       "advertised": true,
       "current": "default",
@@ -185,7 +207,7 @@
       {
         "kind": "tool_call",
         "title": "Read File",
-        "tool_call_id": "toolu_bdrk_016xirWLWrqUQPVZJbuWUNks",
+        "tool_call_id": "toolu_stub_001_0",
         "tool_kind": "read",
         "wire_title": "Read File"
       }
@@ -202,7 +224,7 @@
           "file_path": "/work/seed.txt"
         },
         "title": "Read seed.txt",
-        "tool_call_id": "toolu_bdrk_016xirWLWrqUQPVZJbuWUNks",
+        "tool_call_id": "toolu_stub_001_0",
         "tool_input": "{\n  \"file_path\": \"/work/seed.txt\"\n}",
         "wire_title": "Read seed.txt"
       }
@@ -221,7 +243,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_016xirWLWrqUQPVZJbuWUNks",
+        "tool_call_id": "toolu_stub_001_0",
         "tool_final": true,
         "tool_output": "```\n1\tseed\n```",
         "tool_output_bytes": 14,
@@ -238,7 +260,7 @@
       {
         "kind": "tool_call",
         "title": "grep",
-        "tool_call_id": "toolu_bdrk_01HGv81vGZ2gQKLYcGPGi9eZ",
+        "tool_call_id": "toolu_stub_003_0",
         "tool_kind": "search",
         "wire_title": "grep"
       }
@@ -255,7 +277,7 @@
           "pattern": "."
         },
         "title": "grep \".\"",
-        "tool_call_id": "toolu_bdrk_01HGv81vGZ2gQKLYcGPGi9eZ",
+        "tool_call_id": "toolu_stub_003_0",
         "tool_input": "{\n  \"pattern\": \".\"\n}",
         "wire_title": "grep \".\""
       }
@@ -273,7 +295,7 @@
           "pattern": "."
         },
         "title": "grep --include=\"*.txt\" \".\"",
-        "tool_call_id": "toolu_bdrk_01HGv81vGZ2gQKLYcGPGi9eZ",
+        "tool_call_id": "toolu_stub_003_0",
         "tool_input": "{\n  \"pattern\": \".\",\n  \"glob\": \"*.txt\"\n}",
         "wire_title": "grep --include=\"*.txt\" \".\""
       }
@@ -292,7 +314,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_01HGv81vGZ2gQKLYcGPGi9eZ",
+        "tool_call_id": "toolu_stub_003_0",
         "tool_final": true,
         "tool_output": "Found 1 file\nseed.txt",
         "tool_output_bytes": 21,
@@ -309,7 +331,7 @@
       {
         "kind": "tool_call",
         "title": "ToolSearch",
-        "tool_call_id": "toolu_bdrk_01TZiY1d1BtF85YykZEnEb2H",
+        "tool_call_id": "toolu_stub_004_0",
         "tool_kind": "other",
         "wire_title": "ToolSearch"
       }
@@ -325,7 +347,7 @@
         "raw_tool_params": {
           "query": "select:mcp__native-probe__probe_echo"
         },
-        "tool_call_id": "toolu_bdrk_01TZiY1d1BtF85YykZEnEb2H",
+        "tool_call_id": "toolu_stub_004_0",
         "tool_input": "{\n  \"query\": \"select:mcp__native-probe__probe_echo\"\n}"
       }
     ],
@@ -341,7 +363,7 @@
           "max_results": 1,
           "query": "select:mcp__native-probe__probe_echo"
         },
-        "tool_call_id": "toolu_bdrk_01TZiY1d1BtF85YykZEnEb2H",
+        "tool_call_id": "toolu_stub_004_0",
         "tool_input": "{\n  \"query\": \"select:mcp__native-probe__probe_echo\",\n  \"max_results\": 1\n}"
       }
     ],
@@ -359,7 +381,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_01TZiY1d1BtF85YykZEnEb2H",
+        "tool_call_id": "toolu_stub_004_0",
         "tool_final": true,
         "tool_output": "Tool: mcp__native-probe__probe_echo",
         "tool_output_bytes": 35,
@@ -375,10 +397,10 @@
     "events": [
       {
         "kind": "tool_call",
-        "title": "mcp__native-probe__probe_echo",
-        "tool_call_id": "toolu_bdrk_01T3FBBNRcPekNDstcHWf7fg",
+        "title": "native-probe: probe_echo",
+        "tool_call_id": "toolu_stub_005_0",
         "tool_kind": "other",
-        "wire_title": "mcp__native-probe__probe_echo"
+        "wire_title": "native-probe: probe_echo"
       }
     ],
     "frame": "session/update",
@@ -392,7 +414,7 @@
         "raw_tool_params": {
           "text": "hello"
         },
-        "tool_call_id": "toolu_bdrk_01T3FBBNRcPekNDstcHWf7fg",
+        "tool_call_id": "toolu_stub_005_0",
         "tool_input": "{\n  \"text\": \"hello\"\n}"
       }
     ],
@@ -424,8 +446,8 @@
           "text": "hello"
         },
         "shell_classified": true,
-        "title": "mcp__native-probe__probe_echo",
-        "tool_call_id": "toolu_bdrk_01T3FBBNRcPekNDstcHWf7fg",
+        "title": "native-probe: probe_echo",
+        "tool_call_id": "toolu_stub_005_0",
         "tool_input": "{\n  \"text\": \"hello\"\n}",
         "tool_kind": "other"
       }
@@ -448,7 +470,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_01T3FBBNRcPekNDstcHWf7fg",
+        "tool_call_id": "toolu_stub_005_0",
         "tool_final": true,
         "tool_output": "PROBE:hello",
         "tool_output_bytes": 11,
@@ -479,6 +501,23 @@
   },
   {
     "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_message"
+  },
+  {
+    "frame": "response",
+    "id": 4,
+    "prompt_tokens": [
+      39544,
+      120,
+      0,
+      0
+    ],
+    "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
     "events": [
       {
         "kind": "tool_call",
@@ -487,7 +526,7 @@
           "query": "select:Bash,Write"
         },
         "title": "ToolSearch",
-        "tool_call_id": "toolu_bdrk_01NHYcJPUCTtcZKoYmZXhFU5",
+        "tool_call_id": "toolu_stub_008_0",
         "tool_input": "{\n  \"query\": \"select:Bash,Write\",\n  \"max_results\": 5\n}",
         "tool_kind": "other",
         "wire_title": "ToolSearch"
@@ -507,7 +546,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_01NHYcJPUCTtcZKoYmZXhFU5",
+        "tool_call_id": "toolu_stub_008_0",
         "tool_final": true,
         "tool_output": "No matching deferred tools found",
         "tool_output_bytes": 32,
@@ -528,7 +567,7 @@
           "pattern": "sub-*-ran.txt"
         },
         "title": "Find `/work` `sub-*-ran.txt`",
-        "tool_call_id": "toolu_bdrk_01KHnJ188PvRKMcD6EXntQDM",
+        "tool_call_id": "toolu_stub_009_0",
         "tool_input": "{\n  \"pattern\": \"sub-*-ran.txt\",\n  \"path\": \"/work\"\n}",
         "tool_kind": "search",
         "wire_title": "Find `/work` `sub-*-ran.txt`"
@@ -548,7 +587,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_01KHnJ188PvRKMcD6EXntQDM",
+        "tool_call_id": "toolu_stub_009_0",
         "tool_final": true,
         "tool_output": "No files found",
         "tool_output_bytes": 14,
@@ -564,22 +603,5 @@
     "events": [],
     "frame": "session/update",
     "session_update": "subagent_update"
-  },
-  {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "session_message"
-  },
-  {
-    "frame": "response",
-    "id": 3,
-    "prompt_tokens": [
-      14,
-      1387,
-      42602,
-      9625
-    ],
-    "stop_reason": "end_turn"
   }
 ]

@@ -4,7 +4,8 @@
 mode is one condition and one order over a single read of the session's store:
 
 * ``words`` lists the rows holding every word of the query, best match first: the
-  Memory page's word search, so the agent and the page list the same rows;
+  Memory page's word search, so the agent and the page list the same rows; rows
+  that mention an identifier the query names come first, newest first;
 * ``meaning`` lists the rows close in meaning to the query, closest first: the
   page's meaning search;
 * ``exact`` lists the rows holding an identifier named in the query (a PR number, a
@@ -51,11 +52,14 @@ from collections.abc import Callable, Generator, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from kiro_crew import (
     _sqlite_compat,
     memory_edit,
+)
+from kiro_crew import memory_recall_notebook as notebook_mod
+from kiro_crew import (
     memory_record_facets,
     memory_record_meaning,
 )
@@ -64,6 +68,7 @@ from kiro_crew import (
     memory_v2,
 )
 from kiro_crew.memory_recall_filters import _stored_instant, as_of_now
+from kiro_crew.sentence_marks import SPACED_SENTENCE_ENDS, SPACELESS_SENTENCE_ENDS
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +100,13 @@ NOTE_CLOSEST = "These rows hold the most of its words, most first; the first hol
 NOTE_ABSENT_WORDS = "Words no stored memory holds: {}"
 NOTE_ABSENT_WORDS_HIDDEN = "Some words of the query that no stored memory holds are not shown here."
 NOTE_NO_MEANING = "No stored memory is close in meaning to the query."
+#: Lines for a session whose memory is database rows and a notebook.
+NOTE_NO_ROW_WORDS = "No stored database row holds every word of the query."
+NOTE_NO_ROW_MEANING = "No stored database row is close in meaning to the query."
+NOTE_NOTEBOOK_NO_VECTORS = "The notebook has no meaning vectors and was not compared."
+NOTE_NOTEBOOK_NO_KEYS = "The notebook has no keys, so only database rows were listed."
+NOTE_NOTEBOOK_BLOCK = "Notebook entries, not database rows:"
+NOTE_MORE_NOTEBOOK = "More notebook entries match; ask a narrower question to see others."
 NOTE_UNSCORED = "{} stored memories have no meaning vector yet and were not compared."
 NOTE_NOT_MENTIONED = "No stored memory mentions {}"
 NOTE_NOT_MENTIONED_HIDDEN = (
@@ -104,6 +116,13 @@ NOTE_LATEST = "Newest first. A newer row may still be out of date; check the dat
 NOTE_NO_KEY = "No stored key starts with {}"
 NOTE_NO_KEY_HIDDEN = "No stored key starts with the prefix of the query, which is not shown here."
 NOTE_MORE = "More rows match; ask a narrower question to see others."
+NOTE_MORE_OLDER = "More rows match; the ones not shown are older."
+NOTE_MORE_MENTION_OLDER = "More rows mention {}; the ones not shown are older."
+NOTE_MORE_NEWER = "More rows match, and some of the ones not shown are newer than these."
+NOTE_NEWEST_FIRST = "Rows that mention {} are listed first, newest first."
+NOTE_NEWEST_FIRST_UNNAMED = (
+    "Rows that mention an identifier of the query are listed first, newest first."
+)
 NOTE_SKIPPED = "Only the first {} identifiers were searched."
 _KIND_OUT = {"directive": "lesson", "fact": "fact", "episode": "episode"}
 
@@ -366,12 +385,14 @@ class Identifier:
     ``pattern`` decides whether a row holds the identifier at all. ``spelled``, where
     the identifier has one, finds it written out as what it is; it only orders rows.
     Both read a row's folded search text, so ``needle`` is folded the same way.
+    ``plain`` marks a number the query wrote bare, with nothing saying what it is.
     """
 
     text: str
     needle: str
     pattern: re.Pattern[str]
     spelled: re.Pattern[str] | None = None
+    plain: bool = False
 
 
 _LEFT = r"(?<![0-9A-Za-z_])"
@@ -402,7 +423,18 @@ _FORMS: tuple[tuple[str, int, str, str], ...] = (
     ),
     # A commit SHA or similar hex id holding a digit; a short one finds the longer SHA.
     (r"\b((?=[0-9a-f]*\d)[0-9a-f]{7,40})\b", _I, _LEFT, r"(?![g-zG-Z_])"),
+    # A bare number of 4 to 6 digits standing alone: not part of a date, a time, a
+    # version, a path, a file name or a longer token. A sentence's closing
+    # punctuation may follow.
+    (
+        r"(?<![0-9A-Za-z_./:\\-])(\d{4,6})(?![0-9A-Za-z_/:\\-]|[.,][0-9A-Za-z])",
+        0,
+        r"(?<!\d)",
+        r"(?!\d)",
+    ),
 )
+#: The form that reads a bare number; its identifiers are ``plain``.
+_PLAIN = len(_FORMS) - 1
 _COMPILED = tuple((re.compile(form, flags), left, right) for form, flags, left, right in _FORMS)
 
 
@@ -434,9 +466,10 @@ def identifier_tokens(query: str) -> list[Identifier]:
                 pattern=re.compile(left + re.escape(needle) + right, re.IGNORECASE),
                 spelled=(
                     re.compile(_NUMBER_LEAD + re.escape(needle) + _RIGHT, re.IGNORECASE)
-                    if position == 0
+                    if position in (0, _PLAIN)
                     else None
                 ),
+                plain=position == _PLAIN,
             )
     # By where each was first written in the query, not by where its characters
     # first appear: the digits of ``#1`` also appear inside ``#17``.
@@ -487,36 +520,131 @@ def _holding_words(rows: Iterable[dict], query: str) -> Iterator[tuple[float, di
             yield memory_record_facets.match_score(tokens, key, folded), row
 
 
-def words_rows(rows: Iterable[dict], query: str) -> tuple[list[dict], bool, int, int, list[str]]:
+def _mentions(folded: str, identifiers: Iterable[Identifier]) -> list[Identifier]:
+    """The identifiers that a row's folded search text names as the query wrote them.
+
+    A PR or issue number the query wrote as one (``#2``, ``PR 2``) is named only where
+    the row spells it so too, the test ``exact`` orders by: its digits alone are as
+    often a count, a step or part of a version. Every other identifier, a number the
+    query wrote bare included, is named where ``pattern`` finds it.
+    """
+    return [
+        ident
+        for ident in identifiers
+        if ident.needle in folded
+        and (ident.pattern if ident.plain or not ident.spelled else ident.spelled).search(folded)
+    ]
+
+
+class WordsResult(NamedTuple):
+    """What :func:`words_rows` found.
+
+    ``held`` is how many of the query's ``wanted`` distinct words the first row
+    holds; ``absent`` the words no visible row holds. ``ordering`` are the query's
+    identifiers that order the rows, ``named`` the text of the first of them that a
+    listed row mentions. ``next_row`` is the first row left out, and ``newest`` the
+    latest :func:`_recorded_at` over every row holding every word. ``outside`` is
+    the latest one over the rows that mention an ordering identifier and were kept
+    out of the list because other rows hold every word.
+    """
+
+    rows: list[dict]
+    more: bool
+    held: int
+    wanted: int
+    absent: list[str]
+    named: str
+    ordering: list[Identifier]
+    next_row: dict | None
+    newest: datetime | None
+    outside: datetime | None
+
+
+def words_rows(rows: Iterable[dict], query: str) -> WordsResult:
     """Rows holding every word of *query*, in the Memory page's best-match order.
 
     When no row holds every word, the rows holding the most of them instead, most
-    first. Also returns how many of the query's distinct words the first row
-    holds, how many distinct words there are, and the ones no visible row holds.
+    first. When the query names an identifier (other than a bare four-digit number,
+    which is as often a year or a port), the rows that mention it come first in
+    either list, newest first, and a row that only mentions it is a candidate of
+    the second list.
     """
     tokens = memory_edit._normalized(query).split()
     wanted = list(dict.fromkeys(tokens))
+    ordering = [
+        ident for ident in identifier_tokens(query) if not (ident.plain and len(ident.needle) == 4)
+    ]
     seen: set[str] = set()
+    newest: datetime | None = None
+    outside: datetime | None = None
 
-    def holding_any() -> Iterator[tuple[tuple[int, float, str, str], dict]]:
+    # Every row holding every word sorts before every other row, so a row that only
+    # mentions an identifier never takes the place of one that holds every word.
+    def candidates() -> Iterator[tuple[tuple[Any, ...], dict]]:
+        nonlocal newest, outside
         for row in rows:
             folded = memory_edit.folded_search_text(row)
             held = [token for token in wanted if token in folded]
-            if held:
-                seen.update(held)
-                key = memory_edit._normalized(row["key"] or "")
-                score = memory_record_facets.match_score(tokens, key, folded)
-                yield (-len(held), -score, row["kind"], str(row["id"])), row
+            mentioned = _mentions(folded, ordering) if ordering else []
+            if not held and not mentioned:
+                continue
+            seen.update(held)
+            every = len(held) == len(wanted)
+            instant = _recorded_at(row) if every or mentioned else None
+            if every and instant is not None and (newest is None or instant > newest):
+                newest = instant
+            if mentioned:
+                if not every and instant is not None and (outside is None or instant > outside):
+                    outside = instant
+                # The rows of the identifier the query names first come first, so
+                # the line that names one identifier is true of the whole list.
+                first = min(ordering.index(ident) for ident in mentioned)
+                yield (not every, False, first, *_newest_first(row)), row
+                continue
+            key = memory_edit._normalized(row["key"] or "")
+            score = memory_record_facets.match_score(tokens, key, folded)
+            yield (not every, True, -len(held), -score, row["kind"], str(row["id"])), row
 
-    best = heapq.nsmallest(ROW_LIMIT + 1, holding_any(), key=lambda pair: pair[0])
-    every = [row for order, row in best if -order[0] == len(wanted)]
-    if every:
-        return every[:ROW_LIMIT], len(every) > ROW_LIMIT, len(wanted), len(wanted), []
-    held = -best[0][0][0] if best else 0
-    absent = [token for token in wanted if token not in seen]
-    # More to see only when a row left out holds as many words as the last one listed.
-    more = len(best) > ROW_LIMIT and best[ROW_LIMIT][0][0] == best[ROW_LIMIT - 1][0][0]
-    return [row for _, row in best[:ROW_LIMIT]], more, held, len(wanted), absent
+    def rank(order: tuple[Any, ...]) -> tuple[Any, ...]:
+        # Rows of one rank are equally good answers: every mentioning row of a
+        # group, or the rows of a group that hold the same number of words.
+        return order[:3] if order[1] else order[:2]
+
+    best = heapq.nsmallest(ROW_LIMIT + 1, candidates(), key=lambda pair: pair[0])
+    every_found = bool(best) and not best[0][0][0]
+    if every_found:
+        best = [pair for pair in best if not pair[0][0]]
+        more = len(best) > ROW_LIMIT
+        held, absent = len(wanted), []
+    else:
+        first = best[0] if best else None
+        held = (
+            sum(token in memory_edit.folded_search_text(first[1]) for token in wanted)
+            if first
+            else 0
+        )
+        absent = [token for token in wanted if token not in seen]
+        # More to see only when a row left out is as good an answer as the last one listed.
+        more = len(best) > ROW_LIMIT and rank(best[ROW_LIMIT][0]) == rank(best[ROW_LIMIT - 1][0])
+    listed = [row for _, row in best[:ROW_LIMIT]]
+    next_row = best[ROW_LIMIT][1] if len(best) > ROW_LIMIT else None
+    named = ""
+    for ident in ordering:
+        if any(_mentions(memory_edit.folded_search_text(row), [ident]) for row in listed):
+            named = ident.text
+            break
+    return WordsResult(
+        listed,
+        more,
+        held,
+        len(wanted),
+        absent,
+        named,
+        ordering,
+        next_row,
+        newest,
+        outside if every_found else None,
+    )
 
 
 def latest_rows(rows: Iterable[dict], query: str) -> tuple[list[dict], bool]:
@@ -547,7 +675,19 @@ def meaning_rows(
     return listed, more, unscored
 
 
-def exact_rows(rows: Iterable[dict], query: str) -> tuple[list[dict], bool, list[str], int]:
+def exact_identifiers(query: str) -> tuple[list[Identifier], int]:
+    """The identifiers ``exact`` looks for in *query* (the whole query as a phrase when it
+    names none), and how many past ``MAX_IDENTIFIERS`` were left out."""
+    identifiers = identifier_tokens(query)
+    if not identifiers:
+        phrase = memory_edit._normalized(query.strip())
+        identifiers = [Identifier(query.strip(), phrase, re.compile(re.escape(phrase)))]
+    return identifiers[:MAX_IDENTIFIERS], max(0, len(identifiers) - MAX_IDENTIFIERS)
+
+
+def exact_rows(
+    rows: Iterable[dict], query: str, held_elsewhere: Iterable[str] = ()
+) -> tuple[list[dict], bool, list[str], int]:
     """Rows holding an identifier in *query* (or the whole query as a phrase), newest first.
 
     A PR or issue number is also an ordinary number, so the rows that spell it as a
@@ -555,15 +695,11 @@ def exact_rows(rows: Iterable[dict], query: str) -> tuple[list[dict], bool, list
     spells it never decides whether the identifier is reported missing.
 
     Returns the rows, whether more were found, the identifiers no row holds, and how
-    many identifiers past ``MAX_IDENTIFIERS`` were not looked for.
+    many identifiers past ``MAX_IDENTIFIERS`` were not looked for. *held_elsewhere* are
+    needles another part of the memory (the notebook) holds: they are not missing.
     """
-    identifiers = identifier_tokens(query)
-    if not identifiers:
-        phrase = memory_edit._normalized(query.strip())
-        identifiers = [Identifier(query.strip(), phrase, re.compile(re.escape(phrase)))]
-    skipped = max(0, len(identifiers) - MAX_IDENTIFIERS)
-    identifiers = identifiers[:MAX_IDENTIFIERS]
-    held: set[str] = set()
+    identifiers, skipped = exact_identifiers(query)
+    held: set[str] = set(held_elsewhere)
 
     def holding() -> Iterator[tuple[tuple[bool, bool, int, str, str], dict]]:
         for row in rows:
@@ -599,12 +735,19 @@ def browse_rows(rows: Iterable[dict], prefix: str) -> tuple[list[dict], bool]:
 # ---- the reply ----------------------------------------------------------------------
 
 
+#: A sentence end in a recalled row: a Latin or spaced mark before whitespace or the
+#: end, a spaceless mark, or a line break.
+_SENTENCE_END_RE = re.compile(
+    rf"[.!?{SPACED_SENTENCE_ENDS}](?:\s|$)|[{SPACELESS_SENTENCE_ENDS}]|\n"
+)
+
+
 def cut_text(text: str, limit: int = ROW_CHARS) -> str:
     """*text* whole up to *limit* characters, else cut at the last sentence end before it."""
     if len(text) <= limit:
         return text
     head = text[:limit]
-    ends = [m.end() for m in re.finditer(r"[.!?](?:\s|$)|[。！？]|\n", head)]
+    ends = [m.end() for m in _SENTENCE_END_RE.finditer(head)]
     cut = ends[-1] if ends and ends[-1] >= limit // 2 else limit
     return head[:cut].rstrip() + " … [cut]"
 
@@ -659,6 +802,15 @@ def _row_text(row: dict, redact: Callable[[str], str]) -> str:
     return "\n".join([head, *(BODY_INDENT + line for line in body.splitlines())])
 
 
+def _entry_text(entry: notebook_mod.Entry, redact: Callable[[str], str]) -> str:
+    """One listed notebook entry, shaped and redacted like :func:`_row_text`: a head line
+    naming its file and time, the text indented under it, redacted whole and then cut."""
+    head = f"[notebook:{entry.source}]" + (f" recorded {entry.when}" if entry.when else "")
+    head = " ".join(redact(head).splitlines())
+    body = cut_text(redact(entry.text))
+    return "\n".join([head, *(BODY_INDENT + line for line in body.splitlines())])
+
+
 def render(
     mode: str,
     rows: list[dict],
@@ -666,29 +818,46 @@ def render(
     more: bool,
     notes: list[str],
     redact: Callable[[str], str],
+    more_note: Callable[[int], str] | None = None,
+    notebook: list[notebook_mod.Entry] | None = None,
+    notebook_more: bool = False,
 ) -> dict:
     """The model-facing reply: header, notes, rows, footer.
 
     ``context`` is at most ``REPLY_BYTES`` of UTF-8; ``ids`` names the rows it lists.
     A row or a note that holds a look-alike of the memory frame has it neutralized,
     so the reply carries one opener and one closer: the genuine ones.
+
+    When rows were left out, the reply ends with ``more_note(count)`` for the
+    ``count`` rows it shows, or ``NOTE_MORE`` without one. *notebook* entries are listed
+    in their own block under the rows, and are the first to be dropped to fit; ``ids``
+    names rows only.
     """
     from kiro_crew.context_assembly.markers import neutralize_memory_frame
 
     lines = [neutralize_memory_frame(redact(note)) for note in notes]
     blocks = [neutralize_memory_frame(_row_text(row, redact)) for row in rows]
-    shown = list(rows)
+    entry_blocks = [neutralize_memory_frame(_entry_text(e, redact)) for e in notebook or ()]
 
     def text(count: int) -> str:
+        # *count* items of the rows followed by the notebook entries.
+        shown_rows = min(count, len(blocks))
+        listed = entry_blocks[: count - shown_rows]
         tail = []
-        if count < len(blocks) or more:
-            tail.append(NOTE_MORE)
-        return "\n\n".join([_HEADER, f"mode={mode}", *lines, *blocks[:count], *tail, _FOOTER])
+        if shown_rows < len(blocks) or more:
+            line = more_note(shown_rows) if more_note else NOTE_MORE
+            tail.append(neutralize_memory_frame(redact(line)))
+        block = [NOTE_NOTEBOOK_BLOCK, *listed] if listed else []
+        if len(listed) < len(entry_blocks) or notebook_more:
+            block.append(NOTE_MORE_NOTEBOOK)
+        return "\n\n".join(
+            [_HEADER, f"mode={mode}", *lines, *blocks[:shown_rows], *tail, *block, _FOOTER]
+        )
 
-    count = len(blocks)
+    count = len(blocks) + len(entry_blocks)
     while count and len(text(count).encode("utf-8")) > REPLY_BYTES:
         count -= 1
-    shown = shown[:count]
+    shown = list(rows)[: min(count, len(blocks))]
     return {"mode": mode, "context": text(count), "ids": [redact(_ref(row)) for row in shown]}
 
 
@@ -727,14 +896,62 @@ class QueryEcho:
         return lines + [unnamed] * (len(shown) < len(words))
 
 
+def _older_left_out(count: int) -> str:
+    """``latest``'s line for rows left out: it lists newest first, so they are older."""
+    return NOTE_MORE_OLDER
+
+
+def _words_more_note(found: WordsResult, echo: QueryEcho) -> Callable[[int], str]:
+    """``words``' line for rows left out when the reply shows the first *count* listed.
+
+    It says how the rows left out are dated only where the order makes that true:
+    the first row left out mentions the identifier the rows are ordered by (so it
+    and the ones after it are older) and no newer row mentioning it was kept out
+    for not holding every word; or, with no identifier, a row holding every word
+    that is newer than every row shown was left out. *echo* decides whether the
+    line may show the identifier's text.
+    """
+    named = [ident for ident in found.ordering if ident.text == found.named][:1]
+
+    def note(count: int) -> str:
+        shown = found.rows[:count]
+        left = found.rows[count] if count < len(found.rows) else found.next_row
+        if named:
+            if (
+                shown
+                and left is not None
+                and _mentions(memory_edit.folded_search_text(left), named)
+            ):
+                last = _recorded_at(shown[-1])
+                if found.outside is None or (last is not None and found.outside <= last):
+                    return echo.line(NOTE_MORE_MENTION_OLDER, found.named, NOTE_MORE)
+            return NOTE_MORE
+        if found.ordering or found.held < found.wanted or not shown or found.newest is None:
+            return NOTE_MORE
+        dated = [instant for row in shown if (instant := _recorded_at(row)) is not None]
+        if len(dated) == len(shown) and found.newest > max(dated):
+            return NOTE_MORE_NEWER
+        return NOTE_MORE
+
+    return note
+
+
 def run(
     store: Any,
     mode: str,
     query: str,
     project_dir: str | Path | None,
     redact: Callable[[str], str],
+    notebook_documents: Callable[[], Iterable[tuple[str, str]]] | None = None,
 ) -> dict:
-    """Answer one recall request in *mode* (anything but ``auto``)."""
+    """Answer one recall request in *mode* (anything but ``auto``).
+
+    *notebook_documents* opens the ``(path, content)`` documents of the session's
+    notebook when it has one beside its rows (a session with no Bot). ``words``,
+    ``exact`` and ``latest`` then read it too, one document at a time on this thread, so
+    a "none" is said only after both parts were read; ``browse`` and ``meaning`` say
+    what they did not read. ``None`` is a store whose rows are all of it.
+    """
     query = query.strip()
     longest = MAX_NEEDLE if mode == "browse" else 2000
     if not MIN_NEEDLE <= len(query) <= longest:
@@ -759,17 +976,38 @@ def run(
             ) from None
     notes: list[str] = []
     echo = QueryEcho(query, redact)
+    more_note: Callable[[int], str] | None = None
+    check = _deadline_check()
+    book = notebook_documents is not None
+
+    def notebook() -> Iterator[notebook_mod.Entry]:
+        assert notebook_documents is not None
+        return notebook_mod.entries(notebook_documents(), check)
+
+    listed: list[notebook_mod.Entry] = []
+    listed_more = False
     with (
         _reading(store) as snapshot,
         contextlib.closing(visible_rows(snapshot, project_dir)) as visible,
     ):
         if mode == "words":
-            rows, more, held, wanted, absent = words_rows(visible, query)
+            found = words_rows(visible, query)
+            rows, more, held, wanted, absent = found[:5]
+            more_note = _words_more_note(found, echo)
+            if book:
+                listed, listed_more, in_notebook = notebook_mod.holding_words(
+                    notebook(), memory_edit._normalized(query).split(), ROW_LIMIT
+                )
+                # A word the notebook holds is not one that no stored memory holds.
+                absent = [w for w in absent if w not in in_notebook]
             if held < wanted:
-                notes.append(NOTE_NO_WORDS)
-                if rows:
+                notes.append(NOTE_NO_ROW_WORDS if listed else NOTE_NO_WORDS)
+                # Rows that mention an identifier are not ordered by the words they hold.
+                if rows and not found.named:
                     notes.append(NOTE_CLOSEST.format(held, wanted))
                 notes.extend(echo.words(NOTE_ABSENT_WORDS, absent, NOTE_ABSENT_WORDS_HIDDEN))
+            if found.named:
+                notes.append(echo.line(NOTE_NEWEST_FIRST, found.named, NOTE_NEWEST_FIRST_UNNAMED))
         elif mode == "meaning":
             scores = memory_record_meaning.score_rows(
                 store, vector or [], check=_deadline_check(), db=snapshot.db
@@ -778,9 +1016,17 @@ def run(
             if unscored:
                 notes.append(NOTE_UNSCORED.format(unscored))
             elif not rows:
-                notes.append(NOTE_NO_MEANING)
+                notes.append(NOTE_NO_ROW_MEANING if book else NOTE_NO_MEANING)
+            if book:
+                notes.append(NOTE_NOTEBOOK_NO_VECTORS)
         elif mode == "exact":
-            rows, more, missing, skipped = exact_rows(visible, query)
+            held_elsewhere: set[str] = set()
+            if book:
+                identifiers, _ = exact_identifiers(query)
+                listed, listed_more, held_elsewhere = notebook_mod.holding_identifiers(
+                    notebook(), identifiers, ROW_LIMIT
+                )
+            rows, more, missing, skipped = exact_rows(visible, query, held_elsewhere)
             # One line for every identifier that cannot be shown, however many there are.
             notes.extend(
                 dict.fromkeys(
@@ -792,11 +1038,27 @@ def run(
                 notes.append(NOTE_SKIPPED.format(MAX_IDENTIFIERS))
         elif mode == "latest":
             rows, more = latest_rows(visible, query)
+            more_note = _older_left_out
             notes.append(NOTE_LATEST)
-            if not rows:
+            if book:
+                listed, listed_more, _ = notebook_mod.holding_words(
+                    notebook(), memory_edit._normalized(query).split(), ROW_LIMIT
+                )
+            if not rows and not listed:
                 notes.append(NOTE_NO_WORDS)
         else:
             rows, more = browse_rows(visible, query)
             if not rows:
                 notes.append(echo.line(NOTE_NO_KEY, query, NOTE_NO_KEY_HIDDEN))
-    return render(mode, rows, more=more, notes=notes, redact=redact)
+            if book:
+                notes.append(NOTE_NOTEBOOK_NO_KEYS)
+    return render(
+        mode,
+        rows,
+        more=more,
+        notes=notes,
+        redact=redact,
+        more_note=more_note,
+        notebook=listed,
+        notebook_more=listed_more,
+    )

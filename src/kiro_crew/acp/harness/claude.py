@@ -104,8 +104,10 @@ CLAUDE_CODE_BIN = "claude"
 #: start with that beside a ``--settings`` flag, so a launcher that
 #: ``CLAUDE_CODE_EXECUTABLE`` names and that adds its own ``--settings`` fails every
 #: session at startup. The adapter spreads the client's options over its own choice
-#: (v1 and v2 agents), so this value wins there. The SDK that 0.107.x ships reads no
-#: such option and uses the flag, so there the key changes nothing.
+#: (v1 and v2 agents), so this value wins there. 0.113.0 chooses that request only for
+#: the CLI it ships and the flag for one ``CLAUDE_CODE_EXECUTABLE`` names. The SDK that
+#: 0.107.x ships reads no such option and uses the flag, so there the key changes
+#: nothing.
 CLAUDE_SETTINGS_DELIVERY = "argv"
 # npm package that provides the claude-agent-acp binary.  Install it publicly
 # with ``npm i -g @agentclientprotocol/claude-agent-acp`` (or add it as a
@@ -1150,7 +1152,7 @@ class ClaudeHarness(MembershipHarness):
     def teardown(self) -> TeardownPolicy:
         """``session/close``, awaited: it ends one session and keeps its record.
 
-        Recorded on claude-agent-acp 0.107.0
+        Recorded on claude-agent-acp 0.113.0
         (``test/fixtures/acp_frames/claude/new-conversation-live.jsonl``): after
         close the session answers ``Resource not found``, and a later ``session/load``
         restores it. ``session/delete`` would remove the record, so it is not used.

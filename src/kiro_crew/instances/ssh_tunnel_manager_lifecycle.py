@@ -557,8 +557,7 @@ async def connect(
         # serves no dashboard: the mint fails, this method returns an error
         # status, and the forward it already installed is torn down -- so the
         # pane reports a crew that will not answer about a forward that is
-        # fine. This seam is owned elsewhere, so the change here is one
-        # condition.
+        # fine.
         if params.method != "fargate" and not is_headless_provisioner(inst.provisioner_id):
             try:
                 # Already minted above for a chained crew, because its reply is
@@ -890,8 +889,8 @@ async def shutdown(self: SshTunnelManager) -> None:
         self._recover_since.clear()
         for instance_id in list(self._refresh_tasks):
             self._cancel_token_refresh(instance_id)
-        ids = list(self._tunnels)
-        for instance_id in ids:
+
+        async def _stop(instance_id: str) -> None:
             tunnel = self._tunnels.get(instance_id)
             self._tokens.pop(instance_id, None)
             self._peer_sessions.pop(instance_id, None)
@@ -902,6 +901,12 @@ async def shutdown(self: SshTunnelManager) -> None:
             # Only once the stop has returned: a shutdown cut mid-stop leaves the
             # tunnel here, so the next shutdown (the gateway's exit path) stops it.
             self._tunnels.pop(instance_id, None)
+
+        ids = list(self._tunnels)
+        # All at once: a forwarder that ignores SIGTERM is killed only after its
+        # stop's 5 s wait, and the restart gives this whole call one 10 s bound,
+        # which stopping them in turn would outrun from the second such one on.
+        await asyncio.gather(*(_stop(instance_id) for instance_id in ids))
         # Every lent hop port goes with the process, so nothing stays bound by a
         # guard whose gateway is gone. The LEASE survives this, and
         # `sync_hop_holds` at the next startup is what re-takes the ports.

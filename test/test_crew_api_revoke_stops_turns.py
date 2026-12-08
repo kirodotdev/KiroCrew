@@ -137,3 +137,60 @@ async def test_one_turn_whose_stop_raises_does_not_keep_the_next_from_being_stop
 
     assert await cancel.stop_turns_of_grant(request, GRANT) == 2
     assert stopped == ["resp-first", "resp-second"]
+
+
+@pytest.mark.asyncio
+async def test_only_the_turns_of_a_grant_that_no_longer_works_are_swept(monkeypatch) -> None:
+    """For a grant that ended without the owner's revoke: the app gave it up, or a
+    replayed code or refresh token revoked it."""
+    loop = asyncio.get_running_loop()
+    stopped: list[str] = []
+
+    async def _stop(_state, _request, slot_key, _stop_turn, *, refused=None) -> None:
+        stopped.append(slot_key)
+
+    monkeypatch.setattr(cancel, "stop_turn_refusing_its_approvals", _stop)
+    asked: list[str] = []
+
+    def _works_now(grant_id: str) -> bool:
+        asked.append(grant_id)
+        return grant_id == OTHER
+
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.local_authorization.gateway_local_authorization",
+        lambda: SimpleNamespace(works_now=_works_now),
+    )
+
+    def _entry(key: str, owner: str) -> dict:
+        ended = loop.create_future()
+        ended.set_result(None)
+        return {"slot": SimpleNamespace(key=key, _app=owner), "stream": None, "ended": ended}
+
+    store = SimpleNamespace(
+        live={
+            "resp_ended": _entry("resp-g-ended", f"{APP_CREDENTIAL_APP_PREFIX}{GRANT}"),
+            "resp_working": _entry("resp-g-working", f"{APP_CREDENTIAL_APP_PREFIX}{OTHER}"),
+            "resp_owners": _entry("resp-owners", ""),
+            "resp_apps": _entry("resp-apps", "notely"),
+        }
+    )
+    request = SimpleNamespace(app={STORE_KEY: store, "state": object()})
+
+    assert await cancel.stop_turns_of_ended_grants(request) == 1
+    assert stopped == ["resp-g-ended"]
+    assert sorted(asked) == sorted([GRANT, OTHER])
+
+
+@pytest.mark.asyncio
+async def test_with_no_grants_turn_running_the_grant_record_is_not_read(monkeypatch) -> None:
+    def _no_read():
+        pytest.fail("the grant record must not be read when no grant runs a turn")
+
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.local_authorization.gateway_local_authorization", _no_read
+    )
+    owners = {"slot": SimpleNamespace(key="resp-owners", _app=""), "stream": None}
+    request = SimpleNamespace(app={STORE_KEY: SimpleNamespace(live={"resp_owners": owners})})
+
+    assert await cancel.stop_turns_of_ended_grants(request) == 0
+    assert await cancel.stop_turns_of_ended_grants(SimpleNamespace(app={})) == 0

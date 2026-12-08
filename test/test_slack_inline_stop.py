@@ -16,9 +16,7 @@ import pytest
 from kiro_crew.slack.blocks import build_working_blocks, session_task_card
 from kiro_crew.slack.format import LINK_DASHBOARD_ACTION
 
-# ---------------------------------------------------------------------------
 # build_working_blocks
-# ---------------------------------------------------------------------------
 
 
 class TestBuildWorkingBlocks:
@@ -57,9 +55,7 @@ class TestBuildWorkingBlocks:
         assert any(e.get("action_id") == LINK_DASHBOARD_ACTION for e in elements), elements
 
 
-# ---------------------------------------------------------------------------
 # session_task_card — End button
-# ---------------------------------------------------------------------------
 
 
 class TestSessionTaskCard:
@@ -113,9 +109,7 @@ class TestSessionTaskCard:
         assert emoji in blocks[0]["title"]
 
 
-# ---------------------------------------------------------------------------
 # _handle_inline_stop
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture
@@ -336,9 +330,7 @@ class TestHandleInlineStop:
         assert _rows(audit) == [("slack.inline_stop", "U_OWNER", "invalid")]
 
 
-# ---------------------------------------------------------------------------
 # _handle_session_end — key fallback logic
-# ---------------------------------------------------------------------------
 
 
 class TestHandleSessionEnd:
@@ -444,9 +436,7 @@ class TestHandleSessionEnd:
         assert "ended" in call_args[1]["text"]
 
 
-# ---------------------------------------------------------------------------
 # handle_message — inline stop button post is best-effort
-# ---------------------------------------------------------------------------
 
 
 class TestWorkingBlockPostFailure:
@@ -486,9 +476,7 @@ class TestWorkingBlockPostFailure:
         assert deleted <= posted, "deleted a message that was never posted"
 
 
-# ---------------------------------------------------------------------------
 # handle_message — turn-start "Link to Dashboard" gate
-# ---------------------------------------------------------------------------
 
 
 def _link_ids(blocks):

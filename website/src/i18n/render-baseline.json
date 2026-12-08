@@ -106,11 +106,6 @@
       "layout": 0,
       "latent": 0
     },
-    "issue-radar": {
-      "text": 2,
-      "layout": 0,
-      "latent": 0
-    },
     "dev-fleet": {
       "text": 4,
       "layout": 0,
@@ -120,11 +115,6 @@
       "text": 0,
       "layout": 0,
       "latent": 0
-    },
-    "file-explorer": {
-      "text": 0,
-      "layout": 0,
-      "latent": 2
     },
     "workflows": {
       "text": 14,

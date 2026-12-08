@@ -266,7 +266,7 @@ def test_a_live_header_names_the_agent_its_capture_answered_as() -> None:
         if info is not None:
             wire_names.setdefault(path.parent.name, set()).add(info.get("name"))
             # pi's and deepseek's headers add the host binary's release after a space:
-            # "0.0.35 (pi 1.6.1)", "0.0.1 (dsh 0.2.2-rc.5)".
+            # "0.0.35 (pi 1.7.0)", "0.0.1 (dsh 0.2.2-rc.5)".
             assert (meta.get("agent_name"), str(meta.get("agent_version")).split(" ")[0]) == (
                 info.get("name"),
                 info.get("version"),
@@ -375,7 +375,7 @@ def test_a_numeric_handshake_fixture_requires_a_protocol_version_row() -> None:
     """A harness whose OWN wire answers a numeric version must not be sent a date string.
 
     ``_PROTOCOL_VERSION_BY_BACKEND`` defaults to kiro-cli's date-stamped dialect, which
-    goose 1.50.1 refuses with ``-32602 Invalid params``. Derived from each backend's
+    goose 1.61.1 refuses with ``-32602 Invalid params``. Derived from each backend's
     recorded ``initialize`` response, so a new harness fails here with no edit.
 
     The kiro family is exempt by name: ACP negotiates, so their numeric answer is the

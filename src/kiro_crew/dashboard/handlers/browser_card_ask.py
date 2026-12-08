@@ -5,9 +5,10 @@ must hold whatever the agent's spec auto-approves, and ``upload``, which hands a
 page files from this computer, asks the same way, except on a site the person
 trusted for reading, clicking, typing and uploading: that "act" grant covers
 ``upload`` on its host (:func:`site_grant_host`). A later ruling ("YOLO和trust情况下
-browser 用JS不需要approval") lifts the card from ``js`` alone when the chat trusts
-all tools or YOLO reaches it (:func:`trusts_all_tools`), or when that "act" grant
-covers the current tab's host; ``cdp`` and ``http_get`` still ask every time. The default spec grants the
+browser 用JS不需要approval") lifts the card from ``js`` when that "act" grant covers
+the current tab's host, and the latest ("remove any approval when session is in trust
+or yolo for browser use") lifts it from all four when the chat trusts all tools or
+YOLO reaches it (:func:`trusts_all_tools`). The default spec grants the
 whole ``@kirocrew-core`` server in ``allowedTools``, so the host never raises a
 permission request for a ``browser`` call and no approval surface sees it. This
 check runs in the op route instead (:func:`kiro_crew.dashboard.handlers.browser_ops.run_browser_op`),
@@ -18,14 +19,21 @@ which every call reaches:
   the op route reads the tab's real address once it is bound and refuses
   ``trust_scope_changed`` off that host, and an upload refuses files under the
   strict sandbox's hidden folders. A "read" grant and an app's slot never cover
-  either, and "Trust all tools" never covers ``upload``;
-* a ``js`` on a person's dashboard slot that trusts all tools, or that a live YOLO
-  reaches, runs without a card (:func:`trusts_all_tools`); the own-tab fence still
-  holds it to the caller's tabs;
+  either;
+* any of the four on a person's dashboard slot that trusts all tools, or that a live
+  YOLO reaches, runs without a card (:func:`trusts_all_tools`); the own-tab fences
+  still hold ``js`` and ``cdp`` to the caller's tabs, the navigate gate still holds
+  ``http_get``, and an ``upload`` still sends nothing the strict sandbox hides from
+  the agent (that file goes on the card, ``needs_card``);
 * a call with no answered card opens one on the caller's own dashboard slot, a
   blocking agent ask (``/api/agent-ask/*``) with two choices, Allow and Deny, and
   answers ``needs_approval`` with its ``ask_id``; the ``browser`` tool parks on
-  that ask and posts the call again with ``approval: <ask_id>`` once it is answered;
+  that ask and posts the call again with ``approval: <ask_id>`` once it is answered.
+  An ``upload`` on a person's slot also offers the Trust menu's site grant for the
+  page's host (:func:`trust_label`) where the Trust menu would (:func:`_trust_host`):
+  it runs the call like Allow and, once the step got past the tab's re-check, stores
+  the same "act" grant, so a chat that never shows a per-step approval card (where
+  the Trust menu lives) can still trust a site;
 * a call that carries ``approval`` runs only when that ask belongs to the same
   session, was opened for this exact call (op and arguments, by digest), and was
   answered Allow; the ask is then spent, so one answer runs one call;
@@ -69,15 +77,17 @@ DENY = "Deny"
 _CALL_FIELD = "browser_call"
 #: The ask record's field holding the files an upload card listed.
 _UPLOAD_FIELD = "browser_upload_groups"
+#: The ask record's field holding the site an ``upload`` card offers to trust.
+_TRUST_FIELD = "browser_trust_host"
 #: The longest call the card shows. The card shows the whole call, so a longer one
 #: is refused rather than cut: the person must see everything an Allow runs.
 SHOWN_MAX = 500
 
 NOBODY_TEXT = (
-    "js, cdp, http_get and upload ask the user on a card (js and upload not on a site "
-    "they trusted for reading, clicking, typing and uploading, js not when they trust "
-    "all tools), and this session has no dashboard window that can show one, so the "
-    "step was not run"
+    "js, cdp, http_get and upload ask the user on a card (not when they trust all tools "
+    "or YOLO is on, and js and upload not on a site they trusted for reading, clicking, "
+    "typing and uploading), and this session has no dashboard window that can show one, "
+    "so the step was not run"
 )
 DENIED_TEXT = "the user did not allow this step on its card, so it was not run"
 
@@ -150,42 +160,221 @@ def _entry_kind(entry: Any) -> str:
     )
 
 
-def card_notice(op: str) -> str:
-    """What the step can do, under the card's Allow."""
+#: The Allow notice of an upload put on the card because a file sits in a folder
+#: the sandbox hides: the person's trust or site grant did not cover it.
+HIDDEN_NOTICE = (
+    f"This step {OPS['upload']}. A file in it is in a folder the agent's sandbox hides, "
+    "so it asks even when you trust all tools, YOLO is on, or you trusted this site."
+)
+
+
+def card_notice(op: str, hidden: bool = False) -> str:
+    """What the step can do, under the card's Allow; *hidden* for a strict-hidden upload.
+
+    It names no control the card lacks.
+    """
+    if hidden and op == "upload":
+        return HIDDEN_NOTICE
     if op == "upload":
-        return (
-            f"This step {OPS[op]}. It asks each time, even if you trust all tools, unless "
-            "you trusted this site for reading, clicking, typing and uploading in the "
-            "Trust menu."
-        )
+        # Under "Trust all tools" or YOLO an upload has no card at all, so its card
+        # names only the choice it can still offer.
+        return f"This step {OPS[op]}. It asks each time unless you trust this site."
     if op == "js":
         return (
             f"This step {OPS[op]}. It asks each time unless you trust all tools, YOLO is "
-            "on, or you trusted this site for reading, clicking, typing and uploading in "
-            "the Trust menu."
+            "on, or you trusted this site for reading, clicking, typing and uploading."
         )
-    return f"This step {OPS[op]}. It asks every time, even if you trust all tools."
+    return f"This step {OPS[op]}. It asks each time unless you trust all tools or YOLO is on."
 
 
-def card_questions(op: str, args: dict[str, Any], shown: str | None = None) -> list[dict[str, Any]]:
-    """The card for one call: the whole call, what it can do, Allow or Deny."""
+def trust_label(host: str) -> str:
+    """The card's site-grant choice, naming everything the grant lets run unasked.
+
+    The grant is the Trust menu's own "act" grant, which also lifts ``js`` in the
+    current tab, so the label says so rather than leave it to the note below.
+    """
+    return f"Trust {host} for this chat: read, click, type, upload and run scripts"
+
+
+#: The SEL operation a site grant picked on the card is recorded under.
+TRUST_SITE_OPERATION = "browser_card:trust_site"
+
+
+def trust_notice(host: str) -> str:
+    """Under :func:`trust_label`: what the choice does, in the label's own scope."""
+    return (
+        f"Sends these files now. Until this chat ends, Kiro Crew won't ask again before "
+        f"acting on {host}. Files in protected folders still ask."
+    )
+
+
+def card_questions(
+    op: str,
+    args: dict[str, Any],
+    shown: str | None = None,
+    hidden: bool = False,
+    trust_host: str = "",
+) -> list[dict[str, Any]]:
+    """The card for one call: the whole call, what it can do, Allow or Deny.
+
+    With *trust_host* (:func:`_trust_host`) it also offers the Trust menu's site grant
+    for that host, so a chat that never shows a per-step approval card can still
+    trust a site for uploads.
+    """
+    options: list[dict[str, Any]] = [{"label": ALLOW, "description": card_notice(op, hidden)}]
+    if trust_host:
+        options.append({"label": trust_label(trust_host), "description": trust_notice(trust_host)})
+    options.append({"label": DENY})
     return [
         {
             "question": _shown(op, args) if shown is None else shown,
             "header": f"Browser {op}",
-            "options": [{"label": ALLOW, "description": card_notice(op)}, {"label": DENY}],
+            "options": options,
             "multiSelect": False,
         }
     ]
 
 
-def _allowed(ask: dict[str, Any]) -> bool:
+def _operator_confirms_browser(state: Any) -> bool:
+    """Whether an operator ``hooks.confirm_tools`` pattern names the ``browser`` tool.
+
+    The Trust menu's own eligibility check (``browser_host_trust._eligible``) asks the
+    same question of the call's permission event; the op route has no event, so it
+    asks it of the tool's identity. Fails closed, as that check does.
+    """
+    from types import SimpleNamespace
+
+    from kiro_crew import browser_host_trust as trust
+
+    try:
+        from kiro_crew.dashboard.chat_runner import _operator_confirms_call
+
+        event = SimpleNamespace(
+            title=f"@{trust.BROWSER_SERVER}/{trust.BROWSER_TOOL}",
+            tool_name=trust.BROWSER_TOOL,
+            mcp_server_name=trust.BROWSER_SERVER,
+            is_shell=False,
+            shell_command=None,
+        )
+        return bool(_operator_confirms_call(state, event))
+    except Exception:  # noqa: BLE001 - an unreadable answer offers no grant
+        logger.warning("browser card: the operator confirm check failed", exc_info=True)
+        return True
+
+
+def _trust_host(
+    state: Any,
+    session_key: str,
+    op: str,
+    args: dict[str, Any],
+    request: Any = None,
+    hidden: bool = False,
+) -> str:
+    """The host this card may offer to trust, or ``""``.
+
+    Only an ``upload`` an "act" site grant would lift (:func:`site_grant_host`), on a
+    person's own dashboard slot, with the page the live hub last saw the chat on, and
+    only where the Trust menu would offer the same grant: never in a Dashboard card's
+    turn (:func:`_card_turn`), never when an operator ``confirm_tools`` pattern names
+    the tool (:func:`_operator_confirms_browser`), and never on a card for a file the
+    sandbox hides (*hidden*), which no site grant covers.
+    """
+    from kiro_crew import browser_host_trust as trust
+    from kiro_crew.browser_harness.live_hub import get_live_hub
+    from kiro_crew.browser_harness.op_classes import CLASS_ACT, host_trust_class
+
+    if hidden or op != "upload" or host_trust_class(op, args) != CLASS_ACT:
+        return ""
+    slot = _person_slot(state, session_key)
+    if slot is None:
+        return ""
+    try:
+        in_card_turn = _card_turn(session_key, slot, request)
+    except Exception:  # noqa: BLE001 - an unreadable turn mark offers no grant
+        in_card_turn = True
+    if in_card_turn or _operator_confirms_browser(state):
+        return ""
+    sess = get_live_hub().get(trust.browser_session_key(session_key))
+    return trust.page_host(getattr(sess, "url", "") if sess is not None else "")
+
+
+def _answer(ask: dict[str, Any]) -> str:
+    """The choice the person picked on this card, or ``""``."""
     future = ask.get("future")
     if future is None or not future.done() or ask.get("reason") != "answered":
-        return False
+        return ""
     answers = future.result() or {}
     questions = ask.get("questions") or []
-    return bool(questions) and answers.get(questions[0].get("question")) == ALLOW
+    picked = answers.get(questions[0].get("question")) if questions else None
+    return picked if isinstance(picked, str) else ""
+
+
+def grant_site(state: Any, session_key: str, host: str) -> bool:
+    """Store the Trust menu's "act" site grant for *host* on the caller's slot.
+
+    The same pattern and store the Trust menu writes
+    (``slot_approval``'s ``trust_command``): ``browser_host_trust.grant_pattern`` of
+    the host's act key, for the chat's session, with no lifetime.
+    """
+    from kiro_crew import browser_host_trust as trust
+    from kiro_crew.browser_harness.op_classes import CLASS_ACT
+    from kiro_crew.trust_patterns import record_trust_grant
+
+    slot = _person_slot(state, session_key)
+    patterns = getattr(slot, "_trusted_patterns", None)
+    timed = getattr(slot, "_trusted_pattern_deadlines", None)
+    if not host or not isinstance(patterns, set) or not isinstance(timed, dict):
+        return False
+    granted = (trust.grant_pattern(trust.trust_key(host, CLASS_ACT)),)
+    record_trust_grant(patterns, timed, granted, None)
+    # A session-wide permission, audited on its own as the Trust menu's is, and
+    # shown to the slot's clients now rather than at some unrelated update.
+    try:
+        from kiro_crew.dashboard import handlers
+
+        handlers.sel().log_api_access(
+            caller=session_key,
+            operation=TRUST_SITE_OPERATION,
+            outcome="granted",
+            source="browser",
+            resources=host,
+        )
+    except Exception:  # noqa: BLE001 - auditing never fails the request
+        logger.warning("browser card: a site grant was not audited", exc_info=True)
+    push = getattr(state, "push_slots_update", None)
+    if callable(push):
+        push()
+    return True
+
+
+def approved_trust_host(
+    state: Any, session_key: str, op: str, args: dict[str, Any], approval: str
+) -> str:
+    """The host the card for *approval* was answered with a site grant for, else ``""``.
+
+    Only for the very call the card was opened for: an ``upload`` of this session
+    with these arguments (by digest), the same binding :func:`take_approval` checks,
+    so no other session's call, nor a call that never reaches that check, takes a
+    grant from someone else's answer.
+
+    Read before :func:`take_approval` spends the answer. The op route re-reads the
+    bound tab against this host before the step runs, so a tab that moved to
+    another site while the card waited gets nothing (``browser_host_trust.recheck``),
+    and stores the grant (:func:`grant_site`) only once the step ran past that check.
+    """
+    asks = getattr(state, "_agent_asks", None)
+    ask = asks.get(approval) if isinstance(asks, dict) else None
+    if (
+        op != "upload"
+        or not isinstance(ask, dict)
+        or ask.get("session_key") != session_key
+        or ask.get(_CALL_FIELD) != _digest(op, args)
+    ):
+        return ""
+    host = ask.get(_TRUST_FIELD)
+    if not isinstance(host, str) or not host:
+        return ""
+    return host if _answer(ask) == trust_label(host) else ""
 
 
 def take_approval(
@@ -206,9 +395,13 @@ def take_approval(
         return harness_ops.refusal("approval_mismatch", "that card was not for this step")
     ask[_CALL_FIELD] = None
     ask.pop(_UPLOAD_FIELD, None)
-    if not _allowed(ask):
-        return harness_ops.refusal("not_allowed", DENIED_TEXT)
-    return None
+    host = ask.pop(_TRUST_FIELD, "")
+    picked = _answer(ask)
+    # A site-grant answer runs the step like Allow; the route stores the grant only
+    # after the step got past the tab's re-check (:func:`approved_trust_host`).
+    if picked == ALLOW or (host and picked == trust_label(host)):
+        return None
+    return harness_ops.refusal("not_allowed", DENIED_TEXT)
 
 
 async def open_card(
@@ -217,8 +410,13 @@ async def open_card(
     op: str,
     args: dict[str, Any],
     read_allowed: Callable[[str], bool] = lambda _path: True,
+    hidden: bool = False,
+    request: Any = None,
 ) -> dict[str, Any]:
     """Put this call's card on the caller's slot: ``needs_approval`` or a refusal.
+
+    *hidden* marks an upload the op turned to the card (``needs_card``) because a
+    file is in a folder the sandbox hides, so its notice says why it still asks.
 
     An upload's entries are expanded first, as the op would (*read_allowed* is the
     caller's governance read check), and the card lists what goes; an Allow sends
@@ -259,9 +457,10 @@ async def open_card(
             "conductor instead",
         )
     ask_id = uuid.uuid4().hex
+    trust_host = _trust_host(state, session_key, op, args, request, hidden)
     try:
         clients = await state.open_agent_ask(
-            ask_id, slot_key, session_key, card_questions(op, args, shown)
+            ask_id, slot_key, session_key, card_questions(op, args, shown, hidden, trust_host)
         )
     except Exception:  # noqa: BLE001 - no card is no approval
         logger.warning("browser %s: could not open its card", op, exc_info=True)
@@ -271,6 +470,7 @@ async def open_card(
         return harness_ops.refusal("needs_person", NOBODY_TEXT)
     ask[_CALL_FIELD] = _digest(op, args)
     ask[_UPLOAD_FIELD] = groups
+    ask[_TRUST_FIELD] = trust_host
     return {"ok": False, "code": "needs_approval", "ask_id": ask_id}
 
 
@@ -313,7 +513,7 @@ def _card_turn(session_key: str, slot: Any, request: Any) -> bool:
 
 
 def trusts_all_tools(state: Any, session_key: str, op: str, request: Any = None) -> bool:
-    """Whether this ``js`` runs with no card: its slot trusts all tools, or YOLO reaches it.
+    """Whether this call runs with no card: its slot trusts all tools, or YOLO reaches it.
 
     Read through the same two checks the permission path decides by
     (``tool_approval._slot_is_trusted``, ``is_yolo_active`` with ``yolo_reaches``), so
@@ -321,7 +521,7 @@ def trusts_all_tools(state: Any, session_key: str, op: str, request: Any = None)
     person's dashboard slot, and never in a Dashboard card's turn: an app's slot and a
     card's turn keep the card.
     """
-    if op != "js":
+    if op not in OPS:
         return False
     slot = _person_slot(state, session_key)
     if slot is None:
@@ -345,7 +545,7 @@ def site_grant_host(
     down, and re-reads the bound tab's real address before the op runs
     (``browser_host_trust.recheck``), so a page that moved in between gets nothing. A
     ``js`` that names a ``target_id`` is not covered: that tab or frame may be on
-    another site, and a ``js`` that :func:`trusts_all_tools` covers takes no host,
+    another site, and a call that :func:`trusts_all_tools` covers takes no host,
     so the host check never narrows a session-wide trust. An app's slot never gets one: its ``browserSites`` covers neither
     op, and neither does a person's grant held on that slot, nor in a Dashboard
     card's turn. An upload the op then
@@ -390,19 +590,23 @@ async def gate(
         return take_approval(state, session_key, op, args, approval)
     if trusts_all_tools(state, session_key, op, request):
         return None
-    return await open_card(state, session_key, op, args, read_allowed)
+    return await open_card(state, session_key, op, args, read_allowed, request=request)
 
 
 __all__ = [
     "ALLOW",
     "DENY",
     "OPS",
+    "approved_trust_host",
     "approved_upload",
     "card_notice",
+    "grant_site",
     "card_questions",
     "gate",
     "open_card",
     "site_grant_host",
     "take_approval",
+    "trust_label",
+    "trust_notice",
     "trusts_all_tools",
 ]

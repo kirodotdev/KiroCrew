@@ -89,6 +89,7 @@ if TYPE_CHECKING:
         build_working_blocks,
         canonical_key,
         capabilities_of,
+        chat_runs_bot,
         consume_reinjection,
         context_template,
         continue_timed_out_calls,
@@ -504,7 +505,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         team_id=team_id,
         user_id=user_id,
         channel_activation=channel_activation,
-        show_thinking=KiroCrewConfig.load().slack.show_thinking,
+        show_thinking=KiroCrewConfig.load().slack_show_thinking(channel),
     )
 
     task = Task(id=msg_ts)
@@ -706,19 +707,29 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         # crew identity, workspace cwd) -- see slack/channel_crew.py. Same rule
         # as the messaging transport: only when the selected agent IS the
         # channel's binding (a thread value equal to it is that binding restored
-        # from the transcript header) or the thread's own agent (``!bot``), and
-        # the session is Slack's own.
+        # from the transcript header) or the thread's own agent (``!bot``). A
+        # session a dashboard chat owns runs it only when that chat runs that Bot,
+        # and is passed no cwd.
         _channel_crew = (
             await asyncio.to_thread(resolve_channel_crew, _agent)
             if _agent in (_thread_agents.get(session_key), channel_agent)
-            and is_slack_born(session_key)
             else None
         )
+        if (
+            _channel_crew is not None
+            and not is_slack_born(session_key)
+            and not await asyncio.to_thread(
+                chat_runs_bot, session_key, _channel_crew.crew_agent, conversation_log
+            )
+        ):
+            _channel_crew = None
         # The context builder takes the TEMPLATE the turn runs, never a record's
         # name, including on a dashboard-linked session (``context_template``).
         _context_agent = await asyncio.to_thread(context_template, _agent, _channel_crew)
         _alloc: dict[str, Any] = (
-            _channel_crew.allocation_kwargs() if _channel_crew else {"agent": _agent}
+            _channel_crew.allocation_kwargs(with_cwd=is_slack_born(session_key))
+            if _channel_crew
+            else {"agent": _agent}
         )
         client, is_new, resumed = await sessions.get_or_create(
             session_key, channel_id=channel, start_priority=start_priority, **_alloc

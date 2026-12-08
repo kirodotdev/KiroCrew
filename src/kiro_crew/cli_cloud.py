@@ -355,8 +355,16 @@ def _cloud_login(args: argparse.Namespace) -> int:
         ui.detail(f"Verification code: {prompt.code}")
     # Keep the login daemon polling on the box so approval completes, then wait.
     login_mod.resume_login_daemon(instance_id, profile, region, target=target)
-    with ui.Spinner(f"Waiting for sign-in approval (up to {login_mod.signin_wait_limit()})…"):
-        signed = login_mod.wait_until_logged_in(instance_id, profile, region, target=target)
+    with ui.Spinner(
+        f"Waiting for sign-in approval (up to {login_mod.signin_wait_limit()})…"
+    ) as spinner:
+        signed = login_mod.wait_until_logged_in(
+            instance_id,
+            profile,
+            region,
+            target=target,
+            on_wait=lambda left: spinner.status(login_mod.signin_wait_status(left)),
+        )
     if signed:
         ui.ok(
             "Signed in. New chats will work now — restart the gateway if a chat "

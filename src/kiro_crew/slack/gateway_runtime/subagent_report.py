@@ -110,7 +110,11 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
     # run's own failure. Imported here: these functions run with the
     # gateway's module globals.
     from kiro_crew.preview_text import clip_preview
-    from kiro_crew.subagent_ending import SubagentEnding
+    from kiro_crew.subagent_ending import (
+        STOPPED_AS_IT_FINISHED,
+        STOPPED_BEFORE_COMPLETING,
+        SubagentEnding,
+    )
 
     ending = info.ending
     if ending is SubagentEnding.INTERRUPTED_BY_PARENT:
@@ -149,8 +153,18 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
     # A whole answer a reap got to first: the reap owns the ending and the
     # report, so the stop's outcome stands, but the parent still receives the
     # answer, cut and pointed at result.txt like any other truncated result.
+    # A run that claimed its completed ending (``_ending_claimed``) and then
+    # failed only because its teardown could not confirm the process stop
+    # (the kill undecided or cancelled) carries its answer the same way: the
+    # record reads failed so the survivor stays in orphan reconciliation, and
+    # the parent still receives the finished work instead of only that error.
+    _ending_claimed = bool(getattr(info, "_ending_claimed", False))
     _finished_answer = ""
-    if getattr(info, "_answer_finished", False) and info.result and not info.partial:
+    if (
+        (getattr(info, "_answer_finished", False) or _ending_claimed)
+        and info.result
+        and not info.partial
+    ):
         _finished_answer = (
             summarize_result(info.result, result_path)
             if result_path and info.result_truncated
@@ -163,20 +177,29 @@ def _compose_subagent_completion(info: SubagentInfo, *, _flush_only: bool) -> _S
         # the digest text.
         _origin = getattr(info, "_stop_origin", "") or "stopped by user"
         _who = "Stopped by the user" if _origin == "stopped by user" else f"Stopped ({_origin})"
+        # A stop keeps ``error`` unset unless the stop itself fell short (its
+        # kill failed or never decided): that text is what the stop could not
+        # do (``classify_ending``), and the process may still run, so the
+        # parent reads it as spawn_status does.
+        _stop_error = f"\n\nError: {info.error}" if info.error else ""
         if _finished_answer:
             detail = (
-                f"{_who} as it finished its answer. Do NOT retry it unprompted."
+                f"{_who} {STOPPED_AS_IT_FINISHED}{_stop_error}"
                 f"\n\nIts answer:\n{_finished_answer}"
             )
         else:
-            detail = (
-                f"{_who} before completing. Do NOT treat this as "
-                "a finished result or retry it unprompted."
-                + (f"\n\nPartial output:\n{_partial}" if _partial else "")
+            detail = f"{_who} {STOPPED_BEFORE_COMPLETING}{_stop_error}" + (
+                f"\n\nPartial output:\n{_partial}" if _partial else ""
             )
     elif info.error:
         detail = f"Error: {info.error}"
-        if _finished_answer:
+        if _finished_answer and _ending_claimed:
+            detail += (
+                "\n\nThe run's answer is complete; only stopping its process was not "
+                "confirmed. Do NOT re-run it.\n\nIts answer:"
+                f"\n{_finished_answer}"
+            )
+        elif _finished_answer:
             detail += (
                 "\n\nThe run finished its answer before the stop took effect:"
                 f"\n{_finished_answer}"
@@ -443,7 +466,11 @@ def _subagent_wave_digest(
                 # transcript is named outside the slice, as an ok line's is.
                 + (
                     f"\n  → {result_path}"
-                    if result_path and getattr(info, "_answer_finished", False)
+                    if result_path
+                    and (
+                        getattr(info, "_answer_finished", False)
+                        or getattr(info, "_ending_claimed", False)
+                    )
                     else ""
                 )
                 + (f"\n  {no_tools_note}" if no_tools_note else "")
@@ -545,6 +572,8 @@ def _subagent_wave_digest(
                 # its deadline.
                 info._digest_held_at = time.monotonic()
                 bp.setdefault("held_infos", []).append(info)
+                if self.subagent_mgr:
+                    self.subagent_mgr.arm_digest_hold_deadline(info)
                 if _oc == "completed":
                     bp["held_ok_deliveries"].append(
                         SubagentDelivery(

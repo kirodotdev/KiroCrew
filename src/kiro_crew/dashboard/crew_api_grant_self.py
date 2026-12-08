@@ -9,10 +9,12 @@ machine owner, and a person the owner let into this Kiro Crew alike. The owner l
 every grant with ``GET /v1/crew/owner/grants``.
 
 The answer holds the fields of the contract's ``GrantSelf`` and nothing else: no token,
-no secret, and none of the fields the owner's view adds. Local authorization knows no
-pause, throttle, entitlement or quota, so ``status`` is ``active``, ``pause`` is null,
-``entitlements`` is empty and ``quota`` is left out. A grant the owner revoked is never
-read here: its token does not verify, and token auth answers that request.
+no secret, and none of the fields the owner's view adds. ``status`` is ``active`` or
+``paused``: this is the one route a paused grant's credential still reaches
+(``crew_api_auth.PAUSED_SERVED_ROUTES``), and ``pause`` then says who paused it and
+when. ``entitlements`` are those the owner gave and has not taken back. Local
+authorization knows no throttle or quota, so ``quota`` is left out. A grant the owner revoked is never read here: its
+token does not verify, and token auth answers that request.
 
 A caller ``require_scope`` refuses gets its audit row here. An app credential's own
 decision row is token auth's.
@@ -28,6 +30,7 @@ from aiohttp import web
 
 from kiro_crew.dashboard import local_authorization
 from kiro_crew.dashboard.crew_api_auth import app_owner_only_routes
+from kiro_crew.dashboard.crew_api_chat_names import TITLES_FIELD
 from kiro_crew.dashboard.crew_api_errors import (
     CREW_API_VERSION,
     REQUEST_ID_HEADER,
@@ -54,10 +57,13 @@ def grant_self(view: dict[str, Any]) -> dict[str, Any]:
         # Made through local authorization, by this gateway.
         "kind": "local",
         "scopes": view["scopes"],
-        "entitlements": [],
+        "entitlements": view["entitlements"],
         "bots": view["bots"],
+        # Whether its chat rows carry titles; null without the chat list scope.
+        TITLES_FIELD: view["chat_titles"],
         "status": view["status"],
-        "pause": None,
+        # ``by`` and ``at`` while the owner has it paused; the owner gives no reason.
+        "pause": view["pause"],
         "created_at": view["created_at"],
     }
 

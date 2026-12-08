@@ -14,6 +14,7 @@ import asyncio
 
 from aiohttp import web
 
+from kiro_crew.agent_sdk.capabilities import capabilities_of
 from kiro_crew.dashboard.chat_utils import _DASHBOARD_SERVED_SLASH_COMMANDS
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.slot_ownership import app_owns_slot_session
@@ -74,7 +75,9 @@ def _session_command_rows(request: web.Request, taken: set[str]) -> list[dict[st
         return []
     state: DashboardState = request.app["state"]
     provider = state.sessions.get_provider(effective_session_key(slot))
-    if provider is None:
+    # A KAS session keeps its list too (``ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS``),
+    # for the slash gate alone: its rows are not menu rows.
+    if provider is None or not capabilities_of(provider).runs_own_slash_commands:
         return []
     added = []
     for command in provider.advertised_commands():

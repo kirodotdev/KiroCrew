@@ -20,8 +20,7 @@ import { switchSlot } from '../store/chatSlice'
 import { useSlotId } from '../providers/SlotContext'
 import { emitComposeIntent } from '../lib/composeIntent'
 import { ToolDetails } from '../pages/chat/ToolDetails'
-import { safeGetItem, safeSetItem } from '../utils/safeStorage'
-import { savePrefExplicitly } from '../lib/uiPrefs'
+import { safeSetItem } from '../utils/safeStorage'
 import { offlineProps } from '../utils/offline'
 import { pathBasename, stripTrailingSeparators } from '../utils/pathBasename'
 import { ProjectPendingBadge, useStagedProject } from './chat-input/stagedProject'
@@ -33,6 +32,7 @@ import { useComposerInlineMarkdown } from '../hooks/useComposerInlineMarkdown'
 import { useComposerArrowKeyHistory } from '../hooks/useComposerArrowKeyHistory'
 import { useComposerSendMode } from '../hooks/useComposerSendMode'
 import { useComposerSettings } from './chat-input/composerSettings'
+import { useStopTurnShortcut } from './chat-input/stopTurnShortcut'
 import { useChatSetting } from '../hooks/useChatSetting'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { usePressActivation } from '../hooks/usePressActivation'
@@ -66,7 +66,7 @@ import { COMPOSER_RADIUS } from './composerRadius'
 import type { ChatInputProps } from './chat-input/props'
 import { LexicalComposerInput, ComposerLoadBoundary, useComposerEngine } from './chat-input/engine'
 import { SessionAutomationPopover, SessionEnvironmentChip } from './chat-input/lazyChips'
-import { LIST_HINT_DISMISSED_KEY, useTextareaListContinuation } from './chat-input/listContinuation'
+import { useTextareaListContinuation } from './chat-input/listContinuation'
 import { useFollowUpGhost } from './chat-input/followUpGhost'
 import { useSpawnApprovals, useToolApproval } from './chat-input/approval'
 import { SpawnApprovalCard } from './chat-input/SpawnApprovalCard'
@@ -85,6 +85,7 @@ import { PromptStashMenuItems } from './PromptStashBadge'
 import { ComposerMoreMenu } from './chat-input/ComposerMoreMenu'
 import { useComposerPromptStash, usePromptStashTrackedSends } from './chat-input/composerPromptStash'
 import { BusySendControls, CompactingIndicator, useComposerSend } from './chat-input/busySend'
+import { composerSendSlot } from './chat-input/stopControl'
 import { CollapsedComposerBar, collapseMenuRowElement, useComposerCollapse } from './chat-input/collapse'
 import { useGuideRevealScope } from '../guide/GuideRevealScope'
 import { useComposerFocus, useComposerKeyDown, useEditorInput } from './chat-input/keyboard'
@@ -216,6 +217,7 @@ function ChatInput({
   compacting = false,
   stopDeclined = false,
   onStop,
+  stopShortcut = false,
   continuable = false,
   continueIsRecovery = false,
   resumeAfterSignIn = false,
@@ -268,9 +270,7 @@ function ChatInput({
   followUpPendingOptions,
   followUpRefusedOptions,
   followUpError,
-  followUpAction,
-  onFollowUpAction,
-  followUpActionNeedsSecondClick, followUpNotes, onFollowUpNote,
+  followUpNotes, onFollowUpNote,
   pasteBlocks: pasteBlocksProp = [],
   onPasteBlocksChange: onPasteBlocksChangeProp,
   showFullPastes: showFullPastesProp,
@@ -479,17 +479,6 @@ function ChatInput({
   const fileInputId = useId()
   const listIndentHintId = useId()
   const draftHasListLine = useMemo(() => hasListLine(value), [value])
-  // True while the textarea or the hint's own Dismiss button has focus, so a
-  // Tab from the textarea lands on Dismiss instead of hiding it mid-move.
-  const [textareaFocused, setTextareaFocused] = useState(false)
-  const listHintDismissRef = useRef<HTMLButtonElement>(null)
-  // Dismiss hides the visible line only; screen readers still get the hint
-  // through aria-describedby. Nothing is written until the user clicks, and the
-  // click goes through savePrefExplicitly so lib/uiPrefs.ts treats it as the
-  // user's choice: a host backup never overwrites it with another origin's value.
-  // Re-read the durable choice on focus so sibling composers pick it up.
-  const [listHintDismissed, setListHintDismissed] = useState(() => safeGetItem(LIST_HINT_DISMISSED_KEY) === '1')
-  const [listHintSaveError, setListHintSaveError] = useState<string | null>(null)
   const { shelfRef, shelfHeight, shelfCompact, shelfTiny } = useShelfMeasure()
   // Tooltip for the project chip. The chip itself shows the basename (plus the
   // branch when known); the tooltip carries the full path so nothing that was
@@ -899,14 +888,6 @@ function ChatInput({
     (promptStashEnabled && (!!promptStash.error || !!promptStash.notice || promptStash.count > 0))
   const inlineToolbar = inlineToolbarWhileFits && textFitsOneRow && !pendingFiles.length && !pendingDirs.length && !hasQuote && !hasSessionRefs && !inBoxStatusStrip && manualHeight === null &&
     !terminal.active && !voiceHoldMode && !showDictation && !lexicalLoadFailed
-  // The list-indent hint's row sits under the text and shows while the textarea has
-  // focus; blurred, it stays laid out but hidden, so focus never resizes the box. On
-  // the one-row shape it stays screen-reader only, as a row there would squeeze the text.
-  const listHintRow = draftHasListLine && !listHintDismissed && !(lexicalComposer && !lexicalLoadFailed) && !inlineToolbar && !(showDictation || voiceHoldMode)
-  const listHintShown = listHintRow && textareaFocused
-  useEffect(() => {
-    if (!listHintShown) setListHintSaveError(null)
-  }, [listHintShown])
   inlineRef.current = inlineToolbar
   const reduceMotion = useReducedMotion()
   // The box's height (`inlineToolbarWhileFits` only), measured off the inner
@@ -965,9 +946,10 @@ function ChatInput({
   // including a caller's own `placeholder`, which `resolvedPlaceholder` carries.
   const placeholderIsHint = !placeholder && activePlaceholder === resolvedPlaceholder
   const { handleInput } = useTextareaAutosize({ inputRef, mirrorRef, value, prefillHint, manualHeight, dragging, textareaParked, activePlaceholder, boxMounted: !showGhost && !composerCollapsed })
-  // The send slot's busy branch: a turn runs (or a stop is under way) and there
-  // is a stop or steer path. Read by the cluster below.
-  const busySendSlot = busyMode !== 'responsive' && (isRunning || stopState === 'soft_pending' || stopState === 'killing') && !!(onStop || (!terminal.active && canSteer && onSteer))
+  // The send slot's branch and its stop control, read by the cluster below and
+  // by the stop key, so the key presses only the Stop on screen.
+  const sendSlot = composerSendSlot({ busyMode, isRunning, stopState, compacting, composerHasDraft, uploadsRunning, isQueued, stopDeclinedArmed, killingEscaped, hasStop: !!onStop, canSteer: !!(canSteer && onSteer), terminalActive: terminal.active })
+  const stopKey = useStopTurnShortcut(stopShortcut, sendSlot.stop, stopWithTap)
   // Not under a typing lock: the draft is another person's until it ends.
   const optimizeOffered = promptOptimizer && !terminal.active && !typingLocked
   const optimizeBlocked = !value.trim() || optimizePending || !connected || disabled
@@ -1038,9 +1020,9 @@ function ChatInput({
       )}
 
       {/* Ghost follow-up bubbles floating above input */}
-      {!showGhost && ((followUpOptions && followUpOptions.length > 0) || (followUpAction && onFollowUpAction) || (!!followUpNotes?.length && onFollowUpNote)) && onFollowUpSelect && (
+      {!showGhost && ((followUpOptions && followUpOptions.length > 0) || (!!followUpNotes?.length && onFollowUpNote)) && onFollowUpSelect && (
           <FollowUpBar options={followUpOptions ?? NO_FOLLOW_UP_OPTIONS} picked={followUpPicked ?? new Set()} onSelect={selectFollowUp} onSend={fireFollowUp} quickSend={quickSend} multi={followUpMulti} layout={followUpLayout} sourceKey={followUpSourceKey} pendingOptions={followUpPendingOptions} refusedOptions={followUpRefusedOptions} error={followUpError}
-            action={onFollowUpAction ? followUpAction : null} onAction={onFollowUpAction} actionNeedsSecondClick={followUpActionNeedsSecondClick} actionScope={slotId} notes={followUpNotes} onNote={onFollowUpNote} />
+            actionScope={slotId} notes={followUpNotes} onNote={onFollowUpNote} />
       )}
 
       {/* Tip / folder-suggestion band — LAST above the composer so it always
@@ -1173,7 +1155,7 @@ function ChatInput({
               <div className="flex items-center gap-1.5 px-3.5 py-2.5 select-none flex-wrap shrink-0" data-testid="approval-actions-row">
                   {(!showGhost || approvalDenyRule) && <div className={showGhost ? 'hidden group-has-[[data-cut]]/card:contents' : 'contents'}>
                       <Lock size={12} className="text-warn shrink-0" />
-                      <span className="text-[13px] font-mono text-muted truncate flex-1 min-w-0">{approvalLabel}</span><RaisedBy name={approvalRaisedBy} /><AskedBySubagent name={approvalAskedBySubagent} />
+                      <span className="text-[13px] font-mono text-muted truncate flex-1 min-w-[10rem]">{approvalLabel}</span><RaisedBy name={approvalRaisedBy} /><AskedBySubagent name={approvalAskedBySubagent} />
                   </div>}
                   {showGhost && <div className="flex-1 min-w-0 group-has-[[data-cut]]/card:hidden" />}
                   {showGhost && approvalToolCallId && (
@@ -1608,12 +1590,8 @@ function ChatInput({
           {...ime.bindComposition<HTMLTextAreaElement>({
             // The paste-hover preview dismisses on blur; the guard's latch reset rides
             // in the binding itself, so these handlers only carry what is local here.
-            onFocus: () => {
-              setTextareaFocused(true)
-              if (!listHintDismissed && safeGetItem(LIST_HINT_DISMISSED_KEY) === '1') setListHintDismissed(true)
-              prefetchSkills()
-            },
-            onBlur: e => { if (!listHintDismissRef.current || e.relatedTarget !== listHintDismissRef.current) setTextareaFocused(false); if (hoverRef.current) hoverRef.current.handleMouseLeave() },
+            onFocus: () => { prefetchSkills() },
+            onBlur: () => { if (hoverRef.current) hoverRef.current.handleMouseLeave() },
           })}
           onPaste={disabled || typingLocked ? e => e.preventDefault() : handlePaste}
           onCopy={handleCopy}
@@ -1629,42 +1607,12 @@ function ChatInput({
         {pasteBlocks.length > 0 && <PasteHoverLayer ref={hoverRef} value={value} blocks={pasteBlocks} mirrorRef={mirrorRef} onActivePanelChange={setPastePreviewPanelId} />}
         </>)}
         </motion.div>
-        {/* The Tab rule and its way out. Screen readers get both sentences
-            through the textarea's aria-describedby; sighted keyboard users see
-            the way out while the textarea has focus, except on the one-row shape. */}
+        {/* The Tab rule and its way out, for screen readers only, through the
+            textarea's aria-describedby. Nothing shows on screen. */}
         {draftHasListLine && !(lexicalComposer && !lexicalLoadFailed) && (
-          <div className={listHintRow ? `flex flex-wrap items-baseline gap-x-2 px-4 pt-1 text-[12px] text-muted${listHintShown ? '' : ' invisible'}` : 'sr-only'}>
-            <p id={listIndentHintId} data-testid="list-indent-hint" className={listHintRow ? 'min-w-0' : 'sr-only'}>
-              <span className="sr-only">{i18nT('components.chatInput.list_indent_keys')} </span>
-              {i18nT('components.chatInput.list_indent_hint')}
-            </p>
-            {listHintRow && (
-              <button
-                ref={listHintDismissRef}
-                type="button"
-                data-testid="list-indent-hint-dismiss"
-                className="shrink-0 underline underline-offset-2 hover:text-text focus-visible:text-text"
-                // Keep the textarea focused on a pointer press; its blur would
-                // hide this button before the click lands.
-                onMouseDown={e => e.preventDefault()}
-                onFocus={() => setTextareaFocused(true)}
-                onBlur={e => { if (e.relatedTarget !== inputRef.current) setTextareaFocused(false) }}
-                onClick={() => {
-                  if (!savePrefExplicitly(LIST_HINT_DISMISSED_KEY, '1')) {
-                    setListHintSaveError(i18nT('components.shortcutsModal.save_refused'))
-                    return
-                  }
-                  setListHintSaveError(null)
-                  setListHintDismissed(true)
-                  inputRef.current?.focus()
-                }}
-              >
-                {i18nT('app.dismiss')}
-              </button>
-            )}
-            {/* No agent hand-off: navigation could discard the unsent composer draft. */}
-            <ErrorNotice variant="inline" message={listHintSaveError} testId="list-indent-hint-save-error" className="basis-full" />
-          </div>
+          <p id={listIndentHintId} data-testid="list-indent-hint" className="sr-only">
+            {i18nT('components.chatInput.list_indent_keys')} {i18nT('components.chatInput.list_indent_hint')}
+          </p>
         )}
 
         {voiceHoldMode && (
@@ -1756,7 +1704,7 @@ function ChatInput({
             {/* The busy branch is reachable with EITHER a stop affordance or a
                 steer path: a host without onStop still needs the split
                 steer/queue button while a turn runs. */}
-            {busyMode !== 'responsive' && compacting && !isRunning && !composerHasDraft && (!stopState || stopState === 'idle') ? (
+            {sendSlot.slot === 'compacting' ? (
               // An automatic compaction holds the session. It is NOT a turn
               // (`isRunning` is false), so without this branch the composer
               // read idle and the only affordance was Send. Yields to a LIVE
@@ -1767,19 +1715,19 @@ function ChatInput({
               // the idle Send queues the message behind the compaction, so a
               // user with something to say is never left without a send.
               <CompactingIndicator />
-            ) : busySendSlot ? (<>
+            ) : sendSlot.slot === 'busy' ? (<>
               {/* Optimize is a menu row (`plusOptimizeRow`), never a button here.
                   Steer and queue wait out an in-flight optimize, like the idle
                   Send: the draft is being rewritten under them. Enter already
                   waits (the keydown checks `optimizingRef`). Stop is not gated. */}
-              <BusySendControls stopState={stopState} killingEscaped={killingEscaped} stopWithTap={stopWithTap} isQueued={isQueued && !terminal.active} composerHasDraft={(composerHasDraft || uploadsRunning) && !terminal.active} canSteer={canSteer} onSteer={onSteer} steerOnly={steerOnly} fireComposer={fireComposer} disabled={disabled || optimizing} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} onBusyModePicked={focusComposerAfterPick} sendOnEnter={sendOnEnter} jevAutoAvailable={jevAutoAvailable} onStop={onStop} terminalActive={terminal.active} stopDeclinedArmed={stopDeclinedArmed} />
-            </>) : busyMode === 'responsive' && onStop && ((isRunning && !composerHasDraft && !uploadsRunning) || stopState === 'soft_pending' || stopState === 'killing') ? (
+              <BusySendControls stop={sendSlot.stop} stopWithTap={stopWithTap} composerHasDraft={(composerHasDraft || uploadsRunning) && !terminal.active} canSteer={canSteer} onSteer={onSteer} steerOnly={steerOnly} fireComposer={fireComposer} disabled={disabled || optimizing} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} onBusyModePicked={focusComposerAfterPick} sendOnEnter={sendOnEnter} jevAutoAvailable={jevAutoAvailable} stopKey={stopKey} terminalActive={terminal.active} />
+            </>) : sendSlot.slot === 'responsive' ? (
               // Responsive (crewmate) mode keeps the Stop control: an empty
               // composer mid-turn is Stop, and a stop in progress keeps its
               // escalation states. Once the person types, the plain Send below
               // returns -- never the steer/queue split -- and the gateway
               // decides how that send reaches the running turn.
-              <BusySendControls stopState={stopState} killingEscaped={killingEscaped} stopWithTap={stopWithTap} isQueued={false} composerHasDraft={false} canSteer={false} steerOnly={false} fireComposer={fireComposer} disabled={disabled} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} sendOnEnter={sendOnEnter} jevAutoAvailable={false} onStop={onStop} terminalActive={terminal.active} stopDeclinedArmed={stopDeclinedArmed} />
+              <BusySendControls stop={sendSlot.stop} stopWithTap={stopWithTap} composerHasDraft={false} canSteer={false} steerOnly={false} fireComposer={fireComposer} disabled={disabled} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} sendOnEnter={sendOnEnter} jevAutoAvailable={false} stopKey={stopKey} terminalActive={terminal.active} />
             ) : !terminal.active && !typingLocked && (<>
               {/* 'primary' is a stable theming hook (button.primary) — see website/docs/theming-contract.md */}
               {/*

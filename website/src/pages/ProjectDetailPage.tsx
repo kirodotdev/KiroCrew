@@ -2,10 +2,12 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useIsMobile } from '../hooks/useIsMobile'
 import { useReducedMotion } from '../hooks/useReducedMotion';
 import { useNavigate } from 'react-router-dom';
+import { Trans } from 'react-i18next';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useAppDispatch } from '../store';
+import { useAppDispatch, useAppStore } from '../store';
 import { setPendingInput } from '../store/chatSlice';
+import { loadDrafts, mergeIntoDraft } from '../utils/chatDrafts';
 import type { CoordinatorApprovalTarget, ProjectRun, RunStatus } from '../types';
 import DagView from './aidlc/DagView';
 import PhasedView from './aidlc/PhasedView';
@@ -19,6 +21,8 @@ import { RadioChipGroup, radioChip } from '../components/RadioChipGroup';
 import Tablist from '../components/Tablist';
 import { isTerminalApprovalRefusal, noPendingApprovalError } from '../api/apiError';
 import { coordinatorTarget } from '../types/approvalTarget';
+import { useConfirm } from '../components/ConfirmDialog';
+import { useGuardedLeave, usePublishNavigationStake, useRegisterNavigationLeaveGuard } from '../components/NavigationLeaveGuard';
 
 import { i18nT } from '../i18n/t'
 type Tab = 'idea' | 'tasks';
@@ -39,6 +43,8 @@ interface Props {
   run: ProjectRun;
   onRetry?: (index: number) => void;
   onRefresh?: () => void;
+  /** Told whether task edits are typed but not saved, so the host asks before it opens another run. */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 const tabCls = (active: boolean) =>
@@ -48,7 +54,7 @@ const tabCls = (active: boolean) =>
 interface ListedGate { id: string; target: CoordinatorApprovalTarget }
 const NO_GATES: Record<number, ListedGate> = {};
 
-export default function ProjectDetailPage({ run, onRetry, onRefresh }: Props) {
+export default function ProjectDetailPage({ run, onRetry, onRefresh, onDirtyChange }: Props) {
   const [tab, setTab] = useState<Tab>('tasks');
   const [view, setView] = useState<ViewMode>('dag');
   const [selectedTask, setSelectedTask] = useState<number | null>(null);
@@ -56,6 +62,7 @@ export default function ProjectDetailPage({ run, onRetry, onRefresh }: Props) {
   const [savedOverrides, setSavedOverrides] = useState<Record<number, { title: string; description: string; depends_on: number[] }>>({});
   useEffect(() => { setPendingEdits({}); setSavedOverrides({}); setSelectedTask(null); }, [run.task_id]);
   const dispatch = useAppDispatch();
+  const store = useAppStore();
   const navigate = useNavigate();
 
   const tasks = useMemo(() => (run.task_details || []).map(t => savedOverrides[t.index] ? { ...t, ...savedOverrides[t.index] } : t), [run.task_details, savedOverrides]);
@@ -183,6 +190,34 @@ export default function ProjectDetailPage({ run, onRetry, onRefresh }: Props) {
   const editableStatuses: RunStatus[] = ['planned', 'failed', 'cancelled', 'running', 'paused'];
   const editable = editableStatuses.includes(run.status);
   const pendingEditIds = useMemo(() => new Set(Object.keys(pendingEdits)), [pendingEdits]);
+  // Typed task edits live only in this page's state until Save, so every exit
+  // that would drop them asks first: a route change through the shell's leave
+  // guard, a reload or tab close through `beforeunload`, and a run switch in the
+  // host through `onDirtyChange`.
+  const editsDirty = pendingEditIds.size > 0;
+  const { confirm, confirmDialog } = useConfirm();
+  useRegisterNavigationLeaveGuard(() => {
+    if (!editsDirty) return true;
+    void confirm({
+      title: i18nT('pages.artifactDetailPage.discard_unsaved_changes'),
+      confirmLabel: i18nT('pages.artifactDetailPage.discard_changes_button'),
+    // The open panel keeps its own copy of the draft, so it closes too: reopened,
+    // it reads the task as saved.
+    }).then(ok => { if (ok) { setPendingEdits({}); setSelectedTask(null); } });
+    return false;
+  });
+  usePublishNavigationStake(editsDirty);
+  const guardedLeave = useGuardedLeave();
+  useEffect(() => {
+    onDirtyChange?.(editsDirty);
+    return () => onDirtyChange?.(false);
+  }, [editsDirty, onDirtyChange]);
+  useEffect(() => {
+    if (!editsDirty) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [editsDirty]);
   const pendingEditIndexes = useMemo(() => new Set(Object.keys(pendingEdits).map(Number)), [pendingEdits]);
 
   const handleEdit = useCallback((index: number, updates?: { title: string; description: string; depends_on: number[] }) => {
@@ -234,6 +269,7 @@ export default function ProjectDetailPage({ run, onRetry, onRefresh }: Props) {
 
   return (
     <div className="flex flex-1 min-h-0 overflow-hidden">
+      {confirmDialog}
       {/* The panel owns the pane while narrow, so the task view steps aside.
           Hidden rather than unmounted: the view holds scroll position and the
           DAG's own layout, and rotating a phone crosses the breakpoint. */}
@@ -326,7 +362,7 @@ export default function ProjectDetailPage({ run, onRetry, onRefresh }: Props) {
           return (
             <div className="mx-4 mt-2 px-4 py-2.5 bg-[#eab308]/10 border border-[#eab308]/40 rounded-md flex items-center gap-3 text-[13px] shrink-0">
               <span className="text-[#eab308]"><AlertTriangle size={16} /></span>
-              <span className="text-[#eab308]/90 flex-1"><strong>{i18nT('pages.projectDetailPage.approval_required')}</strong> {i18nT('pages.projectDetailPage.task_is_waiting_for_your_decision', { index: t.index, title: t.title })}</span>
+              <span className="text-[#eab308]/90 flex-1"><Trans i18nKey="pages.projectDetailPage.approval_required_task_waiting" values={{ index: t.index }} components={{ strong: <strong />, title: <>{t.title}</> }} /></span>
               <button onClick={() => setSelectedTask(t.index)} className="px-3 py-1 bg-[#eab308] hover:bg-[#ca8a04] text-black text-[13px] rounded font-medium cursor-pointer border-none transition-all">{i18nT('pages.projectDetailPage.go_to_task')}</button>
             </div>
           );
@@ -339,7 +375,12 @@ export default function ProjectDetailPage({ run, onRetry, onRefresh }: Props) {
             idea ? (
               <div>
                 <div className="whitespace-pre-wrap text-[13px] text-muted bg-bg-elevated rounded-lg p-4 max-h-[500px] overflow-auto border border-border">{idea}</div>
-                <button onClick={() => { dispatch(setPendingInput(idea)); navigate('/chat?prefill=plan') }}
+                {/* The seed replaces the open chat's draft, so the idea is joined to its unsent text. */}
+                <button onClick={() => guardedLeave(() => {
+                  const slot = store.getState().chat.activeSlot
+                  dispatch(setPendingInput(slot ? mergeIntoDraft(loadDrafts()[slot], idea) : idea))
+                  navigate('/chat?prefill=plan')
+                })}
                   className="mt-3 px-4 py-1.5 text-[13px] rounded-md bg-accent text-accent-fg border-none cursor-pointer hover:bg-accent-hover transition-all">
                   {i18nT('pages.projectDetailPage.edit_in_chat')}
                 </button>

@@ -37,7 +37,7 @@ responsibility goes to its owner:
 | Module | Owns |
 |---|---|
 | `src/kiro_crew/sel_trust_root.py` | the HMAC key that signs the chain (where it lives, creation, validation, legacy migration) and the per-record MAC (`_compute_hash`, `_record_signature_matches`) |
-| `src/kiro_crew/sel_reader.py` | reading the log back: `verify_integrity`, `recent`, segment admission, the backward line reader, and the read-side segment pins (`_open_segment`, `_open_segment_dir`) |
+| `src/kiro_crew/sel_reader.py` | reading the log back: `verify_integrity`, `recent` and the window walk behind it (`_iter_window_rows`), segment admission, the backward line reader, and the read-side segment pins (`_open_segment`, `_open_segment_dir`) |
 | `src/kiro_crew/sel_chain_lock.py` | the cross-process chain lock: the per-process hold registry, the loop-side single-shot acquire, the sidecar and its pinned directory (`_pin_lock_dir`) |
 | `src/kiro_crew/sel_append.py` | chaining a batch onto the live log: the descriptor-checked append, re-anchoring after another process rotates or appends, `SelChainContention`, and chain-tip recovery (`_read_last_hash`) |
 | `src/kiro_crew/sel_rotation.py` | keeping the log bounded: size rotation into `security_events.d`, segment naming and enumeration, count retention, and the age `prune` |
@@ -258,7 +258,7 @@ Every process that writes the log can rotate and trim it, each at its own moment
 ```text
 kirocrew security events [-n LIMIT] [--since AGE_OR_TIME] [--until AGE_OR_TIME]
                          [--operation V] [--outcome V] [--source V] [--caller V]
-                         [--format text|jsonl|csv] [--out FILE]
+                         [--format text|jsonl|csv] [--out FILE] [--by-type]
 kirocrew security verify
 ```
 
@@ -277,6 +277,21 @@ log's own `recent` answers as before.
 stdout, or with `--out FILE` to a new owner-only file; an existing `FILE` or
 `FILE.manifest.json` is an error and nothing is written. The manifest holds the filters,
 window, row count, first and last timestamp and `entry_hash`, `scan_capped`, `sha256`. CSV cells that start with `=`, `+`, `-`, `@`, a tab or a CR get a leading `'`.
+
+`--by-type` prints, instead of the events, one line per `event_type` (as text, through
+`safe_terminal_line`) with its count and stored bytes, most bytes first, then the total
+for the counted rows (not the size of the log files) and the timestamps of the oldest
+and newest row counted, with the window when one was given. It honours the window and
+the field filters and reads every row in that window from the live log and the admitted
+closed segments through the same window walk `recent` uses
+(`sel_reader._iter_window_rows`, counted by `sel_filter.count_by_type`): no rows are
+held, so `CLI_SCAN_LIMIT` does not apply and memory grows only with the number of types.
+Bytes are each counted row's stored line length, its line ending included (CRLF, two
+bytes, on Windows). `-n`, a `--format` other than `text` and `--out` do not apply to
+it: each one typed prints a `warning:` line on stderr and is ignored. It writes
+nothing. A rotation that lands during the walk can
+count the segment it just closed twice (at most one segment); the oldest and newest
+timestamps show the span that was counted.
 
 ## Thread Safety
 
@@ -374,6 +389,10 @@ reader takes. So a loop-side caller that finds the flock held and the registry
 empty is facing another process, never a thread of its own. Off the loop that
 step is retried with POSIX `file_lock`'s backoff, ceiling and refusal text, and
 the sleep happens outside the mutex, never across it (`_wait_for_chain_hold`).
+The last caller out unlocks, closes the hold's descriptor and deletes its record,
+and the delete runs in a `finally` (`_chain_hold_release`): a record that outlived
+its descriptor would be joined by the next writer, whose release would close the
+same number again under whatever file now owns it.
 
 On the event-loop thread neither potentially-slow step may wait:
 

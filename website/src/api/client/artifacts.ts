@@ -133,6 +133,13 @@ export function createArtifactsEndpoints({ get, post, del, patch, j, jfetch: fet
         Promise<{ outcome: 'kept' | 'saved' | 'deleted' }>,
     updateArtifact: (slug: string, body: { content?: string; name?: string; kind?: string; description?: string; tags?: string[]; actor?: 'user' | 'agent'; event_type?: 'edited' | 'iterated' | 'reverted'; from_version?: number; snapshot?: boolean; expected_token?: string }) =>
       patch(`/api/artifacts/${encodeURIComponent(slug)}`, body).then(j),
+    /** Store one picture for a canvas; the answer's `file` is the path its document names it by. */
+    uploadCanvasImage: (slug: string, file: Blob) =>
+      fetch(`/api/artifacts/${encodeURIComponent(slug)}/assets`, {
+        method: 'POST',
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        body: file,
+      }).then(j) as Promise<{ name: string; file: string; mime: string; width: number | null; height: number | null }>,
     deleteArtifact: (slug: string) => del(`/api/artifacts/${encodeURIComponent(slug)}`).then(j),
     // Artifact library folders
     artifactFolders: () => get('/api/artifact-folders').then(j),

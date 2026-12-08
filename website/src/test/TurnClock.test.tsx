@@ -20,9 +20,12 @@ const T0_SECS = 1_800_000_000
 const slot = (over: Partial<ChatSlot>): ChatSlot =>
   ({ key: 'slot-1', messages: 1, running: true, run_started_ts: T0_SECS, ...over }) as ChatSlot
 
+function storeWith(slots: ChatSlot[]) {
+  return configureStore({ reducer: { dashboard: dashboardReducer }, preloadedState: { dashboard: { slots } } as never })
+}
+
 function renderWith(ui: React.ReactElement, slots: ChatSlot[]) {
-  const store = configureStore({ reducer: { dashboard: dashboardReducer }, preloadedState: { dashboard: { slots } } as never })
-  return render(<Provider store={store}>{ui}</Provider>)
+  return render(<Provider store={storeWith(slots)}>{ui}</Provider>)
 }
 
 function advance(secs: number) {
@@ -54,11 +57,39 @@ describe('TurnClock', () => {
     localStorage.clear()
   })
 
+  it('shows no clock while the turn still waits in fair admission', () => {
+    renderWith(<TurnClock slot="slot-1" />, [slot({ admission_queued: true })])
+    expect(screen.queryByTestId('turn-clock')).toBeNull()
+  })
+
   it("counts on the gateway's clock, so a browser running behind it shows no skew", () => {
-    // The gateway's clock is 30 s ahead of this browser's: the run began 30 s ago.
-    noteServerNow(T0_SECS + 30)
+    // The gateway's clock is 90 s ahead of this browser's: the run began 90 s ago.
+    noteServerNow(T0_SECS + 90)
     renderWith(<TurnClock slot="slot-1" />, [slot({})])
-    expect(screen.getByTestId('turn-clock').textContent).toBe('Running for 30s')
+    expect(screen.getByTestId('turn-clock').textContent).toBe('Running for 1m 30s')
+  })
+
+  it.each([
+    ['off', null],
+    ['on', '1'],
+  ])('shows no clock on a short turn, then shows it past the threshold, with the toast %s', (_label, notify) => {
+    if (notify) localStorage.setItem(CHAT_COMPLETE_NOTIFY_KEY, notify)
+    renderWith(<TurnClock slot="slot-1" />, [slot({})])
+    expect(screen.queryByTestId('turn-clock')).toBeNull()
+    advance(CHAT_COMPLETE_OFFER_MIN_SECONDS - 1)
+    expect(screen.queryByTestId('turn-clock')).toBeNull()
+    advance(1)
+    expect(screen.getByTestId('turn-clock').textContent).toBe('Running for 1m 0s')
+    expect(screen.queryByTestId('turn-clock-notify') !== null).toBe(notify === null)
+  })
+
+  it("hides the clock again when a person's message restamps the run", () => {
+    const { rerender } = renderWith(<TurnClock slot="slot-1" />, [slot({ run_started_ts: T0_SECS - 120 })])
+    expect(screen.getByTestId('turn-clock')).toBeTruthy()
+    rerender(<Provider store={storeWith([slot({})])}><TurnClock slot="slot-1" /></Provider>)
+    expect(screen.queryByTestId('turn-clock')).toBeNull()
+    advance(CHAT_COMPLETE_OFFER_MIN_SECONDS)
+    expect(screen.getByTestId('turn-clock').textContent).toBe('Running for 1m 0s')
   })
 
   it('hides the offer when another window of this browser dismisses it', () => {
@@ -71,9 +102,10 @@ describe('TurnClock', () => {
 
   it('counts the running turn up from the gateway stamp, every second', () => {
     renderWith(<TurnClock slot="slot-1" />, [slot({})])
-    expect(screen.getByTestId('turn-clock').textContent).toBe('Running for 0s')
     advance(65)
     expect(screen.getByTestId('turn-clock').textContent).toBe('Running for 1m 5s')
+    advance(1)
+    expect(screen.getByTestId('turn-clock').textContent).toBe('Running for 1m 6s')
   })
 
   it('reads a stamp from before this view opened, as a reload would', () => {
@@ -119,7 +151,7 @@ describe('TurnClock', () => {
     localStorage.setItem(CHAT_COMPLETE_MIN_SECONDS_KEY, '300')
     renderWith(<TurnClock slot="slot-1" />, [slot({})])
     advance(CHAT_COMPLETE_OFFER_MIN_SECONDS)
-    expect(screen.queryByTestId('turn-clock-notify')).toBeNull()
+    expect(screen.queryByTestId('turn-clock')).toBeNull()
     advance(300 - CHAT_COMPLETE_OFFER_MIN_SECONDS)
     expect(screen.getByTestId('turn-clock-notify')).toBeTruthy()
   })
@@ -139,6 +171,7 @@ describe('TurnClock', () => {
     localStorage.setItem(CHAT_COMPLETE_NOTIFY_KEY, '1')
     renderWith(<TurnClock slot="slot-1" />, [slot({ run_started_ts: T0_SECS - 120 })])
     expect(screen.queryByTestId('turn-clock-notify')).toBeNull()
+    expect(screen.getByTestId('turn-clock').textContent).toBe('Running for 2m 0s')
   })
 
   it('hides the offer in a standalone dashboard where notifications are denied', () => {

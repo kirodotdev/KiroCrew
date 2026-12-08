@@ -37,8 +37,7 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.file_changes import (
         _failed_write_entries,
-        _forget_entries,
-        _settle_failed_write,
+        _settle_unwritten,
     )
     from kiro_crew.dashboard.chat_turn.native_cards import (
         _append_native_output,
@@ -225,16 +224,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         # arrive, instead of reading the silence as a stall.
         if turn._undelivered_watch is not None:
             await turn._undelivered_watch.on_result(event)
-        _digest_backed = [
-            held
-            for held in _not_written
-            if held.get("pre_call_digest") or held.get("before_missing")
-        ]
-        if _digest_backed:
-            _same, _changed = await asyncio.to_thread(_settle_failed_write, _digest_backed)
-            _forget_entries(slot, _same)
-            for _held in _changed:
-                _held.pop("unverified_write", None)
+        await _settle_unwritten(slot, _not_written)
     # MCP Apps (flag-independent on this side): if gatewayd spooled a
     # UI payload it injected an opaque marker into the result text.
     # Load it, push an mcp_app_render event to this slot, and strip
@@ -1091,3 +1081,107 @@ async def _on_child_tool_finished(turn: _ChatTurn, event) -> None:
         )
     except Exception:
         logger.debug("PostToolUse hook error on a sub-agent call", exc_info=True)
+
+
+async def _render_subagent_app(turn: _ChatTurn, event) -> None:
+    """Draw the MCP App a KAS sub-agent's finished call has as a row of the parent chat, once.
+
+    A sub-agent's calls reach the turn only as activity on its card
+    (``native_cards._on_subagent_activity``), never as tool rows, so its app has
+    no row to mount on. It gets a tool row of its own, appended when the call
+    finishes, so among the turn's steps above the reply, and labelled with the
+    sub-agent's name. The record is either path's, by the rule a call of the
+    turn's own follows: gatewayd's marker in the result when the call went through
+    a gateway stub, else the ``_meta.kiro.mcpApp`` the engine names, copied onto
+    the activity by ``acp.kas_child_finished`` (``mcp_apps_kas.spool_kas_app``). The
+    engine runs the sub-agent in its parent's session and keeps the call there, so
+    a KAS record names the parent's session and the child's call id, and the view's
+    calls and asks reach the child's server through it. A call with no app, a
+    stubbed call with no marker, a view that cannot be read and a marker naming
+    no record bound to this chat get no row: the output is already on the card.
+    """
+    from kiro_crew.agent_sdk.kas_child_finished import is_finished_child_call
+    from kiro_crew.tool_row_prefix import tool_row
+
+    if not is_finished_child_call(event, turn.client):
+        return
+    sid = event.sub_session_id or ""
+    info = turn._native_tracker.get(sid)
+    if not isinstance(info, dict) or not info.get("engine"):
+        return
+    output, _ = redact_exfiltration_urls(_redact_tool_field(event.tool_output or ""))
+    output, _ = redact_credentials(output)
+    marker = mcp_apps_render.find_marker(output)
+    if getattr(event, "mcp_app", None) is None and marker is None:
+        return
+    tcid = event.tool_call_id or ""
+    # The test `_on_tool_result` makes before it claims a row for an app: the
+    # redacted id must still name one call this turn.
+    key = _tcid_identity_key(tcid)
+    if not (
+        tcid
+        and key
+        and key in turn._tcid_first_source
+        and key not in turn._tcid_collapsed
+        and _first_native_result(turn._native_result_seen, f"app\x00{sid}\x00{tcid}")
+    ):
+        return
+    slot = turn.slot
+    state = turn.state
+    spool_id = (
+        await mcp_apps_kas.spool_kas_app(
+            turn.client,
+            mcp_app=event.mcp_app,
+            tool_input=event.mcp_app_input,
+            text=output,
+            tool_call_id=tcid,
+            producing_session_key=effective_session_key(slot),
+            agent=str(getattr(slot, "agent", "") or ""),
+        )
+        if event.mcp_app is not None
+        else None
+    )
+    if spool_id is None and (
+        marker is None
+        # A marker-shaped string naming no record bound to this chat (a fetched
+        # page can carry one) renders nothing, so it draws no row either.
+        or await asyncio.to_thread(mcp_apps_render._load_bound, marker, effective_session_key(slot))
+        is None
+    ):
+        return
+    agent = _redact_tool_field(str(info.get("agent") or ""), limit=256) or "Sub-agent"
+    title = _redact_tool_field(event.title or "", limit=512) or "MCP App"
+    meta: dict[str, Any] = {"tool_call_id": tcid, "sub_agent": agent, "done": True}
+    if event.mcp_server_name:
+        meta["mcp_server"] = _redact_tool_field(event.mcp_server_name, limit=256)
+    if event.tool_name:
+        meta["tool_name"] = _redact_tool_field(event.tool_name, limit=256)
+    row = slot.append("tool", tool_row("call", f"{agent} · {title}"), "msg msg-tool", meta=meta)
+    render = await mcp_apps_render.handle_tool_result(
+        state,
+        slot_key=slot.key,
+        tool_call_id=tcid,
+        text=output,
+        spool_id=spool_id,
+        producing_session_key=effective_session_key(slot),
+        row_ts=[str(row.get("ts") or "")],
+        row_ids=[str((row.get("meta") or {}).get("mid") or "")],
+        persist_rows=lambda: _persist_tool_result_rows(state, slot),
+        sub_agent=agent,
+    )
+    flags: dict[str, Any] = {"output": render.text}
+    if render.app_on_row:
+        # Both flags in one update, as `_on_tool_result` writes its row's: a flush
+        # snapshot never holds one without the other.
+        flags.update({"mcp_app": True, "mcp_app_lead": True})
+    else:
+        # shortcut: a record whose render this row does not get (a claim another
+        # call spent, as for a marker the sub-agent read back, or a claim error)
+        # keeps this row, holding only the card's output; remove it once the
+        # transcript has a row-removal frame.
+        logger.info("mcp-apps: a sub-agent's app was not rendered for %s", tcid[:64])
+    row.setdefault("meta", {}).update(flags)
+    slot._dirty = True
+    ts = str(row.get("ts") or "")
+    if ts:
+        state.broadcast_ws("chat_message_update", {"slot": slot.key, "ts": ts, "meta": flags})

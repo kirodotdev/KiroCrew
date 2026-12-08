@@ -5,12 +5,12 @@
  * same cache entries.
  */
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { useEffect } from 'react'
+import { useEffect, useMemo } from 'react'
 import { api } from '../../api/client'
 import { failedWithNoData } from '../../api/queryState'
 import { noteSendRevision } from '../../api/sendRace'
 import type { SendState } from '../../api/sharedCrew'
-import { effectiveMode, showsTeamAttribution } from '../../api/sharedCrewMode'
+import { effectiveMode, showsTeamAttribution, viewerIdsFor } from '../../api/sharedCrewMode'
 import { ALL_UNAVAILABLE, capabilityUsable, sharedAccessConfigured, sharedCrewPreviewOn, someoneJoined } from '../../api/sharedCrewUi'
 import { timedPoll } from '../../lib/pollRule'
 import { latestSendState, PEOPLE_POLL_ID, sharedCrewKeys } from './sharedCrewSocket'
@@ -31,6 +31,15 @@ export function useSharedCrewCapabilities({ fetchOnMount = true }: { fetchOnMoun
 /** Who this tab is, as the server derived it; `null` when it reports no one. */
 export function useSharedCrewViewer(enabled = true) {
   return useQuery({ queryKey: sharedCrewKeys.viewer, queryFn: () => api.sharedCrewViewer(), enabled, staleTime: 60_000, retry: false })
+}
+
+/** Every principal id that names the verified viewer (`viewerIdsFor`), for a
+ *  "this is you" check. The mode is read from the cache the attribution gate
+ *  fills, never fetched here. Empty while the viewer is unknown. */
+export function useViewerIds(enabled = true): readonly string[] {
+  const viewer = useSharedCrewViewer(enabled).data
+  const mode = useSharedCrewMode(false).data
+  return useMemo(() => viewerIdsFor(viewer, mode), [viewer, mode])
 }
 
 /** This Crew's People/setup mode. A missing or failing route is a query error,

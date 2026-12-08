@@ -21,6 +21,7 @@ from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import load_skill_script
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parent.parent
 PREPARE_PR = ROOT / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
@@ -83,6 +84,7 @@ def _git(repo: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         env=_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return out.stdout.strip()
 
@@ -460,6 +462,7 @@ def test_the_inherited_hooks_path_would_have_run_without_the_pins(tmp_path: Path
         env=env,
         check=True,
         capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     if not marker.exists():
         pytest.skip("this git or shell does not run post-checkout hooks here")
@@ -541,6 +544,7 @@ def test_frontend_only_means_every_production_path_is_under_website() -> None:
     only = prove.is_frontend_only
     assert only(["website/src/a.ts", "website/src/a.test.ts"])
     assert only(["website/src/a.test.ts", "website/package.json", "docs/x.md"])
+    assert only(["website/src/a.test.ts", "temp-screenshots/after.png"])
     assert only(["website/src/a.test.ts"])
     assert not only(["src/kiro_crew/x.py", "website/src/a.test.ts"])
     assert not only(["website/src/a.ts", "website/src/a.test.ts", "scripts/build.sh"])

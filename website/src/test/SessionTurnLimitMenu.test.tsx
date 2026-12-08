@@ -15,6 +15,7 @@
  */
 import * as React from 'react'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { captureMockDefaults } from './mockDefaults'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Provider } from 'react-redux'
@@ -59,6 +60,11 @@ async function openPicker(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByTestId('error-card-session-turn-limit'))
   return screen.findByRole('menu')
 }
+
+// Each test starts from these mocks' own answers: a cleared mock keeps the answer
+// an earlier test set, and the next test would read it.
+const restoreApiDefaults = captureMockDefaults(mocks)
+beforeEach(restoreApiDefaults)
 
 describe('turn limit formatting', () => {
   it('renders a limit as hours and minutes', () => {

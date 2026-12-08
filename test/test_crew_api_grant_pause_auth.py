@@ -1,0 +1,210 @@
+"""Token auth on a paused grant's credential: ``403 grant_paused`` on every app route.
+
+The check is the last step of ``crew_api_auth.judge_app_credential``: a credential the
+route would let in is refused when its grant is paused, except on
+``PAUSED_SERVED_ROUTES``. These tests walk ``APP_SERVED_ROUTES``, so a route that joins
+it is covered without a new test, and pin the order of the checks before it.
+"""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+from test_crew_api_app_credential import (
+    CLIENT,
+    ISSUER,
+    _answer,
+    _assert_401,
+    _assert_refused,
+    _bearer,
+    _error,
+    _grant,
+    _send,
+)
+from test_crew_api_app_credential import audit as _audit_fixture
+from test_crew_api_app_credential import clear_nonces as _clear_nonces_fixture
+from test_crew_api_app_credential import clock as _clock_fixture
+from test_crew_api_app_credential import store as _store_fixture
+
+from kiro_crew.dashboard import crew_api_auth
+from kiro_crew.dashboard import local_authorization as la
+
+audit = _audit_fixture
+clear_nonces = _clear_nonces_fixture
+clock = _clock_fixture
+store = _store_fixture
+
+ALL_SCOPES = " ".join(scope for scope in la.SCOPES if scope != la.BOTS_CHAT)
+OWNER = "U_HOST_OWNER"
+
+
+def _concrete(pattern: str, filler: str = "0123456789abcdef") -> str:
+    """*pattern* with each ``{name}`` replaced by an id-shaped placeholder."""
+    return re.sub(r"\{[^}]+\}", lambda m: f"x_{filler}", pattern)
+
+
+def _pause(store: la.LocalAuthorization, grant_id: str) -> None:
+    assert store.update(grant_id, pause=True, bots=None, caller=OWNER) is not None
+
+
+def test_the_routes_a_paused_grant_still_reaches_are_app_routes():
+    assert crew_api_auth.PAUSED_SERVED_ROUTES <= crew_api_auth.APP_SERVED_ROUTES
+    assert crew_api_auth.PAUSED_SERVED_ROUTES == frozenset({("GET", "/v1/crew/grant")})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "pattern"), sorted(crew_api_auth.APP_SERVED_ROUTES))
+async def test_every_app_route_answers_grant_paused_while_paused_and_serves_after_resume(
+    store, clock, audit, method, pattern
+) -> None:
+    tokens = _grant(store, clock, scope=ALL_SCOPES)
+    headers = _bearer(tokens["access_token"])
+    path = _concrete(pattern)
+
+    # The route lets this credential in while the grant is active, so the pause is
+    # what refuses it below.
+    resp, _, ran = await _send(path=path, method=method, headers=headers)
+    assert (resp.status, ran) == (200, True)
+
+    _pause(store, tokens["grant_id"])
+    audit.reset_mock()
+    resp, _, ran = await _send(path=path, method=method, headers=headers)
+    if (method, pattern) in crew_api_auth.PAUSED_SERVED_ROUTES:
+        assert (resp.status, ran) == (200, True)
+    else:
+        assert ran is False
+        assert resp.status == 403
+        error = _error(resp)
+        assert (error["type"], error["code"]) == ("permission_error", "grant_paused")
+        # Signing in again cures no pause.
+        assert "X-Auth-Required" not in resp.headers
+        assert "WWW-Authenticate" not in resp.headers
+        row = audit.log_api_access.call_args.kwargs
+        assert (row["caller"], row["outcome"], row["error"]) == (
+            f"app:{tokens['grant_id']}",
+            "denied",
+            "grant_paused",
+        )
+
+    assert store.resume(tokens["grant_id"], caller=OWNER) is not None
+    resp, _, ran = await _send(path=path, method=method, headers=headers)
+    assert (resp.status, ran) == (200, True)
+
+
+@pytest.mark.asyncio
+async def test_grant_paused_is_the_same_answer_whichever_resource_is_named(
+    store, clock, audit
+) -> None:
+    """The refusal comes before any handler reads the path, so it says nothing about
+    whether the named thing exists or whose it is."""
+    tokens = _grant(store, clock, scope=ALL_SCOPES)
+    _pause(store, tokens["grant_id"])
+    sent = {**_bearer(tokens["access_token"]), "X-Request-Id": "req_same0001"}
+    answers = []
+    for filler in ("0123456789abcdef", "fedcba9876543210"):
+        path = _concrete("/v1/crew/artifacts/{artifact_id}", filler)
+        resp, _, ran = await _send(path=path, headers=sent)
+        assert ran is False
+        answers.append(_answer(resp))
+    assert answers[0] == answers[1]
+    assert answers[0][0] == 403
+
+
+@pytest.mark.asyncio
+async def test_a_paused_grant_on_an_owner_route_is_owner_only(store, clock, audit) -> None:
+    tokens = _grant(store, clock, scope=ALL_SCOPES)
+    _pause(store, tokens["grant_id"])
+    for method, path in (
+        ("GET", "/v1/crew/owner/grants"),
+        ("POST", "/v1/crew/owner/grants/x_0123456789abcdef/resume"),
+        ("PATCH", "/v1/crew/owner/grants/x_0123456789abcdef"),
+        # A Public route that serves no app credential.
+        ("GET", "/v1/crew/approvals"),
+    ):
+        resp, _, ran = await _send(
+            path=path, method=method, headers=_bearer(tokens["access_token"])
+        )
+        assert (resp.status, ran) == (403, False)
+        assert _error(resp)["code"] == "owner_only"
+
+
+@pytest.mark.asyncio
+async def test_a_paused_grant_without_the_scope_is_insufficient_scope(store, clock) -> None:
+    tokens = _grant(store, clock, scope="conversations:read")
+    _pause(store, tokens["grant_id"])
+    resp, _, ran = await _send(path="/v1/crew/artifacts", headers=_bearer(tokens["access_token"]))
+    assert (resp.status, ran) == (403, False)
+    assert _error(resp)["code"] == "insufficient_scope"
+
+
+@pytest.mark.asyncio
+async def test_a_forged_token_is_401_and_never_grant_paused(store, clock) -> None:
+    tokens = _grant(store, clock)
+    _pause(store, tokens["grant_id"])
+    valid = tokens["access_token"]
+    forged = valid[:-2] + ("AA" if valid[-2:] != "AA" else "BB")
+    resp, _, ran = await _send(path="/v1/models", headers=_bearer(forged))
+    _assert_401(resp, ran)
+
+
+@pytest.mark.asyncio
+async def test_an_expired_token_of_a_paused_grant_is_401_invalid_token(store, clock) -> None:
+    tokens = _grant(store, clock)
+    _pause(store, tokens["grant_id"])
+    clock.now += la.ACCESS_TTL_SECS + 1
+    resp, _, ran = await _send(path="/v1/models", headers=_bearer(tokens["access_token"]))
+    _assert_refused(resp, ran, "invalid_token", "The access token has expired.")
+
+
+@pytest.mark.asyncio
+async def test_a_paused_grant_revoked_afterwards_is_401_token_revoked(store, clock) -> None:
+    tokens = _grant(store, clock)
+    _pause(store, tokens["grant_id"])
+    assert store.revoke_grant(tokens["grant_id"], caller=OWNER) is True
+    resp, _, ran = await _send(path="/v1/models", headers=_bearer(tokens["access_token"]))
+    _assert_refused(resp, ran, "token_revoked", "The grant was revoked.")
+
+
+@pytest.mark.asyncio
+async def test_a_forwarded_paused_token_is_answered_exactly_as_a_forged_one(
+    store, clock, audit
+) -> None:
+    tokens = _grant(store, clock)
+    _pause(store, tokens["grant_id"])
+    valid = tokens["access_token"]
+    forged = valid[:-2] + ("AA" if valid[-2:] != "AA" else "BB")
+    sent = {"X-Forwarded-For": "203.0.113.7", "X-Request-Id": "req_same0001"}
+    answers = []
+    for token in (valid, forged):
+        resp, _, ran = await _send(path="/v1/models", headers={**_bearer(token), **sent})
+        _assert_401(resp, ran)
+        answers.append(_answer(resp))
+    assert answers[0] == answers[1]
+    assert audit.log_api_access.call_args.kwargs["error"] == "not-direct-local"
+
+
+@pytest.mark.asyncio
+async def test_a_refreshed_token_of_a_paused_grant_is_grant_paused_too(store, clock) -> None:
+    tokens = _grant(store, clock)
+    _pause(store, tokens["grant_id"])
+    fresh = store.refresh(CLIENT, tokens["refresh_token"], "", ISSUER)
+    resp, _, ran = await _send(path="/v1/models", headers=_bearer(fresh["access_token"]))
+    assert (resp.status, ran) == (403, False)
+    assert _error(resp)["code"] == "grant_paused"
+    # Resumed, the same token and the refresh token it came with work: no new consent.
+    assert store.resume(tokens["grant_id"], caller=OWNER) is not None
+    resp, _, ran = await _send(path="/v1/models", headers=_bearer(fresh["access_token"]))
+    assert (resp.status, ran) == (200, True)
+    again = store.refresh(CLIENT, fresh["refresh_token"], "", ISSUER)
+    resp, _, ran = await _send(path="/v1/models", headers=_bearer(again["access_token"]))
+    assert (resp.status, ran) == (200, True)
+
+
+@pytest.mark.asyncio
+async def test_a_paused_app_gives_up_its_grant_and_is_then_token_revoked(store, clock) -> None:
+    tokens = _grant(store, clock)
+    _pause(store, tokens["grant_id"])
+    assert store.revoke_token(tokens["access_token"]) is True
+    resp, _, ran = await _send(path="/v1/models", headers=_bearer(tokens["access_token"]))
+    _assert_refused(resp, ran, "token_revoked", "The grant was revoked.")

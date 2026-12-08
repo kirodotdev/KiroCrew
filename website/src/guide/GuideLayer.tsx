@@ -40,6 +40,7 @@ import { alreadyAt, findUiLocation, itemIsNamed, pickAlternatives, pickItems, pi
 import { useGuide, useViewedSlot, type GuideView } from './GuideContext'
 import { guidePageLabel } from './guidePageLabel'
 import { finishedKeyFor } from './GuideOfferCard'
+import { isGuideLinkSlot } from './guideLinkHref'
 import { clearFrozenPicks, factVerdict, freezePick, isGuideTargetVisible, offStepRoute, pickMade, resolveGuideTarget, resolveStepTarget, useGuideStepTracker, type GuideRect } from './useGuideStepTracker'
 import { GUIDE_PREDICATE_TEXT_KEYS, GUIDE_PREDICATE_TICK_MS, GUIDE_SELECTION_TEXT_KEYS, isRuntimePredicate, selectedName, useUnmetPredicates } from './guidePredicates'
 import GuideMateNote from './GuideMateNote'
@@ -749,14 +750,15 @@ const toMember = (name: string): GuideReturn => ({ kind: 'chat', to: `/members?m
  * slots: when the roster has no row bound to the slot (it failed to load, or
  * the binding moved on), the crewmate is read from the slot key itself.
  * Otherwise `null` while the roster is still unknown, so the way back never
- * changes under the user's pointer.
+ * changes under the user's pointer. A link guide (`guide-link:<tab>`) was
+ * opened from no chat, so it has no way back.
  */
 export function guideReturnFor(
   slotKey: string,
   rows: readonly MemberRosterRow[] | undefined,
   rosterFailed: boolean,
 ): GuideReturn | null {
-  if (!slotKey) return null
+  if (!slotKey || isGuideLinkSlot(slotKey)) return null
   const bound = rows?.find(r => !!r.slot_key && r.slot_key === slotKey)
   if (bound) return toMember(bound.name)
   const slug = memberSlugOfSlot(slotKey)

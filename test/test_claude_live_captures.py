@@ -1,7 +1,7 @@
 """claude memberships read off live captures rather than off construction.
 
 Each test reads one committed capture in ``test/fixtures/acp_frames/claude/`` (taken
-on claude-agent-acp 0.107.0) and pins the membership that capture is the evidence for.
+on claude-agent-acp 0.113.0) and pins the membership that capture is the evidence for.
 The replay snapshot beside each capture pins the event shape; these pin the facts the
 membership comments in ``agent_sdk/backends_turns.py``, ``backends_mcp.py`` and
 ``backends_members.py`` quote.
@@ -90,7 +90,7 @@ def test_claude_mounts_a_crew_shaped_stdio_element_end_to_end() -> None:
     """An ``_acp_server_entry``-shaped element is mounted and its tool is reachable."""
     _round_trip(
         "mcp-stdio-mount-live.jsonl",
-        "mcp__crew-probe__crew_probe_echo",
+        "crew-probe: crew_probe_echo",
         "crew-member-mount-proved",
     )
     assert CLAUDE in sdk_backends.ACP_BACKENDS_SESSION_MCP_ARRAY
@@ -100,7 +100,7 @@ def test_claude_consumes_a_saved_spec_projection_end_to_end() -> None:
     """The server the mirror projected out of a saved spec reaches the live session."""
     _round_trip(
         "saved-spec-projection-live.jsonl",
-        "mcp__spec-probe__spec_probe_echo",
+        "spec-probe: spec_probe_echo",
         "saved-spec-projection-consumed",
     )
     assert CLAUDE in sdk_backends.ACP_BACKENDS_MEMBER_CAPABILITIES

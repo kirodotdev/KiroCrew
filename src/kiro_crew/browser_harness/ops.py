@@ -246,11 +246,6 @@ class OpContext:
     #: The app's approved ``browserSites`` when the session is an app's own, so an
     #: app browser recipe judges them again inside its click call; empty otherwise.
     sites: tuple[str, ...] = ()
-    #: The request-stage gate for one navigation (``browser_harness.nav_guard``):
-    #: called at the op, it returns a :class:`NavigationGuard` for the caller's tab,
-    #: or ``None`` where no relay is wired (tests): then only the post-commit check
-    #: applies.
-    nav_guard: Callable[[], Any] = lambda: None
     screenshot_dir: Path = field(default_factory=lambda: Path(os.getcwd()))
     sleep: _SleepFn = _no_sleep
     now: Callable[[], float] = time.monotonic
@@ -282,10 +277,16 @@ class OpContext:
     #: a leaf no sandboxed agent can read or write (the hidden IPC leaf). ``None``
     #: refuses ``upload`` (``not_available``).
     upload_dir: Path | None = None
-    #: The host whose act site grant lets ``upload`` run with no card (``""``: on
-    #: the card). Such an upload sends nothing under the strict sandbox's hidden
-    #: folders and re-reads the tab's host right before the files go.
+    #: The host an ``upload`` is held to (``""``: none): the one whose act site grant
+    #: lets it run with no card, or the one the person trusted on its card. The op
+    #: re-reads the tab's host against it right before the files go.
     upload_grant_host: str = ""
+    #: Whether this ``upload`` runs with no card for any reason (an act site grant,
+    #: or a chat that trusts all tools or that YOLO reaches): it then sends nothing
+    #: under the strict sandbox's hidden folders and answers ``needs_card`` instead.
+    #: The one flag the op reads for that; ``upload_grant_host`` only names the host
+    #: to re-check.
+    upload_strict: bool = False
     #: The files an ``upload`` card expanded its entries to and the person allowed
     #: (``upload.preview``'s groups and skip count), or ``None``. When set, the op
     #: sends exactly these and never expands the entries again, so a file added to a
@@ -721,14 +722,10 @@ async def navigate_to(ctx: OpContext, url: str, *, label: str) -> dict[str, Any]
     except Exception:  # noqa: BLE001 - an unstampable old page still navigates
         logger.debug("navigate: could not stamp the old document", exc_info=True)
     start_href = await _href_now(ctx)
-
-    async def _go() -> dict[str, Any]:
-        started = await ctx.helper("goto", url=url)
-        if isinstance(started, dict) and started.get("errorText"):
-            return refusal("nav_error", str(started["errorText"]))
-        return await _wait_for_commit(ctx, token, url, start_href)
-
-    committed = await _guarded_move(ctx, _go)
+    started = await ctx.helper("goto", url=url)
+    if isinstance(started, dict) and started.get("errorText"):
+        return refusal("nav_error", str(started["errorText"]))
+    committed = await _wait_for_commit(ctx, token, url, start_href)
     if not committed["ok"]:
         return committed
     refused = await _refuse_committed_url(ctx, committed["url"])
@@ -738,19 +735,7 @@ async def navigate_to(ctx: OpContext, url: str, *, label: str) -> dict[str, Any]
     return {"ok": True, "url": committed["url"], "title": committed.get("title", "")}
 
 
-async def _guarded_move(
-    ctx: OpContext, move: Callable[[], Awaitable[dict[str, Any]]]
-) -> dict[str, Any]:
-    """:func:`~kiro_crew.browser_harness.nav_guard.guarded_move`, imported at the call so
-    loading this module (the MCP listing does) does not load the guard."""
-    from kiro_crew.browser_harness.nav_guard import guarded_move
-
-    return await guarded_move(ctx, move)
-
-
-async def _refuse_committed_url(
-    ctx: OpContext, url: str, *, before_send: bool = False
-) -> dict[str, Any] | None:
+async def _refuse_committed_url(ctx: OpContext, url: str) -> dict[str, Any] | None:
     """The gate, one hop past the request: judge where the navigation LANDED.
 
     The shim judged the URL the agent asked for; a public page that redirects to a
@@ -764,12 +749,11 @@ async def _refuse_committed_url(
         await ctx.helper("goto", url="about:blank")
     except Exception:  # noqa: BLE001 - the refusal stands even if the blank page fails
         logger.debug("navigate: could not leave the refused page", exc_info=True)
-    sent = "; the request was not sent" if before_send else ""
     return refusal(
         "redirect_refused",
         f"the page redirected to {url[:120]}, which is not a public http(s) URL other "
         "than this dashboard or a loopback origin the user listed (or, for an app's own "
-        f"session, not one of the pages the app may browse){sent}; the tab was moved to "
+        "session, not one of the pages the app may browse); the tab was moved to "
         "about:blank",
     )
 
@@ -791,14 +775,10 @@ async def _back(ctx: OpContext, _args: dict[str, Any]) -> dict[str, Any]:
     token = _stamp_token(ctx)
     await _page(ctx, "stamp", token)
     start_href = await _href_now(ctx)
-
-    async def _go() -> dict[str, Any]:
-        went = await _page(ctx, "back")
-        if not isinstance(went, dict) or not went.get("ok"):
-            return refusal("no_history", "no previous page in history")
-        return await _wait_for_commit(ctx, token, None, start_href)
-
-    committed = await _guarded_move(ctx, _go)
+    went = await _page(ctx, "back")
+    if not isinstance(went, dict) or not went.get("ok"):
+        return refusal("no_history", "no previous page in history")
+    committed = await _wait_for_commit(ctx, token, None, start_href)
     if not committed["ok"]:
         return committed
     refused = await _refuse_committed_url(ctx, committed["url"])

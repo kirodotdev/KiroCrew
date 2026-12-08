@@ -132,6 +132,29 @@ describe('SessionTabStrip rendering', () => {
     expect(screen.getByTestId('session-tab-status-unread')).toBeTruthy()
   })
 
+  it('identifies an owed action with its glyph, not a colour-only dot', () => {
+    // A question and an approval both need the person, and a single coloured dot
+    // tells them apart only by two shades. Each gets the same glyph the session
+    // list draws; a running tab keeps its dot.
+    const slots = [
+      { key: 'chat-1', pending_approval: true },
+      { key: 'chat-2', needs_input: true },
+      { key: 'chat-3', running: true },
+    ] as unknown as Slots
+    renderStrip({ tabs: ['chat-1', 'chat-2', 'chat-3'], slots })
+    const approval = screen.getByTestId('session-tab-status-permission')
+    const question = screen.getByTestId('session-tab-status-question')
+    const running = screen.getByTestId('session-tab-status-running')
+    // Owed-action tabs draw an SVG glyph and no dot.
+    expect(approval.querySelector('svg')).toBeTruthy()
+    expect(approval.querySelector('span.rounded-full')).toBeNull()
+    expect(question.querySelector('svg')).toBeTruthy()
+    expect(question.querySelector('span.rounded-full')).toBeNull()
+    // A running tab keeps its dot and shows no glyph.
+    expect(running.querySelector('svg')).toBeNull()
+    expect(running.querySelector('span.rounded-full')).toBeTruthy()
+  })
+
   it('puts the status in WORDS on the tab, not only in the dot colour', () => {
     // The dot is aria-hidden and colour is its only channel: without the word a
     // screen-reader user gets no status at all, and "needs you" vs "idle" is two

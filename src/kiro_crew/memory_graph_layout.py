@@ -135,6 +135,10 @@ CREATE TABLE redacted (
 ) WITHOUT ROWID;
 CREATE INDEX idx_redacted_k ON redacted(k);
 """
+#: The index a box select by disc reads (``LayoutSidecar.ids_in_discs``); made
+#: on a file built without it by the background pass (``ensure_disc_index``).
+DISC_INDEX = "CREATE INDEX IF NOT EXISTS idx_nodes_cluster_x ON nodes(cluster, x)"
+SCHEMA += DISC_INDEX + ";\n"
 
 #: ``(rows query, table kind)``: each query yields ``(id, embedding, tags)``.
 #: A bot store answers both through views over ``memory_items``.
@@ -1266,18 +1270,18 @@ def spawn_rebuild(db_path: Path, out_path: Path) -> subprocess.Popen:
     Where :func:`~kiro_crew.memory_graph_files.child_tied_to_gateway` holds, the
     child's stdin is a pipe whose write end the caller holds (``proc.stdin``), and
     the child is given the caller's pid: it exits with ``OWNER_GONE_EXIT`` once the
-    last holder of that end closes it or that pid is gone
-    (:mod:`kiro_crew.memory_graph_build_child`, which states the worst case). The
-    caller keeps ``proc.stdin`` open for as long as it wants the build. That
-    child keeps its progress in the status file beside *out_path*
+    last holder of that end closes it or that pid is gone, on Windows once that
+    pid is gone (:mod:`kiro_crew.memory_graph_build_child`, which states the worst
+    case). The caller keeps ``proc.stdin`` open for as long as it wants the build.
+    That child keeps its progress in the status file beside *out_path*
     (:func:`kiro_crew.memory_graph_progress.progress_path`), which the caller
     removes with *out_path*.
 
-    On Windows the child is the plain one, this module's own :func:`main`, with
-    no tie to the gateway: if the gateway stops or dies during a build,
-    the child finishes that one build and exits, nobody adopts its output, and
+    Where it does not hold, the child is the plain one, this module's own
+    :func:`main`, with no tie to the gateway: if the gateway stops or dies during
+    a build, the child finishes that one build and exits, nobody adopts its output, and
     the next build's start removes its work file. It writes no status file, so
-    the tab there keeps its loading line for the whole build.
+    the tab then keeps its loading line for the whole build.
     """
     from kiro_crew.embeddings_child import _child_creationflags
     from kiro_crew.memory_graph_files import child_tied_to_gateway

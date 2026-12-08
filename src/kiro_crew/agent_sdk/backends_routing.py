@@ -67,7 +67,7 @@ from kiro_crew.agent_sdk.backends import (
 #   paths, pinned to ``default`` mode (``AcpClient._claude_session_meta``,
 #   ``_pin_claude_starting_mode``). No write tool exists for an allow rule to
 #   pre-approve, and the ``ask`` rules override ``default`` mode's silent in-cwd
-#   reads. Captured on claude-agent-acp 0.107.0
+#   reads. Captured on claude-agent-acp 0.113.0
 #   (``test/fixtures/acp_frames/claude/side-read-no-ask-live.jsonl`` and
 #   ``side-read-ask-live.jsonl``): without the rules four in-cwd reads ran unasked;
 #   with them all five asked. Its routing (``Routing.SEEDED_SETTINGS``) is declared
@@ -77,7 +77,7 @@ from kiro_crew.agent_sdk.backends import (
 #   gets its own goose home (``GOOSE_PATH_ROOT``,
 #   ``acp.harness.goose.build_side_goose_root``): the user's config linked in except
 #   ``permission.yaml``, ``config.yaml`` copied with ``extensions`` replaced by
-#   ``summon`` and ``extensionmanager`` switched off, no MCP server. Measured on goose 1.50.1: with ``permission.yaml`` allowing ``shell``,
+#   ``summon`` and ``extensionmanager`` switched off, no MCP server. Measured on goose 1.61.1: with ``permission.yaml`` allowing ``shell``,
 #   ``tree``, ``analyze`` and ``read_image``, every tool called on the separate home
 #   asked and a rejected ``shell`` write left no file; on the user's home the same
 #   call ran unasked. A read is proved only from the (extension, tool) pairs
@@ -382,8 +382,8 @@ ACP_BACKENDS_CREW_FIRES_SPEC_OBSERVER_HOOKS = ACP_BACKENDS_CREW_FIRES_SPEC_HOOKS
 #: runs on a goose home Crew builds for the spawn
 #: (``acp.harness.goose.build_session_goose_root``): no ``permission.yaml``, so no
 #: ``user.always_allow`` entry skips the request, and ``summon`` (``delegate``,
-#: whose sub-agent asks for nothing) and ``extensionmanager`` switched off.
-#: Measured on goose 1.50.1 on that home, with the user's ``permission.yaml``
+#: whose sub-agent's calls name no tool) and ``extensionmanager`` switched off.
+#: Measured on goose 1.61.1 on that home, with the user's ``permission.yaml``
 #: allowing ``shell`` and ``write``: every ``shell`` and ``write`` call sent
 #: ``session/request_permission``. A session restored from before still carries
 #: ``delegate``; its own request names the ``summon`` extension, which the client

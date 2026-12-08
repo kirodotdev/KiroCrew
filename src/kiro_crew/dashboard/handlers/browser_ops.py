@@ -436,7 +436,7 @@ def build_context(
         read = getattr(relay, "document_remote", None)
         if not callable(read):
             return None
-        tab = await _helper("current_tab")
+        tab = await helper("current_tab")
         target = (tab.get("targetId") or tab.get("target_id")) if isinstance(tab, dict) else None
         return read(target, host) if isinstance(target, str) and target else None
 
@@ -445,18 +445,9 @@ def build_context(
         if sites
         else lambda url: committed_url_allowed(url, own_origins)
     )
-    guard_relay: list[Any] = []
 
-    async def _helper(name: str, **kwargs: Any) -> Any:
-        # Once a guard armed on a relay, every later helper of this op is pinned to
-        # it, in shared mode too: a daemon restart in between would otherwise run
-        # ``goto`` on a fresh browser no guard intercepts (``BrowserRestarted``).
-        if guard_relay:
-            kwargs.setdefault("relay", guard_relay[0])
-        return await helper(name, **kwargs)
-
-    op_ctx = harness_ops.OpContext(
-        helper=_helper,
+    return harness_ops.OpContext(
+        helper=helper,
         step=_step,
         in_control=_in_control,
         agent_targets=_agent_targets,
@@ -475,23 +466,6 @@ def build_context(
         report_changes=_report_changes(),
         emulate=_emulate,
     )
-
-    def _nav_guard() -> Any:
-        # Read at the op, after the tab bind: the session's pinned relay when its
-        # op is isolated, else the daemon's. A missing relay or tab makes the guard
-        # refuse the navigation (fail closed), never skip the gate.
-        from kiro_crew.browser_harness.nav_guard import NavigationGuard
-
-        relay = hub.bound_relay(session_key) or getattr(supervisor, "relay", None)
-        if relay is not None:
-            guard_relay[:] = [relay]
-        # Each hop meets the op's whole navigate gate, the host-name lookup included.
-        return NavigationGuard(
-            relay, hub.target_of(session_key), lambda url: harness_ops.url_passes(op_ctx, url)
-        )
-
-    op_ctx.nav_guard = _nav_guard
-    return op_ctx
 
 
 def _op_budget(op: str, ctx: harness_ops.OpContext) -> float:
@@ -1382,6 +1356,11 @@ async def run_browser_op(
     )
     # Read before the gate spends the answer: an Allow sends the files its card listed.
     listed = browser_card_ask.approved_upload(state, approval) if approval else None
+    trusted_host = (
+        browser_card_ask.approved_trust_host(state, session_key, op, args, approval)
+        if approval
+        else ""
+    )
     carded = (
         None
         if granted_host
@@ -1389,10 +1368,19 @@ async def run_browser_op(
             state, session_key, op, args, approval, ctx.read_allowed, request
         )
     )
+    if carded is None and trusted_host:
+        # The person trusted the site the card named: the op re-reads the bound tab
+        # against it first, and an upload again after staging, so a tab that moved
+        # while the card waited or the files were staged gets nothing.
+        granted_host = trusted_host
+        ctx.upload_grant_host = trusted_host if op == "upload" else ""
     if carded is None and op == "upload" and approval:
         if listed is None:
             carded = harness_ops.refusal("approval_mismatch", "that card listed no files")
         ctx.upload_groups = listed
+    # With no card (an act grant, or the chat's trust or YOLO), an upload still sends
+    # nothing the strict sandbox hides from the agent: that file goes on the card.
+    ctx.upload_strict = op == "upload" and not approval and carded is None
     if carded is not None:
         code = str(carded.get("code") or "")
         _audit(request, "pending" if code == "needs_approval" else "denied", code)
@@ -1444,9 +1432,22 @@ async def run_browser_op(
         hub.record_op(key, op, args, {"ok": False, "code": "interrupted"}, mark)
         return _held(request, hub, key, op, interrupted=True)
     assert isinstance(result, dict)
-    if granted_host and result.get("code") == "needs_card":
+    if (
+        carded is None
+        and trusted_host
+        and result.get("ok") is True
+        # The popup recovery answers ok for an op that never finished in the popup.
+        and not result.get("popup_closed")
+    ):
+        # The step ran on the host the card named, past the tab's re-check (and an
+        # upload's second one after staging): only now does the person's site-grant
+        # answer become a grant for the session. Any refusal or error stores none.
+        browser_card_ask.grant_site(state, session_key, trusted_host)
+    if ctx.upload_strict and result.get("code") == "needs_card":
         # The grant does not cover a strict-hidden path: the person's card does.
-        carded = await browser_card_ask.open_card(state, session_key, op, args, ctx.read_allowed)
+        carded = await browser_card_ask.open_card(
+            state, session_key, op, args, ctx.read_allowed, hidden=True
+        )
         _audit(
             request, "pending" if carded.get("code") == "needs_approval" else "denied", "needs_card"
         )
@@ -1775,7 +1776,7 @@ async def _bound_op(
                 hub.op_finished(key)
             if (
                 counted is not None
-                and granted_host
+                and (granted_host or ctx.upload_strict)
                 and result.get("code") in ("needs_card", browser_host_trust.SCOPE_CHANGED_CODE)
             ):
                 # Turned away before any file went (the card's call, or the tab left the

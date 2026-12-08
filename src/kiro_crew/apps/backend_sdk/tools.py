@@ -8,7 +8,11 @@ home directory), so none of them adds reach; they only stop an app from running 
 tool that a planted ``PATH`` entry chose. The Node lookups and the argv for a Python
 child of the gateway's own interpreter are here too (seam level 22); the argv is a list
 the caller runs, and building it starts nothing. So is the gateway's provenance check
-of an executable the caller already found (seam level 46), which only refuses.
+of an executable the caller already found (seam level 46), which only refuses, and,
+for an app that runs a provider CLI (``glab``, ``az``) itself, the gateway's list of
+the places to look for one and the session-bus pin it gives such a child's
+environment (seam level 52), neither of which runs anything. The ``aws`` CLI's lookup
+(seam level 60) answers the same place the gateway's own ``aws`` spawns start from.
 """
 
 from __future__ import annotations
@@ -19,10 +23,13 @@ from kiro_crew import constants, env, github_runner, platform_compat, provider_c
 
 __all__ = [
     "agent_template_host_values",
+    "apply_session_bus_address",
+    "aws_executable",
     "find_node_tool",
     "isolated_python_argv",
     "node_bin_dirs",
     "nvm_version_bin_dirs",
+    "provider_executable_candidates",
     "trusted_git_bin",
     "trusted_system_bin",
     "uv_executable",
@@ -65,6 +72,23 @@ def uv_executable() -> str | None:
     """
     found = env.resolve_uv()
     return found if isinstance(found, str) and found else None
+
+
+def aws_executable() -> str | None:
+    """The absolute path of the ``aws`` CLI the gateway would run, or ``None`` (level 60).
+
+    ``kiro_crew.deploy.engine.resolve_aws_bin``, the one ``aws`` lookup every gateway
+    spawn of it shares: the caller's ``PATH`` first, then the well-known install
+    directories, where a hit only those directories find must pass the gateway's
+    executable provenance check, so a shim planted in a user-writable install
+    directory is refused. Where that lookup falls back to the bare name (nothing
+    found, or every candidate refused), and for a hit through a relative ``PATH``
+    entry, this answers ``None``: treat it as "not installed". It runs nothing.
+    """
+    from kiro_crew.deploy import engine
+
+    found = engine.resolve_aws_bin()
+    return found if isinstance(found, str) and os.path.isabs(found) else None
 
 
 def nvm_version_bin_dirs() -> tuple[str, ...]:
@@ -143,6 +167,56 @@ def vetted_executable(path: str) -> str | None:
     except (OSError, RuntimeError, ValueError):
         return None
     return vetted if isinstance(vetted, str) and vetted else None
+
+
+def provider_executable_candidates(executable: str) -> tuple[str, ...]:
+    """The absolute paths to try for the provider CLI *executable*, in order (level 52).
+
+    ``kiro_crew.github_runner.provider_executable_candidates``, looked up at call time:
+    the list the gateway walks for its own ``gh``, ``glab`` and ``az``. The well-known
+    install paths come first: on POSIX the name in Kiro Crew's own ``libexec`` folders,
+    Homebrew's and the system ``bin`` folders, listed whether or not a file is there; on
+    Windows each machine-wide install folder under the Program Files roots that holds it.
+    Then each ``PATH`` folder that holds the name, every hit required to lie in the
+    folder it was found in, so a copy in the working directory is never picked on
+    Windows. ``PATH`` is not read when the operator's strict provider-binary mode is on.
+
+    It only lists: nothing on the list has been judged. Hand each path to
+    :func:`vetted_executable` and run the first one it accepts, as the gateway does; a
+    ``PATH`` hit the strict rule refuses is refused there, in a process Kiro Crew
+    started that was not told the strict mode too. It starts nothing. *executable* is a
+    bare name such as ``"glab"``; an empty one, or one holding a ``/`` or ``\\``, lists
+    nothing. It stats folders: call it off the event loop.
+    """
+    if not isinstance(executable, str):
+        raise TypeError("executable must be a str")
+    if not executable or "/" in executable or "\\" in executable:
+        return ()
+    return tuple(str(path) for path in github_runner.provider_executable_candidates(executable))
+
+
+def apply_session_bus_address(env: dict[str, str]) -> dict[str, str]:
+    """Pin ``DBUS_SESSION_BUS_ADDRESS`` on the provider CLI environment *env* (level 52).
+
+    ``kiro_crew.github_runner.apply_session_bus_address``, looked up at call time: what
+    the gateway does to every environment it builds from an allowlist for a provider
+    CLI. ``gh``, ``glab`` and ``az`` ask the desktop keyring for a stored login over the
+    user's D-Bus session bus, and a child handed no bus address goes looking for one
+    and, failing that, starts a private bus and keyring daemon that do not exit with
+    it, one pair per call. So the variable is set to the user's own bus socket when one
+    is there (``$XDG_RUNTIME_DIR/bus``, then ``/run/user/<uid>/bus``) and to the inert
+    ``disabled:`` address otherwise, replacing any value already in *env*, since an
+    allowlist never carries it. On Windows, with no uid to derive a path from, the
+    variable is removed. *env* is changed in place and returned.
+
+    Call it on the environment you built (``minimal_env`` plus the CLI's own variables)
+    right before the spawn. The address comes from this process's ``XDG_RUNTIME_DIR``
+    and uid, never from its own ``DBUS_SESSION_BUS_ADDRESS``; nothing else is copied
+    into *env*, and it starts nothing: a ``stat`` per candidate socket is all it does.
+    """
+    if not isinstance(env, dict):
+        raise TypeError("env must be a dict")
+    return github_runner.apply_session_bus_address(env)
 
 
 def _check_settings_unknown() -> bool:

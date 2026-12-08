@@ -11,6 +11,7 @@ from kiro_crew.monitoring.decision import (
     decide_monitor,
     monitor_budget_reason,
     monitor_stall_reason,
+    monitor_supplemental_stop_reason,
     stamp_monitor_alerted,
     terminal_decision_for_outcome,
 )
@@ -136,7 +137,10 @@ async def run_shadow_probe(
     }:
         staged.outcome = _terminal_outcome(decision, observation.provider_error)
         staged.stopped_reason = (
-            monitor_stall_reason(staged, now=now) or observation.reason_code or decision.value
+            monitor_stall_reason(staged, now=now)
+            or monitor_supplemental_stop_reason(observation)
+            or observation.reason_code
+            or decision.value
         )
         staged.stopped_at = now
         staged.next_probe_at = 0.0

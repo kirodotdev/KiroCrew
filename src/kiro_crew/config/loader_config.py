@@ -12,6 +12,7 @@ import os
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import kiro_crew.config.resolution as _resolution
 from kiro_crew import model_registry, model_scope, platform_compat
@@ -25,6 +26,7 @@ from kiro_crew.agent_sdk.backends import (
 from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_ACP, capabilities_for
 from kiro_crew.config.integration_sections import (
     AppSettingsConfig,
+    AppUpdatesConfig,
     AwsConfig,
     TemplateSettingsConfig,
 )
@@ -133,6 +135,9 @@ from kiro_crew.config.sections import (
     normalize_agent_model,
 )
 from kiro_crew.effort import is_valid_effort, model_supports_effort
+
+if TYPE_CHECKING:
+    from kiro_crew.required_harness import StartableRequiredPick
 
 logger = logging.getLogger("kiro_crew.config.loader")
 
@@ -499,6 +504,13 @@ class KiroCrewConfig:
             "Templates", "Per-template user settings, keyed by the agent template's name."
         ),
     )
+    app_updates: AppUpdatesConfig = field(
+        default_factory=AppUpdatesConfig,
+        metadata=_meta(
+            "Installed app updates",
+            "Whether installed apps update themselves when a newer version is published.",
+        ),
+    )
     auto_update: bool = field(
         default=True,
         metadata=_meta(
@@ -644,6 +656,11 @@ class KiroCrewConfig:
             return ChannelConfig(activation=self.slack_dm_activation)
         return ChannelConfig(activation=ACTIVATION_MENTION)
 
+    def slack_show_thinking(self, channel_id: str) -> bool:
+        """``slack.channels.<id>.show_thinking`` when set, else ``slack.show_thinking``."""
+        override = self.channel_config(channel_id).show_thinking
+        return self.slack.show_thinking if override is None else override
+
     @property
     def slack_enterprise_ids(self) -> set[str]:
         """Extra allowed enterprise IDs from ``slack.allowed_enterprise_ids``."""
@@ -779,8 +796,15 @@ class KiroCrewConfig:
             "default_workspace": self.default_workspace,
             "memory_stores": {name: asdict(ms_cfg) for name, ms_cfg in self.memory_stores.items()},
             "default_memory_store": self.default_memory_store,
-            "apps": {name: asdict(app_cfg) for name, app_cfg in self.apps.items()},
+            # ``auto_update`` only when set: its empty value means "follow the
+            # global setting", and writing it into every app's entry would turn
+            # each model pick into a two-key record nobody asked for.
+            "apps": {
+                name: {k: v for k, v in asdict(app_cfg).items() if k != "auto_update" or v}
+                for name, app_cfg in self.apps.items()
+            },
             "templates": {name: asdict(t_cfg) for name, t_cfg in self.templates.items()},
+            "app_updates": asdict(self.app_updates),
             "stt": asdict(self.stt),
             "computer_use": asdict(self.computer_use),
             "aws": asdict(self.aws),
@@ -1545,6 +1569,10 @@ class KiroCrewConfig:
             # the same reason: swallowed, the start would read back the level the
             # slot's earlier pick left in the workspace cli.json.
             clear_effort_overlay: bool = False,
+            # A required run's harness, confirmed by the pre-gate check
+            # (``required_harness.required_backend_pick``). NAMED for the same reason:
+            # swallowed, the run would start where ``backend_override`` degrades to.
+            required_pick: StartableRequiredPick | None = None,
             **_kwargs: object,
         ):  # return type inferred from build_acp_provider (SDK boundary: config may not name AcpProvider)
             wdir = Path(cwd) if cwd else _session_work_dir(session_key)
@@ -1603,6 +1631,7 @@ class KiroCrewConfig:
                 crew_backend=(
                     crewmate_backend_pin(self, session_key) if backend_override is None else None
                 ),
+                required_pick=required_pick,
             )
             # LTS (RFC D6): a session on KAS is refused here, before any process
             # exists, when boot proved KAS cannot start on this host. KAS sessions only:
@@ -1628,7 +1657,7 @@ class KiroCrewConfig:
             # cli.json overlay is written from it at spawn — without this, a
             # kiro cold start (or the handler's reset-then-respawn) would only
             # pick up effort already recovered from a pre-existing overlay,
-            # never the freshly-set slot value. Mirrors the _claude_code path.
+            # never the freshly-set slot value.
             _eff_per_model: dict[str, str] = {}
             # Everything below an explicit override — the crew's pin, then the
             # role-aware default — resolves in resolve_session_effort, which the

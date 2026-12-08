@@ -112,6 +112,21 @@ _URL_GATE_TEXT = (
     "their own browser."
 )
 
+_GATEWAY_PORT_GATE_TEXT = (
+    "Error: port {port} is this dashboard's own address. The browser tool never "
+    "opens it, even when it is listed under Settings -> Browser -> Local preview "
+    "origins, so adding it there will not help. If the user wants to see this "
+    "page, ask them to open it in their own browser."
+)
+
+_PORT_UNKNOWN_GATE_TEXT = (
+    "Error: the browser tool cannot open any local origin right now: it could not "
+    "read the dashboard's own port, so it cannot rule out that this address is the "
+    "dashboard. Listing it under Settings -> Browser -> Local preview origins will "
+    "not help until the port can be read. Ask the user to open it in their own "
+    "browser, or try again later."
+)
+
 
 def _navigate_target_is_public(url: str) -> bool:
     """See :func:`kiro_crew.browser_harness.url_gate.target_is_public` (the one rule, shared
@@ -133,14 +148,30 @@ def _allowed_local_origins() -> frozenset[str]:
     return frozenset(e for e in raw if isinstance(e, str)) if isinstance(raw, list) else frozenset()
 
 
+def _gateway_port() -> int | None:
+    """The gateway's own port, or None when it cannot be read."""
+    try:
+        return mcp_core._api_port()
+    except Exception:
+        return None
+
+
 def _navigate_target_is_allowed_local(url: str, allowed: frozenset[str]) -> bool:
     """See :func:`kiro_crew.browser_harness.url_gate.target_is_allowed_local`; the gateway's
     own port is read here, in the shim, and an unknowable port refuses every local target."""
-    try:
-        port: int | None = mcp_core._api_port()
-    except Exception:
-        port = None
-    return url_gate.target_is_allowed_local(url, allowed, port)
+    return url_gate.target_is_allowed_local(url, allowed, _gateway_port())
+
+
+def _url_refusal_text(url: Any) -> str:
+    """What a refused *url* returns: the reason listing it cannot help, else the generic text."""
+    if isinstance(url, str):
+        port = _gateway_port()
+        reason = url_gate.local_refusal_reason(url, port)
+        if reason == "gateway_port":
+            return _GATEWAY_PORT_GATE_TEXT.format(port=port)
+        if reason == "port_unknown":
+            return _PORT_UNKNOWN_GATE_TEXT
+    return _URL_GATE_TEXT
 
 
 def _url_allowed(url: Any) -> bool:
@@ -671,7 +702,7 @@ def browser(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     # The navigate gate, applied to every URL an op would open (see _gated_url).
     gated = _gated_url(op, op_args)
     if gated is not None and not _url_allowed(gated):
-        return _URL_GATE_TEXT
+        return _url_refusal_text(gated)
 
     # The caller's session key, resolved LENIENTLY like every other X-Session-Key
     # tool (artifacts, sessions, skills): on a default install the strict

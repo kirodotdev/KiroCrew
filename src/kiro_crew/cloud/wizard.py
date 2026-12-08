@@ -339,8 +339,16 @@ def _verify_operational(
         ui.detail(f"Verification code: {prompt.code}")
     login.resume_login_daemon(instance_id, profile, region, target=target)
     try:
-        with ui.Spinner(f"Waiting for sign-in approval (up to {login.signin_wait_limit()})…"):
-            signed = login.wait_until_logged_in(instance_id, profile, region, target=target)
+        with ui.Spinner(
+            f"Waiting for sign-in approval (up to {login.signin_wait_limit()})…"
+        ) as spinner:
+            signed = login.wait_until_logged_in(
+                instance_id,
+                profile,
+                region,
+                target=target,
+                on_wait=lambda left: spinner.status(login.signin_wait_status(left)),
+            )
     finally:
         prompt.close()
     if signed:
@@ -766,8 +774,14 @@ def launch(
             try:
                 with ui.Spinner(
                     f"Waiting for sign-in approval (up to {login.signin_wait_limit()})…"
-                ):
-                    signed = login.wait_until_logged_in(instance_id, profile, region, target=target)
+                ) as spinner:
+                    signed = login.wait_until_logged_in(
+                        instance_id,
+                        profile,
+                        region,
+                        target=target,
+                        on_wait=lambda left: spinner.status(login.signin_wait_status(left)),
+                    )
             finally:
                 prompt.close()
             if signed:
@@ -860,6 +874,16 @@ def launch(
             f"{target.describe()} — this launch did not deliver the identity it was asked for."
         )
         ui.detail(f"Fix: {target.recovery_command()}")
+    elif signin_state == "unsigned":
+        # The warning above scrolls away behind the dashboard step: the summary
+        # repeats it, so a reader of the last lines does not open a crew whose
+        # new chats fail.
+        ui.warn("Kiro Crew is running on AWS, but Kiro is not signed in — new chats will error.")
+        if dashboard_ready and conn:
+            ui.detail(f"Dashboard: {conn.url}")
+        else:
+            ui.detail("The dashboard tunnel is not open either; reopen it: kirocrew cloud connect")
+        ui.detail(f"Next: sign in with {target.login_command()}")
     elif dashboard_ready:
         ui.note(f"{ui.GREEN}{ui.BOLD}KiroCrew is live on AWS.{ui.RESET}")
     else:

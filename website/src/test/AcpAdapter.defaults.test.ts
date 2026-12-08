@@ -33,13 +33,19 @@ describe('AcpAdapter.resolveModel — delegates to the backend resolver', () => 
     // input that can select a per-agent pin.
     agentResolvedModel.mockResolvedValue({ model: 'claude-opus-5' })
     await new AcpAdapter().resolveModel('oncall')
-    expect(agentResolvedModel).toHaveBeenCalledWith('oncall')
+    expect(agentResolvedModel).toHaveBeenCalledWith('oncall', undefined, undefined)
   })
 
   it('passes the owning app through, so its own model setting is part of the answer', async () => {
     agentResolvedModel.mockResolvedValue({ model: 'claude-haiku-5' })
     expect(await new AcpAdapter().resolveModel('oncall', 'demo-app')).toBe('claude-haiku-5')
-    expect(agentResolvedModel).toHaveBeenCalledWith('oncall', 'demo-app')
+    expect(agentResolvedModel).toHaveBeenCalledWith('oncall', 'demo-app', undefined)
+  })
+
+  it('passes the stamped namespace through, so a template chat named like a Bot asks for the template', async () => {
+    agentResolvedModel.mockResolvedValue({ model: 'claude-sonnet-5' })
+    expect(await new AcpAdapter().resolveModel('oncall', undefined, 'template')).toBe('claude-sonnet-5')
+    expect(agentResolvedModel).toHaveBeenCalledWith('oncall', undefined, 'template')
   })
 
   it('does NOT re-derive the precedence client-side', async () => {

@@ -27,6 +27,7 @@ import { SKILL_SORTS, pendingCreatedAt, siblingUpdates, sortByCreated, sortSkill
 import { bestFilterMatch } from '../../utils/filterSelection'
 import SimpleSelect from '../../components/SimpleSelect'
 import { useConfirm } from '../../components/ConfirmDialog'
+import { EMPTY_FORM, useSkillDraftGuard } from './useSkillDraftGuard'
 
 import { Trans } from 'react-i18next'
 
@@ -37,8 +38,6 @@ import { parseErrorCode, findReport, type ErrorReport } from '../../utils/errorR
 import { SettingRef } from '../../components/settingRef/SettingRef'
 import { putRowBack, takeRow } from '../../lib/optimisticRemoval'
 import SkillsAuditModal, { type SkillAuditCluster, type SkillAuditMember, type SkillAuditSelection } from './SkillsAuditModal'
-
-const EMPTY_FORM: SkillFormData = { name: '', category: '', description: '', triggers: '', tags: '', always: false, body: '' }
 
 /**
  * The list-detail shell's height.
@@ -150,6 +149,7 @@ export default function SkillsTab() {
   const [conflictReading, setConflictReading] = useState(false)
   // Bumped when a conflict's Discard reseeds the editor, to remount SkillForm.
   const [formGen, setFormGen] = useState(0)
+  const { editDirty, createDirty, seedEdit, leaveDraft } = useSkillDraftGuard(formData, detailEditing, confirm)
 
   // Deep-linkable view param: ?view=budget swaps to the control plane.
   // Entering the budget view PUSHES a history entry so browser Back returns to
@@ -160,11 +160,6 @@ export default function SkillsTab() {
   }, [viewBudget, cancel])
   const showBudget = () => setSearchParams(prev => { const next = new URLSearchParams(prev); next.set('view', 'budget'); return next })
   const hideBudget = () => setSearchParams(prev => { const next = new URLSearchParams(prev); next.delete('view'); return next }, { replace: true })
-
-  // Light prefetch removed: the Design reviewer correctly noted that firing the
-  // budget endpoint on every Skills-tab mount contradicts the PR's own
-  // justification that Context Budget is a deliberate, user-initiated path.
-  // The doorway label is now static; the data is fetched when the user opens it.
 
   const { data: skills = [], isLoading, isFetching, refetch, error: listError } = useQuery<Skill[]>({
     queryKey: ['skills'],
@@ -286,7 +281,7 @@ export default function SkillsTab() {
     setEditReadError('')
     setDiskConflict(null)
     setEditBase(detail.hash)
-    setFormData(parseSkillContent(detail.content, key))
+    setFormData(seedEdit(parseSkillContent(detail.content, key)))
     setDetailEditing(true)
   }
 
@@ -299,7 +294,7 @@ export default function SkillsTab() {
     setDiskConflict(null)
     setEditBase(current.hash)
     if (discard) {
-      setFormData(parseSkillContent(current.content, key))
+      setFormData(seedEdit(parseSkillContent(current.content, key)))
       // Remount the form: its raw/structured mode is initialized from the
       // data it mounts with, so a raw-mode editor would otherwise keep
       // showing an empty raw textarea over the reseeded structured fields.
@@ -442,10 +437,11 @@ export default function SkillsTab() {
     // the no-selection placeholder — the one detail branch with no Back —
     // so a dead latch falls through to the normal select path instead.
     if (detailEditing && !showDetail && selectedSkill) { openDetail(); return }
-    if (!(detailEditing && showDetail)) setDeleteError(null)
-    setEditReadError('')
-    userPickedRef.current = true
-    setSelectedKey(s.key); setDetailEditing(false); openDetail()
+    leaveDraft(editDirty, () => {
+      if (!(detailEditing && showDetail)) setDeleteError(null)
+      setEditReadError(''); userPickedRef.current = true
+      setSelectedKey(s.key); setDetailEditing(false); openDetail()
+    })
   }
 
   const focusAuditMember = (member: SkillAuditMember): SkillAuditSelection => {
@@ -531,7 +527,7 @@ export default function SkillsTab() {
           {usage && <span id={usage.id} className="text-[11px] text-muted whitespace-nowrap shrink-0" title={usage.title}>{usage.text}</span>}
         </div>
         {s.loaded_by_agents && s.loaded_by_agents.length > 0 && (
-          <div className="text-[10px] text-muted/70 truncate" title={i18nT('pages.overview.skillsTab.loaded_by_2', { agents: fmtList(s.loaded_by_agents, { style: 'narrow' }) })}>
+          <div className="text-[10px] text-muted truncate" title={i18nT('pages.overview.skillsTab.loaded_by_2', { agents: fmtList(s.loaded_by_agents, { style: 'narrow' }) })}>
             {i18nT('pages.overview.skillsTab.loaded_by_agents', { count: s.loaded_by_agents.length })}
           </div>
         )}
@@ -603,8 +599,8 @@ export default function SkillsTab() {
         name discarded — hence skillPathProblem, not a bare emptiness test.
         `isPending` closes the same window a second time over, since an in-flight
         create must not be re-sent or abandoned mid-request. */}
-    <Modal open={creating} onClose={() => { if (createSkill.isPending) return; setCreating(false) }} title={i18nT('pages.overview.skillsTab.create_new_skill')} maxWidth={560} footer={<>
-      <Btn disabled={createSkill.isPending} onClick={() => setCreating(false)}>{i18nT('pages.overview.skillsTab.cancel')}</Btn>
+    <Modal open={creating} guardAccidentalDismiss={createDirty} onClose={() => { if (!createSkill.isPending) leaveDraft(createDirty, () => setCreating(false)) }} title={i18nT('pages.overview.skillsTab.create_new_skill')} maxWidth={560} footer={<>
+      <Btn disabled={createSkill.isPending} onClick={() => leaveDraft(createDirty, () => setCreating(false))}>{i18nT('pages.overview.skillsTab.cancel')}</Btn>
       <Btn primary onClick={() => { if (!createCanSubmit) return; createSkill.mutate({ name: skillPostPath(formData.name, formData.category), content: assembleSkillContent(formData) }) }} disabled={!createCanSubmit}>{i18nT('pages.overview.skillsTab.create')}</Btn>
     </>}>
       <SkillForm data={formData} onChange={setFormData} />
@@ -619,7 +615,7 @@ export default function SkillsTab() {
       * null when nothing is pending — this heading moves in and out of
       * `:first-child` with the pending count, so a positional rule would make
       * the gap depend on it. */}
-    <h4 className="text-sm font-semibold text-text-strong mb-2 flex flex-wrap items-center gap-2">{i18nT('pages.overview.skillsTab.skills_count', { count: skills.length })} <InfoTip text={i18nT('pages.overview.skillsTab.skills_tip')} /> <span className="w-full md:w-auto md:ml-auto flex flex-col md:flex-row items-stretch md:items-center [&>button]:justify-center md:[&>button]:justify-start gap-2"><Btn onClick={showBudget} className="text-accent border-accent/30 bg-accent/5 hover:bg-accent/10">{i18nT('pages.overview.skillsTab.budget_doorway_static')}</Btn><Btn onClick={() => setSkillBrowserOpen(true)} {...uiLocation('skills.add')}><Download size={14} /> {i18nT('pages.overview.skillsTab.add_skill')}</Btn><Btn primary disabled={seeding} onClick={() => { if (seeding) return; setFormData(EMPTY_FORM); setCreateError(''); setCreating(true) }} {...uiLocation('skills.create')}>{i18nT('pages.overview.skillsTab.create_new_skill')}</Btn></span></h4>
+    <h4 className="text-sm font-semibold text-text-strong mb-2 flex flex-wrap items-center gap-2">{i18nT('pages.overview.skillsTab.skills_count', { count: skills.length })} <InfoTip text={i18nT('pages.overview.skillsTab.skills_tip')} /> <span className="w-full md:w-auto md:ml-auto flex flex-col md:flex-row items-stretch md:items-center [&>button]:justify-center md:[&>button]:justify-start gap-2"><Btn onClick={showBudget} className="text-accent border-accent/30 bg-accent/5 hover:bg-accent/10">{i18nT('pages.overview.skillsTab.budget_doorway_static')}</Btn><Btn onClick={() => setSkillBrowserOpen(true)} {...uiLocation('skills.add')}><Download size={14} /> {i18nT('pages.overview.skillsTab.add_skill')}</Btn><Btn primary disabled={seeding || updateSkill.isPending} onClick={() => { if (seeding || updateSkill.isPending) return; leaveDraft(editDirty, () => { setDetailEditing(false); setFormData(EMPTY_FORM); setCreateError(''); setCreating(true) }) }} {...uiLocation('skills.create')}>{i18nT('pages.overview.skillsTab.create_new_skill')}</Btn></span></h4>
     <p className="text-[12px] text-muted mb-2"><Trans i18nKey="pages.overview.skillsTab.auto_create_hint" components={{ settingRef: <SettingRef configKey="skills.auto_create_from_sessions" /> }} /></p>
     <Card>
       {/* Wraps instead of squeezing the search: beside the sort and refresh
@@ -718,7 +714,7 @@ export default function SkillsTab() {
                   {packageSkills.map(renderRow)}
                 </div>
               )}
-              {allFiltered.length === 0 && <div className="text-muted/70 text-[12px] italic px-2 py-2">{i18nT('pages.overview.skillsTab.no_skills_match_query', { query: skillFilter })}</div>}
+              {allFiltered.length === 0 && <div className="text-muted text-[12px] italic px-2 py-2">{i18nT('pages.overview.skillsTab.no_skills_match_query', { query: skillFilter })}</div>}
             </div>
           </div>}
 
@@ -749,7 +745,7 @@ export default function SkillsTab() {
                 <div className="flex items-center justify-between gap-2 flex-wrap px-4 py-2.5 border-b border-border shrink-0">
                   <span className="text-sm font-mono font-bold text-text-strong truncate">{selectedSkill.key}</span>
                   <div className="flex gap-2 shrink-0">
-                    <Btn disabled={updateSkill.isPending} onClick={() => setDetailEditing(false)}>{i18nT('pages.overview.skillsTab.cancel')}</Btn>
+                    <Btn disabled={updateSkill.isPending} onClick={() => leaveDraft(editDirty, () => setDetailEditing(false))}>{i18nT('pages.overview.skillsTab.cancel')}</Btn>
                     <Btn primary disabled={updateSkill.isPending || diskConflict !== null || conflictReading} onClick={() => { if (editBase === null) return; updateSkill.mutate({ key: selectedSkill.key, content: assembleSkillContent(formData), base: editBase }) }}>{updateSkill.isPending ? <><Loader2 size={14} className="animate-spin" /> {i18nT('pages.overview.skillsTab.saving')}</> : i18nT('pages.overview.skillsTab.save')}</Btn>
                   </div>
                 </div>

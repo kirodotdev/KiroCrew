@@ -206,15 +206,26 @@ export function displayName(p: PublicPrincipal | null | undefined): string {
   return name
 }
 
-/** The label for a session's creator: "You" for the verified viewer, a
+/** Every principal id that names the verified *viewer*: its own id and, when
+ *  the mode read names the same viewer, the mode's `viewer_ids` (the owner
+ *  writes under each local token subject and tailnet id). Empty while the
+ *  viewer is unknown. */
+export function viewerIdsFor(viewer: PublicPrincipal | null | undefined, mode: CrewModeResponse | null | undefined): string[] {
+  if (!viewer || isUnknownPrincipal(viewer)) return []
+  const more = mode?.viewer?.id === viewer.id ? mode.viewer_ids ?? [] : []
+  return [...new Set([viewer.id, ...more])]
+}
+
+/** The label for a session's creator: "You" for any id that names the
+ *  verified viewer (*viewerIds*), a
  *  person's name, the trigger behind unattended work, or Unattributed. A legacy
  *  session (made before sharing existed) arrives with the Crew owner as its
  *  creator, so it reads as the owner; only a creator nobody can name reads as
  *  Unattributed. */
-export function creatorDisplay(attribution: SessionAttribution, viewerId?: string | null): string {
+export function creatorDisplay(attribution: SessionAttribution, viewerIds: readonly string[] = []): string {
   const creator = attribution.creator
   if (!isUnknownPrincipal(creator) && creator.kind === 'human') {
-    if (viewerId && creator.id === viewerId) return i18nT('sharedCrew.you')
+    if (viewerIds.includes(creator.id)) return i18nT('sharedCrew.you')
     return displayName(creator) || i18nT('sharedCrew.unattributed')
   }
   const trigger = attribution.trigger
@@ -252,8 +263,8 @@ export function slotCreatorKey(attribution: SessionAttribution | null | undefine
 }
 
 /** Hover text for a creator byline. */
-export function creatorTitle(attribution: SessionAttribution, viewerId?: string | null): string {
-  const label = creatorDisplay(attribution, viewerId)
+export function creatorTitle(attribution: SessionAttribution, viewerIds: readonly string[] = []): string {
+  const label = creatorDisplay(attribution, viewerIds)
   const trigger = attribution.trigger
   if (trigger && attribution.creator.kind !== 'human') {
     const by = trigger.configured_by && !isUnknownPrincipal(trigger.configured_by) ? principalName(trigger.configured_by) : ''

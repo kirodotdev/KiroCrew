@@ -1,4 +1,4 @@
-"""``GET /v1/crew/events``: one conversation's event stream, as paged JSON."""
+"""``GET /v1/crew/events``: one conversation's event stream and the instance stream, as paged JSON."""
 
 from __future__ import annotations
 
@@ -25,6 +25,14 @@ def _names_where_to_resync(body: Any) -> None:
     error = body["error"]
     assert error["type"] == "resync_required_error", body
     assert error["latest_seq"] >= error["oldest_seq"] >= 1, body
+
+
+def _is_the_instance_stream(body: Any) -> None:
+    # The query's own turn made at least one conversation.
+    assert body["latest_seq"] >= 1 and body["has_more"] is False, body
+    for event in body["events"]:
+        assert event["type"] in ("conversation.created", "conversation.deleted", "grant.revoked")
+        assert event["response"] is None, body
 
 
 def _of_a_turn(**query: str) -> Any:
@@ -62,10 +70,14 @@ CASES = [
         query={"conversation": "conv_" + "0" * 32, "since": "0"},
     ),
     Case(
-        "the instance stream is not served yet",
+        "the owner reads the instance stream",
         OWNER,
-        422,
-        "capability_unavailable",
+        200,
+        # A turn that starts its own conversation writes conversation.created.
+        query=lambda gateway: (
+            {"since": "0", "limit": "1000"} if gateway.conversation_with_a_turn() else {}
+        ),
+        check=_is_the_instance_stream,
     ),
     Case(
         "an app is refused while the route serves the owner alone",
