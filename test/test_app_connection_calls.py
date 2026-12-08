@@ -275,6 +275,114 @@ def test_a_withdrawal_that_fails_for_one_app_raises_after_withdrawing_the_rest(
     assert grants.app_connection_calls(APP) == {read}
 
 
+def _approved_install(tmp_path: Path) -> Path:
+    """Install :data:`APP` with its one tool approved; the path of its stored set."""
+    from kiro_crew.apps import protected_app_state
+
+    _install(tmp_path, [TOOL])
+    assert enable_app(APP, grants_consent={"connectionCalls": [f"{SLUG}/{TOOL}"]}).ok
+    assert grants.app_connection_calls(APP) == {f"{SLUG}/{TOOL}"}
+    return protected_app_state.grants_path(APP)
+
+
+@pytest.mark.usefixtures("home")
+def test_a_disconnect_refuses_when_the_stored_set_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.apps import protected_app_state
+
+    stored = _approved_install(tmp_path)
+    before = stored.read_text(encoding="utf-8")
+
+    def unreadable(name: str) -> str | None:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(protected_app_state, "read_grants_text", unreadable)
+    with pytest.raises(grants.ApprovalWithdrawalFailed) as err:
+        grants.revoke_connection(SLUG)
+    assert err.value.apps == [APP]
+    assert stored.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.usefixtures("home")
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{not json",
+        json.dumps([f"{SLUG}/{TOOL}"]),
+        json.dumps({"api": [], "events": [], "connectionCalls": f"{SLUG}/{TOOL}"}),
+        json.dumps({"api": [], "events": [], "connectionCalls": [f"{SLUG}/{TOOL}", 3]}),
+    ],
+    ids=["not-json", "a-list", "a-string-family", "a-non-string-entry"],
+)
+def test_a_disconnect_refuses_when_the_stored_set_is_not_a_set(tmp_path: Path, text: str) -> None:
+    stored = _approved_install(tmp_path)
+    stored.write_text(text, encoding="utf-8")
+    with pytest.raises(grants.ApprovalWithdrawalFailed) as err:
+        grants.revoke_connection(SLUG)
+    assert err.value.apps == [APP]
+    assert stored.read_text(encoding="utf-8") == text
+
+
+@pytest.mark.usefixtures("home")
+def test_a_disconnect_refuses_when_the_write_leaves_the_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.apps import manager_records
+
+    stored = _approved_install(tmp_path)
+    before = stored.read_text(encoding="utf-8")
+    monkeypatch.setattr(manager_records, "_write_approved_grants", lambda _name, _value: None)
+    with pytest.raises(grants.ApprovalWithdrawalFailed) as err:
+        grants.revoke_connection(SLUG)
+    assert err.value.apps == [APP]
+    assert stored.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.usefixtures("home")
+def test_a_disconnect_goes_on_when_no_set_is_stored(tmp_path: Path) -> None:
+    from kiro_crew.apps import protected_app_state
+
+    stored = _approved_install(tmp_path)
+    protected_app_state.write_grants_text(APP, None)
+    assert not stored.exists()
+    assert grants.revoke_connection(SLUG) == []
+    assert not stored.exists()
+    assert grants.app_connection_calls(APP) == frozenset()
+
+
+@pytest.mark.usefixtures("home")
+def test_a_disconnect_withdraws_a_stored_set_the_app_scan_skips(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stored = _approved_install(tmp_path)
+    # The app folder scan misses the app (an unreadable record, a tree moved aside).
+    monkeypatch.setattr("kiro_crew.apps.manager._recorded_app_names", lambda _root: ())
+    assert grants.revoke_connection(SLUG) == [APP]
+    assert f"{SLUG}/" not in stored.read_text(encoding="utf-8")
+
+
+@pytest.mark.usefixtures("home")
+def test_a_disconnect_refuses_when_the_store_cannot_be_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.apps import protected_app_state
+
+    stored = _approved_install(tmp_path)
+    before = stored.read_text(encoding="utf-8")
+    not_a_folder = tmp_path / "not-a-folder"
+    not_a_folder.write_text("", encoding="utf-8")
+    real = protected_app_state.grants_path
+    monkeypatch.setattr(
+        protected_app_state,
+        "grants_path",
+        lambda name: not_a_folder / "probe.json" if name == "probe" else real(name),
+    )
+    with pytest.raises(OSError):
+        grants.revoke_connection(SLUG)
+    assert stored.read_text(encoding="utf-8") == before
+
+
 @pytest.mark.usefixtures("home")
 def test_an_uninstall_and_reinstall_approves_nothing(tmp_path: Path) -> None:
     from kiro_crew.apps.manager import uninstall_app

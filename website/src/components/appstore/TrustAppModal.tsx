@@ -24,6 +24,7 @@ import { Bot, Cloud, Code2, Cpu, EyeOff, GitBranch, Globe, KeyRound, Loader2, Me
 import { recipeLines } from './browserRecipes'
 import { BrowserRecipeList } from './BrowserRecipeList'
 
+import { connectionCallLabel } from './connectionCallLabel'
 import { api } from '../../api/client'
 import { isNotFoundError } from '../../api/apiError'
 import Modal from '../Modal'
@@ -1024,9 +1025,10 @@ export default function TrustAppModal({
               </div>
               <div className="flex flex-wrap gap-1">
                 {connectionCalls.map(e => (
-                  <code key={e} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{e}</code>
+                  <code key={e} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{connectionCallLabel(e)}</code>
                 ))}
               </div>
+              <p className="text-text leading-relaxed">{i18nT('components.appstore.trustAppModal.connection_calls_note_standing')}</p>
               <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.connection_calls_note')}</p>
             </div>
           )}

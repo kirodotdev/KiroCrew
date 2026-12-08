@@ -13,6 +13,7 @@ import {
   ArrowLeft, Download, Check, Loader2, Power, PowerOff,
   Trash2, RefreshCw, ArrowUp, Monitor, Copy, Terminal, Star, ShieldAlert, MoreHorizontal,
 } from 'lucide-react'
+import { connectionCallLabel } from '../components/appstore/connectionCallLabel'
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
 } from '../components/ui/dropdown-menu'
@@ -1167,7 +1168,7 @@ export default function AppDetailPage() {
               <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_frame_sources')} entries={stagedFrameSources} testId="staged-frame-sources" />
               <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_browser_sites')} entries={stagedBrowserSites} testId="staged-browser-sites" />
               <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_kiro_operations')} entries={stagedKiroOperations} testId="staged-kiro-operations" />
-              <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_connection_calls')} entries={stagedConnectionCalls} testId="staged-connection-calls" />
+              <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_connection_calls')} entries={stagedConnectionCalls.map(connectionCallLabel)} testId="staged-connection-calls" />
               <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_github_cli')} entries={stagedGithubCli} testId="staged-github-cli" />
               <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_aws_cli')} entries={stagedAwsCli.map(op => `aws ${op}`)} testId="staged-aws-cli" />
               <StagedCodeList label={i18nT('pages.appDetailPage.grants_reconsent_workflows')} entries={stagedWorkflows} testId="staged-workflows" />
@@ -1208,7 +1209,7 @@ export default function AppDetailPage() {
               primary
               onClick={async () => {
                 startAction('approve_grants')
-                const approved = fmtList([...stagedApi, ...stagedEvents, ...stagedBots, ...stagedLinkHosts, ...stagedLinkPatterns, ...(stagedFullUrl ? ['fullUrl'] : []), ...stagedMessageActions.map(e => messageActionGrantLabel(e, declaredMessageActions)), ...stagedOpenHosts, ...(stagedOpenFullUrl ? ['fullUrl'] : []), ...stagedComposerActions, ...stagedSelection.map(e => selectionActionGrantLabel(e, declaredSelectionActions)), ...(stagedWorkerAutoApprove ? ['workerAutoApprove'] : []), ...(stagedMembers ? ['members'] : []), ...(stagedUnattended ? ['unattended'] : []), ...(stagedSlack ? ['slack'] : []), ...stagedUserSessionReach, ...stagedDesktopCapabilities, ...stagedFrameSources, ...stagedBrowserSites, ...stagedKiroOperations, ...stagedConnectionCalls, ...stagedGithubCli, ...stagedAwsCli.map(op => `aws ${op}`), ...stagedWorkflows, ...hostDataLabels(stagedHostData), ...stagedBrowserRecipes.map(e => recipeLine(e)?.name || e), ...stagedBrowser.map(v => browserVerbLine(v).replace(/\.$/, '')), ...stagedAgentTools.map(t => t.name)], { style: 'narrow' })
+                const approved = fmtList([...stagedApi, ...stagedEvents, ...stagedBots, ...stagedLinkHosts, ...stagedLinkPatterns, ...(stagedFullUrl ? ['fullUrl'] : []), ...stagedMessageActions.map(e => messageActionGrantLabel(e, declaredMessageActions)), ...stagedOpenHosts, ...(stagedOpenFullUrl ? ['fullUrl'] : []), ...stagedComposerActions, ...stagedSelection.map(e => selectionActionGrantLabel(e, declaredSelectionActions)), ...(stagedWorkerAutoApprove ? ['workerAutoApprove'] : []), ...(stagedMembers ? ['members'] : []), ...(stagedUnattended ? ['unattended'] : []), ...(stagedSlack ? ['slack'] : []), ...stagedUserSessionReach, ...stagedDesktopCapabilities, ...stagedFrameSources, ...stagedBrowserSites, ...stagedKiroOperations, ...stagedConnectionCalls.map(connectionCallLabel), ...stagedGithubCli, ...stagedAwsCli.map(op => `aws ${op}`), ...stagedWorkflows, ...hostDataLabels(stagedHostData), ...stagedBrowserRecipes.map(e => recipeLine(e)?.name || e), ...stagedBrowser.map(v => browserVerbLine(v).replace(/\.$/, '')), ...stagedAgentTools.map(t => t.name)], { style: 'narrow' })
                 try {
                   const result = await api.enableApp(app.name, false, {
                     api: stagedApi,

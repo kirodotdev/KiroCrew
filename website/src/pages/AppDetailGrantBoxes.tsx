@@ -1,4 +1,5 @@
 import { EyeOff, Globe, KeyRound, Monitor, MessagesSquare, MousePointerClick, Plug, ShieldAlert, Webhook } from 'lucide-react'
+import { connectionCallLabel } from '../components/appstore/connectionCallLabel'
 import { useState } from 'react'
 import { i18nT } from '../i18n/t'
 import { api } from '../api/client'
@@ -338,7 +339,7 @@ export function ConnectionCallsBox({ grant }: { grant?: { approved: string[]; st
           <div className="flex flex-wrap gap-1">
             {entries.map(e => (
               <code key={e} data-testid={`connection-call-${e}`} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">
-                {e}{grant?.staged.includes(e) && <span className="ml-1 text-warn">· {i18nT('pages.appDetailPage.grant_not_approved')}</span>}
+                {connectionCallLabel(e)}{grant?.staged.includes(e) && <span className="ml-1 text-warn">· {i18nT('pages.appDetailPage.grant_not_approved')}</span>}
               </code>
             ))}
           </div>

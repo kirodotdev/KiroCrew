@@ -25,6 +25,7 @@ Nothing here names an app.
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -189,8 +190,49 @@ def app_connection_calls(app: str) -> frozenset[str]:
         return frozenset()
 
 
+class _ApprovalsNotReadable(ValueError):
+    """An app's stored set is not in the shape every writer stores; nothing is withdrawn."""
+
+
+def _stored_connection_entries(name: str) -> list[str] | None:
+    """The :data:`GRANT_FAMILY` entries *name*'s stored set holds, read strictly.
+
+    ``None`` when no set is stored. The shared reader (``_read_approved_grants``)
+    turns every fault into "approves nothing", which is right where it grants and
+    wrong where a Disconnect asks whether there is anything to withdraw: so here an
+    unreadable file, text that is not JSON, or a set of another shape raises
+    (``OSError`` or ``ValueError``), and the Disconnect refuses.
+    """
+    from kiro_crew.apps.manager import (  # noqa: PLC0415
+        _import_app_tree_grants,
+        protected_app_state,
+    )
+
+    _import_app_tree_grants()
+    text = protected_app_state.read_grants_text(name)
+    if text is None:
+        # No stored set approves nothing: ``manager_records._write_approved_grants``
+        # (manager_records.py:1132, "``None`` removes it (nothing approved)") and
+        # ``_read_approved_grants`` (manager_records.py:1040-1043) both say so.
+        return None
+    try:
+        raw = json.loads(text)
+    except RecursionError as exc:
+        raise _ApprovalsNotReadable("the stored set nests too deeply") from exc
+    if not isinstance(raw, dict):
+        raise _ApprovalsNotReadable("the stored set is not an object")
+    entries = raw.get(GRANT_FAMILY, [])
+    if not isinstance(entries, list) or not all(isinstance(e, str) for e in entries):
+        raise _ApprovalsNotReadable(f"the stored {GRANT_FAMILY} is not a list of strings")
+    return entries
+
+
 def _drop_connection_entries(name: str, slug: str) -> bool:
-    """Take every approved ``<slug>/...`` entry out of *name*'s set; whether one was there."""
+    """Take every approved ``<slug>/...`` entry out of *name*'s set; whether one was there.
+
+    Fails closed: it returns only when the stored set is readable and, afterwards,
+    holds no ``<slug>/...`` entry. Anything else raises ``OSError`` or ``ValueError``.
+    """
     from kiro_crew.apps.manager import (  # noqa: PLC0415
         _read_approved_grants,
         _write_approved_grants,
@@ -198,16 +240,25 @@ def _drop_connection_entries(name: str, slug: str) -> bool:
         holds_app_record_locks,
     )
 
+    prefix = f"{slug}/"
+
     @holds_app_record_locks
     def drop() -> bool:
         hold_app_record_lock(name)
+        if _stored_connection_entries(name) is None:
+            return False
         current = _read_approved_grants(name)
         approved = (current or {}).get(GRANT_FAMILY, [])
-        kept = [e for e in approved if not e.startswith(f"{slug}/")]
-        if current is None or kept == approved:
-            return False
-        _write_approved_grants(name, {**current, GRANT_FAMILY: kept})
-        return True
+        kept = [e for e in approved if not e.startswith(prefix)]
+        dropped = current is not None and kept != approved
+        if dropped:
+            _write_approved_grants(name, {**(current or {}), GRANT_FAMILY: kept})
+        # Checked whether or not it wrote: a write that did nothing, or a merge read
+        # that hit a fault the strict read above did not, must not let it go on.
+        left = _stored_connection_entries(name) or []
+        if any(e.startswith(prefix) for e in left):
+            raise _ApprovalsNotReadable("an approval of the Connection is still stored")
+        return dropped
 
     return bool(drop())
 
@@ -218,6 +269,26 @@ class ApprovalWithdrawalFailed(Exception):
     def __init__(self, apps: list[str]) -> None:
         super().__init__(f"could not withdraw the Connection approvals of {len(apps)} app(s)")
         self.apps = apps
+
+
+def _stored_set_names() -> list[str]:
+    """The apps that have an approved set in the protected store. Raises on a read fault.
+
+    No store folder means no set is stored. Any other fault raises ``OSError``, so a
+    Disconnect that cannot list the store refuses rather than skip an app.
+    """
+    from kiro_crew.apps.manager import protected_app_state  # noqa: PLC0415
+
+    folder = protected_app_state.grants_path("probe").parent
+    try:
+        entries = [entry.name for entry in folder.iterdir()]
+    except FileNotFoundError:
+        return []
+    return [
+        name[: -len(".json")]
+        for name in entries
+        if name.endswith(".json") and not name.startswith(".") and name.count(".") == 1
+    ]
 
 
 def revoke_connection(slug: str) -> list[str]:
@@ -235,7 +306,11 @@ def revoke_connection(slug: str) -> list[str]:
 
     revoked: list[str] = []
     failed: list[str] = []
-    for name in _recorded_app_names(apps_dir()):
+    # Every app that has a stored set, not only the ones the app folder lists: an app
+    # whose record cannot be read, or whose tree an update has moved aside, still has
+    # its approvals in the store, and the folder scan skips it.
+    names = sorted(set(_recorded_app_names(apps_dir())) | set(_stored_set_names()))
+    for name in names:
         try:
             if _drop_connection_entries(name, slug):
                 revoked.append(name)

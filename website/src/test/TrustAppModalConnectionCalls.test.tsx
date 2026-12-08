@@ -15,6 +15,7 @@ vi.mock('../i18n/t', () => ({
 
 import TrustAppModal, { type TrustAppTarget } from '../components/appstore/TrustAppModal'
 import { connectionCallEntries, trustGrants } from '../components/appstore/trustGrants'
+import { connectionCallLabel } from '../components/appstore/connectionCallLabel'
 import { stagedGrantsOf } from '../pages/appDetailPageStagedGrants'
 import { ConnectionCallsBox } from '../pages/AppDetailGrantBoxes'
 import type { AppInfo } from '../pages/appDetailPageTypes'
@@ -38,6 +39,14 @@ function renderModal(app: TrustAppTarget) {
   return within(screen.getByRole('dialog'))
 }
 
+describe('connectionCallLabel', () => {
+  it('shows the Connection display name, and the slug only when there is none', () => {
+    expect(connectionCallLabel(READ)).toBe('Atlassian · getJiraIssue')
+    expect(connectionCallLabel('no-such-connection/tool')).toBe('no-such-connection · tool')
+    expect(connectionCallLabel('plain')).toBe('plain')
+  })
+})
+
 describe('connectionCallEntries', () => {
   it('reads the manifest object and the catalog list as the same entries', () => {
     expect(connectionCallEntries({ atlassian: ['getJiraIssue', 'createJiraIssue', 3] })).toEqual([READ, WRITE])
@@ -52,9 +61,14 @@ describe('Connection tools at the trust gate', () => {
     const dialog = renderModal({ ...BASE, ...trustGrants({ connectionCalls: { atlassian: ['getJiraIssue', 'createJiraIssue'] } }) })
     const box = within(dialog.getByTestId('trust-connection-calls'))
     expect(box.getByText(`${K}.connection_calls_heading`)).toBeTruthy()
-    expect(box.getByText(READ).className).toContain('break-all')
-    expect(box.getByText(WRITE)).toBeTruthy()
-    expect(box.getByText(`${K}.connection_calls_note`)).toBeTruthy()
+    expect(box.getByText('Atlassian · getJiraIssue').className).toContain('break-all')
+    expect(box.getByText('Atlassian · createJiraIssue')).toBeTruthy()
+    // The standing-approval sentence comes first, in the normal text colour.
+    const standing = box.getByText(`${K}.connection_calls_note_standing`)
+    const note = box.getByText(`${K}.connection_calls_note`)
+    expect(standing.className).toContain('text-text')
+    expect(note.className).toContain('text-muted')
+    expect(standing.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('shows no box for an app that declares none', () => {
@@ -67,7 +81,7 @@ describe('Connection tools in the permissions card', () => {
   it('lists every declared tool and marks the held-back one', () => {
     render(<ConnectionCallsBox grant={{ approved: [READ], staged: [WRITE] }} />)
     const box = within(screen.getByTestId('connection-calls'))
-    expect(box.getByTestId(`connection-call-${READ}`).textContent).toBe(READ)
+    expect(box.getByTestId(`connection-call-${READ}`).textContent).toBe('Atlassian · getJiraIssue')
     expect(box.getByTestId(`connection-call-${WRITE}`).textContent).toContain('pages.appDetailPage.grant_not_approved')
     expect(box.getByText('connectionCalls')).toBeTruthy()
   })
