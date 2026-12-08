@@ -831,7 +831,13 @@ async def listen(state: str, handler: Handler, *, slug: str = "", loopback: bool
             await runner.setup()
             try:
                 await web.TCPSite(runner, "127.0.0.1", DCR_CALLBACK_PORT).start()
-            except OSError:
+            except OSError as exc:
+                logger.warning(
+                    "Crew OAuth loopback bind refused for %s: port %d, errno=%s",
+                    slug or "unknown",
+                    DCR_CALLBACK_PORT,
+                    exc.errno,
+                )
                 await runner.cleanup()
                 raise CrewOAuthError("callback_port_busy") from None
             _listener["runner"] = runner
