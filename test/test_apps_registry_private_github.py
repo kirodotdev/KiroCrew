@@ -20,7 +20,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from conftest import host_abs
-from kiro_crew import github_runner, sandbox, sandbox_plan
+from kiro_crew import github_runner, platform_compat, sandbox, sandbox_plan
 from kiro_crew.apps import registry
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
@@ -370,6 +370,31 @@ def test_the_credential_env_clears_other_helpers_and_names_gh_only(
     # No system or global git config reaches the fetch that can read the gh sign-in,
     # so no URL rewrite there can send it to a remote helper; and git may use only
     # its built-in https transport.
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert env["GIT_CONFIG_GLOBAL"] == os.devnull
+    assert env["GIT_ALLOW_PROTOCOL"] == "https"
+
+
+def _config_pairs(env: dict[str, str]) -> list[tuple[str, str]]:
+    count = int(env.get("GIT_CONFIG_COUNT", "0"))
+    return [(env[f"GIT_CONFIG_KEY_{i}"], env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(count)]
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_the_credential_env_pins_the_windows_tls_backend_after_the_helpers(
+    monkeypatch: pytest.MonkeyPatch, windows: bool
+) -> None:
+    monkeypatch.setattr(github_runner, "gh_env", lambda pin_host="": {})
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+    env = registry._gh_credential_env({}, _GH)
+    expected = [("credential.helper", ""), ("credential.helper", _GH_HELPER)]
+    if windows:
+        # Git applies its best-effort revocation mode only with the backend set in
+        # config, and the masked system file does not supply it.
+        expected.append(("http.sslBackend", "schannel"))
+    assert _config_pairs(env) == expected
+    # Entries already in the env keep their indices; the new ones go after them.
+    assert _config_pairs(registry._gh_credential_env(env, _GH)) == expected * 2
     assert env["GIT_CONFIG_NOSYSTEM"] == "1"
     assert env["GIT_CONFIG_GLOBAL"] == os.devnull
     assert env["GIT_ALLOW_PROTOCOL"] == "https"
