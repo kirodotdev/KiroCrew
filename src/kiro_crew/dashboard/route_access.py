@@ -272,8 +272,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/telemetry/onboarding-step"): RouteAccess(
         "telemetry.onboarding_step.record", UNSTABLE
     ),
-    # Owner gate, then the machine owner alone (crew_api_responses).
-    # Contract test: test_crew_api_responses.py.
+    # Owner gate, then the machine owner; or a verified app credential with a Bot of
+    # its grant (crew_api_responses, crew_api_grant_turn).
+    # Contract tests: test_crew_api_responses.py, test_crew_api_grant_turn.py.
     ("POST", "/v1/responses"): RouteAccess("crew_api.responses.create", PREVIEW),
     # The same two checks (crew_api_response_reads): a turn is read back by its owner.
     # Contract test: test_crew_api_response_reads.py.

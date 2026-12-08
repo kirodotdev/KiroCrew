@@ -712,6 +712,10 @@ class LocalAuthorization:
             grant = self._load()["grants"].get(grant_id)
         return grant if _works_now(grant, now) else None
 
+    def works_now(self, grant_id: str) -> bool:
+        """Whether grant *grant_id* is active and has not run out (:func:`_works_now`)."""
+        return self._working_grant(grant_id) is not None
+
     def memory_setting(self, grant_id: str) -> str:
         """The memory setting of grant *grant_id*'s conversations with a Bot. ``none``
         for a grant that is unknown, revoked or expired, or whose record names no
