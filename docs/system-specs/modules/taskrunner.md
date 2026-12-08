@@ -1209,6 +1209,7 @@ A task rooted in an existing git repository runs on an isolated branch via
 `git_coord.py`; a non-git folder runs in place without initializing a repository:
 
 - **Existing repo**: `git worktree add` creates an isolated working directory; the user's checkout stays untouched.
+- **Long paths on Windows**: the run's git runner (`git_coord._git`: worktree add and remove, a step's add, commit and reset) passes `-c core.longpaths=true`, so a worktree holding a tracked path past 260 characters is added, committed in and removed whatever the user's git config says.
 - **Non-git folder**: `git_enabled` becomes false; no repository, branch, commit, revert, or git-diff review is created.
 - **Per-step commits (git runs)**: `git add -A && git commit` after each passed step.
 - **Revert on failure (git runs)**: `git reset --hard HEAD~1` when review fails, before retry.

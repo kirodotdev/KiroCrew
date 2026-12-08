@@ -876,8 +876,11 @@ async def _git(work_dir: str, *args: str, errors: str = "strict") -> str:
     # Agent-influenced git invocation: sandbox + scrubbed env.
     # ``errors`` decodes stdout only. Output that is compared or reused as a path
     # keeps "strict"; a read that only feeds a prompt passes "replace".
+    # Without core.longpaths Git for Windows refuses a path past 260 characters, so a
+    # run's worktree holding a deep tracked path could be neither added nor removed.
+    long_paths = ("-c", "core.longpaths=true") if platform_compat.IS_WINDOWS else ()
     argv, env, cleanup = await sandboxed_spawn_argv_async(
-        ["git", *args], _prepare=sandboxed_spawn_argv
+        ["git", *long_paths, *args], _prepare=sandboxed_spawn_argv
     )
     try:
         proc = await create_subprocess_limited(
