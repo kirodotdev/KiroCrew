@@ -490,6 +490,7 @@ def _mint_result_tab(
         agent_holders,
         joined_agent_holder,
         live_model_outranks_disk,
+        seed_project_line,
     )
 
     held = agent_holders(state)
@@ -503,10 +504,12 @@ def _mint_result_tab(
         slot.memory_store = execution.store.legacy_name
         _seed_line_binding(slot, line or {}, agent_kind)
     # The chips-off switch comes from the same read, or stays on disk; the pin,
-    # tags and colour are the line's, which a new tab starts from.
+    # tags and colour are the line's, which a new tab starts from, and so is the
+    # conversation's directory, which the tab's saves write back.
     if line is not None:
         _restore_source_links_off(slot, line)
         seed_tab_marks(state, slot, line)
+        seed_project_line(state, slot, line)
     else:
         _mark_source_links_off_unread(slot)
     return slot
