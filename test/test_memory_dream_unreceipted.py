@@ -18,6 +18,7 @@ import pytest
 from member_memory_helpers import env as _member_env
 from member_memory_helpers import request
 
+from kiro_crew import context as context_module
 from kiro_crew import injection_receipts, memory_recall_tools
 from kiro_crew.config import KiroCrewConfig  # noqa: F401 -- loads the config package first
 from kiro_crew.context import ContextBuilder
@@ -225,8 +226,11 @@ class TestIncognito:
 
 class TestOffMode:
     def test_off_writes_nothing_and_the_prompt_is_the_same(
-        self, builder, home, receipts, monkeypatch
+        self, builder, home, receipts, monkeypatch, manual_clock
     ) -> None:
+        # The three builds each render [CURRENT DATE] to the minute; one clock keeps
+        # a run that crosses a minute boundary from comparing two different lines.
+        manual_clock.install(monkeypatch, context_module, time=False, datetime=True)
         _dream(home, "off")
         off = _build(builder, QUERY, True, "slack:C1:1")
         assert _stamps(receipts) == {}
