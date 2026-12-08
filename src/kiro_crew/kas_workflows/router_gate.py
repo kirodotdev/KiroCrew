@@ -327,10 +327,15 @@ def _note_run_origin(self: KasWorkflowRouter, workflow_id: str, *, from_channel:
     """Keep whether channel content started *workflow_id*, for the run's whole life.
 
     Bounded like the run routes; the oldest goes first, and a run whose entry
-    went counts as channel content's again (:func:`_from_channel`).
+    went counts as channel content's again (:func:`_from_channel`). An id longer
+    than the mirror holds (``MAX_RUN_ID_CHARS``) is not kept: no step of such a run
+    is routed, and no entry counts as channel content's.
     """
+    from kiro_crew.kas_workflows.mirror import MAX_RUN_ID_CHARS
     from kiro_crew.kas_workflows.router import MAX_ROUTED_RUNS
 
+    if len(workflow_id) > MAX_RUN_ID_CHARS:
+        return
     self._run_from_channel.pop(workflow_id, None)
     self._run_from_channel[workflow_id] = from_channel
     while len(self._run_from_channel) > MAX_ROUTED_RUNS:

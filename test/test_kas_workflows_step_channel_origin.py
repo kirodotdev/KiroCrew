@@ -136,6 +136,23 @@ async def test_a_run_the_launch_route_started_takes_the_grant_whatever_turn_runs
     assert await _step_answer(router, rt) == "yes"
 
 
+def test_a_run_named_by_an_id_over_the_cap_gets_no_origin_kept(cli_yolo):
+    from kiro_crew.kas_workflows.mirror import MAX_RUN_ID_CHARS
+
+    # Given: a chat whose dashboard turn runs, and a run named by an id longer than
+    # the mirror holds
+    router = _router(cli_yolo, _chat())
+    long_id = "w" * (MAX_RUN_ID_CHARS + 1)
+
+    # When: Kiro Agent sends that run's start
+    sink = router.sink_for(FakeRuntime())
+    sink.on_notification(wire.NOTIFY_RUN_START, {**_RUN_START, "workflowId": long_id})
+
+    # Then: the router keeps no origin for it, as the mirror keeps no row for it
+    assert long_id not in router.mirror
+    assert long_id not in router._run_from_channel
+
+
 @pytest.mark.asyncio
 async def test_a_run_recovered_with_no_record_of_its_start_keeps_asking(cli_yolo):
     slot = _chat()  # a dashboard turn runs, the reconnect that resumes the run

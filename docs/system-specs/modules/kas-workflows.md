@@ -673,11 +673,21 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   window off the loop (`load_window_off_loop`), since the Started row is written
   there, and answers 400 `invalid_slot` if the chat closed meanwhile. Under the
   chat's switch lock (`slot_switch_session_lock`, held as a turn's cold start holds
-  it) it first runs what a chat turn runs before its claim: the session reset the
-  chat owes (`_consume_pending_reset`, only while no turn holds the chat) and the
-  Kiro account check (`_retire_sessions_on_identity_change`). A teardown still owed
+  it) it first runs what a chat turn runs on its live session before its claim. On
+  an idle chat that is the turn's own function, `_settle_live_session`, on the
+  bindings resolved as the chat's session start resolves them
+  (`_resolve_slot_bindings`). While a turn holds or has reserved the chat
+  (`slot.running`) that turn may not have reached those steps yet, or took them
+  before a hook or a default model changed, and the route acts on no session a turn
+  holds: it runs the Kiro account check (`_retire_sessions_on_identity_change`) and
+  then asks the same module, changing nothing, whether that turn's settle or the
+  next one would reset the session (`_live_session_stale`). A session it would
+  reset gets the no-session refusal, since a run on it would make calls a new hook
+  never sees and stop at that reset. "On the live session before the claim"
+  (below) has a row per step. A teardown still owed
   counts as no session, since it would stop a run started on that session
-  (`_owed_teardown_stops_launch`): a retirement, a conversation discard, or a reset
+  (`_owed_teardown_stops_launch`): a retirement, a conversation discard, a model
+  pick not yet landed, or a reset
   other than one only a project pick set while the session already runs in the
   chat's project, which is spent with no teardown. With no session registered under
   the key, a reset only a project pick set stops nothing, because the session the
@@ -752,8 +762,8 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   `schedule_reattach` while the switch is on. The switch is read again when the
   reconnect marker runs: one that waited in the queue while the switch went off, or
   the backend changed, spends its token, reattaches and resumes nothing, and shows the
-  routes' own refusal (`handlers.kas_workflows.switched_off_text`). In a chat's own turn a KAS plan handoff waits on the person's
-  card in every approval mode, for the person window rather than the approval
+  routes' own refusal (`handlers.kas_workflows.switched_off_text`). In a chat's own turn the permission request of a Kiro Agent plan update (`update_workflow`) waits for the
+  person in every approval mode, for the person window rather than the approval
   window, and a steer sent during an observe turn is queued as the chat's next turn.
 - `GET .../runs/{workflow_id}/steps/{node_id}/transcript` serves `step_transcript`
   ("Step transcript", above): the router's kept copy of the step's conversation,
@@ -824,9 +834,45 @@ state that protects admission or a session environment keeps the no-session refu
 unless the route runs the turn's own step, and the route never starts a session where
 a turn would wait or set something up first. Every kept refusal is checked before the
 claim and only when the chat has no live session; a chat with a live session gets its
-run on that session. Review keeps the two tables below: a change that adds or removes
-a stand-down of the background start decides the route's row in the same change. No
-test pins the set, because a test may not read the turn's source.
+run on that session. Review keeps the two tables after the first one: a change that
+adds or removes a stand-down of the background start decides the route's row in the
+same change. No test pins the set, because a test may not read the turn's source.
+
+#### On the live session before the claim
+
+The steps in the table below are one function, `_settle_live_session`
+(`dashboard/chat_turn/live_session_settle.py`), which the turn and the route both
+call, so a step added there reaches the route in the same change. Not in it: the
+local grant check (`crew_api_grant_engine.refuse_turn`) and the app ownership check,
+which can also retire a live session before a turn's claim and which the route does
+not run, and the re-checks a turn makes under its claim (`reproject_person_turn`,
+`reproject_claimed_session`), which need a claim the route does not take on a live
+session. The route calls the function on an idle chat, with the agent, crew identity
+and default model `_resolve_slot_bindings` answers: the first part of
+`_slot_session_start`, so a chat whose bindings a turn refuses before it touches the
+session (an app slot that names a Bot or whose agent stays unresolved, an unresolved
+Bot, a refused memory assignment) gets the no-session refusal, live session or not.
+A session the function resets is then claimed by the route as a chat with no session
+is (`_claim_chat_session`), and that claim starts or resumes a process whose agent
+batch is projected fresh; where one of the three kept refusals of "Before the claim"
+applies, the launch gets the no-session refusal after that reset. In the table, a
+turn holds the chat from the moment a send reserves it (`slot.running`), before that
+turn has taken any of the steps; the route then calls `_live_session_stale` from the
+same module instead, which reads rows 1, 3, 4, 10 and 11 and changes nothing.
+
+| # | What a turn does, in order | What the launch route does |
+|---|---|---|
+| 1 | Reads, for a chat that pins no model, the default it inherits (`_inherited_default_model`) | The same function on an idle chat. While a turn holds the chat, read by `_live_session_stale` for row 3 |
+| 2 | Commits a pending session-control model pick and saves it (`apply_pending_model_pick`, `save_slot_off_loop`), setting the session reset when the model changed | The same function on an idle chat. While a turn holds the chat, a pending pick is an owed teardown (`_owed_teardown_stops_session`) |
+| 3 | Sets the session reset for a session started on another model than the one the chat inherits (the allocation stamp against the inherited model) | The same function on an idle chat. While a turn holds the chat, the same check (`_live_session_off_chat`) read by `_live_session_stale`, which changes nothing; a session it finds is the no-session refusal |
+| 4 | Sets the session reset for a session on another harness or another agent than the chat names (`_live_session_off_slot_backend`, `_live_session_off_slot_agent`) | As row 3 |
+| 5 | Lands a model pick deferred from a running turn, live or by setting the session reset (`apply_deferred_model_switch`) | The same function on an idle chat. While a turn holds the chat, the deferred pick lands at that turn's end, so it is an owed teardown and the launch gets the no-session refusal |
+| 6 | Consumes the owed reset (`_consume_pending_reset`) | The same function on an idle chat. While a turn holds the chat it is not consumed, and an owed one is the refusal of `_owed_teardown_stops_launch` |
+| 7 | Runs the Kiro account check (`_retire_sessions_on_identity_change`) | The same function on an idle chat, and the check by itself while a turn holds the chat |
+| 8 | Checks that the chat's bindings did not change during the awaits (`_require_current_binding`, passed as `require_binding`) | Its own check, passed the same way, on the tuple the turn's check compares (`_chat_binding`), read before the resolution; a change is the no-session refusal. A model pick row 2 or row 5 lands is not a change |
+| 9 | Trims the chat of a goal agent (`WAKE_RESET_AGENTS`) or of a dispatched worker (`kirocrew-worker`) over its mark (the context cap, `dashboard/chat_turn/context_cap.py`) | The same function on an idle chat, as for a message that is not a slash command. Not read while a turn holds the chat: a turn running on the session keeps it untrimmed (the trim's discard refuses a busy session), and a turn only reserved can still trim it at its own settle, which stops a run started before |
+| 10 | Resets a session whose agent batch auto-approves what a PreToolUse hook now covers (`invalidate_stale_kas_session`); a busy one is left for the claim's re-check (`reproject_claimed_session`) | The same function on an idle chat; there a stale session another turn holds (another chat on the same session, a channel turn) is the no-session refusal, since the route takes no claim on a live session. While a turn of this chat holds it, the same check (`hook_projection_stale`) read by `_live_session_stale`; a stale session is the no-session refusal |
+| 11 | For a person's turn (`_is_person_turn`) on a `cron:` session a scheduled run started, resets it when the folder agent's consented hooks are missing from its batch and no sub-agent work is pending (`person_turn_reprojects`, through `_person_projection`); a busy one is left for the claim's re-projection (`reproject_person_turn`) | The same function on an idle chat, the launch counting as a person's turn; a session another turn holds is the no-session refusal, as in row 10. While a turn of this chat holds it, the same check read by `_live_session_stale`; a session it finds is the no-session refusal |
 
 #### Before the claim
 
@@ -856,13 +902,15 @@ The other stand-downs before the claim are settled by the same rule:
 3. A start already in flight. The route awaits it before the claim, as a turn's claim
    joins it; a speculative claim cannot join one, and a second process would race it.
    The route reads `_eager_spawn_task` only for that wait and never schedules a start.
-4. The binding checks: an app slot naming a Bot, an unresolved Bot or app agent, a
-   memory binding the resolver disagrees with, a member's private context, the
-   kiro-cli tool-search replay, the agent-selection record and the binding re-checks
-   before it. They are part of resolving the arguments in `_slot_session_start`, which
-   both starts call, with their log lines and their order, so the route gives the
-   no-session refusal wherever the background start stands down on them. A turn
-   refuses there too, or sets up the member's context first.
+4. The binding checks: an app slot naming a Bot, an unresolved Bot or app agent and a
+   refused memory assignment (`_resolve_slot_bindings`, read on every idle launch,
+   live session or not), then a memory binding the resolver disagrees with, a
+   member's private context, the kiro-cli tool-search replay, the agent-selection
+   record and the binding re-checks before it (the rest of `_slot_session_start`,
+   read for the route's own claim). Both starts call them, with their log lines and
+   their order, so the route gives the no-session refusal wherever the background
+   start stands down on them. A turn refuses there too, or sets up the member's
+   context first.
 5. The host-memory allowance, the memory-pressure hold
    (`_pressure_hold_blocks_prewarm`), the pre-warm registration and the resume
    pre-warm's 600 s limit stay the background start's only. A turn meets none of them,
