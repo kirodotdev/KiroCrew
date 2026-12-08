@@ -711,7 +711,7 @@ callback.
 
 A page's own `fetch` or XHR `GET` to a sign-in host is the second case. A provider
 with the optional `sign_in_fetch(url, origin) -> Optional[str]` is asked for it, at
-most `FETCHES_MAX` per tab within the window, only when the request's `Origin` is
+most `FETCHES_MAX` per page load (below), only when the request's `Origin` is
 the page the tab shows, its URL carries exactly one `https` `redirect_uri` with no
 user name on that page's own host (`sign_in_hop.issued_to`), the caller's URL gate
 allows that page and the person does not hold the tab. The provider answers the body
@@ -722,6 +722,22 @@ caller's URL gate again, then answers `200` with that body (printable ASCII, at 
 lets the request go on. The tab and SEL get `signed_in` with `via=hop_fetch` and the
 page's host, never the body. Decision:
 `docs/decisions/2026-12-05-the-edition-may-answer-the-browsers-own-sign-in-step.md`.
+
+**The two caps.** `FETCHES_MAX` (12) counts per page load: a main-frame document
+that lands without a redirect (`SignInGuard._note_document`) starts it again, so a
+page that calls many APIs is not charged for the load before it. Across loads, a
+landing included, a tab has at most `FETCHES_WINDOW_MAX` (`FETCHES_MAX` times
+`HOPS_MAX`, 72) answered per 30 s, so a page that reloads itself is never signed
+without bound; `HOPS_MAX` (6) per tab per 30 s still bounds the sign-in steps. When
+either cap stops the provider answering, the tab and SEL get one `not_signed` row
+with `reason=rate_cap`, `via=hop` or `via=hop_fetch` and the host, once per `via` per
+host per tab per window (the two page-request caps share `via=hop_fetch`), instead of
+nothing. A request past `FETCHES_MAX` goes on unsigned, and the sign-in step the page
+then makes is answered as any other (within `HOPS_MAX`): the reload it leads to lands
+and starts the count again, so it is signed when it makes at most `FETCHES_MAX`
+sign-in fetches. A page that makes more than `FETCHES_MAX` on every load, the reload
+included, is answered `HOPS_MAX` steps and `FETCHES_WINDOW_MAX` requests a window,
+then left on the sign-in page as on main, with a `rate_cap` row for each cap.
 
 **A landing.** A sign-in whose result is a one-time value in the URL (an `id_token`
 or a `code` the site reads from its own address) sets no cookie, so an `ok` answer
@@ -773,7 +789,7 @@ when both domain lists allow its domain. The op result carries
 `reason` is a provider code (`not_signed_in`, `device_check_failed`, `signer_missing`,
 `signer_timeout`, `refused`, `other`; anything else reads as `other`) or a core one
 (`provider_timeout`, `provider_failed`, `provider_bad_shape`, `cross_host`,
-`readback_missing`, `nav_failed`, `reopen_cap`, `moved_on`, `resubmit`); `note` is a
+`readback_missing`, `nav_failed`, `reopen_cap`, `moved_on`, `resubmit`, `rate_cap`); `note` is a
 fixed sentence (for a sign that did not land, it says the browser signs in by
 itself) or the provider's `message` (how an edition tells the agent that this
 machine's own session has run out and what the person runs), through the
