@@ -15406,7 +15406,6 @@
         "fit_view": "Показать всё",
         "select_area": "Выбрать область",
         "keyboard_hint": "Стрелки переключают между записями памяти, Enter открывает выбранную.",
-        "hold_space_to_pan": "Удерживай Пробел, чтобы двигать",
         "build_title_one": "Раскладка {{formatted}} записи памяти",
         "build_title_few": "Раскладка {{formatted}} записей памяти",
         "build_title_many": "Раскладка {{formatted}} записей памяти",

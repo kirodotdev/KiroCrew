@@ -38,12 +38,10 @@ export const FETCH_LANES = 4
 export const DETAIL_ROWS = PAGE_ROWS
 /** The share of the view's size around it whose titles are read with it. */
 export const DETAIL_MARGIN = 0.5
-/** The controls' corner (bottom-3 right-3, Fit above a vertical +/− group; on a touch
- *  screen one column of four 44 px buttons, 46 x 178 px with its border), kept clear of
- *  labels so none is drawn under a button. */
+/** The controls' corner (bottom-3 right-3, the select switch and Fit above a vertical
+ *  +/− group; on a touch screen one column of four 44 px buttons, 46 x 178 px with its
+ *  border), kept clear of labels so none is drawn under a button. */
 export const CONTROLS_BOX = (size: Size, touch = false) => { const width = touch ? 70 : 60, height = touch ? 202 : 160; return { x: size.width - width, y: size.height - height, width, height } }
-/** The "Hold Space to pan" line's corner (bottom-3 left-3), kept clear of labels too. */
-export const PAN_HINT_BOX = (size: Size) => ({ x: 0, y: size.height - 44, width: 200, height: 44 })
 /** Zoom step of the + and − buttons and keys. */
 export const ZOOM_STEP = 1.6
 /** On-screen link length (CSS px) where a link starts to fade, and where it is a trace. */

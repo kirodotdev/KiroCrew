@@ -14660,7 +14660,6 @@
         "fit_view": "पूरा दिखाओ",
         "select_area": "क्षेत्र चुनो",
         "keyboard_hint": "तीर कुंजियों से मेमोरी के बीच जाओ, Enter से एक खोलो।",
-        "hold_space_to_pan": "खिसकाने के लिए Space दबाए रखो।",
         "build_title_one": "{{formatted}} मेमोरी का लेआउट बन रहा है",
         "build_title_other": "{{formatted}} मेमोरी का लेआउट बन रहा है",
         "catch_up_placing_one": "{{formatted}} नई मेमोरी रखी जा रही है",

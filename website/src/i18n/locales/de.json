@@ -14660,7 +14660,6 @@
         "fit_view": "Ganz anzeigen",
         "select_area": "Bereich auswählen",
         "keyboard_hint": "Mit den Pfeiltasten wechselst du zwischen Erinnerungen, mit Enter öffnest du eine.",
-        "hold_space_to_pan": "Leertaste halten zum Verschieben",
         "build_title_one": "Layout für {{formatted}} Erinnerung wird erstellt",
         "build_title_other": "Layout für {{formatted}} Erinnerungen wird erstellt",
         "catch_up_placing_one": "{{formatted}} neue Erinnerung wird platziert",

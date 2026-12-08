@@ -2330,16 +2330,16 @@ sideways, the height in view less a margin, never under 240 px, so the count chi
 at the canvas's top and the controls at its bottom show together: `canvasFloor`)
 and re-fits on resize. On desktop it follows the
 Figma model: wheel or two-finger swipe pans, pinch or Ctrl/Cmd + wheel zooms at
-the pointer, drag on empty canvas selects, Space + drag or middle-drag pans
-(Space is taken only while focus is on the page body or inside the graph, so a
-focused control elsewhere keeps it), and one line at the graph's bottom left says
-"Hold Space to pan" (kept clear of labels; not shown on a touch screen, which has
-no Space key, `useIsTouchDevice`); touch pans with one finger and pinches with
-two (`memoryGraphGestures.ts`). A finger cannot both pan and draw a box, so on a
-touch screen a switch sits beside the fit and zoom buttons (`GraphViewControls`, named
-"Select an area", `aria-pressed`): while it is on, one finger draws the box, two
-fingers still zoom and move the map, and a second finger drops a box being drawn.
-It turns itself off when the finger lifts from a box that took a drawn memory
+the pointer, a mouse drag or a middle-button drag pans (a press on a memory stays
+its click, and a plain click on empty canvas clears the selection), and Space has
+no meaning there; touch pans with one finger and pinches with two
+(`memoryGraphGestures.ts`). A box is drawn through one switch, the same with a
+mouse and on a touch screen: it sits with the fit and zoom buttons
+(`GraphViewControls`, named "Select an area", `aria-pressed`; with a mouse it shares
+a group with Fit, at the usual size). While it is on, a mouse drag or one finger
+draws the box, over a memory too; two fingers still zoom and move the map, and a
+second finger drops a box being drawn.
+It turns itself off when a box that took a drawn memory is lifted (a mouse or a finger)
 (`graphPicture.boxHoldsDot`: of the kinds shown and, with a search, among what it
 lit), since the next move is a pan or a tap on the count's actions. That is
 decided in the lift's own handler, never by the count, which takes a few tenths

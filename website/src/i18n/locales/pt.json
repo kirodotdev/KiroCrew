@@ -15033,7 +15033,6 @@
         "fit_view": "Ajustar à tela",
         "select_area": "Selecionar uma área",
         "keyboard_hint": "As setas te movem entre memórias; Enter abre uma.",
-        "hold_space_to_pan": "Segure Espaço para mover",
         "build_title_one": "Organizando {{formatted}} memória",
         "build_title_many": "Organizando {{formatted}} memórias",
         "build_title_other": "Organizando {{formatted}} memórias",

@@ -135,6 +135,8 @@ vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.red
 import { api } from '../api/client'
 import MemoryGraphTab from '../pages/overview/MemoryGraphTab'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
+/** A mouse draws a box only with the select switch on: press it unless it is on already. */
+const armBox = () => { const b = screen.getByRole('button', { name: 'Select an area' }); if (b.getAttribute('aria-pressed') !== 'true') fireEvent.click(b) }
 
 const node = (id: string, kind: 'episode' | 'fact' | 'lesson', x: number, y: number, weight = 1) => ({
   id, kind, x, y, cluster: 0, weight, label: `${id} text`, ref: `${id.padEnd(10, '0')}`.slice(0, 10),
@@ -201,7 +203,7 @@ describe('the box selection: one clear, one writer', () => {
     renderTab()
     await drawn()
     const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 450, clientY: 300 })
     pointer('pointerup', window, { clientX: 450, clientY: 300 })
     expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1)
@@ -217,7 +219,7 @@ describe('the box selection: one clear, one writer', () => {
     renderTab()
     await drawn()
     const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
     pointer('pointermove', window, { clientX: 450, clientY: 300 })
     pointer('pointerup', window, { clientX: 450, clientY: 300 })
     expect(api.memoryGraphSelect).toHaveBeenCalledTimes(1)
@@ -230,7 +232,7 @@ describe('the box selection: one clear, one writer', () => {
   /** A box drawn over a disc and let go: its count is asked. */
   const drawBox = (from = 10) => {
     const canvas = screen.getByTestId('memory-graph-canvas')
-    pointer('pointerdown', canvas, { button: 0, clientX: from, clientY: from })
+    armBox(); pointer('pointerdown', canvas, { button: 0, clientX: from, clientY: from })
     pointer('pointermove', window, { clientX: from + 440, clientY: from + 290 })
     pointer('pointerup', window, { clientX: from + 440, clientY: from + 290 })
   }
@@ -241,7 +243,7 @@ describe('the box selection: one clear, one writer', () => {
     'Escape on the canvas': () => { fireEvent.keyDown(screen.getByTestId('memory-graph-canvas'), { key: 'Escape' }) },
     'a click on empty canvas': () => {
       const canvas = screen.getByTestId('memory-graph-canvas')
-      pointer('pointerdown', canvas, { button: 0, clientX: 400, clientY: 300 })
+      armBox(); pointer('pointerdown', canvas, { button: 0, clientX: 400, clientY: 300 })
       pointer('pointerup', window, { clientX: 400, clientY: 300 })
     },
     'a change of kind': () => { fireEvent.click(screen.getByRole('radio', { name: /^Facts/ })) },
