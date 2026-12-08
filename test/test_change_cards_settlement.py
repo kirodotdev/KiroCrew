@@ -858,6 +858,101 @@ def test_a_write_that_never_reports_back_goes_to_review_not_back_to_pending():
     assert again["replay"] is True
 
 
+def _stuck_between_two_writes(clock):
+    store = CardStore(None, clock=clock)
+    rec = _propose(store)
+    rec["plan"]["apply"] = [rec["plan"]["apply"][0]] * 2
+    store.begin_step(rec, revision=rec["revision"], op="apply", index=0)
+    store.record_success(rec, op="apply", index=0, evidence={"ok": True})
+    assert rec["status"] == "applying"
+    return store, rec
+
+
+def test_a_card_stuck_between_two_writes_settles_partial_one_ttl_after_expiry():
+    clock = Clock()
+    store, rec = _stuck_between_two_writes(clock)
+    clock.now = rec["expires_at"] + 1
+    store.sweep()
+    assert rec["status"] == "applying"  # the next load may still continue
+    clock.now = rec["expires_at"] + cards.CARD_TTL_SECONDS
+    store.sweep()
+    assert rec["status"] == "partial"
+    assert rec["error"]["code"] == cards.CODE_STOPPED
+    assert "may or may not" not in rec["error"]["message"]
+
+
+def test_a_card_stopped_after_only_a_preview_fails_retryably_not_partial():
+    clock = Clock()
+    store = CardStore(None, clock=clock)
+    rec = _propose(store)
+    write = rec["plan"]["apply"][0]
+    preview = {"method": "POST", "path": "/api/crew/pixel/capabilities/preview"}
+    rec["plan"]["apply"] = [preview, write]
+    store.begin_step(rec, revision=rec["revision"], op="apply", index=0)
+    store.record_success(rec, op="apply", index=0, evidence={"ok": True})
+    assert rec["status"] == "applying"
+    clock.now = rec["expires_at"] + cards.CARD_TTL_SECONDS
+    store.sweep()
+    assert rec["status"] == "failed" and rec["evidence"] == []
+    assert rec["error"]["code"] == cards.CODE_STOPPED
+    assert rec["after"] is None and not store.holds_open_card(SLOT)
+
+
+def test_a_settled_stopped_apply_offers_no_undo_and_says_why():
+    clock = Clock()
+    store, rec = _stuck_between_two_writes(clock)
+    clock.now = rec["expires_at"] + cards.CARD_TTL_SECONDS
+    store.sweep()
+    assert rec["after"] is None
+    assert rec["plan"]["undo"] is None and rec["undo_unavailable_reason"] == cards.CODE_STOPPED
+    assert store.public(rec)["plan"]["undo"] is None
+    with pytest.raises(cards.CardError) as refused:
+        store.begin_step(rec, revision=rec["revision"], op="undo", index=0)
+    assert refused.value.code == "undo_unavailable"
+
+
+def test_a_crewmate_create_closed_after_the_bot_was_made_settles_without_undo():
+    clock = Clock()
+    store = CardStore(None, clock=clock)
+    params = catalog.validate_params(catalog.KIND_CREWMATE_CREATE, {"name": "Rover", "goal": "g"})
+    before = {"exists": False}
+    preview = catalog.build_preview(catalog.KIND_CREWMATE_CREATE, params, before, {})
+    rec = store.propose(
+        slot_key=SLOT,
+        session_key=SK,
+        kind=catalog.KIND_CREWMATE_CREATE,
+        params=params,
+        reason="make rover",
+        preview=preview,
+        before=before,
+        context={},
+    )
+    assert len(rec["plan"]["apply"]) > 1
+    store.begin_step(rec, revision=rec["revision"], op="apply", index=0)
+    store.record_success(
+        rec, op="apply", index=0, evidence={"name": "rover", "member_id": "m-rover01"}
+    )
+    clock.now = rec["expires_at"] + cards.CARD_TTL_SECONDS
+    store.sweep()
+    assert rec["status"] == "partial" and rec["after"] is None
+    assert rec["plan"]["undo"] is None
+    assert rec["undo_unavailable_reason"] == cards.CODE_STOPPED
+
+
+def test_a_stopped_apply_settles_the_same_after_a_reload(tmp_path):
+    clock = Clock()
+    store = CardStore(tmp_path / "cards.json", clock=clock, key=lambda: b"k" * 32)
+    rec = _propose(store)
+    rec["plan"]["apply"] = [rec["plan"]["apply"][0]] * 2
+    store.begin_step(rec, revision=rec["revision"], op="apply", index=0)
+    store.record_success(rec, op="apply", index=0, evidence={"ok": True})
+    clock.now = rec["expires_at"] + cards.CARD_TTL_SECONDS
+    store.sweep()
+    again = store.public(store.get(rec["id"]))
+    assert again["status"] == "partial" and again["plan"]["undo"] is None
+    assert again["undo_unavailable_reason"] == cards.CODE_STOPPED
+
+
 def test_a_stale_poll_is_admitted_again():
     clock = Clock()
     store = CardStore(None, clock=clock)

@@ -75,10 +75,12 @@ from kiro_crew.dashboard.change_cards_records import (
     _MAC_RE,
     _MESSAGE_MAX,
     _PRIVATE_KEYS,
+    _STOPPED_MESSAGE,
     CARD_RECORD_MAX,
     CARD_TTL_SECONDS,
     CODE_CHECKPOINT_FAILED,
     CODE_INTERRUPTED,
+    CODE_STOPPED,
     CODE_STORE_UNAVAILABLE,
     FINISHED_RETAIN_SECONDS,
     FINISHED_STATUSES,
@@ -110,6 +112,7 @@ logger = logging.getLogger("kiro_crew.dashboard.change_cards")
 #: The outcomes :meth:`CardStore._refresh_verdict` decides for a record.
 _KEEP = "keep"
 _REVIEW = "review"
+_SETTLE = "settle"
 _EXPIRE = "expire"
 _ABANDON = "abandon"
 
@@ -414,6 +417,7 @@ class CardStore:
             if not self._is_open(rec, now):
                 continue
             ends.append(float(rec["expires_at"]))
+            ends.append(float(rec["expires_at"]) + CARD_TTL_SECONDS)
             inflight = rec.get("inflight")
             if inflight:
                 ends.append(float(inflight.get("started_at", 0)) + INFLIGHT_STALE_SECONDS)
@@ -445,8 +449,9 @@ class CardStore:
         :meth:`_is_open` reads it, so the two cannot drift apart. The answer is
         ``(clear_inflight, outcome)``. *clear_inflight* is True when a stale poll is
         dropped. *outcome* is :data:`_KEEP` (the status stays), :data:`_REVIEW` (a
-        stale write goes to review), :data:`_EXPIRE`, or :data:`_ABANDON` (an
-        unfinished approval fails retryably).
+        stale write goes to review), :data:`_SETTLE` (a stopped apply ends ``partial``
+        with no Undo, or ``failed`` when no write ran), :data:`_EXPIRE`, or
+        :data:`_ABANDON` (an unfinished approval fails retryably).
         """
         inflight = rec.get("inflight")
         clear_inflight = False
@@ -467,12 +472,15 @@ class CardStore:
         if status == STATUS_APPLYING:
             # An approval the person never finished (an OAuth poll) grants
             # nothing, so it fails retryably. A multi-step plan whose browser
-            # vanished between two writes stays ``applying``: the next load
-            # continues from the step the gateway expects.
+            # vanished between two writes stays ``applying`` for one more TTL:
+            # the next load continues from the step the gateway expects. After
+            # that it ends ``partial``, so it stops counting as a live card.
             if any(s.get("repeat") for s in rec["plan"]["apply"]):
                 return clear_inflight, _ABANDON
             if not rec["evidence"]:
                 return clear_inflight, _EXPIRE
+            if now >= rec["expires_at"] + CARD_TTL_SECONDS:
+                return clear_inflight, _SETTLE
         return clear_inflight, _KEEP
 
     def last_finished_at(self, slot_key: str, statuses: "frozenset[str]") -> float:
@@ -534,6 +542,22 @@ class CardStore:
         clear_inflight, outcome = self._refresh_verdict(rec, self._clock())
         if outcome == _REVIEW:
             self.mark_needs_review(rec, CODE_INTERRUPTED, _INTERRUPTED_MESSAGE)
+            return True
+        if outcome == _SETTLE:
+            applied = catalog.applied_write_count(rec["plan"]["apply"], len(rec["evidence"]))
+            if applied == 0:
+                # Only read steps finished (a preview): nothing was written, so retry.
+                self._fail_now(
+                    rec,
+                    catalog.OP_APPLY,
+                    len(rec["evidence"]),
+                    CODE_STOPPED,
+                    _STOPPED_MESSAGE,
+                    nothing_applied=True,
+                )
+                return True
+            # No Undo: it needs rec["after"], which only complete_apply sets.
+            self.mark_needs_review(rec, CODE_STOPPED, _STOPPED_MESSAGE)
             return True
         if clear_inflight:
             rec["inflight"] = None
@@ -1118,11 +1142,12 @@ class CardStore:
         return self.public(rec)
 
     def mark_needs_review(self, rec: dict[str, Any], code: str, message: str) -> None:
-        """A step whose outcome is unknown or unrecorded: settle it for a person to check.
+        """A card whose outcome is unknown, unrecorded or stopped: settle it for a person to check.
 
         ``partial`` is terminal for apply (a repeat is answered with the record,
         never run again) and the undo plan is withdrawn, because neither can be
-        built on a result nobody recorded. The card says why.
+        built on a result nobody recorded or on a stopped apply with no after
+        snapshot. The card says why.
         """
         self._finish(rec, STATUS_PARTIAL)
         rec["plan"] = {**(rec.get("plan") or {}), "undo": None}
