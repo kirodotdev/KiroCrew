@@ -334,12 +334,14 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
             # never set the attribute (or exposes an auto-created stand-in
             # for it) cannot be read as "transient" by accident.
             getattr(client, "last_compaction_transient", False) is True
-            # Verbatim replay is only safe before anything streamed —
-            # exactly the guard the transient-5xx sibling in _run_chat's AcpError
-            # arm uses. Once output or a tool call has landed, re-sending the message could
-            # repeat a side effect, so an emitted turn keeps the old
-            # give-up behaviour rather than inventing a continuation.
-            and not _turn_emitted
+            # Verbatim replay is only safe before the model's own output or
+            # a tool call landed: re-sending the message then could repeat a
+            # side effect, so such a turn keeps the old give-up behaviour
+            # rather than inventing a continuation. A control notice (the
+            # claude adapter's "Compacting..." text) also sets
+            # `_turn_emitted`, but it is neither the model's output nor a
+            # side effect, so it alone does not block the replay.
+            and not (_turn_emitted and (slot._turn_wrote_text or turn._turn_tool_calls))
             and _requeues
             and slot._compaction_failed_retries < _COMPACTION_FAILED_RETRIES
             # The USER'S INTENT WINS over this recovery. A requeue lands at
