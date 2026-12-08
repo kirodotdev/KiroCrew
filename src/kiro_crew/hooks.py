@@ -1445,6 +1445,15 @@ class ScriptHook:
             matcher_mode = "glob"
         from kiro_crew.hook_scope import loaded_scope
 
+        # Counters a fire adds to: a hand-edited string ``run_count`` made every
+        # later fire raise on ``+= 1``, cutting off the other hooks of that fire.
+        run_count = data.get("run_count", 0)
+        if isinstance(run_count, bool) or not isinstance(run_count, int) or run_count < 0:
+            run_count = 0
+        last_run = data.get("last_run", 0.0)
+        if isinstance(last_run, bool) or not isinstance(last_run, (int, float)):
+            last_run = 0.0
+
         return cls(
             id=data.get("id", str(uuid.uuid4())[:8]),
             name=data.get("name", ""),
@@ -1455,10 +1464,10 @@ class ScriptHook:
             skills=[str(s) for s in skills if isinstance(s, str)],
             timeout=timeout,
             enabled=_script_hook_enabled_from(data),
-            last_run=data.get("last_run", 0.0),
+            last_run=last_run,
             last_status=data.get("last_status", ""),
             last_error=last_error,
-            run_count=data.get("run_count", 0),
+            run_count=run_count,
             scope_bot=loaded_scope(data, "scope_bot"),
             scope_folder=loaded_scope(data, "scope_folder"),
         )

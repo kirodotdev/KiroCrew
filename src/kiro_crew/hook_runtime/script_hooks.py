@@ -1252,6 +1252,16 @@ class ScriptHookStore:
                         if not matched:
                             timing.warn_if_slow(logger)
                             continue
+                if hook.command and not isinstance(hook.command, str):
+                    # A hand-edited list or number cannot be run; as for a non-text
+                    # matcher below, a PreToolUse gate with no verdict blocks.
+                    if event == HOOK_EVENT_PRE_TOOL_USE:
+                        error = (
+                            f"hook {str(hook.id)[:64]!r} has a command that is not text "
+                            f"({type(hook.command).__name__}); fix it in hooks.json"
+                        )
+                        results.append(ScriptHookResult(hook.id, hook.name, event, error=error))
+                    continue
                 if id(hook) not in extra_ids:
                     touched = True
                 # A skills-only hook injects a skill-loading directive without a subprocess,
