@@ -145,10 +145,6 @@
  1 secrets/migrate.py
  1 service/apparmor.py
  1 session_parts/policy.py
- 5 session_storage_parts/crew_staging.py
- 3 session_storage_parts/file_moves.py
- 8 session_storage_parts/store_inventory.py
- 1 session_storage_parts/store_layout.py
  3 session_work_dir.py
  2 skill_runtime/authoring.py
  3 skill_runtime/versions.py
