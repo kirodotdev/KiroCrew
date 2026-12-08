@@ -1428,8 +1428,9 @@ async def _run_chat(
                     continue
             elif event.kind == EVENT_ELICITATION_REQUEST:
                 # An MCP server's own human-in-the-loop ask, put to the person
-                # as a card. No trust tier answers it: the server declared the
-                # requirement, so only a person (or the window running out) does.
+                # as a card. A person answers it, or the window runs out; a live
+                # YOLO or "Trust all tools" accepts only a confirm-only ask for a
+                # call of the agent's own that it approved (grant_answers).
                 await _on_elicitation_request(turn, event)
                 continue
             elif event.kind == EVENT_STEER_CONSUMED:

@@ -1295,8 +1295,11 @@ An MCP server the agent calls may gate a tool on a human answer -- a confirmatio
 a short form, a link to visit -- by sending its agent an `elicitation/create`. Kiro
 Crew is the ACP CLIENT of that agent, so the ask reaches it as a server->client
 request (`elicitation/create` on a standard harness, `_kiro/mcp/elicitation` on
-KAS) and is put to the person as a card; no trust tier answers it, and a session
-with no person reachable declines. The wire shapes, the fail-closed parse, the
+KAS) and is put to the person as a card. A live YOLO or the chat's "Trust all
+tools" accepts a confirm-only ask (a form with no fields) with no card, for a call
+of the agent's own it approved on a turn the owner sent;
+every other ask waits for a person, and a session with no person reachable
+declines. The wire shapes, the fail-closed parse, the
 consumer opt-in and the dashboard route are in
 [acp-client.md, *MCP elicitation*](../system-specs/modules/acp-client.md#mcp-elicitation-acpelicitationpy).
 This is distinct from everything else in this document, which is about the MCP

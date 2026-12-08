@@ -620,6 +620,7 @@ def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
     for other in sharing:
         if entry.mode == "trust":
             other._trust = True
+            other._trust_owner_set = False
             other._trust_card_scoped = False
         else:
             other._trust = False
