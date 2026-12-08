@@ -99,7 +99,7 @@ seam. Rule: `no-new-builtin-apps` in `../AUTOSDE.yaml`; the backend half:
   languages; add a catalog key. CI-gated.
 - **Data fetching is React Query**, never `useState` + `useEffect`. Follow the
   existing query-key convention.
-- **Animation is Framer Motion.** Do not add new CSS `@keyframes`.
+- **Animation is Framer Motion.**
 - **A persistent element that changes form or place stays one element.** When
   a user action or a state flip minimizes, collapses, relocates or replaces
   something the user already has on screen, animate that one element between the
