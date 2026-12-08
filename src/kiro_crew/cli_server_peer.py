@@ -330,30 +330,10 @@ def _owner_verified_secret_urlopen(
         stale_socket = ""
     # No usable owner-only socket (TCP-only gateway, a supported config, or a stale
     # socket file): use the connection-bound TCP proof below rather than hard-fail.
-
-    def _verify_tcp_peer(sock) -> None:
-        # Bind the proof to the connected TCP socket and FAIL CLOSED: the
-        # owner-minting credential is written only on a positively confirmed
-        # MATCH. Anything else refuses -- a resolved foreign peer and a peer that
-        # cannot be resolved at all (a host with no trusted lsof) are the same
-        # decision, because an unproven peer must never receive the local secret:
-        # the unresolvable case is exactly where a foreign listener on a crash-
-        # freed port could be the far end. POSIX gets a real proof path (uid), so
-        # a legitimate TCP-only gateway resolves to MATCH and is not refused.
-        if _connected_peer_verdict(sock, **pinned) is not _ConnectedPeerVerdict.MATCH:
-            _audit_peer_denied(
-                operation, port, "connected peer could not be proven to be this gateway"
-            )
-            raise _GatewayPeerRefused(
-                "the peer on this established connection could not be proven to be "
-                "this install's gateway. If this host cannot resolve a loopback "
-                "connection's peer, install lsof so ownership can be proven, or run "
-                "the gateway over its owner-only socket. " + _REPUBLISH_IDENTITY_HINT
-            )
-        _audit_peer_allowed(operation, port)
-
     try:
-        return tcp_verified_urlopen(req, timeout, verify_peer=_verify_tcp_peer)
+        return tcp_verified_urlopen(
+            req, timeout, verify_peer=_tcp_peer_verifier(operation, port, pinned)
+        )
     except urllib.error.URLError as exc:
         if stale_socket and isinstance(exc.reason, ConnectionRefusedError):
             # The reason stays a ConnectionRefusedError: the token command's
@@ -366,6 +346,52 @@ def _owner_verified_secret_urlopen(
                 )
             ) from exc
         raise
+
+
+def _tcp_peer_verifier(operation: str, port: int, pinned: dict[str, int]):
+    """The ``verify_peer`` hook of a loopback TCP send to the gateway on *port*.
+
+    *pinned* holds ``expect_pid`` when the caller pins one. Both outcomes are audited
+    under *operation*, the denial before the refusal is raised.
+    """
+
+    def _verify_tcp_peer(sock) -> None:
+        # Bind the proof to the connected TCP socket and FAIL CLOSED: the
+        # credential is written only on a positively confirmed MATCH. Anything
+        # else refuses -- a resolved foreign peer and a peer that cannot be
+        # resolved at all (a host with no trusted lsof) are the same decision,
+        # because an unproven peer must never receive the credential: the
+        # unresolvable case is exactly where a foreign listener on a crash-freed
+        # port could be the far end. POSIX gets a real proof path (uid), so a
+        # legitimate TCP-only gateway resolves to MATCH and is not refused.
+        if _connected_peer_verdict(sock, **pinned) is not _ConnectedPeerVerdict.MATCH:
+            _audit_peer_denied(
+                operation, port, "connected peer could not be proven to be this gateway"
+            )
+            raise _GatewayPeerRefused(
+                "the peer on this established connection could not be proven to be "
+                "this install's gateway. If this host cannot resolve a loopback "
+                "connection's peer, install lsof so ownership can be proven, or run "
+                "the gateway over its owner-only socket. " + _REPUBLISH_IDENTITY_HINT
+            )
+        _audit_peer_allowed(operation, port)
+
+    return _verify_tcp_peer
+
+
+def gateway_tcp_urlopen(
+    req: "urllib.request.Request", port: int, timeout: float, *, operation: str
+):
+    """Open *req* over loopback TCP, written only to a peer proven to be this install's
+    gateway.
+
+    The TCP arm of :func:`_owner_verified_secret_urlopen`, with the same
+    connection-bound proof and audit, for a send the gateway takes only from a loopback
+    address, so its owner-only socket is not an option: the OAuth routes and an app
+    credential (``origin.is_direct_local_request``). A peer it cannot prove raises
+    :class:`_GatewayPeerRefused` before any byte is written.
+    """
+    return tcp_verified_urlopen(req, timeout, verify_peer=_tcp_peer_verifier(operation, port, {}))
 
 
 class _ConnectedPeerVerdict(enum.Enum):
