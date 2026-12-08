@@ -727,9 +727,13 @@ class _TurnOutcome(NamedTuple):
     last_answer: str = ""
 
 
-def _mate_report_text(outcome: "_TurnOutcome | None") -> str | None:
-    """The reply a crewmate's worker turn reports; ``None`` for a turn that never ran."""
-    if outcome is None:
+def _mate_report_text(outcome: "_TurnOutcome | None", reached_provider: bool) -> str | None:
+    """The reply a crewmate's worker turn reports; ``None`` for a turn that never ran.
+
+    A turn its dispatch gates refused records an outcome but never reached the
+    provider, so it has nothing to report and must not replace a pending report.
+    """
+    if outcome is None or not reached_provider:
         return None
     reply = outcome.nudge_facts["reply_text"]
     if strip_steering_markers(reply or "").strip():
@@ -770,7 +774,8 @@ class _TurnExit:
         self.depth = 0
         # A structured monitor's wake turn: it runs at depth 1 so no recovery
         # queues a second provider turn, yet it is the outermost frame on its
-        # slot, so its end owes the worker report a depth-0 turn end gives.
+        # slot, so its end owes the worker report a depth-0 turn end gives,
+        # once it reached the provider.
         self.monitor_wake = False
         self.handed_off = False
         self.local_command = ""
@@ -914,13 +919,15 @@ async def _end_turn_tail(
     # a loop's cycles, and the fire path cleared no due time for it.
     if turn_exit.actor != AGENT_STARTED_ACTOR:
         _notify_autonudge_turn_end(slot, **(outcome.nudge_facts if outcome is not None else {}))
-    if turn_exit.depth == 0 or turn_exit.monitor_wake:
+    # A monitor wake owes a report only once its gates let it reach the
+    # provider: a refused wake ran nothing and must not replace a pending one.
+    if turn_exit.depth == 0 or (turn_exit.monitor_wake and turn_exit.reached_provider):
         slot._turn_wrote_text = False
         # A crewmate's worker reports back to the crewmate's thread on its own.
         _note_mate_wakes(
             state,
             slot,
-            _mate_report_text(outcome),
+            _mate_report_text(outcome, turn_exit.reached_provider),
             quiet_end=outcome.quiet_end if outcome else False,
         )
         # A crewmate session owed a reload onto an updated spec while it was busy.

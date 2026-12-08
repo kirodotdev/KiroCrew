@@ -493,9 +493,13 @@ def test_every_top_level_turn_end_reaches_the_wake_path(tmp_path, monkeypatch):
             nudge_facts={"reply_text": reply},
             quiet_end=quiet_end,
         )
+        landed.reached_provider = True
         return landed
 
     early = cr._TurnExit()
+    # An outcome the dispatch gates refused before the provider: nothing to report.
+    refused = _landed("", False)
+    refused.reached_provider = False
     nested = cr._TurnExit()
     nested.depth = 1
 
@@ -503,6 +507,7 @@ def test_every_top_level_turn_end_reaches_the_wake_path(tmp_path, monkeypatch):
         await cr._end_turn_tail(state, slot, _landed("worker says hi", False))
         await cr._end_turn_tail(state, slot, _landed("", True))
         await cr._end_turn_tail(state, slot, early)
+        await cr._end_turn_tail(state, slot, refused)
         await cr._end_turn_tail(state, slot, nested)
 
     asyncio.run(_drive())
@@ -510,6 +515,7 @@ def test_every_top_level_turn_end_reaches_the_wake_path(tmp_path, monkeypatch):
     assert seen == [
         ("chat-2", "worker says hi", False),
         ("chat-2", "", True),
+        ("chat-2", None, False),
         ("chat-2", None, False),
     ]
 
