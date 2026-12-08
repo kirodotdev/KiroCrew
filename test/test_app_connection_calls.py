@@ -306,22 +306,65 @@ def test_a_disconnect_refuses_when_the_stored_set_cannot_be_read(
 
 @pytest.mark.usefixtures("home")
 @pytest.mark.parametrize(
-    "text",
+    "data",
     [
-        "{not json",
-        json.dumps([f"{SLUG}/{TOOL}"]),
-        json.dumps({"api": [], "events": [], "connectionCalls": f"{SLUG}/{TOOL}"}),
-        json.dumps({"api": [], "events": [], "connectionCalls": [f"{SLUG}/{TOOL}", 3]}),
+        b"\xff\xfe not text",
+        b"{not json",
+        json.dumps([f"{SLUG}/{TOOL}"]).encode(),
+        json.dumps({"api": [], "events": [], "connectionCalls": f"{SLUG}/{TOOL}"}).encode(),
+        json.dumps({"awaitingManifest": True, "connectionCalls": [f"{SLUG}/{TOOL}"]}).encode(),
+        json.dumps({"approveDeclared": True, "connectionCalls": [f"{SLUG}/{TOOL}"]}).encode(),
     ],
-    ids=["not-json", "a-list", "a-string-family", "a-non-string-entry"],
+    ids=[
+        "not-utf8",
+        "not-json",
+        "a-list",
+        "a-string-family",
+        "awaiting-manifest",
+        "approve-declared",
+    ],
 )
-def test_a_disconnect_refuses_when_the_stored_set_is_not_a_set(tmp_path: Path, text: str) -> None:
+def test_a_stored_set_that_grants_nothing_has_nothing_to_withdraw(
+    tmp_path: Path, data: bytes
+) -> None:
+    # Each of these approves no Connection tool (``_read_approved_grants``), so the
+    # Disconnect goes on rather than refuse for an app that holds nothing.
     stored = _approved_install(tmp_path)
-    stored.write_text(text, encoding="utf-8")
-    with pytest.raises(grants.ApprovalWithdrawalFailed) as err:
-        grants.revoke_connection(SLUG)
-    assert err.value.apps == [APP]
-    assert stored.read_text(encoding="utf-8") == text
+    stored.write_bytes(data)
+    assert grants.app_connection_calls(APP) == frozenset()
+    assert grants.revoke_connection(SLUG) == []
+    assert grants.app_connection_calls(APP) == frozenset()
+
+
+@pytest.mark.usefixtures("home")
+def test_only_the_string_entries_of_a_stored_list_count(tmp_path: Path) -> None:
+    stored = _approved_install(tmp_path)
+    stored.write_text(
+        json.dumps({"api": [], "events": [], "connectionCalls": [f"{SLUG}/{TOOL}", 3]}),
+        encoding="utf-8",
+    )
+    assert grants.app_connection_calls(APP) == {f"{SLUG}/{TOOL}"}
+    assert grants.revoke_connection(SLUG) == [APP]
+    assert grants.app_connection_calls(APP) == frozenset()
+
+
+@pytest.mark.usefixtures("home")
+def test_a_name_the_store_refuses_does_not_refuse_the_disconnect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.apps import manager
+
+    stored = _approved_install(tmp_path)
+    real = manager._recorded_app_names
+    # A folder under apps/ whose name no app may have, beside the real app.
+    monkeypatch.setattr(
+        manager, "_recorded_app_names", lambda root: [*real(root), "Not A Name", "x.y"]
+    )
+    # And a file in the store under such a name.
+    (stored.parent / "Not_A Name.json").write_text("{}", encoding="utf-8")
+    assert grants.revoke_connection(SLUG) == [APP]
+    assert f"{SLUG}/" not in stored.read_text(encoding="utf-8")
+    assert grants.app_connection_calls(APP) == frozenset()
 
 
 @pytest.mark.usefixtures("home")
@@ -733,6 +776,86 @@ async def test_a_401_renews_the_sign_in_once_then_reports(mcp: tuple[FakeMcp, Fa
         await _call()
     assert (err.value.status, err.value.code) == (409, "connection_sign_in_required")
     assert seams.tokens == [False, True] and len(fake.seen) == 2
+
+
+def _grant_ends_on_token_read(
+    monkeypatch: pytest.MonkeyPatch, seams: FakeSeams, on_force: bool | None
+) -> None:
+    """The grant is replaced or deleted while the call reads its token.
+
+    Every end of a grant withdraws the approvals before its pair changes
+    (``test_the_withdrawal_runs_while_the_old_pair_is_still_the_one_stored``), so
+    the token read and the withdrawal land together. *on_force* picks which read:
+    ``False`` the first, ``True`` the renewal after a 401.
+    """
+    held = {f"{SLUG}/{TOOL}"}
+    monkeypatch.setattr(
+        calls, "app_connection_calls", lambda app: frozenset(held) if app == APP else frozenset()
+    )
+    real = seams.access_token
+
+    async def read(slug: str, force: bool) -> str:
+        token = await real(slug, force)
+        if force is on_force:
+            held.clear()
+        return token
+
+    monkeypatch.setattr(seams, "access_token", read)
+    monkeypatch.setattr(calls, "DEFAULT_SEAMS", seams.seams())
+
+
+@pytest.mark.parametrize("ending", ["replace", "delete"])
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_grant_that_ends_during_the_call_sends_nothing(
+    mcp: tuple[FakeMcp, FakeSeams],
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[tuple[str, str]],
+    ending: str,
+) -> None:
+    # A replace hands the call the new account's token; a delete raced past the
+    # token read hands it the ended one. Either way the approval is already gone.
+    fake, seams = mcp
+    _grant_ends_on_token_read(monkeypatch, seams, on_force=False)
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await _call()
+    assert (err.value.status, err.value.code) == (409, "connection_grant_changed")
+    assert fake.seen == []
+    assert rows == [("denied", "grant changed")]
+    _no_token(err.value.body())
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_grant_that_ends_before_the_401_renewal_sends_no_renewed_token(
+    mcp: tuple[FakeMcp, FakeSeams],
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[tuple[str, str]],
+) -> None:
+    fake, seams = mcp
+    fake.unauthorized = 1
+    _grant_ends_on_token_read(monkeypatch, seams, on_force=True)
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await _call()
+    assert err.value.code == "connection_grant_changed"
+    assert seams.tokens == [False, True]
+    assert {s["auth"] for s in fake.seen} == {f"Bearer {TOKEN}"}
+    assert rows == [("denied", "grant changed")]
+    _no_token(err.value.body())
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_plain_refresh_during_the_call_keeps_it_going(
+    mcp: tuple[FakeMcp, FakeSeams], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A refresh rotates the same grant and withdraws nothing, so the call goes on.
+    fake, seams = mcp
+    fake.unauthorized = 1
+    _grant_ends_on_token_read(monkeypatch, seams, on_force=None)
+    assert await _call() == RESULT
+    assert seams.tokens == [False, True]
+    assert {s["auth"] for s in fake.seen[1:]} == {f"Bearer {RENEWED}"}
 
 
 @pytest.mark.asyncio

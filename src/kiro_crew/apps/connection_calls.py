@@ -27,7 +27,10 @@ followed. The app chooses no host, path or header.
 
 **Credential.** ``crew_oauth.access_token(slug)``, refreshed single-flight there. A
 vendor 401 refreshes once with ``force=True`` and runs the session once more; there
-is no other retry, because whether a tool may run twice is unknown.
+is no other retry, because whether a tool may run twice is unknown. After each token
+read the app's approval is checked again: a sign-in replaced or ended while the call
+ran has withdrawn it, so the call refuses (``connection_grant_changed``) before the
+other grant's token is sent.
 
 The token never leaves this process: it is in no log line, no error, no answer and
 no audit row. Vendor error text passed back is redacted first.
@@ -555,19 +558,43 @@ async def _session_call(
         return await session.call(tool, arguments), session.last_status
 
 
+async def _token_for_approved(
+    app: str, slug: str, tool: str, seams: Seams, sent: list[str], force: bool
+) -> str:
+    """A token of the grant the approval was given against, read with the approval checked again.
+
+    Every way a grant ends or is replaced withdraws the apps' approvals of it before
+    the new pair is written (``crew_oauth.end_grant``, called first by
+    ``TokenStore.replace``, ``delete`` and ``delete_if``), and a refresh of the same
+    grant (``commit``) withdraws nothing. So an approval still held AFTER the token
+    was read means the token belongs to the grant it was approved against, in any
+    process; one withdrawn meanwhile refuses before the token is sent.
+    """
+    token = await seams.access_token(slug, force)
+    sent.append(token)
+    if entry(slug, tool) not in await asyncio.to_thread(app_connection_calls, app):
+        raise _Refused(
+            ConnectionCallError(
+                409,
+                "connection_grant_changed",
+                f"The sign-in for this Connection changed during the call. {SIGN_IN_HINT}",
+            ),
+            "grant changed",
+        )
+    return token
+
+
 async def _run(
-    slug: str, tool: str, arguments: dict[str, Any], seams: Seams, sent: list[str]
+    app: str, slug: str, tool: str, arguments: dict[str, Any], seams: Seams, sent: list[str]
 ) -> tuple[dict[str, Any], int | str]:
     """The MCP session, renewed once on a 401. Every token it uses is appended to *sent*."""
     url = seams.endpoint(slug)
-    token = await seams.access_token(slug, False)
-    sent.append(token)
+    token = await _token_for_approved(app, slug, tool, seams, sent, False)
     try:
         return await _session_call(url, token, slug, tool, arguments)
     except _Unauthorized:
         _tools_cache.pop(slug, None)
-    token = await seams.access_token(slug, True)
-    sent.append(token)
+    token = await _token_for_approved(app, slug, tool, seams, sent, True)
     try:
         return await _session_call(url, token, slug, tool, arguments)
     except _Unauthorized:
@@ -692,7 +719,7 @@ async def _call(
             raise ConnectionCallError(403, "connection_governance_denied", denial)
         try:
             result, status = await asyncio.wait_for(
-                _run(slug, tool, arguments, seams, sent), timeout=TIMEOUT_S
+                _run(app, slug, tool, arguments, seams, sent), timeout=TIMEOUT_S
             )
         except asyncio.TimeoutError:
             raise ConnectionCallError(

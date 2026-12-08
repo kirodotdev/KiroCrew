@@ -192,25 +192,34 @@ def app_connection_calls(app: str) -> frozenset[str]:
 
 
 class _ApprovalsNotReadable(ValueError):
-    """An app's stored set is not in the shape every writer stores; nothing is withdrawn."""
+    """An app's stored set still holds an approval after the withdrawal wrote."""
 
 
 def _stored_connection_entries(name: str) -> list[str] | None:
-    """The :data:`GRANT_FAMILY` entries *name*'s stored set holds, read strictly.
+    """The :data:`GRANT_FAMILY` entries *name*'s stored set approves; ``None`` if none is stored.
 
-    ``None`` when no set is stored. The shared reader (``_read_approved_grants``)
-    turns every fault into "approves nothing", which is right where it grants and
-    wrong where a Disconnect asks whether there is anything to withdraw: so here an
-    unreadable file, text that is not JSON, or a set of another shape raises
-    (``OSError`` or ``ValueError``), and the Disconnect refuses.
+    A fault reading the file raises ``OSError``, and the Disconnect refuses: the shared
+    reader (``_read_approved_grants``) turns that into "approves nothing", which is
+    right where it grants and wrong where a Disconnect asks whether anything is left
+    to withdraw, because the file may grant again once it reads. A file that reads
+    but holds a bad value is not a fault: it is taken exactly as the shared reader
+    takes it, so text that is not UTF-8 or JSON, or JSON that is not an object, holds
+    no entry, a family that is not a list holds none, and only the strings in a list
+    count (manager_records.py:1035-1047 and ``_parse_approved_grants``). One app's
+    bad file then cannot refuse every Disconnect, and every entry that grants is seen.
     """
     from kiro_crew.apps.manager import (  # noqa: PLC0415
+        _APPROVE_DECLARED_KEY,
+        _AWAITING_MANIFEST_KEY,
         _import_app_tree_grants,
         protected_app_state,
     )
 
     _import_app_tree_grants()
-    text = protected_app_state.read_grants_text(name)
+    try:
+        text = protected_app_state.read_grants_text(name)
+    except UnicodeDecodeError:
+        return None
     if text is None:
         # No stored set approves nothing: ``manager_records._write_approved_grants``
         # (manager_records.py:1132, "``None`` removes it (nothing approved)") and
@@ -218,14 +227,16 @@ def _stored_connection_entries(name: str) -> list[str] | None:
         return None
     try:
         raw = json.loads(text)
-    except RecursionError as exc:
-        raise _ApprovalsNotReadable("the stored set nests too deeply") from exc
+    except (ValueError, RecursionError):
+        return None
     if not isinstance(raw, dict):
-        raise _ApprovalsNotReadable("the stored set is not an object")
+        return None
+    if raw.get(_AWAITING_MANIFEST_KEY) is True or raw.get(_APPROVE_DECLARED_KEY) is True:
+        # Either marker approves no explicit-only entry, whatever else the file holds
+        # (``_read_approved_grants`` and ``_freeze_declared``).
+        return None
     entries = raw.get(GRANT_FAMILY, [])
-    if not isinstance(entries, list) or not all(isinstance(e, str) for e in entries):
-        raise _ApprovalsNotReadable(f"the stored {GRANT_FAMILY} is not a list of strings")
-    return entries
+    return [e for e in entries if isinstance(e, str)] if isinstance(entries, list) else []
 
 
 def _drop_connection_entries(name: str, slug: str) -> bool:
@@ -303,6 +314,7 @@ def revoke_connection(slug: str) -> list[str]:
     """
     if not is_connection_slug(slug):
         return []
+    from kiro_crew.apps.execution import APP_NAME_RE  # noqa: PLC0415
     from kiro_crew.apps.manager import _recorded_app_names, apps_dir  # noqa: PLC0415
 
     revoked: list[str] = []
@@ -310,7 +322,13 @@ def revoke_connection(slug: str) -> list[str]:
     # Every app that has a stored set, not only the ones the app folder lists: an app
     # whose record cannot be read, or whose tree an update has moved aside, still has
     # its approvals in the store, and the folder scan skips it.
-    names = sorted(set(_recorded_app_names(apps_dir())) | set(_stored_set_names()))
+    # A name the store refuses (``protected_app_state._record_path``) can hold no set,
+    # so it has nothing to withdraw; trying it would refuse every Disconnect.
+    names = sorted(
+        name
+        for name in set(_recorded_app_names(apps_dir())) | set(_stored_set_names())
+        if APP_NAME_RE.fullmatch(name)
+    )
     for name in names:
         try:
             if _drop_connection_entries(name, slug):

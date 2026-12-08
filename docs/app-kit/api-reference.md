@@ -382,6 +382,7 @@ agent.
 | `too_many_calls` | 429 | 8 calls of your app are running (`Retry-After: 1`) |
 | `connection_unavailable` | 409 | Kiro Crew does not hold this Connection's sign-in |
 | `connection_sign_in_required` | 409 | Not connected, or the vendor refused the renewed sign-in: the person connects it in Settings → Connections |
+| `connection_grant_changed` | 409 | The person signed in again or disconnected while the call ran; nothing was sent, and the tool waits for their approval again |
 | `connection_governance_denied` | 403 | The governance policy forbids the tool |
 | `connection_tool_missing` | 404 | The Connection's server does not offer the tool |
 | `connection_invalid_arguments` | 400 | The arguments do not fit the tool's `inputSchema` |

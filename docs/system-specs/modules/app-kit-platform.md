@@ -16478,7 +16478,12 @@ uninstalling it or an update that drops the tool stops the next call. A Disconne
 which takes every app's `<slug>/...` entries out of its approved set, so a later Connect
 asks the owner again. It tries every app and raises `ApprovalWithdrawalFailed` naming the
 apps whose set could not be rewritten; any failure there refuses the Disconnect with 502
-`app_approvals_not_withdrawn` before anything is removed. More generally an approval lives
+`app_approvals_not_withdrawn` before anything is removed. A file it cannot read (an I/O
+fault, a listing of the store that fails) is such a failure; a value that reads but grants
+nothing is not: a name that is not a valid app name is skipped, and a set that is not UTF-8,
+not JSON, not an object, or carries the `awaitingManifest` / `approveDeclared` marker holds
+no entry, exactly as `_read_approved_grants` reads it, so one bad file cannot refuse every
+Disconnect. More generally an approval lives
 only as long as the grant it was given for: `crew_oauth.end_grant(slug)` runs that same
 withdrawal first in every `TokenStore` method that deletes or replaces a grant (`replace`,
 `delete`, `delete_if`), so an expired grant that cannot be renewed, a client the vendor
@@ -16524,7 +16529,11 @@ arguments must satisfy its `inputSchema` through `validate_mcp_tool_arguments`, 
 request's id, at most 8 MiB. The whole call is bounded at 60 seconds (504
 `connection_unreachable`). A vendor 401 refreshes the sign-in once with `force=True` and
 runs the session once more; a second 401 or an HTTP 403 is 409
-`connection_sign_in_required`. A vendor JSON-RPC error or other HTTP error is 502
+`connection_sign_in_required`. After each token read (the first and the renewal) the app's
+approval is read again: every end or replacement of a grant withdraws the approvals before
+its pair changes, so a call whose sign-in was replaced or ended meanwhile refuses with 409
+`connection_grant_changed` (a `denied` row) before that token is sent, and a refresh of the
+same grant, which withdraws nothing, goes on. A vendor JSON-RPC error or other HTTP error is 502
 `connection_call_failed` with `upstream: {status, type, message}`; a reply too large or not
 JSON-RPC 502 `connection_bad_reply`. A tool's own `isError: true` is a 200. Vendor tool
 annotations are never an authorization input.

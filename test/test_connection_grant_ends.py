@@ -129,6 +129,33 @@ def test_a_withdrawal_that_cannot_be_confirmed_leaves_the_grant(
     assert vault.items == before
 
 
+@pytest.mark.parametrize("how", ["replace", "delete", "delete_if"])
+def test_the_withdrawal_runs_while_the_old_pair_is_still_the_one_stored(
+    monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    # A Connection call checks the app's approval again after it reads a token
+    # (``connection_calls._token_for_approved``): that is sound only if no other pair
+    # can be read before the approvals are gone.
+    vault = FakeVault()
+    store = _held(vault)
+    stored_then: list[str | None] = []
+
+    def withdraw(_slug: str) -> list[str]:
+        held = store.read(SLUG)
+        stored_then.append(held[0].access if held else None)
+        return []
+
+    monkeypatch.setattr(connection_call_grants, "revoke_connection", withdraw)
+    if how == "replace":
+        store.replace(SLUG, Tokens("b", "r2", None, ""))
+        assert store.read(SLUG)[0].access == "b"
+    elif how == "delete":
+        store.delete(SLUG)
+    else:
+        assert asyncio.run(store.delete_if(SLUG, store.read(SLUG)[1]))
+    assert stored_then == ["a"]
+
+
 def test_a_refresh_that_rotates_the_grant_withdraws_nothing(withdrawn: list[str]) -> None:
     vault = FakeVault()
     store = _held(vault)
