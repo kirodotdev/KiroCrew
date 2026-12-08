@@ -61,7 +61,7 @@ export function GraphAge({ savedAt, refreshing, bar, steps, due = false, onRefre
         {catchUp
           ? <span role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={value} aria-label={named} title={named}
             data-testid="memory-graph-catch-up" className="flex min-w-0 items-center tabular-nums">
-            <span aria-hidden="true" className="flex min-w-0 items-center max-md:hidden"><span className="min-w-0 truncate">{catchUp.label}</span>{catchUp.count && <span className="shrink-0 pl-2">{catchUp.count}</span>}</span>
+            <span aria-hidden="true" className="hidden min-w-0 items-center md:flex"><span className="min-w-0 truncate">{catchUp.label}</span>{catchUp.count && <span className="shrink-0 pl-2">{catchUp.count}</span>}</span>
             <span aria-hidden="true" className="shrink-0 md:hidden">{catchUp.brief ?? catchUp.count ?? catchUp.label}</span>
           </span>
           : !reading

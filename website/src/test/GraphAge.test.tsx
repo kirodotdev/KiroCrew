@@ -21,10 +21,11 @@ describe('GraphAge: the server\'s catch-up takes the age\'s place in the title r
     expect(slot.getAttribute('aria-valuenow')).toBe('1')
     // The phone breakpoint is CSS: each form is in the page, one hidden by width.
     const [desktop, phone] = [...slot.children] as HTMLElement[]
-    expect(desktop.className).toContain('max-md:hidden')
+    // Narrow first: the desktop form is hidden unless md, the phone form hidden from md.
+    expect(desktop.className.split(' ')).toEqual(expect.arrayContaining(['hidden', 'md:flex']))
     expect(desktop.textContent).toBe('Laying out 99,999 memories512 of 99,999')
-    expect(phone.className).toContain('md:hidden')
-    expect(phone.className).not.toContain('max-md:hidden')
+    expect(phone.className.split(' ')).toContain('md:hidden')
+    expect(phone.className.split(' ')).not.toContain('hidden')
     expect(phone.textContent).toBe('512 / 99,999')
     expect(slot.className).toContain('tabular-nums')
     expect(screen.queryByText(/^Updated/)).toBeNull()
