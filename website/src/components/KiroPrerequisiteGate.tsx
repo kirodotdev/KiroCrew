@@ -789,13 +789,15 @@ function OtherCodingAgents({
       && !workloadPodNoSandbox(status, configuredProbe.id)))
   const [picked, setPicked] = useState<string | null>(null)
   // Resolved every render, like Settings → Agent Harness's highlight: the list arrives
-  // after first paint, so seeding state would pin the choice to a guess.
+  // after first paint, so seeding state would pin the choice to a guess. With
+  // none configured, picked or able to start, no row is selected: preselecting
+  // one that cannot start offers a Use button the user cannot press.
   const shownId =
     picked !== null && others.some(b => b.id === picked)
       ? picked
       : others.some(b => b.id === configuredOther)
         ? configuredOther
-        : (others.find(b => configuredBackendCanStart(status, b))?.id ?? others[0]?.id ?? '')
+        : (others.find(b => configuredBackendCanStart(status, b))?.id ?? '')
   const shown = others.find(b => b.id === shownId)
 
   const switchMut = useMutation({

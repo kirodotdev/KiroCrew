@@ -6369,7 +6369,10 @@ still refresh while the dashboard body is blocked. On a new gateway it:
    then the only text saying why, and installing Kiro CLI gives the host no
    sandbox. The open state is taken once, at mount.
    The picker reads `/api/acp-backends`, shows each harness's detected state and
-   install command, and lets the owner select a verified harness. A configured
+   install command, and lets the owner select a verified harness. Its selected
+   row is the one the owner picked, else the configured harness, else the first
+   harness that can start; with none of these, no row is selected, so the
+   picker never opens on a harness whose Use button is disabled. A configured
    usable backend whose `/api/acp-backends` row advertises
    `independent_setup=true` opens the dashboard without Kiro CLI or KAS ACP
    support. The server sets this flag from the named independent-harness set;

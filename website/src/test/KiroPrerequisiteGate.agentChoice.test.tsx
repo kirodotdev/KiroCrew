@@ -414,6 +414,11 @@ describe('KiroPrerequisiteGate agent choice', () => {
     render()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    // An agent that cannot start is not preselected: its Use button could not be pressed.
+    const row = await screen.findByRole('radio', { name: 'Claude Code' })
+    expect(row).not.toBeChecked()
+    expect(screen.queryByTestId('other-agent-detail')).not.toBeInTheDocument()
+    fireEvent.click(row)
     expect(await screen.findByText('Install Claude Code on the gateway host.')).toBeInTheDocument()
     expect(codeBlock('npm install -g @zed-industries/claude-agent-acp')).toBeInTheDocument()
     // The command IS the answer. A "Missing: claude-agent-acp" line beside it
@@ -430,6 +435,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     render()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' }))
     expect(await screen.findByText('Missing: claude-agent-acp')).toBeInTheDocument()
   })
 
@@ -472,6 +478,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' }))
     const detail = await screen.findByTestId('other-agent-detail')
     // Two re-check buttons can be on screen at once and they check different
     // things, so no two of them carry the same label: the Kiro card's names
@@ -607,6 +614,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     render()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Check again' }))
     const notice = await screen.findByTestId('other-agent-recheck-error')
     expect(notice).toHaveTextContent('The check for Claude Code failed. Press Check again.')
@@ -629,6 +637,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     render()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Check again' }))
     const notice = await screen.findByTestId('other-agent-recheck-error')
     expect(notice).toHaveTextContent('Agent check completed, but setup completion could not be recorded. Press Check again.')
@@ -650,6 +659,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     render()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Check again' }))
     expect(await screen.findByText('Claude Code is installed and ready to use.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Use Claude Code/ })).toBeEnabled()
@@ -667,6 +677,7 @@ describe('KiroPrerequisiteGate agent choice', () => {
     render()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Use other coding agents' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Claude Code' }))
     // The badge is status only, so a reader scanning the list gets one fact per
     // row; the instruction lives in the detail, beside the button it names,
     // which also says WHERE a restart happens if it comes to that, in the same
