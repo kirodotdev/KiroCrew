@@ -30,6 +30,7 @@ import pytest
 from kiro_crew import cron as cron_module
 from kiro_crew.cron import CronService
 from kiro_crew.cron_service.service.run_execution import WITHDRAWN_PAUSED_NOTE
+from kiro_crew.cron_service.store_location import store_path
 from kiro_crew.testing.clock import ManualClock
 
 _NINE = datetime(2026, 12, 1, 9, 0, 0, tzinfo=timezone.utc).timestamp()
@@ -37,7 +38,7 @@ _JITTER = 1500.0
 
 
 def _stored_jobs(base_dir: Path) -> list[dict[str, Any]]:
-    return json.loads((base_dir / "crons.json").read_text(encoding="utf-8"))["jobs"]
+    return json.loads(store_path(base_dir).read_text(encoding="utf-8"))["jobs"]
 
 
 async def _waiting_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
