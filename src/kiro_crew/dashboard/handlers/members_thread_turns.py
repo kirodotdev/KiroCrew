@@ -95,6 +95,10 @@ def _turn_busy(state: DashboardState, slot: Any, key: str) -> bool:
 def _work_pending(slot: Any) -> bool:
     """Queued messages or unconsumed steers: work the runner starts on its own.
 
+    A steer held for the turn's next tool boundary (``deferred_steer``) is an
+    unconsumed steer too: the turn's end hands it to the head of the queue and
+    the next turn starts on it in the same hand-off.
+
     A held entry (a card restored after a restart that nobody chose) never
     starts on its own, so it does not count: otherwise a held message whose
     card offers no way to remove it refuses Fresh start forever.
@@ -102,8 +106,10 @@ def _work_pending(slot: Any) -> bool:
     # Imported here: a module-level name would join the members facade's served set.
     from kiro_crew.dashboard.slot_queue_repository import is_held_queue_entry
 
-    return any(not is_held_queue_entry(item) for item in slot._queue) or bool(
-        getattr(slot, "_pending_steers", None)
+    return (
+        any(not is_held_queue_entry(item) for item in slot._queue)
+        or bool(getattr(slot, "_pending_steers", None))
+        or bool(getattr(slot, "_deferred_steers", None))
     )
 
 

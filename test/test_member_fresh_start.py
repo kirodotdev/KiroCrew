@@ -18,6 +18,7 @@ from crew_pause_store import isolate_pause_store
 
 import kiro_crew.dashboard.chat_handlers as ch
 from kiro_crew import crew_pause, members
+from kiro_crew.dashboard import deferred_steer
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.handlers import members as m
 from kiro_crew.dashboard.responsive_chat import QUEUED_ROW_META_KEY
@@ -417,6 +418,110 @@ class TestHeldQueue:
         assert status == 409
         assert body["code"] == "slot_queue_pending"
         assert order == []
+
+
+STEER = "[sent by session worker-1] the build is green, merge it"
+
+
+def _hold_a_steer(slot) -> None:
+    """Hold a steer for the running turn's next tool boundary (``deferred_steer``).
+
+    It sits in ``slot._deferred_steers`` only: not in the queue, not a pending steer.
+    """
+
+    async def _attempt(_held):
+        return deferred_steer.RETRY
+
+    async def _to_queue(_still_held, *, at_head=False):
+        entry = {"id": "q-steer", "content": STEER}
+        if at_head:
+            slot._queue.insert(0, entry)
+        else:
+            slot._queue.append(entry)
+        return True
+
+    outcome = deferred_steer.hold(
+        slot,
+        steer_id="steer-1",
+        sender="worker-1",
+        attempt=_attempt,
+        to_queue=_to_queue,
+        text=STEER,
+    )
+    assert outcome == deferred_steer.HELD
+    assert not slot._queue and not slot._pending_steers
+
+
+class _HandOffStops(_Stops):
+    """A stop whose turn then ends through the real held-steer hand-off.
+
+    ``start_next``: the hand-off starts the next turn on the queue head, as
+    ``_hand_off_queue`` does, on the conversation the press is about to drop.
+    """
+
+    def __init__(self, order: list[str], *, start_next: bool) -> None:
+        super().__init__(order, settle_after=1)
+        self.start_next = start_next
+        self.started: list[str] = []
+
+    async def __call__(self, state, slot, **kwargs):
+        result = await super().__call__(state, slot, **kwargs)
+        await deferred_steer.requeue_all(state, slot)
+        if self.start_next and slot._queue:
+            self.started.append(slot._queue.pop(0)["content"])
+            slot.task = MagicMock(done=MagicMock(return_value=False))
+            self.start_next = False
+        return result
+
+
+class TestHeldSteer:
+    """A steer held for the next tool boundary is an unconsumed steer: the turn's
+    end hands it to the queue head and the next turn starts on it."""
+
+    @pytest.mark.asyncio
+    async def test_a_held_steer_refuses_before_the_turn_is_stopped(self, tmp_path, fast_waits):
+        state = _make_state(tmp_path)
+        _hold_a_steer(_bound_slot(state, running=True))
+        order: list[str] = []
+        _record_discard(state, order)
+        with patch.object(ch, "stop_slot_turn", _HandOffStops(order, start_next=False)):
+            status, body = await _press(state)
+        assert (status, body.get("code"), order) == (409, "slot_queue_pending", [])
+
+    @pytest.mark.asyncio
+    async def test_a_held_steer_never_starts_on_the_conversation_being_dropped(
+        self, tmp_path, fast_waits
+    ):
+        state = _make_state(tmp_path)
+        _hold_a_steer(_bound_slot(state, running=True))
+        order: list[str] = []
+        _record_discard(state, order)
+        stops = _HandOffStops(order, start_next=True)
+        with patch.object(ch, "stop_slot_turn", stops):
+            status, body = await _press(state)
+        assert stops.started == []
+        assert (status, body.get("code"), order) == (409, "slot_queue_pending", [])
+
+    @pytest.mark.asyncio
+    async def test_a_steer_held_during_the_stop_refuses_before_the_reset(
+        self, tmp_path, fast_waits
+    ):
+        state = _make_state(tmp_path)
+        slot = _bound_slot(state, running=True)
+        order: list[str] = []
+        _record_discard(state, order)
+        stops = _Stops(order, settle_after=0)
+
+        async def _stop_while_a_steer_is_held(st, sl, **kwargs):
+            result = await stops(st, sl, **kwargs)
+            if stops.calls == 1:
+                _hold_a_steer(sl)
+            return result
+
+        with patch.object(ch, "stop_slot_turn", _stop_while_a_steer_is_held):
+            status, body = await _press(state)
+        assert (status, body.get("code"), order) == (409, "slot_queue_pending", ["stop1"])
+        assert slot._deferred_steers
 
 
 class TestResetPersists:
