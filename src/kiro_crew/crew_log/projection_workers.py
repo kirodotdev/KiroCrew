@@ -270,6 +270,10 @@ def _worker_start() -> dict[str, Any]:
         "opened": False,
         "asked": False,
         "turn_state": "",
+        "said_turn": 0,
+        "said_step": 0,
+        "said_tail": "",
+        "said_unreadable": False,
         "row": _blank_row("", 0),
     }
 
@@ -325,6 +329,10 @@ def _worker_step(state: dict[str, Any], entry: Entry) -> None:
         # its creator gave it.
         return
     row["last_ms"] = max(_as_int(row["last_ms"]), entry.time)
+    if entry.type in ("turn/started", "turn/completed"):
+        # A turn's start or end ends the model call a reply part may join: a turn run
+        # again reuses its turn and step numbers, and its reply is not the earlier one's.
+        state["said_step"] = 0
     if entry.type == "turn/started":
         row["state"] = state["turn_state"] = STATE_RUNNING
         row["turns"] = _as_int(row["turns"]) + 1
@@ -347,7 +355,29 @@ def _worker_step(state: dict[str, Any], entry: Entry) -> None:
         # Always the newest reply: one too long for a single entry carries ``chunks``
         # and no inline ``text``, and an older line kept in its place would read as
         # what the worker said last.
-        row["last_said"] = _last_line(data.get("text"))
+        #
+        # Two ``message/sent`` of ONE model call (same turn, same step > 0) are that
+        # call's reply in parts, joined in order, as the ``outline`` fold's rule 2a
+        # joins them. At a tool call the runner flushes the row without the run the
+        # stream redactor still holds (a URL, a path, a commit sha) and logs that run
+        # under the same step once it settles, so the newest part alone can be the tail
+        # of a line. A later step or turn replaces, and a call with an unreadable part
+        # stays unreadable.
+        text = data.get("text")
+        raw = text if isinstance(text, str) else ""
+        turn, step = _as_int(data.get("turn")), _as_int(data.get("step"))
+        same_call = step > 0 and state.get("said_turn") == turn and state.get("said_step") == step
+        unreadable = bool(same_call and state.get("said_unreadable")) or not raw
+        if unreadable:
+            raw = ""
+        elif same_call:
+            raw = str(state.get("said_tail") or "") + raw
+        state["said_turn"], state["said_step"] = turn, step
+        state["said_unreadable"] = unreadable
+        # Only the last line can continue into the next part, and no more of it than
+        # :func:`_clip` reads is ever shown, so the tail keeps that much.
+        state["said_tail"] = raw.rpartition("\n")[2][: WORKERS_TEXT_LIMIT * 8]
+        row["last_said"] = _last_line(raw)
     elif entry.type == "work/recorded":
         if _as_str(data.get("actor")) != "worker" or _as_str(data.get("by")) != own:
             return
@@ -392,6 +422,10 @@ def _worker_copy(state: dict[str, Any]) -> dict[str, Any]:
         "opened": bool(state.get("opened")),
         "asked": bool(state.get("asked")),
         "turn_state": state.get("turn_state") or "",
+        "said_turn": _as_int(state.get("said_turn")),
+        "said_step": _as_int(state.get("said_step")),
+        "said_tail": state.get("said_tail") or "",
+        "said_unreadable": bool(state.get("said_unreadable")),
         "row": dict(state["row"]),
     }
 
