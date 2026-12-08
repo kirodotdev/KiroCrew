@@ -374,6 +374,20 @@ def _summary_rows_soft(slot: Any) -> Any:
         return []
 
 
+def _session_handle_of(client: Any) -> Any:
+    """The object that carries the turn's liveness facts for the slot's *client*.
+
+    On the unified runtime path (kiro-cli, KAS) the slot holds the
+    ``AcpSessionProvider`` the turn claimed, and ``is_turn_active``,
+    ``awaiting_permission``, the in-flight tool and the ingress counter live on
+    the ``AcpSessionHandle`` behind it (``_handle``), as
+    ``engine_subagent_cards`` reads them. A client with no handle (the legacy
+    ``AcpClient``, a test double) is read as it is.
+    """
+    inner = _getattr_soft(client, "_handle", None)
+    return inner if inner is not None else client
+
+
 def snapshot_slot(
     slot: Any, *, children_running: int = 0, mono_now: float | None = None
 ) -> SlotSnapshot:
@@ -406,7 +420,7 @@ def snapshot_slot(
         snap.last_message_ts = str(messages[-1].get("ts") or "") if n_messages else ""
     except Exception:
         n_messages = 0
-    handle = _getattr_soft(slot, "_acp_client", None)
+    handle = _session_handle_of(_getattr_soft(slot, "_acp_client", None))
     ingress = None
     text_chunks = None
     dispatch_ts = None
