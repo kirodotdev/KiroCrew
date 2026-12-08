@@ -10243,6 +10243,7 @@
         "edit_n_of_m": "編集 {{n}}/{{total}}",
         "approved_tag": "承認済み",
         "approved_tag_tip": "許可の確認で承認されたため、別の行に表示されます",
+        "quiet_end_refused": "静かな終了は拒否されました",
         "aria_awaiting_approval": "ツールの承認待ち: {{label}}",
         "aria_hide_details": "ツールの詳細を非表示: {{label}}",
         "aria_show_details": "ツールの詳細を表示: {{label}}",

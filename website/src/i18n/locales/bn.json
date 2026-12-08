@@ -10477,6 +10477,7 @@
         "edit_n_of_m": "{{total}}টির মধ্যে {{n}} নং সম্পাদনা",
         "approved_tag": "অনুমোদিত",
         "approved_tag_tip": "একটি অনুমতি অনুরোধে অনুমোদিত, তাই এর আলাদা সারি আছে",
+        "quiet_end_refused": "নীরব সমাপ্তি প্রত্যাখ্যাত",
         "aria_awaiting_approval": "টুলের অনুমোদনের অপেক্ষায়: {{label}}",
         "aria_hide_details": "টুলের বিস্তারিত লুকাও: {{label}}",
         "aria_show_details": "টুলের বিস্তারিত দেখাও: {{label}}",

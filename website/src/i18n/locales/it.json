@@ -10711,6 +10711,7 @@
         "edit_n_of_m": "Modifica {{n}} di {{total}}",
         "approved_tag": "Approvata",
         "approved_tag_tip": "Approvata tramite una richiesta di autorizzazione, quindi ha una riga tutta sua",
+        "quiet_end_refused": "Chiusura silenziosa rifiutata",
         "aria_awaiting_approval": "In attesa di approvazione per lo strumento: {{label}}",
         "aria_hide_details": "Nascondi i dettagli per lo strumento: {{label}}",
         "aria_show_details": "Mostra i dettagli per lo strumento: {{label}}",

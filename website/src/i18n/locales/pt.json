@@ -10711,6 +10711,7 @@
         "edit_n_of_m": "Edição {{n}} de {{total}}",
         "approved_tag": "Aprovada",
         "approved_tag_tip": "Aprovada em uma solicitação de permissão, por isso tem uma linha própria",
+        "quiet_end_refused": "Encerramento silencioso recusado",
         "aria_awaiting_approval": "Aguardando aprovação da ferramenta: {{label}}",
         "aria_hide_details": "Ocultar detalhes da ferramenta: {{label}}",
         "aria_show_details": "Mostrar detalhes da ferramenta: {{label}}",
