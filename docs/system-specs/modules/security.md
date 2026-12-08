@@ -4995,9 +4995,13 @@ from the dashboard and an owner-sent turn with no channel text
 (`resolve_active_scope`, also for the slot agent's task bind), no Trust, Reads or
 YOLO, no card turn). Anything else is the usual card. Each such approval gets an SEL
 row (`reason=approve_for_me`, `by=<classifier|preset>`, `crew_gate=ran`).
-The `approval_modes` policy permits `approve_for_me` only where an installed rule's
-`allow` list names it (in either tier of a composed policy); allowing `trust` does
-not. Only Crew's own engine bundle at or above
+The `approval_modes` policy decides `approve_for_me` by edition
+(`approval_mode_policy._ceiling_permits_approve_for_me`): an `oss` build permits it
+unless the installed rule refuses it (an `allow` list that omits it, a deny list that
+names it, or a rule that cannot be read); an `lts` build permits it only where an
+installed rule's `allow` list names it (in either tier of a composed policy), and
+allowing `trust` does not. See governance.md, "Which tool-approval modes a deployment
+may select". Only Crew's own engine bundle at or above
 `kas_pin.KAS_CHECKS_AUTO_APPROVALS_MIN_ENGINE_VERSION` counts as sending its verdict
 (0.66.127, the first release carrying the client check; below it the mode is not offered); kiro-cli's relay
 starts an engine of its own choosing and never counts. An engine seen marking a call
