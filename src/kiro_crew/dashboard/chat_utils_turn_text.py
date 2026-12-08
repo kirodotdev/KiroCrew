@@ -950,7 +950,7 @@ def classify_provider_budget_banner(
     byte-for-byte visible, and a banner-only tail is stripped only after the
     turn already delivered visible model output. Nothing stripped is deleted:
     the caller demotes it to a collapsed notice row
-    (``segment_flush._append_provider_budget_notice``), so no completeness check
+    (``turn_settle._append_provider_budget_notice``), so no completeness check
     is needed and a regenerated answer, or an echo whose prompt uses wording
     this classifier has never seen, loses nothing — it shows as a notice when
     the keep signals above do not fire.
