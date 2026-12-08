@@ -3,8 +3,9 @@
 The metadata line holds the pin, the tags and the colour as the tab's own settings,
 not the conversation's: across live tabs on one conversation they stay per tab. A
 binder that mints a tab for a closed chat and reads its line by hand, instead of
-through the codec's restore (the workflow result tab, a re-minted cron tab), seeds
-them here, or the tab's first full save writes the line without them.
+through the codec's restore (the workflow result tab, a re-minted cron tab, a
+re-surfaced channel tab), seeds them here, or the tab's first full save writes the
+line without them.
 """
 
 from __future__ import annotations
@@ -22,9 +23,24 @@ _MARK_READERS = (
     codec._read_color_hex,
 )
 
+#: A re-surfaced channel tab's marks: its surfacing applies the tags itself, with the
+#: channel folder's first-filing tags, so the line's tags are not read over them here.
+CHANNEL_MARK_READERS = (
+    codec._read_pinned,
+    codec._read_color_index,
+    codec._read_color_hex,
+    codec._read_muted,
+    codec._read_mutes_opened,
+)
 
-def seed_tab_marks(state: Any, slot: Any, meta: Mapping[str, Any]) -> None:
-    """Give the just-minted *slot* the pin, tags and colour of the READABLE line *meta*."""
+
+def seed_tab_marks(
+    state: Any, slot: Any, meta: Mapping[str, Any], readers: tuple[Any, ...] = _MARK_READERS
+) -> None:
+    """Give the just-minted *slot* the marks *readers* take from the READABLE line *meta*.
+
+    The default takes the pin, tags and colour.
+    """
     purpose = codec.Restore(name=slot.key)
     line = dict(meta)
     read = codec._Read(
@@ -34,5 +50,5 @@ def seed_tab_marks(state: Any, slot: Any, meta: Mapping[str, Any]) -> None:
         purpose=purpose,
         applied=codec.AppliedMeta(state=state, slot=slot, purpose=purpose, meta=line),
     )
-    for reader in _MARK_READERS:
+    for reader in readers:
         reader(read)

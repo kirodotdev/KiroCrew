@@ -1671,10 +1671,11 @@ learn-cron-dashboard):
   `agent_kind` (`member` or `template`) restores through its codec row on every
   read the table serves. Outside the table,
   `channel_slots.surface_channel_session` and the cron binders still read a few
-  fields of the line by hand. The open-tab restore marks a tab `channel_origin`
-  from the line's flag or its own link, and the History resume from a link or the
-  flag the fresh re-read holds; neither marks a tab whose own link is a `cron:`
-  key (`restore_inputs.is_cron_link`). That is a job's tab, never a channel's,
+  fields of the line by hand; the channel surfacing takes the tab's pin, colour
+  and mute through the codec readers (`tab_marks.seed_tab_marks`). The open-tab
+  restore marks a tab `channel_origin` from the line's flag or its own link, and
+  the History resume from a link or the flag the fresh re-read holds; neither
+  marks a tab whose own link is a `cron:` key (`restore_inputs.is_cron_link`). That is a job's tab, never a channel's,
   even when its line carries the once-flag from an earlier wrong read: the flag
   stays on disk and is not read, so `GET /v1/crew/chats` keeps listing the job's
   chat after a restart or a reopen (`test_cron_tab_channel_origin.py`). New slot-owned metadata fields (a row, its key in
