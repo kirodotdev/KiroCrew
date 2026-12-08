@@ -2338,7 +2338,9 @@ mouse and on a touch screen: it sits with the fit and zoom buttons
 (`GraphViewControls`, named "Select an area", `aria-pressed`; with a mouse it shares
 a group with Fit, at the usual size). While it is on, a mouse drag or one finger
 draws the box, over a memory too; two fingers still zoom and move the map, and a
-second finger drops a box being drawn.
+second finger drops a box being drawn. While it is on, one line at the graph's bottom left says
+"Drag to select an area" (`select_drag_hint`; it takes no pointer, describes the switch through
+`aria-describedby`, and the names keep clear of its corner), and it goes when the switch goes off.
 It turns itself off when a box that took a drawn memory is lifted (a mouse or a finger)
 (`graphPicture.boxHoldsDot`: of the kinds shown and, with a search, among what it
 lit), since the next move is a pan or a tap on the count's actions. That is

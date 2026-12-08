@@ -21,7 +21,7 @@ export const THUMB = 'inline-flex h-11 w-11 items-center justify-center rounded-
  */
 export function GraphViewControls({ select, touch = false, onFit, onZoom }: {
   /** The select switch. */
-  select: { on: boolean; toggle: () => void }
+  select: { on: boolean; toggle: () => void; describedBy?: string }
   /** A touch screen: thumb-sized targets in one column. */
   touch?: boolean
   onFit: () => void
@@ -30,7 +30,7 @@ export function GraphViewControls({ select, touch = false, onFit, onZoom }: {
 }) {
   const thumb = touch ? THUMB : undefined
   const on = 'bg-accent text-accent-fg hover:bg-accent-hover hover:text-accent-fg'
-  const toggle = <IconButton aria-label={i18nT('pages.overview.memoryGraphTab.select_area')} aria-pressed={select.on} onClick={select.toggle}
+  const toggle = <IconButton aria-label={i18nT('pages.overview.memoryGraphTab.select_area')} aria-pressed={select.on} aria-describedby={select.describedBy} onClick={select.toggle}
     className={[thumb, 'transition-none', select.on ? on : ''].filter(Boolean).join(' ')}><SquareDashed size={16} aria-hidden="true" /></IconButton>
   const fit = <IconButton aria-label={i18nT('pages.overview.memoryGraphTab.fit_view')} aria-keyshortcuts="0" onClick={onFit} className={thumb}><Maximize2 size={16} aria-hidden="true" /></IconButton>
   const zoomIn = <IconButton aria-label={i18nT('components.canvas.zoom_in')} aria-keyshortcuts="+" onClick={() => onZoom(1 / ZOOM_STEP)} className={thumb}><Plus size={16} aria-hidden="true" /></IconButton>

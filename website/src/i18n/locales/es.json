@@ -15032,6 +15032,7 @@
         "canvas_unavailable": "Este navegador no puede dibujar el gráfico. La búsqueda y la pestaña Recuerdos siguen funcionando.",
         "fit_view": "Ajustar a la vista",
         "select_area": "Seleccionar un área",
+        "select_drag_hint": "Arrastra para seleccionar un área",
         "keyboard_hint": "Las flechas te mueven entre memorias; Intro abre una.",
         "build_title_one": "Organizando {{formatted}} memoria",
         "build_title_many": "Organizando {{formatted}} memorias",

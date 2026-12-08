@@ -457,6 +457,42 @@ describe('the touch select switch', () => {
     onTestFinished(() => { window.matchMedia = was })
   }
 
+  it.each([false, true])('says "Drag to select an area" at the bottom left only while the switch is on (touch screen: %s)', async touchy => {
+    {
+      if (touchy) touchScreen()
+      renderTab()
+      await drawn()
+      const hint = () => screen.queryByTestId('memory-graph-select-hint')
+      const toggle = screen.getByRole('button', { name: 'Select an area' })
+      // Off: a drag pans, nothing to say.
+      expect(hint()).toBeNull()
+      expect(toggle.getAttribute('aria-describedby')).toBeNull()
+      // On: the hint, which takes no pointer and describes the switch (no live region).
+      fireEvent.click(toggle)
+      expect(hint()!.textContent).toBe('Drag to select an area')
+      expect(hint()!.className.split(' ')).toEqual(expect.arrayContaining(['pointer-events-none', 'absolute', 'bottom-3', 'left-3']))
+      expect(hint()!.getAttribute('aria-live')).toBeNull()
+      expect(toggle.getAttribute('aria-describedby')).toBe(hint()!.id)
+      // A second press turns it off, and Escape does.
+      fireEvent.click(toggle)
+      expect(hint()).toBeNull()
+      fireEvent.click(toggle)
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(hint()).toBeNull()
+      // A box that took a memory turns the switch off, and the hint goes with it.
+      fireEvent.click(toggle)
+      const canvas = screen.getByTestId('memory-graph-canvas')
+      if (touchy) { finger('pointerdown', canvas, 0, 0); finger('pointermove', window, 800, MIN_CANVAS); finger('pointerup', window, 800, MIN_CANVAS) }
+      else {
+        pointer('pointerdown', canvas, { button: 0, clientX: 10, clientY: 10 })
+        pointer('pointermove', window, { clientX: 800, clientY: MIN_CANVAS })
+        pointer('pointerup', window, { clientX: 800, clientY: MIN_CANVAS })
+      }
+      expect(toggle.getAttribute('aria-pressed')).toBe('false')
+      expect(hint()).toBeNull()
+    }
+  })
+
   it('is shown with a mouse too, at the usual size, above Fit in one group, and a mouse drag draws a box only while it is on', async () => {
     renderTab()
     await drawn()

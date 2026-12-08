@@ -42,7 +42,7 @@ import { useNewPicture } from './memoryGraph/useNewPicture'
 import { liveMark } from './memoryGraph/liveMarks'
 import { GraphLabel, GraphLabels } from './memoryGraph/GraphLabels'
 import { GraphBoxStatus } from './memoryGraph/GraphOverlay'
-import { MIN_CANVAS, canvasFloor, SEARCH_DEBOUNCE_MS, DENSE_LABELS, KEEP_TOPIC_PX, KEEP_RANK, MIN_ALPHA, SETTLE_MS, SWAP_MS, MORPH_MS, MOTION_GRACE_MS, REFRESH_RANK, HOLD_MAX_MS, FETCH_LANES, DETAIL_ROWS, DETAIL_MARGIN, CONTROLS_BOX, ZOOM_STEP, LINK_NEAR_PX, LINK_FAR_PX, LINK_TRACE, COSMOS_SPACE, SELECT_GIVE_UP_MS } from './memoryGraph/graphTabConfig'
+import { MIN_CANVAS, canvasFloor, SEARCH_DEBOUNCE_MS, DENSE_LABELS, KEEP_TOPIC_PX, KEEP_RANK, MIN_ALPHA, SETTLE_MS, SWAP_MS, MORPH_MS, MOTION_GRACE_MS, REFRESH_RANK, HOLD_MAX_MS, FETCH_LANES, DETAIL_ROWS, DETAIL_MARGIN, CONTROLS_BOX, SELECT_HINT_BOX, ZOOM_STEP, LINK_NEAR_PX, LINK_FAR_PX, LINK_TRACE, COSMOS_SPACE, SELECT_GIVE_UP_MS } from './memoryGraph/graphTabConfig'
 import { easeOut, lerp, litFrom, litLinkAlpha, litTopic, type Fade, type LitMatch, type Lit } from './memoryGraph/graphLight'
 import { SEARCH_DIM_MS } from './memoryGraph/graphSearchLight'
 import { apiErrorCode } from '../../api/apiError'
@@ -488,7 +488,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const budget = marks.length === 0 ? MAX_LABELS : labelBudget(zoom)
     // Topic names: one per cell of a grid about 2 names wide by 3 names tall.
     const nameH = Math.round(topicPx(size.width) * TOPIC_LINE_HEIGHT * 2 + topicPx(size.width) * 0.5)
-    const avoid = [CONTROLS_BOX(size, touchRef.current)]
+    const avoid = [CONTROLS_BOX(size, touchRef.current), ...(touchSelectRef.current ? [SELECT_HINT_BOX(size)] : [])]
     const grid = labelGrid(size, topicLinePx(size.width), nameH)
     const placed = placeLabels(cands, size, budget, widthOf, marks, marks.length ? undefined : grid, avoid)
     // A sparse view can have no title that fits; keep naming its topics then.
@@ -988,6 +988,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   }, [])
   const liveFns = useRef({ viewChanged, flyTo, stopFlight, paint, paintLinks, relayout, refreshShown, fetchVisible, fetchDetails, detailsIn, placeOverlay, syncActivity, followLabels, nameDot })
   liveFns.current = { viewChanged, flyTo, stopFlight, paint, paintLinks, relayout, refreshShown, fetchVisible, fetchDetails, detailsIn, placeOverlay, syncActivity, followLabels, nameDot }
+  // The select hint takes the bottom-left corner while the switch is on: the names leave it, and come back after.
+  useEffect(() => { if (cosmosRef.current) liveFns.current.placeOverlay(true) }, [touchSelect])
   useEffect(() => { syncActivity() }, [reduced, syncActivity])
   useEffect(() => {
     document.addEventListener('visibilitychange', syncActivity)
@@ -1148,7 +1150,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
         const topicLines = title && topic ? fit(topic) : null
         const lines = title && (topicLines ? [...title, ...topicLines] : title)
         const text = topicLines ? `${label} · ${topic}` : label
-        const avoid = [CONTROLS_BOX(size, touchRef.current)]
+        const avoid = [CONTROLS_BOX(size, touchRef.current), ...(touchSelectRef.current ? [SELECT_HINT_BOX(size)] : [])]
         const placed = lines ? placeLabels([{ id: 'hover', at, text, lines, rank: 1, centred: true }], size, 1, widthOf, [], undefined, avoid)[0] : undefined
         hoverShownRef.current = !!placed
         setHover(placed ?? null)
@@ -1730,7 +1732,8 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
       </div>
       {held && <div className="pointer-events-none absolute inset-x-4 top-4 animate-rise-late"><GraphLoading /></div>}
       {rereading && <div data-testid="memory-graph-rereading" className="pointer-events-none absolute inset-x-4 top-4 animate-rise-late"><GraphLoading progress={pic.bar} steps={pic.steps} /></div>}
-      {drawn && canvasError == null && <GraphViewControls onFit={fitAll} onZoom={zoomBy} touch={touch} select={{ on: touchSelect, toggle: () => setTouchSelect(on => !on) }} />}
+      {drawn && canvasError == null && touchSelect && <p id="memory-graph-select-hint" data-testid="memory-graph-select-hint" className="pointer-events-none absolute bottom-3 left-3 m-0 rounded-md border border-border bg-card px-2 py-1 text-[12px] text-text shadow-sm">{i18nT('pages.overview.memoryGraphTab.select_drag_hint')}</p>}
+      {drawn && canvasError == null && <GraphViewControls onFit={fitAll} onZoom={zoomBy} touch={touch} select={{ on: touchSelect, toggle: () => setTouchSelect(on => !on), describedBy: touchSelect ? 'memory-graph-select-hint' : undefined }} />}
       {/* The opened detail sits here when the graph is shown (see `detailHost`). */}
       <div ref={anchorDetail} />
       <div className="pointer-events-none absolute left-3 right-3 top-3 flex flex-col items-start gap-2">

@@ -14659,6 +14659,7 @@
         "canvas_unavailable": "Dieser Browser kann den Graph nicht zeichnen. Die Suche und der Tab „Erinnerungen“ funktionieren weiter.",
         "fit_view": "Ganz anzeigen",
         "select_area": "Bereich auswählen",
+        "select_drag_hint": "Zum Auswählen eines Bereichs ziehen",
         "keyboard_hint": "Mit den Pfeiltasten wechselst du zwischen Erinnerungen, mit Enter öffnest du eine.",
         "build_title_one": "Layout für {{formatted}} Erinnerung wird erstellt",
         "build_title_other": "Layout für {{formatted}} Erinnerungen wird erstellt",
