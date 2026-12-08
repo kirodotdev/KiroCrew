@@ -24,9 +24,8 @@ from kiro_crew.dashboard.origin import check_origin, is_https_request
 from kiro_crew.dashboard.refresh_tokens import (
     MAX_REFRESH_TTL_SECS,
     _get_state,
-    cookie_jar_needs_pruning,
-    foreign_port_cookies,
     generate_refresh_token,
+    prunable_foreign_port_cookies,
     refresh_cookie_name,
     refresh_cookie_path,
     refresh_token_ancestors,
@@ -307,15 +306,15 @@ def _expire_foreign_port_cookies(
     because ``/api/auth/refresh`` matches the access (``/``) and refresh
     (``/api/auth``) cookie paths, so one refresh cycle trims the whole jar.
 
-    No-op unless the jar is actually approaching the limit
-    (``cookie_jar_needs_pruning``) so co-existing live gateways in one browser
-    keep their sessions until accumulation genuinely threatens overflow.
+    Only cookies ``prunable_foreign_port_cookies`` picks (none on a small jar,
+    the longest-unissued ports first on a large one), so co-existing live
+    gateways in one browser keep their sessions.
     """
-    if not cookie_jar_needs_pruning(request.cookies):
-        return
     port = request.app.get("port", 7777)
     current = _cookie_port_from_host(request, port)
-    for name, path in foreign_port_cookies(request.cookies, current, refresh_cookie_path(request)):
+    for name, path in prunable_foreign_port_cookies(
+        request.cookies, current, refresh_cookie_path(request)
+    ):
         resp.set_cookie(name, "", max_age=0, path=path)
 
 

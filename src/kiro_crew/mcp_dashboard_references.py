@@ -27,6 +27,8 @@ from kiro_crew.platform import redact_via_context as redact
 # address afterwards; a mismatch shows up as the duplicate-creation the
 # too-long-segment test pins.
 _MAX_FOLDER_NAME = 100
+_MAX_FOLDER_SEGMENTS = 64
+_MAX_FOLDER_REF = 2048
 
 
 def _get_rows(client: DashboardClient, path: str) -> tuple[list[dict], str | None]:
@@ -241,7 +243,17 @@ def _walk_chat_folder_segments(
     """
     created: list[str] = []
     checked_before_create = before_create is None
+    # The prefix resolver below joins and redacts every run of segments, which
+    # grows with the square of the path; a real sidebar path is a few short
+    # segments, so an oversized one is refused before any of that work.
     segments = [s.strip() for s in ref.split("/") if s.strip()]
+    if len(ref) > _MAX_FOLDER_REF or len(segments) > _MAX_FOLDER_SEGMENTS:
+        return (
+            "",
+            created,
+            f"folder path too long: keep it to {_MAX_FOLDER_SEGMENTS} segments "
+            f"and {_MAX_FOLDER_REF} characters or fewer",
+        )
     # The existing part of the path is resolved first, honouring folder names
     # that contain ``/``: ``a/b/worker`` under a folder literally named ``a/b``
     # must file ``worker`` inside it, not mint a fresh ``a`` > ``b`` pair at the

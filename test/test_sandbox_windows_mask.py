@@ -96,6 +96,23 @@ def test_an_enforced_harness_off_the_list_keeps_the_refusal(monkeypatch) -> None
     assert gate.windows_mask_state(ACP_BACKEND_GOOSE, "auto") is None
 
 
+@pytest.mark.parametrize(
+    "backend,verdict,cause",
+    [
+        (ACP_BACKEND_OPENCODE, "", ""),
+        (ACP_BACKEND_OPENCODE, "the volume keeps no access lists", "host"),
+        (ACP_BACKEND_GOOSE, "", "platform"),
+    ],
+)
+def test_the_harness_row_names_native_windows_only_where_no_mask_runs_the_harness(
+    monkeypatch, backend, verdict, cause
+) -> None:
+    from kiro_crew.dashboard.handlers import acp_backend_status
+
+    _host(monkeypatch, windows=True, verdict=verdict)
+    assert acp_backend_status._sandbox_refusal(backend) == cause
+
+
 def test_the_mask_is_not_asked_off_windows(monkeypatch) -> None:
     _host(monkeypatch, windows=False, verdict="")
     assert "native Windows" not in gate.sandbox_floor_refusal(ACP_BACKEND_CODEX, "auto")

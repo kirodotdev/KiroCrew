@@ -25,9 +25,9 @@ const mockTip = {
 
 vi.mock('../api/client', () => ({
   api: {
-    tipsFeedback: vi.fn().mockResolvedValue({ ok: true }),
-    tipsNext: vi.fn().mockResolvedValue(null),
-    tipsStatus: vi.fn().mockResolvedValue({ enabled_config: true, opted_out: false, cadence_hours: 6 }),
+    tipsFeedback: vi.fn(async () => ({ ok: true })),
+    tipsNext: vi.fn(async () => null),
+    tipsStatus: vi.fn(async () => ({ enabled_config: true, opted_out: false, cadence_hours: 6 })),
   },
 }))
 
@@ -67,11 +67,13 @@ function renderOpen(ui: React.ReactElement) {
   return result
 }
 
+// Every hook resets, not clears: a cleared mock keeps the answer an earlier test
+// set, so the next test would read it. A reset goes back to each vi.fn(impl) default.
 describe('TipCard (pill that opens into a card)', () => {
   const onDismiss = vi.fn()
 
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
   })
 
   it('starts as a one-line pill: lightbulb, title, close, no body or actions', () => {
@@ -347,7 +349,7 @@ describe('TipCard (pill that opens into a card)', () => {
 
 describe('useTipTrigger', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
     localStorage.clear()
     vi.useFakeTimers()
   })
@@ -620,7 +622,7 @@ describe('TipCard action button', () => {
   const onDismiss = vi.fn()
 
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
   })
 
   function LocationProbe() {

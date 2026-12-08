@@ -28,13 +28,20 @@ import pytest
 
 from kiro_crew import git_coord
 from kiro_crew.task_models import Project, Task
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _USER_EDIT = "my uncommitted work\n"
 
 
 def _git(cwd: Path, *args: str) -> str:
     return subprocess.run(
-        ["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", check=False
+        ["git", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout
 
 

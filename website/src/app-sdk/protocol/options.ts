@@ -7,7 +7,7 @@ import { isHiddenInvisibleAssistantRow } from '../../utils/invisibleText'
 import { findLastOptionMarker, stripMarkersForDisplay, optionsOf } from './optionMarker'
 import { extractInlineThinking } from './inlineThinking'
 import { hasGrillCard } from './grillMarker'
-import { optionActionsOf, type OfferedAction, type OfferedActions } from './optionActionTag'
+import { optionActionsOf, type OfferedActions } from './optionActionTag'
 
 /** A message split into the prose the user reads and the choices offered alongside it. */
 export interface ParsedOptions {
@@ -65,8 +65,6 @@ export interface FollowUpDerivation {
    * options are on offer, so a caller that ignores it keeps multi-select.
    */
   followUpMulti: boolean
-  /** The zero-turn action the same row's control tag offers, or `null`. */
-  followUpAction: OfferedAction | null
   /** The labels the same row's `note=` control tags offer, in reading order. */
   followUpNotes: readonly string[]
 }
@@ -76,8 +74,8 @@ export interface FollowUpDerivation {
  *  `followUpOptions`, so every empty result returns this same frozen array. */
 const NO_FOLLOW_UPS: readonly string[] = Object.freeze([])
 const NO_NOTES: readonly string[] = Object.freeze([])
-const NO_ACTIONS: OfferedActions = Object.freeze({ close: null, notes: NO_NOTES })
-const NONE: FollowUpDerivation = Object.freeze({ followUpOptions: NO_FOLLOW_UPS, followUpSourceKey: null, followUpMulti: true, followUpAction: null, followUpNotes: NO_NOTES })
+const NO_ACTIONS: OfferedActions = Object.freeze({ notes: NO_NOTES })
+const NONE: FollowUpDerivation = Object.freeze({ followUpOptions: NO_FOLLOW_UPS, followUpSourceKey: null, followUpMulti: true, followUpNotes: NO_NOTES })
 
 /**
  * Identity of the transcript row *m* sits at index *i* of, stable across
@@ -217,9 +215,7 @@ export function deriveFollowUpOptions(
         if (movedOn) return NONE
         // A note row still gets an identity: the bar keys its render off it, and a note whose
         // options never re-key would let a later identical note reuse the earlier row's key.
-        // A note comes from a cron or another session, never this session's agent, so it
-        // cannot offer to close this session.
-        return { followUpOptions: parsed.options, followUpSourceKey: rowIdentity(m, i), followUpMulti: parsed.multi, followUpAction: null, followUpNotes: NO_NOTES }
+        return { followUpOptions: parsed.options, followUpSourceKey: rowIdentity(m, i), followUpMulti: parsed.multi, followUpNotes: NO_NOTES }
       }
       continue
     }
@@ -236,14 +232,13 @@ export function deriveFollowUpOptions(
       // A row the failed turn flushed is under a live `sawError`: that turn ended in an
       // error, so its option-action tags are no offer and the row is crossed like any other.
       const actions = crossedUser || sawError ? NO_ACTIONS : optionActionsOf(cleaned)
-      const action = actions.close
-      const offers = options.length > 0 || action !== null || actions.notes.length > 0
+      const offers = options.length > 0 || actions.notes.length > 0
       // A failed turn can flush the text it streamed as a real assistant row before the
       // error, and that option-less row shadowed the question exactly as the `user` row did.
       // Crossing does NOT consume the error licence: the `user` row below still needs it.
       if (!offers && sawError) continue
       if (!offers || movedOn) return NONE
-      return { followUpOptions: options.length ? options : NO_FOLLOW_UPS, followUpSourceKey: rowIdentity(m, i), followUpMulti: multi, followUpAction: action, followUpNotes: actions.notes }
+      return { followUpOptions: options.length ? options : NO_FOLLOW_UPS, followUpSourceKey: rowIdentity(m, i), followUpMulti: multi, followUpNotes: actions.notes }
     }
   }
   return NONE

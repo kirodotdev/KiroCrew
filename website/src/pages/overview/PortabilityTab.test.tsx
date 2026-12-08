@@ -554,9 +554,13 @@ describe('PortabilityTab chat history', () => {
   it('explains what a chat archive holds next to the box', () => {
     render(<PortabilityTab />)
     const box = screen.getByRole('checkbox', { name: 'Include chat history' })
+    // The privacy warning stays on screen, tied to the box.
     const hint = document.getElementById(box.getAttribute('aria-describedby') ?? '')
-    expect(hint?.textContent).toContain('Adds every chat in your Sessions list.')
-    expect(hint?.textContent).toContain('Incognito and Temporary chats are never included.')
+    expect(hint?.textContent).toContain('keep this archive private')
+    // What the box adds sits in the info button beside it.
+    const tip = box.closest('div')?.querySelector('button[aria-label="More information"]')
+    expect(tip?.getAttribute('title')).toContain('Adds every chat in your Sessions list.')
+    expect(tip?.getAttribute('title')).toContain('Incognito and Temporary chats are never included.')
   })
 
   async function preview(contents: Record<string, number>) {

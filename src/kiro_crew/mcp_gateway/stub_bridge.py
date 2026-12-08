@@ -420,6 +420,9 @@ async def run_bridge(
     # received a response. The liveness monitor fires ONLY while this set is
     # non-empty, so idle/slow-but-alive sessions are never timed out.
     _outstanding_ids: set = set()
+    # Set by the stdin pump when a request starts, so an idle monitor sleeps
+    # until there is something to ping instead of waking every interval to look.
+    _request_started = asyncio.Event()
     # Pong receipt flag: set by the stdout pump when a pong arrives, cleared
     # by the monitor each tick. Lightweight alternative to a counter/queue.
     _pong_received = asyncio.Event()
@@ -460,6 +463,7 @@ async def run_bridge(
                     session.note_outbound(line, msg)
                     if "method" in msg and "id" in msg:
                         _outstanding_ids.add(msg["id"])
+                        _request_started.set()
                     elif msg.get("method") == "notifications/cancelled":
                         # A cancelled request is owed no response, so it stops
                         # being outstanding: it neither keeps the liveness
@@ -624,7 +628,7 @@ async def run_bridge(
         """Ping the gateway ONLY while requests are outstanding, and declare the
         peer dead after ``ping_max_misses`` consecutive unanswered pings.
 
-        Every cycle consumes exactly ONE ``ping_interval``, whichever way it
+        Every ping cycle consumes exactly ONE ``ping_interval``, whichever way it
         ends: a MISSED pong consumes it as the wait itself, and an ANSWERED pong
         consumes what is left of it as a sleep. So the advertised grace is
         ``ping_interval × ping_max_misses`` rather than twice that, and the ping
@@ -644,8 +648,12 @@ async def run_bridge(
         consecutive_misses = 0
         while not stop_event.is_set() and not _peer_dead_evt.is_set():
             if not _outstanding_ids:
-                # Idle: burn one interval, then re-check. A stop during the wait
-                # exits cleanly.
+                # Idle: sleep with no timer armed until a request starts (a stop
+                # cancels this task), then give it one interval before its first
+                # ping, so a request answered inside that interval is never
+                # pinged. A stop during that interval exits cleanly.
+                _request_started.clear()
+                await _request_started.wait()
                 try:
                     await asyncio.wait_for(stop_event.wait(), timeout=ping_interval)
                     return

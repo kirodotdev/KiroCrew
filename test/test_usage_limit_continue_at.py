@@ -109,6 +109,7 @@ class _Chat:
     def __init__(self, key: str, rows: list[dict]) -> None:
         self.key = key
         self.messages = rows
+        self._queue: list[dict] = []
         self._turns_started = 0
         self.executor = ""
 

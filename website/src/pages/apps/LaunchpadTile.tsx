@@ -26,8 +26,8 @@
  * pointer and touch alike: its overflow menu is the tile's route to the
  * detail page, so no device or input mode hides it.
  */
-import { useRef } from 'react'
-import { ArrowUp, Info, MoreHorizontal, Pin, PinOff, Power, PowerOff, RefreshCw, Trash2 } from 'lucide-react'
+import { useId, useRef } from 'react'
+import { ArrowUp, Info, MoreHorizontal, Pin, PinOff, Power, PowerOff, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react'
 import AppIconTile from '../../components/appstore/AppIconTile'
 import { Btn } from '../../components/ui'
 import { appDisplayName } from '../../components/appstore/appManifest'
@@ -44,6 +44,7 @@ import { guidePick, guidePickAlias, guidePickControl, guidePickOf } from '../../
 import { useMenuOpensDialog } from '../../hooks/useMenuOpensDialog'
 import { offlineMenuRow, offlineProps } from '../../utils/offline'
 import { OfflineReasonRow } from '../../components/OfflineMenuReason'
+import { hasPermissionsWaiting } from '../../components/appstore/stagedGrants'
 
 /** Management verbs the tile can request. */
 export type LaunchpadAction = 'enable' | 'disable' | 'uninstall' | 'update'
@@ -114,6 +115,10 @@ export default function LaunchpadTile({
   const hasUI = !!(m?.ui?.entry) || (m?.ui?.pages?.length || 0) > 0
   const openable = app.enabled && !unavailable && (hasUI || !!m?.openCommand)
   const canUninstall = app.lifecycle !== 'locked'
+  // Permissions wait for the owner: they are approved on the detail page (the
+  // menu's Details), so the mark only says so. A disabled app needs nothing yet.
+  const permissionsWaiting = !disabled && hasPermissionsWaiting(app)
+  const permissionsWaitingId = useId()
   const offlineVerb = i18nT('utils.offline.manage_apps')
 
   // Status caption under the name: an in-flight management action wins (the
@@ -157,6 +162,7 @@ export default function LaunchpadTile({
         type="button"
         onClick={openable ? onOpen : onDetail}
         aria-label={display}
+        aria-describedby={permissionsWaiting ? permissionsWaitingId : undefined}
         className="bg-transparent border-0 p-0 cursor-pointer flex flex-col items-center gap-2 min-w-0 max-w-full"
       >
         <span className="relative inline-block">
@@ -174,6 +180,17 @@ export default function LaunchpadTile({
               className="absolute -bottom-1 -right-1 w-[15px] h-[15px] rounded-full bg-accent text-accent-fg border-2 border-bg flex items-center justify-center"
             >
               <ArrowUp size={9} strokeWidth={3} aria-hidden />
+            </span>
+          )}
+          {permissionsWaiting && (
+            <span
+              id={permissionsWaitingId}
+              role="img"
+              aria-label={i18nT('app.app_permissions_waiting')}
+              title={i18nT('app.app_permissions_waiting')}
+              className="absolute -top-1 -right-1 w-[15px] h-[15px] rounded-full bg-warn text-warn-fg border-2 border-bg flex items-center justify-center"
+            >
+              <ShieldAlert size={9} strokeWidth={3} aria-hidden />
             </span>
           )}
         </span>

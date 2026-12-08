@@ -11,7 +11,7 @@
  * Query string:
  *   ?state=connected|installing|waiting_allow|error|install_failed
  *   &theme=dark|light
- *   &cred=applied|needs_refresh   (an edition sign-in provider is present)
+ *   &cred=applied|applied_none|needs_refresh   (an edition sign-in provider is present)
  */
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -61,6 +61,11 @@ const CREDENTIALS: Record<string, BrowserStatusData['credentials']> = {
   applied: {
     provider: 'Example SSO', enabled: true, domains: ['example.com'],
     state: 'applied', reason: null, applied: 12, provider_status: null,
+  },
+  // A provider that signs each site as it opens: the apply sets no cookie.
+  applied_none: {
+    provider: 'Example SSO', enabled: true, domains: ['example.com'],
+    state: 'applied', reason: null, applied: 0, provider_status: null,
   },
   needs_refresh: {
     provider: 'Example SSO', enabled: true, domains: ['example.com'],

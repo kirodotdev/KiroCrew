@@ -69,6 +69,7 @@ import { isSessionSendTool, parseSessionSend } from './sessionRelay'
 import { i18nT } from '../../i18n/t'
 import CrewmateMessage, { type CrewmateIdentity } from './CrewmateMessage'
 import { crewmateBubbleClass, crewmateCornerClass, crewmateRunPosition } from '../../components/chat/crewmateBubbles'
+import { withTimeBreak } from '../../components/chat/CrewmateTimeDivider'
 import { CardCornersContext } from '../../cards/cardCorners'
 import { CardAuthorContext } from '../../cards/cardAuthor'
 import { formatTs, quoteMessageFor, renderAssistantBubble, replyInThreadFor, threadFooterFor, type MessageRenderer, type MessageRenderContext } from '../../app-sdk/messageRenderers'
@@ -76,6 +77,9 @@ import { renderUserContent } from './ChatPageMessageContent'
 import { fmtMessageTimeFull } from './messageTime'
 import type { ChatMessage } from '../../types'
 import { isToolCallRow } from '../../lib/toolRowContract'
+
+/** `withTimeBreak`'s shape for a surface that draws no time line. */
+const keepNode = (_m: ChatMessage, _ctx: MessageRenderContext, node: React.ReactNode): React.ReactNode => node
 
 /** Disclosure-map identity for a tool row (#8204). messageRowKey is
  *  `${role}-${clientTs ?? ts}` and tool rows are never clientTs-stamped, so a
@@ -105,10 +109,6 @@ export interface TranscriptRendererOptions {
    *  A host showing this gateway's own session passes its key; the crew
    *  window (another gateway's rows) never does. */
   revealSlot?: string
-  /** Whether a tool row animates as "running". Default: the transcript's
-   *  running flag. ChatPage narrows it to the trailing group -- rows after the
-   *  last assistant text while the slot is in `tool_running`. */
-  toolRunning?: (m: ChatMessage, ctx: MessageRenderContext) => boolean
   /** The transcript is scrolling / streaming hard; tool rows defer their
    *  heavier work. */
   transcriptHot?: boolean
@@ -391,6 +391,25 @@ function hostSandboxIsNewest(messages: readonly ChatMessage[]): boolean {
   return meta?.code === 'host_sandbox_unavailable' && meta.retryable !== true
 }
 
+/** True when *m* is an agent start refused because an update removed the
+ *  install the gateway runs from (`install_removed`). Every start fails the
+ *  same way until Kiro Crew restarts, so the card's remedy is that restart. */
+function isInstallRemoved(m: ChatMessage): boolean {
+  return (m.meta as { notice?: unknown } | undefined)?.notice === 'install_removed'
+}
+
+/** True when the newest error row is an `install_removed` start refusal and
+ *  nothing after it opens a new turn: the composer's Resume would repeat it. */
+function installRemovedIsNewest(messages: readonly ChatMessage[]): boolean {
+  const idx = lastErrorIndex(messages)
+  if (idx < 0) return false
+  for (let j = idx + 1; j < messages.length; j++) {
+    const row = messages[j]
+    if (row.role === 'assistant' || opensTurn(row)) return false
+  }
+  return isInstallRemoved(messages[idx])
+}
+
 /** True when the newest error row is one of the ones above: its card has
  *  withheld Resume (a retry replays the rejection) and names a remedy of its
  *  own, so the composer must not urge the press beneath it either. The one
@@ -402,6 +421,7 @@ export function newestErrorOwnsRecovery(messages: readonly ChatMessage[]): boole
   return featureRequestRefusalIsNewest(messages) || sessionStartRepeatIsNewest(messages)
     || contextOverflowIsNewest(messages) || imageRepairIsNewest(messages) || appAgentRefusalIsNewest(messages)
     || capabilityRefusalIsNewest(messages) || hostSandboxIsNewest(messages)
+    || installRemovedIsNewest(messages)
 }
 
 /** True when the newest error row is a sign-in error (`auth_required`, or
@@ -437,7 +457,6 @@ export function createTranscriptRenderers(
     return ctx.row(
       <ToolCallLine
         message={m}
-        running={o.toolRunning ? o.toolRunning(m, ctx) : ctx.running}
         slot={o.slot}
         onFileOpen={o.onFileOpen}
         disclosure={o.toolDisclosure?.[dKey]}
@@ -805,12 +824,16 @@ export function createTranscriptRenderers(
               // The heading inside the bubble names the same speaker as the
               // group around it, not the product.
               speakerName: crewmate.label || crewmate.name,
+              // Time is a line between messages here (`withTimeBreak`), and
+              // the action row sits to the right of the bubble.
+              hideTimestamp: true,
+              actionsBeside: true,
             })
             if (bubble === null) return null
-            return ctx.row(
+            return withTimeBreak(m, ctx, ctx.row(
               <CrewmateMessage pos={pos} author={crewmate.label || crewmate.name}>{bubble}</CrewmateMessage>,
               true,
-            )
+            ))
           },
         } satisfies MessageRenderer]
       : []),
@@ -843,6 +866,9 @@ export function createTranscriptRenderers(
         // A kiro-cli sign-in row is the same signed-out wall, so it never offers
         // Continue either, whether or not this surface draws its sign-in.
         const withholdContinue = authRequired || isKiroCliSignIn(m)
+        // An update removed the install this gateway runs from: every start fails
+        // the same way until Kiro Crew restarts, so Resume would only repeat it.
+        const installRemoved = isInstallRemoved(m)
         const refusal = capabilityRefusal(m)
         const capabilitiesMember = refusal ? String((m.meta as { member?: unknown } | undefined)?.member ?? '') : ''
         // The editor fix opens the named crewmate, so it needs a name to open.
@@ -887,7 +913,7 @@ export function createTranscriptRenderers(
         // again, or the same spent allowance, or the same start that already
         // failed twice, or the same model the backend refused).
         const onContinue =
-          !pickModelFix && (!withholdContinue || (!!o.kiroSignedIn && latestSignedOut)) && !overflow && !featureRequestFormUrl && !sessionStartRepeat && !refusal && !isAppAgentRefused(m) && o.onContinue && o.continuable && o.interrupted && newest
+          !pickModelFix && (!withholdContinue || (!!o.kiroSignedIn && latestSignedOut)) && !overflow && !featureRequestFormUrl && !sessionStartRepeat && !refusal && !installRemoved && !isAppAgentRefused(m) && o.onContinue && o.continuable && o.interrupted && newest
             ? o.onContinue
             : undefined
         // Signed in since this row: Resume, with the kept sign-in button,
@@ -956,12 +982,13 @@ export function createTranscriptRenderers(
       ? [{
           id: 'user',
           roles: ['user'],
-          render: (m: ChatMessage, ctx: MessageRenderContext) => ctx.wrapper(
+          // A crewmate's chat shows time as a line between messages instead.
+          render: (m: ChatMessage, ctx: MessageRenderContext) => (crewmate ? withTimeBreak : keepNode)(m, ctx, ctx.wrapper(
             <>
               <UserMessage
                 content={m.content}
                 meta={m.meta}
-                timestamp={formatTs(m.ts)}
+                timestamp={crewmate ? undefined : formatTs(m.ts)}
                 timestampTitle={fmtMessageTimeFull(m.ts)}
                 // A message another session delivered names its sender as a
                 // link; the same gate the body's session chips use.
@@ -983,6 +1010,7 @@ export function createTranscriptRenderers(
                 })}
                 // Delivery mechanics stay in Sessions, including old scrollback.
                 hideSteerBadge={!!crewmate || o.hideSteerBadge}
+                steerSlot={o.slot}
                 // The accent fill pairs with the crewmate's gray bubble above
                 // (#17839); a host that hides the steer badge without a
                 // crewmate keeps the neutral surface.
@@ -998,7 +1026,7 @@ export function createTranscriptRenderers(
               {threadFooterFor(m, ctx, 'end')}
             </>,
             true,
-          ),
+          )),
         } satisfies MessageRenderer]
       : []),
     // A host showing this gateway's own session (not a crewmate's chat, which

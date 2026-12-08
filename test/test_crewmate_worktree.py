@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -32,11 +33,18 @@ from test_worktree_create import (
 
 from kiro_crew import crewmate_worktree as cw
 from kiro_crew.dashboard import chat_runner
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def _git(cwd, *args: str) -> str:
     return subprocess.run(
-        ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8"
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 
@@ -93,6 +101,7 @@ def _not_a_worktree_reason(path: str) -> str:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return "" if proc.returncode == 0 else proc.stderr.strip()
 
@@ -248,7 +257,7 @@ def test_a_repository_the_edition_works_in_place_has_no_worktree(
     scope, config = _scope_env(monkeypatch, ws)
     monkeypatch.setattr(scope, "_worker_crewmate", lambda _c, _e: "Atlas")
     slot = SimpleNamespace(project=repo, key="w1", _dirty=False)
-    out = asyncio.run(scope.scope_worker_turn(None, slot, config, None, f"build {repo}/docs"))
+    out = asyncio.run(scope.scope_worker_turn(None, slot, config, None, f'build "{repo}/docs"'))
     assert out == "" and slot.project == repo and slot._dirty is False
     assert _git(repo, "branch", "--list", "crew/*") == ""
 
@@ -480,7 +489,7 @@ def test_an_unlistable_worktree_table_is_refused(repo, tmp_path, monkeypatch):
 
 def test_a_repository_with_a_checkout_filter_is_refused(repo, tmp_path):
     marker = tmp_path / "filter-ran"
-    _git(repo, "config", "filter.evil.smudge", f"touch {marker}; cat")
+    _git(repo, "config", "filter.evil.smudge", f"touch {shlex.quote(str(marker))}; cat")
     with pytest.raises(cw.WorktreeRefused, match="checkout filter"):
         cw.ensure("atlas", str(tmp_path / "ws-atlas"), repo)
     assert not marker.exists()
@@ -607,6 +616,81 @@ def test_a_folder_with_content_is_kept_even_where_a_tree_walk_cannot_pin(
     with pytest.raises(cw.WorktreeRefused, match="add failed"):
         cw.ensure("atlas", ws, repo)
     assert os.listdir(dest) == ["stray.txt"]
+
+
+def _killed_add_leaving_files(wt, real, reason: str):
+    """A ``worktree add`` the timeout killed after it wrote files: the lock stays."""
+
+    def killed(args, cwd, **kw):
+        if args[:2] == ["worktree", "add"]:
+            real(args, cwd, **kw)
+            real(["worktree", "lock", "--reason", reason, args[2]], cwd)
+            raise subprocess.TimeoutExpired(args, 120)
+        return real(args, cwd, **kw)
+
+    return killed
+
+
+@pytest.mark.parametrize("reason", ["initializing", "kept by hand"])
+def test_a_killed_add_that_leaves_files_is_not_reused_where_a_tree_walk_cannot_pin(
+    repo, tmp_path, monkeypatch, reason
+):
+    """Windows: a killed add's folder holds files, so the rmdir fallback keeps it.
+
+    Git's own ``initializing`` lock stays on its registration, and the next turn
+    must not hand that partial tree to the worker. A lock with any other reason is
+    someone's own, and the worktree is used as it is.
+    """
+    from kiro_crew import pinned_fs
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    monkeypatch.setattr(pinned_fs, "supports_pinned_tree_walk", lambda: False)
+    ws = str(tmp_path / "ws-atlas")
+    dest = cw.path_for(ws, "atlas", repo)
+    real = wt._run_git
+    monkeypatch.setattr(wt, "_run_git", _killed_add_leaving_files(wt, real, reason))
+    with pytest.raises(subprocess.TimeoutExpired):
+        cw.ensure("atlas", ws, repo)
+    assert os.path.isfile(os.path.join(dest, ".git"))
+    monkeypatch.setattr(wt, "_run_git", real)
+    if reason == "initializing":
+        with pytest.raises(cw.WorktreeRefused, match="did not finish"):
+            cw.ensure("atlas", ws, repo)
+    else:
+        assert cw.ensure("atlas", ws, repo).path == dest
+
+
+@pytest.mark.parametrize(
+    "lock, refused", [("initializing", True), (None, False), ("kept by hand", False)]
+)
+def test_the_unfinished_add_lock_is_read_anywhere(tmp_path, monkeypatch, lock, refused):
+    """The ``ensure`` half alone, with git's answers stubbed, so it runs on Windows too."""
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    repo = tmp_path / "shared" / "app"
+    repo.mkdir(parents=True)
+    ws = str(tmp_path / "ws-atlas")
+    dest = cw.path_for(ws, "atlas", str(repo))
+    os.makedirs(dest)
+    (Path(dest) / "partial.txt").write_text("git got this far\n", encoding="utf-8")
+    monkeypatch.setattr(cw, "repo_root", lambda _p: str(repo))
+    monkeypatch.setattr(cw, "_works_in_place", lambda _r: False)
+    monkeypatch.setattr(wt, "_worktree_branches", lambda _r: {wt._norm_path(dest): "crew/x"})
+    monkeypatch.setattr(wt, "_lock_reason", lambda _r, d: lock if d == dest else None)
+    monkeypatch.setattr(wt, "_git_toplevel", lambda _p: None)
+    if refused:
+        with pytest.raises(cw.WorktreeRefused, match="did not finish"):
+            cw.ensure("atlas", ws, str(repo))
+    else:
+        assert cw.ensure("atlas", ws, str(repo)).path == dest
+    assert os.listdir(dest) == ["partial.txt"]
+
+
+def test_a_finished_worktree_is_still_returned_unchanged(repo, tmp_path):
+    ws = str(tmp_path / "ws-atlas")
+    found = cw.ensure("atlas", ws, repo)
+    again = cw.ensure("atlas", ws, repo)
+    assert (again.path, again.branch) == (found.path, found.branch)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX links and no-follow descriptors")
@@ -761,7 +845,12 @@ def test_removal_keeps_a_worktree_whose_repository_names_a_filter(repo, tmp_path
     """``worktree remove`` checks the files for changes, which can run a clean filter."""
     ws = str(tmp_path / "ws-atlas")
     found = cw.ensure("atlas", ws, repo)
-    _git(repo, "config", "filter.evil.clean", f"touch {tmp_path / 'filter-ran'}; cat")
+    _git(
+        repo,
+        "config",
+        "filter.evil.clean",
+        f"touch {shlex.quote(str(tmp_path / 'filter-ran'))}; cat",
+    )
     assert cw.remove_crewmate_worktrees(ws, "atlas") == ([], [found.path])
     assert os.path.isdir(found.path)
     assert not (tmp_path / "filter-ran").exists()
@@ -884,7 +973,7 @@ def test_a_path_of_the_same_repository_leaves_a_worker_in_its_worktree(repo, tmp
     state = SimpleNamespace(sessions=SimpleNamespace(get_provider=lambda _k: object()))
     for named in (spelled, repo):
         slot = SimpleNamespace(project=found.cwd, key="w1", _dirty=False)
-        out = asyncio.run(scope.scope_worker_turn(state, slot, config, None, f"edit {named}"))
+        out = asyncio.run(scope.scope_worker_turn(state, slot, config, None, f'edit "{named}"'))
         assert out == "" and slot.project == found.cwd, named
         assert not hasattr(slot, "_pending_reset_history_key") and slot._dirty is False
 
@@ -896,7 +985,7 @@ def test_a_brief_naming_another_repository_moves_the_turn_there(tmp_path, git_he
     first = cw.ensure("atlas", ws, alpha)
     scope, config = _scope_env(monkeypatch, ws)
     new_file = os.path.join(beta, "new_package", "module.py")
-    got = scope.resolve_worker_project(config, "Atlas", first.cwd, f"Create {new_file}")
+    got = scope.resolve_worker_project(config, "Atlas", first.cwd, f'Create "{new_file}"')
     assert got is not None and got.repo == os.path.realpath(beta)
     assert got.path == cw.path_for(ws, "atlas", beta) and got.cwd == got.path
 
@@ -1124,7 +1213,7 @@ async def test_a_workers_cwd_is_its_crewmates_worktree(home, repo, monkeypatch):
 
     turn_state.sessions.get_or_create = _claim
     await _finished(
-        chat_runner._run_chat(turn_state, worker, f"Fix the failing tests in {repo}."),
+        chat_runner._run_chat(turn_state, worker, f'Fix the failing tests in "{repo}".'),
         "worker turn",
     )
 

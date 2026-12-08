@@ -13,10 +13,10 @@ vi.mock('../../../hooks/usePanelTabs', () => ({ openPanelView: panel.openPanelVi
 import { setQuestionCard, switchSlot } from '../../../store/chatSlice'
 import { sseSlotPatch } from '../../../store/dashboardSlice'
 import { ApiError } from '../../../api/apiError'
-import { CREW_WORKERS_FAILED_POLL_MS, CREW_WORKERS_FALLBACK_POLL_MS, CREW_WORKERS_PUSH_COALESCE_MS, CrewWorkersTab, crewWorkerQueryKey, crewWorkersPollMs, reopenCrewSession } from './CrewWorkerList'
+import { CREW_WORKERS_FAILED_POLL_MS, CREW_WORKERS_FALLBACK_POLL_MS, CREW_WORKERS_PUSH_COALESCE_MS, CrewWorkersTab, crewWorkerQueryKey, crewWorkersPollMs, reopenCrewSession, useCrewWorkerSummary } from './CrewWorkerList'
 import ConductorModeCrewPanel, { CREW_BOARD_EXPANDED_KEY } from './ConductorModeCrewPanel'
 import { setCrewModeCatalog } from '../../../lib/crewMode'
-import { requestCrewPanelList, takeCrewPanelView } from './crewPanelView'
+import { crewPanelViewKey, requestCrewPanelList, takeCrewPanelView } from './crewPanelView'
 import { resetCrewWorkersPoll } from '../../../lib/crewWorkersPoll'
 
 const W = (key: string, title: string, status: string, group: string) =>
@@ -54,12 +54,40 @@ function renderWith(ui: React.ReactElement, slots: unknown[] = []) {
   return Object.assign(store, { unmount: view.unmount })
 }
 
+describe('useCrewWorkerSummary pausedAt', () => {
+  afterEach(() => { vi.clearAllMocks(); resetCrewWorkersPoll() })
+  function Probe() {
+    const { rootPaused, pausedAt } = useCrewWorkerSummary('root-1')
+    return <span data-testid="probe" data-root-paused={String(rootPaused)}>{pausedAt}</span>
+  }
+
+  it("is the pause record's paused_at while the root's own pause stands", async () => {
+    api.crewWorkers.mockResolvedValue({ ...WORKERS, paused: { stopped: [], paused_at: '2026-12-01T09:30:00+00:00' } })
+    renderWith(<Probe />)
+    await waitFor(() => expect(screen.getByTestId('probe')).toHaveAttribute('data-root-paused', 'true'))
+    expect(screen.getByTestId('probe').textContent).toBe('2026-12-01T09:30:00+00:00')
+  })
+
+  it.each([
+    ['not paused', undefined],
+    ['released by a Resume', { stopped: ['w-work'], paused_at: '2026-12-01T09:30:00+00:00', root_released: true }],
+    ['paused with no time', { stopped: [], paused_at: '' }],
+  ])('is empty when %s', async (_case, paused) => {
+    api.crewWorkers.mockResolvedValue({ ...WORKERS, paused })
+    renderWith(<Probe />)
+    await waitFor(() => expect(api.crewWorkers).toHaveBeenCalled())
+    await act(async () => {})
+    expect(screen.getByTestId('probe').textContent).toBe('')
+  })
+})
+
 describe('Conductor mode Crew tab', () => {
   beforeEach(() => {
     api.crewBoard.mockResolvedValue(BOARD)
     api.sessionSummary.mockResolvedValue({ enabled: false, stale: false, intents: [], constraints: [], generated_at: null, user_turns: null, last_activity: null })
   })
-  afterEach(() => { vi.clearAllMocks(); resetCrewWorkersPoll() })
+  // The chosen view is kept per root for the browser tab; each test starts on Status.
+  afterEach(() => { vi.clearAllMocks(); resetCrewWorkersPoll(); sessionStorage.removeItem(crewPanelViewKey('root-1')); sessionStorage.removeItem(crewPanelViewKey('root-2')) })
 
   it('opens on Status: Overview from the ledger goal, Needs your input, Milestones and Recap', async () => {
     api.crewWorkers.mockResolvedValue(WORKERS)
@@ -351,9 +379,12 @@ describe('Conductor mode Crew tab', () => {
     // StrictMode, as the dashboard runs in development: a state initializer runs twice there.
     const { unmount } = renderWith(<StrictMode><ConductorModeCrewPanel root="root-1" viewing="root-1" active /></StrictMode>, [{ key: 'root-1', title: 'Sample goal', crew_mode_root: true }])
     expect(await screen.findByTestId('conductor-mode-view-list')).toHaveAttribute('aria-checked', 'true')
+    // The request is taken once: nothing is left for the next panel.
+    expect(takeCrewPanelView('root-1')).toBeUndefined()
     unmount()
     renderWith(<ConductorModeCrewPanel root="root-1" viewing="root-1" active />, [{ key: 'root-1', title: 'Sample goal', crew_mode_root: true }])
-    expect(await screen.findByTestId('conductor-mode-view-status')).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(await screen.findByTestId('conductor-mode-view-status'))
+    expect(screen.getByTestId('conductor-mode-view-status')).toHaveAttribute('aria-checked', 'true')
     // Another conductor's request leaves this panel where it is.
     act(() => { requestCrewPanelList('root-2') })
     expect(screen.getByTestId('conductor-mode-view-status')).toHaveAttribute('aria-checked', 'true')
@@ -361,6 +392,33 @@ describe('Conductor mode Crew tab', () => {
     expect(screen.getByTestId('conductor-mode-view-list')).toHaveAttribute('aria-checked', 'true')
     // root-2's request waits for root-2's panel; drop it so no later test sees it.
     expect(takeCrewPanelView('root-2')).toBe('list')
+  })
+
+  it('keeps the chosen view when a worker is opened and when the person comes back', async () => {
+    api.crewWorkers.mockResolvedValue(WORKERS)
+    const slots = [{ key: 'root-1', title: 'Sample goal', crew_mode_root: true }]
+    // The conductor's Board: the person picks Workers and opens a worker.
+    const onConductor = renderWith(<ConductorModeCrewPanel root="root-1" viewing="root-1" active />, slots)
+    await toList()
+    fireEvent.click(within(await findRowOf('Worker A')).getByText('Worker A'))
+    // Opening a worker switches the chat, and the Board mounts again for it.
+    onConductor.unmount()
+    const onWorker = renderWith(<ConductorModeCrewPanel root="root-1" viewing="w-work" active />, slots)
+    expect(await screen.findByTestId('conductor-mode-view-list')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('conductor-mode-crew-panel')).toHaveAttribute('data-view', 'list')
+    onWorker.unmount()
+    // Back on the conductor, the Board is still on Workers.
+    renderWith(<ConductorModeCrewPanel root="root-1" viewing="root-1" active />, slots)
+    expect(await screen.findByTestId('conductor-mode-view-list')).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it("keeps each conductor's view apart", async () => {
+    api.crewWorkers.mockResolvedValue(WORKERS)
+    const first = renderWith(<ConductorModeCrewPanel root="root-1" viewing="root-1" active />)
+    await toList()
+    first.unmount()
+    renderWith(<ConductorModeCrewPanel root="root-2" viewing="root-2" active />)
+    expect(await screen.findByTestId('conductor-mode-view-status')).toHaveAttribute('aria-checked', 'true')
   })
 
   it("leaves the Workers request on a worker's Board for the conductor's own Board", async () => {

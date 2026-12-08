@@ -28,11 +28,9 @@ import pytest
 
 import kiro_crew.workflows as wf
 
-# --------------------------------------------------------------------------- #
 # Expected public surface (the freeze). Keep these literals in lockstep with
 # workflows/__init__.py + the module spec. Editing one without the others is a
 # re-freeze violation and this module is where it surfaces.
-# --------------------------------------------------------------------------- #
 
 EXPECTED_ALL = {
     "WorkflowContext",
@@ -277,9 +275,7 @@ def _sig_params(func: Callable[..., object]) -> list[tuple[str, str, bool]]:
     return [(p.name, p.kind.name, p.default is not P.empty) for p in params]
 
 
-# --------------------------------------------------------------------------- #
 # Public surface
-# --------------------------------------------------------------------------- #
 
 
 def test_all_exports_exact() -> None:
@@ -293,9 +289,7 @@ def test_budget_exceeded_is_exception() -> None:
     assert issubclass(wf.BudgetExceeded, Exception)
 
 
-# --------------------------------------------------------------------------- #
 # WorkflowContext Protocol shape
-# --------------------------------------------------------------------------- #
 
 
 def test_ctx_data_attributes_exact() -> None:
@@ -325,9 +319,7 @@ def test_ctx_method_signature(method_name: str) -> None:
     assert _sig_params(func) == expected_params
 
 
-# --------------------------------------------------------------------------- #
 # Port protocols
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("port_name", sorted(EXPECTED_PORT_METHODS))
@@ -349,9 +341,7 @@ def test_port_method_signature(port_name: str, method_name: str) -> None:
     assert _sig_params(func) == expected_params
 
 
-# --------------------------------------------------------------------------- #
 # Run-event schema (JSON only — BSC12)
-# --------------------------------------------------------------------------- #
 
 
 def test_event_types_exact_and_ordered() -> None:

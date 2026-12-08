@@ -7,6 +7,7 @@
 import { createSlotDraftStore } from './slotDraftStore'
 import { forgetSendRecovery } from './sendRecoveryStore'
 import { DRAFT_MAX_ENTRIES, DRAFT_MAX_STORE_BYTES, DRAFT_TTL_MS, DRAFT_SAVE_DEBOUNCE_MS } from './draftConstants'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export { DRAFT_MAX_ENTRIES, DRAFT_TTL_MS, DRAFT_SAVE_DEBOUNCE_MS }
 export const DRAFTS_KEY = 'mc-chat-drafts'
@@ -53,6 +54,17 @@ export function mergeIntoDraft(draft: string | null | undefined, prompt: string)
   // queue entry can be emptied to nothing.
   if (!prompt.trim()) return existing
   return existing.replace(TRAILING_NEWLINES, '') + PARAGRAPH_BREAK + prompt
+}
+
+/** Put `text` in front of whatever the composer already holds, which follows
+ *  whole after a paragraph break. For a token that only works at the start of a
+ *  message (`@prompt`, `@knowledge`), which `mergeIntoDraft`'s append would
+ *  turn into plain text. */
+export function putFirstInDraft(draft: string | null | undefined, text: string): string {
+  const existing = draft ?? ''
+  if (!existing.trim()) return text
+  if (!text.trim()) return existing
+  return text.replace(TRAILING_NEWLINES, '') + PARAGRAPH_BREAK + existing
 }
 
 /** Add a dashboard page's reply to the composer, after anything already there.
@@ -217,5 +229,7 @@ export function takeDraftApplied(slot: string, text: string): string[] {
 
 export const loadDrafts = store.load
 export const saveDrafts = store.save
+export const draftStamp = store.stamp
 export const draftsSaveFailed = store.lastSaveFailed
 export const __resetForTests = (): void => { appliedIds.clear(); store.__resetForTests() }
+registerModuleStateReset(__resetForTests)

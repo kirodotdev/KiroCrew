@@ -182,6 +182,33 @@ def _own_console_script() -> str | None:
     return str(path)
 
 
+def _launcher_in_current_tree(bin_path: str) -> str:
+    """*bin_path*, or the same-named launcher in the tree a restart now runs.
+
+    The replacement gateway outlives this CLI, and an agent's ``kirocrew`` (the crew
+    home's link, a run marker's launcher) names the tree its gateway runs, which an
+    update has since superseded: the installer's fixed ``crew-venv`` on a first update,
+    a versioned tree on later ones. Asks what the dashboard restart asks
+    (:func:`~kiro_crew.platform.wheel_engine.respawn_executable`). Unchanged for any
+    launcher outside the managed layout's trees and for a process those trees do not
+    serve, the retired in-data-home venv included.
+    """
+    if not platform_compat.IS_POSIX or not os.path.isabs(bin_path):
+        return bin_path
+    # deferred: only a restart needs the update engine, so every other CLI
+    # command keeps its import cost off its startup.
+    from kiro_crew.platform import wheel_engine
+
+    layout = wheel_engine.managed_venv_layout()
+    if not (
+        layout.is_managed_tree(Path(os.path.realpath(bin_path)).parent)
+        and layout.is_managed_tree(Path(sys.executable).parent)
+    ):
+        return bin_path
+    current = Path(wheel_engine.respawn_executable()).parent / Path(bin_path).name
+    return str(current) if current.is_file() and os.access(current, os.X_OK) else bin_path
+
+
 #: How much of a dead replacement's gateway.log a restart relays to the terminal.
 #: A boot refusal (persistence preflight, signing-key preflight or its deadline, no
 #: worker thread, a truncated key) writes its reason and repair steps in a handful of
@@ -341,6 +368,8 @@ def _spawn_detached_gateway(
     # reason as in ``_own_console_script``: a ``kirocrew.EXE`` spelling makes a
     # Windows launcher shim exit at once, after the old gateway was stopped.
     bin_path = _own_console_script() or resolved_command_casing(shutil.which("kirocrew"))
+    if bin_path:
+        bin_path = _launcher_in_current_tree(bin_path)
     if bin_path:
         argv: list[str] = [bin_path, "gateway"]
     else:

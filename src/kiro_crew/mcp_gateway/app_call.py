@@ -224,8 +224,17 @@ def _agent_for_call(record: Mapping[str, Any]) -> Optional[str]:
     return agent
 
 
+#: ``_governance_denial``'s default: re-read the policy, as gatewayd must.
+RELOAD_CEILING: Any = object()
+
+
 def _governance_denial(
-    server: str, tool_name: str, session_key: str, *, agent: Optional[str] = ""
+    server: str,
+    tool_name: str,
+    session_key: str,
+    *,
+    agent: Optional[str] = "",
+    composed_ceiling: Any = RELOAD_CEILING,
 ) -> Optional[str]:
     """Evaluate governance (``policy ∩ profile``) for an app-originated call.
 
@@ -255,9 +264,11 @@ def _governance_denial(
     as before, under its own one name.
 
     Freshness note: Plane A uses the boot-frozen ceiling on the dashboard
-    process; gatewayd is a separate daemon, so the policy is loaded per call
+    process; gatewayd is a separate daemon, so with the default
+    ``composed_ceiling`` (:data:`RELOAD_CEILING`) the policy is loaded per call
     (small JSON, app calls are user-interaction-rate). That is strictly
-    fresher, never weaker.
+    fresher, never weaker. A caller in the dashboard passes the ceiling boot
+    composed instead, ``None`` included, and nothing is re-read.
 
     Fail-closed: any evaluation error DENIES. This is the opposite polarity
     from Plane A's soft fail-open, which is backstopped by the always-on deny
@@ -284,9 +295,15 @@ def _governance_denial(
             resolve_task_bound_profile,
         )
 
-        ceiling = load_security_policy()
+        # A caller in the composition process (the dashboard, for an app the KAS
+        # engine produced) hands in the ceiling boot composed, ``None`` included:
+        # it covers a companion-bundled tier this daemon's re-read cannot see, and
+        # a re-read there would replace that process's record of the ceiling in
+        # effect with a fold nobody installed.
+        ceiling = load_security_policy() if composed_ceiling is RELOAD_CEILING else composed_ceiling
         # Enforce the signature mandate on the ceiling this LIVE re-read produced —
-        # but only when it produced one. A tampered policy file must not widen an
+        # but only when it produced one. A ceiling passed in from boot was checked
+        # there already; checking it again is harmless. A tampered policy file must not widen an
         # app callback just because this path re-reads it after boot already
         # verified the original (the raise lands in the except clause below, which
         # denies — the correct polarity here).

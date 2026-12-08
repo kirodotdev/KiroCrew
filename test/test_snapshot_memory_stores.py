@@ -189,8 +189,14 @@ def src(tmp_path, monkeypatch) -> Path:
 class TestTheLayoutPredicates:
     @pytest.mark.parametrize("prefix", [(), (ROOT, STORE)])
     @pytest.mark.parametrize("name", [GRAPH_LAYOUT_FILE, building_name(4242)])
-    @pytest.mark.parametrize("suffix", ["", "-journal", "-wal", "-shm"])
+    @pytest.mark.parametrize(
+        "suffix", ["", "-journal", "-wal", "-shm", "-progress", "-progress.tmp"]
+    )
     def test_graph_layout_and_sidecars_are_excluded(self, tmp_path, prefix, name, suffix):
+        # Only a build attempt, tagged as the service tags one, keeps a status
+        # file and its stage.
+        if suffix.startswith("-progress"):
+            name = building_name("4242.00112233445566ff")
         parts = (*prefix, name + suffix)
         assert is_graph_layout_file(parts)
         assert redact._is_derived_index("/".join(parts))

@@ -4,7 +4,7 @@
  * publish panel, the artifact body beside the comments sidebar or the companion
  * chat column, the meta line, the thread popover and the activity timeline.
  */
-import { memo, useMemo, type ComponentType, type ReactNode, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
+import { memo, useEffect, useMemo, type ComponentProps, type ComponentType, type ReactNode, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import { Trans } from 'react-i18next'
 import WebAppArtifactCard from '../components/WebAppArtifactCard'
 import { AlertCircle, AlertTriangle } from 'lucide-react'
@@ -16,9 +16,12 @@ import { ArtifactChatPanel } from '../components/ArtifactChatPanel'
 import { CommentThreadPopover } from '../components/CommentThreadPopover'
 // Artifact body renderers, extracted here so the chat side panel shares them.
 import { ArtifactBodyNative, ArtifactBodyIframe, ArtifactBodyImage } from '../components/ArtifactBody'
-import { PublishHub } from '../components/PublishHub'
+import { lazyRetry } from '../components/lazyRetry'
+import type { PublishHub as PublishHubType } from '../components/PublishHub'
+import { loadPublishPanel } from '../components/publishPanelLoad'
 import ArtifactVersionCompare from '../components/ArtifactVersionCompare'
 import { COMPARE_NONE } from '../lib/artifactCompare'
+import { whenIdle } from '../lib/whenIdle'
 import { publishNoticeKey } from '../lib/publishHelpers'
 import type { Artifact, ArtifactEvent, ArtifactComment } from '../types'
 
@@ -42,6 +45,26 @@ import {
 } from '../components/codeComments'
 import type { PendingAnchor } from './useArtifactDetailPageComments'
 import type { ExternalSelectionState } from '../hooks/useSelectionComposerAnchor'
+
+// The publish panel's code stays out of the dashboard's first load. The page
+// fetches it at idle once it mounts, so a Publish click renders the panel with
+// no fetch. A warm-up that fails reloads nothing (main.tsx); a Publish click
+// on a chunk an update has removed takes the normal stale-chunk recovery.
+const PUBLISH_PANEL_WARM_IDLE_TIMEOUT_MS = 2000
+// No hand-off: the page can hold an unsaved editor buffer and an unsent comment draft.
+const PublishHub = lazyRetry<ComponentProps<typeof PublishHubType>>(() => loadPublishPanel(), {
+  layout: 'block',
+  title: () => i18nT('components.publishHub.panel_load_failed'),
+  scope: 'publish-panel',
+  askAgent: false,
+})
+
+/** Starts the publish panel's fetch at idle while mounted. A failed fetch reloads
+ *  nothing (main.tsx) and is left to the panel: its own load retries on Publish. */
+function WarmPublishPanel() {
+  useEffect(() => whenIdle(() => { loadPublishPanel({ demanded: false }).catch(() => {}) }, PUBLISH_PANEL_WARM_IDLE_TIMEOUT_MS), [])
+  return null
+}
 
 /** Line-anchored code-block comments. Code fences render in Pierre's shadow
  *  DOM, which the light-DOM selection capture and the highlight overlay's text
@@ -461,7 +484,7 @@ export function ArtifactDetailPageBody({
         <div className="mb-3 flex items-start gap-2 px-3 py-2 rounded-md border border-warn/40 bg-warn-subtle text-[13px] text-warn-text">
           <AlertCircle size={14} className="lucide-inline shrink-0 mt-0.5" />
           <span>
-            <strong>{i18nT('pages.artifactDetailPage.heads_up')}</strong> {i18nT('pages.artifactDetailPage.this_artifact_is_regenerated_by_a_cron_job_your')}
+            <Trans i18nKey="pages.artifactDetailPage.heads_up_regenerated_by_cron" components={{ strong: <strong /> }} />
           </span>
         </div>
       )}
@@ -531,6 +554,7 @@ export function ArtifactDetailPageBody({
 
       <ArtifactPublicationNotices artifact={artifact} editorRead={editorRead} className="mb-3" />
 
+      {hasPublishPanel && <WarmPublishPanel />}
       {/* Publish panel — toggled by the Publish toolbar button */}
       {showPublish && hasPublishPanel && (
         <div className="mb-3">
@@ -707,12 +731,11 @@ export function ArtifactDetailPageBody({
           : i18nT('pages.artifactDetailPage.showing_v_historical', { version: effectiveVersion })}
         {dirty && <span className="ml-2 text-warn">{i18nT('pages.artifactDetailPage.unsaved_changes')}</span>}
         {commentable && displayCommentCount === 0 && (
-          <span className="ml-2 text-muted/80">{i18nT('pages.artifactDetailPage.tip_select_text_to_anchor_a_comment_or_use_the')} <strong>{i18nT('pages.artifactDetailPage.comments')}</strong> {i18nT('pages.artifactDetailPage.panel_to_add_one')}</span>
+          <span className="ml-2 text-muted/80"><Trans i18nKey="pages.artifactDetailPage.tip_select_text_or_comments_panel" components={{ strong: <strong /> }} /></span>
         )}
         {!commentable && !editing && isCurrent && (
           <span className="ml-2 text-muted/80">
-            {i18nT('pages.artifactDetailPage.tip_use_the')} <strong>{i18nT('pages.artifactDetailPage.comments')}</strong> {i18nT('pages.artifactDetailPage.panel_to_comment')}
-            {i18nT('pages.artifactDetailPage.or')} <strong>{i18nT('pages.artifactDetailPage.agent_chat')}</strong> {i18nT('pages.artifactDetailPage.to_chat_with_the_agent')}.
+            <Trans i18nKey="pages.artifactDetailPage.tip_comments_panel_or_agent_chat" components={{ strong: <strong /> }} />
           </span>
         )}
       </div>

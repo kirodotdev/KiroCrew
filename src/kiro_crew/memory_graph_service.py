@@ -11,10 +11,12 @@ One :class:`StoreGraph` per store database, from :func:`graph_for`:
   a graph failure can never fail a write.
 * :func:`start_due_build` is called by the gateway's paced memory loop once boot
   work has settled. It adopts the builds of these stores that have exited, then
-  starts the build of the first open store that has memories and no usable
-  layout, so the first open after an update that changed the layout's version
-  finds it built. It asks each store once per process and never while another
-  build runs, so at most one build child runs from it.
+  starts the build of the store written last that has memories and no usable
+  layout, open in this process or not, so the first open after an update that
+  changed the layout's version finds it built. It asks each store once per
+  process, never while another build runs, and starts at most
+  :data:`BACKGROUND_BUILD_CAP` builds per process, so at most one build child
+  runs from it.
 * A build child exits once its stdin pipe, which this process writes, closes,
   or once this process's pid, which it was given, is gone
   (:mod:`kiro_crew.memory_graph_build_child`, which states the worst case: one
@@ -65,6 +67,7 @@ from kiro_crew.memory_graph_files import (
     STATUS_READY,
     building_name,
 )
+from kiro_crew.memory_graph_progress import progress_path, read_progress, staging_path
 from kiro_crew.memory_graph_sidecar import LayoutSidecar, PlaceItem
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, MEMORY_STORES_DIR_NAME
 from kiro_crew.sqlite_uri import read_only_uri
@@ -73,6 +76,14 @@ logger = logging.getLogger(__name__)
 
 #: Seconds before a failed build is tried again.
 BUILD_RETRY_SECS = 60.0
+#: Most builds the background pass starts per gateway process; a store past it
+#: is built at its first open.
+BACKGROUND_BUILD_CAP = 8
+#: Largest store the background pass builds, compared with the sum of the
+#: database's and the WAL's sizes. The child's peak grows with the store: about
+#: 660 MB for 92,060 memories of 600 characters (a 457 MB generated database,
+#: 534 MB once seeded into a bot store). A larger store is built at its first open.
+BACKGROUND_BUILD_MAX_BYTES = 1 << 30
 #: A store whose rows without a vector fell this recently is still embedding:
 #: its drift waits, so the layout is rebuilt once when embedding stops, not on
 #: every fifth of it.
@@ -160,7 +171,8 @@ def _revision_seq(db: sqlite3.Connection, last: int | None = None) -> int | None
 
 
 def _drop_unadopted_builds(store_dir: Path) -> None:
-    """Remove every unadopted build file (and its SQLite journals) in *store_dir*.
+    """Remove every unadopted build file (with its SQLite journals and its status
+    file, :func:`~kiro_crew.memory_graph_progress.progress_path`) in *store_dir*.
 
     Called only as a new build starts, while this process holds the store's
     lock, so no build of ours still needs one. A file an old build child still
@@ -173,18 +185,20 @@ def _drop_unadopted_builds(store_dir: Path) -> None:
 
 
 def _remove_output(out: Path) -> None:
-    """Remove a build's output and the one side file its writes make: the child's
-    connections use SQLite's default ``delete`` journal, ``<out>-journal``.
+    """Remove a build's output and the side files beside it: the journal of the
+    child's connections (SQLite's default ``delete`` journal, ``<out>-journal``)
+    and the attempt's status file with its stage (:mod:`kiro_crew.memory_graph_progress`).
 
     On Windows only the output is removed, and only a missing file is tolerated;
-    the next build's start drops a journal left beside it."""
+    the next build's start drops a journal left beside it. The plain child there
+    writes no status file."""
     if not memory_graph_files.child_tied_to_gateway():
         try:
             out.unlink()
         except FileNotFoundError:
             pass
         return
-    for p in (out, Path(f"{out}-journal")):
+    for p in (out, Path(f"{out}-journal"), progress_path(out), staging_path(progress_path(out))):
         try:
             p.unlink()
         except FileNotFoundError:
@@ -253,7 +267,7 @@ class StoreGraph:
             # one that read the new day and put the old weights back.
             now = now or datetime.now(tz=timezone.utc)
             # While a build runs, a usable older file keeps serving and
-            # reconciling; the finished build is reconciled again on adoption.
+            # reconciling; the finished build is reconciled before it is adopted.
             building = self._build is not None and not self._finish_build(tier, now)
             stamp = _files_stamp(self.db_path)
             if not building and self._needs_rebuild(stamp):
@@ -273,10 +287,10 @@ class StoreGraph:
             if forced:
                 self._forced_at = clock
             if forced or stamp != self._stamp or self._revisions_moved():
-                self._reconcile(tier, now)
+                self._reconcile(tier, now, self.sidecar)
                 self._stamp = stamp
             elif self._weights_key != self._weight_key(tier, now):
-                self._refresh_weights(tier, now)
+                self._refresh_weights(tier, now, self.sidecar)
             return STATUS_READY
 
     def due_to_ask(self) -> bool:
@@ -284,22 +298,40 @@ class StoreGraph:
         asked, no build of its own, and no failed build on record."""
         return not self._start_asked and self._build is None and not self._failed_at
 
-    def start_if_due(self, name: str, allowed: Callable[[str], bool]) -> bool:
+    def start_if_due(
+        self,
+        name: str,
+        allowed: Callable[[str], bool],
+        opened: bool,
+        stamp: tuple,
+    ) -> bool:
         """Start a full build when the store has memories and no usable layout,
         once per process; True when one started. *allowed(name)* is asked last,
         only for a store that would be built. Blocking: call it from a worker
         thread.
 
+        *opened* False: the store is not open in this process. Its vector width
+        is not read (that query scans the store), so a layout of another width
+        is rebuilt at its first open. *stamp*: the store files' stamp
+        (:func:`_files_stamp`) the caller has just read, so a pass stats each
+        file once. The caller skips a store whose database is missing, so it
+        is asked again once the database exists.
+
         A store with a failed build on record is left alone: the retry stays on
-        the graph read's clock (:data:`BUILD_RETRY_SECS`).
+        the graph read's clock (:data:`BUILD_RETRY_SECS`). A store whose
+        database and WAL together are over :data:`BACKGROUND_BUILD_MAX_BYTES`
+        is left to its first open.
         """
         with self._lock:
             if not self.due_to_ask():
                 return False
             self._start_asked = True
-            if not self._needs_rebuild(_files_stamp(self.db_path)) or not self._has_rows():
+            if not self._needs_rebuild(stamp, width=opened):
                 return False
-            if not allowed(name):
+            # The sum of the database's and the WAL's sizes: the child reads both.
+            if _stamp_bytes(stamp) > BACKGROUND_BUILD_MAX_BYTES:
+                return False
+            if not self._has_rows() or not allowed(name):
                 return False
             return self._start_build()
 
@@ -311,20 +343,55 @@ class StoreGraph:
     def finish_if_exited(self, tier: Any, now: datetime) -> bool:
         """Adopt or drop this store's build once its child has exited, as a graph
         read does; True when one was finished. *tier* is the open store, the
-        object a graph read passes, for the reconcile after adoption."""
+        object a graph read passes, for the reconcile before adoption; None for a
+        store not open in this process, whose first graph read reconciles it.
+
+        With no *tier*, a build that would be adopted is left to the next graph
+        read once a read has reconciled this store in this process: that read's
+        answer may still be in flight, outside this lock, and must not be handed
+        a file nobody reconciled. :meth:`_finish_build` decides that from the one
+        exit status it reads. The next read reconciles it with its tier and
+        adopts it. A failed exit is finished here at once."""
         with self._lock:
             return self._build is not None and self._finish_build(tier, now)
+
+    def left_for_read(self, opened: bool) -> bool:
+        """Whether a pass holding this store only by path (*opened* False) would
+        leave its exited build to the next graph read: the build exited 0 with
+        its file, and a read has already reconciled this store in this process.
+        Read outside the store's lock, it decides nothing: the pass uses it only
+        to skip the admission check for such a build; :meth:`_finish_build`
+        decides, under the lock, from the exit status it reads itself."""
+        build = self._build
+        return (
+            not opened
+            and self._stamp is not None
+            and build is not None
+            and build.proc.poll() == 0
+            and build.out.exists()
+        )
 
     def building(self) -> bool:
         """Whether a build child of this store is still running."""
         build = self._build
         return build is not None and build.proc.poll() is None
 
+    def build_progress(self) -> dict:
+        """What the running build's status file says (``phase``, ``rows``, and
+        ``done``/``total`` in a counted phase); empty with no build or no file."""
+        build = self._build
+        if build is None:
+            return {}
+        # A poll that finds no usable file answers none; the tab keeps the
+        # largest share it was given.
+        return read_progress(progress_path(build.out))
+
     # --- full builds -------------------------------------------------------
 
-    def _needs_rebuild(self, stamp: tuple) -> bool:
+    def _needs_rebuild(self, stamp: tuple, width: bool = True) -> bool:
         embedding = _embedding_clock() - self._embedded_at < EMBEDDING_QUIET_SECS
-        return self.sidecar.needs_rebuild(self._width_at(stamp), hold_drift=embedding)
+        dim = self._width_at(stamp) if width else None
+        return self.sidecar.needs_rebuild(dim, hold_drift=embedding)
 
     def _has_rows(self) -> bool:
         try:
@@ -373,10 +440,15 @@ class StoreGraph:
     def _finish_build(self, tier: Any, now: datetime) -> bool:
         """True once no build is running (adopting a finished one first)."""
         assert self._build is not None
-        rc = self._build.proc.poll()
+        build = self._build
+        # The one read of the child's state in this lock hold: every decision
+        # below uses this value.
+        rc = build.proc.poll()
         if rc is None:
             return False
-        build, self._build = self._build, None
+        if tier is None and self._stamp is not None and rc == 0 and build.out.exists():
+            # Held for the next read, which reconciles and adopts it with its tier.
+            return False
         _close_pipe(build.proc)
         # Only exit 0 on this gateway's own process handle is adopted: a watcher
         # that sees the gateway gone exits OWNER_GONE_EXIT, so a half-written file
@@ -384,13 +456,24 @@ class StoreGraph:
         if rc == 0 and build.out.exists():
             # The child tied to the gateway files its own time in the built
             # file's meta (kiro_crew.memory_graph_build_child). The plain child
-            # on Windows files none: its file is adopted unopened, with no line.
+            # on Windows files none: its file is not read for it, and logs no line.
             tied = memory_graph_files.child_tied_to_gateway()
-            built = (LayoutSidecar(build.out).meta() or {}) if tied else {}
+            built_file = LayoutSidecar(build.out)
+            built = (built_file.meta() or {}) if tied else {}
             timed = gl.BUILD_SECONDS in built
-            # The built file's size, read before the adoption renames it.
+            # The built file's size, read before the reconcile writes to it.
             size = build.out.stat().st_size if timed else 0
+            # No open store to reconcile with (its decay settings make the
+            # weights): no stamp, so the first graph read reconciles.
+            stamp = None
+            if tier is not None:
+                # Before it is served: reads run outside this lock. Kept until then,
+                # so a failure is retried on this file. Stamp first, so a write
+                # during the reconcile is reconciled by the next read.
+                stamp = _files_stamp(self.db_path)
+                self._reconcile(tier, now, built_file)
             self.sidecar.adopt(build.out)
+            self._build = None
             if timed:
                 # After the adoption, so the line never names a file that was not
                 # adopted. Written at the default log level too: a build's time is
@@ -403,13 +486,14 @@ class StoreGraph:
                     built[gl.BUILD_SECONDS],
                     size,
                 )
+            if tied:
+                # The work file is renamed in; this drops the status file left
+                # beside it. The plain child on Windows writes none.
+                _remove_output(build.out)
             self._failed_at = 0.0
-            # Stamp first: a write that lands during the reconcile changes the
-            # files after this stamp, so the next read reconciles it.
-            stamp = _files_stamp(self.db_path)
-            self._reconcile(tier, now)
             self._stamp = stamp
         else:
+            self._build = None
             logger.warning("memory graph build for store %s exited %s", self.name, rc)
             self._failed_at = time.monotonic()
             _remove_output(build.out)
@@ -468,9 +552,10 @@ class StoreGraph:
 
     # --- incremental upkeep ------------------------------------------------
 
-    def _reconcile(self, tier: Any, now: datetime) -> None:
-        """Place rows the file lacks or that gained a vector; drop forgotten rows."""
-        if self.sidecar.meta() is None:
+    def _reconcile(self, tier: Any, now: datetime, layout: LayoutSidecar) -> None:
+        """Place rows *layout* lacks or that gained a vector; drop forgotten rows.
+        *layout* is the served file, or a finished build before its adoption."""
+        if layout.meta() is None:
             return
         db = _connect_ro(self.db_path)
         try:
@@ -485,7 +570,7 @@ class StoreGraph:
         if self._unembedded is not None and unembedded < self._unembedded:
             self._embedded_at = _embedding_clock()
         self._unembedded = unembedded
-        filed = self.sidecar.fingerprints()
+        filed = layout.fingerprints()
         gone = [rid for rid in filed if rid not in live]
         # New rows, and rows whose vector appeared or changed. A row whose vector
         # went away keeps its place: where it sat is still its best place.
@@ -495,9 +580,9 @@ class StoreGraph:
             if rid not in filed or (fp and fp != filed[rid])
         ]
         if gone:
-            self.sidecar.remove(gone)
+            layout.remove(gone)
         if todo:
-            self.sidecar.place(self._items(todo))
+            layout.place(self._items(todo))
         # shortcut: a write that bypasses this build's memory writers (no revision
         # row) is not seen here; the tab reads its memories again at least every
         # 10 minutes (MemoryGraphTab's REREAD_AFTER_MS), or at once on Refresh.
@@ -506,11 +591,11 @@ class StoreGraph:
         # memory_revisions table could not be made) has every reconcile counted
         # as a change, so the tab reads it again after each reconcile. A
         # reconcile runs when the store's files changed, on a forced one
-        # (Refresh, the tab's periodic full re-read) or when a finished build
+        # (Refresh, the tab's periodic full re-read) or before a finished build
         # is adopted, never on a timer.
-        self.sidecar.note_content(None if seq is None else str(seq))
+        layout.note_content(None if seq is None else str(seq))
         self._seq = seq
-        self._refresh_weights(tier, now)
+        self._refresh_weights(tier, now, layout)
 
     def _revisions_moved(self) -> bool:
         """True when the store's revision counter differs from the last
@@ -558,7 +643,7 @@ class StoreGraph:
             tuple(sorted(getattr(tier, "_decay_by_tag", {}).items())),
         )
 
-    def _refresh_weights(self, tier: Any, now: datetime) -> None:
+    def _refresh_weights(self, tier: Any, now: datetime, layout: LayoutSidecar) -> None:
         from kiro_crew import memory_decay
         from kiro_crew.vector_memory_runtime.episodic_search import recall_weight
 
@@ -580,15 +665,18 @@ class StoreGraph:
                     weights[str(row["id"])] = recall_weight(tier, row, day) if fades else 1.0
         finally:
             db.close()
-        self.sidecar.set_weights(weights)
+        layout.set_weights(weights)
         self._weights_key = self._weight_key(tier, now)
 
 
-def node_labels(db_path: Path, nodes: list[dict]) -> dict[str, str]:
+def node_labels(
+    db_path: Path, nodes: list[dict], on_read: Callable[[int], None] = lambda _n: None
+) -> dict[str, str]:
     """The full label text per node, read from the store: an experience's text,
     a lesson's rule, a fact's ``key = value``. Unredacted and uncut: the route
     redacts the whole text first and then cuts it to :data:`~kiro_crew.memory_graph_files.LABEL_CHARS`, so a
-    secret that straddles the cut is never left half-redacted."""
+    secret that straddles the cut is never left half-redacted. *on_read* hears
+    how many nodes were looked up after each batch."""
     import json
 
     from kiro_crew.vector_memory_runtime.lessons import _lesson_display_text
@@ -603,6 +691,7 @@ def node_labels(db_path: Path, nodes: list[dict]) -> dict[str, str]:
             q = f"SELECT id, text FROM episodic_memories WHERE id IN ({','.join('?' * len(part))})"
             for rid, text in db.execute(q, part):
                 out[str(rid)] = str(text or "")
+            on_read(s + len(part))
         for s in range(0, len(sem), 500):
             part = sem[s : s + 500]
             q = f"SELECT key, value_json FROM semantic_memory WHERE key IN ({','.join('?' * len(part))})"
@@ -616,6 +705,7 @@ def node_labels(db_path: Path, nodes: list[dict]) -> dict[str, str]:
                 else:
                     text = f"{key} = {value if isinstance(value, str) else json.dumps(value)}"
                 out[str(key)] = text
+            on_read(len(epi) + s + len(part))
     finally:
         db.close()
     return out
@@ -623,11 +713,18 @@ def node_labels(db_path: Path, nodes: list[dict]) -> dict[str, str]:
 
 _GRAPHS: dict[str, StoreGraph] = {}
 _GRAPHS_LOCK = threading.Lock()
+#: Builds :func:`start_due_build` started in this process (under ``_GRAPHS_LOCK``).
+_background_starts = 0
 
 
 def graph_for(db_path: Path) -> StoreGraph:
     """The one :class:`StoreGraph` for the store database at *db_path*."""
-    key = os.path.realpath(db_path)
+    return _graph_at(os.path.realpath(db_path), db_path)
+
+
+def _graph_at(key: str, db_path: Path) -> StoreGraph:
+    """The one :class:`StoreGraph` registered under *key*, the real path of
+    *db_path*, made from *db_path* when there is none."""
     with _GRAPHS_LOCK:
         graph = _GRAPHS.get(key)
         if graph is None:
@@ -640,14 +737,22 @@ def start_due_build(
     allowed: Callable[[str], bool] = lambda _name: True,
     admitted: Callable[[str], bool] = lambda _name: True,
 ) -> bool:
-    """One background pass over *stores*: ``(name, open store)`` pairs, the Global
-    store first. True when a build started. Blocking: call it from a worker thread.
+    """One background pass over *stores*: ``(name, open store)`` pairs, or
+    ``(name, database path)`` for a store not open in this process, which the pass
+    builds without opening it. True when a build started. Blocking: call it from
+    a worker thread.
+
+    The pass asks the stores newest last write first (the later modification time
+    of the database and its WAL, read when the pass looks), as the nearest fact
+    this process has about which store was used last; ties keep the given order.
+    It starts at most :data:`BACKGROUND_BUILD_CAP` builds per process.
 
     *admitted(name)* is the caller's store resolver check. It is asked only when
     the pass is about to act on a store: before a finished build is adopted and
     before a store is first probed (the probe and the start run together under
     the store's lock). A store already asked with no build to finish costs no
-    check. A store it refuses is not touched this pass.
+    check, and no stat. A store it refuses is not touched this pass and gets no
+    :class:`StoreGraph`: the pass registers a store only once it is admitted.
 
     First every build of these stores whose child has exited is finished as a
     graph read finishes it (:meth:`StoreGraph.finish_if_exited`), so a build this
@@ -660,23 +765,75 @@ def start_due_build(
     The one-at-a-time limit covers only the builds this pass starts. A graph read
     of a store whose layout is missing starts its build at once, beside a
     background build of another store: a person is waiting for it, and queueing
-    it would put another store's whole build (up to about 50 s) in front of them.
-    The overlap costs one more core and 300-400 MB for the length of one build.
+    it would put another store's whole build (67-83 s of one core, measured on a
+    synthetic 92,060-memory store of 600 characters) in front of them. The overlap costs one more core and up to
+    about 660 MB (that store's peak) for the length of one build.
     """
+    global _background_starts
     now = datetime.now(tz=timezone.utc)
-    for name, tier in stores:
-        graph = graph_for(Path(tier._db_path))
-        if graph.exited() and admitted(name):
+    # Each entry's registry key is resolved once per pass.
+    entries = []
+    for name, store in stores:
+        tier = None if isinstance(store, Path) else store
+        db_path = Path(store) if tier is None else Path(store._db_path)
+        entries.append((name, tier, db_path, os.path.realpath(db_path)))
+    for name, tier, db_path, key in entries:
+        graph = _registered(key)
+        # A build left for the next read costs no admission call per pass.
+        if (
+            graph is not None
+            and graph.exited()
+            and not graph.left_for_read(opened=tier is not None)
+            and admitted(name)
+        ):
             graph.finish_if_exited(tier, now)
     with _GRAPHS_LOCK:
         graphs = list(_GRAPHS.values())
+        if _background_starts >= BACKGROUND_BUILD_CAP:
+            return False
     if any(graph.building() for graph in graphs):
         return False
-    for name, tier in stores:
-        graph = graph_for(Path(tier._db_path))
-        if graph.due_to_ask() and admitted(name) and graph.start_if_due(name, allowed):
+    # Only the stores still to ask are stat'ed and sorted: a store already asked
+    # costs no stat. A store refused below, and one with no database yet, stay
+    # to ask, so they are stat'ed again on the next pass.
+    # SQLite opens the resolved database, so count the WAL beside its target.
+    due = [(*entry, _files_stamp(Path(entry[3]))) for entry in entries if _due(entry[3])]
+    due.sort(key=lambda entry: _last_write(entry[4]), reverse=True)
+    for name, tier, db_path, key, stamp in due:
+        # No database yet: not asked, so a database made later is built.
+        if stamp[0] is None or not admitted(name):
+            continue
+        graph = _graph_at(key, db_path)
+        if graph.start_if_due(name, allowed, opened=tier is not None, stamp=stamp):
+            with _GRAPHS_LOCK:
+                _background_starts += 1
             return True
     return False
+
+
+def _registered(key: str) -> StoreGraph | None:
+    """The :class:`StoreGraph` registered under *key* (a database's real path),
+    if one exists; never makes one."""
+    with _GRAPHS_LOCK:
+        return _GRAPHS.get(key)
+
+
+def _due(key: str) -> bool:
+    """Whether the pass would still ask the store registered under *key* (not
+    registered yet, or registered and not yet asked)."""
+    graph = _registered(key)
+    return graph is None or graph.due_to_ask()
+
+
+def _stamp_bytes(stamp: tuple) -> int:
+    """The summed sizes of the files in a :func:`_files_stamp` stamp."""
+    return sum(st[2] for st in stamp if st is not None)
+
+
+def _last_write(stamp: tuple) -> int:
+    """The later modification time (ns) in a :func:`_files_stamp` stamp of a
+    database and its WAL; -1 for neither."""
+    return max((st[1] for st in stamp if st is not None), default=-1)
 
 
 def stop_builds() -> None:
@@ -700,9 +857,11 @@ def stop_builds() -> None:
 
 def forget_graphs() -> None:
     """Drop every cached :class:`StoreGraph`, ending its running build (tests; a
-    store's removal)."""
+    store's removal), and the count of background builds started (tests)."""
+    global _background_starts
     with _GRAPHS_LOCK:
         graphs = list(_GRAPHS.values())
         _GRAPHS.clear()
+        _background_starts = 0
     for graph in graphs:
         graph.stop()

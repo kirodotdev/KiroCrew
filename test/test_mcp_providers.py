@@ -24,9 +24,7 @@ from kiro_crew.mcp_providers.official import (
     translate_install_plan,
 )
 
-# ---------------------------------------------------------------------------
 # Fixture documents — official registry response shapes
-# ---------------------------------------------------------------------------
 
 # Newer v0.1 shape: each item wraps the server doc + registry _meta.
 _WRAPPED_ENTRY = {
@@ -100,9 +98,7 @@ def _patch_fetch(monkeypatch, data, urls: list[str] | None = None):
     monkeypatch.setattr(official_mod, "_fetch_json", fake)
 
 
-# ---------------------------------------------------------------------------
 # Official provider — search parsing
-# ---------------------------------------------------------------------------
 
 
 class TestOfficialSearch:
@@ -191,9 +187,7 @@ class TestOfficialSearch:
         assert len(results) == 3
 
 
-# ---------------------------------------------------------------------------
 # Official provider — detail + spec translation
-# ---------------------------------------------------------------------------
 
 
 class TestOfficialDetail:
@@ -369,9 +363,7 @@ class TestSpecTranslation:
         assert required == ["REQ_SNAKE"]
 
 
-# ---------------------------------------------------------------------------
 # Transport failures
-# ---------------------------------------------------------------------------
 
 
 class TestOfficialTransport:
@@ -385,9 +377,7 @@ class TestOfficialTransport:
             await OfficialRegistryProvider().fetch_detail("io.github.acme/weather")
 
 
-# ---------------------------------------------------------------------------
 # Response reading — _fetch_json streams the body to EOF
-# ---------------------------------------------------------------------------
 
 
 class _FakeContent:
@@ -619,9 +609,7 @@ class TestFetchJsonRead:
         assert response.sessions[0].get_kwargs["proxy"] is None
 
 
-# ---------------------------------------------------------------------------
 # Registry fan-out
-# ---------------------------------------------------------------------------
 
 
 class _StubProvider:
@@ -794,9 +782,7 @@ class TestRegistryFanOut:
         assert [r.id for r in (await registry.search_with_outcomes("query")).results] == ["l1"]
 
 
-# ---------------------------------------------------------------------------
 # Capability-seam provider
-# ─────────────────────────────────────────────────────────────────────────────
 
 
 class _FakeManager:

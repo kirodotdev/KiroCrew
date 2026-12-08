@@ -18,7 +18,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_infra_retries``, ``_last_turn_model_refused_loop_gen``,
 ``_last_turn_model_refused_loop_id``, ``_last_turn_structural_terminal``,
 ``_last_turn_structural_terminal_loop_gen``, ``_last_turn_structural_terminal_loop_id``,
-``_model_access_fallback_used``, ``_native_subagent_output``,
+``_model_access_fallback_used``, ``_model_access_swap_unserved``, ``_native_subagent_output``,
 ``_native_subagent_tracker``, ``_pending_steers``, ``_pending_subagent_failures``,
 ``_pending_synthesis``, ``_poisoned_reset_used``, ``_posttoken_retry_used``,
 ``_prestream_exhausted_cycles``, ``_prev_turn_ctx_session``, ``_prev_turn_ctx_used``, ``_prev_turn_ended_at``, ``_promise_only_retries``, ``_prompt_busy_retries``,
@@ -42,7 +42,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_tool_stall_exhausted_emitted``, ``_tool_stall_retries``, ``_transient_5xx_retries``,
 ``_transient_ladder_started``, ``_turn_agent_started``, ``_turn_channel_narrowed``,
 ``_turn_channel_origin``, ``_turn_owner_sent``, ``_turn_retries``, ``_turn_row``,
-``_turn_user_sent``, ``_turn_wrote_text``,
+``_turn_user_sent``, ``_run_automation_started``, ``_turn_wrote_text``,
 ``_wait_contested``, ``_wait_last_ping``,
 ``_wait_state``, ``_wait_steer_baseline``, ``replays``.
 """
@@ -230,6 +230,13 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # it by its queue id in ``replays``), so a still-unentitled candidate
     # cannot trigger a second swap.
     self._model_access_fallback_used = False
+    # True from the replay a landed model-access swap queues until the next
+    # turn that sends a prompt reaches the throttle restore probe: that turn is
+    # the swap's own replay (the user's message, or an owed sub-agent
+    # completion requeued as a completion), and the probe must not move it
+    # back onto the model that just refused the account. A cancelled replay
+    # clears it (the MODEL_ACCESS refunds in ``recovery_replays``).
+    self._model_access_swap_unserved = False
     # One-shot guard for the post-token (text-only) transient retry: a turn
     # that has already streamed answer tokens may be re-prompted at most
     # ONCE on a transient 5xx (and only when no tool call fired). Reset on a
@@ -441,6 +448,11 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # that is not the user's clears it (`chat_delivery`), so the guide routes
     # that act for the user refuse them.
     self._turn_user_sent = False
+    # Sound provenance fails toward the chime. It stays True only while every
+    # turn (`turn_entry._turn_open`) and steer (`chat_delivery`) in the run is
+    # positively known automation. The run's final `chat_done` reports it as
+    # `automation_started` and resets it (`queue_cycle._report_run_automation`).
+    self._run_automation_started = True
     # Whether the RUNNING turn's words are the OWNER's: the person whose dashboard
     # claim `is_owner_dashboard_request` accepts, not any holder of a dashboard
     # token (a channel user allow-listed for `/kirocrew dashboard` holds one too,

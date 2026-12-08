@@ -406,6 +406,23 @@ def test_a_grant_minted_while_a_disable_lands_is_released(tmp_path, monkeypatch)
     assert not _active(sdk.scope("job-1"))
 
 
+def test_a_grant_minted_while_a_stop_of_the_app_opens_is_released(tmp_path, monkeypatch):
+    """The teardown's revoke can run before the minted scope is registered."""
+    from kiro_crew.apps import sandboxed_child_host
+
+    _installed(tmp_path)
+    sdk = waa.WorkerAutoApprove(APP)
+    slot = _slot()
+    reads = iter(
+        [sandboxed_child_host.StopState(0, False), sandboxed_child_host.StopState(1, True)]
+    )
+    monkeypatch.setattr(sandboxed_child_host, "stop_state", lambda _app: next(reads))
+
+    assert _hold(sdk, slot, "job-1") is False
+    assert slot._trust_scope == ""
+    assert not _active(sdk.scope("job-1"))
+
+
 def test_an_uninstall_ends_the_grant(tmp_path):
     _installed(tmp_path)
     sdk = waa.WorkerAutoApprove(APP)

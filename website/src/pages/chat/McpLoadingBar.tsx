@@ -1,6 +1,7 @@
 import { memo, useEffect, useId, useMemo, useState } from 'react'
 import { Check, ChevronDown, ChevronRight, LoaderCircle } from 'lucide-react'
 import { useAppSelector } from '../../store'
+import { slotRowByKey } from '../../store/slotIndex'
 import { Glass } from '../../components/Glass'
 import { MORE_BELOW_MASK } from '../../components/ModelEffortDropdown'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
@@ -67,7 +68,7 @@ function ServerRow({ row }: { row: McpSessionLoadRow }) {
 const McpLoadingBar = memo(function McpLoadingBar({ slot }: { slot: string | null }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const report = useAppSelector(s =>
-    (slot ? (s.dashboard.slots ?? []).find(x => x.key === slot)?.mcp_report : null) ?? null,
+    (slot ? slotRowByKey(s.dashboard.slots ?? [], slot)?.mcp_report : null) ?? null,
   )
   const { connecting, ready, counted, uncounted, partial } = useMemo(() => mcpSessionLoading(report), [report])
   // Keyed by the slot it was opened in, so another session's pill starts closed.

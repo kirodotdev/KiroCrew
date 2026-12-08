@@ -50,9 +50,7 @@ def _audit_ops(audit: sel_mod.SecurityEventLog, operation: str) -> list[tuple[st
     return [(e["outcome"], e.get("resources", "")) for e in reversed(rows)]
 
 
-# ---------------------------------------------------------------------------
 # Transport-path tool approval
-# ---------------------------------------------------------------------------
 
 
 def _prompt(session_key: str, rid: str) -> tuple[SlackApprovalDecider, str, asyncio.Task]:
@@ -221,9 +219,7 @@ class TestDispatchTransportToolApproval:
         assert "Failed to update transport approval message" in _ix_messages(ix_logs)
 
 
-# ---------------------------------------------------------------------------
 # Cron / subagent acknowledge
-# ---------------------------------------------------------------------------
 
 
 def _dashboard_with_notes(monkeypatch: pytest.MonkeyPatch, tmp_path: Any, notes: list[dict]) -> Any:

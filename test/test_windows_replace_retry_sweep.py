@@ -247,7 +247,6 @@ _CONVERTED: list[tuple[str, str]] = [
     ("eval/tasks.py", "_write_record"),
     ("memory_provider/migration.py", "_atomic_write"),
     ("apps/builtins/auto_improvement/backend/store.py", "write_json_atomic"),
-    ("apps/builtins/code_review_sage/sage_lib/store.py", "atomic_write_locked"),
     ("weixin/client.py", "_atomic_json_write"),
     ("embeddings_download.py", "_install_file"),
     ("sel_rotation.py", "_prune_live_locked"),

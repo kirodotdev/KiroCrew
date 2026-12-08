@@ -31,9 +31,16 @@ from typing import Any, cast
 
 from kiro_crew import pinned_fs
 from kiro_crew import portability_bot_export as _bots
+from kiro_crew.cron_service.store_location import component_source
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
-from kiro_crew.snapshot import EXPORT_MANIFEST_VERSION, _caller_name, is_product_tree_database
+from kiro_crew.snapshot import (
+    CRONS_ARCHIVE_FILE,
+    CRONS_HOME_FILE,
+    EXPORT_MANIFEST_VERSION,
+    _caller_name,
+    is_product_tree_database,
+)
 
 _FACADE = "kiro_crew.portability"
 
@@ -179,7 +186,7 @@ def _build_export_zip(
             "config.json",
             *_pf._SETTINGS_DOCUMENTS,
             "hooks.json",
-            "crons.json",
+            CRONS_HOME_FILE,
             "notifications.jsonl",
             "folders.json",
             "project_dir",
@@ -187,10 +194,11 @@ def _build_export_zip(
         )
     )
     for fname in core_files:
-        src = mc / fname
+        src = mc / component_source(mc, fname)
         if src.is_file() and not src.is_symlink():
-            zf.write(str(src), f"{prefix}/{fname}")
-            contents_summary[fname] = src.stat().st_size
+            archived = CRONS_ARCHIVE_FILE if fname == CRONS_HOME_FILE else fname
+            zf.write(str(src), f"{prefix}/{archived}")
+            contents_summary[archived] = src.stat().st_size
 
     # The crewmate team list: one document in its own directory. Written by name like
     # the core files above -- the directory holds nothing else that rides (its lock
@@ -367,7 +375,7 @@ def _measure_nonsession_footprint(
             "config.json",
             *_pf._SETTINGS_DOCUMENTS,
             "hooks.json",
-            "crons.json",
+            CRONS_HOME_FILE,
             "notifications.jsonl",
             "folders.json",
             "project_dir",
@@ -375,7 +383,7 @@ def _measure_nonsession_footprint(
         )
     )
     for fname in core_files:
-        src = mc / fname
+        src = mc / component_source(mc, fname)
         if src.is_file() and not src.is_symlink():
             members += 1
             nbytes += src.stat().st_size

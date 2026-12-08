@@ -24,6 +24,8 @@ from __future__ import annotations
 import base64
 import binascii
 from collections.abc import Callable, Iterator
+from itertools import compress, repeat
+from operator import ge
 
 from .charsets import ALNUM
 from .model import TAIL_ENCRUN, Hit
@@ -61,8 +63,13 @@ RUN_CHARS = "".join(dict.fromkeys(_ALPHABET + _PERCENT_ALPHABET))
 def _split_table(alphabet: str) -> bytes:
     """A byte table keeping each (ASCII) byte of *alphabet* and blanking every other.
 
-    Every non-ASCII character is blanked too: no encoding here holds one."""
-    return bytes(b if chr(b) in alphabet else 0 for b in range(256))
+    Every non-ASCII character is blanked too: no encoding here holds one. The blank is
+    a space, which no alphabet holds, so ``bytes.split()`` drops the empty pieces
+    between blanks in C."""
+    return bytes(b if chr(b) in alphabet else _BLANK for b in range(256))
+
+
+_BLANK = 0x20
 
 
 _SPLIT = _split_table(_ALPHABET)
@@ -159,13 +166,19 @@ def _runs(text: str, split: bytes, min_length: int) -> Iterator[tuple[int, str]]
     """Every run of at least *min_length* characters *split* keeps, with its start.
 
     One byte per character, so a byte offset is a character offset; a non-Latin-1
-    character is written as ``?``, which no alphabet here holds."""
+    character is written as ``?``, which no alphabet here holds. Text outside ASCII
+    blanks almost every other byte, so a Python step per piece between blanks costs
+    more than the scan: ``bytes.split()`` drops the empty pieces and C
+    iterators the short ones, and only a long run is placed, with ``find``."""
+    kept = text.encode("latin-1", "replace").translate(split)
+    pieces = kept.split()
     pos = 0
-    for run in text.encode("latin-1", "replace").translate(split).split(b"\0"):
-        size = len(run)
-        if size >= min_length:
-            yield pos, text[pos : pos + size]
-        pos += size + 1
+    for run in compress(pieces, map(ge, map(len, pieces), repeat(min_length))):
+        # Every piece between ``pos`` and this run is shorter than it, and a match holds
+        # no blank, so its first match from ``pos`` is where it starts.
+        pos = kept.find(run, pos)
+        yield pos, text[pos : pos + len(run)]
+        pos += len(run)
 
 
 def detect_encoded(

@@ -10,7 +10,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Callable
 from functools import cached_property
-from typing import TYPE_CHECKING, AsyncContextManager, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, AsyncContextManager, Literal, Protocol, runtime_checkable
 
 # Event kinds — re-exported from the single source of truth
 from kiro_crew.acp.types import (  # noqa: F401
@@ -31,6 +31,7 @@ from kiro_crew.acp.types import (  # noqa: F401
     EVENT_TOOL_RESULT,
 )
 from kiro_crew.acp.types import AcpEvent as LLMEvent  # noqa: F401
+from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_USER
 from kiro_crew.constants import COMPACT_WAIT_TIMEOUT_SECS
 from kiro_crew.essential_delivery import EssentialDelivery
 
@@ -791,9 +792,10 @@ class LLMProvider(ABC):
         reason. Default: no turn to wait for — return immediately with ``""``."""
         return ""
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = STEER_ORIGIN_USER) -> bool:
         """Inject a mid-turn steer; return True if accepted. Default False for a
-        provider with no steer extension (granted by opt-in, never inherited)."""
+        provider with no steer extension (granted by opt-in, never inherited).
+        *origin* says who wrote the text (``kiro_crew.agent_sdk.steer_origin``)."""
         return False
 
     async def discard_unanswered_prompt(self) -> bool:
@@ -1182,6 +1184,15 @@ class LLMProvider(ABC):
         """Have *hook* given each MCP consent link that reaches this session between turns.
 
         Only a KAS session receives a consent link this way; any other provider ignores this.
+        """
+        return None
+
+    def kas_mcp_app_channel(self) -> Any:
+        """The channel an MCP App view of this session reaches its KAS server through.
+
+        A ``kiro_crew.acp.kas_mcp_apps.AppChannel`` when the session runs on a KAS
+        process whose handshake declared ``mcpApps``; None for any other provider,
+        which renders apps only through the gateway.
         """
         return None
 

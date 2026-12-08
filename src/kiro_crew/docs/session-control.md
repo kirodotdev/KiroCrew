@@ -57,6 +57,8 @@ conductor: a session that can dispatch but cannot edit a file. Always pass
 | `reasoning_effort` | no | Reasoning effort the session starts at, one of the five standard levels: `low`, `medium`, `high`, `xhigh`, `max`. Any other value is refused with `effort_rejected` before anything is created. Omitted, it is filled as below |
 | `backend` | no | Harness (agent backend) the session runs on, spelled as `spawn_run`'s `backend` takes it: `kiro`, `claude`, `codex`, ... It is kept for the session's whole life (every turn, restart, reset and compaction), it outranks a Bot's own harness setting, and a `spawn_run` from that session with no `backend` (and no `crew`) starts its child on it too. One that is unknown, not allowed by policy or not installed is refused before anything is created (`unknown_backend`, `backend_not_installed`, `backend_restart_required`), listing the ones that can start. `model` must then be an id that harness serves (`model_rejected`). Not taken with `crew` (`backend_with_crew`). Omit to run on the default harness. Offered only while the feature preview `dashboard.feature_previews.session_harness` is on (Settings > Developer > Feature previews > Agent Harness for worker chats); off, it is not in the schema and one passed is refused with code session_harness_preview_off (HTTP 403) and nothing is created |
 | `skills` | no | Up to 32 skill keys whose triggers may fire in the new session; `skills.max_triggered` still caps them, and `skill_search` and `$key` still reach the whole skill scope. Only for a `kirocrew-worker` or a Bot's own worker (`skills_not_for_agent` otherwise). A key outside the session's skill scope refuses the create (`unknown_skills`), with nothing created. Omit for the usual trigger matching |
+| `include_lessons` | no | `false` keeps lessons out of the new session for its whole life. Only for a session that just reads and reports; one that edits, runs git or pushes needs them. Left out, the session keeps them. Not taken with `crew`. |
+| `include_memory` | no | `false` keeps stored memory out of the new session for its whole life; for a bot's worker that is the bot's preference and project documents and its briefing. Put any fact the session needs in `message`. Left out, the session keeps it; `agent.subagent_memory` does not apply here. Not taken with `crew`. |
 | `autocompact_pct` | no | Context-usage percent (5 to 90) at which the NEW session auto-compacts, set as its own override as if the person set "Auto-compact at" in its context meter. Only the new session gets it; the global `session.autocompact_pct` and every other session are unchanged. The tool schema refuses an out-of-range value before any request reaches the dashboard. The reply is `Error: autocompact_pct: must be <= 90.0`, or `Error: autocompact_pct: must be >= 5.0` for a value below the range. Omit to follow the agent's own default, else the global value |
 | `message` | no | The new session's first message, delivered in the same call through `session_send`'s own path: same authorization, same size limit (`message_too_long`), same `[sent by session …]` line. A message `session_send` would refuse is refused before anything is created, and so is any message from an agent that auto-approves `session_create` but not `session_send` (`message_needs_send_approval`). If the session opens but delivery fails, the reply still names the key and the delivery error, and the session is kept |
 
@@ -385,6 +387,9 @@ Neither field alone says the combined count is exact. A short list under an
 The roster holds at most **256** rows. Two counts say what was cut:
 `roster_omitted` is how many rows the 256-row cap dropped from the combined
 list, and `history_omitted` is how many the transcript scan itself left out.
+The cap keeps your open sessions ahead of the ones that are gone, and lost or
+unknown ones ahead of closed ones, so it never drops an open session to keep a
+gone one, or a lost or unknown one to keep a closed one.
 Both are `0` when nothing was cut. A call answers `caller_changed_mid_read` when
 your own session moved workspace during the read; call again.
 Read-only: it sends nothing and changes nothing.
@@ -394,7 +399,7 @@ Read-only: it sends nothing and changes nothing.
 | Argument | Required | Meaning |
 |---|---|---|
 | `target` | yes | Session key, or its exact title |
-| `limit` | no (default 20, max 100) | Max messages to return |
+| `limit` | no (default 20, max 100) | Max messages to return; fewer when long messages would pass the reply size cap: a tail read then keeps the newest, a `since` read the oldest, and its cursor resumes at the first left out. One message too long for the cap by itself arrives cut short |
 | `since` | no | Return messages from this index onward |
 
 Read-only: it sends nothing and changes nothing about the target. This is how you
@@ -1193,7 +1198,8 @@ dashboard refuses an app agent or a Bot outright.
 ## Pinned order
 
 Pinned sessions sit at the top of their folder (or of the top level), in an
-order the person sets by dragging them. The gateway stores that order, so every
+order the person sets by dragging them. Dragging an unpinned session onto those
+rows pins it in the place it is dropped. The gateway stores that order, so every
 browser and every agent sees the same one.
 
 | Tool | Arguments | What it does |

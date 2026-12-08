@@ -82,9 +82,7 @@ _stub_args = mcp_gateway_stub_session_token_helpers._stub_args
 TOKEN_A = mcp_gateway_stub_session_token_helpers.TOKEN_A
 
 
-# ---------------------------------------------------------------------------
 # The token is a bearer name: it must not be written anywhere
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -630,9 +628,7 @@ async def test_the_token_never_reaches_the_prewarm_file(
     assert TOKEN_A not in (tmp_path / "hot_keys.json").read_text(encoding="utf-8")
 
 
-# ---------------------------------------------------------------------------
 # The token reaches Kiro Crew's OWN pooled control planes, and nothing else
-# ---------------------------------------------------------------------------
 
 
 async def _live_conn_for_server(

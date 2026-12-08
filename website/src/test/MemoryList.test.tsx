@@ -70,19 +70,35 @@ describe('the memory list selection', () => {
 })
 
 describe('the memory list', () => {
-  it.each([undefined, 'worktree'])('sends the picked layout and search %s with the box, including after a kind change', async q => {
-    const box = { bbox: '0,0,1,1', layout: 'L1', count: 2, kinds: ['fact', 'lesson'], q }
+  it.each([
+    { q: undefined, mode: undefined }, { q: 'worktree', mode: 'words' as const }, { q: 'worktree', mode: 'meaning' as const },
+  ])('sends the picked layout and search $q ($mode) with the box, including after a kind change', async ({ q, mode }) => {
+    const box = { bbox: '0,0,1,1', layout: 'L1', count: 2, kinds: ['fact', 'lesson'], q, mode }
     renderWithProviders(<List jump={{ refs: [], box, seq: 1 }} />)
     await waitFor(() => expect(lastView()[1].filters).toEqual({ box: box.bbox, box_layout: 'L1', box_count: 2, box_kinds: box.kinds }))
     const params = memoryRecordParams(STORE, lastView()[1], 0, 50)
     expect(params.get('box_layout')).toBe('L1')
     expect(params.get('box')).toBe(box.bbox)
     expect(params.get('q') ?? '').toBe(q ?? '')
+    // The list reads the box in the mode the graph counted it in.
+    expect(lastView()[4].meaning).toBe(mode === 'meaning' ? true : undefined)
     expect(screen.getByRole('textbox', { name: 'Search memory' })).toHaveValue(q ?? '')
     fireEvent.click(screen.getByRole('radio', { name: /^Lessons/ }))
     await waitFor(() => expect(lastView()[1].kind).toBe('directive'))
     expect(lastView()[1].q).toBe(q ?? '')
     expect(lastView()[1].filters.box_layout).toBe('L1')
+  })
+
+  it.each([
+    { mode: 'words' as const, offered: true }, { mode: 'meaning' as const, offered: false },
+  ])('offers "all matching" for a box over a $mode search: $offered', async ({ mode, offered }) => {
+    // More matches than the page: "all matching" would edit or copy by the query, not by rows.
+    api.memoryRecords.mockResolvedValue({ entries: [LESSON, EPISODE], total: 900, has_more: false, facets: FACETS })
+    const box = { bbox: '0,0,1,1', layout: 'L1', count: 900, q: 'worktree', mode }
+    renderWithProviders(<List selecting jump={{ refs: [], box, seq: 1 }} />)
+    fireEvent.click(await screen.findByRole('checkbox', { name: /^Select memory: Work in a worktree/ }))
+    // Over a meaning search only the rows shown can be picked: what is edited or copied is what was seen.
+    expect(!!screen.queryByRole('button', { name: /^Select all/ })).toBe(offered)
   })
 
   it('shows a stale box refusal instead of an empty list or a meaning error', async () => {
@@ -91,6 +107,14 @@ describe('the memory list', () => {
     expect(await screen.findByText('The graph changed since this box was drawn. Draw it again.')).toBeVisible()
     expect(screen.queryByRole('list', { name: 'Memories' })).toBeNull()
     expect(screen.queryByText('No memories match your search')).toBeNull()
+    expect(screen.queryByText('Search by meaning is not available')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Search by words', exact: true })).toBeNull()
+  })
+
+  it('shows a stale box refusal over a meaning hand-off as the stale box, not as meaning unavailable', async () => {
+    api.memoryRecords.mockRejectedValue(new ApiError(409, 'server detail', JSON.stringify({ code: 'stale_memory_box' })))
+    renderWithProviders(<List jump={{ refs: [], box: { bbox: '0,0,1,1', layout: 'L1', count: 2, q: 'zebra', mode: 'meaning' }, seq: 1 }} />)
+    expect(await screen.findByText('The graph changed since this box was drawn. Draw it again.')).toBeVisible()
     expect(screen.queryByText('Search by meaning is not available')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Search by words', exact: true })).toBeNull()
   })

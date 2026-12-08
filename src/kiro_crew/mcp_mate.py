@@ -70,6 +70,7 @@ from kiro_crew.mcp_mate_tool_list import (  # noqa: F401
     _list_tools,
     _tool_definitions,
 )
+from kiro_crew.mcp_page_fit import fit_page_reply
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
 from kiro_crew.platform import redact_via_context as redact
 from kiro_crew.validation_parts.field_engine import validate_tool_args
@@ -126,8 +127,8 @@ def _error_for(name: str, d: dict[str, Any]) -> str | None:
     return _error(d)
 
 
-def _render(result: dict[str, Any]) -> str:
-    return redact(json.dumps(result, ensure_ascii=False, indent=2, default=str))
+def _render(result: dict[str, Any], *, indent: int | None = 2) -> str:
+    return redact(json.dumps(result, ensure_ascii=False, indent=indent, default=str))
 
 
 def _validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -157,7 +158,13 @@ def _goal_call(name: str, args: dict[str, Any], sk: str) -> str:
     if name == "goal_read":
         d = _post("/api/member/self/goals/read", {}, session_key=sk)
         refused = _error_for(name, d)
-        return refused or _render(d)
+        # Unindented, as the record is stored: the record's size cap then keeps
+        # this answer under the tool-result cut, which the indent alone can push
+        # a full record's reading history past.
+        # shortcut: the cap is measured before scrubbing, so readings the view's
+        # scrubbers lengthen (credential-shaped URLs) eat the ~34,000-char
+        # margin; bound the view itself if real readings ever approach that margin.
+        return refused or _render(d, indent=None)
     if name == "key_result_progress":
         d = _post(
             "/api/member/self/goals/key-result",
@@ -217,7 +224,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             session_key=sk,
         )
         refused = _error_for(name, d)
-        return refused or _render(d)
+        return refused or fit_page_reply(d, args.get("offset", 0), _render)
 
     if name == "find_capabilities":
         d = _post("/api/member/self/capabilities", {"query": args.get("query", "")}, session_key=sk)

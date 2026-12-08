@@ -44,7 +44,7 @@ from kiro_crew.providers.base import (
     EVENT_TOOL_RESULT,
     LLMEvent,
 )
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until
 
 
 @pytest.fixture(autouse=True)
@@ -70,6 +70,7 @@ def _init_repo(root: Path) -> Path:
         check=True,
         capture_output=True,
         env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return root
 

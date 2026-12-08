@@ -1047,7 +1047,7 @@ class CodexHarness(MembershipHarness):
         are measured (``test_real_codex_acp_accepts_the_crew_stdio_element``). An
         element that parses as its transport -- an sse element carrying the
         schema-required ``headers`` array, which is the shape Crew's translation
-        emits -- is named and refused with ``-32600``, and the refusal fails the
+        emits -- is named and refused (``-32602`` on 2.12.1), and the refusal fails the
         WHOLE ``session/new``: every server in the array lost over one entry. An
         element that does not parse as its transport (the same sse without
         ``headers``) falls to the untagged variant and is accepted with no error at

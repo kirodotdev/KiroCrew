@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClientProvider } from '@tanstack/react-query'
+import { graphClient } from './graphTestClient'
 import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 // Install before importing Motion, which captures requestAnimationFrame once.
@@ -122,7 +123,7 @@ vi.mock('@cosmos.gl/graph', () => ({ Graph: cosmos.FakeGraph }))
 
 vi.mock('../api/client', () => ({
   api: {
-    memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(),
+    memoryGraphOverview: vi.fn(), memoryGraphNodes: vi.fn(), memoryGraphDots: vi.fn(),
     memoryGraphSearch: vi.fn(), memoryGraphSelect: vi.fn(),
     memoryRecords: vi.fn(), memoryRecordHistory: vi.fn(),
     memoryEditPreview: vi.fn(), memoryEditApply: vi.fn(),
@@ -132,8 +133,17 @@ const motion = vi.hoisted(() => ({ reduced: false }))
 vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.reduced }))
 
 import { api } from '../api/client'
-import MemoryGraphTab from '../pages/overview/MemoryGraphTab'
+import { captureMockDefaults } from './mockDefaults'
+
+// The picture's dots pages answer as these tests' node pages do.
+// First of this file's hooks: every later one sets its answers on clean api mocks.
+beforeEach(() => { restoreApi() })
+beforeEach(() => { vi.mocked(api.memoryGraphDots).mockImplementation(((...a: Parameters<typeof api.memoryGraphNodes>) => api.memoryGraphNodes(...a)) as never) })
+import MemoryGraphTab, { dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
+
+/** Every api mock back to its default before each test: no answer one test set reaches the next. */
+const restoreApi = captureMockDefaults(api)
 
 const node = (id: string, kind: 'episode' | 'fact' | 'lesson', x: number, y: number, weight = 1) => ({
   id, kind, x, y, cluster: 0, weight, label: `${id} text`, ref: `${id.padEnd(10, '0')}`.slice(0, 10),
@@ -147,7 +157,7 @@ const overview = (count = 3) => ({
 })
 
 function renderTab(jump = vi.fn()) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = graphClient()
   render(<QueryClientProvider client={client}><MemoryJumpContext.Provider value={jump}><MemoryGraphTab store="member-a" /></MemoryJumpContext.Provider></QueryClientProvider>)
   return jump
 }
@@ -170,7 +180,8 @@ function cameraClock() {
   const start = performance.now()
   animationFrames.takeControl()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
-  vi.advanceTimersByTime(start + 1000)
+  // A whole-millisecond start keeps every frame time exact, so a PAINT_MS step between frames is never 99.999 ms.
+  vi.advanceTimersByTime(Math.ceil(start) + 1000)
   onTestFinished(() => { vi.useRealTimers(); animationFrames.release() })
   act(() => animationFrames.step(performance.now()))
   return {
@@ -184,6 +195,7 @@ function cameraClock() {
   }
 }
 beforeEach(() => {
+  dropKeptTiles()
   vi.clearAllMocks()
   cosmos.instances.length = 0
   motion.reduced = false
@@ -405,34 +417,23 @@ describe('topic names in the memories view', () => {
     expect(under(g, moved, nodes)).toEqual(['dd'])
   })
 
-  it.each([false, true])('names a topic on a new element when the clusters view opens into its memories (reduced %s)', async reduced => {
-    motion.reduced = reduced
+  it('names no topic before its first memory lands, then names it on one of its memories', async () => {
     const nodes = [mem('aa', 0, -50, 0), mem('bb', 0, 50, 0), mem('cc', 0, 0, 40)]
     serve(nodes, [topic(0, 0, 0, 'topic', 3, 60)])
-    // The memories arrive only once the clusters view and its name are on screen.
     let release = () => {}
     vi.mocked(api.memoryGraphNodes).mockImplementation((() => new Promise(r => { release = () => r({ status: 'ready', layout: 'L1', nodes, cursor: null }) })) as never)
     renderTab()
-    await waitFor(() => expect(names()).toHaveLength(1), LAZY_INIT)
-    const [atCentre] = names()
-    const g = graph()
-    expect(g.positions.length).toBe(2)
-    // The test's clock is in control before the memories arrive, so no fade has begun.
-    const clock = cameraClock()
+    await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalled(), LAZY_INIT)
+    // No canvas and no name stand in for memories not read yet.
+    expect(screen.queryByTestId('memory-graph-canvas')).toBeNull()
     await act(async () => { release() })
-    for (let i = 0; i < 20 && g.positions.length !== 6; i++) await clock.frame(16)
+    await waitFor(() => expect(cosmos.instances.at(-1)?.positions.length).toBe(6), LAZY_INIT)
+    const g = graph()
+    const clock = cameraClock()
+    for (let i = 0; i < 30 && names().length === 0; i++) await clock.frame(16)
     expect(g.positions.length).toBe(6)
-    // With motion the old name is still whole when the memories are drawn; under reduced
-    // motion that same frame already shows the end state.
-    if (reduced) {
-      expect(atCentre.isConnected ? opacityOf(atCentre) : 0).toBe(0)
-      expect(names()).toHaveLength(1)
-    } else expect([atCentre.isConnected, opacityOf(atCentre)]).toEqual([true, 1])
-    await crossFade(clock, atCentre, reduced)
     expect(names()).toHaveLength(1)
-    const [onMemory] = names()
-    expect(onMemory).not.toBe(atCentre)
-    expect(under(g, onMemory, nodes)).toEqual(['cc'])
+    expect(under(g, names()[0], nodes)).toEqual(['cc'])
   })
 
   it('stands each topic name on a drawn memory of that topic when no title fits, and carries it with that memory on a small pan', async () => {
@@ -451,6 +452,123 @@ describe('topic names in the memories view', () => {
     expect(names().map(el => under(g, el, nodes))).toEqual([['cc']])
     const after = onScreen(g, nodes[2])
     expect([after.x - first.x, after.y - first.y].map(Math.round)).toEqual([18, 12])
+  })
+
+  describe('the keyboard reaches a topic by its name', () => {
+    const focusRow = () => document.querySelector('p[aria-live="polite"]')?.textContent ?? ''
+    const focusedName = () => names().find(el => el.dataset.focused)?.textContent ?? null
+    const key = (k: string) => fireEvent.keyDown(screen.getByTestId('memory-graph-canvas'), { key: k })
+    /** The drawn index of a memory, found by its place. */
+    const indexOfId = (g: FakeGraph, id: string) => {
+      const n = nodes.find(m => m.id === id)!
+      for (let i = 0; 2 * i < g.positions.length; i++) if (g.positions[2 * i] === n.x && g.positions[2 * i + 1] === n.y) return i
+      return -1
+    }
+    // Two topics side by side, each named over its memories; one memory of the right one lies low.
+    const nodes = [mem('aa', 0, -60, 0), mem('bb', 0, -40, 0), mem('cc', 1, 50, 0), mem('dd', 1, 50, -45)]
+    async function shown() {
+      serve(nodes, [topic(0, -50, 0, 'left', 2, 20), topic(1, 50, 0, 'right', 2, 20)])
+      renderTab()
+      const g = await drawn(4)
+      const clock = cameraClock()
+      for (let i = 0; i < 30; i++) await clock.frame(16)
+      await clock.settle()
+      expect(names().map(el => el.textContent).sort()).toEqual(['left', 'right'])
+      screen.getByTestId('memory-graph-canvas').focus()
+      return { g, clock }
+    }
+
+    it('walks the topic names on screen before the dots, rings the focused one and says it', async () => {
+      const { g } = await shown()
+      key('ArrowLeft')
+      // The first press lands on a name, not a dot.
+      expect(focusedName()).not.toBeNull()
+      expect(g.config.focusedPointIndex).toBeUndefined()
+      key('ArrowLeft')
+      expect(focusedName()).toBe('left')
+      expect(focusRow()).toMatch(/^left · 2\b/)
+      key('ArrowRight')
+      expect(focusedName()).toBe('right')
+      expect(names().find(el => el.dataset.focused)!.className).toContain('ring-accent')
+    })
+
+    it('flies into the focused topic with Enter, as a press on its name does', async () => {
+      const { g, clock } = await shown()
+      key('ArrowLeft'); key('ArrowLeft')
+      expect(focusedName()).toBe('left')
+      const k = g.view.k
+      key('Enter')
+      for (let i = 0; i < 40; i++) await clock.frame(16)
+      expect(g.view.k).toBeGreaterThan(k)
+      expect(screen.queryByTestId('memory-record-detail')).toBeNull()
+    })
+
+    it('walks dot to dot from a focused dot, as before', async () => {
+      const { g } = await shown()
+      key('ArrowLeft'); key('ArrowRight')
+      expect(focusedName()).toBe('right')
+      // No name lies below the right one: the walk goes on to the dot under it.
+      key('ArrowDown')
+      expect(indexOfId(g, 'dd')).toBeGreaterThanOrEqual(0)
+      expect(g.config.focusedPointIndex).toBe(indexOfId(g, 'dd'))
+      expect(focusedName()).toBeNull()
+      // From a dot, the arrows go to the next dot, not back to a name.
+      key('ArrowUp')
+      expect(g.config.focusedPointIndex).toBe(indexOfId(g, 'cc'))
+      expect(focusedName()).toBeNull()
+    })
+  })
+
+  it('a name a pan hid past the canvas edge takes no press; the press goes to what is under it', async () => {
+    const nodes = [...NODES.map(n => ({ ...n })), mem('dd', 0, 0, 0), mem('ee', 1, 24, 0)]
+    serve(nodes, [topic(0, 0, 0, 'topic', 4, 60), topic(1, 24, 0, 'other', 1, 10)])
+    renderTab()
+    const g = await drawn(5)
+    await zoomIn(g, 3)
+    const clock = cameraClock()
+    for (let i = 0; i < 60; i++) await clock.frame(16)
+    await clock.settle()
+    for (let i = 0; i < 30; i++) await clock.frame(16)
+    const shown = names()
+    finger('pointerdown', screen.getByTestId('memory-graph-canvas'), 300, 200)
+    for (let i = 1; i <= 16; i++) { finger('pointermove', window, 300 - 25 * i, 200); await clock.frame(16) }
+    const hidden = shown.find(el => el.style.filter === 'opacity(0)')!
+    expect(hidden).toBeTruthy()
+    // A point of the hidden name that is still on the canvas.
+    const [dx, dy] = hidden.style.translate.split(' ').map(parseFloat)
+    const x = Math.max(1, parseFloat(hidden.style.left) + dx + 1), y = Math.max(1, parseFloat(hidden.style.top) + dy + 1)
+    // Partly on the canvas: the press point lies inside its box.
+    expect(parseFloat(hidden.style.left) + dx + parseFloat(hidden.style.width)).toBeGreaterThan(x)
+    const canvas = screen.getByTestId('memory-graph-canvas').getBoundingClientRect()
+    const k = g.view.k
+    act(() => (g.config.onBackgroundClick as (e: MouseEvent) => void)(new MouseEvent('click', { clientX: canvas.left + x, clientY: canvas.top + y })))
+    for (let i = 0; i < 20; i++) await clock.frame(16)
+    expect(g.view.k).toBe(k)
+    finger('pointerup', window, -150, 200)
+  })
+
+  it('a name a pan hid past the canvas edge takes no keyboard focus either', async () => {
+    const nodes = [...NODES.map(n => ({ ...n })), mem('dd', 0, 0, 0), mem('ee', 1, 24, 0)]
+    serve(nodes, [topic(0, 0, 0, 'topic', 4, 60), topic(1, 24, 0, 'other', 1, 10)])
+    renderTab()
+    const g = await drawn(5)
+    await zoomIn(g, 3)
+    const clock = cameraClock()
+    for (let i = 0; i < 60; i++) await clock.frame(16)
+    await clock.settle()
+    for (let i = 0; i < 30; i++) await clock.frame(16)
+    const shown = names()
+    const canvas = screen.getByTestId('memory-graph-canvas')
+    finger('pointerdown', canvas, 300, 200)
+    for (let i = 1; i <= 16; i++) { finger('pointermove', window, 300 - 25 * i, 200); await clock.frame(16) }
+    const hidden = shown.find(el => el.style.filter === 'opacity(0)')!
+    expect(hidden).toBeTruthy()
+    canvas.focus()
+    for (const k of ['ArrowLeft', 'ArrowLeft', 'ArrowRight', 'ArrowRight', 'ArrowUp', 'ArrowDown']) {
+      fireEvent.keyDown(canvas, { key: k })
+      expect(hidden.dataset.focused).toBeUndefined()
+    }
+    finger('pointerup', window, -150, 200)
   })
 
   it('hides a name a pan carries past the canvas edge, and only that one, so no name shows cut', async () => {

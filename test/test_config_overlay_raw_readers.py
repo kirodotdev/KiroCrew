@@ -73,6 +73,46 @@ def test_the_terminal_settings_read_the_overlay(tmp_path: Path, monkeypatch) -> 
     assert terminal_session._read_terminal_config() == {"enabled": False}
 
 
+@pytest.mark.parametrize(
+    ("key", "base", "local"),
+    [
+        pytest.param("read_buffer_limit_bytes", None, 5_000_000, id="read-limit-overlay-only"),
+        pytest.param("read_buffer_limit_bytes", 2_000_000, 9_000_000, id="read-limit-overlay-wins"),
+        pytest.param("read_buffer_limit_bytes", 2_000_000, None, id="read-limit-base-only"),
+        pytest.param("read_buffer_limit_bytes", None, None, id="read-limit-default"),
+        pytest.param("response_spill_threshold_bytes", None, 0, id="spill-overlay-zero"),
+        pytest.param("response_spill_threshold_bytes", None, 123_456, id="spill-overlay-only"),
+        pytest.param("response_spill_threshold_bytes", 100_000, 0, id="spill-overlay-zero-wins"),
+        pytest.param("response_spill_threshold_bytes", 100_000, None, id="spill-base-only"),
+        pytest.param("response_spill_threshold_bytes", None, None, id="spill-default"),
+    ],
+)
+def test_the_mcp_broker_tunables_read_the_overlay(
+    tmp_path: Path, monkeypatch, key, base, local
+) -> None:
+    # Imported before the case's files exist, so pool's import-time read cannot see them.
+    from kiro_crew.mcp_gateway import pool, read_limits
+
+    reader, default = {
+        "read_buffer_limit_bytes": (
+            read_limits.config_read_buffer_limit,
+            read_limits._DEFAULT_READ_BUFFER_LIMIT,
+        ),
+        "response_spill_threshold_bytes": (
+            lambda: pool._resolve_spill_threshold(read_config=True),
+            pool._DEFAULT_SPILL_THRESHOLD,
+        ),
+    }[key]
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.delenv("KIROCREW_MCP_SPILL_THRESHOLD", raising=False)
+    for name, value in (("config.json", base), ("config.local.json", local)):
+        if value is not None:
+            _write(tmp_path / name, {"mcp_gateway": {key: value}})
+    expected = next((v for v in (local, base) if v is not None), default)
+
+    assert reader() == expected
+
+
 def test_the_voice_fallback_reads_the_overlay(tmp_path: Path, monkeypatch) -> None:
     import dataclasses
 
@@ -90,3 +130,52 @@ def test_the_voice_fallback_reads_the_overlay(tmp_path: Path, monkeypatch) -> No
     handler_mod.load_voice_reply_config(None)
 
     assert handler_mod._vc.auto_speak is True
+
+
+@pytest.mark.parametrize(
+    ("base", "local", "expected"),
+    [
+        pytest.param(None, 7, 7, id="overlay-only"),
+        pytest.param(5, 7, 7, id="overlay-wins"),
+        pytest.param(5, None, 5, id="base-only"),
+        pytest.param(None, None, 3, id="default"),
+    ],
+)
+def test_the_background_turn_cap_reads_the_overlay(
+    tmp_path: Path, monkeypatch, base, local, expected
+) -> None:
+    from kiro_crew.dashboard.state_parts import dashboard_services
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    for name, value in (("config.json", base), ("config.local.json", local)):
+        if value is not None:
+            _write(tmp_path / name, {"dashboard": {"max_background_turns": value}})
+
+    class _State:
+        MAX_BACKGROUND_TURNS = 3
+        MAX_BACKGROUND_TURNS_CEIL = 16
+        _log = __import__("logging").getLogger("test")
+
+    assert dashboard_services.effective_max_background_turns(_State()) == expected
+
+
+@pytest.mark.parametrize(
+    ("base", "local", "expected"),
+    [
+        pytest.param(None, 2, 2, id="overlay-only"),
+        pytest.param(4, 2, 2, id="overlay-wins"),
+        pytest.param(4, None, 4, id="base-only"),
+        pytest.param(None, None, -1, id="default"),
+    ],
+)
+def test_the_xdist_auto_cap_reads_the_overlay(
+    tmp_path: Path, monkeypatch, base, local, expected
+) -> None:
+    from kiro_crew import resource_status
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    for name, value in (("config.json", base), ("config.local.json", local)):
+        if value is not None:
+            _write(tmp_path / name, {"resource_limits": {"xdist_auto_cap": value}})
+
+    assert resource_status._xdist_cap_config() == expected

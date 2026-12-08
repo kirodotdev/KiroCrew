@@ -149,6 +149,8 @@ def _manager(*, end_mid_turn: object = False):
 def _stub(*, busy: bool):
     sess = MagicMock()
     sess.semaphore.locked.return_value = busy
+    # Its turn ended long before the RSS tick reads it (``RSS_SETTLE_SECS``).
+    sess.last_used = float("-inf")
     return sess
 
 

@@ -19,6 +19,10 @@ describe('crewRowOwnState — the conductor mode row\'s one word', () => {
     expect(crewRowOwnState('crew_running', '')?.word).toBe('Running')
   })
 
+  it('a root whose own message waits for Crew capacity reads Waiting, never Done', () => {
+    expect(crewRowOwnState('admission_queued', '')?.word).toBe('Waiting')
+  })
+
   it('an ask on the person still reads Needs you', () => {
     expect(crewRowOwnState('loop_waiting', '', false, true)?.word).toBe('Needs you')
   })

@@ -75,8 +75,8 @@ vi.mock('../api/client', () => {
 vi.mock('../utils/clipboard', () => ({
   // Resolves `true` like the real helper: the panel now branches on the boolean
   // and reports a failed copy instead of painting "Copied" unconditionally.
-  copyToClipboard: vi.fn().mockResolvedValue(true),
-  copyCode: vi.fn().mockResolvedValue(undefined),
+  copyToClipboard: vi.fn(async () => true),
+  copyCode: vi.fn(async () => undefined),
 }))
 
 import { api, ApiError } from '../api/client'
@@ -191,7 +191,9 @@ async function openSetupTab(u: ReturnType<typeof setup>) {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  // resetAllMocks, not clearAllMocks: clearing keeps the implementation an earlier
+  // case set, so a case that sets no list would render that case's crews.
+  vi.resetAllMocks()
   // The launch form's size now persists here (like its sibling profile/region), and
   // the hand-off channel is a queue nothing drains, so without this a value left by
   // one case leaks into the next.
@@ -1321,6 +1323,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
   })
 
   it('freezes the live edit form while its save is pending', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE]))
     let resolveSave!: (value: InstanceView) => void
     vi.mocked(api.updateInstance).mockImplementation(
       () => new Promise(resolve => { resolveSave = resolve }),
@@ -1408,6 +1411,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
   })
 
   it('reuses the same-row edit form when Edit settings is chosen again', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE]))
     const u = setup()
     renderWithProviders(<RemoteCrewPanel />)
 
@@ -1436,6 +1440,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
   })
 
   it('keeps a typed edit while the Add Crew modal opens and closes', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE]))
     // The setup form used to be a tab that unmounted the crew list. It is a modal
     // over the list now, and an open edit must still hold what was typed after it.
     const u = setup()
@@ -1509,6 +1514,7 @@ describe('RemoteCrewPanel — editing a crew', () => {
   })
 
   it('discards the draft when the user cancels the edit', async () => {
+    vi.mocked(api.listInstances).mockResolvedValue(list([MANUAL_INSTANCE]))
     // Preserving work must not mean it can never be dropped: Cancel is the user
     // choosing to discard, so reopening the row must show the stored record.
     const u = setup()

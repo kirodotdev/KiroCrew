@@ -122,7 +122,10 @@ def _reset_thread_board():
     one left over would keep the next test's board from moving. The canvas of a
     channel's Conductor work (``board.canvas``) is keyed by channel: a pointer, a
     refusal or a section left over would make the next test edit an old canvas, or
-    none. Looked up in
+    none. The board package's crew-log subscription (``board._bus``) is taken on the
+    event loop of whichever test first prepared a workspace or read a board: left
+    over, its loop is closed and ``board.subscribe()`` returns early on it, so the
+    next test that subscribes is told of no ledger write. Looked up in
     ``sys.modules`` so a run that never imported them pays nothing.
     """
 
@@ -137,6 +140,11 @@ def _reset_thread_board():
         canvas = sys.modules.get("kiro_crew.slack.code_channels.board.canvas")
         if canvas is not None:
             canvas.reset_for_tests()
+        board = sys.modules.get("kiro_crew.slack.code_channels.board")
+        subscription = getattr(board, "_bus", None)
+        if subscription is not None and subscription["dispose"] is not None:
+            subscription["dispose"]()
+            subscription["dispose"] = subscription["loop"] = None
 
     clear()
     try:

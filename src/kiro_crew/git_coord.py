@@ -18,6 +18,7 @@ except ImportError:  # pragma: no cover - POSIX
     msvcrt = None  # type: ignore[assignment]
 
 from kiro_crew import platform_compat
+from kiro_crew.git_worktree_scope import git_path_output
 from kiro_crew.sandbox import (
     create_subprocess_limited,
     sandboxed_spawn_argv,
@@ -61,7 +62,7 @@ async def init_workspace(run: Project) -> None:
     if base == "HEAD":  # detached: the word "HEAD" would compare the worktree with itself
         base = (await _git(orig_dir, "rev-parse", "HEAD")).strip()
     run.base_branch = base
-    repo_root = (await _git(orig_dir, "rev-parse", "--show-toplevel")).strip()
+    repo_root = git_path_output(await _git(orig_dir, "rev-parse", "--show-toplevel"))
     wt_dir = str(Path(repo_root).parent / ".kirocrew-work" / run.task_id)
     if await _branch_exists(repo_root, branch):
         # This run's own branch already exists: an earlier start created the
@@ -309,7 +310,7 @@ async def workspace_is_valid(run: Project) -> bool:
     if not expected:
         return False
     try:
-        toplevel = (await _git(run.work_dir, "rev-parse", "--show-toplevel")).strip()
+        toplevel = git_path_output(await _git(run.work_dir, "rev-parse", "--show-toplevel"))
     except (RuntimeError, OSError):
         # Non-zero exit (not a repo at all) or the directory being gone
         # outright -- both mean there is no worktree here to resume against.
@@ -876,8 +877,11 @@ async def _git(work_dir: str, *args: str, errors: str = "strict") -> str:
     # Agent-influenced git invocation: sandbox + scrubbed env.
     # ``errors`` decodes stdout only. Output that is compared or reused as a path
     # keeps "strict"; a read that only feeds a prompt passes "replace".
+    # Without core.longpaths Git for Windows refuses a path past 260 characters, so a
+    # run's worktree holding a deep tracked path could be neither added nor removed.
+    long_paths = ("-c", "core.longpaths=true") if platform_compat.IS_WINDOWS else ()
     argv, env, cleanup = await sandboxed_spawn_argv_async(
-        ["git", *args], _prepare=sandboxed_spawn_argv
+        ["git", *long_paths, *args], _prepare=sandboxed_spawn_argv
     )
     try:
         proc = await create_subprocess_limited(

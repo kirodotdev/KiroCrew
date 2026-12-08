@@ -385,10 +385,13 @@ class TestOrder:
         Units(monkeypatch, [])
         _replace(tmp_path, {"MANIFEST.json": _manifest(), "config.json": _config()})
         assert fake_replace == [list(portability_bots.INSTANCE_REPLACE_COMPONENTS)]
+        # `dashboard` must be a real component, so leaving it out is not vacuous.
+        assert "dashboard" in COMPONENTS
         assert set(portability_bots.INSTANCE_REPLACE_COMPONENTS) == set(COMPONENTS) - {
             "artifacts",
             "uploads",
             "members",
+            "dashboard",
         }
 
     def test_claims_are_read_before_the_replace_strip(
@@ -1397,3 +1400,36 @@ def test_no_bot_step_lets_the_write_back_change_config_json(homes, tmp_path, mon
 
     assert [r["bot"] for r in summary["bots"] if r["bot"] == "Nova"] == ["Nova"]
     assert not [call for call in calls if call["changed"]], calls
+
+
+# Main's `starters: list[str]` agent field: a Merge must take a list of text and still
+# reject anything else.
+@pytest.mark.parametrize(
+    ("kind", "value", "ok"),
+    [
+        (list[str], ["hi", "there"], True),
+        (list[str], [], True),
+        (list[str], ["hi", 3], False),
+        (list[str], "hi", False),
+        (list[int], [1], False),
+        (dict[str, str], {}, False),
+        (str, "hi", True),
+    ],
+)
+def test_the_merge_type_check_takes_only_a_list_of_text_as_a_list(kind, value, ok):
+    from kiro_crew import portability_bot_roster
+
+    assert portability_bot_roster._field_value_ok(kind, value) is ok
+
+
+def test_a_merged_entry_keeps_its_starters_and_rejects_a_bad_one():
+    from kiro_crew import portability_bot_roster
+
+    base = {"kiro_agent": "Nova", "member_id": "nova", "memory_store": "nova", "workspace": "nova"}
+    good = portability_bot_roster.merged_entry("Nova", {**base, "starters": ["hi", "hi", " "]})
+    assert good is not None
+    # Kept as a save keeps them: the repeat and the blank one are left out.
+    assert good["starters"] == ["hi"]
+    # The same entry differing only in `starters` is rejected for that field alone.
+    assert portability_bot_roster.merged_entry("Nova", {**base, "starters": ["hi", 3]}) is None
+    assert portability_bot_roster.merged_entry("Nova", dict(base)) is not None

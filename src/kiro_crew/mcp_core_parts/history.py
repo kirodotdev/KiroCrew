@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterator
-from datetime import datetime, timezone
+from datetime import datetime
 
 from kiro_crew.history import is_incognito_transcript
 from kiro_crew.history_search import fold_clusters, snippet_needle_tiers, tiered_first_hit
@@ -64,9 +64,15 @@ def _redact_history_output(text: str) -> str:
 
 
 def _parse_iso_date_epoch(date_str: str) -> float | None:
-    """Parse a YYYY-MM-DD string to a UTC midnight epoch. None on bad input."""
+    """Parse a YYYY-MM-DD string to the epoch that day starts at in the default zone.
+
+    The zone is the one the agent's ``[CURRENT DATE]`` line names, so "today" is the
+    same day on both sides. None on bad input.
+    """
+    from kiro_crew.cron_service.schedule import get_local_tz
+
     try:
-        return datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+        return datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=get_local_tz()[1]).timestamp()
     except (ValueError, TypeError):
         return None
 

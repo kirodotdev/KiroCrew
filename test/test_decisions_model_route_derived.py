@@ -335,9 +335,7 @@ class TestRoutedWithTheSwitch:
         assert "source" not in mr.build_outcome({**routed, "source": None})
 
 
-# ---------------------------------------------------------------------------
 # One-step escalation on a failed or retried turn
-# ---------------------------------------------------------------------------
 
 KEY = "chat-derived"
 
@@ -454,9 +452,7 @@ class TestHowATurnEnded:
         assert turn_ok(None) is None
 
 
-# ---------------------------------------------------------------------------
 # Unpinned sub-agent starts
-# ---------------------------------------------------------------------------
 
 
 class _Provider:

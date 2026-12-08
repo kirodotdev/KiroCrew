@@ -179,6 +179,10 @@ class SessionTreeProjection:
         #: The cached fold. ``None`` marks it owed, so :meth:`nodes` recomputes once and
         #: then hands out the same object until something actually changes.
         self._nodes: Optional[dict[str, TreeNode]] = None
+        #: :meth:`created`'s answer, paired with the ``_nodes`` object it was built
+        #: beside. Every change that can move it also resets ``_nodes``, so the pair is
+        #: current exactly while that object is the one held.
+        self._created: "tuple[dict[str, TreeNode], dict[str, tuple[str, int]]] | None" = None
         self._incomplete = False
         #: ``(read, sid)`` for each unit whose decision (``"edge"``) or spawn (``"spawn"``)
         #: reconcile read FAULTED and has not read cleanly since. Part of
@@ -463,6 +467,8 @@ class SessionTreeProjection:
         decision (an :class:`EdgeRecord` in the edges), so it leaves this answer
         standing: a crewmate's page still knows which workers it made after it let one
         go. Per slot the EARLIEST record wins, its ``at`` the creation time.
+
+        Built once per tree change rather than once per call, and handed out as a copy.
         """
         found: dict[str, tuple[str, int]] = {}
 
@@ -474,10 +480,14 @@ class SessionTreeProjection:
                 found[slot] = (creator, at)
 
         with self._lock:
+            if self._created is not None and self._created[0] is self._nodes:
+                return dict(self._created[1])
             for spawn in self._spawned.values():
                 _keep(spawn.slot, spawn.parent_slot, spawn.at)
             for record in self._records.values():
                 _keep(record.slot, record.parent_slot, record.created_at)
+            if self._nodes is not None:
+                self._created = (self._nodes, dict(found))
         return found
 
     # ── the delta ──────────────────────────────────────────────────────────

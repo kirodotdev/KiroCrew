@@ -121,10 +121,11 @@ credential store) and overrides `weixin.token`.
 |---|---|
 | Status stuck on "Signed in — restart to connect" | Restart the gateway; credentials are read once at boot |
 | `errcode -14` in the log | Session expired — re-run the QR sign-in |
-| `errcode -2` | iLink rate limit; the poller backs off automatically |
+| `errcode -2` | On the poller it is the iLink rate limit, and the poller backs off automatically. On a send it is a rate limit, the per-inbound send allowance used up (errmsg `prepare failed`), or a stale context token, which ages out about a day after the user last messaged the bot. A send that carried the token is retried once without it, and the log line shows iLink's `errmsg`. If it still fails, have the user send the bot one message in WeChat |
 | Bot ignores DMs | Check `dm_policy` — under `allowlist` the sender must be listed |
 | Group messages ignored | Expected: iLink bot identities do not receive group events |
 | An image, voice note or file isn't read | The message arrived but the file was skipped — the security event log (`~/.kiro/crew/security_events.jsonl`) has a `weixin.attachment_skip` event with the file name and the reason. Video is never read; send a screenshot instead |
+| Cannot sign in or connect from a host that needs a forward proxy | Set `HTTPS_PROXY` in the gateway's environment, or a proxy in the OS proxy settings (macOS System Settings, Windows), which is used when no proxy variable is set; the QR sign-in, the long-poll and replies go through it, as do images and files in both directions, and a host in `NO_PROXY` is reached directly |
 | Startup error about `aiohttp` | `aiohttp` is a core dependency, so the environment is broken; reinstall Kiro Crew |
 
 ## Related docs

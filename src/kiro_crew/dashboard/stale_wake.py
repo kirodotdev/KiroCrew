@@ -305,6 +305,11 @@ async def _wake_one(
     fields = due_fields(book.get(slug), stale, now)
     if not fields or not line:
         return False
+    # A held Bot starts no turn, so its thread is not loaded for one, as for a
+    # check-in: a thread the person closed stays closed for the whole pause.
+    await crew_pause.ensure_loaded()
+    if crew_pause.holds_turn(slot_key):
+        return False
     if await goal_reminder._load_thread(state, slot_key):
         return False
     slot = state.get_slot(slot_key)
@@ -342,6 +347,7 @@ async def _wake_one(
             slot,
             with_language(wake_prompt(line), language, in_thread=True),
             human_seen=False,
+            sound_automation=True,
         )
     if started is False:
         # Put the saved row back; if that fails too, this period goes unwoken,

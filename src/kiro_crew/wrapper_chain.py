@@ -1,8 +1,10 @@
 """The provider/client/handle wrappers nested under a provider, in walk order.
 
 One walk for every reader that needs the state a session keeps at the bottom of
-its wrapper stack: the usage rows' resolved model and agent
-(``dashboard/handlers/usage.py``) and the engine-fallback tracker
+its wrapper stack, among them the usage rows' resolved model
+(``dashboard/handlers/usage.py``), the agent a session was started with
+(:func:`effective_agent`, read by the usage rows and by a channel turn's spec
+hooks in ``messaging/driver.py``) and the engine-fallback tracker
 (``acp/engine_fallback.py:tracker_of``). Pure: it imports nothing from the rest
 of Kiro Crew, so the ACP layer and the dashboard can both depend on it.
 """
@@ -68,3 +70,15 @@ def wrapper_chain(source: object) -> list[object]:
             if inner is not None and not isinstance(inner, (str, bytes, int)):
                 pending.append(inner)
     return chain
+
+
+def effective_agent(source: object) -> str:
+    """The first non-empty ``_agent`` along :func:`wrapper_chain`, or ``""``.
+
+    The agent the session at the bottom of *source*'s stack was started with.
+    """
+    for node in wrapper_chain(source):
+        agent = getattr(node, "_agent", "")
+        if isinstance(agent, str) and agent:
+            return agent
+    return ""

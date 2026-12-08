@@ -16,13 +16,16 @@ itself, so Crew refuses either as a mid-session configuration change. A
 signed-in 1.4.4 turn showed that file reads run without a permission request in
 the default flow, so the adapter does not claim a zero-tool contract. Any other
 call that completes without one stops the harness (``AcpClient._tripwire_pi_gate``,
-armed at spawn); the read-only built-ins are listed in ``HARNESS_UNASKED_TOOL_IDS``.
+armed at spawn); the read-only built-ins are listed in ``HARNESS_UNASKED_TOOL_IDS``,
+and the step that writes an allowed new file under an id of its own is carried from
+its ask by ``acp.antigravity_new_file_ask``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import os
+import platform
 import shutil
 import threading
 from collections.abc import Mapping
@@ -45,6 +48,7 @@ __all__ = [
     "AntigravityLaunch",
     "AntigravityResolution",
     "antigravity_cached_resolution",
+    "antigravity_install_hint",
     "antigravity_not_found_message",
     "forget_antigravity_resolution",
     "probe_antigravity_runtime",
@@ -78,6 +82,32 @@ ANTIGRAVITY_INSTALL_HINT = (
     "PLATFORM is darwin-arm64, darwin-x86_64, linux-x86_64, linux-arm64, windows-x86_64 "
     "or windows-arm64), or set ANTIGRAVITY_ACP_BIN to its agy_acp_server executable."
 )
+
+# ``platform.system()`` -> (release directory, archive OS), and ``platform.machine()``
+# -> archive architecture, for the archives Google publishes.
+_ARCHIVE_OS = {
+    "darwin": ("macos", "darwin"),
+    "linux": ("linux", "linux"),
+    "windows": ("windows", "windows"),
+}
+_ARCHIVE_ARCH = {"x86_64": "x86_64", "amd64": "x86_64", "arm64": "arm64", "aarch64": "arm64"}
+
+
+def antigravity_install_hint(system: str | None = None, machine: str | None = None) -> str:
+    """The install steps for this host's archive; the generic hint on a host none matches."""
+    os_names = _ARCHIVE_OS.get((system or platform.system()).lower())
+    arch = _ARCHIVE_ARCH.get((machine or platform.machine()).lower())
+    if os_names is None or arch is None:
+        return ANTIGRAVITY_INSTALL_HINT
+    release_dir, archive_os = os_names
+    return (
+        f"Download https://dl.google.com/agy-extensions/releases/{release_dir}/"
+        f"agy-acp-server-{ANTIGRAVITY_VERIFIED_VERSION}-{archive_os}-{arch}.zip and unpack "
+        f"{ANTIGRAVITY_ACP_BIN} and {ANTIGRAVITY_HARNESS_BIN} into one directory on PATH, "
+        "or set ANTIGRAVITY_ACP_BIN to its agy_acp_server executable. Kiro Crew verifies "
+        f"Google Antigravity ACP {ANTIGRAVITY_VERIFIED_VERSION} only and refuses other "
+        "versions until they are verified."
+    )
 
 
 @dataclass(frozen=True)
@@ -236,9 +266,13 @@ class AntigravityLaunch(ProcessAdapter):
         # before every call. Arm the completed-unasked tripwire
         # (``AcpClient._tripwire_pi_gate``): a call that completes with no permission
         # request ends the session, unless it is one of the read-only built-ins
-        # Antigravity runs unasked by design (its ``HARNESS_UNASKED_TOOL_IDS`` row).
-        # Fail-closed: any other unasked completion, a tool whose name was never
-        # recorded included, stops the harness after that call ran.
+        # Antigravity runs unasked by design (its ``HARNESS_UNASKED_TOOL_IDS`` row),
+        # or the one step an allowed new-file ask vouches for
+        # (``acp.antigravity_new_file_ask``). Fail-closed: any other unasked
+        # completion, a tool whose name was never recorded included, stops the
+        # harness after that call ran. Also, a call Crew allowed may still complete
+        # once after Antigravity reported it ``failed``, as it does for every open
+        # call after a step error.
         session._unasked_shell_tripwire = True
         return SpawnPlan(
             argv=[resolution.server],

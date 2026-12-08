@@ -30,6 +30,8 @@ const { api } = vi.hoisted(() => ({ api: {
   themes: vi.fn(), themeDetail: vi.fn(), themeBoot: vi.fn(),
   // The header's embedded-count line: no provider, so it stays hidden.
   vectorEmbeddingStatus: vi.fn(), vectorStats: vi.fn(),
+  memoryCopyJobs: vi.fn(),
+  memoryCopyJobsOutgoing: vi.fn(),
 } }))
 vi.mock('../api/client', () => ({ api }))
 vi.mock('../pages/overview/EmbeddingModelCard', () => ({ default: () => <div data-testid="global-embedding-card" /> }))
@@ -78,6 +80,8 @@ beforeEach(() => {
   api.memoryStores.mockResolvedValue({ stores, active: 'default' })
   api.vectorEmbeddingStatus.mockResolvedValue({ provider: 'none' })
   api.vectorStats.mockResolvedValue({})
+  api.memoryCopyJobs.mockResolvedValue({ jobs: [] })
+  api.memoryCopyJobsOutgoing.mockResolvedValue({ store: '', targets: [] })
   api.memberMemoryPage.mockImplementation(async (store: string, table: string, offset: number) => ({ entries: offset ? [] : store === 'default' ? table === 'semantic' ? [
     { key: 'global.selected', value_json: 'Selected source knowledge' },
     { key: 'global.unselected', value_json: 'Unselected source knowledge' },
@@ -208,15 +212,15 @@ describe('private member memory lifecycle', () => {
   })
 
   it.each([
-    ['a bot-owned store', 2, ''],
-    ['Global memory', 0, '_legacy'],
-    ['a named store with no owner', 1, '_legacy'],
-  ] as const)('asks for the Profile and Recovery hints that fit %s', async (_case, row, suffix) => {
+    ['a bot-owned store', 2],
+    ['Global memory', 0],
+    ['a named store with no owner', 1],
+  ] as const)('opens Profile and Recovery straight onto their cards for %s', async (_case, row) => {
     renderWithProviders(<MemberMemoryPanel store={stores[row].name} summary={stores[row]} />)
     pressMouse(await screen.findByRole('tab', { name: i18nT('memoryV2.tab_profile') }), { button: 0, ctrlKey: false })
-    expect(await screen.findByText(i18nT(`memoryV2.profile_hint${suffix}`))).toBeVisible()
+    expect(await screen.findByDisplayValue(`Preferences for ${stores[row].name}`)).toBeVisible()
     pressMouse(screen.getByRole('tab', { name: i18nT('memoryV2.tab_recovery') }), { button: 0, ctrlKey: false })
-    expect(await screen.findByText(i18nT(`memoryV2.recovery_hint${suffix}`))).toBeVisible()
+    expect(await screen.findByRole('button', { name: /Back up now/i })).toBeVisible()
   })
 
   it('names a named store with no owner by its declared name and offers no copy action', async () => {
@@ -663,7 +667,7 @@ describe('private member memory lifecycle', () => {
     expect(api.memorySeed).not.toHaveBeenCalled()
     await openCopy()
     const dialog = screen.getByRole('dialog', { name: /^Copy memories to/ })
-    await waitFor(() => expect(within(dialog).getByText('Copy selected memories here without changing existing or source memories. Each copy records its origin.')).toBeVisible())
+    await waitFor(() => expect(within(dialog).getByText('Copies are added here. The source and existing memories do not change.')).toBeVisible())
     expect(within(dialog).getByText('Search memory', { exact: true })).toBeVisible()
     expect(within(dialog).getByRole('textbox', { name: 'Search memory' })).toBeVisible()
     fireEvent.click(await within(dialog).findByRole('checkbox', { name: 'Selected source knowledge' }))

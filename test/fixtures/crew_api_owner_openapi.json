@@ -141,6 +141,66 @@
           "404": {"$ref": "#/components/responses/Error"},
           "503": {"$ref": "#/components/responses/Error"}
         }
+      },
+      "patch": {
+        "operationId": "patch_v1_crew_owner_grants_grant_id",
+        "summary": "Pause a grant or remove some of its Bots",
+        "x-crew-tier": "owner",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "grant_id", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/UpdateGrantRequest"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "The grant as it is now",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/Grant"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "422": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/grants/{grant_id}/resume": {
+      "post": {
+        "operationId": "post_v1_crew_owner_grants_grant_id_resume",
+        "summary": "Resume a paused grant",
+        "x-crew-tier": "owner",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "grant_id", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The grant as it is now",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/Grant"}}
+            }
+          },
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
       }
     },
     "/v1/crew/owner/grant-requests/{request_id}/decision": {
@@ -347,6 +407,8 @@
             "enum": ["read", "read_write", "none", null],
             "description": "Only when approved; the memory setting given with bots:chat, null without it"
           },
+          "sample_titles": {"type": "array", "maxItems": 3, "items": {"type": "string"}, "description": "Only on a pending request that asks for chats:list; up to three titles of the newest chats the scope would list, redacted and cut as the app would get them"},
+          "granted_chat_titles": {"type": ["boolean", "null"], "description": "Only when approved; whether chat rows carry titles, null when chats:list was not given"},
           "granted_bots": {"type": "array", "items": {"type": "string"}, "description": "Only when approved; the Bot names the owner gave, which may be none. They become the grant's bots with mode selected. Names follow kiro_crew.members.is_dispatchable_member_name and MEMBER_NAME_MAX_CHARS, with no duplicates. MAX_REQUESTED_BOTS is the chosen bound for one request and one decision, set equal to crew_teams.TEAM_MEMBERS_MAX (500), the largest Bot list the product keeps elsewhere. The decision body must fit 4 KiB (_BODY_MAX); a bots list that does not fit gives 400 invalid_request, and the owner gives a shorter list. The decision checks expiry, pending status and the requested subset before reading the roster. The grants list returns the owner's recorded selection; no route enforces it yet."},
           "grant_id": {"type": ["string", "null"], "pattern": "^grt_", "description": "Set once the app redeemed its code"}
         }
@@ -402,7 +464,18 @@
             "enum": ["read", "read_write", "none", null],
             "description": "The memory setting of its conversations with a Bot; null without bots:chat"
           },
-          "status": {"const": "active", "description": "A revoked grant is not listed"},
+          "chat_titles": {"type": ["boolean", "null"], "description": "Whether this grant's chat rows carry titles; null without chats:list"},
+          "status": {"enum": ["active", "paused"], "description": "A revoked grant is not listed"},
+          "pause": {
+            "type": ["object", "null"],
+            "description": "Null unless the owner paused the grant",
+            "required": ["by", "at"],
+            "additionalProperties": false,
+            "properties": {
+              "by": {"const": "user"},
+              "at": {"type": "integer"}
+            }
+          },
           "created_at": {"type": "integer"},
           "expires_at": {"type": "integer", "description": "The latest the grant can last; it ends earlier when its refresh token runs out unused"}
         }
@@ -416,6 +489,21 @@
           "first_id": {"type": ["string", "null"]},
           "last_id": {"type": ["string", "null"]},
           "has_more": {"type": "boolean"}
+        }
+      },
+      "UpdateGrantRequest": {
+        "type": "object",
+        "minProperties": 1,
+        "additionalProperties": false,
+        "description": "Only status and bots are served; quota, wake_limits, monitor and notify_per_hour answer 422",
+        "properties": {
+          "status": {"const": "paused"},
+          "bots": {
+            "type": "object",
+            "required": ["ids"],
+            "additionalProperties": false,
+            "properties": {"ids": {"type": "array", "items": {"type": "string"}}}
+          }
         }
       },
       "GrantRequestDecision": {
@@ -433,6 +521,7 @@
             "enum": ["read", "read_write", "none"],
             "description": "Only with approve: the memory setting of a grant that is given bots:chat. Left out: read."
           },
+          "chat_titles": {"type": "boolean", "description": "Only with approve: whether a grant that is given chats:list lists titles. Left out: true. A value that is not a boolean, null included, is 400 invalid_request."},
           "bots": {
             "type": "array",
             "items": {"type": "string"},

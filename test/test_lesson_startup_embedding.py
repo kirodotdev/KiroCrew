@@ -1060,7 +1060,8 @@ class TestTheKeywordHalfIsScaledToTheMedianRow:
         finally:
             memory.close()
 
-    @pytest.mark.parametrize("median_words", [8, 50])
+    # 20, not more: the 3x rows stay under the lesson length cap (MAX_SHORT_STRING).
+    @pytest.mark.parametrize("median_words", [8, 20])
     def test_one_rare_word_in_a_median_length_row_is_worth_the_same_in_any_store(
         self, tmp_path, median_words: int
     ) -> None:

@@ -335,6 +335,7 @@ async def _slot_harness_managed_backend(state: DashboardState, slot: Any) -> str
             getattr(agent_cfg, "acp_backend", ""),
             backend_override=pick,
             crew_backend=crewmate_backend_pin(cfg, key) if pick is None else None,
+            required_pick=None,
         )
     except Exception:
         logger.debug("autocompact: could not resolve slot %s's backend", key, exc_info=True)

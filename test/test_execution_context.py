@@ -1,5 +1,6 @@
 """Canonical execution routing is independent of labels and parent lifetime."""
 
+import asyncio
 import logging
 from dataclasses import FrozenInstanceError, replace
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ import pytest
 
 from kiro_crew import execution_context as execution
 from kiro_crew.config.sections import KiroCrewAgentConfig, MemoryStoreConfig
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.vector_memory import create_member_database
 
@@ -409,7 +411,7 @@ async def test_workflow_carrier_survives_closed_parent_and_uses_single_record(me
     from kiro_crew.workflow_memory import WorkflowScope
 
     parent = execution.resolve_member_execution(members, "alice")
-    execution.bind_session_execution("dashboard_workflow", parent)
+    await asyncio.to_thread(execution.bind_session_execution, "dashboard_workflow", parent)
     context = SimpleNamespace(_session_memory_modes={})
     scope = await WorkflowScope.admit("wf_test", context, "dashboard_workflow")
     members.agents.clear()
@@ -1158,6 +1160,7 @@ def test_each_attribution_step_refuses_with_its_own_type(members, damage, refusa
 def _write_crons(path, records):
     import json
 
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"version": 2, "jobs": records}, indent=2), encoding="utf-8")
 
 
@@ -1196,11 +1199,11 @@ def test_pre_identity_member_schedules_are_captured_once(members, tmp_path, capl
         _insider_record("ordinary", "", store=""),
     ]
     records = [_insider_record("legacy", "alice", agent_id=agent_id), *untouched]
-    _write_crons(store_dir / "crons.json", json.loads(json.dumps(records)))
+    _write_crons(store_dir / _CRONS_FILE, json.loads(json.dumps(records)))
 
     assert migrate_legacy_member_schedules(store_dir) == ["legacy"]
 
-    saved = json.loads((store_dir / "crons.json").read_text(encoding="utf-8"))["jobs"]
+    saved = json.loads((store_dir / _CRONS_FILE).read_text(encoding="utf-8"))["jobs"]
     alice = execution.resolve_member_execution(members, "alice")
     expected = replace(alice, template_id=agent_id) if agent_id else alice
     assert saved[0]["execution_context"] == expected.to_record()
@@ -1215,18 +1218,19 @@ def test_pre_identity_member_schedules_are_captured_once(members, tmp_path, capl
     state = SimpleNamespace(crons=SimpleNamespace(_jobs=[job]))
     assert _cron_execution_from_registry(state, "cron:legacy") == (True, expected)
 
-    before = (store_dir / "crons.json").read_bytes()
+    before = (store_dir / _CRONS_FILE).read_bytes()
     assert migrate_legacy_member_schedules(store_dir) == []
-    assert (store_dir / "crons.json").read_bytes() == before
+    assert (store_dir / _CRONS_FILE).read_bytes() == before
 
 
 def test_the_schedule_capture_never_raises(members, tmp_path):
     from kiro_crew.cron_service.identity import migrate_legacy_member_schedules
 
     assert migrate_legacy_member_schedules(tmp_path / "absent") == []
-    (tmp_path / "crons.json").write_text("{", encoding="utf-8")
+    (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / _CRONS_FILE).write_text("{", encoding="utf-8")
     assert migrate_legacy_member_schedules(tmp_path) == []
-    assert (tmp_path / "crons.json").read_text(encoding="utf-8") == "{"
+    assert (tmp_path / _CRONS_FILE).read_text(encoding="utf-8") == "{"
 
 
 def _insider_cron_session(job_id, agent, store="member-alice", **extra):
@@ -1254,7 +1258,7 @@ def _dispatch_bind(store_dir, job_id="legacy"):
     from kiro_crew.cron_service.identity import build_cron_session_context
     from kiro_crew.cron_service.store import _job_from_record
 
-    records = json.loads((store_dir / "crons.json").read_text(encoding="utf-8"))["jobs"]
+    records = json.loads((store_dir / _CRONS_FILE).read_text(encoding="utf-8"))["jobs"]
     job = _job_from_record(next(record for record in records if record["id"] == job_id))
     key, _ = build_cron_session_context(job)
     cron_execution = execution.execution_from_record({"execution_context": job.execution_context})
@@ -1277,7 +1281,7 @@ def test_without_the_reconciliation_the_first_fire_is_refused(members, tmp_path,
     store_dir = tmp_path / "cron-store"
     store_dir.mkdir()
     _write_crons(
-        store_dir / "crons.json", [_insider_record("legacy", "alice", agent_id="named-template")]
+        store_dir / _CRONS_FILE, [_insider_record("legacy", "alice", agent_id="named-template")]
     )
     _insider_cron_session("legacy", legacy_agent)
     with pytest.MonkeyPatch.context() as untreated:
@@ -1297,7 +1301,7 @@ def test_a_captured_schedule_naming_an_agent_still_binds_its_old_session(
     store_dir = tmp_path / "cron-store"
     store_dir.mkdir()
     _write_crons(
-        store_dir / "crons.json", [_insider_record("legacy", "alice", agent_id="named-template")]
+        store_dir / _CRONS_FILE, [_insider_record("legacy", "alice", agent_id="named-template")]
     )
     key = _insider_cron_session("legacy", legacy_agent)
     assert migrate_legacy_member_schedules(store_dir) == ["legacy"]
@@ -1325,7 +1329,8 @@ def test_session_write_failure_leaves_the_schedule_uncaptured_for_retry(
     from kiro_crew.cron_service.identity import migrate_legacy_member_schedules
     from kiro_crew.history import ConversationLog
 
-    path = tmp_path / "crons.json"
+    path = tmp_path / _CRONS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
     legacy = _insider_record("legacy", "alice", agent_id="named-template")
     _write_crons(path, [legacy, _insider_record("never-fired", "alice")])
     key = _insider_cron_session("legacy", "alice")
@@ -1360,7 +1365,8 @@ def test_session_read_failure_leaves_the_schedule_uncaptured_for_retry(members, 
     from kiro_crew.cron_service.identity import migrate_legacy_member_schedules
     from kiro_crew.history import ConversationLog
 
-    path = tmp_path / "crons.json"
+    path = tmp_path / _CRONS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
     legacy = _insider_record("legacy", "alice", agent_id="named-template")
     _write_crons(path, [legacy])
     key = _insider_cron_session("legacy", "alice")
@@ -1384,7 +1390,8 @@ def test_schedule_write_failure_retries_an_already_reconciled_session(members, t
     from kiro_crew.cron_service.identity import migrate_legacy_member_schedules
     from kiro_crew.history import ConversationLog
 
-    path = tmp_path / "crons.json"
+    path = tmp_path / _CRONS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
     _write_crons(path, [_insider_record("legacy", "alice", agent_id="named-template")])
     before = path.read_bytes()
     key = _insider_cron_session("legacy", "alice")
@@ -1410,7 +1417,7 @@ def test_a_session_already_backfilled_is_rebound_to_the_named_agent(members, tmp
     store_dir = tmp_path / "cron-store"
     store_dir.mkdir()
     _write_crons(
-        store_dir / "crons.json", [_insider_record("legacy", "alice", agent_id="named-template")]
+        store_dir / _CRONS_FILE, [_insider_record("legacy", "alice", agent_id="named-template")]
     )
     key = _insider_cron_session("legacy", "alice")
     alice = execution.resolve_member_execution(members, "alice")
@@ -1430,7 +1437,7 @@ def test_a_schedule_naming_no_agent_leaves_its_session_to_the_backfill(members, 
 
     store_dir = tmp_path / "cron-store"
     store_dir.mkdir()
-    _write_crons(store_dir / "crons.json", [_insider_record("legacy", "alice")])
+    _write_crons(store_dir / _CRONS_FILE, [_insider_record("legacy", "alice")])
     key = _insider_cron_session("legacy", "alice")
     assert migrate_legacy_member_schedules(store_dir) == ["legacy"]
     alice = execution.resolve_member_execution(members, "alice")
@@ -1457,7 +1464,7 @@ def test_a_session_the_capture_cannot_vouch_for_is_left_as_it_is(members, tmp_pa
     store_dir = tmp_path / "cron-store"
     store_dir.mkdir()
     _write_crons(
-        store_dir / "crons.json", [_insider_record("legacy", "alice", agent_id="named-template")]
+        store_dir / _CRONS_FILE, [_insider_record("legacy", "alice", agent_id="named-template")]
     )
     key = _insider_cron_session("legacy", **record)
     before = ConversationLog().get_metadata_status(key)[0]
@@ -1478,7 +1485,7 @@ def test_a_session_bound_to_another_execution_is_not_rebound(members, tmp_path, 
     store_dir = tmp_path / "cron-store"
     store_dir.mkdir()
     _write_crons(
-        store_dir / "crons.json", [_insider_record("legacy", "alice", agent_id="named-template")]
+        store_dir / _CRONS_FILE, [_insider_record("legacy", "alice", agent_id="named-template")]
     )
     bob = execution.resolve_member_execution(members, "bob")
     execution.bind_session_execution("cron:legacy", bob)
@@ -1496,7 +1503,7 @@ def test_only_the_stable_single_agent_key_is_reconciled(members, tmp_path):
     store_dir = tmp_path / "cron-store"
     store_dir.mkdir()
     _write_crons(
-        store_dir / "crons.json",
+        store_dir / _CRONS_FILE,
         [
             _insider_record("ephemeral", "alice", agent_id="named", persistent_session=False),
             _insider_record("sequence", "alice", agent_sequence=["one", "two"]),

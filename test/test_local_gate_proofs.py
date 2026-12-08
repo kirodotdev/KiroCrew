@@ -27,6 +27,8 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT = _REPO_ROOT / "scripts" / "local-gate.py"
 _CMD = ["/venv/bin/python", "-m", "pytest", "-q", "--", "test/test_a.py"]
@@ -42,9 +44,7 @@ def gate():
     return module
 
 
-# ---------------------------------------------------------------------------
 # Proofs: what counts as a proof
-# ---------------------------------------------------------------------------
 
 
 _ENV = {"I18N_BASE_REF": "base-a", "PYTEST_XDIST_AUTO_NUM_WORKERS": "2", "PATH": "/bin"}
@@ -204,9 +204,7 @@ def test_forget_drops_the_pass_and_tolerates_a_missing_one(gate, pinned, tmp_pat
     store.forget(_CMD, _REPO_ROOT)
 
 
-# ---------------------------------------------------------------------------
 # main(): the run loop
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture
@@ -343,9 +341,7 @@ def test_a_proof_that_cannot_be_written_does_not_fail_the_gate(gate, rig, monkey
     assert rig.runs == 2
 
 
-# ---------------------------------------------------------------------------
 # tree_id(): against real git
-# ---------------------------------------------------------------------------
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -357,6 +353,7 @@ def _git(repo: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         errors="replace",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout
 
 
@@ -432,9 +429,7 @@ def test_tree_id_is_none_outside_a_repository(gate, monkeypatch, tmp_path) -> No
     assert gate.tree_id() is None
 
 
-# ---------------------------------------------------------------------------
 # End to end: real git, a real child process, the real proof directory
-# ---------------------------------------------------------------------------
 
 
 def test_a_second_run_over_an_unchanged_repository_starts_the_process_once(
@@ -463,9 +458,7 @@ def test_a_second_run_over_an_unchanged_repository_starts_the_process_once(
     assert marker.read_text(encoding="utf-8") == "xxx"
 
 
-# ---------------------------------------------------------------------------
 # Identity: the whole command environment, and the tools behind the argv
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture

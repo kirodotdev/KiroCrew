@@ -478,7 +478,10 @@ def _merge_file_lesson(item: NewItem, repo_scope: str | None, store: str) -> Wri
             repo_scope=repo_scope,
             applies="on_topic" if item.kind == "finding" else "always",
             written_by=written_by_of_meta(item.meta),
-        )
+        ),
+        # A new item met the cap in the provider content screen before ``put``;
+        # a move or restore copies a lesson already stored, as the index branch does.
+        new_lesson=False,
     )
     return WriteResult(outcome if outcome in ("inserted", "unchanged") else "refused")
 
@@ -754,6 +757,21 @@ class BuiltinMemoryProvider(BlockingProvider):
         text = item.text.strip()
         if not vm._EPISODIC_TEXT_MIN <= len(text) <= vm._EPISODIC_TEXT_MAX:
             return WriteResult("refused", reason="episode_length")
+        # The store's injection screen answers REFUSED too; checked here with the same
+        # predicate so it is reported as a refusal, never as a duplicate.
+        if vm._contains_injection(text):
+            from kiro_crew.vector_memory_runtime.write_outcomes import SemanticRejectCode
+
+            # The same audited reject event the store's own screen logs.
+            vectors._log_event(
+                SemanticRejectCode.INJECTION.value,
+                "episodic",
+                "",
+                None,
+                vm._injection_audit_snippet(text),
+                "owner",
+            )
+            return WriteResult("refused", reason="blocked_content")
         # Merge-only, as an import is: a full store refuses the episode instead of
         # retiring one of Crew's own.
         outcome = vectors.write_episodic_outcome(

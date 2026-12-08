@@ -1219,9 +1219,6 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         ("forward:operation", "forward:source"),
         ("resolve_agent_model", "unknown"),
     ],
-    # The spawn tools' roster reads each user-level spec to mark one that mounts
-    # nothing; a denial belongs to the sub-agent surface that lists the names.
-    "kiro_crew/mcp_tools/spawn_parts/schemas.py": [("spawn_roster", "subagent")],
     # The spawn gate walks every spec for the PARENT agent's
     # ``toolsSettings.subagent.availableAgents`` allowlist, and keeps a file the
     # reader refuses as unreadable (refuse) rather than as "no spec"; a denial
@@ -1246,6 +1243,9 @@ _EXPECTED_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # A manifest's `commands[].agent` is checked against the names its own source
     # specs declare; those live in the app root, which the app can rewrite.
     "kiro_crew/apps/manifest_containment.py": [("app_manifest_agent_names", "unknown")],
+    # A required run's spec check (step 3) reads the app's materialized agent; an
+    # unreadable or linked file reads as not bounded, so the run refuses.
+    "kiro_crew/required_harness.py": [("required_harness", "required_harness")],
     # The hook fingerprint a folder's project-hooks "on" is bound to.
     "kiro_crew/project_hooks_consent.py": [("project_hooks_fingerprint", "unknown")],
 }
@@ -1404,6 +1404,9 @@ _EXPECTED_PARSED_SPECS_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # The guide's diagnose probe lists the models agent specs pin; a refused spec
     # pins nothing usable, so the folding snapshot is the right reader.
     "kiro_crew/diagnose_probes.py": [("diagnose", "dashboard")],
+    # The spawn tools' roster marks a user-level spec that mounts nothing. Every
+    # tools/list builds it, so it reads the snapshot and a warm build parses nothing.
+    "kiro_crew/mcp_tools/spawn_parts/schemas.py": [("spawn_roster", "subagent")],
     # Export/import warn about crew rows whose template this machine lacks.
     "kiro_crew/portability_templates.py": [("portability", "dashboard")],
 }
@@ -1414,11 +1417,11 @@ _EXPECTED_PARSED_SPECS_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
 # adding it here so its callers keep the two vocabularies separate too.
 # The declared-name scan serves the two surfaces that resolve an agent id
 # through it when they find no ``<agent_id>.json``: the KAS projection that
-# starts the session, and the tool-policy read that session's managed MCP
+# starts the session (through ``declared_spec_entry``, below, which also hands
+# back the file it took), and the tool-policy read that session's managed MCP
 # servers make. It reads specs it did not name in a user-writable directory, so
 # every caller names the surface whose resolution the denial belongs to.
 _EXPECTED_DECLARED_NAME_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
-    "kiro_crew/acp/kas_agents.py": [("kas_agent_projection", "unknown")],
     "kiro_crew/dashboard/handlers/sessions_parts/tool_policy.py": [
         ("session_tool_policy", "dashboard")
     ],
@@ -1442,9 +1445,6 @@ _EXPECTED_STRICT_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     "kiro_crew/acp/kas_agents.py": [("kas_agent_projection", "unknown")],
     # The one-time list of agent files that keep KAS's own mcp.json behaviour.
     "kiro_crew/acp/kas_mcp_json_legacy.py": [("kas_mcp_json_legacy", "unknown")],
-    # The KAS session-start line that names the file holding a shell deny on
-    # every command re-reads that file before it names it.
-    "kiro_crew/acp/kas_shell_refused.py": [("kas_shell_refused_notice", "unknown")],
     # The KAS session-start notice reads each agent the backend may skip.
     "kiro_crew/acp/kas_subagent_targets.py": [("kas_subagent_notice", "unknown")],
     "kiro_crew/acp/managed_agent_shadow.py": [("managed_agent_shadow", "unknown")],
@@ -1525,6 +1525,7 @@ _EXPECTED_LINKED_TEMPLATE_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     "kiro_crew/workflow_memory.py": [("inherited_step_agent", "unknown")],
 }
 _EXPECTED_DECLARED_ENTRY_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
+    "kiro_crew/acp/kas_agents.py": [("kas_agent_projection", "unknown")],
     "kiro_crew/agent_discovery_parts/spec_reads.py": [("forward:operation", "forward:source")],
 }
 

@@ -110,17 +110,15 @@ describe('side panel mount decision', () => {
     const tabs = readSource(join(__dirname, '..', 'pages', 'chat', 'DocumentPanelTabs.tsx'))
     expect(tabs).toContain('const docActive = active && !current')
     const panel = readSource(join(__dirname, '..', 'components', 'ArtifactPanel.tsx'))
-    // The guard, and the flag in the effect's deps so a switch re-binds it. The
-    // prop is aliased to `visible` there because a local `active` in that file
-    // already names the fullscreen icon.
-    expect(panel).toContain('active: visible = true')
-    // The same guard also stands down while a remote Crew fills the window: the
+    // The flag arms the panel's Escape layer, so a switch re-binds it. The prop
+    // is aliased to `visible` there because a local `active` in that file
+    // already names the fullscreen icon. The Escape stack (useEscapeLayer)
+    // also stands the layer down while a remote Crew fills the window: the
     // whole local dashboard, this panel included, is then off screen.
-    expect(panel).toContain('if (!visible || crewHidden) return')
-    // Close and exit-fullscreen go through the comment-draft guard, so those
-    // guarded callbacks are the deps rather than `onClose` itself. `confirmOpen`
-    // re-binds it so Escape stands down while the discard prompt is open.
-    expect(panel).toContain('}, [visible, fullscreen, exitFullscreen, requestClose, active, crewHidden, confirmOpen])')
+    expect(panel).toContain('active: visible = true')
+    expect(panel).toContain('useEscapeLayer(visible, e => {')
+    // Escape stands down while the discard prompt is open.
+    expect(panel).toContain("if (confirmOpen) return 'yield'")
   })
 
   it('mounts a live app tab in every combination — the invariant, stated exhaustively', () => {

@@ -3,8 +3,8 @@
 A turn's context is built first and its prompt is written later: the turn's
 gates, its hooks and its picture encoding run in between. The block says which
 of the session's MCP servers are still starting, and a server that connects in
-that time would still be named: the model would tell the person the tool is
-still starting and wait for a server it can already use.
+that time would still be named: the model would spend a ``mcp_server_wait``
+call on a server it can already use.
 
 So the block is read again here, by both transports, right after the prompt's
 blocks are built and before they are written. The session's report holds the
@@ -17,10 +17,12 @@ it named has connected.
 Only the prompt that carries the block is changed. One without it (a command, a
 side question, a prompt built before a newer block) goes out as it is.
 
-shortcut: true when the prompt is written, not when the model reads it. A server
-that connects while the model is producing its reply is still named as starting,
-and the model's wait for it then answers at once. Closing that needs a change to
-what the block tells the model to say before it waits.
+True when the block is read here, not when the prompt leaves and not when the
+model reads it. The read is the last awaited step of building the request: the
+request is encoded and waits for the runtime's write lock after it, and the
+model produces its reply later still. A server that connects in that time is
+still named as starting; the block's instruction has the model wait before it
+says anything, and that wait then answers at once.
 """
 
 from __future__ import annotations

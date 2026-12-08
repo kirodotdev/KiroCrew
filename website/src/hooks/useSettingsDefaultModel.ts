@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { AgentResolvedModel } from '../api/client/agents'
+import type { ChatSlot } from '../types'
 import { modelWithoutEffort } from './useInteractiveModels'
 
 /**
@@ -18,18 +19,23 @@ import { modelWithoutEffort } from './useInteractiveModels'
  * its own model: a pin equal to the Settings default does not move when the
  * default does, so it is no default. `failed` is set when a read errored with
  * no answer on hand, for the host's notice.
+ *
+ * `agentKind` is the namespace the slot was stamped in (its `agent_kind`), so a
+ * template chat named like a Bot reads the template's model, as its turn runs.
  */
 export function useSettingsDefaultModel(
   agentName: string,
   stripEffort: boolean,
+  agentKind: ChatSlot['agent_kind'] = '',
 ): { settingsDefault: string | null; agentPinned: boolean; agentModel?: string; failed: boolean } {
   const configQ = useQuery({
     queryKey: ['kirocrewConfig'],
     queryFn: () => api.kirocrewConfig(),
   })
+  const kind = (agentName && agentKind) || ''
   const resolvedQ = useQuery<Pick<AgentResolvedModel, 'model' | 'pinned' | 'agent_model'>>({
-    queryKey: ['agent-resolved-model', agentName],
-    queryFn: () => api.agentResolvedModel(agentName),
+    queryKey: ['agent-resolved-model', agentName, kind],
+    queryFn: () => api.agentResolvedModel(agentName, undefined, kind),
     enabled: !!agentName,
   })
   const failed = (

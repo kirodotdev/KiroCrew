@@ -26,7 +26,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
-from kiro_crew import _facade_mirror, model_registry
+from kiro_crew import _facade_mirror, model_registry, sandbox_launch_mark
 from kiro_crew.config.loader import config_dir
 from kiro_crew.cron_service.identity import agent_sequence_dispatches  # noqa: F401 -- re-exported
 from kiro_crew.cron_service.identity import cron_session_key_is_stable
@@ -50,6 +50,7 @@ from kiro_crew.mcp_core_parts.identity import (
 )
 from kiro_crew.mcp_cron_chat_folder import (
     move_job_tab,
+    note_removed_jobs,
     resolve_chat_folder,
     write_holding_chat_folder,
 )
@@ -238,7 +239,7 @@ def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
             # channel -- a model emitting one as a JSON number -- must fall
             # through to schema validation, not raise ``AttributeError`` from a
             # pre-validation ``.strip()`` below.)
-            caller_channel = _caller_channel_id() or os.environ.get("KIROCREW_CHANNEL_ID") or None
+            caller_channel = _session_channel_id() or None
             resolved_channel = (channel_arg or "").strip() or None
             if caller_channel and resolved_channel == caller_channel:
                 thread = _caller_thread_id()
@@ -251,6 +252,9 @@ def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
             response.get("refused")
             and current_caller() is None
             and infer_use_case(session_key) == "cli"
+            # Inside the sandbox the store is read-only (``sandbox_leaves``), so
+            # there is no local path to fall back to: report the refused dial.
+            and not sandbox_launch_mark.launched_in_sandbox()
         ):
             # No gateway is listening (nothing was executed) and the identity is
             # POSITIVELY the attended CLI's own -- ``kirocrew chat`` presents the
@@ -305,10 +309,23 @@ def _caller_channel_id() -> str:
     delivery channel to nothing. The caller block carries ``channelId`` alongside
     the session key -- same envelope, same trust, already stripped-and-reinjected
     by gatewayd -- so it is the source that stays correct when pooled. The env var
-    remains the fallback for a non-gateway launch.
+    fallback for a non-gateway launch lives in :func:`_session_channel_id`.
     """
     ctx = current_caller()
     return ctx.channel_id if ctx is not None else ""
+
+
+def _session_channel_id() -> str:
+    """The calling session's channel: the caller block's when the gateway sent one, else the env.
+
+    Only gatewayd injects a caller block, so a call that carries one reached a backend
+    that may be shared, whose ``KIROCREW_CHANNEL_ID`` (inherited from gatewayd's own
+    environment) names no caller. A block with no channel therefore means no channel.
+    """
+    ctx = current_caller()
+    if ctx is not None:
+        return ctx.channel_id
+    return os.environ.get("KIROCREW_CHANNEL_ID") or ""
 
 
 def _default_cron_channel() -> str | None:
@@ -317,7 +334,7 @@ def _default_cron_channel() -> str | None:
     ``channel`` holds a Slack channel id, and another transport's id (``wecom:<userid>``)
     can never pass that field's check. A job without a channel is routed by its origin.
     """
-    channel = _caller_channel_id() or os.environ.get("KIROCREW_CHANNEL_ID") or ""
+    channel = _session_channel_id()
     if len(channel) <= CHANNEL_MAX_LEN and CHANNEL_ID_RE.fullmatch(channel):
         return channel
     return None
@@ -465,11 +482,11 @@ def _unidentified_caller_refusal(tool_name: str) -> str:
     Two of those are fail-open, which made the ownership gate dead code for every
     caller arriving through the gateway -- the case the gate exists for.
 
-    One rule instead: anything that WRITES refuses, and a read is narrowed to the
-    rows that belong to no session (see :func:`_visible_to`) rather than every
-    row. Both follow from the same fact: gatewayd forwards ``caller=None`` when a
-    stub registers without a session key and peer resolution fails, so an
-    unidentifiable caller can be sharing a pooled backend with identified ones.
+    One rule instead: anything that WRITES refuses, and a read gets no rows (see
+    :func:`_owned_by`) rather than every row. Both follow from the same fact:
+    gatewayd forwards ``caller=None`` when a stub registers without a session key
+    and peer resolution fails, so an unidentifiable caller can be sharing a pooled
+    backend with identified ones.
     It is not necessarily alone, so it gets neither their rows nor authority over
     them. The refusal never strands an operator, and it names the route that does
     work: ``kirocrew cron ...`` drives :class:`CronService` directly and never
@@ -1312,6 +1329,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         except CronStoreUnreadable as exc:
             return f"Error: {exc}"
         if removed:
+            note_removed_jobs([jid])
             return f"Removed job: {jid}"
         return f"Error: job not found: {jid}"
 
@@ -1346,6 +1364,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             return f"Error: {exc}"
         # main's count, not len(jobs): remove_jobs_sync reports what it actually
         # removed, so a requested id that was already gone is not counted.
+        note_removed_jobs(removed_ids)
         return f"Removed {len(removed_ids)} job(s)."
 
     if name == "cron_pause":
@@ -1583,6 +1602,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _NEEDS_GATEWAY,
         _ROUTE_CALL,
         _T,
+        REMOVED_JOB_IDS,
         _error_text,
         _on_route_loop,
         reset_route_call,

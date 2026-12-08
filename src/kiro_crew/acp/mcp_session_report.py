@@ -513,16 +513,14 @@ class KasMcpReadiness:
 
     @property
     def pending(self) -> str:
-        return ", ".join(
-            f"{name}: "
-            + (
-                "tools not advertised"
-                if self.states.get(name) == "connected"
-                else self.states.get(
-                    name, "filtered by the MCP registry" if name in self.filtered else "unreported"
-                )
-            )
-            for name in self.pending_names
+        return ", ".join(f"{name}: {self.pending_state(name)}" for name in self.pending_names)
+
+    def pending_state(self, name: str) -> str:
+        """How :attr:`pending` words one pending server's state."""
+        if self.states.get(name) == "connected":
+            return "tools not advertised"
+        return self.states.get(
+            name, "filtered by the MCP registry" if name in self.filtered else "unreported"
         )
 
     @property
@@ -728,6 +726,10 @@ class McpSessionReport:
     #: Empty means Kiro Crew injected none — NOT that the session has none, since
     #: the backend also starts the agent spec's own servers.
     configured: tuple[str, ...] = ()
+    #: The names on the session's ``mcpServers`` wire array that are gateway stubs:
+    #: servers gatewayd connects, whose MCP Apps the gateway renders. Uncut. Set by
+    #: the runtime as each attempt opens (``kas_mcp_apps.gateway_stub_names``).
+    gateway_stub_names: frozenset[str] = frozenset()
     #: Agent-spec ``@server`` refs that named no server in Crew's projection for
     #: this session, as :mod:`kiro_crew.acp.mcp_ref_guard` found them. Crew's
     #: projection delivers none of them; the harness may still mount a same-named

@@ -440,6 +440,12 @@ def build_context(
         target = (tab.get("targetId") or tab.get("target_id")) if isinstance(tab, dict) else None
         return read(target, host) if isinstance(target, str) and target else None
 
+    url_allowed = (
+        _site_gate(sites, own_origins)
+        if sites
+        else lambda url: committed_url_allowed(url, own_origins)
+    )
+
     return harness_ops.OpContext(
         helper=helper,
         step=_step,
@@ -450,11 +456,7 @@ def build_context(
         upload_dir=config_dir() / IPC_LEAF / "uploads",
         sleep=asyncio.sleep,
         sites=tuple(sites),
-        url_allowed=(
-            _site_gate(sites, own_origins)
-            if sites
-            else lambda url: committed_url_allowed(url, own_origins)
-        ),
+        url_allowed=url_allowed,
         check_host=host_vet.check_url,
         landing_inward=lambda url: host_vet.landing_inward(url, _document_remote),
         loop=_loop,
@@ -1365,6 +1367,9 @@ async def run_browser_op(
         if listed is None:
             carded = harness_ops.refusal("approval_mismatch", "that card listed no files")
         ctx.upload_groups = listed
+    # With no card (an act grant, or the chat's trust or YOLO), an upload still sends
+    # nothing the strict sandbox hides from the agent: that file goes on the card.
+    ctx.upload_strict = op == "upload" and not approval and carded is None
     if carded is not None:
         code = str(carded.get("code") or "")
         _audit(request, "pending" if code == "needs_approval" else "denied", code)
@@ -1416,9 +1421,11 @@ async def run_browser_op(
         hub.record_op(key, op, args, {"ok": False, "code": "interrupted"}, mark)
         return _held(request, hub, key, op, interrupted=True)
     assert isinstance(result, dict)
-    if granted_host and result.get("code") == "needs_card":
+    if ctx.upload_strict and result.get("code") == "needs_card":
         # The grant does not cover a strict-hidden path: the person's card does.
-        carded = await browser_card_ask.open_card(state, session_key, op, args, ctx.read_allowed)
+        carded = await browser_card_ask.open_card(
+            state, session_key, op, args, ctx.read_allowed, hidden=True
+        )
         _audit(
             request, "pending" if carded.get("code") == "needs_approval" else "denied", "needs_card"
         )
@@ -1747,7 +1754,7 @@ async def _bound_op(
                 hub.op_finished(key)
             if (
                 counted is not None
-                and granted_host
+                and (granted_host or ctx.upload_strict)
                 and result.get("code") in ("needs_card", browser_host_trust.SCOPE_CHANGED_CODE)
             ):
                 # Turned away before any file went (the card's call, or the tab left the

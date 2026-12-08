@@ -567,6 +567,18 @@ def _is_app_owned_channel_row(meta: dict, history_key: str) -> bool:
     return False
 
 
+def is_cron_link(link: str) -> bool:
+    """Whether a tab's own *link* is a ``cron:`` key: a job's tab, never a channel's.
+
+    The open-tab restore and the History reopen both read it. Such a tab is never
+    channel-origin, even when its line says so: the flag is a once-flag every save
+    keeps, so a cron tab's line can carry it from a wrong earlier read, and the chat
+    list and the channel checks would then treat the job's tab as a channel's for
+    good.
+    """
+    return link.startswith("cron:")
+
+
 def _recent_session_slot_name(key: str) -> str | None:
     """Map a ``list_sessions()`` key to its dashboard slot name, or skip it.
 

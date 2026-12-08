@@ -9,11 +9,12 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_claude_inline_settings``, ``_claude_local_settings_excluded``,
 ``_claude_settings_authored``, ``_claude_settings_claim_unrevoked``,
-``_claude_settings_shared``, ``_claude_settings_written``, ``_claude_tools_withheld_reason``,
-``_permission_surface_share_validated``, ``claude_mode_pinned_notice``.
+``_claude_settings_dir_identity``, ``_claude_settings_shared``, ``_claude_settings_written``,
+``_claude_tools_withheld_reason``, ``_permission_surface_share_validated``,
+``claude_mode_pinned_notice``.
 
-Instance fields read: ``_agent``, ``_claude_credential_asks``, ``_model``, ``_permission_mode``,
-``_seed_owner``, ``_session_key``, ``_work_dir``.
+Instance fields read: ``_agent``, ``_claude_credential_asks``, ``_claude_write_asks``,
+``_model``, ``_permission_mode``, ``_seed_owner``, ``_session_key``, ``_work_dir``.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from kiro_crew.acp.claude_settings_sources import (
     other_sources_define_available_models,
     user_models_a_family_entry_covers,
 )
+from kiro_crew.acp.client_claude_file_asks import _prepare_claude_write_asks
 from kiro_crew.acp.client_claude_session import (
     _CLAUDE_SCHEDULER_ASK_RULES,
     _prepare_claude_credential_asks,
@@ -66,6 +68,27 @@ _CLAUDE_NO_SEED_LOSSES = (
     "or, on a claude-agent-acp too old to take Crew's session options, the ask rules "
     "for Claude's own cron and wake-up tools"
 )
+
+#: How many times the seed's create makes its folder again after the folder vanished
+#: between the folder step and the create (a sibling's teardown removed it as empty).
+_SEED_CREATE_ATTEMPTS = 3
+
+
+def _create_seed_folder(folder: Path) -> tuple[int, int] | None:
+    """Make *folder* when it is missing: its ``(st_dev, st_ino)`` when this call created it.
+
+    ``None`` when the folder was already there, so only the session that created it
+    removes it again (``_remove_folder_if_empty``). Raises as ``mkdir`` does when
+    something other than a folder holds the name.
+    """
+    try:
+        folder.mkdir(parents=True)
+    except FileExistsError:
+        if not folder.is_dir():
+            raise
+        return None
+    made = os.lstat(folder)
+    return (made.st_dev, made.st_ino)
 
 
 def _claude_settings_usable(path: Path) -> bool:
@@ -340,6 +363,11 @@ def _render_claude_settings_payload(self: ClaudeAcpClient) -> str:
     # the sensitive-path floor at Crew's gate in every permission mode.
     credential_asks = getattr(self, "_claude_credential_asks", ())
     ask_rules.extend(rule for rule in credential_asks if rule not in ask_rules)
+    # Then the write-protected asks, built the same way: a file edit of one of Crew's
+    # static write-protected rows then reaches the write floor in every mode.
+    write_asks = getattr(self, "_claude_write_asks", ())
+    present = set(ask_rules)
+    ask_rules.extend(rule for rule in write_asks if rule not in present)
     perms["ask"] = ask_rules
     data["permissions"] = perms
     # Namespace-keyed (claude_code here), the registry index this backend's ids
@@ -465,7 +493,8 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
        narrows would widen the tool surface. ``permissions.ask`` carries
        :data:`_CLAUDE_SCHEDULER_ASK_RULES`, so Claude Code's own cron and
        wake-up calls reach the host as ``session/request_permission``, and the
-       credential-path asks, so a file-tool call on a credential path does too.
+       credential-path and write-protected asks, so a file-tool call on a
+       credential path, or a file edit of a write-protected row, does too.
     3. The resolved ``model`` once the backend has actually advertised a list,
        and ``availableModels`` only when, in addition, another settings source
        (user, project or managed) defines ``availableModels``. The adapter
@@ -687,7 +716,11 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
     # holds it for the ``except`` to restore if the write does not land.
     reseed_aside: tuple[Path, tuple[int, int]] | None = None
     try:
-        local_settings.parent.mkdir(parents=True, exist_ok=True)
+        # The teardown removes the folder this session created once it is empty,
+        # so a session leaves no ``.claude`` entry in a folder that had none.
+        created = _create_seed_folder(local_settings.parent)
+        if created is not None:
+            self._claude_settings_dir_identity = created
         # BYTES on both branches, never text mode: Python's text layer rewrites
         # "\n" to "\r\n" on Windows, which would make the file on disk LARGER than
         # the payload and different from the bytes this session records. The
@@ -859,7 +892,18 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
             # the name and so cannot arbitrate a create race at all.
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
             try:
-                fd = os.open(local_settings, flags, 0o600)
+                for attempt in range(1, _SEED_CREATE_ATTEMPTS + 1):
+                    try:
+                        fd = os.open(local_settings, flags, 0o600)
+                        break
+                    except FileNotFoundError:
+                        # A sibling's teardown removed the folder as empty after
+                        # the folder step above: make it again, as this session's.
+                        if attempt == _SEED_CREATE_ATTEMPTS:
+                            raise
+                        created = _create_seed_folder(local_settings.parent)
+                        if created is not None:
+                            self._claude_settings_dir_identity = created
             except FileExistsError:
                 # A sibling won the create race. When its just-written seed is
                 # already recorded and shareable with this payload, share it
@@ -1086,10 +1130,12 @@ async def _seed_session_settings(self: ClaudeAcpClient) -> None:
 
     A seed that cannot be written costs model/permission fidelity, not the
     session: the adapter falls back to its own settings sources, and tool calls
-    still route through the host gate. The credential-path ask rules the payload
-    and the session envelope carry are built first, whatever becomes of the file.
+    still route through the host gate. The credential-path and write-protected ask
+    rules the payload and the session envelope carry are built first, each on its own,
+    whatever becomes of the file.
     """
     await _prepare_claude_credential_asks(self)
+    await _prepare_claude_write_asks(self)
     try:
         await asyncio.to_thread(self._write_claude_local_settings)
     except (OSError, ValueError, TypeError):

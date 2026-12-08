@@ -153,6 +153,11 @@ class McpToolClient:
     _bridge: Any = None
     _answer_by: float | None = None
     _stop_grace_secs: float = _STOP_GRACE_SECS
+    #: Held while the stderr capture is read for an error or deleted by :meth:`close`.
+    #: A call given up on reads it on its own thread once the stop closes the server's
+    #: stdout, and Windows refuses to delete a file that is still open. One lock serves
+    #: every client in the process; each hold is one tail read or one delete.
+    _capture_lock = threading.Lock()
 
     def __init__(self, server_name: str, session_key: str = "", answer_by: float | None = None):
         self._server_name = server_name
@@ -441,7 +446,8 @@ class McpToolClient:
             msg = self._recv()
             if msg is None:
                 rc = self._proc.poll()
-                tail = self._stderr_tail()
+                with self._capture_lock:
+                    tail = self._stderr_tail()
                 raise RuntimeError(
                     f"MCP server '{name}' disconnected during '{method}' "
                     f"(rc={rc}); stderr tail: {tail or '(empty)'}"
@@ -533,6 +539,16 @@ class McpToolClient:
             if platform_compat.IS_WINDOWS:
                 # A server behind a ``.cmd`` wrapper is a grandchild terminate() misses.
                 platform_compat.kill_popen_tree(self._proc)
+                # Its closing ``kill()`` is refused on a server taskkill is already
+                # stopping, and the refusal stores the exit code, so ``wait()`` would
+                # return while the server still holds the stderr capture it inherited,
+                # which Windows will not delete. Cleared, ``wait()`` waits on the process
+                # handle ``Popen`` keeps open, so a server that has exited returns at once.
+                # shortcut: a teardown longer than the grace wait still leaves the
+                # capture, as the fallback's ``kill()`` stores the code again, so its
+                # ``wait()`` returns at once; clearing the code there too needs a bound
+                # on that wait, worth adding if Windows runs show a leftover.
+                self._proc.returncode = None
                 self._proc.wait(timeout=_STOP_GRACE_SECS)
             else:
                 # A launcher script without ``exec`` runs the server as a grandchild;
@@ -550,17 +566,18 @@ class McpToolClient:
         finally:
             stderr_file = getattr(self, "_stderr_file", None)
             if stderr_file is not None:
-                try:
-                    stderr_file.close()
-                except Exception:
-                    # A failed close must not stop the unlink below.
-                    pass
-                try:
-                    Path(stderr_file.name).unlink(missing_ok=True)
-                except OSError as exc:
-                    logger.warning(
-                        "could not delete MCP stderr capture %s: %s", stderr_file.name, exc
-                    )
+                with self._capture_lock:
+                    try:
+                        stderr_file.close()
+                    except Exception:
+                        # A failed close must not stop the unlink below.
+                        pass
+                    try:
+                        Path(stderr_file.name).unlink(missing_ok=True)
+                    except OSError as exc:
+                        logger.warning(
+                            "could not delete MCP stderr capture %s: %s", stderr_file.name, exc
+                        )
             if self._sandbox_cleanup:
                 Path(self._sandbox_cleanup).unlink(missing_ok=True)
 
