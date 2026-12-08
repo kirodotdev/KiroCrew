@@ -180,9 +180,10 @@ async def test_storing_the_preview_survives_a_windows_sharing_violation(stored, 
     """The fixture's own write must survive a Windows sharing violation: a scanner
     or indexer holding ``config.json`` for a moment fails a loop-thread rename with
     WinError 5, so the publish runs off the loop where the retry applies."""
+    from windows_sim import replace_sharing_violation
+
     from kiro_crew import platform_compat
     from kiro_crew.config.loader import config_path
-    from windows_sim import replace_sharing_violation
 
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
     monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
