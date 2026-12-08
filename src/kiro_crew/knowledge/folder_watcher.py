@@ -22,11 +22,11 @@ from kiro_crew.sel import sel
 
 from .chunker import CHUNK_TOKEN_SIZE, MAX_CHUNKS_PER_FILE
 from .dedup import dedup_document
-from .folder_extraction_backfill import backfill_for_scan, backfill_last, backfill_refused, put_back
+from .folder_extraction_backfill import backfill_for_scan, backfill_last, put_back, refused_read
 from .ingestion import FileTooLargeError, run_to_completion
 from .kiroignore import KIROIGNORE_FILENAME
 from .kiroignore import load as load_kiroignore
-from .readers import FileReader
+from .readers import FileReader, open_shared
 from .store import is_auto_registered
 
 logger = logging.getLogger(__name__)
@@ -593,12 +593,12 @@ class FolderWatcher:
             and (existing[fp].get("status") == "scanning"
                  or not existing[fp].get("content_hash"))}
         reread.update(fp for fp in gone if existing[fp].get("status") not in ("failed", "skipped"))
-        selected = await backfill_for_scan(self.store, source_id, props, self.pipeline, existing, all_discovered_paths)
-        reread.update(selected)
+        selected, repairs = await backfill_for_scan(self.store, source_id, props, self.pipeline, existing, walked, discovered)
+        reread.update(repairs)
         if reread:
             discovered = ([f for f in walked if f[0] in reread]
                           + [f for f in discovered if f[0] not in reread])
-        discovered = backfill_last(discovered, selected)
+        discovered = backfill_last(discovered, repairs)
         for file_path in removed:
             await self._handle_deleted(source_id, file_path, existing[file_path])
             stats["deleted"] += 1
@@ -658,7 +658,7 @@ class FolderWatcher:
             forced = file_path in reread
             if (state and not forced and state.get("status") in ("done", "deduped")
                     and state.get("content_hash")
-                    and mtime <= state.get("mtime", 0)):
+                    and mtime == state.get("mtime", 0)):
                 # Unchanged — just update last_seen
                 last_seen_batch.append((now, source_id, file_path))
                 continue
@@ -786,6 +786,8 @@ class FolderWatcher:
                         stats["chunks"] = chunks_ingested
                         stats["budget_reached"] = 1
                         break
+                if outcome == "stopped":
+                    break
             elif outcome == "deduped":
                 # Refused by the pre-ingest gate: this exact content is already in
                 # the Library under another source. 'deduped' -- the same status the
@@ -1382,15 +1384,13 @@ class FolderWatcher:
         the committed group.
 
         *on_progress* is forwarded to the pipeline, so the caller can charge a
-        failed ingest for the chunks it reached.
-        *read_stamps* is a backfill re-read's edit baseline; a pool refusal then returns ``"refused"``.
+        failed ingest for the chunks it reached. *read_stamps* is a backfill
+        re-read's edit baseline.
 
-        Returns ``(item_ids, outcome)`` where *outcome* is ``"done"``,
-        ``"failed"`` (``item_ids`` is ``None``), or ``"deduped"`` -- the
-        pre-ingest gate refused the write because this exact content is already
-        in the Library. The caller needs the three cases distinguished because
-        they persist different ``folder_file_state`` statuses, and an empty
-        ``item_ids`` alone cannot tell "refused" from "ingested nothing".
+        Returns ``(item_ids, outcome)`` where *outcome* is ``"done"``, ``"deduped"``
+        (the pre-ingest gate found this exact content in the Library), or, with
+        ``item_ids`` ``None``, ``"failed"``, a refusal's ``"stopped"`` (written ``failed``,
+        and the scan ends) or a backfill re-read's ``"refused"`` (undone by :func:`put_back`).
         """
         # Defense-in-depth: re-resolve symlinks before reading (TOCTOU protection).
         # _walk validated the resolved path, but a symlink can be retargeted between
@@ -1575,15 +1575,15 @@ class FolderWatcher:
                 # Gateway exit, not a defect in the file: the 'scanning' marker
                 # stays, and the next start retries it.
                 raise
-            if backfill_refused(e, read_stamps):
-                return None, "refused"
-            # The pipeline already logged an oversized file as a WARNING. The row
-            # reads 'failed', not 'skipped', so the Knowledge page shows why, with Retry.
-            if not isinstance(e, FileTooLargeError):
+            if (refusal := refused_read(e, read_stamps, file_path)) == "refused":
+                return None, refusal
+            # An oversized file and a refusal are logged already. The row reads
+            # 'failed', not 'skipped', so the Knowledge page shows why, with Retry.
+            if refusal is None and not isinstance(e, FileTooLargeError):
                 logger.exception("Failed to ingest %s", file_path)
             now = datetime.now().isoformat()
             await self._persist_state(source_id, file_path, "", 0, json.dumps(old_item_ids), now, "failed", str(e)[:500])
-            return None, "failed"
+            return None, refusal or "failed"
 
     @staticmethod
     def _hash_file(path: str) -> str | None:
@@ -1592,7 +1592,7 @@ class FolderWatcher:
             if is_sensitive_path(resolved):
                 return None
             h = hashlib.sha256()
-            with open(resolved, "rb") as f:
+            with open_shared(resolved) as f:
                 for chunk in iter(lambda: f.read(8192), b""):
                     h.update(chunk)
             return h.hexdigest()

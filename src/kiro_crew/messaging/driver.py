@@ -107,6 +107,7 @@ from kiro_crew.tool_call_title import derive_tool_call_title
 from kiro_crew.tool_gate_busy import TOOL_GATE_BUSY_REASON
 from kiro_crew.tracing import steps as trace_steps
 from kiro_crew.tracing import surfaces as trace_surfaces
+from kiro_crew.wrapper_chain import effective_agent
 
 logger = logging.getLogger(__name__)
 
@@ -170,6 +171,8 @@ def directive_event_observer(tracker: DirectiveTracker) -> Callable[[Any], Await
         kind = getattr(event, "kind", "")
         if kind == EVENT_TOOL_CALL:
             tracker.record_tool_call(event)
+        elif kind == EVENT_TOOL_CALL_UPDATE:
+            tracker.record_tool_call_update(event)
         elif kind == EVENT_SUBAGENT_ACTIVITY:
             tracker.on_subagent_activity(event)
         elif kind == EVENT_TOOL_RESULT:
@@ -234,6 +237,17 @@ def _is_fault_terminal(stop_reason: str) -> bool:
     refusal, and the ``error:`` family the ACP layer synthesises. A clean
     ``end_turn`` (or an absent reason) is not one."""
     return stop_reason == STOP_REASON_REFUSAL or stop_reason.startswith(_ERROR_STOP_PREFIX)
+
+
+def _is_error_terminal(stop_reason: str) -> bool:
+    """The ``error:`` family the ACP layer synthesises, bar a failed compaction.
+
+    A failed compaction is left out because the ACP compaction-status path has
+    already told the user, so a second notice would repeat it.
+    """
+    return stop_reason.startswith(_ERROR_STOP_PREFIX) and stop_reason != (
+        STOP_REASON_COMPACTION_FAILED
+    )
 
 
 def empty_turn_notice(
@@ -604,10 +618,11 @@ class TurnDriver:
         its return value is ignored, and an exception it raises is logged and
         swallowed, so a broken observer can never change or end the turn.
     hook_agent:
-        The agent the session runs, whose spec's own ``hooks`` Crew fires on a
-        backend whose harness never receives them
-        (:mod:`kiro_crew.messaging.tool_hooks`). ``""`` reads the agent the
-        session recorded.
+        The agent the channel resolved for this turn, whose spec's own ``hooks``
+        Crew fires on a backend whose harness never receives them
+        (:mod:`kiro_crew.messaging.tool_hooks`). The agent the provider's session
+        was started with wins when it names one, and a KAS batch's recorded
+        agent wins over both.
     is_new_session:
         This attempt opened a new session, so ``AgentSpawn`` hooks fire.
     """
@@ -1022,7 +1037,7 @@ class TurnDriver:
         # check refuses, or a turn the closing gate refuses, has still fired it.
         hooks = await ChannelTurnHooks.prepare(
             self.provider,
-            self.hook_agent,
+            effective_agent(self.provider) or self.hook_agent,
             self.script_hooks or ScriptHookTurn(self.audit_session_key, message, store_hooks=False),
             admits_tools=not self.deny_all_tools,
         )
@@ -1169,6 +1184,8 @@ class TurnDriver:
                     directives.record_tool_call(event)
                 await hooks.on_tool_call(event)
             elif kind == EVENT_TOOL_CALL_UPDATE:
+                if directives is not None:
+                    directives.record_tool_call_update(event)
                 # The call's real title, for the card its tool_call opened: the
                 # same derivation as that call's, from the update's redacted
                 # ``tool_input`` (never ``raw_tool_params``), with the call's
@@ -1587,6 +1604,23 @@ class TurnDriver:
                         OutputEvent(kind=TEXT_CHUNK, text=separator + STEP_LIMIT_TURN_NOTICE)
                     )
                     accumulated += separator + STEP_LIMIT_TURN_NOTICE
+                elif _is_error_terminal(event.stop_reason or "") and accumulated.strip():
+                    # An ``error:`` terminal after text: what streamed is the start
+                    # of an answer the turn never finished, and the textless verdict
+                    # above is owed only when nothing streamed. It is the textless
+                    # verdict of a turn that did work, so it never says resend.
+                    # The renderer may word it for its users; the returned text
+                    # keeps the driver's sentence, as the textless verdict does.
+                    self.empty_turn_notice = ""
+                    notice = empty_turn_notice(
+                        "", completed=True, stop_reason=event.stop_reason or "", productive=True
+                    )
+                    await self.renderer.dispatch(
+                        OutputEvent(
+                            kind=TEXT_CHUNK, text="\n\n" + self.renderer.localize_notice(notice)
+                        )
+                    )
+                    accumulated += "\n\n" + notice
                 await self.renderer.dispatch(
                     OutputEvent(
                         kind=DONE, stop_reason=event.stop_reason, notice=self.empty_turn_notice

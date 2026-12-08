@@ -1,10 +1,12 @@
 """``kirocrew security`` and ``kirocrew policy``: the security and governance inspection commands.
 
 ``_security`` prints the deny lists, audits history and memory, lists security events
-in a window (``parse_time_selector`` reads ``--since`` and ``--until``) and verifies
-the event log; ``_policy`` shows, validates and explains the governance policy and
-profile and where they came from. ``_policy_fetch`` (``policy fetch``) is the one verb
-that writes: it fetches the central policy and caches it as this host's own.
+in a window (``parse_time_selector`` reads ``--since`` and ``--until``) or counts them
+by type (``--by-type``), verifies the event log, and runs ``report``, which
+``cli_security_report`` implements; ``_policy`` shows, validates and
+explains the governance policy and profile and where they came from. ``_policy_fetch``
+(``policy fetch``) is the one verb that writes: it fetches the central policy and caches
+it as this host's own.
 
 An owner of the mirror facade ``kiro_crew.cli_commands``: callers and tests reach every
 name here as ``kiro_crew.cli_commands.<name>``, and a patch through the facade reaches
@@ -95,8 +97,59 @@ def parse_time_selector(raw: str, *, now: datetime | None = None) -> datetime | 
         ) from None
 
 
+def _window_text(since: datetime | None, until: datetime | None) -> str:
+    """`` in [<since>, <until|now>)`` when a window was asked for, else ``""``."""
+    if not (since or until):
+        return ""
+    return f" in [{since.isoformat() if since else '-'}, {until.isoformat() if until else 'now'})"
+
+
+def _print_type_counts(
+    args: argparse.Namespace,
+    filters: dict[str, str],
+    since: datetime | None,
+    until: datetime | None,
+) -> None:
+    """``security events --by-type``: count and stored bytes per event type in the window.
+
+    Read-only, and over every row in the window: the listing's options that shape rows
+    (``-n``, ``--format``, ``--out``) do not apply, so each one typed is named on stderr
+    and dropped.
+    """
+    from kiro_crew.sel import sel_key_problem
+    from kiro_crew.sel_filter import count_by_type, render_type_counts
+
+    log = sel()
+    key_problem = sel_key_problem(log)
+    if key_problem:
+        print(
+            f"warning: {key_problem} Showing the live log only, unverified; "
+            "new events are not being recorded.",
+            file=sys.stderr,
+        )
+    if getattr(args, "limit_given", False):
+        print("warning: -n applies to the event listing, not --by-type; ignored", file=sys.stderr)
+    if (getattr(args, "format", "") or "text").lower() != "text":
+        print(
+            "warning: --format applies to the event listing, not --by-type; ignored",
+            file=sys.stderr,
+        )
+    if getattr(args, "out", ""):
+        print(
+            "warning: --out applies to --format jsonl or csv, not --by-type; ignored",
+            file=sys.stderr,
+        )
+    counts = count_by_type(log, filters=filters, since=since, until=until)
+    window = _window_text(since, until)
+    if not counts.rows:
+        what = "matched the filters" if any(filters.values()) else "recorded"
+        print(f"No security events {what}{window}.")
+        return
+    print("\n".join(render_type_counts(counts, window)))
+
+
 def _security(args: argparse.Namespace) -> None:
-    """Security audit and deny list commands."""
+    """Security audit, deny list and evidence report commands."""
 
     action = getattr(args, "sec_action", None)
     if action == "deny-list":
@@ -270,6 +323,9 @@ def _security(args: argparse.Namespace) -> None:
         )
 
         filters = {name: getattr(args, name, "") or "" for name in FIELD_KEYS}
+        if getattr(args, "by_type", False):
+            _print_type_counts(args, filters, since, until)
+            return
         fmt = (getattr(args, "format", "") or "text").lower()
         if fmt not in ("text", "jsonl", "csv"):
             print(
@@ -360,12 +416,7 @@ def _security(args: argparse.Namespace) -> None:
                 sys.exit(1)
             print(f"Wrote {len(events)} event(s) to {shown} and {shown}.manifest.json")
             return
-        window = ""
-        if since or until:
-            window = (
-                f" in [{since.isoformat() if since else '-'}, "
-                f"{until.isoformat() if until else 'now'})"
-            )
+        window = _window_text(since, until)
         if not events:
             what = "matched the filters" if any(filters.values()) else "recorded"
             print(f"No security events {what}{window}.")
@@ -450,8 +501,13 @@ def _security(args: argparse.Namespace) -> None:
                 f"valid, {result.total - result.valid} tampered."
             )
             raise SystemExit(1)
+    elif action == "report":
+        from kiro_crew.cli_security_report import security_report_cmd
+
+        if rc := security_report_cmd(args):
+            raise SystemExit(rc)
     else:
-        print("Usage: kirocrew security {audit|deny-list|events|verify}")
+        print("Usage: kirocrew security {audit|deny-list|events|verify|report}")
 
 
 def _print_denied_command_summary(*, ids: bool) -> None:

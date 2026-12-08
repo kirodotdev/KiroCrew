@@ -29,7 +29,7 @@ export default function WarmBriefWaiting({
   const shown = open ? cards : cards.slice(0, SHOWN)
   const folded = cards.length - shown.length + (open ? 0 : unlisted)
   return (
-    <div className="wb-wait-wrap" data-testid="warm-brief-waiting">
+    <div className="wb-wait-wrap" data-testid="warm-brief-waiting" data-fills-bubble="">
       <ul className="wb-wait-cards" data-testid="warm-brief-needs-you" aria-label={i18nT('components.warmBriefCard.needs_you')}>
         {shown.map((card, i) => (
           <li key={i} className="wb-wait-card" data-testid="warm-brief-waiting-card">

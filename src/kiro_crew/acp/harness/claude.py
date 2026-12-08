@@ -96,6 +96,19 @@ CLAUDE_ACP_BIN = ACP_BACKEND_PROCESS_NAMES[ACP_BACKEND_CLAUDE]
 # action when the binary is on PATH; otherwise the adapter surfaces its own
 # native-binary error.
 CLAUDE_CODE_BIN = "claude"
+#: How the adapter's SDK hands a session's ``settings`` to the Claude CLI, sent as
+#: ``_meta.claudeCode.options.settingsDelivery`` (:func:`name_settings_delivery`): in
+#: the ``--settings`` flag. claude-agent-acp 0.114.0 chooses the SDK's initialize
+#: request over stdin for every CLI (``cliDelivery`` in its ``dist/claude-cli.js``),
+#: which starts the CLI with ``--initialize-fields=settings``. Claude Code refuses to
+#: start with that beside a ``--settings`` flag, so a launcher that
+#: ``CLAUDE_CODE_EXECUTABLE`` names and that adds its own ``--settings`` fails every
+#: session at startup. The adapter spreads the client's options over its own choice
+#: (v1 and v2 agents), so this value wins there. 0.113.0 chooses that request only for
+#: the CLI it ships and the flag for one ``CLAUDE_CODE_EXECUTABLE`` names. The SDK that
+#: 0.107.x ships reads no such option and uses the flag, so there the key changes
+#: nothing.
+CLAUDE_SETTINGS_DELIVERY = "argv"
 # npm package that provides the claude-agent-acp binary.  Install it publicly
 # with ``npm i -g @agentclientprotocol/claude-agent-acp`` (or add it as a
 # project dependency); resolution also accepts a copy under a project-local
@@ -148,6 +161,25 @@ _claude_acp_argv_cache: tuple[list[str] | None, str] | object = launch_mod._UNRE
 # process. A wrapper script has no package.json beside it, so this is the only version
 # a pre-spawn check can read for one (:func:`_claude_adapter_known_version`).
 _claude_adapter_handshake_versions: dict[tuple[str, ...], str] = {}
+
+
+def name_settings_delivery(options: dict[str, Any]) -> None:
+    """Name :data:`CLAUDE_SETTINGS_DELIVERY` in *options*, in place.
+
+    *options* is an envelope's ``claudeCode.options``. The key is left out, and
+    taken out, when the ``settings`` they carry are past the envelope's argv budget
+    (``_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET``): one argument that long can fail the
+    spawn, so the adapter's own choice stands, which from 0.114.0 is stdin and has
+    no such limit.
+    """
+    # At call time: that module imports this one.
+    from kiro_crew.acp.client_claude_session import _fits_credential_ask_argv_budget
+
+    settings = options.get("settings")
+    if isinstance(settings, dict) and not _fits_credential_ask_argv_budget(settings):
+        options.pop("settingsDelivery", None)
+    else:
+        options["settingsDelivery"] = CLAUDE_SETTINGS_DELIVERY
 
 
 def _resolve_vendored_claude_acp(pkg_dir: Path | None = None) -> str | None:
@@ -1120,7 +1152,7 @@ class ClaudeHarness(MembershipHarness):
     def teardown(self) -> TeardownPolicy:
         """``session/close``, awaited: it ends one session and keeps its record.
 
-        Recorded on claude-agent-acp 0.107.0
+        Recorded on claude-agent-acp 0.113.0
         (``test/fixtures/acp_frames/claude/new-conversation-live.jsonl``): after
         close the session answers ``Resource not found``, and a later ``session/load``
         restores it. ``session/delete`` would remove the record, so it is not used.

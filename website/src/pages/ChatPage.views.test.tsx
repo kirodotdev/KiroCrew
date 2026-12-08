@@ -224,6 +224,17 @@ describe('ChatTitleOverlay', () => {
     expect(screen.queryByTestId('slack-thread-link-header')).toBeNull()
   })
 
+  it('tints the title row for a coloured session unless the header band is off, and keeps the dot either way', () => {
+    const colored = { '--session-color': '#e11d48' }
+    const { container, unmount } = render(<ChatTitleOverlay {...base({ headerColorStyle: colored })} />)
+    expect(container.querySelector('.chat-header-colored')).not.toBeNull()
+    expect(container.querySelector('.chat-header-dot')).not.toBeNull()
+    unmount()
+    const off = render(<ChatTitleOverlay {...base({ headerColorStyle: colored, headerBand: false })} />)
+    expect(off.container.querySelector('.chat-header-colored')).toBeNull()
+    expect(off.container.querySelector('.chat-header-dot')).not.toBeNull()
+  })
+
   it('links a session mirrored to a Slack thread to that thread in the header', () => {
     const { unmount } = render(<ChatTitleOverlay {...base({ currentSlot: { key: 'slot-a', messages: 0, running: false, slack_linked: false } as never })} />)
     expect(screen.queryByTestId('slack-thread-link-header')).toBeNull()
@@ -233,6 +244,26 @@ describe('ChatTitleOverlay', () => {
     } as never })} />)
     expect(screen.getByTestId('slack-thread-link-header')).toHaveAttribute('href', threadUrl('C0THREAD1', TS1))
     expect(screen.queryByTestId('code-channel-badge-header')).toBeNull()
+  })
+
+  it('puts the session\'s Slack link at the trailing edge, right before Pop out or, in a pop-out window, Return', () => {
+    // The box that grows into the row's free space holds the link, and the
+    // controls' group follows it directly, led by Pop out / Return.
+    const leadsControls = (chip: HTMLElement, control: HTMLElement) => {
+      expect(chip.parentElement).toHaveClass('grow', 'justify-end')
+      expect(chip.parentElement!.nextElementSibling).toBe(control.parentElement)
+      expect(control.parentElement!.firstElementChild).toBe(control)
+    }
+    const { unmount } = render(<ChatTitleOverlay {...base({ currentSlot: {
+      key: 'slot-a', title: 'Alpha', messages: 0, running: false, slack_linked: true, slack_channel: 'C0THREAD1', slack_thread_ts: TS1,
+    } as never })} />)
+    leadsControls(screen.getByTestId('slack-thread-link-header'), screen.getByRole('button', { name: /pop out/i }))
+    unmount()
+    render(<ChatTitleOverlay {...base({ popout: true, embedMode: 'chat', currentSlot: {
+      key: 'slot-a', title: 'Alpha', messages: 0, running: false,
+      code_channel: { channel_name: 'fix-login', status: 'active', web_url: 'https://slack.com/app_redirect?channel=C0CODE1&team=T0TEAM1' },
+    } as never })} />)
+    leadsControls(screen.getByTestId('code-channel-badge-header'), screen.getByRole('button', { name: 'Return to main window' }))
   })
 
   it('offers no reveal on an embedded chat, and renames the active session', () => {

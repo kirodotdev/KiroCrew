@@ -371,6 +371,7 @@ export default function CrewAvatarBuilder({
   retiredCue = null,
   savedReactions,
   iconOnly = false,
+  applySaves,
   onCancel,
   onSave,
 }: {
@@ -413,6 +414,12 @@ export default function CrewAvatarBuilder({
    * the record by the editor, the same way `retiredCue` is.
    */
   savedReactions?: { motions?: boolean; sounds?: boolean }
+  /**
+   * Apply saves the Bot itself (the Profile card's face), so there is no second
+   * Save step to point at. The host owns the save: while `saving` the draft
+   * and footer hold, and a failed save leaves the dialog open with `error` above it.
+   */
+  applySaves?: { saving: boolean; error: string; onDismissError: () => void }
   onCancel: () => void
   /** null = reset to the name-derived face. */
   onSave: (next: CrewAvatarOverride | null) => void
@@ -857,7 +864,16 @@ export default function CrewAvatarBuilder({
         <DialogHeader>
           <DialogTitle>{t('components.avatarBuilder.title_named', { name })}</DialogTitle>
         </DialogHeader>
-        <DialogBody>
+        {/* Hold every draft control while its snapshot saves: a successful save
+            closes the builder, so edits made during the request would be lost.
+            React 18 needs a typed spread for the native inert attribute. */}
+        <DialogBody
+          {...({ inert: applySaves?.saving ? '' : undefined } as { inert?: string })}
+          onDropCapture={e => {
+            // Inert holds clicks and focus; explicitly refuse file drops too.
+            if (applySaves?.saving) { e.preventDefault(); e.stopPropagation() }
+          }}
+        >
           {/* Tier switch: hand-picked ghost vs uploaded picture, plus the
               reaction layer. Above every pane so switching never loses any
               side's in-progress state — the ghost draft, the pending picture
@@ -1262,6 +1278,19 @@ export default function CrewAvatarBuilder({
           </div>
           )}
         </DialogBody>
+        {/* No hand-off: the builder still holds the unapplied pick (a picture
+            not yet uploaded, a pose), and navigating to the chat would unmount
+            it and discard the pick. */}
+        {applySaves?.error && (
+          <div className="px-5 pb-2">
+            <ErrorNotice
+              variant="inline"
+              message={applySaves.error}
+              onDismiss={applySaves.onDismissError}
+              testId="avatar-builder-save-error"
+            />
+          </div>
+        )}
         {/* flex-wrap: at phone width the reset link + hint block and the
             action buttons cannot share one row; wrapping keeps Apply on
             screen instead of pushing it past the dialog's overflow-hidden
@@ -1291,6 +1320,7 @@ export default function CrewAvatarBuilder({
             {!iconOnly && <>
             <button
               type="button"
+              disabled={applySaves?.saving}
               onClick={() => {
                 pickGen.current += 1
                 setDraft(null)
@@ -1326,13 +1356,13 @@ export default function CrewAvatarBuilder({
             >
               {t('components.avatarBuilder.reset_default')}
             </button>
-            <span className="text-[11px] text-muted">{t('components.avatarBuilder.apply_hint')}</span>
+            {!applySaves && <span className="text-[11px] text-muted">{t('components.avatarBuilder.apply_hint')}</span>}
             </>}
           </div>
-          <Btn onClick={onCancel}>{t('components.avatarBuilder.cancel')}</Btn>
+          <Btn onClick={onCancel} disabled={applySaves?.saving}>{t('components.avatarBuilder.cancel')}</Btn>
           <Btn
             primary
-            disabled={applyDisabled}
+            disabled={applyDisabled || applySaves?.saving}
             onClick={() => onSave(buildResult())}
             data-testid="avatar-builder-save"
           >

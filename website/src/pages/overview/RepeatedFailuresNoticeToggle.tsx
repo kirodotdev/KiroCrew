@@ -28,7 +28,8 @@ export default function RepeatedFailuresNoticeToggle() {
   return (
     <div className="mb-2">
       <SettingsToggle
-        configKey={REPEATED_FAILURES_NOTICE_KEY}
+        // A literal: the settings registry reads only literal props.
+        configKey="memory.repeated_failures_notice"
         label={i18nT('pages.overview.memoryFailuresCard.notice_label')}
         description={i18nT('pages.overview.memoryFailuresCard.notice_description')}
         checked={checked}

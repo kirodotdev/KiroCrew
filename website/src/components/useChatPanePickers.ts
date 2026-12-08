@@ -215,6 +215,7 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
   const chipDefault = useSettingsDefaultModel(
     paneSlot && !paneSlot.model ? paneAgentName : '',
     codexPairModels,
+    paneSlot?.agent_kind,
   )
   const modelMarker = modelChipMarker(
     paneSlot?.model || '',

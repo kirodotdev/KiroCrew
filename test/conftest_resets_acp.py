@@ -68,6 +68,27 @@ def _isolate_kas_model_catalog_recording():
 
 
 @per_test_guard
+def _isolate_advertised_models_listener():
+    """Start each test with no ``model_registry`` advertised-models listener.
+
+    ``start_dashboard`` binds one to its own dashboard state's ``models_changed``
+    broadcast. Left set, a later test's model capture on the same worker would call
+    a dashboard that test never started. Only a module already imported holds it.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.model_registry")
+        if module is not None:
+            module._advertised_models_changed = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _reset_kas_secret_storage_unknown_kind_warnings():
     """No unknown engine key kind warned about yet: ``kas_secret_storage`` warns once
     per kind per process, so leftover state silences the next test's WARNING."""
@@ -93,6 +114,63 @@ def _reset_kas_skill_facts():
         module = sys.modules.get("kiro_crew.acp.kas_skill_scope")
         if module is not None:
             module._SKILL_FACTS.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+_ACP = "kiro_crew.acp."
+
+#: Module -> the dicts production code only fills in place (other modules import them by name,
+#: so they are emptied, never rebound). Each is keyed by a path, a backend or a view name.
+_CLEARED_IN_PLACE: dict[str, tuple[str, ...]] = {
+    _ACP + "harness.pi": ("_pi_gate_launcher_cache",),
+    _ACP + "launch": ("_self_served_bin_caches",),
+    _ACP + "skill_projection_parts.side_files": ("_LAST_PER_SPAWN_PRUNE",),
+    _ACP + "skill_projection_parts.view_ownership": ("_PROVED_CURRENT",),
+    _ACP + "skill_projection_parts.view_sources": ("_VIEW_SOURCES",),
+}
+
+#: Module -> the single values production code rebinds to what it just resolved or noted.
+_CLEARED_TO_NONE: dict[str, tuple[str, ...]] = {
+    _ACP + "harness.antigravity": ("_cache",),
+    _ACP + "harness.kas": ("_DRIFT_WARNED_VERSION",),
+    _ACP + "kas_extract_repair": ("_BLOCKED",),
+    _ACP + "runtime_process_tree": ("_CHILDREN_INTERFACE", "_ps_table_cache"),
+}
+
+
+@per_test_guard
+def _forget_acp_plain_caches():
+    """Start and end each test with these ACP memos empty.
+
+    Each is a resolved path, a once-per-release warning slot, a recorded broken extract, a
+    proof of a published view or a name map, keyed by a backend, a directory or a view name
+    that tests reuse under a fresh home, so a value one test filled would be answered to the
+    next test on the same xdist worker. Left out on purpose: the frame writer thread and its
+    stand-down latch (the module's own ``_reset_for_tests`` stops and clears them together),
+    the resolution generation that fences resolutions still in flight, and the futures a
+    running close awaits.
+    Cleared without each module's lock, since a test may hold a replacement lock that refuses
+    entry when this guard tears down. Read from ``sys.modules`` so a test that never imports a
+    module pays nothing.
+    """
+
+    def clear():
+        for name, attrs in _CLEARED_IN_PLACE.items():
+            module = sys.modules.get(name)
+            for attr in attrs if module is not None else ():
+                cache = getattr(module, attr)
+                # A test may stand a non-mapping in (a fail-safe case); only a dict is emptied.
+                if isinstance(cache, dict):
+                    cache.clear()
+        for name, attrs in _CLEARED_TO_NONE.items():
+            module = sys.modules.get(name)
+            for attr in attrs if module is not None else ():
+                setattr(module, attr, None)
 
     clear()
     try:
@@ -284,6 +362,29 @@ def _reset_user_rate_limit_pause():
         module = sys.modules.get("kiro_crew.acp.user_rate_limit_errors")
         if module is not None:
             module._last_user_rate_limit_at = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_seed_provenance():
+    """No claude settings seed recorded, owned or shared yet: ``seed_provenance`` keeps
+    ``_RECORDS``, ``_LIVE`` and ``_SHARERS`` for the process, so a seed one test's session
+    left behind would make a later test's seed on the worker read as not Crew's, and the
+    later test would pass or fail by which worker ran it. Cleared without ``_LOCK``, as
+    the module's own ``release_local`` and ``unshare_local`` do: a test may still hold a
+    replacement lock that refuses entry when this guard tears down."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.acp.seed_provenance")
+        if module is not None:
+            module._RECORDS.clear()
+            module._LIVE.clear()
+            module._SHARERS.clear()
 
     clear()
     try:

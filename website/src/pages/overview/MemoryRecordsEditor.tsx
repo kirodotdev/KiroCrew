@@ -36,8 +36,10 @@ function loadFilter(store: string): { q: string; kind: MemoryRecordQuery['kind']
   } catch { return { q: '', kind: 'all' } }
 }
 
-export default function MemoryRecordsEditor({ store, privateMemory = false, onDirtyChange, emptyActions, onRecovery, focusKey }: {
-  store: string; privateMemory?: boolean; onDirtyChange?: (dirty: boolean) => void; emptyActions?: ReactNode; onRecovery?: () => void
+export default function MemoryRecordsEditor({ store, privateMemory = false, canRecall = privateMemory, onDirtyChange, emptyActions, onRecovery, focusKey }: {
+  store: string; privateMemory?: boolean
+  /** Offer Recall in the search row; a bot's own store and a named store with no owner answer it. */
+  canRecall?: boolean; onDirtyChange?: (dirty: boolean) => void; emptyActions?: ReactNode; onRecovery?: () => void
   /** A saved lesson landing, searched by key without replacing the stored filter. */
   focusKey?: string
 }) {
@@ -66,7 +68,7 @@ export default function MemoryRecordsEditor({ store, privateMemory = false, onDi
   useEffect(() => { if (input.trim() === search) return; const timer = setTimeout(() => { setSearch(input.trim()); setPage(0) }, 250); return () => clearTimeout(timer) }, [input, search])
   const query = useMemo<MemoryRecordQuery>(() => ({ q: search, kind }), [search, kind])
   const records = useQuery({ queryKey: ['memory-records', store, query, page], queryFn: () => api.memoryRecords(store, query, page * PAGE_SIZE, PAGE_SIZE), retry: memoryQueryRetry })
-  const recall = useQuery({ queryKey: ['member-memory', store, 'recall', recallQuery], queryFn: () => api.memoryRecall(recallQuery, store), enabled: privateMemory && !!recallQuery, retry: memoryQueryRetry })
+  const recall = useQuery({ queryKey: ['member-memory', store, 'recall', recallQuery], queryFn: () => api.memoryRecall(recallQuery, store), enabled: canRecall && !!recallQuery, retry: memoryQueryRetry })
   const searching = input.trim() !== search || records.isPending
   const recallCurrent = !!recallQuery && recallQuery === search && input.trim() === search
   const rows = searching || records.error ? [] : records.data?.entries || []
@@ -83,7 +85,6 @@ export default function MemoryRecordsEditor({ store, privateMemory = false, onDi
   const refresh = () => {
     void client.invalidateQueries({ queryKey: ['memory-records', store] })
     void client.invalidateQueries({ queryKey: ['member-memory', store] })
-    void client.invalidateQueries({ queryKey: ['memory-record-history', store] })
     for (const prefix of MEMORY_QUERY_PREFIXES) void client.invalidateQueries({ queryKey: prefix })
   }
   const edit = useMemoryRecordEdit({
@@ -128,7 +129,7 @@ export default function MemoryRecordsEditor({ store, privateMemory = false, onDi
           { key: 'all', label: t('memoryV2.filter_all'), icon: <ListFilter className="lucide-inline" />, disabled: !!all },
           { key: 'fact', label: t('memoryV2.facts_label'), disabled: !!all }, { key: 'directive', label: t('memoryV2.rules_label'), disabled: !!all }, { key: 'episode', label: t('memoryV2.experiences_label'), disabled: !!all },
         ]} /></div>
-        {privateMemory && search && <Btn busy={recall.isFetching || searching} className="min-h-11" onClick={() => { setRecallQuery(search); if (recallQuery === search) void recall.refetch() }}><Search className="lucide-inline" />{t('memoryV2.recall')}</Btn>}
+        {canRecall && search && <Btn busy={recall.isFetching || searching} className="min-h-11" onClick={() => { setRecallQuery(search); if (recallQuery === search) void recall.refetch() }}><Search className="lucide-inline" />{t('memoryV2.recall')}</Btn>}
       </div>
       <p className="text-[12px] leading-relaxed text-muted">{t('memoryV2.memory_kinds_explanation')}</p>
     </div>
@@ -149,7 +150,7 @@ export default function MemoryRecordsEditor({ store, privateMemory = false, onDi
       {currentTotal > 10000 && selectedCount > 0 && <p className="text-[12px] text-muted">{t('memoryEditing.narrow_selection')}</p>}
     </motion.div>
     {searching && <div role="status" aria-label={t('pages.overview.memoryTab.loading')} className="grid gap-3 lg:grid-cols-2">{[0, 1, 2, 3].map(index => <Skeleton key={index} className="h-36 rounded-xl motion-reduce:animate-none" />)}</div>}
-    {!searching && !records.error && !rows.length && <Card className="mb-0 py-6"><EmptyState icon={<Search className="lucide-inline" />} title={search || kind !== 'all' ? t('memoryV2.no_matches') : t(privateMemory ? 'memoryV2.empty_title' : 'memoryV2.store_empty_title')} subtitle={search || kind !== 'all' ? t('memoryV2.no_matches_hint') : t(privateMemory ? 'memoryV2.empty_body' : 'memoryV2.store_empty_body')} />{!search && kind === 'all' && <div className="mt-3 flex flex-wrap justify-center gap-2">{emptyActions}</div>}</Card>}
+    {!searching && !records.error && !rows.length && <Card className="mb-0 py-6"><EmptyState icon={<Search className="lucide-inline" />} title={search || kind !== 'all' ? t('memoryV2.no_matches') : t('memoryV2.store_empty_title')} subtitle={search || kind !== 'all' ? t('memoryV2.no_matches_hint') : t(privateMemory ? 'memoryV2.empty_body' : 'memoryV2.store_empty_body')} />{!search && kind === 'all' && <div className="mt-3 flex flex-wrap justify-center gap-2">{emptyActions}</div>}</Card>}
     <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2">{rows.map(row => { const Icon = MEMORY_RECORD_ICONS[row.kind]; const chosen = isSelected(row); const isFocus = row === focused; return <motion.div layout={!reduceMotion} key={recordIdentity(row)} initial={false} className={`min-w-0${isFocus ? ' rounded-xl ring-2 ring-accent' : ''}`} ref={isFocus ? focusRow : undefined} data-memory-focus={isFocus || undefined}>
       {/* On a selected card's tint the buttons take a fill and the strong edge, or their plain edge vanishes. */}
       <Card className={`mb-0 flex h-full min-w-0 flex-col py-4 transition-colors ${chosen ? 'border-accent bg-accent-subtle' : 'hover:border-border-strong'}`}>

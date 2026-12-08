@@ -161,7 +161,7 @@ class MicroVmLaunchSpec:
     build_role_arn: str = ""
     #: The bucket the recipe zip goes to for the build role to read.
     recipe_bucket: str = ""
-    #: The crew bundle ``packaging.build`` produced, as a path. The SAME artifact
+    #: The crew bundle ``kirocrew crew-bundle`` produced, as a path. The SAME artifact
     #: the Fargate lane builds its crew layer from; this lane zips it rather than
     #: running ``docker build`` over it. Empty when the operator pinned a prebuilt
     #: image instead, which is the only case where no bundle is needed.
@@ -346,8 +346,8 @@ class MicroVmLaunchEngine:
                 raise ValueError(
                     "this lane builds a crew's image and was given no crew bundle to build "
                     "it from. Write microvm.bundle_dir in ~/.kiro/crew/cloud.json, pointing "
-                    "at the directory packaging.build produced -- the same artifact the "
-                    "Fargate lane's crew layer is built from."
+                    "at the directory `kirocrew crew-bundle build` produced -- the same "
+                    "artifact the Fargate lane's crew layer is built from."
                 )
             recipe_mod.check_layout(Path(spec.bundle_dir))
 
@@ -1200,9 +1200,9 @@ class ApiVmLauncher(VmLauncher):
         if not spec.bundle_dir:
             raise ValueError(
                 "this lane can build an image but was given no crew bundle to build it "
-                "from. Point bundle_dir at the directory packaging.build produced -- the "
-                "same artifact the Fargate lane's crew layer is built from. Building from a "
-                "guessed bundle is the error this lane refuses to make."
+                "from. Point bundle_dir at the directory `kirocrew crew-bundle build` "
+                "produced -- the same artifact the Fargate lane's crew layer is built from. "
+                "Building from a guessed bundle is the error this lane refuses to make."
             )
         wheel = _staged_wheel()
         # The account and region the guest's ``/run`` will refuse a payload

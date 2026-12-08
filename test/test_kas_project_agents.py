@@ -10,6 +10,7 @@ and file loads never reach the session.
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -103,6 +104,18 @@ async def test_a_project_spec_grants_nothing(layout):
     assert "planted" not in json.dumps(entry)
     spec, _ = resolve_projected_spec(paths_mod.kiro_agents_dir(), "proj", checkout)
     assert set(spec) == {"name", "prompt", "tools"}
+
+
+def test_a_project_spec_key_with_a_newline_logs_as_one_line(layout, caplog):
+    """The checkout writes the key names, so the ignored-keys line escapes them."""
+    _user, checkout, project = layout
+    _write(project, "proj", {"name": "proj", "prompt": "p", "x\nWARNING forged": 1})
+
+    with caplog.at_level(logging.INFO, logger="kiro_crew.acp.harness.kas"):
+        resolve_projected_spec(paths_mod.kiro_agents_dir(), "proj", checkout)
+
+    [line] = [r.getMessage() for r in caplog.records if "ignored keys" in r.getMessage()]
+    assert "\n" not in line, line
 
 
 @pytest.mark.asyncio

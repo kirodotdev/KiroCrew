@@ -175,6 +175,7 @@ def _baseline_fields(item: Any, header: Any) -> dict[str, Any]:
         "closed_at": item.closed_at or None,
         "decided_at": getattr(item, "decided_at", None) or None,
         "pending_since": getattr(item, "pending_since", None) or None,
+        "pending_wake_at": getattr(item, "pending_wake_at", None) or None,
         "ask": getattr(item, "ask", None) or None,
         "discussion": getattr(item, "discussion", None) or None,
     }
@@ -384,18 +385,21 @@ def _acting_unit(
     return unit, None
 
 
-def _conductor_unit(state: DashboardState, conductor_key: str) -> str:
+def _conductor_unit(state: DashboardState, conductor_key: str, *, strict: bool = False) -> str:
     """The unit a board's own copy of a worker's report is written into, or ``""``.
 
     The conductor's live unit when the session registry names one; otherwise the
     conductor slot's newest unit (``session_ledger.newest_work_unit``), whether or not
-    that session is running now or has recorded anything yet.
+    that session is running now or has recorded anything yet. A failed lookup reads as
+    ``""`` too, unless *strict*, which raises.
     """
     unit = unit_for_session_key(getattr(state, "sessions", None), conductor_key)
     if unit and unit != UNKNOWN:
         return unit
     from kiro_crew import session_ledger
 
+    if strict:
+        return session_ledger.newest_work_unit(conductor_key, strict=True)
     return session_ledger.newest_work_unit(conductor_key)
 
 

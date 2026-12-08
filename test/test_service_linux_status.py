@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import shlex
 import subprocess
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1084,7 +1085,8 @@ class TestLinuxStatusNamesAStaleLoadedUnit:
 class TestLinuxStatusNamesAUnitStartingTheInstallerVenv:
     """``service status`` names a LOADED ``ExecStart`` program in the legacy
     ``crew-venv`` once ``crew-venv-current`` names a tree an in-app update
-    installed, with the command that points the unit through the link."""
+    installed, with the command that points the unit through the link, and one
+    inside a Toolbox version dir, with the remedy that names the launcher."""
 
     @pytest.fixture(autouse=True)
     def _not_root(self, _floor_monkeypatch, tmp_path):
@@ -1186,6 +1188,37 @@ class TestLinuxStatusNamesAUnitStartingTheInstallerVenv:
         value = named[0].rpartition(" at `")[2].partition("`")[0]
         assert value == systemd_quote(str(stable)), named
         assert "%%" in value, named
+
+    def test_a_unit_starting_a_removed_toolbox_version_dir_names_the_launcher(
+        self, _floor_monkeypatch, tmp_path
+    ):
+        toolbox = tmp_path / ".toolbox"
+        current = toolbox / "tools" / "kirocrew" / "0.14.0"
+        launcher, script = toolbox / "bin" / "kirocrew", current / "bin" / "kirocrew"
+        mine = current / "python3.12" / "bin" / "kirocrew"
+        for path in (launcher, script, mine):
+            path.parent.mkdir(parents=True)
+            path.write_text("#!/bin/sh\n", encoding="utf-8")
+            path.chmod(0o755)
+        _floor_monkeypatch.delenv("KIROCREW_SERVICE_BIN", raising=False)
+        _floor_monkeypatch.setattr(sys, "executable", str(mine.parent / "python3"))
+        # Never created: the update that installed 0.14.0 removed it.
+        program = toolbox / "tools" / "kirocrew" / "0.13.1.2" / "python3.12" / "bin" / "kirocrew"
+        phrase = "from a Toolbox version folder"
+
+        system = [line for line in self._status(program).splitlines() if phrase in line]
+        assert len(system) == 1, system
+        assert f"`{program}`" in system[0], system
+        assert "re-run `kirocrew service install` without `sudo`" in system[0], system
+        user = [line for line in self._status(program, user=True).splitlines() if phrase in line]
+        assert len(user) == 1, user
+        assert f" at `{systemd_quote(str(launcher))}`, then run" in user[0], user
+        assert "`systemctl --user reset-failed kirocrew.service`" in user[0], user
+        assert "`systemctl --user restart kirocrew`" in user[0], user
+        assert phrase not in self._status(launcher)
+        # Without the script the launcher execs, this build's unit names the version dir too.
+        script.unlink()
+        assert phrase not in self._status(program)
 
 
 class TestLinuxStatusNamesALoadedStartLimitOtherThanTheUnits:

@@ -140,6 +140,11 @@ def _log_task(self: TaskRunner, history_key: str, run: Project, task: Task) -> N
     loop.run_in_executor(None, _do).add_done_callback(_report)
 
 
+def _log_refused_lesson(task_index: int, reason: str | None) -> None:
+    """One line naming why a store refused a task's lesson; never the rule text."""
+    logger.info("Lesson from task %d refused: %s", task_index, reason or "refused")
+
+
 async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = None) -> None:
     # Global persistence switch (memory.persistence_enabled), plus
     # memory.writes_enabled and memory.lesson_extraction_enabled:
@@ -169,6 +174,8 @@ async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = No
             if run is not None:
                 await self._bind_run_execution(run, runtime_key)
             private_vectors = await context.ensure_store(private_store)
+        from kiro_crew.constants import MAX_SHORT_STRING
+
         prompt = (
             "A task failed after multiple attempts.\n\n"
             f'Task: "{task.title}"\n'
@@ -177,6 +184,8 @@ async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = No
             '{"rule": "what to always do", '
             '"negative": "what to never do", '
             '"category": "tool"}\n\n'
+            f'"rule" and "negative" are each at most {MAX_SHORT_STRING} characters: '
+            "a longer lesson is refused whole, so state it briefly.\n\n"
             "Respond with ONLY valid JSON."
         )
         agent = run.agent if run else ""
@@ -219,6 +228,7 @@ async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = No
                 private_vectors.write_lesson, rule, category, negative, "task_runner"
             )
             if write_result.outcome.value == "refused":
+                _log_refused_lesson(task.index, write_result.reason)
                 return
         elif self._consolidator and self._consolidator._vector_store:
             # write_lesson embeds via blocking urllib (Ollama); offload to
@@ -232,6 +242,7 @@ async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = No
                 "task_runner",
             )
             if write_result.outcome.value == "refused":
+                _log_refused_lesson(task.index, write_result.reason)
                 return
         else:
             if lesson_store is None:
@@ -252,6 +263,7 @@ async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = No
                 ),
             )
             if outcome == "refused":
+                _log_refused_lesson(task.index, None)
                 return
         logger.info("Lesson extracted from task %d: %s", task.index, rule)
         if run:

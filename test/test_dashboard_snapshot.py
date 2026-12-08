@@ -90,9 +90,7 @@ def _b64(data: bytes) -> str:
     return base64.b64encode(data).decode("ascii")
 
 
-# --------------------------------------------------------------------------- #
 # 1. Taking a picture
-# --------------------------------------------------------------------------- #
 
 
 def test_a_png_header_gives_its_size_and_anything_else_gives_none():
@@ -298,9 +296,7 @@ def test_the_read_cap_fits_the_runs_message_cap():
     assert dashboard_page_image.MAX_READ_CHARS * 12 < dashboard_verify._MAX_MESSAGE_BYTES * 0.6
 
 
-# --------------------------------------------------------------------------- #
 # 2. The page run, against a fake browser
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture
@@ -947,9 +943,7 @@ def test_the_look_names_what_the_tabs_frame_builder_names():
     assert directives == dashboard_snapshot_look.TAILWIND_DIRECTIVES
 
 
-# --------------------------------------------------------------------------- #
 # 3. The route
-# --------------------------------------------------------------------------- #
 
 
 def _package(bound_to: str = f"crewmate:{SLUG}") -> dict[str, Any]:
@@ -1387,23 +1381,18 @@ async def test_a_host_with_no_pinned_walk_answers_no_image_and_writes_nothing(
     assert _shots_of(home) == []
 
 
-def test_the_picture_directory_is_readable_by_the_crewmate_and_served_by_nothing(tmp_path):
-    """The crewmate's own file-read tool reaches it; the file explorer, the one route that
-    lists the data home, refuses it."""
-    from kiro_crew.apps.builtins.file_explorer import server as explorer
+def test_the_picture_directory_is_readable_by_the_crewmate(tmp_path):
+    """The crewmate's own file-read tool reaches it. The Files app, the one route that
+    lists the data home, refuses it; that half is pinned in the app's own repository."""
     from kiro_crew.security import is_sensitive_path
 
     crew_home = Path.home() / ".kiro" / "crew"
     picture = crew_home / agent_panel_snapshot.SHOT_ROOT / SLUG / "page-1-abcd.png"
 
     assert not is_sensitive_path(str(picture))
-    assert explorer._is_sensitive(picture)
-    assert agent_panel_snapshot.SHOT_ROOT not in explorer._KIROCREW_SAFE_SUBDIRS
 
 
-# --------------------------------------------------------------------------- #
 # 4. The MCP tool
-# --------------------------------------------------------------------------- #
 
 
 def _gateway(monkeypatch, body: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:

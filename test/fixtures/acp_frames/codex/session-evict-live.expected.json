@@ -5,11 +5,12 @@
         "authStatus": {}
       },
       "auth": {
-        "logout": {}
+        "logout": {},
+        "status": {}
       },
       "loadSession": true,
       "mcpCapabilities": {
-        "acp": false,
+        "acp": true,
         "http": true,
         "sse": false
       },
@@ -24,12 +25,13 @@
         "delete": {},
         "fork": {},
         "list": {},
+        "options": {},
         "resume": {},
-        "subagents": {},
-        "systemPrompt": {}
+        "systemPrompt": {},
+        "title": {}
       }
     },
-    "agent_version": "2.3.0",
+    "agent_version": "2.12.1",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -54,11 +56,11 @@
   },
   {
     "error": {
-      "code": -32603,
+      "code": -32002,
       "data": {
-        "details": "Session codex-evict-session-1 not found"
+        "sessionId": "codex-evict-session-1"
       },
-      "message": "Internal error"
+      "message": "Session codex-evict-session-1 not found"
     },
     "frame": "response",
     "id": 5

@@ -54,7 +54,7 @@ surfaces, and `X-Session-Key: dashboard:ui` stays correlation metadata.
 | Proactive rotation before the access cookie expires, and the cold-start `GET /api/auth/me` → `POST /api/auth/refresh` recovery | `website/src/hooks/useRefreshScheduler.ts`, mounted by `DashboardBootstrap` outside the prerequisite gate |
 | The one in-flight `POST /api/auth/refresh` that every trigger shares | `website/src/api/refreshOnce.ts` |
 | One more try for a read that opts out of the default retry and was refused with a 403 `X-Auth-Required` (the phone-connection methods, the milestones read): once the refresh in flight answers, or at once when none is running; a failed refresh, a second refusal or a proxy's sign-in page leaves the read failed | `website/src/api/readAfterRenewal.ts` |
-| The `X-Session-Key` default, the request helpers and the `j`/`jNullable`/`jInstancesDisabled`/`jCrewBoard`/`jSlotEnvironment`/`jSharedCrewPreview` parsers (the last four read one route each and do not journal its expected denial: `/api/instances`' 403 from a disabled control plane, `/api/crew-board`'s 404 `no_ledger`, and the 403 `owner_only` that the slot-environment read and the Shared Crew preview read answer a caller that is not the dashboard owner, which their readers do not retry); the warm-path silent refresh on a 403 `X-Auth-Required`; the embedded-pane hand-off; the re-auth banner with its in-place `GET /api/auth/me?token=` exchange; the 401 `stale_session_reauth` prompt; and the sign-in instruction shown in place of the gateway's own refusal reason, which for a refused pasted link answered with `code: "invalid_signature"` is its own instruction (`api.client.sign_in_url_not_verified_here`: this address may reach a different Kiro Crew, for example through a forwarded port, or the URL may not have been copied in full, so make sure the address reaches the Kiro Crew meant and run `kirocrew token` there) and for every other refusal, a non-JSON body included, `api.client.token_not_accepted` | `website/src/api/client.ts` |
+| The `X-Session-Key` default, the request helpers and the `j`/`jNullable`/`jInstancesDisabled`/`jCrewBoard`/`jSlotEnvironment`/`jSharedCrewPreview` parsers (the last four read one route each and do not journal its expected denial: `/api/instances`' 403 from a disabled control plane, `/api/crew-board`'s 404 `no_ledger`, and the 403 `owner_only` that the slot-environment read and the Shared Crew preview read answer a caller that is not the dashboard owner, which their readers do not retry); the warm-path silent refresh on a 403 `X-Auth-Required`; the embedded-pane hand-off; the re-auth banner with its in-place `GET /api/auth/me?token=` exchange; the 401 `stale_session_reauth` prompt; and the sign-in instruction shown in place of the gateway's own refusal reason, which for a refused pasted link answered with `code: "invalid_signature"` is its own instruction (`api.client.sign_in_url_not_verified_here`: this address may reach a different Kiro Crew, for example through a forwarded port, or the URL may not have been copied in full, so make sure the address reaches the Kiro Crew meant and run `kirocrew token` there; for that refusal alone the banner also reads the public same-origin `GET /api/health`, and when the reply carries a `gateway_id` of 32 lowercase hex characters, which the gateway sends only to a caller it sees as direct-local, one more sentence, `api.client.sign_in_page_gateway_id`, names the first 8 characters of the id of the Kiro Crew serving the page beside the one `kirocrew token` printed with the URL, built in `website/src/api/signInGatewayId.ts`; the first sentence shows at once and the read, which has no deadline, never holds it or the next pasted URL; no id, a non-JSON reply or a failed read leaves the first sentence alone) and for every other refusal, which fetches nothing more, a non-JSON body included, `api.client.token_not_accepted` | `website/src/api/client.ts` |
 | The `api` object's endpoint methods, grouped by domain under `website/src/api/client/`, each module built on the transport above rather than its own; the mobile sign-in mint `POST /api/auth/mobile-link` is `mobileLoginLink` in `website/src/api/client/remoteAccess.ts`. Four methods stay defined in `client.ts`: three that other docs or the i18n gate pin there, and `wakatimeExportDownload`, which reads a sibling through `api` at call time | the domain endpoint modules |
 | The words for an interposed proxy's sign-in page, and the generic error text other failures render with | `website/src/api/edgeAuthChallenge.ts` and `website/src/api/apiError.ts` |
 | The sign-in command the banner and the other sign-in sentences name: the catalog's `kirocrew token`, or, on a container gateway, the status payload's `sign_in_command` (`docker exec kirocrew kirocrew token`, set from the baked distribution stamp), put in each sentence in place of the catalog's command. Fed from the boot status read and every `dashboard` WebSocket frame, so a tab that boots with no session keeps `kirocrew token` | `website/src/api/signInCommand.ts` |
@@ -564,7 +564,7 @@ Request flow:
 7. Log to SEL
 8. Publish the Shared Crew actor (`shared_crew.identity.publish_actor`) under `request[ACTOR_REQUEST_KEY]`, after every decision above and before the handler, on each path that admits a request: the relay branch (right after `admit_relay_caller`), the internal-secret grant, both mixed-internal cookie branches and the main path. It is attribution only. It runs only for an admitted request, never raises (a failure publishes the Unknown principal), and its daemon lookup for a directly connected tailnet peer (`tailnet.resolve_direct_peer`) is not consulted by the pin or the allowlist, so it can neither admit nor refuse anything. Bypassed routes publish no actor and read as Unknown. Derivation rules are in [shared-crew.md](shared-crew.md) section 2.
 9. Return 403 with JSON for `/api/*`, HTML for pages — **except** non-API `GET`/`HEAD` navigations, which are served the public SPA shell (see below)
-   The JSON `code` is `forbidden` for a refused token, with one exception: a `?token=` query link (not the cookie, not a Crew API bearer) that is not an app token, refused because its signature does not verify (`token_auth_tokens.INVALID_SIGNATURE_REASON`), answers `code: "invalid_signature"` (a Crew API path refuses a query token before this step). The status, `X-Auth-Required`, the `error` reason and the SEL row are unchanged, and a session cookie beside the link that authenticates still wins. The sign-in banner reads that code to tell a link another install signed, or one cut short, from one this gateway can re-mint (`test_token_auth_query_refusal_log.py`).
+   The JSON `code` is `forbidden` for a refused token, with one exception: a `?token=` query link (not the cookie, not a Crew API bearer) that is not an app token, refused because its signature does not verify (`token_auth_tokens.INVALID_SIGNATURE_REASON`), answers `code: "invalid_signature"` (a Crew API path refuses a query token before this step). The status, `X-Auth-Required`, the `error` reason and the SEL row are unchanged, and a session cookie beside the link that authenticates still wins. The sign-in banner reads that code to tell a link another install signed, or one cut short, from one this gateway can re-mint (`test_token_auth_query_refusal_log.py`). For that code it also names the serving gateway by the first 8 characters of its gateway id when `/api/health` gives the browser one, so the reader can compare it with the id `kirocrew token` printed beside the URL ([cli](cli.md), Token Command Output Streams).
 
 #### Crew API paths: the `Authorization` header
 
@@ -627,16 +627,32 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      | The row's scope is `embed` | `403 approval_requires_first_party` | `approval_requires_first_party` |
      | The credential holds none of the row's scopes | `403 insufficient_scope`, the message names them | `insufficient_scope` |
      | The row admits it (its scope is `any`, or the credential holds one) and the route is not in `APP_SERVED_ROUTES` | `403 owner_only` | `owner_only:no-app-route` |
+     | The row admits it, the route is in `APP_SERVED_ROUTES`, the grant is paused (`LocalCredential.paused`) and the route is not in `PAUSED_SERVED_ROUTES` | `403 grant_paused` | `grant_paused` |
      | The row admits it and the route is in `APP_SERVED_ROUTES` | The request goes to the handler | none; the row's `outcome` is `allowed` |
 
      Only an `owner_only` answer carries `X-Auth-Required: true`: signing in again
-     cures no missing scope or entitlement.
+     cures no missing scope, entitlement or pause.
+
+     A paused grant's token verifies: `LocalAuthorization.verify` answers it with
+     `paused` set, and its refresh token still rotates. So every check above it runs
+     as for an active grant, the 401s of a forged, expired or revoked token included,
+     and `grant_paused` is the last refusal, before any handler reads the path: the
+     answer is the same whichever resource the request names. A route that joins
+     `APP_SERVED_ROUTES` is covered without a change of its own;
+     `test_crew_api_grant_pause_auth.py` walks the set. `PAUSED_SERVED_ROUTES` holds
+     `GET /v1/crew/grant` alone, so the app can read why it stopped.
 
      `crew_api_auth.APP_SERVED_ROUTES` lists the routes that serve an app credential,
-     by their key in the table. It holds `GET /v1/models`, which serves an app
-     credential with an empty list until a route lets an app run a Bot in its
-     grant or an agent. The app list comes only from `models_for_grant`;
-     it reads no owner catalog. It also holds `GET /v1/crew/grant`
+     by their key in the table. It holds `POST /v1/responses`
+     (`crew_api_responses`), which runs a turn for a credential that holds
+     `responses:write` and `bots:chat`, with a Bot its grant may run a turn with
+     (`crew_api_grant_turn.admit`): without `bots:chat` the answer is
+     `403 insufficient_scope`, a Bot outside the grant is `404 model_not_found` as
+     a name nobody has, and a roster or grant record that cannot be read is
+     `503 instance_unavailable`. It holds `GET /v1/models`, which lists those same
+     Bots to an app credential and none without `bots:chat`. The app list comes
+     only from `models_for_grant`; it reads no owner catalog. It also holds
+     `GET /v1/crew/grant`
      (`crew_api_grant_self`), which answers an app credential with the grant it
      was issued for and no other, and `GET /v1/crew/info` and
      `GET /v1/crew/capabilities` (`crew_api_instance`), which answer it with the
@@ -644,7 +660,19 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      (`crew_api_bots`), which lists the Bots of its grant to a credential that
      holds `bots:read` or `bots:chat`, and `GET /v1/crew/bots/{bot_id}/goals`
      and `GET /v1/crew/bots/{bot_id}/reports` (`crew_api_bot_goals`), which read
-     one of those Bots for a credential that holds `bots:read`. This is the one
+     one of those Bots for a credential that holds `bots:read`, and
+     `GET /v1/crew/chats` (`crew_api_chats`), which lists the user's chats as
+     metadata to a credential that holds `chats:list`, and
+     `POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and
+     `GET /v1/crew/artifacts/{artifact_id}` (`crew_api_artifacts`), which create,
+     list and read the artifacts of its own grant for a credential that holds
+     `artifacts:write` or `artifacts:read`, and `PATCH` and `DELETE` of one
+     artifact and its `/versions` (`crew_api_artifact_changes`) and `GET` and
+     `POST` of its `/comments` (`crew_api_artifact_comments`), on the same
+     terms, and `GET /v1/responses/{response_id}` and its `/input_items`
+     (`crew_api_response_reads`), which read back a turn its own grant started
+     for a credential that holds `conversations:read` or `responses:write`
+     (the items: `conversations:read`), any other turn being `404 not_found`. This is the one
      point where token auth lets an app credential through: it publishes the actor
      and calls the handler, and runs none of the later steps, which judge a session
      (the peer pin, the link exchange, the installed-app allowlist). A route joins
@@ -665,7 +693,97 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
    is `app:<grant id>`, `request["app"]` is `local-grant:<grant id>` and
    `request["is_dashboard_user"]` is `False`. Both values are built from the grant id
    the gateway made. An installed app's name holds no `:`, so neither can be one, and
-   any non-empty `request["app"]` fails every owner gate. The `client_id` is the calling
+   any non-empty `request["app"]` fails every owner gate. A session whose owner is that
+   `local-grant:<grant id>` claim is the grant's (`crew_api_app_turn.grant_of`); no route
+   creates one yet. Its turn is run as a Dashboard card's turn is (`_card_origin`, see
+   `common/injected-messages.md`), so a tool call takes no auto-approval from session
+   trust, trust-reads, a trusted pattern or YOLO and reaches the approval prompt. The
+   session is not seeded with a Bot's Profile Permissions (`crewmate_approval.seed_for_turn`),
+   stores an empty session approval policy, and waits for an approval for the attended
+   window (`approval_timeout_for`), since its owner answers from another client. Like an
+   installed app's session, it is refused a turn that would run as a Bot
+   (`chat_turn.app_agent_binding`). The approval prompt sees only the calls the engine
+   asks about, and an agent spec can pre-approve a tool on the engine's side
+   (`allowedTools`, a server's `autoApprove`, `toolsSettings` grants, a `permissions`
+   block). So the grant's session starts only where Kiro Crew can keep the engine from
+   running a tool unasked (`crew_api_grant_engine`). The turn binds its session key
+   before the claim. On KAS, where Kiro Crew projects the spec for each session
+   (`acp.harness.kas`), the finished batch of a bound key loses every `allow` rule and
+   every record of what Kiro Crew answers by itself, and gains an unscoped `ask` on
+   every tool capability (each one KAS's `all` stands for), on the session's
+   agent and on each agent its sub-agent tool may name, an entry with no `permissions`
+   included. No rule is not "every call asks": a KAS default, a saved session answer or
+   a user-scope rule can decide a call without a request, and an explicit `ask`
+   outranks all three. A batch
+   that would still decide a call by itself refuses the session. The spec is not
+   rewritten: the agent
+   keeps its name, tools, servers and hooks. No pre-approval is kept, a read-only one
+   included. What the spec refuses stays: a `deny` or `ask` rule, its deny lists, and
+   the lists a `denyByDefault` shell and a `fallbackAction: "deny"` write tool refuse
+   everything outside of. The session is asked for on KAS by name
+   (`_slot_backend_allocation_kwargs`), so its claim is never a pooled session, whose
+   agents were sent before any key was bound. The turn is refused, before the claim and again on
+   the session it claimed, on any engine other than KAS, on a session that was started
+   before its key was bound, and while a permission rule file the engine reads by
+   itself (`permissions.yaml` or `permissions.json` under `<kiro home>/settings` or a
+   `<kiro home>/workspace-roots` folder) holds an `allow` rule or cannot be read: Kiro
+   Crew cannot change such a rule for one session.
+
+   What the grant records decides what such a session may do with a Bot
+   (`local_authorization`). An owner's answer that names no scope gives every scope
+   asked for except `bots:chat`, which is given only by name. A grant given
+   `bots:chat` keeps the terms it was given under (`bots_chat_terms`,
+   `BOTS_CHAT_TERMS`) and a memory setting (`read`, `read_write` or `none`; `read`
+   when the answer names none); `bots_a_turn_may_run` gives a Bot only to a grant that
+   holds the scope and those terms, so a grant recorded without them runs none until
+   the owner agrees again. Before answering, the owner reads what `bots:chat` means
+   in the request's `scope_notices` (`BOTS_CHAT_NOTICE`).
+
+   A tool call the session's agent makes reaches the gateway as an internal request
+   whose `request["app"]` is the same claim (`derive_caller_app`). Two routes read it
+   (`crew_api_app_turn`): `POST /api/knowledge/agent-document` answers 403
+   `grant_memory_read_only` unless the grant's memory setting is `read_write`, and
+   `POST /api/send-message` answers 403 `grant_message_target_refused` when the send
+   names a channel, a person, another session, a channel transport or a cron's
+   `caller_session`, before any leg delivers it, so a message reaches the owner's
+   notification only. Each refusal writes one `denied` SEL event whose resources name
+   the grant id and the refusal code, never the message or the document.
+   `memory_setting` answers `none` for a grant that is revoked, expired or unknown,
+   so such a grant's session adds no document.
+
+   `POST /v1/responses` creates a grant's session for each turn an app credential
+   starts. Its slot is keyed `resp-g-<id>` (`GRANT_SLOT_PREFIX`), its owner is the
+   grant's claim, and its memory mode is the one `session_memory_mode` names for the
+   grant's memory setting (`read`: incognito, `none`: temporary, `read_write`: an
+   ordinary session). Turn admission runs it as a Bot only when
+   `crew_api_app_turn.runs_listed_bot` says the grant may run that Bot now and, where
+   the session has an execution record, the record holds that Bot's member id. Every
+   other selection, including a template, agent or no selection, is refused before
+   a memory store is attached or an execution record is written. An installed app's
+   session still may run a template but never a Bot. For a key of that shape
+   whose slot is gone, `derive_caller_app` answers `local-grant:gone`, so a late call
+   is refused as an app's and never read as the person's. The sub-agent gate refuses
+   such a turn as it refuses a card's (`subagent_manager/admission/gate.py`).
+
+   The turn's conversation and its kept record belong to the grant
+   (`crew_api_conversations.Caller`, `created_by_grant`): the owner and every other
+   grant read them as absent, and a running turn is named by `previous_response_id`
+   only by the caller that started it. No route reads a turn or a conversation back
+   to an app yet. A grant's request too large to be kept is `413 payload_too_large`,
+   because a turn that is not kept is not among the running turns a revocation
+   stops. The turn's `crew_api.responses.create` audit row names the grant and the
+   Bot's member id and never the request's text. A tool approval the turn raises is
+   read and answered on the Owner approval routes, where `client_id` is the grant's
+   claim; the public approval routes do not list it. The record on disk holds no
+   `client_id`, so after a gateway restart the approval reads `client_id: null` and
+   stays the owner's alone. The turn is charged to the grant's own budget key in
+   fair admission (`shared_crew.identity.app_principal`), not to the owner's.
+
+   A grant that ends stops the turns it runs: the owner's revoke stops them by the
+   grant's id (`stop_turns_of_grant`), and `POST /oauth/revoke` and a refused
+   `POST /oauth/token` (a code or a rotated-out refresh token that came back) stop
+   the turns of every grant that no longer works (`stop_turns_of_ended_grants`,
+   `LocalAuthorization.works_now`). The `client_id` is the calling
    program's own choice: it is written to the audit row only, as printable ASCII of at
    most 64 characters, and never becomes part of an identity. Each refusal writes one
    `crew_api.app_credential` row (`denied`, with `not-direct-local` or the audit
@@ -1167,7 +1285,7 @@ Security invariants:
 
 The **HMAC signing key** is loaded from (or created at) `<config_dir>/token_signing.key` (mode `0600`) by `token_secret.py` — it is **persistent**, not `os.urandom(32)` per process (that is only a can't-persist fallback). Signed access and refresh cookies therefore survive a gateway restart.
 
-Inside the Linux agent sandbox the key is masked by an unreadable (mode `0`) empty file, not a readable one (`sandbox._CREW_UNREADABLE_MASK_LEAVES`). A data-home copy made from a sandboxed shell (`rsync`, `cp -a`, `tar`) therefore fails on the key with `Permission denied` instead of writing a 0-byte `token_signing.key` at the destination, which `token_secret` would never replace. The sandboxed uid owns that mask inode, so nothing may be able to `chmod` it back: the launcher creates it at mode `0` in a small tmpfs mounted over a fresh stage directory in the sandbox's own mount namespace (outside it the stage is an empty host directory, so no name in the shared tmpfs can be chmodded, swapped or redirected through a symlink), stays non-dumpable while that stage is mounted (no `/proc/<pid>/root` or `/proc/<pid>/fd` path for another same-uid process), binds the file through its own descriptor, remounts the bind read-only (a `chmod` through the key path fails with `EROFS`), and then detaches the stage. If the private tmpfs cannot be mounted, the launcher falls back to the readable empty mask with a warning. macOS denies the same read through its Seatbelt profile.
+Inside the Linux agent sandbox the key is masked by an unreadable (mode `0`) empty file, not a readable one (`sandbox._CREW_UNREADABLE_MASK_LEAVES`). A data-home copy made from a sandboxed shell (`rsync`, `cp -a`, `tar`) therefore fails on the key with `Permission denied` instead of writing a 0-byte `token_signing.key` at the destination, which `token_secret` would never replace. The sandboxed uid owns that mask inode, so nothing may be able to `chmod` it back: the launcher creates it at mode `0` in a small tmpfs mounted over a fresh stage directory in the sandbox's own mount namespace (outside it the stage is an empty host directory, so no name in the shared tmpfs can be chmodded, swapped or redirected through a symlink), stays non-dumpable until that stage is out of reach (no `/proc/<pid>/root` or `/proc/<pid>/fd` path for another same-uid process), binds the file through its own descriptor, remounts the bind read-only (a `chmod` through the key path fails with `EROFS`), and then detaches the stage, or covers it with an empty stand-in where the container refuses the detach (the spawn refuses if the cover fails too). If the private tmpfs cannot be mounted, the launcher falls back to the readable empty mask with a warning. macOS denies the same read through its Seatbelt profile.
 
 Mutable link-session state is encapsulated in `TokenStateManager`, a thread-safe singleton using `threading.Lock` (not `asyncio.Lock`, since token operations are called from both async middleware and sync CLI contexts):
 
@@ -1466,7 +1584,7 @@ either auth flavor can grant (see `_verify_unix_peer`):
 2. `socketsec.get_peer_pid` (`SO_PEERCRED` / `LOCAL_PEERPID`) → peer pid.
 3. `peer_resolve.resolve_peer_tenancy(..., signed_only=True)` (the same
    host-namespace /proc ancestry walk gatewayd uses for stub registration,
-   offloaded to the subprocess executor) → the session key of the nearest
+   offloaded to `internal_caller_pool.peer_identity_executor`) → the session key of the nearest
    ancestor whose `session_pid_<pid>.txt` **HMAC sidecar verifies**. The bare
    `.txt` is same-uid agent-writable and MUST NOT authorize: an unsigned
    mapping counts as unresolvable, so a planted
@@ -1630,13 +1748,25 @@ session, did not arrive on an agent-socket capability, and comes from a process
 (the owner-token mint's evidence: the connection's peer pid over the unix socket
 or loopback TCP, then the Linux namespaces or the macOS sandbox state). Windows
 has no OS sandbox and is not checked. The blocking peer read runs on
-`local_auth_executor`.
+`internal_caller_pool.internal_caller_executor` (`mc-callercheck`), as does the same check in
+`sandboxed_internal_caller`, never on the owner-token mint's
+`local_auth_executor`: over loopback TCP the read walks every process's
+descriptors, and one call per internal request must not queue the mint.
+The Unix-socket peer checks in `token_auth_callers` (the tenancy walk and the
+per-session token check) run on the same module's `peer_identity_executor`
+(`mc-peerid`), never on `subprocess_executor`, whose spawns and teardowns can hold
+every worker for minutes on a busy host.
 
 `dashboard.sessionless_internal_calls` decides the outcome. `"log"`, the default,
 admits the call and runs the host check on every such call, including repeated
-caller and path pairs. Only the `internal_auth.sessionless_caller` row with outcome
-`would_deny` is rate-limited: a pair not placed on the host writes at most one row
-every `LOG_WINDOW_SECS` (600 s). The caller in the row and its counter/timestamp
+caller and path pairs, while fewer than `_MAX_LOG_LOOKUPS_IN_FLIGHT` checks are
+running. A log-mode call that arrives with that many in flight is admitted with
+no check: its verdict cannot change the response, so it does not wait. It is
+counted in `_SESSIONLESS_UNCHECKED` by caller and path, and writes an
+`internal_auth.sessionless_caller` row with outcome `unchecked` at most once per
+pair every `LOG_WINDOW_SECS`. The row with outcome `would_deny` is rate-limited
+the same way, in its own window: a pair not placed on the host writes at most one
+row every `LOG_WINDOW_SECS` (600 s). The caller in the row and its counter/timestamp
 bucket is `X-Internal-Caller` only when it belongs to `KNOWN_INTERNAL_CALLERS`;
 every other value, including a missing header, becomes `other`. `"enforce"` looks
 at every such call, refuses one not placed on the host with 403
@@ -1648,7 +1778,8 @@ call, and the Settings Advanced page shows it read-only. This is step 2 of the
 staged plan in #42971, inside
 [rfc-sandbox-ipc-capability.md](../../request-for-change/rfc-sandbox-ipc-capability.md)
 goal 1; the default moves to `"enforce"` in a later change once the log shows no
-Kiro Crew caller of this shape.
+Kiro Crew caller of this shape. A caller and path with an `unchecked` row is not
+yet shown clear, since at least one of its calls was admitted without the check.
 
 Whatever that mode says, the chat routes that act as the person already hold such
 a caller to an agent's reach (`dashboard/sandboxed_internal_caller.py`). The rule
@@ -1660,6 +1791,12 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   agent-origin redaction, no human-turn mark, the `crew` actor. With none it is
   refused 403 `session_required`. An attested `cron:` caller keeps its own
   `cron_creator` path and is not judged here.
+- `POST /v1/chat/completions` holds it the same way (`openai_compat.api_completions`):
+  with an attested session the turn runs with `_directive_user_origin=False` and
+  the `crew` actor; with none it is refused 403 `session_required` in the route's
+  OpenAI error shape, before any slot is created. The aws-control container front
+  posts here with `X-Internal-Secret` and no app token from the host, so it keeps
+  user origin.
 - On the routes in `OWN_SLOT_ROUTES` (`POST …/project`, `…/workspace`, `…/agent`,
   `…/fork` and `DELETE /api/chat/slots/{slot}`), the per-slot checkpoint admits it
   only when its attested key equals `effective_session_key(slot)`, or when an
@@ -1679,6 +1816,14 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   under their lock, the fork handler through `fork_slot`'s synchronous `recheck`,
   and the close through `close_slot`'s `pre_pop_check`, so a slot rebound to
   another session while the handler awaits is refused 403 `owner_only`.
+- The routes in `PERSON_ONLY_ROUTES` (`…/regenerate`, `…/edit-resend`,
+  `…/rewind`, `…/continue`, `…/repair-images`, `…/side/turn`,
+  `POST /api/chat/threads/{mid}/reply`, and `PATCH`/`DELETE` on
+  `…/queue/{queue_id}` and `…/side/queue/{queue_id}`) put words into a chat as the
+  person, or change the person's queued words, and have no agent-origin form, so the
+  checkpoint refuses such a caller on any slot: 403 `session_required` with no
+  attested session, else 403 `owner_only`. The one exception is an attested `cron:`
+  script on a slot whose `_created_by` is its own key, which reaches them as on main.
 
 Windows has no OS sandbox to tell such a caller apart, so this rule does not apply
 there.
@@ -1935,7 +2080,16 @@ body `{"error": {"type", "code", "message", "param", "request_id"}}` with
 an app token refused on `/v1/crew/owner/*`, which is a 403 `owner_only`. On either status `website/src/api/client.ts` tries one silent refresh and
 raises the re-auth banner only when that refresh is terminal; an embedded pane
 tries the same refresh and, when it fails, hands recovery to its hub instead of
-raising the banner. A 401 or 403 without the header whose
+raising the banner. In the desktop app's main window on the gateway it runs,
+`website/src/api/desktopSignIn.ts` first asks the app once per lapse, through
+`window.desktopSignInAPI.signInAgain()`, to mint a token with its local-secret
+mint and exchange it on `GET /api/auth/me?token=` in the window's own session
+(`website/electron/sign-in-again.js`, behind the shell's local-dashboard gate);
+the page gets back only `{ tokenAccepted, ownerOk }`, never the token. The banner
+shows only if that answer is not `tokenAccepted`. The try is spent until a request
+proves auth works again (the `removeAuthBanner` 2xx path) or the person dismisses
+the banner, so an exchange that is accepted without restoring requests, or a
+refused one, reaches the banner on the next 403 instead of asking again. A 401 or 403 without the header whose
 body is an HTML document came from a proxy in front of the gateway; the client
 words it through `website/src/api/edgeAuthChallenge.ts` and never offers the
 token flow, which could not clear it. In a top-level document that refusal also
@@ -1956,6 +2110,7 @@ already names where to sign in.
 | `?token=` refused, session cookie beside it authenticated instead | `dashboard.token_auth` | `query_token_rejected` | the link's refusal reason (`token expired`, `invalid signature`, `token superseded`, ...); the token itself is never logged. The request proceeds on the cookie, which grants nothing a cookie-only request would not: no exchange, no new cookie, and no `on_token_consumed` call, so a Slack challenge link refused this way opens no window. Written by the main flow and by both internal-path cookie branches (`_log_query_token_refused`); `_extract_and_validate_token` only returns the refusal reason, so each caller names the caller through `_audit_uid`, the verified peer login when a tailnet peer resolved, like the request's other rows. The request's own row follows it: `ok`, or `denied` when the cookie's peer pin does not match. The matching `gateway.log` line writes the decoded request path with `%r`, so a `%0D%0A` or `%E2%80%A8` in the link cannot start a second line. |
 | Internal-route request granted (loopback `X-Internal-Secret`, or an agent-socket capability) | `internal_auth`, `source=token_auth` | `granted` | request path; caller is the peer address (empty on a unix socket, the dashboard's or the agent socket), or the verified tailnet login; `error` is `agent socket capability` for an agent-socket grant. The grant branch writes no `dashboard.token_auth` row with caller `internal` beside it, because that row would carry no fact this one lacks. An agent-socket request also carries the agent-socket gate's own `dashboard.token_auth` `granted` row (caller `agent-ipc`), which the same middleware writes earlier. The internal arm's secret refusals (no secret configured, a wrong or empty secret, a delegated caller whose record is gone) each write both an `internal_auth` and a `dashboard.token_auth` `denied` row. |
 | Internal call that names no session, from a caller not placed on the host | `internal_auth.sessionless_caller`, `source=token_auth` | `would_deny` (log mode, at most one per caller and path per 600 s) / `denied` (enforce mode, every refusal) | request path; caller is `X-Internal-Caller` when in `KNOWN_INTERNAL_CALLERS`, otherwise `other` (including when absent). Enforce mode also writes a `dashboard.token_auth` `denied` row. |
+| Internal call that names no session, admitted in log mode with the host check skipped because every lookup slot was busy (any caller, on the host or not) | `internal_auth.sessionless_caller`, `source=token_auth` | `unchecked` (at most one per caller and path per 600 s) | request path; caller is `X-Internal-Caller` when in `KNOWN_INTERNAL_CALLERS`, otherwise `other` (including when absent). |
 | SPA shell served on cold-start nav | `dashboard.token_auth` | `shell_unauth` (no token) / `shell_unauth_invalid_token` (expired/forged token) | request path. **These replace `denied`/403 for non-API `GET`/`HEAD` navigations** — any volume-based scanning/brute-force alert keyed on `denied` or 403 counts for nav paths MUST also watch these two outcomes, or credential-less probing of a remote-exposed dashboard goes invisible. A forged token on a nav serves the secret-free shell but keeps the distinct `shell_unauth_invalid_token` signal (not `ok`). |
 
 ## Security Properties

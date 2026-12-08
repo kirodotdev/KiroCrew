@@ -44,7 +44,7 @@ vi.mock('../api/client', () => ({
     }
   },
   api: {
-    listInstances: vi.fn().mockResolvedValue({
+    listInstances: vi.fn(async () => ({
       instances: [
         {
           id: 'cd-1',
@@ -58,24 +58,23 @@ vi.mock('../api/client', () => ({
         },
       ],
       warm_set_cap: 5,
-    }),
-    connectInstance: vi.fn().mockResolvedValue({ state: 'connected', local_port: 7777, token: 'tok' }),
-    disconnectInstance: vi.fn().mockResolvedValue({}),
-    updateInstance: vi.fn().mockResolvedValue({}),
-    addInstance: vi.fn().mockResolvedValue({ id: 'added-1' }),
-    refreshInstanceToken: vi.fn().mockResolvedValue({ state: 'connected', local_port: 7778, token: 'tok' }),
-    themes: vi.fn().mockResolvedValue({ themes: [] }), // unmocked, the theme catalog read retries forever
-    relayViewerCrews: vi.fn().mockResolvedValue({ crews: [] }),
+    })),
+    connectInstance: vi.fn(async () => ({ state: 'connected', local_port: 7777, token: 'tok' })),
+    disconnectInstance: vi.fn(async () => ({})),
+    updateInstance: vi.fn(async () => ({})),
+    addInstance: vi.fn(async () => ({ id: 'added-1' })),
+    refreshInstanceToken: vi.fn(async () => ({ state: 'connected', local_port: 7778, token: 'tok' })),
+    themes: vi.fn(async () => ({ themes: [] })), // unmocked, the theme catalog read retries forever
+    relayViewerCrews: vi.fn(async () => ({ crews: [] })),
   },
 }))
 import { api } from '../api/client'
 
-const defaultConnectInstance = vi.mocked(api.connectInstance).getMockImplementation()!
-
 beforeEach(() => {
-  vi.clearAllMocks()
-  // clearAllMocks keeps implementations, so restore the connect default between tests.
-  vi.mocked(api.connectInstance).mockReset().mockImplementation(defaultConnectInstance)
+  // resetAllMocks, not clearAllMocks: clearing keeps the answer an earlier case set
+  // (a down tunnel, say), and the next case would read it. Resetting goes back to
+  // each mock's own vi.fn(impl) default.
+  vi.resetAllMocks()
   vi.mocked(isEmbeddedPane).mockReturnValue(false)
   // Module-level state in the failure recorder: without this the de-dup from an
   // earlier test would suppress the report a later one asserts on.
@@ -93,6 +92,22 @@ describe('InstancesViewport', () => {
     })
     const { container } = renderWithProviders(<InstancesViewport />, { store })
     expect(container.querySelector('iframe')).toBeNull()
+  })
+
+  it('stops polling the list while remote crews are off', async () => {
+    // Each ask of a disabled feature writes a denied row to the security event log.
+    // Once: a second ask, whatever it answers, is the failure; the suite's default
+    // list implementation stays in place for the tests after this one.
+    vi.mocked(api.listInstances).mockRejectedValueOnce(
+      Object.assign(new Error('instances feature is disabled'), { status: 403, body: JSON.stringify({ code: 'instances_disabled' }) }),
+    )
+    onTestFinished(() => vi.useRealTimers())
+    vi.useFakeTimers()
+    renderWithProviders(<InstancesViewport />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(api.listInstances).toHaveBeenCalledTimes(1)
+    await act(async () => { await vi.advanceTimersByTimeAsync(2 * 60_000) })
+    expect(api.listInstances).toHaveBeenCalledTimes(1)
   })
 
   it('auto-warms connected instances on load but stays on the Local tab', async () => {

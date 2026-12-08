@@ -125,18 +125,20 @@ def _owned_session_key(request: web.Request, body: dict[str, Any]) -> str | None
 Action = Callable[[LiveHub, str, dict[str, Any]], Awaitable[dict[str, Any] | web.Response]]
 
 
-def _turned_off_app(request: web.Request, key: str) -> str:
-    """The app that owns *key*'s slot when that app is turned off, else "".
+def _slot_app(request: web.Request, key: str) -> str:
+    """The app that owns *key*'s slot, or "" for a person's own chat."""
+    slots = getattr(request.app["state"], "_slots", None) or {}
+    return str(getattr(slots.get(key), "_app", "") or "")
+
+
+def _turned_off_app(app: str) -> str:
+    """*app* when that app is turned off, else "".
 
     Who may see or drive the browser of an app's slot: no one while the app is off,
     from any surface (its own page's ``BrowserView`` or the chat card), because the
     app that owns the slot is not running. A person's own chat has no app and is not
     affected. Ending something (hand back, close) is always allowed.
     """
-    slots = getattr(request.app["state"], "_slots", None) or {}
-    app = str(getattr(slots.get(key), "_app", "") or "")
-    if not app:
-        return ""
     from kiro_crew.apps.manager import is_app_enabled  # noqa: PLC0415 - apps sit below dashboard
 
     return "" if is_app_enabled(app) else app
@@ -194,7 +196,10 @@ async def _run(
     if key is None:
         return _error("unknown_session", "session_key does not name an open session", 404)
     hub = get_live_hub()
-    off_app = "" if policy == UNGATED else await asyncio.to_thread(_turned_off_app, request, key)
+    app = "" if policy == UNGATED else _slot_app(request, key)
+    # Only an app's chat has a record to read off the loop: a person's own chat makes no
+    # worker-thread hop here on its acks, which come once per frame per open tab.
+    off_app = await asyncio.to_thread(_turned_off_app, app) if app else ""
     if off_app:
         # The app was turned off since this view opened (another tab, the CLI):
         # end what is still running, so a stale page cannot keep the stream or a

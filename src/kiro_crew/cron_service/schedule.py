@@ -154,20 +154,32 @@ def never_fires_warning(schedule: CronSchedule) -> str:
     edit and save -- and the add and update surfaces show this caveat beside
     their success answer, so the caller learns the job never runs.
     """
+    if not never_fires(schedule):
+        return ""
+    return (
+        f"cron expression {schedule.cron_expr!r} matches no calendar date, "
+        "so this job never runs; it is saved as given"
+    )
+
+
+def never_fires(schedule: CronSchedule) -> bool:
+    """True for a cron schedule that matches no calendar date (``0 0 31 2 *``).
+
+    The one test every listing asks before it marks a job as never running;
+    :func:`never_fires_warning` is its wording. Anything but a cron expression,
+    and any other croniter failure, answers False: those are not this defect.
+    """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
     if schedule.kind != "cron" or not schedule.cron_expr:
-        return ""
+        return False
     try:
         croniter(schedule.cron_expr, seams.datetime.now(timezone.utc)).get_next(float)
     except CroniterBadDateError:
-        return (
-            f"cron expression {schedule.cron_expr!r} matches no calendar date, "
-            "so this job never runs; it is saved as given"
-        )
+        return True
     except Exception:
-        return ""
-    return ""
+        return False
+    return False
 
 
 def never_fires_fix_hint(job_id: str) -> str:
@@ -919,14 +931,16 @@ def _compute_next_run_ts_raw(job: CronJob, now: float | None = None) -> float | 
 def jitter_bound(job: CronJob) -> float:
     """The longest jitter wait *job* can get, in seconds: the band :func:`compute_jitter` draws from.
 
-    - strict_schedule=True or one-shot 'at' jobs: no jitter
+    - strict_schedule=True, a notify_only reminder or one-shot 'at' jobs: no
+      jitter. Jitter spreads agent turns; a reminder runs none, so a wait
+      would only deliver it late.
     - Sub-hourly (every < 3600s or cron whose parsed minute field fires
       more than once per hour): no jitter
     - Hourly (every 3600–86399s or cron firing hourly): 0–5 min
     - Daily (every >= 86400s or cron firing daily): 0–59 min
     - Unrecognized cron patterns (fallback): 0–5 min
     """
-    if job.strict_schedule:
+    if job.strict_schedule or job.notify_only is True:
         return 0.0
     sched = job.schedule
     if sched.kind == "at":

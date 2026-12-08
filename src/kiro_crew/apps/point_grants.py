@@ -296,6 +296,43 @@ def _members_grant_entries(permissions: Any) -> dict[str, list[str]]:
 register_permission_grants(("members",), _members_grant_entries, explicit_only=True)
 
 
+def _unattended_grant_entries(permissions: Any) -> dict[str, list[str]]:
+    # Deferred, like ``browser_sites`` above: off the MCP server's pre-list budget.
+    from kiro_crew.apps.unattended_grant import unattended_grant_entries  # noqa: PLC0415
+
+    return unattended_grant_entries(permissions)
+
+
+#: ``unattended_grant.GRANT_FAMILY`` (``permissions.unattended``), explicit-only like
+#: ``members`` above: an install approves it, an update that adds it waits for the owner.
+register_permission_grants(("unattended",), _unattended_grant_entries, explicit_only=True)
+
+
+def _slack_grant_entries(permissions: Any) -> dict[str, list[str]]:
+    # Deferred, like ``browser_sites`` above: off the MCP server's pre-list budget.
+    from kiro_crew.apps.slack_grant import slack_grant_entries  # noqa: PLC0415
+
+    return slack_grant_entries(permissions)
+
+
+#: ``slack_grant.GRANT_FAMILY`` (``permissions.slack``), explicit-only like ``members``
+#: above: an install approves it, an update that adds it waits for the owner.
+register_permission_grants(("slack",), _slack_grant_entries, explicit_only=True)
+
+
+def _host_data_grant_entries(permissions: Any) -> dict[str, list[str]]:
+    # Deferred, like ``aws_cli_operations`` above: off the MCP server's pre-list budget.
+    from kiro_crew.apps.host_data_grants import host_data_grant_entries  # noqa: PLC0415
+
+    return host_data_grant_entries(permissions)
+
+
+#: ``host_data_grants.GRANT_KEY`` (``permissions.hostData``), named here so registering it
+#: imports nothing. Explicit-only, so a stored set that never named an entry approves none,
+#: and an update that adds one holds it for the owner.
+register_permission_grants(("hostData",), _host_data_grant_entries, explicit_only=True)
+
+
 def _browser_recipe_grant_entries(permissions: Any) -> dict[str, list[str]]:
     # Deferred, like ``browser_sites`` above: off the MCP server's pre-list budget.
     from kiro_crew.apps.browser_recipes import browser_recipe_grant_entries  # noqa: PLC0415

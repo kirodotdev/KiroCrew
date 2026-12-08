@@ -49,11 +49,12 @@ const RemoteCrewsWindow = lazy(() => import('../../components/remoteCrewsWindow'
 const TeamCrewsSwitcher = lazy(() => import('../../components/TeamCrewsGroup'))
 
 /** The Crew switcher with Team Crews (the plain one until its code loads); an SSH
- *  pane's own bar lists the Remote Crews its window relays (lib/paneRelayCrews.ts). */
-function CrewSwitcher() {
+ *  pane's own bar lists the Remote Crews its window relays (lib/paneRelayCrews.ts).
+ *  `compact` makes its chips icon-only; an embedded pane's switcher keeps the full chip. */
+function CrewSwitcher({ compact = false }: { compact?: boolean }) {
   return !isEmbeddedPane() ? (
-    <Suspense fallback={<InstanceTabBar variant="inline" />}>
-      <TeamCrewsSwitcher variant="inline" />
+    <Suspense fallback={<InstanceTabBar variant="inline" compact={compact} />}>
+      <TeamCrewsSwitcher variant="inline" compact={compact} />
     </Suspense>
   ) : <InstanceTabBar variant="inline" />
 }
@@ -180,7 +181,7 @@ function NotificationsBellButton({ hidden = false }: { hidden?: boolean }) {
  */
 export function ShellHeader({ shell }: { shell: AppShell }) {
   const {
-    connected, gatewayConnecting, updateAvailable, authRequired, gatewayStatusMsg, gatewayStatusAnnounce, relayRetrying, focusModeChord, focusModeExitMsgVisible, focusChromeInert, dispatch, colorTheme, resolvedMode, branding, avatar, isMobile, focusMode,
+    connected, gatewayConnecting, updatePillShown, authRequired, gatewayStatusMsg, gatewayStatusAnnounce, relayRetrying, focusModeChord, focusModeExitMsgVisible, focusChromeInert, dispatch, colorTheme, resolvedMode, branding, avatar, isMobile, focusMode,
     toggleFocusMode, focusModeOffered, focusActive, topPeek, topPeekSurface, topChromeShown, quickSearchLauncher, commandPalette,
     setKiroUsageOpen, kiroUsageState, usageSegmentHidden, kiroSignInPrompt, openKiroSignIn, metrics, capsuleCollapsed, setCapsuleCollapsed,
     capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef, setReportProblemOpen,
@@ -395,8 +396,10 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
         {mobileSingle && (
           <div data-testid="topbar-lead" className="relative h-full flex items-center gap-1.5 min-w-0">
             {/* The same switcher as the wide bar, so a note's Open on a Team Crew
-                (`?relay_crew=`) is read at every width. */}
-            {!paneForm && <CrewSwitcher />}
+                (`?relay_crew=`) is read at every width. On the Bots page its chips
+                are icon-only: that bar also holds the Bot's centred identity stack,
+                and a named chip pushes the drawer toggle under it. */}
+            {!paneForm && <CrewSwitcher compact={membersRoute} />}
             {!tabStripOnly && getTopBarWidgets().map(w => (
               <ErrorBoundary key={w.id} scope={`topbar-widget:${w.id}`} fallback={null}>
                 <w.component />
@@ -572,7 +575,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
             fetch the class can lead the pill by a moment, which costs readout
             room briefly and harms nothing. */}
         {!mobileSingle && (
-        <div ref={metricsGroupRef} className={`tb-right relative${updateAvailable ? ' tb-has-update' : ''}`}>
+        <div ref={metricsGroupRef} className={`tb-right relative${updatePillShown ? ' tb-has-update' : ''}`}>
           <div className="tb-measure">
           {/* Zero-footprint probe for the metrics rung. It carries the readings'
               own class, so JS reads the LADDER's verdict rather than a copy of
@@ -779,7 +782,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
               only progress home, and hiding it on narrow windows would make
               "Download" consent produce zero visible feedback until the
               staged-build modal fires minutes later. */}
-          {updateAvailable && (
+          {updatePillShown && (
             <Suspense fallback={null}>
               <UpdatePill />
             </Suspense>
@@ -803,7 +806,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
               no readout capsule, the Explore ring sits just before it; with the
               update pill up the group would hold three controls, so it stands
               down (the chat page's ⋯ menu carries an Explore row). */}
-          {explore && isMobile && !updateAvailable && !tabStripOnly && <MilestonesIndicator compact />}
+          {explore && isMobile && !updatePillShown && !tabStripOnly && <MilestonesIndicator compact />}
           <NotificationsBellButton hidden={tabStripOnly} />
           </div>
         </div>
@@ -822,7 +825,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
                 and this cell holds only the bell there, so the pill itself
                 goes first: still two controls. It keeps its text on the
                 phone, since a bare download glyph does not say "update". */}
-            {membersRoute && updateAvailable && (
+            {membersRoute && updatePillShown && (
               <Suspense fallback={null}>
                 <UpdatePill showLabel />
               </Suspense>

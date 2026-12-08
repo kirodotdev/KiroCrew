@@ -21,6 +21,7 @@ import portability_helpers
 import pytest
 
 from kiro_crew import staging
+from kiro_crew.deploy.transfer_staging import STAGING_DIR_LEAF
 
 # Fixtures reused by the import-extraction regression lock below, aliased from the
 # shared helper module (the suite's house pattern) so pytest resolves
@@ -116,14 +117,30 @@ class TestStagingDir:
         with pytest.raises((ValueError, FileExistsError, NotADirectoryError, OSError)):
             staging.staging_dir()
 
+    def test_names_the_import_leaf_on_request(self, home: Path) -> None:
+        path = staging.staging_dir(staging.IMPORT_STAGING_DIRNAME)
+
+        assert path == home / staging.IMPORT_STAGING_DIRNAME
+        assert path.is_dir()
+        assert not (home / staging.STAGING_DIRNAME).exists()
+        if sys.platform != "win32":
+            assert stat.S_IMODE(os.stat(path).st_mode) == 0o700
+
+    @_POSIX_ONLY
+    def test_a_symlinked_import_leaf_is_refused(self, home: Path, tmp_path: Path) -> None:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (home / staging.IMPORT_STAGING_DIRNAME).symlink_to(outside, target_is_directory=True)
+
+        with pytest.raises(ValueError, match="not a real directory"):
+            staging.staging_dir(staging.IMPORT_STAGING_DIRNAME)
+
 
 class TestVisibleInSandboxToo:
-    """The leaf is VISIBLE (unmasked), matching its destinations (the ``snapshots``
-    archive leaf and the data home a restore/import installs into). So an agent
-    shelling out to ``kirocrew snapshot``/``restore`` from inside the sandbox stages
-    on real disk exactly like the gateway -- there is no mask to avoid and no
-    tmpfs-fallback branch. The resolver returns the real root whether or not the
-    sandbox marker is set.
+    """The leaf is VISIBLE (unmasked): a ``kirocrew snapshot``/``restore`` the sandbox
+    launched stages there on real disk (``snapshot_scratch``), because the masked root is
+    an empty read-only stand-in inside the sandbox. The resolver returns the real root
+    whether or not the sandbox marker is set.
     """
 
     def test_staging_dir_is_the_root_even_in_sandbox(self, home: Path, monkeypatch) -> None:
@@ -148,10 +165,6 @@ class TestSweep:
         assert removed == 1
         assert not orphan.exists()
 
-    @pytest.mark.skipif(
-        sys.platform == "win32",
-        reason="Windows has no change time, so a far-future date stands there",
-    )
     def test_a_far_future_mtime_does_not_keep_an_idle_tree(self, home: Path) -> None:
         # An extracted archive can carry an mtime years ahead; no write made it,
         # so it must not hold the tree until that date.
@@ -480,6 +493,31 @@ class TestSweepImportStaging:
         assert import_orphan.is_dir()
 
 
+class TestSweepTransferStaging:
+    """The masked transfer root a snapshot build or restore stages under is swept too."""
+
+    def _leaf(self, home: Path) -> Path:
+        leaf = home / STAGING_DIR_LEAF
+        leaf.mkdir(mode=0o700)
+        return leaf
+
+    def test_removes_a_snapshot_tree_idle_past_the_grace(self, home: Path) -> None:
+        orphan = self._leaf(home) / "snapshot-0123456789ab"
+        (orphan / "tmp-build" / "kirocrew-snapshot-x").mkdir(parents=True)
+        (orphan / "tmp-build" / "kirocrew-snapshot-x" / "crons.json").write_bytes(b"{}")
+        _age(orphan, staging.IDLE_GRACE_SECONDS + 60)
+
+        assert staging.sweep_staging(leaf=STAGING_DIR_LEAF) == 1
+        assert not orphan.exists()
+
+    def test_keeps_a_tree_still_being_written(self, home: Path) -> None:
+        fresh = self._leaf(home) / "restore-0123456789ab"
+        fresh.mkdir()
+
+        assert staging.sweep_staging(leaf=STAGING_DIR_LEAF) == 0
+        assert fresh.is_dir()
+
+
 class TestTheLargeSitesStageUnderTheDataHome:
     """The regression lock: the three large-staging callers pass ``dir=`` resolving
     under the data home, never the system temp dir.
@@ -490,28 +528,29 @@ class TestTheLargeSitesStageUnderTheDataHome:
     no network, fully under ``tmp_path``.
     """
 
-    def test_snapshot_build_stages_under_the_staging_root(
+    def test_snapshot_build_stages_under_the_masked_transfer_root(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """In a directory of its own under ``transfer-staging``, never in ``staging``."""
         from test_snapshot import _setup_fake_kirocrew
 
         from kiro_crew import snapshot as snap
-        from kiro_crew import snapshot_build
+        from kiro_crew import snapshot_scratch
 
         data_home = tmp_path / "home"
         data_home.mkdir()
         monkeypatch.setenv("KIROCREW_HOME", str(data_home))
         _setup_fake_kirocrew(data_home)
-        expected_root = (data_home / staging.STAGING_DIRNAME).resolve()
+        expected_root = (data_home / STAGING_DIR_LEAF).resolve()
 
         seen_dirs: list[str | None] = []
-        real_tempdir = snapshot_build.tempfile.TemporaryDirectory
+        real_tempdir = snapshot_scratch.tempfile.TemporaryDirectory
 
         def _spy(*args: object, **kwargs: object) -> object:
             seen_dirs.append(kwargs.get("dir"))
             return real_tempdir(*args, **kwargs)
 
-        monkeypatch.setattr(snapshot_build.tempfile, "TemporaryDirectory", _spy)
+        monkeypatch.setattr(snapshot_scratch.tempfile, "TemporaryDirectory", _spy)
 
         rc = snap.snapshot_main([str(tmp_path / "out"), "--allow-unpinned-staging"])
 
@@ -519,7 +558,9 @@ class TestTheLargeSitesStageUnderTheDataHome:
         assert seen_dirs, "the snapshot build never opened a staging TemporaryDirectory"
         for passed in seen_dirs:
             assert passed is not None, "snapshot build staged in the system temp dir (dir=None)"
-            assert Path(passed).resolve() == expected_root
+            assert Path(passed).resolve().parent == expected_root
+            assert Path(passed).name.startswith("snapshot-")
+        assert not (data_home / staging.STAGING_DIRNAME).exists()
 
     def test_import_extraction_stages_under_the_staging_root(
         self, patched_config_dir, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

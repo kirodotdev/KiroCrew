@@ -16,10 +16,10 @@ Endpoints an app calls with a credential the user granted it.
 
 | Endpoint | What it does | Status | Stability |
 |---|---|---|---|
-| [`POST /v1/responses`](public-responses.md#post-v1responses) | Run a turn | Available now: owner only | preview |
-| [`GET /v1/responses/{response_id}`](public-responses.md#get-v1responsesresponse_id) | Read a turn; can resume its stream | Available now: owner only | preview |
+| [`POST /v1/responses`](public-responses.md#post-v1responses) | Run a turn | Available now: owner and apps | preview |
+| [`GET /v1/responses/{response_id}`](public-responses.md#get-v1responsesresponse_id) | Read a turn; can resume its stream | Available now: owner and apps | preview |
 | [`POST /v1/responses/{response_id}/cancel`](public-responses.md#post-v1responsesresponse_idcancel) | Cancel a running turn | Available now: owner only | preview |
-| [`GET /v1/responses/{response_id}/input_items`](public-responses.md#get-v1responsesresponse_idinput_items) | Read this turn's input | Available now: owner only | preview |
+| [`GET /v1/responses/{response_id}/input_items`](public-responses.md#get-v1responsesresponse_idinput_items) | Read this turn's input | Available now: owner and apps | preview |
 | [`POST /v1/files`](public-files.md#post-v1files) | Upload a file for input_image / input_file | Planned | stable |
 | [`GET /v1/conversations`](public-conversations.md#get-v1conversations) | List this grant's conversations | Available now: owner only | preview |
 | [`POST /v1/conversations`](public-conversations.md#post-v1conversations) | Create a conversation | Available now: owner only | preview |
@@ -39,14 +39,15 @@ Endpoints an app calls with a credential the user granted it.
 | [`GET /v1/crew/bots/{bot_id}/goals`](public-bots.md#get-v1crewbotsbot_idgoals) | Read a Bot's goals, key results and readings | Available now: owner and apps | preview |
 | [`GET /v1/crew/bots/{bot_id}/reports`](public-bots.md#get-v1crewbotsbot_idreports) | List a Bot's weekly and monthly reports | Available now: owner and apps | preview |
 | [`POST /v1/crew/bots/{bot_id}/wake`](public-bots.md#post-v1crewbotsbot_idwake) | Wake a Bot | Planned | preview |
-| [`GET /v1/crew/artifacts`](public-artifacts.md#get-v1crewartifacts) | List this grant's artifacts | Planned | preview |
-| [`POST /v1/crew/artifacts`](public-artifacts.md#post-v1crewartifacts) | Create an artifact | Planned | preview |
-| [`GET /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#get-v1crewartifactsartifact_id) | Read an artifact (with body) | Planned | preview |
-| [`PATCH /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#patch-v1crewartifactsartifact_id) | Update an artifact | Planned | preview |
-| [`DELETE /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#delete-v1crewartifactsartifact_id) | Delete an artifact this grant created | Planned | preview |
-| [`GET /v1/crew/artifacts/{artifact_id}/versions`](public-artifacts.md#get-v1crewartifactsartifact_idversions) | List versions | Planned | preview |
-| [`GET /v1/crew/artifacts/{artifact_id}/comments`](public-artifacts.md#get-v1crewartifactsartifact_idcomments) | List comments | Planned | preview |
-| [`POST /v1/crew/artifacts/{artifact_id}/comments`](public-artifacts.md#post-v1crewartifactsartifact_idcomments) | Post a comment or reply | Planned | preview |
+| [`GET /v1/crew/chats`](public-chats.md#get-v1crewchats) | List the user's chats, metadata only | Available now: owner and apps | preview |
+| [`GET /v1/crew/artifacts`](public-artifacts.md#get-v1crewartifacts) | List this grant's artifacts | Available now: owner and apps | preview |
+| [`POST /v1/crew/artifacts`](public-artifacts.md#post-v1crewartifacts) | Create an artifact | Available now: owner and apps | preview |
+| [`GET /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#get-v1crewartifactsartifact_id) | Read an artifact (with body) | Available now: owner and apps | preview |
+| [`PATCH /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#patch-v1crewartifactsartifact_id) | Update an artifact | Available now: owner and apps | preview |
+| [`DELETE /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#delete-v1crewartifactsartifact_id) | Delete an artifact this grant created | Available now: owner and apps | preview |
+| [`GET /v1/crew/artifacts/{artifact_id}/versions`](public-artifacts.md#get-v1crewartifactsartifact_idversions) | List versions | Available now: owner and apps | preview |
+| [`GET /v1/crew/artifacts/{artifact_id}/comments`](public-artifacts.md#get-v1crewartifactsartifact_idcomments) | List comments | Available now: owner and apps | preview |
+| [`POST /v1/crew/artifacts/{artifact_id}/comments`](public-artifacts.md#post-v1crewartifactsartifact_idcomments) | Post a comment or reply | Available now: owner and apps | preview |
 | [`POST /v1/crew/notifications`](public-notifications.md#post-v1crewnotifications) | Send the user a notification | Planned | preview |
 | [`GET /v1/crew/schedules`](public-schedules.md#get-v1crewschedules) | List this grant's schedules | Planned | stable |
 | [`POST /v1/crew/schedules`](public-schedules.md#post-v1crewschedules) | Create a schedule | Planned | stable |
@@ -73,9 +74,9 @@ Endpoints only the owner of this Kiro Crew may call. Every path starts with `/v1
 |---|---|---|---|
 | [`GET /v1/crew/owner/bots`](owner-bots.md#get-v1crewownerbots) | Bot roster (the full list, Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/grants`](owner-grants.md#get-v1crewownergrants) | List grants (with usage) | Available now: owner only | stable |
-| [`PATCH /v1/crew/owner/grants/{grant_id}`](owner-grants.md#patch-v1crewownergrantsgrant_id) | Tighten a grant: lower quota, remove Bots, change sensitivity and notification limit | Planned | stable |
+| [`PATCH /v1/crew/owner/grants/{grant_id}`](owner-grants.md#patch-v1crewownergrantsgrant_id) | Tighten a grant: lower quota, remove Bots, change sensitivity and notification limit | Available now: owner only | stable |
 | [`DELETE /v1/crew/owner/grants/{grant_id}`](owner-grants.md#delete-v1crewownergrantsgrant_id) | Revoke a grant | Available now: owner only | stable |
-| [`POST /v1/crew/owner/grants/{grant_id}/resume`](owner-grants.md#post-v1crewownergrantsgrant_idresume) | Resume a paused or throttled grant | Planned | stable |
+| [`POST /v1/crew/owner/grants/{grant_id}/resume`](owner-grants.md#post-v1crewownergrantsgrant_idresume) | Resume a paused or throttled grant | Available now: owner only | stable |
 | [`GET /v1/crew/owner/grants/{grant_id}/decisions`](owner-grants.md#get-v1crewownergrantsgrant_iddecisions) | Read the monitor's decision log | Planned | stable |
 | [`GET /v1/crew/owner/grant-requests`](owner-consent.md#get-v1crewownergrant-requests) | List grant requests waiting for consent | Available now: owner only | stable |
 | [`GET /v1/crew/owner/grant-requests/{request_id}`](owner-consent.md#get-v1crewownergrant-requestsrequest_id) | Read one grant request | Available now: owner only | stable |

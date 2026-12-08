@@ -232,7 +232,11 @@ function ConsentDialogShell({ onEscape, initialFocusRef, children }: {
 }
 
 export default function ThemeExperienceLayer() {
-  const { theme: mode, colorTheme, customThemeDataMap } = useTheme()
+  // The pack is the STORED pick, so its choice and persona consent stay
+  // reachable. While the Contrast setting paints High Contrast instead
+  // (`paintedTheme` differs), the pack's overlays, top-bar strip and sounds stay off.
+  const { theme: mode, colorTheme, paintedTheme, customThemeDataMap } = useTheme()
+  const paintHeld = paintedTheme !== colorTheme
 
   // A remote Crew is a separate SPA in a full-bleed iframe; switching Crews only
   // toggles `display` on the local dashboard's wrapper inside `App`. This layer is
@@ -330,8 +334,8 @@ export default function ThemeExperienceLayer() {
   const dialogAnswered = failed ? failed.answered : experience.answered
   const showConsent = anyExperience && dialogAsk.length > 0
   // While the dialog is open nothing of the experience runs.
-  const soundsOn = experience.sounds && !showConsent
-  const overlaysOn = experience.overlays && !showConsent
+  const soundsOn = experience.sounds && !showConsent && !paintHeld
+  const overlaysOn = experience.overlays && !showConsent && !paintHeld
 
   const reduced = useReducedMotion()
   const [muted, setMuted] = useState(() => safeGetItem(MUTE_KEY) === '1')
@@ -571,17 +575,21 @@ export default function ThemeExperienceLayer() {
   // given notification, and a category the user chose a sound for in Settings
   // keeps that sound. playTrigger self-gates on consent/mute/reduced-motion + a
   // matching manifest entry, so an event with no matching trigger (or a muted
-  // theme) is a silent no-op. Only attach while Sounds is on.
+  // theme) is a silent no-op. Only attach while Sounds is on. Both listeners also
+  // follow the notification sound settings the built-in tone follows: they stay
+  // silent while "Play sound on new notifications" is off, a timed mute runs or
+  // the time is outside the sound hours.
   useEffect(() => {
     if (!soundsOn) return
     const onThemeSound = (e: Event) => {
-      if (isSoundMuted(loadSoundSettings())) return
+      const settings = loadSoundSettings()
+      if (!settings.enabled || isSoundMuted(settings)) return
       const trig = (e as CustomEvent<ThemeSoundDetail>).detail?.trigger
       if (typeof trig === 'string' && trig) playTrigger(trig)
     }
     const onNotification = (e: Event) => {
       const settings = loadSoundSettings()
-      if (isSoundMuted(settings)) return
+      if (!settings.enabled || isSoundMuted(settings)) return
       const kind = (e as CustomEvent<McNotificationDetail>).detail?.kind
       const trig = themeTriggerForNotification(kind, settings, activeThemeSoundTriggers())
       if (trig) playTrigger(trig)

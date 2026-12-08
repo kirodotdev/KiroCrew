@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Callable, Coroutine
 
 import aiohttp
 
-from kiro_crew import slack_manifest
+from kiro_crew import restart_pending, slack_manifest
 from kiro_crew.agent_discovery import agent_spec_stems
 from kiro_crew.agent_spec_format import (
     is_markdown_spec,
@@ -700,115 +700,155 @@ async def _handle_restart(
         )
         return
 
-    sel().log_tool_invocation(
-        session_key="",
-        source="slack",
-        tool_name="/kirocrew restart",
-        outcome="approved",
-        resources=f"user={caller_id}",
-    )
+    # The successor reaps every app backend, and the exit can land between a cutover's
+    # writes: refused while a removal lease is live or a cutover is in flight, and
+    # otherwise held with no await since that read, so neither starts until the exit.
+    overlap = restart_pending.refusal()
+    if overlap is not None:
+        sel().log_tool_invocation(
+            session_key="",
+            source="slack",
+            tool_name="/kirocrew restart",
+            outcome="denied",
+            resources=f"user={caller_id},reason={overlap[0]}",
+        )
+        await respond(f"⛔ {overlap[1]}")
+        return
+    claim = object()
+    restart_pending.hold(claim)
     try:
-        await respond("♻️ Restarting gateway…")
-    except Exception:
-        logger.debug("Restart notification failed", exc_info=True)
-    try:
-        if orch.dashboard_state and hasattr(orch.dashboard_state, "push_update_progress"):
-            # circular import: dashboard.chat imports events via orchestrator
-            # setup; events imports dashboard.chat for slot persistence
-            from kiro_crew.dashboard.chat import save_all_slots_to_history
+        sel().log_tool_invocation(
+            session_key="",
+            source="slack",
+            tool_name="/kirocrew restart",
+            outcome="approved",
+            resources=f"user={caller_id}",
+        )
+        try:
+            await respond("♻️ Restarting gateway…")
+        except Exception:
+            logger.debug("Restart notification failed", exc_info=True)
+        # The exit below skips the gateway shutdown's app-update drain. An
+        # unattended app update between stopping its app and putting it back gets
+        # the same wait shutdown gives it, and the loop starts no other. One still
+        # applying at the deadline refuses the restart, and its hold goes back: the
+        # exit would end its copy with the old ``installed.json`` already moved aside.
+        # Only a loaded loop can be applying, hence ``sys.modules``.
+        import sys
 
-            orch.dashboard_state.push_update_progress("restarting", "Restarting server…")
-            # save_all_slots_to_history does synchronous per-slot file I/O that can
-            # block on a wedged disk; offload it to the dedicated subprocess_executor
-            # (the pool reserved for potentially-hanging teardown work) bounded by
-            # wait_for so it cannot freeze the event loop and prevent os._exit(1)
-            # below. Using the default pool risks starving other default-pool
-            # consumers if the thread wedges.
+        app_updates = sys.modules.get("kiro_crew.apps.auto_update")
+        if app_updates is not None:
+            from kiro_crew.gateway_shutdown_budget import UPDATE_INSTALLER_STOP_SECS
+
+            if not await app_updates.settle_for_restart(UPDATE_INSTALLER_STOP_SECS):
+                app_updates.release_restart_hold()
+                logger.info("Gateway restart refused: an app update is still applying")
+                try:
+                    await respond(f"⛔ {app_updates.RESTART_REFUSED_DETAIL}")
+                except Exception:
+                    logger.debug("Restart refusal notification failed", exc_info=True)
+                return
+        try:
+            if orch.dashboard_state and hasattr(orch.dashboard_state, "push_update_progress"):
+                # circular import: dashboard.chat imports events via orchestrator
+                # setup; events imports dashboard.chat for slot persistence
+                from kiro_crew.dashboard.chat import save_all_slots_to_history
+
+                orch.dashboard_state.push_update_progress("restarting", "Restarting server…")
+                # save_all_slots_to_history does synchronous per-slot file I/O that can
+                # block on a wedged disk; offload it to the dedicated subprocess_executor
+                # (the pool reserved for potentially-hanging teardown work) bounded by
+                # wait_for so it cannot freeze the event loop and prevent os._exit(1)
+                # below. Using the default pool risks starving other default-pool
+                # consumers if the thread wedges.
+                await asyncio.wait_for(
+                    asyncio.get_running_loop().run_in_executor(
+                        subprocess_executor(), save_all_slots_to_history, orch.dashboard_state
+                    ),
+                    timeout=5.0,
+                )
+        except asyncio.TimeoutError:
+            logger.warning(
+                "Dashboard state save before restart did not finish within 5.0s; restarting without it"
+            )
+        except Exception:
+            logger.debug("Dashboard state save before restart failed", exc_info=True)
+        # The exit skips the gateway's _shutdown, where the cron service stops: stop
+        # it here, before close_all() as _shutdown orders it, so a run in flight is
+        # filed cancelled, its marker cleared and its owner told. Bounded.
+        from kiro_crew.cron import stop_cron_before_restart
+
+        await stop_cron_before_restart(getattr(orch, "cron_svc", None))
+        # A planned restart: record the chats with a running turn that close_all() is
+        # about to cut, so the next start tries to resume them, and wait for Owner
+        # approval records still being written.
+        from kiro_crew.dashboard import restart_resume
+
+        await restart_resume.record_running_slots(orch.dashboard_state)
+        if orch.sessions:
+            # Bound the cleanup: a session close can hang waiting on a remote peer
+            # or on a task that outlives its cancel, and os._exit() below would
+            # otherwise never be reached. The bound is an owned-task wait, not
+            # wait_for, so a close that swallows the cut cannot extend it.
+            #
+            # drain_timeout=2.0 keeps the pre-shutdown drain (internally bounded
+            # to drain_timeout+1.0 = 3s) well inside the 5s cap, so the kill path
+            # still runs afterwards. A still-held lock from a pathological overrun
+            # is recovered by the orphan reaper on next startup.
+            await close_sessions_for_restart(
+                orch.sessions.close_all(drain_timeout=2.0), timeout=_RESTART_SESSION_CLOSE_SECS
+            )
+        # close_all() cut every dashboard turn that was mid-reply, and each one saves
+        # the text its user watched stream as it unwinds, after the save above. The
+        # exit below would beat that save. Bounded, so the exit is still reached.
+        from kiro_crew.dashboard.chat_persistence import wait_for_unwinding_turns
+
+        await wait_for_unwinding_turns(orch.dashboard_state)
+        # The skill-usage ledgers hold up to one debounce window (60 s) of hits in
+        # memory, and os._exit() below would drop them. Bounded and off-loop, for
+        # the same reason as the SEL flush that follows.
+        try:
+            from kiro_crew import skill_usage
+
             await asyncio.wait_for(
                 asyncio.get_running_loop().run_in_executor(
-                    subprocess_executor(), save_all_slots_to_history, orch.dashboard_state
+                    subprocess_executor(), skill_usage.flush_all_for_shutdown
                 ),
-                timeout=5.0,
+                timeout=skill_usage.SHUTDOWN_FLUSH_SECS,
             )
-    except asyncio.TimeoutError:
-        logger.warning(
-            "Dashboard state save before restart did not finish within 5.0s; restarting without it"
-        )
-    except Exception:
-        logger.debug("Dashboard state save before restart failed", exc_info=True)
-    # The exit skips the gateway's _shutdown, where the cron service stops: stop
-    # it here, before close_all() as _shutdown orders it, so a run in flight is
-    # filed cancelled, its marker cleared and its owner told. Bounded.
-    from kiro_crew.cron import stop_cron_before_restart
+        except Exception:
+            logger.debug("Skill-usage flush before restart failed", exc_info=True)
+        # Flush the SEL audit queue: logging is async (background writer thread +
+        # atexit flush) and os._exit() runs neither atexit handlers nor finalizers,
+        # so the approved-restart audit event above would be lost. The shared
+        # flush_audit_queue_before_hard_exit helper offloads the blocking drain to
+        # the teardown pool under an outer deadline, so a wedged writer (disk full,
+        # unreachable sink) cannot block the loop indefinitely and prevent
+        # os._exit(1) from being reached. It drains only an existing singleton, so
+        # it never creates a trust root on the way out.
+        from kiro_crew.sel import flush_audit_queue_before_hard_exit
 
-    await stop_cron_before_restart(getattr(orch, "cron_svc", None))
-    # A planned restart: record the chats with a running turn that close_all() is
-    # about to cut, so the next start tries to resume them, and wait for Owner
-    # approval records still being written.
-    from kiro_crew.dashboard import restart_resume
+        await flush_audit_queue_before_hard_exit()
+        # Same reason, same shape, for the OTHER async log sink: gateway.log runs
+        # through a QueueListener thread, so its queued tail -- the restart
+        # decision and everything logged during the teardown above -- dies with
+        # the os._exit below unless it is drained first.
+        from kiro_crew.cli import drain_log_queue_before_hard_exit
 
-    await restart_resume.record_running_slots(orch.dashboard_state)
-    if orch.sessions:
-        # Bound the cleanup: a session close can hang waiting on a remote peer
-        # or on a task that outlives its cancel, and os._exit() below would
-        # otherwise never be reached. The bound is an owned-task wait, not
-        # wait_for, so a close that swallows the cut cannot extend it.
-        #
-        # drain_timeout=2.0 keeps the pre-shutdown drain (internally bounded
-        # to drain_timeout+1.0 = 3s) well inside the 5s cap, so the kill path
-        # still runs afterwards. A still-held lock from a pathological overrun
-        # is recovered by the orphan reaper on next startup.
-        await close_sessions_for_restart(
-            orch.sessions.close_all(drain_timeout=2.0), timeout=_RESTART_SESSION_CLOSE_SECS
-        )
-    # close_all() cut every dashboard turn that was mid-reply, and each one saves
-    # the text its user watched stream as it unwinds, after the save above. The
-    # exit below would beat that save. Bounded, so the exit is still reached.
-    from kiro_crew.dashboard.chat_persistence import wait_for_unwinding_turns
+        await drain_log_queue_before_hard_exit()
+        # An owner-asked restart is an orderly exit too: once its teardown is done,
+        # mark the crash dump clean so the next boot does not list it as unclean.
+        from kiro_crew.dashboard import crash_dump_store
 
-    await wait_for_unwinding_turns(orch.dashboard_state)
-    # The skill-usage ledgers hold up to one debounce window (60 s) of hits in
-    # memory, and os._exit() below would drop them. Bounded and off-loop, for
-    # the same reason as the SEL flush that follows.
-    try:
-        from kiro_crew import skill_usage
+        await crash_dump_store.mark_clean_exit()
+        # hard_exit cancels an update apply in flight first (its build child
+        # killed) rather than leaving it writing a tree after the exit.
+        from kiro_crew import platform_compat
 
-        await asyncio.wait_for(
-            asyncio.get_running_loop().run_in_executor(
-                subprocess_executor(), skill_usage.flush_all_for_shutdown
-            ),
-            timeout=skill_usage.SHUTDOWN_FLUSH_SECS,
-        )
-    except Exception:
-        logger.debug("Skill-usage flush before restart failed", exc_info=True)
-    # Flush the SEL audit queue: logging is async (background writer thread +
-    # atexit flush) and os._exit() runs neither atexit handlers nor finalizers,
-    # so the approved-restart audit event above would be lost. The shared
-    # flush_audit_queue_before_hard_exit helper offloads the blocking drain to
-    # the teardown pool under an outer deadline, so a wedged writer (disk full,
-    # unreachable sink) cannot block the loop indefinitely and prevent
-    # os._exit(1) from being reached. It drains only an existing singleton, so
-    # it never creates a trust root on the way out.
-    from kiro_crew.sel import flush_audit_queue_before_hard_exit
-
-    await flush_audit_queue_before_hard_exit()
-    # Same reason, same shape, for the OTHER async log sink: gateway.log runs
-    # through a QueueListener thread, so its queued tail -- the restart
-    # decision and everything logged during the teardown above -- dies with
-    # the os._exit below unless it is drained first.
-    from kiro_crew.cli import drain_log_queue_before_hard_exit
-
-    await drain_log_queue_before_hard_exit()
-    # An owner-asked restart is an orderly exit too: once its teardown is done,
-    # mark the crash dump clean so the next boot does not list it as unclean.
-    from kiro_crew.dashboard import crash_dump_store
-
-    await crash_dump_store.mark_clean_exit()
-    # hard_exit cancels an update apply in flight first (its build child
-    # killed) rather than leaving it writing a tree after the exit.
-    from kiro_crew import platform_compat
-
-    platform_compat.hard_exit(1)
+        platform_compat.hard_exit(1)
+    finally:
+        # Reached only when the restart raised instead of exiting.
+        restart_pending.release(claim)
 
 
 register_slash_command("restart", _handle_restart, "restart the gateway (owner-only)")

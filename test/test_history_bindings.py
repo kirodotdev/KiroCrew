@@ -134,8 +134,9 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "consolidation_retry_state": ("function", "945c2956ab9c", "history_marker"),
     "delete_in_flight": ("function", "1eda252b53bd", "history_locks"),
     "delete_in_flight_window": ("function", "e1e3936a7475", "history_locks"),
+    "delete_if_metadata_only": ("function", "3d87abfb463e", "history"),
     "delete_memory_consolidation_session": ("function", "8cd62139c6bd", "history"),
-    "delete_session": ("function", "822cf7171de0", "history"),
+    "delete_session": ("function", "645f31524fff", "history"),
     "derivation_hold": ("function", "dfeef8bbc1c0", "history_derivation"),
     "derive_messages": ("function", "d4d3f09b758c", "history_derivation"),
     "derive_messages_chained": ("function", "d4d3f09b758c", "history_derivation"),
@@ -527,9 +528,7 @@ def test_each_owner_names_the_fields_it_writes_and_reads(owner: str) -> None:
     assert _listed(doc, r"class attributes of\s+``ConversationLog``") == registries
 
 
-# --------------------------------------------------------------------------- #
 # ``type(self).<registry>`` reads the class's object only while no subclass binds its own.
-# --------------------------------------------------------------------------- #
 
 
 def _class_names_binding_registries(source: str) -> list[str]:
@@ -626,9 +625,7 @@ def test_no_subclass_binds_its_own_registry() -> None:
         assert not _REGISTRIES & set(vars(sub)), f"{sub.__qualname__} binds a registry"
 
 
-# --------------------------------------------------------------------------- #
 # Identity: the logger and the moved classes.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("owner", history._OWNERS)
@@ -657,9 +654,7 @@ def test_every_moved_exception_is_one_class_named_through_the_facade() -> None:
     assert issubclass(history.TranscriptBusy, history.TranscriptWithheld)
 
 
-# --------------------------------------------------------------------------- #
 # A write through the facade reaches every owner that binds the name.
-# --------------------------------------------------------------------------- #
 
 
 def _reads(module: ModuleType) -> set[str]:

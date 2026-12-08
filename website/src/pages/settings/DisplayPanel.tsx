@@ -1,30 +1,24 @@
-import { Loader2, Eye, Type, SquareTerminal, FileCode, Palette, PanelLeft, Monitor, Sun, Moon, FolderOpen, Clock } from 'lucide-react'
-import { useState, useMemo, useEffect, useRef } from 'react'
+import { Loader2, PanelLeft, SquareTerminal, FileCode, Palette, Monitor, Sun, Moon, FolderOpen, Clock } from 'lucide-react'
+import { useState, useMemo, useEffect, useRef, type ReactNode } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { motion, useReducedMotion } from 'framer-motion'
 import { useZoomCtx } from '../../hooks/ZoomProvider'
 import type { FontFamily } from '../../hooks/useZoom'
 import { useTheme } from '../../hooks/useTheme'
+import { useThemeSheetsPrewarm } from '../../hooks/themeSheetsPrewarm'
 import type { ColorTheme, ModePreference } from '../../hooks/useTheme'
-import { useUIMode } from '../../hooks/useUIMode'
 import { SettingsSection, SettingsCard, SettingsSelect, SettingsStepper, SettingsButtonGroup, SettingsInput, SettingsCombobox, SettingsToggle } from '../../components/settings'
 import { SettingsSubNav, type SubNavItem } from '../../components/SettingsSubNav'
 import SimpleSelect from '../../components/SimpleSelect'
 import { Btn, Input } from '../../components/ui'
 import { useThemeEditor, ThemeEditorPanel } from '../../components/themeEditor'
 import Modal from '../../components/Modal'
-import { useAppSelector, useAppDispatch } from '../../store'
 import { isElectron } from '../../lib/electron'
-import { setSessionDefaultColor, setSessionColorsMode, setSessionColorsPalette, setSessionColorsIntensity } from '../../store/dashboardSlice'
-import { useSessionPalette } from '../../hooks/useSessionPalette'
-import { PALETTE_NAMES, INTENSITY_NAMES, paletteSlot } from '../../utils/sessionColors'
-import type { DefaultColorSetting, PaletteName, IntensityName, SessionColorMode } from '../../utils/sessionColors'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../../api/client'
 import { useOptimisticConfigPaths, setConfigPathValue } from './useOptimisticConfigPaths'
 import { parseErrorCode } from '../../utils/errorReport'
-import { clampTintCount, RECENT_TINT_COUNT } from '../../utils/recencyTint'
 import { useLanguage } from '../../i18n/LanguageProvider'
-import { AUTO_LANGUAGE, PICKABLE_LANGUAGES, languageLabel } from '../../i18n/languages'
 import {
   useTerminalFont,
   setTerminalFontFamily,
@@ -41,6 +35,7 @@ import { useFontOptions } from '../../hooks/useFontOptions'
 import { isFontInstalled, monospaceFontStack, proportionalFontStack } from '../../utils/fontDetect'
 
 import { i18nT } from '../../i18n/t'
+import { CrewIndicatorSetting } from './CrewIndicatorSetting'
 import { useGatewayPlatform } from '../../hooks/useGatewayPlatform'
 import { ThemeDroppedRulesNotice } from './ThemeDroppedRulesNotice'
 import { ThemeExperienceSettings } from './ThemeExperienceSettings'
@@ -53,19 +48,16 @@ import { useImeGuard } from '../../hooks/useImeGuard'
 import { isLatitude, isLongitude, type ThemeSchedule } from '../../utils/themeSchedule'
 import { useBranding } from '../../hooks/useBranding'
 import { useLiquidGlass } from '../../hooks/useLiquidGlass'
-import { useExplorePreview } from '../../hooks/usePreviewFlag'
-import { useCloseAction } from '../../hooks/useCloseAction'
-import { useTrayIcon } from '../../hooks/useTrayIcon'
-import { useMinimizeToTray } from '../../hooks/useMinimizeToTray'
-import { usePersistedBool } from '../../hooks/usePersistedBool'
-import { STANDALONE_REOPEN_KEY, isStandaloneDisplay } from '../../lib/standaloneLastRoute'
+import { useContrastPreference } from '../../hooks/useContrastPreference'
+import { HIGH_CONTRAST_THEME } from '../../utils/contrastPreference'
+import type { ContrastPreference } from '../../utils/contrastPreference'
+import { SETTINGS_REGISTRY } from '../../components/commandPalette/settingsRegistry.gen'
+import { settingsRoute } from '../../components/commandPalette/settingsRoute'
 import { toggleAppNavHidden, useAppNavHidden } from '../../lib/appNavHidden'
 import { BUILTIN_SURFACE_NAV } from '../../surfaces/surfaceData'
-import { REVERSE_TRACKPAD_SWIPE_KEY, shellNaturalScrolling } from '../../lib/scrollTouch'
-import { TranslucentPanelsPreview } from './TranslucentPanelsPreview'
-import { TouchLayoutSetting } from './TouchLayoutSetting'
 import { canOpenExternalTerminal, detectExternalTerminals } from '../../lib/externalTerminal'
 import { RadioChipGroup, radioChip } from '../../components/RadioChipGroup'
+import { LookPreview } from '../../components/LookPreview'
 import { canPickFolderNatively, hasNativeFolderPicker, pickFolderNatively } from '../../lib/electron'
 /**
  * Lightweight inline spinner (no modal / progress bar — matches the "status,
@@ -100,23 +92,12 @@ function StatusIndicator({ label }: { label: string }) {
   )
 }
 
-// Intensity values are stored ids; each one renders through its own catalog key.
-const INTENSITY_LABEL_KEYS = {
-  soft: 'pages.settings.displayPanel.intensity_soft',
-  clear: 'pages.settings.displayPanel.intensity_clear',
-  vivid: 'pages.settings.displayPanel.intensity_vivid',
-  bold: 'pages.settings.displayPanel.intensity_bold',
-  intense: 'pages.settings.displayPanel.intensity_intense',
-} as const satisfies Record<IntensityName, string>
 
-/** Why the tray icon switch is locked on, which the switch's description points at. */
-const TRAY_ICON_LOCKED_NOTE_ID = 'tray-icon-locked-note'
-/** Why the minimize-to-tray switch is locked off. */
-const MINIMIZE_TO_TRAY_LOCKED_NOTE_ID = 'minimize-to-tray-locked-note'
+const CONTRAST_SETTING = SETTINGS_REGISTRY.find(e => e.id === 'display.contrast')
 
 export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
   const ime = useImeGuard()
-  const { language, resolved: resolvedLanguage, detected: detectedLanguage, setLanguage, syncFailed: langSyncFailed, catalogFailed: langCatalogFailed } = useLanguage()
+  const { resolved: resolvedLanguage } = useLanguage()
   const { zoom, zoomSupported, zoomIn, zoomOut, setZoom, family, setFontFamily, customFontFamily, setCustomFontFamily, customFontLigatures, setCustomFontLigatures } = useZoomCtx()
   // Shortcut label for the zoom hint/description: ⌘ on macOS, Ctrl elsewhere.
   const modKey = /mac/i.test(navigator.platform) ? '⌘' : 'Ctrl'
@@ -137,7 +118,10 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
     customThemesLoadError,
     customThemesLoaded,
     customThemeDataMap,
+    prewarmThemeSheets,
   } = useTheme()
+  // The theme picker is on this panel: ready the installed packs once it is idle.
+  useThemeSheetsPrewarm(prewarmThemeSheets)
   // Scheduled's times are saved on blur: a time field reports every segment it
   // edits, and '' while one is cleared, so saving each edit would re-theme the
   // dashboard and write the workspace once per keystroke. After a refused save
@@ -161,33 +145,21 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
   // editor-created one can only be edited or swapped.
   const showThemeLoadError = installedThemeLoadFailed
   const isInstalledTheme = allThemes.find((t) => t.value === colorTheme)?.installed === true
-  const { uiMode, setUIMode } = useUIMode()
   const editor = useThemeEditor()
   const { liquidGlass, setLiquidGlass } = useLiquidGlass()
-  const { closeAction, closeActionSupported, closeActionPending, closeActionFailed, setCloseAction } = useCloseAction()
-  const { trayIcon, trayIconSupported, trayIconPending, trayIconFailed, setTrayIcon } = useTrayIcon(closeAction)
-  const {
-    minimizeToTray, minimizeToTraySupported, minimizeToTrayPending, minimizeToTrayFailed, setMinimizeToTray,
-  } = useMinimizeToTray(trayIcon.show)
-  // Offered only where a tray can bring the window back (never on macOS).
-  const minimizeToTrayOffered = minimizeToTraySupported && minimizeToTray.offered
-  // "Show search in the top bar", on by default. useAppShell reads the same key
-  // to draw the header, and usePersistedBool keeps the two readers in step.
-  const [topbarSearch, setTopbarSearch] = usePersistedBool('mc-topbar-search', true)
+  const { pref: contrast, active: contrastActive, setPref: setContrast } = useContrastPreference()
+  // Nothing is paused when the stored pick already is the High Contrast theme.
+  const contrastPaused = contrastActive && colorTheme !== HIGH_CONTRAST_THEME
+  const navigate = useNavigate()
+  // The theme notice's button follows the link every settings row uses: on the
+  // settings page (basePath set), settingsRoute opens the Contrast row and the
+  // page's useSettingHighlight brings it into view. The embedded settings page
+  // has no such route, so there the notice shows without it.
+  const contrastRoute = basePath && CONTRAST_SETTING ? settingsRoute(CONTRAST_SETTING) : null
   // "Show Discover in the sidebar", on by default: Discover's nav id in this
   // browser's sidebar hidden set (lib/appNavHidden.ts) means off.
   const discoverHidden = useAppNavHidden().has(BUILTIN_SURFACE_NAV.apps.navId)
-  // "Reopen where I left off", off by default and offered only in the installed
-  // app (#29497 decision). lib/standaloneLastRoute.ts reads the same key.
-  const [reopenLastPage, setReopenLastPage] = usePersistedBool(STANDALONE_REOPEN_KEY, false)
-  const standaloneApp = useMemo(() => isStandaloneDisplay(), [])
-  // "Reverse trackpad swipe", off by default. The side-panel
-  // swipe reads the same key through lib/scrollTouch `naturalScrolling`, only
-  // when neither the wheel nor the desktop shell says how Natural scrolling is
-  // set, so the row is hidden where the shell already knows.
-  const [reverseTrackpadSwipe, setReverseTrackpadSwipe] = usePersistedBool(REVERSE_TRACKPAD_SWIPE_KEY, false)
-  const shellKnowsNaturalScrolling = useMemo(() => shellNaturalScrolling() !== null, [])
-  const { botName, directLocal } = useBranding()
+  const { directLocal } = useBranding()
   const termFont = useTerminalFont()
   // Probed families become picker rows previewed in their own family, so the
   // Powerline sample answers "will my prompt theme render" before the choice is
@@ -280,11 +252,6 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
     ? i18nT('pages.settings.displayPanel.custom_font_detect_denied')
     : null
 
-  const dispatch = useAppDispatch()
-  const { paletteColors: colors, colorMode, paletteName, intensity, boost } = useSessionPalette()
-  const defaultColor = useAppSelector(s => s.dashboard.sessionDefaultColor) as DefaultColorSetting
-  const defaultSlot = typeof defaultColor === 'number' ? paletteSlot(defaultColor, colors.length) : null
-
   // Recency-tint count is persisted server-side (dashboard.recent_tint_count) via the shared
   // kirocrewConfig query, so the choice follows the user across browsers/restarts.
   const qc = useQueryClient()
@@ -312,101 +279,6 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
   // (which reads the same query) re-ranks when the save is accepted rather
   // than at click time — the stepper itself stays instant via the overlay.
   const overlay = useOptimisticConfigPaths(qc)
-  const recentTintCount = clampTintCount(mcQ.data?.dashboard?.recent_tint_count)
-  const shownTintCount = overlay.shown('dashboard.recent_tint_count', recentTintCount)
-  // A failed tint save used to roll the stepper back and refetch with no
-  // message — the number simply snapped back, which reads as a stuck control.
-  // Same shape as the shell field's `onFailure` below: one line of local error
-  // state. It is cleared by `onSupersede` when the NEXT save starts — not on
-  // success, because a success callback is not token-guarded here: an older
-  // save resolving after a newer one failed would wipe the newer failure.
-  const [tintError, setTintError] = useState<string | null>(null)
-  const tintMut = useMutation(overlay.mutationOpts<number>({
-    queryKey: ['kirocrewConfig'],
-    mutationFn: (value: number) => api.patchConfig('dashboard.recent_tint_count', value),
-    path: () => 'dashboard.recent_tint_count',
-    displayValue: v => v,
-    applyToCache: (cached, value) => setConfigPathValue(cached as KirocrewCfg, 'dashboard.recent_tint_count', value),
-    onFailure: () => setTintError(i18nT('pages.settings.displayPanel.recent_tint_save_failed')),
-    onSupersede: () => setTintError(null),
-  }))
-  // Steps are computed from the SHOWN count so rapid clicks stack on the
-  // in-flight value instead of re-incrementing a stale server value.
-  const setTintCount = (n: number) => tintMut.mutate(clampTintCount(n))
-
-  // The per-row unread dot on sidebar cards (dashboard.show_unread_dot). On by
-  // default; only a literal `false` hides it, the same rule ChatSidebar reads.
-  const shownUnreadDot = overlay.shown('dashboard.show_unread_dot', mcQ.data?.dashboard?.show_unread_dot !== false)
-  const [unreadDotError, setUnreadDotError] = useState<string | null>(null)
-  const unreadDotMut = useMutation(overlay.mutationOpts<boolean>({
-    queryKey: ['kirocrewConfig'],
-    mutationFn: (value: boolean) => api.patchConfig('dashboard.show_unread_dot', value),
-    path: () => 'dashboard.show_unread_dot',
-    displayValue: v => v,
-    applyToCache: (cached, value) => setConfigPathValue(cached as KirocrewCfg, 'dashboard.show_unread_dot', value),
-    onFailure: () => setUnreadDotError(i18nT('pages.settings.displayPanel.show_unread_dot_save_failed')),
-    onSupersede: () => setUnreadDotError(null),
-  }))
-
-  // Session cards start with their linked-items strip open (dashboard.expand_linked_items).
-  // Off by default; only a literal `true` is on, the same rule ChatSidebar reads.
-  const shownExpandLinks = overlay.shown('dashboard.expand_linked_items', mcQ.data?.dashboard?.expand_linked_items === true)
-  const [expandLinksError, setExpandLinksError] = useState<string | null>(null)
-  const expandLinksMut = useMutation(overlay.mutationOpts<boolean>({
-    queryKey: ['kirocrewConfig'],
-    mutationFn: (value: boolean) => api.patchConfig('dashboard.expand_linked_items', value),
-    path: () => 'dashboard.expand_linked_items',
-    displayValue: v => v,
-    applyToCache: (cached, value) => setConfigPathValue(cached as KirocrewCfg, 'dashboard.expand_linked_items', value),
-    onFailure: () => setExpandLinksError(i18nT('pages.settings.displayPanel.expand_linked_items_save_failed')),
-    onSupersede: () => setExpandLinksError(null),
-  }))
-
-  // What the quick-search shortcut opens (dashboard.command_bar_enabled): the
-  // Command Bar launcher, or with it off the search palette. On by default; only a
-  // literal `false` is off, the same rule the shell reads.
-  const shownCommandBar = overlay.shown('dashboard.command_bar_enabled', mcQ.data?.dashboard?.command_bar_enabled !== false)
-  const [commandBarError, setCommandBarError] = useState<string | null>(null)
-  const commandBarMut = useMutation(overlay.mutationOpts<boolean>({
-    queryKey: ['kirocrewConfig'],
-    mutationFn: (value: boolean) => api.patchConfig('dashboard.command_bar_enabled', value),
-    path: () => 'dashboard.command_bar_enabled',
-    displayValue: v => v,
-    applyToCache: (cached, value) => setConfigPathValue(cached as KirocrewCfg, 'dashboard.command_bar_enabled', value),
-    onFailure: () => setCommandBarError(i18nT('pages.settings.displayPanel.command_bar_save_failed')),
-    onSupersede: () => setCommandBarError(null),
-  }))
-
-  // Explore (RFC "Milestones for New-User Feature Discovery" 4.9): the main
-  // switch. Default on; only a literal `false` is off. Shown only when the
-  // gateway's config carries the key: an older gateway refuses the write, and
-  // a toggle that can only fail is worse than none. Hidden too while the
-  // Explore Feature Preview is off, since nothing it switches is drawn then.
-  const explorePreview = useExplorePreview()
-  const milestonesSupported = explorePreview && typeof mcQ.data?.dashboard?.milestones_enabled === 'boolean'
-  const shownMilestones = overlay.shown('dashboard.milestones_enabled', mcQ.data?.dashboard?.milestones_enabled !== false)
-  const [milestonesError, setMilestonesError] = useState<string | null>(null)
-  const milestonesMutOpts = (path: 'dashboard.milestones_enabled') => {
-    const opts = overlay.mutationOpts<boolean>({
-      queryKey: ['kirocrewConfig'],
-      mutationFn: (value: boolean) => api.patchConfig(path, value),
-      path: () => path,
-      displayValue: v => v,
-      applyToCache: (cached, value) => setConfigPathValue(cached as KirocrewCfg, path, value),
-      onFailure: () => setMilestonesError(i18nT('pages.settings.displayPanel.milestones_save_failed')),
-      onSupersede: () => setMilestonesError(null),
-    })
-    return {
-      ...opts,
-      // The indicator, panel and empty state read the switch through the milestones route.
-      onSettled: (...args: Parameters<typeof opts.onSettled>) => {
-        opts.onSettled(...args)
-        void qc.invalidateQueries({ queryKey: ['milestones'] })
-      },
-    }
-  }
-  const milestonesMut = useMutation(milestonesMutOpts('dashboard.milestones_enabled'))
-
   // Default shell for the built-in terminal — persisted server-side
   // (dashboard.terminal.shell) because the SHELL is spawned by the gateway
   // host, unlike the terminal font above, which is a per-client rendering
@@ -752,253 +624,104 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
   ) : null
 
   const railItems: SubNavItem[] = [
-    { key: 'view', label: i18nT('pages.settings.displayPanel.view'), icon: <Eye size={16} /> },
-    { key: 'zoom', label: i18nT('pages.settings.displayPanel.zoom_font'), icon: <Type size={16} /> },
+    { key: 'appearance', label: i18nT('pages.settings.displayPanel.appearance'), icon: <Palette size={16} /> },
+    { key: 'dock', label: i18nT('pages.settings.displayPanel.dock'), icon: <PanelLeft size={16} /> },
     { key: 'terminal', label: i18nT('pages.settings.displayPanel.terminal'), icon: <SquareTerminal size={16} /> },
     { key: 'remote-editor', label: i18nT('pages.settings.displayPanel.remote_editor'), icon: <FileCode size={16} /> },
-    { key: 'theme', label: i18nT('pages.settings.displayPanel.theme'), icon: <Palette size={16} /> },
-    { key: 'sidebar', label: i18nT('pages.settings.displayPanel.sidebar_colors'), icon: <PanelLeft size={16} /> },
   ]
 
-  return (
-    <SettingsSubNav
-      items={railItems}
-      basePath={basePath}
-      guideTargetPrefix="settings.sub.display."
-      railWidth={220}
-      listLabel={i18nT('settings.tabs.display.label')}
-      banner={configBanner}
-    >
-      {active => {
-        switch (active) {
-
-        case 'view':
+  const renderSection = (section: string): ReactNode => {
+        switch (section) {
+        case 'appearance':
           return (
       <>
-      <SettingsSection title={i18nT('pages.settings.displayPanel.view')}>
+      <SettingsSection title={i18nT('pages.settings.displayPanel.appearance')}>
         <SettingsCard>
-          {/* Options are built from SUPPORTED_LANGUAGES, so shipping a new
-              language needs no change here. The Auto entry names what the host's
-              own preferences resolve to ("Auto — 简体中文"), so the user can see
-              what picking Auto gets them. The suffix comes from `detected`, not
-              the active language, so it shows what the host asks for instead of
-              echoing the current selection.
-
-              The label is plain "Auto", NOT "Auto (follow browser)": in the
-              desktop app there is no browser preference to follow — the locale
-              comes from the OS — so the resolved language after the em dash is
-              what answers the question, on every surface. */}
-          <SettingsSelect
-            label={i18nT('settings.display.language.label')}
-            hint={i18nT('settings.display.language.description')}
-            value={language}
-            options={[AUTO_LANGUAGE, ...PICKABLE_LANGUAGES.map(l => l.code)]}
-            optionLabels={[
-              `${i18nT('settings.display.language.auto')} — ${languageLabel(detectedLanguage)}`,
-              ...PICKABLE_LANGUAGES.map(l => l.label),
-            ]}
-            onChange={setLanguage}
-          />
-          {/* A catalog failure leaves the previous language active even though
-              the picker preserves the user's choice. Keep that mismatch visible
-              until a later switch succeeds. Persistence can fail independently,
-              so each active failure keeps its own notice. Neither offers a
-              hand-off: navigating away would discard `shellDraft` or
-              `installValue` further down this panel when either contains
-              unsaved input. */}
-          {langCatalogFailed && (
-            <ErrorNotice
-              variant="inline"
-              message={i18nT('settings.display.language.catalog_failed')}
-            />
-          )}
-          {langSyncFailed && (
-            <ErrorNotice
-              variant="inline"
-              message={i18nT('settings.display.language.sync_failed')}
-            />
-          )}
-          <SettingsButtonGroup label={i18nT('pages.settings.displayPanel.interface')} hint={i18nT('pages.settings.displayPanel.chat_bubbles_or_cli_style_line_by_line_output')} value={uiMode}
-            options={[
-              { value: 'chat', label: i18nT('pages.settings.displayPanel.interface_chat') },
-              { value: 'cli', label: 'CLI' },
-            ]}
-            onChange={v => setUIMode(v as 'chat' | 'cli')} />
-          <TouchLayoutSetting />
-          {/* The translucent panels (the Liquid Glass primitive: the message
-              box, the chips, the Settings search capsule, the list search
-              fields, the notification panes) are opt-in. Off (the default)
-              they are solid cards -- the same rules the app applies under the
-              OS's own reduced-transparency setting, so the two paths cannot
-              look different. On, they render as frosted glass over whatever
-              scrolls under them. Browser-local, like the font family: it is
-              about how this screen renders, so it sits with the other
-              how-the-UI-draws choices (interface style) rather than with the
-              theme catalog. The preview under the row is the real Glass
-              primitive over a skeleton transcript, so it follows the switch
-              live and shows what the setting changes before the user leaves
-              Settings. */}
-          {/* The switch and its preview are one row, so the preview sits inside
-              the row's inset instead of running to the box edges. */}
-          <div>
-            <SettingsToggle
-              label={i18nT('pages.settings.displayPanel.translucent_panels')}
-              hint={i18nT('pages.settings.displayPanel.translucent_panels_desc')}
-              checked={liquidGlass}
-              onChange={setLiquidGlass}
-            />
-            <TranslucentPanelsPreview placeholder={i18nT('components.chatInput.message_placeholder', { bot: botName })} />
+          {/* The first-run "Pick your look" step's layout: the live preview
+              beside the mode and Translucent panels, the theme chips below. */}
+          <div className="flex flex-col gap-4 py-2 sm:flex-row sm:items-center">
+            <LookPreview className="w-full shrink-0 sm:w-[52%]" />
+            <div className="min-w-0 flex-1 flex flex-col gap-2">
+              <SettingsButtonGroup label={i18nT('pages.settings.displayPanel.mode')} value={preference}
+                options={[
+                  { value: 'system', label: i18nT('pages.settings.displayPanel.theme_mode_auto'), icon: <Monitor className="w-3.5 h-3.5" /> },
+                  { value: 'light', label: i18nT('pages.settings.displayPanel.theme_mode_light'), icon: <Sun className="w-3.5 h-3.5" /> },
+                  { value: 'dark', label: i18nT('pages.settings.displayPanel.theme_mode_dark'), icon: <Moon className="w-3.5 h-3.5" /> },
+                  { value: 'schedule', label: i18nT('pages.settings.displayPanel.theme_mode_scheduled'), icon: <Clock className="w-3.5 h-3.5" /> },
+                ]}
+                onChange={v => setTheme(v as ModePreference)} />
+              <SettingsToggle
+                label={i18nT('pages.settings.displayPanel.translucent_panels')}
+                description={i18nT('components.onboardingFlow.translucent_panels_short_desc')}
+                checked={liquidGlass}
+                onChange={setLiquidGlass}
+              />
+              {/* Browser-local like the Translucent panels switch. Normal (the default) paints the
+                  chosen theme; the other two paint the built-in High Contrast theme
+                  in its place (always, or while the OS asks for more contrast) and
+                  hand the pick back when switched off. */}
+              <SettingsButtonGroup
+                label={i18nT('pages.settings.displayPanel.contrast')}
+                hint={i18nT('pages.settings.displayPanel.contrast_desc')}
+                value={contrast}
+                options={[
+                  { value: 'normal', label: i18nT('pages.settings.displayPanel.contrast_normal') },
+                  { value: 'auto', label: i18nT('pages.settings.displayPanel.contrast_auto') },
+                  { value: 'more', label: i18nT('pages.settings.displayPanel.contrast_more') },
+                ]}
+                onChange={v => setContrast(v as ContrastPreference)} />
+            </div>
           </div>
-          {/* The top bar's search box, on by default. Browser-local like the
-              switch above, because it is about how much room this window gives
-              the top bar: off, the box's centre track goes to the controls on
-              either side (`.topbar-no-search`), so the CPU/MEM/DSK readouts stay
-              inline in narrower windows. The search shortcut does not read it. */}
-          <SettingsToggle
-            label={i18nT('pages.settings.displayPanel.show_topbar_search')}
-            hint={i18nT('pages.settings.displayPanel.show_topbar_search_desc')}
-            checked={topbarSearch}
-            onChange={setTopbarSearch}
-          />
-          {/* Per device and off by default: an existing install keeps opening
-              at Sessions until its owner turns this on. A browser tab always
-              opens the URL typed, so the row shows only in the installed app. */}
-          {standaloneApp && (
-            <SettingsToggle
-              label={i18nT('pages.settings.displayPanel.reopen_last_page')}
-              hint={i18nT('pages.settings.displayPanel.reopen_last_page_desc')}
-              checked={reopenLastPage}
-              onChange={setReopenLastPage}
-            />
+          <div className="flex flex-col gap-1.5 py-2" data-setting-label={i18nT('pages.settings.displayPanel.theme')}>
+            <div className="flex items-center gap-2 text-[13px] text-muted">
+              {i18nT('pages.settings.displayPanel.theme')}
+              {themeSwitching && <StatusIndicator label={i18nT('pages.settings.displayPanel.applying')} />}
+            </div>
+            <RadioChipGroup className="grid grid-cols-3 gap-1.5 sm:grid-cols-4" ariaLabel={i18nT('pages.settings.displayPanel.theme')}>
+              {allThemes.map(t => (
+                <button
+                  key={t.value}
+                  type="button"
+                  onClick={() => setColorTheme(t.value as ColorTheme)}
+                  {...radioChip(colorTheme === t.value)}
+                  translate={t.translated ? undefined : 'no'}
+                  data-i18n-opaque={t.translated ? undefined : ''}
+                  // A long name wraps rather than truncating: a clipped chip
+                  // would hide part of the name with nothing carrying the rest,
+                  // and a `title` would repeat every proper-noun theme name.
+                  className={`focus-ring-accent flex min-w-0 items-center justify-center gap-1.5 break-words text-center leading-snug rounded-lg border px-2 py-1.5 text-[13px] cursor-pointer transition-colors ${
+                    colorTheme === t.value
+                      ? 'border-accent font-medium bg-accent-subtle text-accent'
+                      : 'border-border bg-transparent text-text hover:text-text-strong'
+                  }`}
+                >
+                  {contrastPaused && t.value === colorTheme
+                    ? i18nT('pages.settings.displayPanel.contrast_theme_kept', { theme: t.label })
+                    : t.label}
+                </button>
+              ))}
+            </RadioChipGroup>
+          </div>
+          {/* The Contrast setting paints the High Contrast theme over this pick
+              (the pick is kept), so the chips alone cannot explain the screen.
+              Names the cause and opens the row that controls it. */}
+          {contrastPaused && (
+            <div role="status" className="flex items-start gap-2 rounded-md border border-border bg-warn-subtle px-3 py-2">
+              <div className="flex flex-col gap-1 min-w-0">
+                <span className="text-[12px] font-medium text-text">{i18nT('pages.settings.displayPanel.contrast_on_title')}</span>
+                <span className="text-[12px] text-muted leading-relaxed">
+                  {i18nT(contrast === 'more'
+                    ? 'pages.settings.displayPanel.contrast_on_body_more'
+                    : 'pages.settings.displayPanel.contrast_on_body_auto')}
+                </span>
+                {contrastRoute && (
+                  <Btn type="button" className="self-start" onClick={() => navigate(contrastRoute)}>{i18nT('pages.settings.displayPanel.contrast_on_open')}</Btn>
+                )}
+              </div>
+            </div>
           )}
-          {/* Per browser and off by default. Chrome and Firefox do not tell a
-              page how macOS Natural scrolling is set, so with it off the
-              side-panel swipe runs backwards there until this is on. Hidden in
-              the desktop app on macOS, whose shell reports the setting. */}
-          {!shellKnowsNaturalScrolling && (
-            <SettingsToggle
-              label={i18nT('pages.settings.displayPanel.reverse_trackpad_swipe')}
-              hint={i18nT('pages.settings.displayPanel.reverse_trackpad_swipe_desc')}
-              checked={reverseTrackpadSwipe}
-              onChange={setReverseTrackpadSwipe}
-            />
-          )}
-          {/* Saved in config.json, unlike the switch above: it decides which surface
-              the shortcut opens for this crew, on every browser. */}
-          <SettingsToggle
-            configKey="dashboard.command_bar_enabled"
-            label={i18nT('pages.settings.displayPanel.command_bar')}
-            description={i18nT('pages.settings.displayPanel.command_bar_desc')}
-            checked={shownCommandBar}
-            onChange={v => commandBarMut.mutate(v)}
-            disabled={commandBarMut.isPending || !mcQ.isSuccess}
-          />
-          {/* No hand-off: `shellDraft` and `installValue` are unsaved local drafts
-              on this panel that navigation would discard. */}
-          <ErrorNotice message={commandBarError} variant="inline" />
-          {milestonesSupported && (
-          <SettingsToggle
-            configKey="dashboard.milestones_enabled"
-            label={i18nT('pages.settings.displayPanel.milestones')}
-            hint={i18nT('pages.settings.displayPanel.milestones_hint')}
-            checked={shownMilestones}
-            onChange={v => milestonesMut.mutate(v)}
-            disabled={milestonesMut.isPending || !mcQ.isSuccess}
-          />
-          )}
-          {/* No hand-off: `shellDraft` and `installValue` are unsaved local drafts
-              on this panel that navigation would discard. */}
-          <ErrorNotice message={milestonesError} variant="inline" />
-          <TaskRunnerSetting />
-          {/* Per browser, unlike its neighbours: off takes only the Discover row
-              off the rails, and Search Everywhere still lists Discover. */}
-          <SettingsToggle
-            label={i18nT('pages.settings.displayPanel.show_discover')}
-            hint={i18nT('pages.settings.displayPanel.show_discover_hint')}
-            checked={!discoverHidden}
-            onChange={on => { if (on === discoverHidden) toggleAppNavHidden(BUILTIN_SURFACE_NAV.apps.navId) }}
-          />
-          <ChannelsSetting />
         </SettingsCard>
       </SettingsSection>
-      {/* Desktop app only: shown once the main process answers for the main
-          window's dashboard (useCloseAction, useTrayIcon, useMinimizeToTray),
-          local or remote gateway. */}
-      {closeActionSupported && (
-        <SettingsSection title={i18nT('pages.settings.displayPanel.desktop_app')}>
-          <SettingsCard>
-            <SettingsToggle
-              settingId="display.keep-running-in-the-background-after-closing-the-window"
-              label={i18nT('pages.settings.displayPanel.keep_running_when_window_closed')}
-              hint={i18nT('pages.settings.displayPanel.keep_running_when_window_closed_desc')}
-              checked={closeAction === 'background'}
-              disabled={closeActionPending}
-              onChange={on => setCloseAction(on ? 'background' : 'quit')}
-            />
-            {/* No hand-off: navigating away would discard `shellDraft` or
-                `installValue` further down this panel. The switch already
-                shows the unchanged value, so toggling again is the retry. */}
-            {closeActionFailed && (
-              <ErrorNotice
-                variant="inline"
-                message={i18nT('pages.settings.displayPanel.keep_running_when_window_closed_save_failed')}
-              />
-            )}
-            {trayIconSupported && (
-              <SettingsToggle
-                settingId="display.show-tray-icon"
-                label={i18nT('pages.settings.displayPanel.show_tray_icon')}
-                hint={i18nT('pages.settings.displayPanel.show_tray_icon_desc')}
-                checked={trayIcon.show}
-                disabled={trayIconPending || !trayIcon.canHide}
-                describedBy={trayIcon.canHide ? undefined : TRAY_ICON_LOCKED_NOTE_ID}
-                onChange={setTrayIcon}
-              />
-            )}
-            {/* Outside the toggle row, so it is not dimmed with the disabled switch. */}
-            {trayIconSupported && !trayIcon.canHide && (
-              <p id={TRAY_ICON_LOCKED_NOTE_ID} className="text-[12px] text-muted">
-                {i18nT('pages.settings.displayPanel.show_tray_icon_locked')}
-              </p>
-            )}
-            {/* No hand-off, for the same drafts as the close row above. */}
-            {trayIconFailed && (
-              <ErrorNotice
-                variant="inline"
-                message={i18nT('pages.settings.displayPanel.keep_running_when_window_closed_save_failed')}
-              />
-            )}
-            {minimizeToTrayOffered && (
-              <SettingsToggle
-                settingId="display.minimize-to-tray"
-                label={i18nT('pages.settings.displayPanel.minimize_to_tray')}
-                hint={i18nT('pages.settings.displayPanel.minimize_to_tray_desc')}
-                checked={minimizeToTray.on}
-                disabled={minimizeToTrayPending || !minimizeToTray.canEnable}
-                describedBy={minimizeToTray.canEnable ? undefined : MINIMIZE_TO_TRAY_LOCKED_NOTE_ID}
-                onChange={setMinimizeToTray}
-              />
-            )}
-            {minimizeToTrayOffered && !minimizeToTray.canEnable && (
-              <p id={MINIMIZE_TO_TRAY_LOCKED_NOTE_ID} className="text-[12px] text-muted">
-                {i18nT('pages.settings.displayPanel.minimize_to_tray_locked')}
-              </p>
-            )}
-            {/* No hand-off, for the same drafts as the close row above. */}
-            {minimizeToTrayFailed && (
-              <ErrorNotice
-                variant="inline"
-                message={i18nT('pages.settings.displayPanel.keep_running_when_window_closed_save_failed')}
-              />
-            )}
-          </SettingsCard>
-        </SettingsSection>
-      )}
-      </>
-          )
-
-        case 'zoom':
-          return (
       <SettingsSection title={i18nT('pages.settings.displayPanel.zoom_font')}>
         <SettingsCard>
           {zoomSupported ? (
@@ -1080,6 +803,237 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
             />
             </>
           )}
+        </SettingsCard>
+      </SettingsSection>
+      <>
+      <SettingsSection title={i18nT('pages.settings.displayPanel.custom_installed_themes')}>
+        <SettingsCard>
+          <ThemeExperienceSettings colorTheme={colorTheme} customThemeDataMap={customThemeDataMap} />
+          {/* The installed-theme catalog failed to load (gateway still booting,
+              tunnel error): without this the picker just lacks the installed
+              rows and the selected theme renders unstyled with no reason on
+              screen. The provider keeps retrying; this reports the wait.
+              No hand-off: `installValue` (the GitHub URL / local path below) may
+              be half-typed, and the hand-off's navigation would discard it. */}
+          {(customThemesLoadError || installRefreshFailed) && (
+            <div className="flex items-center gap-3">
+              <ErrorNotice
+                variant="inline"
+                message={i18nT(
+                  installRefreshFailed
+                    ? 'pages.settings.displayPanel.installed_themes_refresh_failed_after_install'
+                    : customThemesLoaded
+                      ? 'pages.settings.displayPanel.installed_themes_refresh_failed'
+                      : 'pages.settings.displayPanel.installed_themes_load_failed',
+                )}
+              />
+              {/* A settled refetch failure does not retry on its own (the boot
+                  loop does, hence no button while nothing has loaded), so the
+                  notice carries the retry rather than being a dead end. */}
+              {(customThemesLoaded || installRefreshFailed) && (
+                <Btn
+                  type="button"
+                  disabled={catalogRetrying}
+                  aria-busy={catalogRetrying || undefined}
+                  onClick={() => { void retryCatalog() }}
+                >
+                  {i18nT(catalogRetrying
+                    ? 'pages.settings.displayPanel.retrying_theme_list'
+                    : 'pages.settings.displayPanel.retry_theme_list')}
+                </Btn>
+              )}
+            </div>
+          )}
+          {/* Surface scoper-dropped overrides.css rules for the ACTIVE
+              theme. The slug guard is belt-and-braces for the switch race — the
+              provider clears the report on theme change, but a stale report must
+              never be attributed to the wrong pack. */}
+          {overridesDropReport && colorTheme === `custom-${overridesDropReport.slug}` && (
+            <ThemeDroppedRulesNotice report={overridesDropReport} />
+          )}
+          {/* The active custom theme's detail fetch failed AND no last good
+              detail is in the map, so its variables and branding are not on
+              screen: say so and name the way out instead of leaving the picker
+              showing a theme that is not applied. `installedThemeLoadFailed` is
+              derived by the provider (listed pack, detail absent from the map),
+              so a failed reload with the render-cache seed still applied keeps
+              the screen themed and gets no notice. Two copies: an installed pack
+              can be reinstalled; an editor-created pack has no install source,
+              so it is told to edit or pick another. The flag is the provider's
+              trigger only; the rejection is never shown. No hand-off:
+              the `shellDraft` and `installValue` fields further down this panel
+              are unsaved local state, and the navigation unmounts the panel. */}
+          {showThemeLoadError && (
+            <ErrorNotice
+              message={isInstalledTheme
+                ? i18nT('pages.settings.displayPanel.installed_theme_could_not_be_loaded')
+                : i18nT('pages.settings.displayPanel.custom_theme_could_not_be_loaded')}
+            />
+          )}
+          {preference === 'schedule' && (
+            <>
+              <ThemeScheduleMethodSetting />
+              <SettingsInput type="time" label={sunDecides ? i18nT('pages.settings.displayPanel.theme_schedule_light_from_fallback') : i18nT('pages.settings.displayPanel.theme_schedule_light_from')}
+                hint={sunDecides ? i18nT('pages.settings.displayPanel.theme_schedule_fixed_fallback_hint') : i18nT('pages.settings.displayPanel.theme_schedule_light_from_hint')}
+                value={scheduleDraft.light ?? schedule.light}
+                onChange={light => setScheduleDraft(d => ({ ...d, light }))} onBlur={commitSchedule} configKey="dashboard.theme_schedule_light" />
+              <SettingsInput type="time" label={sunDecides ? i18nT('pages.settings.displayPanel.theme_schedule_dark_from_fallback') : i18nT('pages.settings.displayPanel.theme_schedule_dark_from')}
+                hint={sunDecides ? i18nT('pages.settings.displayPanel.theme_schedule_fixed_fallback_hint') : i18nT('pages.settings.displayPanel.theme_schedule_dark_from_hint')}
+                value={scheduleDraft.dark ?? schedule.dark}
+                onChange={dark => setScheduleDraft(d => ({ ...d, dark }))} onBlur={commitSchedule} configKey="dashboard.theme_schedule_dark" />
+              {/* No hand-off: navigating away would discard `scheduleDraft`,
+                  `shellDraft` or `installValue` on this panel. Leaving a time
+                  field is the retry. */}
+              {scheduleSaveFailed && (
+                <ErrorNotice
+                  variant="inline"
+                  message={i18nT('pages.settings.displayPanel.theme_schedule_save_failed')}
+                />
+              )}
+            </>
+          )}
+
+          {allThemes.filter(t => t.custom).length > 0 && (
+            <div className="flex flex-col gap-1.5 pt-2">
+              <span className="text-[12px] text-muted font-medium uppercase tracking-[.04em]">{i18nT('pages.settings.displayPanel.custom_installed_themes')}</span>
+              {allThemes.filter(t => t.custom).map(t => (
+                <div key={t.value} className="flex items-center justify-between px-3 py-2 rounded-md bg-bg-elevated border border-border">
+                  <span className="text-[13px] text-text font-medium">{t.label}</span>
+                  <div className="flex items-center gap-2">
+                    {!t.installed && (
+                      <button className="text-[13px] text-muted hover:text-text cursor-pointer bg-transparent border-none transition-colors" onClick={() => editor.openEditTheme(t.value.replace('custom-', ''))}>{i18nT('pages.settings.displayPanel.edit')}</button>
+                    )}
+                    <button className="text-[13px] text-muted hover:text-danger cursor-pointer bg-transparent border-none transition-colors" onClick={() => editor.handleDelete(t.value.replace('custom-', ''))}>{i18nT('pages.settings.displayPanel.delete')}</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="pt-1">
+            <button className="px-2.5 py-1 rounded-md text-[13px] font-medium border border-dashed border-border-strong text-muted hover:text-accent hover:border-accent cursor-pointer transition-all bg-transparent" onClick={editor.openNewTheme}>{i18nT('pages.settings.displayPanel.new_theme')}</button>
+          </div>
+
+          <div className="flex flex-col gap-1.5 pt-2">
+            <span className="text-[12px] text-muted font-medium uppercase tracking-[.04em]">{i18nT('pages.settings.displayPanel.install_theme')}</span>
+            <div className="flex items-center gap-2">
+              {/* minWidth floors the trigger so the row does not reflow when the
+                  value flips to the wider "Local folder" — the native select it
+                  replaced sized itself to its widest option, and the location
+                  input beside it is `flex-1`, so an auto-width trigger would
+                  resize the input on every change. */}
+              <SimpleSelect
+                options={['github', 'local', 'upload']}
+                optionLabels={[
+                  i18nT('pages.settings.displayPanel.github'),
+                  i18nT('pages.settings.displayPanel.local_folder'),
+                  i18nT('pages.settings.displayPanel.zip_file'),
+                ]}
+                value={installType}
+                onChange={v => setInstallType(v as 'github' | 'local' | 'upload')}
+                aria-label={i18nT('pages.settings.displayPanel.theme_source')}
+                style={{ minWidth: 140 }}
+              />
+              {/* The shared `Input`, not a hand-styled one: it carries the same
+                  `px-3 py-2 text-sm bg-bg-elevated` recipe as the dropdown
+                  trigger beside it, so the row's three controls line up. The
+                  raw input this replaces ran `px-2.5 py-1.5 text-[13px] bg-bg`
+                  and sat visibly shorter and darker than the picker. */}
+              {installType === 'upload' ? (
+                <>
+                  {/* The native picker stays hidden: its unstyled "Choose File"
+                      control does not match the row, so a Btn opens it and the
+                      picked file's name stands where the location field was. */}
+                  <input ref={installFileInputRef} type="file" accept=".zip,application/zip" hidden
+                    aria-label={i18nT('pages.settings.displayPanel.choose_zip_file')}
+                    data-testid="theme-zip-input"
+                    onChange={e => setInstallFile(e.target.files?.[0] ?? null)} />
+                  <Btn type="button" onClick={() => installFileInputRef.current?.click()}
+                    className="min-w-0 flex-1 justify-start px-3 py-2 text-sm">
+                    <span className="truncate">
+                      {installFile ? installFile.name : i18nT('pages.settings.displayPanel.choose_zip_file')}
+                    </span>
+                  </Btn>
+                </>
+              ) : (
+                <Input aria-label={i18nT('pages.settings.displayPanel.theme_source_location')} value={installValue}
+                  onChange={e => setInstallValue(e.target.value)}
+                  {...ime.bindEnter({ onEnter: () => handleInstall() })}
+                  placeholder={installType === 'github' ? 'https://github.com/user/theme' : '/path/to/theme'}
+                  className="min-w-0" />
+              )}
+              {installType === 'local' && nativePickReady && (
+                <Btn type="button" onClick={browseThemeFolder} disabled={nativePickBusy || installBusy}
+                  className="shrink-0 whitespace-nowrap px-3 py-2 text-sm">
+                  <FolderOpen size={14} aria-hidden="true" />
+                  {i18nT('pages.settings.displayPanel.browse_theme_folder')}
+                </Btn>
+              )}
+              {/* Install turns primary once there is something to install (a
+                  typed or picked path, or a chosen zip), so the next step after
+                  Browse… reads as the action to take rather than a faint label. */}
+              <Btn onClick={handleInstall}
+                disabled={installBusy || !installReady}
+                primary={installReady}
+                aria-live="polite"
+                className="shrink-0 px-3 py-2 text-sm">
+                {installBusy && <StatusSpinner />}
+                {installBusy ? (installPhase === 'applying' ? i18nT('pages.settings.displayPanel.applying') : i18nT('pages.settings.displayPanel.fetching')) : i18nT('pages.settings.displayPanel.install')}
+              </Btn>
+            </div>
+            {/* No hand-off: installValue (the GitHub URL / local path just typed)
+                or the picked .zip is still in place on failure — the user corrects
+                it there, and navigating to the chat would discard it. */}
+            <ErrorNotice message={installError} variant="inline" />
+          </div>
+        </SettingsCard>
+      </SettingsSection>
+      {/* Bot avatars' status mark: on Appearance, because it is a look
+          choice like the themes above it. */}
+      <CrewIndicatorSetting />
+
+      {/* The shared Modal owns the backdrop, Escape dismissal, the focus
+          trap/restore, the scroll lock and the keyboard isolation the
+          hand-rolled overlay lacked, and it portals to document.body so the
+          editor still escapes the SettingsCard's card-glow stacking context.
+          The panel rises from z-[49] to Modal's own z-[100]/[101] layer, which
+          is what puts it above the floating theme-experience toggle instead of
+          under it. The dialog keeps its accessible name from its own title.
+
+          `guardAccidentalDismiss` is gated on the editor being dirty, because
+          Escape dismissal is a path this conversion ADDS and `closeEditor`
+          discards the draft unconditionally: on an untouched form both
+          accidental exits still work (Escape is the capability the issue asks
+          for), and once a name or a colour has been entered only the explicit
+          exits — the header close button and the panel's own Cancel — close it.
+          It is also held while the delete confirmation is open above it, so the
+          Escape that cancels that confirmation does not close the editor too. */}
+      <Modal
+        open={editor.editorOpen}
+        onClose={editor.closeEditor}
+        title={editor.isEditing ? i18nT('pages.settings.displayPanel.edit_theme') : i18nT('pages.settings.displayPanel.create_theme')}
+        maxWidth={672}
+        guardAccidentalDismiss={editor.isDirty || editor.confirmingDelete}
+      >
+        <ThemeEditorPanel editor={editor} />
+      </Modal>
+      </>
+      </>
+          )
+
+        case 'dock':
+          return (
+      <SettingsSection title={i18nT('pages.settings.displayPanel.dock')}>
+        <SettingsCard>
+          <TaskRunnerSetting />
+          {/* Per browser, unlike its neighbours: off takes only the Discover row
+              off the rails, and Search Everywhere still lists Discover. */}
+          <SettingsToggle
+            label={i18nT('pages.settings.displayPanel.show_discover')}
+            hint={i18nT('pages.settings.displayPanel.show_discover_hint')}
+            checked={!discoverHidden}
+            onChange={on => { if (on === discoverHidden) toggleAppNavHidden(BUILTIN_SURFACE_NAV.apps.navId) }}
+          />
+          <ChannelsSetting />
         </SettingsCard>
       </SettingsSection>
           )
@@ -1317,321 +1271,21 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
       </SettingsSection>
           )
 
-        case 'theme':
-          return (
-      <>
-      <SettingsSection title={i18nT('pages.settings.displayPanel.theme')}>
-        <SettingsCard>
-          <div className="flex items-center gap-2">
-            <div className="flex-1 min-w-0">
-              <SettingsSelect label={i18nT('pages.settings.displayPanel.theme')} hint={i18nT('pages.settings.displayPanel.select_a_theme_for_the_dashboard')} value={colorTheme}
-                options={allThemes.map(t => t.value)} optionLabels={allThemes.map(t => t.label)}
-                onChange={v => setColorTheme(v as ColorTheme)} />
-            </div>
-            {themeSwitching && <StatusIndicator label={i18nT('pages.settings.displayPanel.applying')} />}
-          </div>
-          <ThemeExperienceSettings colorTheme={colorTheme} customThemeDataMap={customThemeDataMap} />
-          {/* The installed-theme catalog failed to load (gateway still booting,
-              tunnel error): without this the picker just lacks the installed
-              rows and the selected theme renders unstyled with no reason on
-              screen. The provider keeps retrying; this reports the wait.
-              No hand-off: `installValue` (the GitHub URL / local path below) may
-              be half-typed, and the hand-off's navigation would discard it. */}
-          {(customThemesLoadError || installRefreshFailed) && (
-            <div className="flex items-center gap-3">
-              <ErrorNotice
-                variant="inline"
-                message={i18nT(
-                  installRefreshFailed
-                    ? 'pages.settings.displayPanel.installed_themes_refresh_failed_after_install'
-                    : customThemesLoaded
-                      ? 'pages.settings.displayPanel.installed_themes_refresh_failed'
-                      : 'pages.settings.displayPanel.installed_themes_load_failed',
-                )}
-              />
-              {/* A settled refetch failure does not retry on its own (the boot
-                  loop does, hence no button while nothing has loaded), so the
-                  notice carries the retry rather than being a dead end. */}
-              {(customThemesLoaded || installRefreshFailed) && (
-                <Btn
-                  type="button"
-                  disabled={catalogRetrying}
-                  aria-busy={catalogRetrying || undefined}
-                  onClick={() => { void retryCatalog() }}
-                >
-                  {i18nT(catalogRetrying
-                    ? 'pages.settings.displayPanel.retrying_theme_list'
-                    : 'pages.settings.displayPanel.retry_theme_list')}
-                </Btn>
-              )}
-            </div>
-          )}
-          {/* Surface scoper-dropped overrides.css rules for the ACTIVE
-              theme. The slug guard is belt-and-braces for the switch race — the
-              provider clears the report on theme change, but a stale report must
-              never be attributed to the wrong pack. */}
-          {overridesDropReport && colorTheme === `custom-${overridesDropReport.slug}` && (
-            <ThemeDroppedRulesNotice report={overridesDropReport} />
-          )}
-          {/* The active custom theme's detail fetch failed AND no last good
-              detail is in the map, so its variables and branding are not on
-              screen: say so and name the way out instead of leaving the picker
-              showing a theme that is not applied. `installedThemeLoadFailed` is
-              derived by the provider (listed pack, detail absent from the map),
-              so a failed reload with the render-cache seed still applied keeps
-              the screen themed and gets no notice. Two copies: an installed pack
-              can be reinstalled; an editor-created pack has no install source,
-              so it is told to edit or pick another. The flag is the provider's
-              trigger only; the rejection is never shown. No hand-off:
-              the `shellDraft` and `installValue` fields further down this panel
-              are unsaved local state, and the navigation unmounts the panel. */}
-          {showThemeLoadError && (
-            <ErrorNotice
-              message={isInstalledTheme
-                ? i18nT('pages.settings.displayPanel.installed_theme_could_not_be_loaded')
-                : i18nT('pages.settings.displayPanel.custom_theme_could_not_be_loaded')}
-            />
-          )}
-          <SettingsButtonGroup label={i18nT('pages.settings.displayPanel.mode')} hint={i18nT('pages.settings.displayPanel.light_or_dark_appearance_for_the_dashboard')} value={preference}
-            options={[
-              { value: 'system', label: i18nT('pages.settings.displayPanel.theme_mode_auto'), icon: <Monitor className="w-3.5 h-3.5" /> },
-              { value: 'light', label: i18nT('pages.settings.displayPanel.theme_mode_light'), icon: <Sun className="w-3.5 h-3.5" /> },
-              { value: 'dark', label: i18nT('pages.settings.displayPanel.theme_mode_dark'), icon: <Moon className="w-3.5 h-3.5" /> },
-              { value: 'schedule', label: i18nT('pages.settings.displayPanel.theme_mode_scheduled'), icon: <Clock className="w-3.5 h-3.5" /> },
-            ]}
-            onChange={v => setTheme(v as ModePreference)} />
-          {preference === 'schedule' && (
-            <>
-              <ThemeScheduleMethodSetting />
-              <SettingsInput type="time" label={sunDecides ? i18nT('pages.settings.displayPanel.theme_schedule_light_from_fallback') : i18nT('pages.settings.displayPanel.theme_schedule_light_from')}
-                hint={sunDecides ? i18nT('pages.settings.displayPanel.theme_schedule_fixed_fallback_hint') : i18nT('pages.settings.displayPanel.theme_schedule_light_from_hint')}
-                value={scheduleDraft.light ?? schedule.light}
-                onChange={light => setScheduleDraft(d => ({ ...d, light }))} onBlur={commitSchedule} configKey="dashboard.theme_schedule_light" />
-              <SettingsInput type="time" label={sunDecides ? i18nT('pages.settings.displayPanel.theme_schedule_dark_from_fallback') : i18nT('pages.settings.displayPanel.theme_schedule_dark_from')}
-                hint={sunDecides ? i18nT('pages.settings.displayPanel.theme_schedule_fixed_fallback_hint') : i18nT('pages.settings.displayPanel.theme_schedule_dark_from_hint')}
-                value={scheduleDraft.dark ?? schedule.dark}
-                onChange={dark => setScheduleDraft(d => ({ ...d, dark }))} onBlur={commitSchedule} configKey="dashboard.theme_schedule_dark" />
-              {/* No hand-off: navigating away would discard `scheduleDraft`,
-                  `shellDraft` or `installValue` on this panel. Leaving a time
-                  field is the retry. */}
-              {scheduleSaveFailed && (
-                <ErrorNotice
-                  variant="inline"
-                  message={i18nT('pages.settings.displayPanel.theme_schedule_save_failed')}
-                />
-              )}
-            </>
-          )}
-
-          {allThemes.filter(t => t.custom).length > 0 && (
-            <div className="flex flex-col gap-1.5 pt-2">
-              <span className="text-[12px] text-muted font-medium uppercase tracking-[.04em]">{i18nT('pages.settings.displayPanel.custom_installed_themes')}</span>
-              {allThemes.filter(t => t.custom).map(t => (
-                <div key={t.value} className="flex items-center justify-between px-3 py-2 rounded-md bg-bg-elevated border border-border">
-                  <span className="text-[13px] text-text font-medium">{t.label}</span>
-                  <div className="flex items-center gap-2">
-                    {!t.installed && (
-                      <button className="text-[13px] text-muted hover:text-text cursor-pointer bg-transparent border-none transition-colors" onClick={() => editor.openEditTheme(t.value.replace('custom-', ''))}>{i18nT('pages.settings.displayPanel.edit')}</button>
-                    )}
-                    <button className="text-[13px] text-muted hover:text-danger cursor-pointer bg-transparent border-none transition-colors" onClick={() => editor.handleDelete(t.value.replace('custom-', ''))}>{i18nT('pages.settings.displayPanel.delete')}</button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-          <div className="pt-1">
-            <button className="px-2.5 py-1 rounded-md text-[13px] font-medium border border-dashed border-border-strong text-muted hover:text-accent hover:border-accent cursor-pointer transition-all bg-transparent" onClick={editor.openNewTheme}>{i18nT('pages.settings.displayPanel.new_theme')}</button>
-          </div>
-
-          <div className="flex flex-col gap-1.5 pt-2">
-            <span className="text-[12px] text-muted font-medium uppercase tracking-[.04em]">{i18nT('pages.settings.displayPanel.install_theme')}</span>
-            <div className="flex items-center gap-2">
-              {/* minWidth floors the trigger so the row does not reflow when the
-                  value flips to the wider "Local folder" — the native select it
-                  replaced sized itself to its widest option, and the location
-                  input beside it is `flex-1`, so an auto-width trigger would
-                  resize the input on every change. */}
-              <SimpleSelect
-                options={['github', 'local', 'upload']}
-                optionLabels={[
-                  i18nT('pages.settings.displayPanel.github'),
-                  i18nT('pages.settings.displayPanel.local_folder'),
-                  i18nT('pages.settings.displayPanel.zip_file'),
-                ]}
-                value={installType}
-                onChange={v => setInstallType(v as 'github' | 'local' | 'upload')}
-                aria-label={i18nT('pages.settings.displayPanel.theme_source')}
-                style={{ minWidth: 140 }}
-              />
-              {/* The shared `Input`, not a hand-styled one: it carries the same
-                  `px-3 py-2 text-sm bg-bg-elevated` recipe as the dropdown
-                  trigger beside it, so the row's three controls line up. The
-                  raw input this replaces ran `px-2.5 py-1.5 text-[13px] bg-bg`
-                  and sat visibly shorter and darker than the picker. */}
-              {installType === 'upload' ? (
-                <>
-                  {/* The native picker stays hidden: its unstyled "Choose File"
-                      control does not match the row, so a Btn opens it and the
-                      picked file's name stands where the location field was. */}
-                  <input ref={installFileInputRef} type="file" accept=".zip,application/zip" hidden
-                    aria-label={i18nT('pages.settings.displayPanel.choose_zip_file')}
-                    data-testid="theme-zip-input"
-                    onChange={e => setInstallFile(e.target.files?.[0] ?? null)} />
-                  <Btn type="button" onClick={() => installFileInputRef.current?.click()}
-                    className="min-w-0 flex-1 justify-start px-3 py-2 text-sm">
-                    <span className="truncate">
-                      {installFile ? installFile.name : i18nT('pages.settings.displayPanel.choose_zip_file')}
-                    </span>
-                  </Btn>
-                </>
-              ) : (
-                <Input aria-label={i18nT('pages.settings.displayPanel.theme_source_location')} value={installValue}
-                  onChange={e => setInstallValue(e.target.value)}
-                  {...ime.bindEnter({ onEnter: () => handleInstall() })}
-                  placeholder={installType === 'github' ? 'https://github.com/user/theme' : '/path/to/theme'}
-                  className="min-w-0" />
-              )}
-              {installType === 'local' && nativePickReady && (
-                <Btn type="button" onClick={browseThemeFolder} disabled={nativePickBusy || installBusy}
-                  className="shrink-0 whitespace-nowrap px-3 py-2 text-sm">
-                  <FolderOpen size={14} aria-hidden="true" />
-                  {i18nT('pages.settings.displayPanel.browse_theme_folder')}
-                </Btn>
-              )}
-              {/* Install turns primary once there is something to install (a
-                  typed or picked path, or a chosen zip), so the next step after
-                  Browse… reads as the action to take rather than a faint label. */}
-              <Btn onClick={handleInstall}
-                disabled={installBusy || !installReady}
-                primary={installReady}
-                aria-live="polite"
-                className="shrink-0 px-3 py-2 text-sm">
-                {installBusy && <StatusSpinner />}
-                {installBusy ? (installPhase === 'applying' ? i18nT('pages.settings.displayPanel.applying') : i18nT('pages.settings.displayPanel.fetching')) : i18nT('pages.settings.displayPanel.install')}
-              </Btn>
-            </div>
-            {/* No hand-off: installValue (the GitHub URL / local path just typed)
-                or the picked .zip is still in place on failure — the user corrects
-                it there, and navigating to the chat would discard it. */}
-            <ErrorNotice message={installError} variant="inline" />
-          </div>
-        </SettingsCard>
-      </SettingsSection>
-
-      {/* The shared Modal owns the backdrop, Escape dismissal, the focus
-          trap/restore, the scroll lock and the keyboard isolation the
-          hand-rolled overlay lacked, and it portals to document.body so the
-          editor still escapes the SettingsCard's card-glow stacking context.
-          The panel rises from z-[49] to Modal's own z-[100]/[101] layer, which
-          is what puts it above the floating theme-experience toggle instead of
-          under it. The dialog keeps its accessible name from its own title.
-
-          `guardAccidentalDismiss` is gated on the editor being dirty, because
-          Escape dismissal is a path this conversion ADDS and `closeEditor`
-          discards the draft unconditionally: on an untouched form both
-          accidental exits still work (Escape is the capability the issue asks
-          for), and once a name or a colour has been entered only the explicit
-          exits — the header close button and the panel's own Cancel — close it.
-          It is also held while the delete confirmation is open above it, so the
-          Escape that cancels that confirmation does not close the editor too. */}
-      <Modal
-        open={editor.editorOpen}
-        onClose={editor.closeEditor}
-        title={editor.isEditing ? i18nT('pages.settings.displayPanel.edit_theme') : i18nT('pages.settings.displayPanel.create_theme')}
-        maxWidth={672}
-        guardAccidentalDismiss={editor.isDirty || editor.confirmingDelete}
-      >
-        <ThemeEditorPanel editor={editor} />
-      </Modal>
-      </>
-          )
-
-        case 'sidebar':
-          return (
-      <>
-      <SettingsSection title={i18nT('pages.settings.displayPanel.sidebar_colors')}>
-        <SettingsCard>
-          <SettingsButtonGroup
-            label={i18nT('pages.settings.displayPanel.palette')}
-            hint={i18nT('pages.settings.displayPanel.choose_a_color_palette_for_your_sidebar_sessions')}
-            value={paletteName}
-            options={PALETTE_NAMES.map(p => ({ value: p, label: p === 'categorical' ? i18nT('pages.settings.displayPanel.palette_categorical') : p.charAt(0).toUpperCase() + p.slice(1) }))}
-            onChange={v => dispatch(setSessionColorsPalette(v as PaletteName))}
-          />
-          <SettingsButtonGroup
-            label={i18nT('pages.settings.displayPanel.intensity')}
-            hint={i18nT('pages.settings.displayPanel.how_visible_the_color_tint_is_on_sidebar_rows')}
-            value={intensity}
-            options={INTENSITY_NAMES.map(n => ({ value: n, label: i18nT(INTENSITY_LABEL_KEYS[n]) }))}
-            onChange={v => dispatch(setSessionColorsIntensity(v as IntensityName))}
-          />
-          <SettingsButtonGroup
-            label={i18nT('pages.settings.displayPanel.display_mode')}
-            hint={i18nT('pages.settings.displayPanel.how_the_session_color_is_applied_to_the_row')}
-            value={colorMode}
-            options={[{ value: 'tint', label: i18nT('pages.settings.displayPanel.color_mode_solid_tint') }, { value: 'gradient', label: i18nT('pages.settings.displayPanel.color_mode_gradient') }]}
-            onChange={v => dispatch(setSessionColorsMode(v as SessionColorMode))}
-          />
-          <SettingsStepper
-            label={i18nT('pages.settings.displayPanel.highlight_recent_sessions')}
-            hint={i18nT('pages.settings.displayPanel.highlight_the_n_most_recently_active_sessions_wi')}
-            value={shownTintCount}
-            onIncrement={() => setTintCount(shownTintCount + 1)}
-            onDecrement={() => setTintCount(shownTintCount - 1)}
-            onReset={() => setTintCount(RECENT_TINT_COUNT)}
-            disabled={!mcQ.isSuccess}
-          />
-          {/* Outside the stepper row so the row's own value/buttons stay the
-              only things inside it. No hand-off: `shellDraft` and `installValue`
-              share this panel and the navigation would unmount them. */}
-          <ErrorNotice message={tintError} variant="inline" />
-          <SettingsToggle
-            label={i18nT('pages.settings.displayPanel.show_unread_dot')}
-            checked={shownUnreadDot}
-            onChange={v => unreadDotMut.mutate(v)}
-            disabled={unreadDotMut.isPending || !mcQ.isSuccess}
-            configKey="dashboard.show_unread_dot"
-          />
-          {/* No hand-off: `shellDraft` and `installValue` are unsaved local drafts
-              on this panel that navigation would discard. */}
-          <ErrorNotice message={unreadDotError} variant="inline" />
-          {/* Color swatches use raw buttons — circular color dots don't fit SettingsButtonGroup's text-button pattern */}
-          <div className="flex flex-col gap-1.5 py-1.5" data-setting-label={i18nT('pages.settings.displayPanel.default_for_new_sessions')}>
-            <span className="text-[13px] font-semibold text-text" id="display-default-session-color-label">{i18nT('pages.settings.displayPanel.default_for_new_sessions')}</span>
-            <RadioChipGroup className="flex flex-wrap items-center gap-1.5" ariaLabelledBy="display-default-session-color-label">
-              <button type="button" aria-label={i18nT('pages.settings.displayPanel.no_color')} {...radioChip(defaultColor === null)} className={`w-7 h-7 rounded-full border-2 cursor-pointer transition-transform hover:brightness-125 swatch-cue ${defaultColor === null ? 'border-accent scale-110' : 'border-border'}`} style={{ background: 'var(--bg-accent)', backgroundImage: 'linear-gradient(135deg, transparent 45%, var(--danger) 45%, var(--danger) 55%, transparent 55%)' }} onClick={() => dispatch(setSessionDefaultColor(null))} title={i18nT('pages.settings.displayPanel.no_color')} />
-              {colors.map((c, i) => (
-                <button type="button" key={i} aria-label={i18nT('pages.settings.displayPanel.color', { n: i + 1 })} {...radioChip(defaultSlot === i)} className={`w-7 h-7 rounded-full border-2 cursor-pointer transition-transform hover:brightness-125 swatch-cue ${defaultSlot === i ? 'border-accent scale-110' : 'border-border'}`} style={{ background: `linear-gradient(135deg, color-mix(in srgb, ${c} ${boost.activePct[i]}%, var(--bg-accent)) 50%, color-mix(in srgb, ${c} ${boost.idlePct[i]}%, var(--bg-accent)) 50%)` }} onClick={() => dispatch(setSessionDefaultColor(i))} title={i18nT('pages.settings.displayPanel.color', { n: i + 1 })} />
-              ))}
-              <button type="button" {...radioChip(defaultColor === 'auto')} className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[13px] font-medium cursor-pointer border transition-all ${defaultColor === 'auto' ? 'bg-accent-subtle text-accent border-accent' : 'bg-transparent text-muted border-border hover:border-border-strong hover:text-text'}`} onClick={() => dispatch(setSessionDefaultColor('auto'))}>{i18nT('pages.settings.displayPanel.auto')}</button>
-            </RadioChipGroup>
-          </div>
-        </SettingsCard>
-      </SettingsSection>
-      {/* Not a color setting, so it has its own section, named with the
-          "session cards" term the other card settings use. */}
-      <SettingsSection title={i18nT('pages.settings.displayPanel.session_cards')}>
-        <SettingsCard>
-          <SettingsToggle
-            label={i18nT('pages.settings.displayPanel.expand_linked_items')}
-            hint={i18nT('pages.settings.displayPanel.expand_linked_items_desc')}
-            checked={shownExpandLinks}
-            onChange={v => expandLinksMut.mutate(v)}
-            disabled={expandLinksMut.isPending || !mcQ.isSuccess}
-            configKey="dashboard.expand_linked_items"
-          />
-          {/* No hand-off: `shellDraft` and `installValue` are unsaved local drafts
-              on this panel that navigation would discard. */}
-          <ErrorNotice message={expandLinksError} variant="inline" />
-        </SettingsCard>
-      </SettingsSection>
-      </>
-          )
-
         default:
           return null
         }
-      }}
+  }
+
+  return (
+    <SettingsSubNav
+      items={railItems}
+      basePath={basePath}
+      guideTargetPrefix="settings.sub.display."
+      railWidth={220}
+      listLabel={i18nT('settings.tabs.display.label')}
+      banner={configBanner}
+    >
+      {active => (active === null ? null : renderSection(active))}
     </SettingsSubNav>
   )
 }

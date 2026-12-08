@@ -1341,11 +1341,14 @@ def spawn_floor_reading(cfg: object | None = None, *, remote: bool = False) -> S
 def _load_config() -> object | None:
     """The ``KiroCrewConfig`` every threshold reader here resolves against.
 
-    Fingerprint-cached by the loader, so calling it per probe is cheap. Returns
+    Every turn probes, so the object comes from ``config.load_memo`` while the
+    config files are unchanged; it is shared across calls and only read. Returns
     ``None`` on any failure so the caller falls back to the shipped defaults.
     """
     try:
-        return KiroCrewConfig.load()
+        from kiro_crew.config import load_memo
+
+        return load_memo.memoized("resource_status.config", KiroCrewConfig.load, lambda c: c)
     except Exception:  # pragma: no cover - defensive
         return None
 
@@ -1471,9 +1474,17 @@ def _xdist_cap_config() -> int:
     the config loader.
     """
     try:
-        from kiro_crew.config.loader import ResourceLimitsConfig, _raw_config
+        from kiro_crew.config.loader import (
+            ResourceLimitsConfig,
+            _raw_config,
+            config_local_path,
+            read_merged_config_files,
+        )
+        from kiro_crew.config.resolution import _deep_merge
 
-        rl = ResourceLimitsConfig.from_raw(_raw_config().get("resource_limits"))
+        # config.local.json merged over config.json, as the loader reads them.
+        merged = _deep_merge(_raw_config(), read_merged_config_files(config_local_path()))
+        rl = ResourceLimitsConfig.from_raw(merged.get("resource_limits"))
         if rl.xdist_auto_cap is not None:
             return rl.xdist_auto_cap
     except Exception:  # pragma: no cover - defensive; config must never break a spawn

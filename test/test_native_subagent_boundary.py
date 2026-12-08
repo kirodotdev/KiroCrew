@@ -209,16 +209,34 @@ def _feed_children(handle: AcpSessionHandle, n: int, prefix: str = "sub") -> lis
 
 
 class _SilentQueue:
-    """A queue that never yields a frame: the tool the parent dispatched has
-    gone silent. Each poll advances wall time a little so the (tiny) stall
-    window is crossed deterministically."""
+    """A queue that never yields a frame but the answer to a cancel: the tool the
+    parent dispatched has gone silent. Each poll advances wall time a little so
+    the (tiny) stall window is crossed deterministically."""
+
+    def __init__(self) -> None:
+        self._items: list[JsonRpcMessage] = []
 
     async def get(self):
+        if self._items:
+            return self._items.pop(0)
         await asyncio.sleep(0.06)
         raise asyncio.TimeoutError
 
+    def put_nowait(self, item: JsonRpcMessage) -> None:
+        self._items.append(item)
+
     def qsize(self) -> int:
-        return 0
+        return len(self._items)
+
+
+def _answer_the_cancel(handle: AcpSessionHandle) -> None:
+    """The engine ends the cancelled prompt (request 1), as kiro-cli does."""
+
+    async def _note(method: str, *args: object, **kwargs: object) -> None:
+        if method == "session/cancel":
+            handle._queue.put_nowait(JsonRpcMessage(id=1, result={"stopReason": "cancelled"}))
+
+    handle._runtime.send_notification.side_effect = _note
 
 
 _FAST_WD = WatchdogSettings(check_after_secs=0.01, tool_stall_suspect_secs=0.05)
@@ -546,6 +564,7 @@ async def test_parent_stall_is_bounded_with_two_hundred_children():
     assert handle._tool_dispatched is True
     handle._stale_eligible = False
     handle._queue = _SilentQueue()  # type: ignore[assignment]
+    _answer_the_cancel(handle)
 
     events = [ev async for ev in handle._dispatch_events(req_id=1, timeout=30.0)]
 
@@ -650,6 +669,7 @@ async def test_claude_backend_counts_no_children_but_oracle_still_bounds_the_par
 
     handle._stale_eligible = False
     handle._queue = _SilentQueue()  # type: ignore[assignment]
+    _answer_the_cancel(handle)
     events = [ev async for ev in handle._dispatch_events(req_id=1, timeout=30.0)]
     rt.send_notification.assert_awaited_once()
     assert rt.send_notification.call_args.args[0] == "session/cancel"

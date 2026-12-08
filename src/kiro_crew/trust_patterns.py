@@ -356,9 +356,11 @@ def split_command_segments(
 
     # On Windows the harness picks the shell: PowerShell (kiro-cli), where a
     # backslash is plain text, or bash (Claude Code's Bash tool). Segment only a
-    # command both read the same way.
-    if platform_compat.IS_WINDOWS and quote_masked != (
-        _mask_quoted_separators(normalized, backslash_escapes=False)[0]
+    # command both read the same way. A carriage return outside a CRLF ends a
+    # PowerShell statement but is part of a bash word.
+    if platform_compat.IS_WINDOWS and (
+        quote_masked != _mask_quoted_separators(normalized, backslash_escapes=False)[0]
+        or "\r" in normalized.replace("\r\n", "")
     ):
         return None
     redirects: list[str] = []

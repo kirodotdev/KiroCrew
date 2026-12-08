@@ -27,7 +27,7 @@ export function DriveSectionView({ account, bucket }: { account: string; bucket:
     folderToggleRef, folderNameRef, moveTarget, returnFocusToOpener, moveDialogOpenRef, closeMoveDialog, moveToNewFolder,
     closeFolderDisclosure, handOff, deletedHere, fileRef, listQ, folders, files, uploadMut,
     folderCreateMut, onCreateFolder, onPick, dropTarget, moveError, setMoveError, pageError,
-    moveMut, moveBusy, searching, dropProps, inertDropProps, download, crumbs,
+    moveMut, moveBusy, searching, dropProps, inertDropProps, download, crumbs, ime,
   } = pane
 
   return (
@@ -92,11 +92,11 @@ export function DriveSectionView({ account, bucket }: { account: string; bucket:
               ref={folderNameRef}
               value={newFolder}
               onChange={(e) => setNewFolder(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') onCreateFolder()
-                if (e.key === 'Escape') closeFolderDisclosure()
-              }}
-              onBlur={() => { if (!newFolder.trim()) closeFolderDisclosure() }}
+              {...ime.bindEnter({
+                onEnter: onCreateFolder,
+                onEscape: closeFolderDisclosure,
+                onBlur: () => { if (!newFolder.trim()) closeFolderDisclosure() },
+              })}
               autoFocus
               placeholder={i18nT('apps.awsControl.console.folder_name')}
               aria-label={i18nT('apps.awsControl.console.folder_new')}

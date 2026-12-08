@@ -38,6 +38,7 @@ from kiro_crew.config.loader_locations import (
 )
 from kiro_crew.config.migration import CONNECTIONS_UI_MIGRATION_MARKER
 from kiro_crew.config.paths import config_dir
+from kiro_crew.config.superseded_defaults import adopted_superseded_if_readable, auto_adoptable
 from kiro_crew.config.validation import _CONFIG_CACHE
 from kiro_crew.owner_only_files import GROUP_OTHER_BITS, is_owner_only_target
 
@@ -1237,7 +1238,9 @@ def refresh_config_meta_stamp() -> bool:
     ``lastTouchedAt`` bump). Nor is it rewritten while the one-shot legacy
     ``skills.lazy_load`` rewrite is still due
     (``migration.legacy_lazy_load_rewrite_due``): the old stamp is that
-    rewrite's proof, and a degraded first load leaves it pending. A rewrite
+    rewrite's proof, and a degraded first load leaves it pending. Nor while an
+    auto-adopting superseded default is still due (``auto_adoptable``), for the
+    same reason: ``memory.index.mode``'s row reads the old stamp. A rewrite
     logs one INFO line naming the version it replaced and the running one,
     because the file keeps no record of the build it replaced.
 
@@ -1282,6 +1285,12 @@ def refresh_config_meta_stamp() -> bool:
             # The old stamp is the proof the pending one-shot rewrite reads, and a
             # load that could not write (a degraded section) has not used it yet.
             # It is still the build that wrote these bytes, so keeping it is true.
+            return None
+        # The same hold for an auto-adoption a load has not landed yet (a contended
+        # lock, a degraded section): a row's ``applies`` can read this stamp
+        # (``memory.index.mode``), and the old stamp is its only proof. An
+        # unreadable ledger counts as empty here, so the proof is kept.
+        if auto_adoptable(data, adopted=adopted_superseded_if_readable() or {}):
             return None
         wrote, replaced = True, stored
         return data  # update_config_locked stamps the meta block itself

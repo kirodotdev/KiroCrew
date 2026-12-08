@@ -511,6 +511,22 @@ def test_third_person_going_to_does_not_trigger():
 #     only in the final sentence — that asymmetric scope would leave the
 #     symptom unrecovered. A conditional/no-action that IS the terminal sentence
 #     still rejects.
+def test_a_non_latin_sentence_end_bounds_the_terminal_sentence():
+    # A sentence ends at a CJK mark or a danda as it does at `.!?`: a promise
+    # followed by a question in such a script is not the last thing in the text,
+    # and a progress claim right after such a sentence starts one.
+    for text in (
+        "I'll run the tests now。次はどうしますか？",
+        "I'll run the tests now। आगे क्या करें?",
+    ):
+        assert is_promise_only_terminal(text) is False
+        assert _recover(final_segment_text=text) is False
+    for text in ("I'll run the tests now。", "テストを書きます。I'll run the tests now。"):
+        assert is_promise_only_terminal(text) is True
+    assert _has_progress_claim("テストは完了しました。I'm still checking the logs")
+    assert _has_progress_claim("परीक्षण पूरे हुए। I'm still checking the logs")
+
+
 def test_reject_gates_scoped_to_terminal_sentence():
     # earlier-sentence everyday word, terminal sentence is a real promise -> FIRES
     for text in (

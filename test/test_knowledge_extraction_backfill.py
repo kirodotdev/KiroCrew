@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew.knowledge.chunker import HeadingAwareChunker
+from kiro_crew.knowledge.chunker import MAX_CHUNKS_PER_FILE, HeadingAwareChunker, _fit_cap
 from kiro_crew.knowledge.extractor import EntityExtractor
 from kiro_crew.knowledge.folder_watcher import FolderWatcher
 from kiro_crew.knowledge.ingestion import IngestionPipeline
@@ -670,3 +670,295 @@ async def test_an_ignored_outage_file_does_not_hold_the_backfill_open(kstore, tm
     for item_id, item in ignored_items.items():
         row = kstore.db.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
         assert dict(row) == item
+
+
+@pytest.mark.asyncio
+async def test_a_repair_survives_when_a_stamped_folder_claims_the_old_chunks(kstore, tmp_path):
+    folder, copy_folder = tmp_path / "docs", tmp_path / "copy"
+    folder.mkdir()
+    copy_folder.mkdir()
+    text = "# Target\n\nSHARED-OUTAGE-TEXT is here.\n"
+    target, copy = folder / "target.md", copy_folder / "copy.md"
+    target.write_text(text, encoding="utf-8")
+    copy.write_text(text, encoding="utf-8")
+    os.utime(target, (1_700_000_000, 1_700_000_000))
+    # Newer than the target: between two stored copies, dedup keeps the newer file's.
+    os.utime(copy, (1_700_000_100, 1_700_000_100))
+    source_id = kstore.add_source("docs", "local_folder", str(folder))
+    copy_id = kstore.add_source("copy", "local_folder", str(copy_folder))
+    await _scan(kstore, source_id, None)
+    _backdate(kstore, source_id)
+    # The duplicate gate refuses the copy, which claims the stored chunks and owns
+    # none, so its first sweep with a pool finds nothing to repair and stamps it.
+    await _scan(kstore, copy_id, _Pool(GOOD_REPLY))
+    assert _file_rows(kstore, copy_id)[str(copy)]["status"] == "deduped"
+    assert json.loads(_source(kstore, copy_id)["properties"])[EXTRACTION_BACKFILL_KEY]
+
+    pool = _Pool(GOOD_REPLY)
+    await _scan(kstore, source_id, pool)
+
+    assert any("SHARED-OUTAGE-TEXT" in prompt for prompt in pool.batch_prompts)
+    stored = kstore.db.execute(
+        "SELECT id, source_id, summary FROM items WHERE status = 'active'"
+    ).fetchall()
+    assert [row["summary"] for row in stored] == ["Billing stores invoices in DynamoDB."]
+    assert stored[0]["source_id"] == source_id
+    # The copy still holds the document, now through the repaired chunk.
+    assert kstore.sources_holding_item(stored[0]["id"], exclude_source_id=source_id) == [copy_id]
+    assert _file_rows(kstore, copy_id)[str(copy)]["status"] == "deduped"
+    for swept in (source_id, copy_id):
+        later = _Pool(GOOD_REPLY)
+        await _scan(kstore, swept, later)
+        assert later.batch_prompts == []
+    assert json.loads(_source(kstore, source_id)["properties"])[EXTRACTION_BACKFILL_KEY]
+
+
+@pytest.mark.asyncio
+async def test_an_edited_outage_file_is_read_in_its_own_place_under_a_chunk_budget(
+    kstore, tmp_path
+):
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    outage = folder / "outage.md"
+    outage.write_text("# Outage\n\nOUTAGE-FILE-TEXT is here.\n", encoding="utf-8")
+    os.utime(outage, (1_700_000_000, 1_700_000_000))
+    source_id = kstore.add_source("docs", "local_folder", str(folder))
+    await _scan(kstore, source_id, None)
+    _backdate(kstore, source_id)
+
+    # The user edits the outage file; a file with an older mtime is added too.
+    outage.write_text("# Outage\n\nEDITED-FILE-TEXT is here.\n", encoding="utf-8")
+    os.utime(outage, (1_700_000_200, 1_700_000_200))
+    added = folder / "added.md"
+    added.write_text("# Added\n\nADDED-FILE-TEXT is here.\n", encoding="utf-8")
+    os.utime(added, (1_700_000_100, 1_700_000_100))
+
+    sent: list[str] = []
+    stale: list[bool] = []
+    for _ in range(2):
+        pool = _Pool(GOOD_REPLY)
+        stats = await FolderWatcher(kstore, _pipeline(kstore, pool)).scan_source(
+            _source(kstore, source_id), chunk_budget=1
+        )
+        assert stats["budget_reached"] == 1
+        assert len(pool.batch_prompts) == 1
+        sent.append(
+            next(m for m in ("ADDED-FILE-TEXT", "EDITED-FILE-TEXT") if m in pool.batch_prompts[0])
+        )
+        stale.append(
+            kstore.db.execute(
+                "SELECT 1 FROM items WHERE status = 'active' AND content LIKE ?",
+                ("%OUTAGE-FILE-TEXT%",),
+            ).fetchone()
+            is not None
+        )
+
+    # Newest first, as for any changed file: the old text is gone after the first sweep.
+    assert sent == ["EDITED-FILE-TEXT", "ADDED-FILE-TEXT"]
+    assert stale == [False, False]
+    assert "" not in _summaries(kstore, source_id)
+
+
+@pytest.mark.asyncio
+async def test_a_touched_outage_file_is_repaired_on_the_next_sweep(kstore, tmp_path):
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    outage = folder / "outage.md"
+    outage.write_text("# Outage\n\nOUTAGE-FILE-TEXT is here.\n", encoding="utf-8")
+    os.utime(outage, (1_700_000_000, 1_700_000_000))
+    source_id = kstore.add_source("docs", "local_folder", str(folder))
+    await _scan(kstore, source_id, None)
+    _backdate(kstore, source_id)
+    # Only the mtime moves: the sweep treats it as any touched file and records the mtime.
+    os.utime(outage, (1_700_000_200, 1_700_000_200))
+
+    touched = _Pool(GOOD_REPLY)
+    await _scan(kstore, source_id, touched)
+    assert touched.batch_prompts == []
+    assert _file_rows(kstore, source_id)[str(outage)]["mtime"] == 1_700_000_200
+    assert EXTRACTION_BACKFILL_KEY not in json.loads(_source(kstore, source_id)["properties"])
+
+    pool = _Pool(GOOD_REPLY)
+    await _scan(kstore, source_id, pool)
+    assert any("OUTAGE-FILE-TEXT" in prompt for prompt in pool.batch_prompts)
+    assert "" not in _summaries(kstore, source_id)
+
+
+@pytest.mark.asyncio
+async def test_a_touched_outage_file_past_the_file_cap_is_still_repaired(kstore, tmp_path):
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    outage = folder / "outage.md"
+    outage.write_text("# Outage\n\nOUTAGE-FILE-TEXT is here.\n", encoding="utf-8")
+    os.utime(outage, (1_700_000_000, 1_700_000_000))
+    source_id = kstore.add_source("docs", "local_folder", str(folder), properties={"max_files": 1})
+    await _scan(kstore, source_id, None)
+    _backdate(kstore, source_id)
+    # Touched, but a newer file takes the one place under the cap: the capped walk
+    # does not reach the outage file, so the backfill has to.
+    os.utime(outage, (1_700_000_100, 1_700_000_100))
+    added = folder / "added.md"
+    added.write_text("# Added\n\nADDED-FILE-TEXT is here.\n", encoding="utf-8")
+    os.utime(added, (1_700_000_200, 1_700_000_200))
+
+    pool = _Pool(GOOD_REPLY)
+    await _scan(kstore, source_id, pool)
+    assert [
+        next(m for m in ("ADDED-FILE-TEXT", "OUTAGE-FILE-TEXT") if m in prompt)
+        for prompt in pool.batch_prompts
+    ] == ["ADDED-FILE-TEXT", "OUTAGE-FILE-TEXT"]
+    assert "" not in _summaries(kstore, source_id)
+    later = _Pool(GOOD_REPLY)
+    await _scan(kstore, source_id, later)
+    assert later.batch_prompts == []
+    assert json.loads(_source(kstore, source_id)["properties"])[EXTRACTION_BACKFILL_KEY]
+
+
+def _same_text_pair(store) -> tuple[str, str, str, str]:
+    """A source's old chunk that a second source also holds, and its same-text replacement."""
+    owner = store.add_source("docs", "local_folder", "/docs")
+    holder = store.add_source("copy", "local_folder", "/copy")
+    old = store.add_item("Old", "SAME-TEXT", "document", source_id=owner, content_hash="h1")
+    store.add_source_location(old, owner)
+    store.add_source_location(old, holder)
+    new = store.add_item("New", "SAME-TEXT", "document", source_id=owner, content_hash="h1")
+    store.add_source_location(new, owner)
+    return owner, holder, old, new
+
+
+def test_a_same_text_replace_leaves_an_old_chunk_the_source_does_not_own(kstore):
+    owner, holder, old, new = _same_text_pair(kstore)
+    stamps = kstore.items_updated_at([old])
+    # Another read of the same source finished first and handed the old chunk over.
+    kstore.delete_items_batch([old], owner_source_id=owner)
+    assert kstore.get_item(old)["source_id"] == holder
+
+    group, kept = kstore.delete_group_unless_edited(stamps, [new], owner)
+
+    assert (group, kept) == ([new], False)
+    assert kstore.get_item(old)["source_id"] == holder
+    assert kstore.get_item(new)["source_id"] == owner
+
+
+def test_a_same_text_replace_with_a_missing_new_chunk_hands_the_old_group_over(kstore):
+    owner, holder, old, new = _same_text_pair(kstore)
+    stamps = kstore.items_updated_at([old])
+
+    group, kept = kstore.delete_group_unless_edited(stamps, [new, "deleted-meanwhile"], owner)
+
+    assert (group, kept) == ([new, "deleted-meanwhile"], False)
+    assert kstore.get_item(old)["source_id"] == holder
+    assert kstore.sources_holding_item(new) == [owner]
+
+
+@pytest.mark.parametrize("held", ["edit", "summary"])
+def test_a_same_text_replace_hands_over_an_old_chunk_that_holds_more(kstore, held):
+    owner, holder, old, new = _same_text_pair(kstore)
+    _backdate(kstore, owner)
+    if held == "edit":
+        # Before the read starts, so the stamps below already carry it.
+        kstore.update_item(old, title="My title")
+    else:
+        kstore.db.execute("UPDATE items SET summary = 'Stores invoices.' WHERE id = ?", (old,))
+        kstore.db.commit()
+    stamps = kstore.items_updated_at([old])
+
+    group, kept = kstore.delete_group_unless_edited(stamps, [new], owner)
+
+    assert (group, kept) == ([new], False)
+    saved = kstore.get_item(old)
+    assert saved["source_id"] == holder
+    kept_as = ("My title", "") if held == "edit" else ("Old", "Stores invoices.")
+    assert (saved["title"], saved["summary"] or "") == kept_as
+    assert kstore.sources_holding_item(new) == [owner]
+
+
+@pytest.mark.asyncio
+async def test_a_repair_chunked_differently_hands_the_old_chunk_over(kstore, tmp_path):
+    folder, copy_folder = tmp_path / "docs", tmp_path / "copy"
+    folder.mkdir()
+    copy_folder.mkdir()
+    text = "all:\n\tbuild the docs\n"
+    target, copy = folder / "target.txt", copy_folder / "copy.txt"
+    target.write_text(text, encoding="utf-8")
+    copy.write_text(text, encoding="utf-8")
+    os.utime(target, (1_700_000_000, 1_700_000_000))
+    os.utime(copy, (1_700_000_100, 1_700_000_100))
+    source_id = kstore.add_source("docs", "local_folder", str(folder))
+    copy_id = kstore.add_source("copy", "local_folder", str(copy_folder))
+    await _scan(kstore, source_id, None)
+    _backdate(kstore, source_id)
+    await _scan(kstore, copy_id, _Pool(GOOD_REPLY))
+    assert _file_rows(kstore, copy_id)[str(copy)]["status"] == "deduped"
+    # A smaller chunk size splits the text at whitespace the stored chunk holds,
+    # so no new chunk carries the tab.
+    kstore.merge_source_properties(source_id, set_keys={"chunk_size": 1, "chunk_overlap": 0})
+
+    pool = _Pool(GOOD_REPLY)
+    await _scan(kstore, source_id, pool)
+
+    assert len(pool.batch_prompts) > 1
+    stored = kstore.db.execute(
+        "SELECT source_id, content FROM items WHERE status = 'active'"
+    ).fetchall()
+    # The stored chunk goes to the copy whole, and the newer copy's document stays.
+    assert [tuple(row) for row in stored] == [(copy_id, "all:\n\tbuild the docs")]
+
+
+def test_a_same_text_replace_with_merged_slide_chunks_hands_the_old_group_over(kstore):
+    owner = kstore.add_source("docs", "local_folder", "/docs")
+    holder = kstore.add_source("copy", "local_folder", "/copy")
+    slides = [
+        {
+            "content": f"SLIDE-{n} body",
+            "section_title": f"Slide {n} title",
+            "chunk_index": n,
+            "line_start": n,
+            "line_end": n,
+        }
+        for n in range(MAX_CHUNKS_PER_FILE + 1)
+    ]
+
+    def stored_as(chunks: list[dict]) -> list[str]:
+        ids = []
+        for chunk in chunks:
+            ids.append(
+                kstore.add_item(
+                    chunk["section_title"],
+                    chunk["content"],
+                    "document",
+                    source_id=owner,
+                    chunk_index=chunk["chunk_index"],
+                    content_hash="h1",
+                )
+            )
+            kstore.add_source_location(ids[-1], owner)
+        return ids
+
+    old = stored_as(slides)
+    for item_id in old:
+        kstore.add_source_location(item_id, holder)
+    # One slide over the cap: neighbours merge and each merged chunk keeps one title.
+    new = stored_as(_fit_cap(slides))
+    assert len(new) < MAX_CHUNKS_PER_FILE
+    stamps = kstore.items_updated_at(old)
+
+    assert kstore.delete_group_unless_edited(stamps, new, owner) == (new, False)
+
+    kept = kstore.db.execute("SELECT title FROM items WHERE source_id = ?", (holder,)).fetchall()
+    assert {row["title"] for row in kept} == {slide["section_title"] for slide in slides}
+    assert kstore.sources_holding_item(new[0]) == [owner]
+
+
+def test_a_same_text_replace_onto_an_archived_new_chunk_hands_the_old_group_over(kstore):
+    owner, holder, old, new = _same_text_pair(kstore)
+    _backdate(kstore, owner)
+    stamps = kstore.items_updated_at([old])
+    # Archived after it was written and before the replace.
+    kstore.update_item(new, status="archived")
+
+    assert kstore.delete_group_unless_edited(stamps, [new], owner) == ([new], False)
+
+    saved = kstore.get_item(old)
+    assert saved["source_id"] == holder and saved["status"] == "active"
+    assert kstore.sources_holding_item(new) == [owner]

@@ -13,9 +13,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from datetime import datetime
 
 from .extractor import _is_harness_refusal
+
+logger = logging.getLogger(__name__)
 
 #: Set on a folder source's properties once no eligible files remain.
 EXTRACTION_BACKFILL_KEY = "extraction_backfill"
@@ -32,39 +35,64 @@ def needs_extraction_backfill(props: dict) -> bool:
 
 
 async def backfill_for_scan(
-    store, source_id: str, props: dict, pipeline, existing: dict, walked: set[str]
-) -> dict[str, dict[str, str]]:
-    """The selected files this sweep can read, with their stamps.
+    store, source_id: str, props: dict, pipeline, existing: dict, walked: list, capped: list
+) -> tuple[dict[str, dict[str, str]], set[str]]:
+    """The selected files this sweep can read, with their stamps, and those it must force.
 
     Runs only with an extraction pool, off the loop, from the file rows the sweep
     already loaded, so the stamps name the ids the sweep replaces. Item state is
     read now, each sweep: an archive or an edit is never queued on disk.
+
+    ``walked`` is the sweep's ``(path, mtime)`` list and ``capped`` the part of it
+    under the file cap. A selected file in ``capped`` whose mtime moved past its
+    row's is a changed file: the sweep reads it in its own place, with its stamps.
+    Every other selected file is forced and read last.
     """
     if not needs_extraction_backfill(props) or not getattr(
         getattr(pipeline, "extractor", None), "_pool", None
     ):
-        return {}
-    selected = await asyncio.to_thread(select_backfill, store, source_id, existing, walked)
-    return selected or {}
+        return {}, set()
+    paths = {fp for fp, _ in walked}
+    selected = await asyncio.to_thread(select_backfill, store, source_id, existing, paths) or {}
+    changed = {
+        fp for fp, mtime in capped if fp in selected and mtime > existing[fp].get("mtime", 0)
+    }
+    return selected, set(selected) - changed
 
 
-def backfill_last(discovered: list, selected: dict) -> list:
-    """Move the selected files behind every other file of the sweep, keeping each order.
+def backfill_last(discovered: list, repairs: set) -> list:
+    """Move the files read only for repair behind every other file of the sweep, keeping each order.
 
     They are forced like the stale rows, but read last: a sweep's chunk budget is
     spent on new and changed files before it repairs old ones, so a large
     backfill never delays what the user just wrote.
     """
-    if not selected:
+    if not repairs:
         return discovered
-    return [f for f in discovered if f[0] not in selected] + [
-        f for f in discovered if f[0] in selected
+    return [f for f in discovered if f[0] not in repairs] + [
+        f for f in discovered if f[0] in repairs
     ]
 
 
-def backfill_refused(exc: BaseException, read_stamps: dict | None) -> bool:
-    """Whether a selected file's re-read ended in the pool's harness refusal."""
-    return read_stamps is not None and _is_harness_refusal(exc)
+def refused_read(exc: BaseException, read_stamps: dict | None, file_path: str) -> str | None:
+    """``"refused"`` for a selected file's re-read the pool refused, ``"stopped"`` for any other.
+
+    :func:`put_back` undoes a refused re-read. Any other refused read keeps the
+    ``failed`` row the scan writes with the refusal's text, so the Knowledge page
+    shows the step that fixes the harness, with Retry, and the scan reads no other
+    file this sweep: the refusal says nothing about the file, and no file can be
+    extracted until the harness is fixed. It is logged here once, with no traceback.
+    """
+    if not _is_harness_refusal(exc):
+        return None
+    if read_stamps is not None:
+        return "refused"
+    logger.warning(
+        "Knowledge extraction refused for %s; the scan reads no other file this sweep: %s",
+        file_path,
+        exc,
+    )
+    return "stopped"
 
 
 async def put_back(

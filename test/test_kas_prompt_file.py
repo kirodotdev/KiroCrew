@@ -106,6 +106,28 @@ def test_a_disallowed_prompt_path_still_refuses(tmp_path):
     assert not isinstance(raised.value, kas_agents.KasPromptFileUnreadable)
 
 
+@pytest.mark.parametrize(
+    ("var", "rel"),
+    [
+        ("APPDATA", "GitHub CLI/hosts.yml"),
+        ("GH_CONFIG_DIR", "hosts.yml"),
+        ("XDG_CONFIG_HOME", "gh/hosts.yml"),
+    ],
+)
+def test_gh_s_token_in_a_config_folder_its_env_names_is_refused(monkeypatch, tmp_path, var, rel):
+    token = tmp_path / "env" / rel
+    token.parent.mkdir(parents=True)
+    token.write_text("marker", encoding="utf-8")
+    (tmp_path / "notes.md").write_text("notes", encoding="utf-8")
+    monkeypatch.setenv(var, str(tmp_path / "env"))
+
+    for ref in (f"file://{token}", f"file://${var}/{rel}"):
+        with pytest.raises(KasAgentTranslationError, match="not an allowed location"):
+            resolve_prompt({"prompt": ref}, agent_id="a", agents_dir=tmp_path)
+    notes = resolve_prompt({"prompt": "file://./notes.md"}, agent_id="a", agents_dir=tmp_path)
+    assert notes == "notes"
+
+
 def test_the_kas_load_probe_accepts_a_missing_prompt_file(tmp_path):
     (tmp_path / "a.json").write_text(
         json.dumps({"name": "a", "prompt": "file://./gone.md"}), encoding="utf-8"

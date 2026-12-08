@@ -14,10 +14,12 @@ from kiro_crew.dashboard.chat_delivery import (
     BACKGROUND_START_TASKS,
     EXPANSIONS_OFF_META_KEY,
     MIRROR_REPLY_ONLY_META_KEY,
+    SOUND_AUTOMATION_META_KEY,
     START_BACKGROUND_META_KEY,
 )
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY as _TURN_ACTOR_META_KEY
 from kiro_crew.dashboard.chat_delivery import (
+    TURN_SOUND_AUTOMATION_ACTORS,
     attachment_meta,
     banner_meta,
     queue_entry_is_user_origin,
@@ -43,9 +45,12 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTOMATION_STEER_META,
     GATEWAY_PROMPT_INJECT_KINDS,
+    MENTION_TYPED_WORDS_META_KEY,
     REQUEUED_STEER_ROW_MID_META,
     RESOURCE_WAKE_KIND,
     TEXT_INJECTED_META_KEY,
+    _resumes_signout,
+    persons_send,
     resource_inject_row,
 )
 from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
@@ -56,6 +61,7 @@ from kiro_crew.dashboard.session_directive_apply import (
     REFUSAL_WAKE_LOOP_ID_META_KEY,
 )
 from kiro_crew.dashboard.slot_queue_repository import (
+    RECOVERY_SENDER_KEY,
     RESTORED_QUEUE_KEY,
     RESTORED_SEND_CHOSEN_KEY,
     run_now_chosen_id,
@@ -85,6 +91,7 @@ if TYPE_CHECKING:
         redact_credentials,
         redact_exfiltration_urls,
         shutdown_event,
+        signout_hold_active,
         spawn_guarded_turn,
         teardown_hold_active,
     )
@@ -155,7 +162,8 @@ def _arm_queued_delivery_settlement(
     *consumed* is a cell owned by THIS armed turn, never slot-wide state: a turn's
     tail-drain starts its successor before the predecessor's callback runs, so a
     shared field would be reset by the successor and leave the earlier — already
-    consumed — completion unsettled and re-injected after a restart.
+    consumed — completion unsettled and re-injected after a restart. The tab
+    route's failure notice reads this same cell (``_STARTED_TURN_CONSUMPTION``).
 
     An unconsumed turn settles nothing, which is the fail-safe side: the folder
     survives for the replay to read and the next start's reconciliation recovers
@@ -378,8 +386,18 @@ _RESTORED_DRAIN_IDS: ContextVar[dict[str, frozenset[str]]] = ContextVar(
 # can tell its own entry starting from a sweep dropping it while another starts.
 _STARTED_QUEUE_IDS: ContextVar[list[str] | None] = ContextVar("started_queue_ids", default=None)
 
+# Beside those ids, each started entry's consumption cell, by entry id: the very
+# cell ``_arm_queued_delivery_settlement`` reads, so the tab route's failure
+# notice reads the evidence the ``delivered`` tombstone does. Only a turn the
+# drain wired a consumption hook for has a cell.
+_STARTED_TURN_CONSUMPTION: ContextVar[dict[str, list[bool]] | None] = ContextVar(
+    "started_turn_consumption", default=None
+)
 
-async def _drain_parked_queues(state: DashboardState, slot_keys: list[str]) -> None:
+
+async def _drain_parked_queues(
+    state: DashboardState, slot_keys: list[str], *, signout_drain: bool = False
+) -> None:
     """Start the next queued turn on each parked slot that is still idle.
 
     Runs once when memory preparation finishes. Each slot is re-checked under
@@ -401,11 +419,12 @@ async def _drain_parked_queues(state: DashboardState, slot_keys: list[str]) -> N
                     or slot.running
                     or slot.is_closing
                     or slot._stop_state != "idle"
+                    or (signout_hold_active(slot) and not signout_drain)
                 ):
                     continue
                 if not _memory_preparation_pending(state) and not _parked_queue_drain_admitted():
                     return
-                started = await _start_next_queued_turn(state, slot)
+                started = await _start_next_queued_turn(state, slot, signout_drain=signout_drain)
             if started:
                 state.push_slots_update()
         except Exception:
@@ -509,7 +528,7 @@ def idle_slot_admits_drain(state: DashboardState, slot: _ChatSlot) -> bool:
         and (task is None or task.done())
         and not slot._turn_admission_reserved
         and not slot.is_closing
-        and not slot._last_turn_auth_required
+        and not signout_hold_active(slot)
         and not slot._stopping
         and slot._stop_state == "idle"
     )
@@ -575,6 +594,7 @@ async def _start_next_queued_turn(
     slot: _ChatSlot,
     *,
     allow_user_during_subagents: bool = False,
+    signout_drain: bool = False,
     required_queue_id: str | None = None,
     predecessor_actor: str = "",
     predecessor_turn_id: str = "",
@@ -603,6 +623,13 @@ async def _start_next_queued_turn(
     # history save keeps it for the next start, as the parked drain already does.
     if _gateway_shutdown_requested(state):
         return False
+
+    # After a person's Stop no sub-agent report starts a turn: each waits aside for
+    # the tab's next turn (``stop_report_hold``).
+    from kiro_crew.dashboard import stop_report_hold
+
+    if stop_report_hold.set_aside(state, slot):
+        state.push_slots_update()
 
     # A conductor mode "Pause all" holds the root and every member it stopped: the
     # queue stays as it is until Resume all (or the member's own Continue) lets it go.
@@ -647,6 +674,26 @@ async def _start_next_queued_turn(
             if work_ids and await service._cancelled_parked(work_ids) is not None:
                 slot.queue_remove_by_id(item["id"])
                 state.broadcast_ws("queue_pop", {"slot": slot.key, "queue_id": item["id"]})
+
+    # Queued app text cannot be re-admitted on an ordinary reopened slot.
+    # Automatic drains have no HTTP caller: settle the refused card with the
+    # same notice, so it cannot hold a new message the owner typed behind it.
+    from kiro_crew.dashboard.crew_api_app_turn import (
+        APP_ROW_REPLAY_CODE,
+        APP_ROW_REPLAY_MESSAGE,
+        app_row_replay_refused,
+    )
+
+    refused_selected = False
+    for item in list(slot._queue):
+        if app_row_replay_refused(slot, item):
+            refused_selected |= item.get("id") == required_queue_id
+            slot.queue_remove_by_id(item["id"])
+            state.broadcast_ws("queue_pop", {"slot": slot.key, "queue_id": item["id"]})
+            slot.append("error", APP_ROW_REPLAY_MESSAGE, meta={"code": APP_ROW_REPLAY_CODE})
+    if refused_selected:
+        state.push_slots_update()
+        return False
 
     # Then, before anything else reads the queue: re-assert each entry's
     # admission-time containment and drop every entry that has stopped
@@ -772,6 +819,9 @@ async def _start_next_queued_turn(
     # ``allow_user_during_subagents``: only the caller's Run now passes it, never
     # an id a drain picked itself (a queued arrival, a restored card).
     edit_held = edit_hold_blocks_user_turn(slot, run_now=allow_user_during_subagents)
+    head = slot._queue[:1]
+    resuming = any(map(_resumes_signout, slot._queue)) and head[0].get("_signout_retained")
+    allow_user_during_subagents |= bool(signout_drain or resuming) and any(map(persons_send, head))
     # Automatic promotion is skipped while a teardown or an open editor holds
     # the user entries: promoting one would set ``required_queue_id``, and that
     # plus the hold returns below before the system-only dequeue, parking a cron
@@ -780,6 +830,10 @@ async def _start_next_queued_turn(
     auto_priority = bool(
         priority_id and not required_queue_id and not teardown_held and not edit_held
     )
+    if auto_priority and any(persons_send(i) and i.get("_signout_retained") for i in slot._queue):
+        # A person's held prompts keep their order; only one at the head passes a child.
+        auto_priority = False
+        allow_user_during_subagents = allow_user_during_subagents or persons_send(slot._queue[0])
     if auto_priority:
         required_queue_id = priority_id
         allow_user_during_subagents = True
@@ -791,7 +845,7 @@ async def _start_next_queued_turn(
     ):
         # A ``session_run_queued`` choice runs next, as its idle path would run it.
         # Held like the promotion above: the mark stays and runs once the hold lifts.
-        required_queue_id, allow_user_during_subagents = chosen, True
+        required_queue_id, allow_user_during_subagents, explicit_request = chosen, True, True
 
     # A completion counts as a child until it has run: while it is still being
     # handed to this tab, or waits in the queue behind another system entry, a
@@ -908,6 +962,7 @@ async def _start_next_queued_turn(
             merge_enabled=merge
             and not required_queue_id
             and not any(item.get(RESTORED_QUEUE_KEY) for item in slot._queue),
+            selected=explicit_request,
         )
     if next_msg is None:
         return False
@@ -916,6 +971,9 @@ async def _start_next_queued_turn(
         started_queue_ids.extend(item["id"] for item in consumed)
         # The turn spawned below copies this context, and its own drains report to nobody.
         _STARTED_QUEUE_IDS.set(None)
+    started_consumption = _STARTED_TURN_CONSUMPTION.get()
+    if started_consumption is not None:
+        _STARTED_TURN_CONSUMPTION.set(None)
     _record_queued_crew_steers(state, consumed)
 
     # A successor turn is now certain to dispatch (every no-successor path above
@@ -1350,6 +1408,9 @@ async def _start_next_queued_turn(
     _drained_meta.pop(COMPOSER_SEND_META, None)
     # Queue plumbing too: the row says it as `meta.nudge`, the key the chip reads.
     _drained_meta.pop(AUTOMATION_STEER_META, None)
+    # Read off the consumed entries for the turn's sound verdict (below); the
+    # transcript row has no use for it.
+    _drained_meta.pop(SOUND_AUTOMATION_META_KEY, None)
     if automation_nudge is not None:
         _drained_meta["nudge"] = dict(automation_nudge)
     # Read off the consumed entries (``_batch_recovery_echo_owed``); the merged
@@ -1380,6 +1441,18 @@ async def _start_next_queued_turn(
     if _text_injected:
         # Its row keeps the mark: after a restart it is a user row, and Regenerate reads it.
         _drained_meta[TEXT_INJECTED_META_KEY] = True
+    # The retry of an @mention whose prompt body is context: only the words typed
+    # beside the mention are the person's. Queue plumbing, never row meta.
+    _mention_typed_words = _drained_meta.pop(MENTION_TYPED_WORDS_META_KEY, None)
+    if _text_injected or not isinstance(_mention_typed_words, str):
+        _mention_typed_words = None
+    elif not deliver_as_typed:
+        # The replayed text above was redacted because it is not the person's own
+        # send; redact the retained typed words the same way, so the suffix match in
+        # _context_but_typed_words still finds them and a picture the person typed
+        # beside the mention keeps attaching on a redacted retry.
+        _mention_typed_words, _ = redact_exfiltration_urls(_mention_typed_words)
+        _mention_typed_words, _ = redact_credentials(_mention_typed_words)
     # Start and mirror plumbing too, read per entry below; neither says anything about the row.
     _drained_meta.pop(START_BACKGROUND_META_KEY, None)
     _drained_meta.pop(MIRROR_REPLY_ONLY_META_KEY, None)
@@ -1545,11 +1618,25 @@ async def _start_next_queued_turn(
             if inspect.isawaitable(result):
                 await result
 
+    # Sound provenance reduces independently per entry. The actor helper returns
+    # the first mapped actor for a batch, so using it on the whole list would let
+    # one cron or peer silence a person's message merged beside it. A person's
+    # queue edit stamps False, which wins over that entry's unchanged actor.
+    _sound_automation = bool(consumed) and all(
+        (item.get("meta") or {}).get(SOUND_AUTOMATION_META_KEY) is True
+        or (
+            (item.get("meta") or {}).get(SOUND_AUTOMATION_META_KEY) is not False
+            and _actor_for_queue_items([item]) in TURN_SOUND_AUTOMATION_ACTORS
+        )
+        for item in consumed
+    )
     _run_kwargs: dict[str, Any] = {
         "_current_message": current_row,
+        "_queued_entries": tuple(consumed),
         "_synthetic_payload": synthetic_payload,
         "_directive_user_origin": directive_user_origin,
         "_directive_channel_origin": directive_channel_origin,
+        "_sound_automation": _sound_automation,
     }
     # Every channel a consumed entry was typed in, so admission checks the batch
     # against each one's configured agent. Set only when an entry carries one.
@@ -1567,6 +1654,8 @@ async def _start_next_queued_turn(
         _run_kwargs["_expansions_off"] = True
     if _text_injected:
         _run_kwargs["_text_injected"] = True
+    elif _mention_typed_words is not None:
+        _run_kwargs["_typed_beside_mention"] = _mention_typed_words
     # A verbatim replay of a dashboard prompt that died before its mirror echo:
     # set only when every consumed entry carries the stamp, so it is echoed once.
     if _batch_recovery_echo_owed(consumed):
@@ -1611,6 +1700,8 @@ async def _start_next_queued_turn(
         _run_kwargs["_mirror_reply_only"] = True
     if _settleable or _delivery_callbacks:
         _run_kwargs["_on_consumed"] = _note_consumed
+        if started_consumption is not None:
+            started_consumption.update((item["id"], _consumed) for item in consumed)
     if _irreversible_delivery_callbacks:
         _run_kwargs["_on_irreversibly_consumed"] = _note_irreversibly_consumed
     # The row this turn runs carried its attachment lists through the queue, and this
@@ -1637,6 +1728,8 @@ async def _start_next_queued_turn(
         _run_kwargs["_synthetic_recovery_turn"] = True
         if len(consumed) == 1 and consumed[0].get(_REPLAYS_COMPLETION_KEY) is True:
             _run_kwargs["_replays_completion"] = True
+        if len(consumed) == 1 and isinstance(consumed[0].get(RECOVERY_SENDER_KEY), str):
+            _run_kwargs["_recovery_sender"] = consumed[0][RECOVERY_SENDER_KEY]
     # Read only while the entry is still the recovery or the wake: a person's edit
     # takes the automation origin off a requeued wake, and its words charge no loop.
     if (is_recovery or is_automation_steer) and len(consumed) == 1:

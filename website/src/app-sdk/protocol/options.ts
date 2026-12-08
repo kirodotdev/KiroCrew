@@ -7,7 +7,7 @@ import { isHiddenInvisibleAssistantRow } from '../../utils/invisibleText'
 import { findLastOptionMarker, stripMarkersForDisplay, optionsOf } from './optionMarker'
 import { extractInlineThinking } from './inlineThinking'
 import { hasGrillCard } from './grillMarker'
-import { optionActionOf, type OfferedAction } from './optionActionTag'
+import { optionActionsOf, type OfferedActions } from './optionActionTag'
 
 /** A message split into the prose the user reads and the choices offered alongside it. */
 export interface ParsedOptions {
@@ -65,15 +65,17 @@ export interface FollowUpDerivation {
    * options are on offer, so a caller that ignores it keeps multi-select.
    */
   followUpMulti: boolean
-  /** The zero-turn action the same row's control tag offers, or `null`. */
-  followUpAction: OfferedAction | null
+  /** The labels the same row's `note=` control tags offer, in reading order. */
+  followUpNotes: readonly string[]
 }
 
 /** The one "no options on offer" array. A fresh `[]` per derivation changes
  *  identity on every streamed chunk and re-renders every memoized consumer of
  *  `followUpOptions`, so every empty result returns this same frozen array. */
 const NO_FOLLOW_UPS: readonly string[] = Object.freeze([])
-const NONE: FollowUpDerivation = Object.freeze({ followUpOptions: NO_FOLLOW_UPS, followUpSourceKey: null, followUpMulti: true, followUpAction: null })
+const NO_NOTES: readonly string[] = Object.freeze([])
+const NO_ACTIONS: OfferedActions = Object.freeze({ notes: NO_NOTES })
+const NONE: FollowUpDerivation = Object.freeze({ followUpOptions: NO_FOLLOW_UPS, followUpSourceKey: null, followUpMulti: true, followUpNotes: NO_NOTES })
 
 /**
  * Identity of the transcript row *m* sits at index *i* of, stable across
@@ -204,15 +206,16 @@ export function deriveFollowUpOptions(
     if (isHiddenInvisibleAssistantRow(m, { steerChip: false })) continue
     // A note may carry options, so a zero-token cron can offer an action without an LLM turn.
     // `isNoteRow` also matches a rehydrated note, whose class the history format drops.
+    // A note a `note=` chip wrote is the person's answer to the offer above it, as a sent
+    // reply is: nothing above it is on offer any more.
+    if (m.role === 'inject' && isNoteRow(m) && m.meta?.optionAction === 'note') return NONE
     if (m.role === 'inject' && isNoteRow(m) && m.content) {
       const parsed = parseOptions(m.content)
       if (parsed.options.length) {
         if (movedOn) return NONE
         // A note row still gets an identity: the bar keys its render off it, and a note whose
         // options never re-key would let a later identical note reuse the earlier row's key.
-        // A note comes from a cron or another session, never this session's agent, so it
-        // cannot offer to close this session.
-        return { followUpOptions: parsed.options, followUpSourceKey: rowIdentity(m, i), followUpMulti: parsed.multi, followUpAction: null }
+        return { followUpOptions: parsed.options, followUpSourceKey: rowIdentity(m, i), followUpMulti: parsed.multi, followUpNotes: NO_NOTES }
       }
       continue
     }
@@ -227,15 +230,15 @@ export function deriveFollowUpOptions(
       if (hasGrillCard(cleaned)) return NONE
       const { options, multi } = parseOptions(cleaned)
       // A row the failed turn flushed is under a live `sawError`: that turn ended in an
-      // error, so its close tag is no offer and the row is crossed like any other.
-      const action = crossedUser || sawError ? null : optionActionOf(cleaned)
-      const offers = options.length > 0 || action !== null
+      // error, so its option-action tags are no offer and the row is crossed like any other.
+      const actions = crossedUser || sawError ? NO_ACTIONS : optionActionsOf(cleaned)
+      const offers = options.length > 0 || actions.notes.length > 0
       // A failed turn can flush the text it streamed as a real assistant row before the
       // error, and that option-less row shadowed the question exactly as the `user` row did.
       // Crossing does NOT consume the error licence: the `user` row below still needs it.
       if (!offers && sawError) continue
       if (!offers || movedOn) return NONE
-      return { followUpOptions: options.length ? options : NO_FOLLOW_UPS, followUpSourceKey: rowIdentity(m, i), followUpMulti: multi, followUpAction: action }
+      return { followUpOptions: options.length ? options : NO_FOLLOW_UPS, followUpSourceKey: rowIdentity(m, i), followUpMulti: multi, followUpNotes: actions.notes }
     }
   }
   return NONE

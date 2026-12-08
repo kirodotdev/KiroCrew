@@ -24,8 +24,10 @@ from kiro_crew.acp.kas_app_identity import tokened_app_element, without_noop_res
 from kiro_crew.acp.kas_legacy_negotiation import _pin_legacy_negotiation
 from kiro_crew.acp.kas_settings_mcp import (
     CREW_SETTINGS_MCP_KEY,
+    KAS_MAX_MCP_TIMEOUT_MS,
     KIRO_CLI_MCP_TIMEOUT_MS,
     _with_timeout,
+    excluded_whole,
 )
 from kiro_crew.mcp_cleanup import mcp_entry_is_registry_governed
 
@@ -45,33 +47,47 @@ logger = logging.getLogger("kiro_crew.acp.kas_agents")
 _HOISTABLE_ENTRY_KEYS = frozenset({"command", "args", "env", "type"})
 
 #: The keys a user-declared stdio entry may carry and still move: the element's own,
-#: plus those its ``_meta.kiro`` carries (``timeout`` in either spelling and
-#: ``versionNegotiation``, :func:`_user_element`).
-_USER_HOISTABLE_ENTRY_KEYS = _HOISTABLE_ENTRY_KEYS | {"timeout", "timeoutMs", "versionNegotiation"}
+#: plus those its ``_meta.kiro`` carries (``timeout`` in either spelling,
+#: ``versionNegotiation`` and ``waitForReady``, :func:`_user_element`).
+_USER_HOISTABLE_ENTRY_KEYS = _HOISTABLE_ENTRY_KEYS | {
+    "timeout",
+    "timeoutMs",
+    "versionNegotiation",
+    "waitForReady",
+}
 #: KAS's ``versionNegotiation`` values; anything else keeps the entry in the block.
 _NEGOTIATIONS = frozenset({"auto", "legacy"})
 
 
 def _managed_first(servers: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """*servers* with Crew's own entries moved to the front, each group in its order.
+    """*servers* with Crew's own entries first, then the waited ones, each group in its order.
 
     KAS starts a session's servers in array order, a few at a time, and a server
     that never answers ``initialize`` holds its place until the engine gives up on
     it. Session start waits for Crew's servers (``wait_mcp_ready``), so behind slow
-    user servers they would delay the first prompt for nothing. Only the start
-    order moves: the same entries are sent.
+    user servers they would delay the first prompt for nothing. A server whose
+    ``_meta.kiro`` sets ``waitForReady`` comes next: KAS holds ``session/new`` and
+    each prompt until it has connected, for at most its ``timeout``. Only the
+    start order moves: the same entries are sent.
     """
 
-    def is_managed(element: Any) -> bool:
+    def rank(element: Any) -> int:
+        if not isinstance(element, dict):
+            return 2
         # The same ownership test as _pin_legacy_negotiation: a same-named entry
         # with no command (a remote server) is not Crew's launch.
-        return (
-            isinstance(element, dict)
-            and element.get("name") in MANAGED_MCP_SERVER_NAMES
-            and bool(element.get("command"))
-        )
+        if element.get("name") in MANAGED_MCP_SERVER_NAMES and element.get("command"):
+            return 0
+        return 1 if _waited(element) else 2
 
-    return [e for e in servers if is_managed(e)] + [e for e in servers if not is_managed(e)]
+    return sorted(servers, key=rank)
+
+
+def _waited(element: Mapping[str, Any]) -> bool:
+    """Whether session-level *element* asks KAS to hold each prompt until it connects."""
+    meta = element.get("_meta")
+    kiro = meta.get("kiro") if isinstance(meta, dict) else None
+    return isinstance(kiro, dict) and kiro.get("waitForReady") is True
 
 
 def hoist_servers_for_session(
@@ -128,8 +144,8 @@ def hoist_servers_for_session(
     Pure and non-mutating: returns a new agents list (the active descriptor
     shallow-copied with the hoisted names removed from ``mcpServers``, and each
     other descriptor with a moved user server excluded, below) and a new
-    array (Crew's own servers first, then the caller's other entries, then the
-    other hoisted elements by name). The
+    array (Crew's own servers first, then every waited one, then the caller's
+    other entries, then the other hoisted elements by name). The
     entries hoisted are the ALREADY projected ones -- credential fields withheld,
     ``autoApprove`` dropped, ``KIROCREW_PORT``/``KIROCREW_SESSION_KEY`` applied
     -- so no spec is re-read and the source snapshot is untouched.
@@ -146,10 +162,14 @@ def hoist_servers_for_session(
       ``disabled: false`` or ``disabledTools: []`` aside), a ``versionNegotiation``
       KAS does not know, or a ``${NAME}`` reference in its ``env`` -- KAS expands
       one only in the block and passes a session-level element's env verbatim;
-    * every user server of an agent whose block declares one that sets
-      ``waitForReady`` -- KAS queues the block behind this array when the session
-      starts in the start agent, so each moved server would connect ahead of the
-      one every prompt waits for;
+    * every user server of an agent whose block sets ``waitForReady`` on one of
+      its servers, unless every server of that block moves -- the waited one then
+      travels second, after Crew's own, with ``waitForReady`` in its
+      ``_meta.kiro``. A server left in the block would connect ahead of it when
+      the session starts in the agent itself (KAS queues the block first then),
+      and a moved one would connect ahead of a waited server left in the block
+      when it starts in the start agent (the array first). The block is sent
+      with its waited servers first, so they lead it either way;
     * an inactive agent's block -- it must not widen the active session's tool
       surface or carry another identity's key. The session-level array reaches
       every agent of the batch, so each other agent's ``excludedTools`` gets
@@ -223,7 +243,9 @@ def hoist_servers_for_session(
     session start waits for Crew's own. Every pooled broker stub in it gets its
     server's own connect timeout there, else the active agent's block default
     (``_crewSettingsMcp``, :func:`kas_settings_mcp.stamp_settings_mcp`), else
-    kiro-cli's 120 s for an agent that carries no stamp.
+    kiro-cli's 120 s for an agent that carries no stamp, and, when the active agent
+    loads its server, the ``waitForReady`` its declaration sets, which KAS reads only
+    in ``_meta.kiro``; every waited element follows Crew's own.
     """
     if not custom_agents:
         # The kiro path (no wire payload) returns here without importing the
@@ -232,22 +254,18 @@ def hoist_servers_for_session(
     from kiro_crew.acp.session_mcp import acp_server_element
     from kiro_crew.agent import with_managed_launch
 
-    stamp = next(
-        (a.get(CREW_SETTINGS_MCP_KEY) for a in custom_agents if a.get("id") == agent_id), None
-    )
+    active = next((a for a in custom_agents if a.get("id") == agent_id), {})
+    stamp = active.get(CREW_SETTINGS_MCP_KEY)
     stub_ms = stamp["timeout"] if isinstance(stamp, dict) else KIRO_CLI_MCP_TIMEOUT_MS
     file_servers = stamp.get("fileServers") if user_servers and isinstance(stamp, dict) else None
     apps = app_launches or {}
-    own = next((a.get("mcpServers") for a in custom_agents if a.get("id") == agent_id), None)
-    if isinstance(own, dict) and any(
+    own = active.get("mcpServers")
+    # A stub only a sub-agent target loads must not hold this agent's start.
+    unwaited = excluded_whole(active)
+    waits = isinstance(own, dict) and any(
         isinstance(entry, dict) and entry.get("waitForReady") is True for entry in own.values()
-    ):
-        # ``waitForReady`` makes KAS hold each prompt until that server has connected,
-        # for at most its ``timeout``, and the key keeps its entry in the block.
-        # shortcut: no user server moves for this agent, so each classic one is
-        # started twice; lift it once the waited server can travel in the array
-        # itself, with its ``waitForReady`` in ``_meta.kiro``.
-        file_servers = None
+    )
+    active_left: dict[str, Any] = {}
     taken = {
         str(entry.get("name"))
         for entry in session_servers
@@ -269,8 +287,17 @@ def hoist_servers_for_session(
             out_agents.append(descriptor)
             continue
         remaining: dict[str, Any] = {}
-        relaunched = False
-        for name, entry in declared.items():
+        # KAS queues a block in the order it is sent, and the session may start in
+        # this agent, so the servers every prompt waits for go first. A block sent
+        # in another order is sent as a copy.
+        first = [
+            name
+            for name, entry in declared.items()
+            if isinstance(entry, dict) and entry.get("waitForReady") is True
+        ]
+        relaunched = list(declared)[: len(first)] != first
+        for name in [*first, *(n for n in declared if n not in first)]:
+            entry = declared[name]
             keep = True
             managed = name in MANAGED_MCP_SERVER_NAMES or name in apps
             if name in apps:
@@ -348,6 +375,7 @@ def hoist_servers_for_session(
                 relaunched = relaunched or kept is not entry
                 entry = kept
             remaining[name] = entry
+        active_left = remaining
         if len(remaining) == len(declared) and not relaunched:
             out_agents.append(descriptor)
             continue
@@ -358,9 +386,25 @@ def hoist_servers_for_session(
         else:
             del copied["mcpServers"]
         out_agents.append(copied)
+    if waits and moved_user and active_left:
+        # All or nothing for an agent with a waited server: whichever of the two
+        # declaration sites KAS queues first, a server there would connect ahead of a
+        # waited one in the other.
+        return hoist_servers_for_session(
+            custom_agents,
+            agent_id,
+            session_servers,
+            session_token,
+            managed_entries=managed_entries,
+            app_launches=app_launches,
+            user_servers=False,
+            registry_pointers=registry_pointers,
+        )
     if not hoisted:
         agents = out_agents if relaunched_in_block else custom_agents
-        return agents, _pin_legacy_negotiation(_managed_first(session_servers), stub_ms)
+        return agents, _managed_first(
+            _pin_legacy_negotiation(session_servers, stub_ms, unwaited=unwaited)
+        )
     hoisted.sort(key=lambda element: element["name"])
     if moved_user:
         # Deferred: kas_subagent_targets imports kas_agents, which imports this module.
@@ -389,8 +433,8 @@ def hoist_servers_for_session(
                 )
             tokened.append(element)
         hoisted = tokened
-    return out_agents, _pin_legacy_negotiation(
-        _managed_first([*session_servers, *hoisted]), stub_ms
+    return out_agents, _managed_first(
+        _pin_legacy_negotiation([*session_servers, *hoisted], stub_ms, unwaited=unwaited)
     )
 
 
@@ -399,19 +443,23 @@ def _user_element(name: str, entry: Any, budget_ms: int) -> dict[str, Any] | Non
 
     ``None`` keeps it in the block: not a stdio entry with a command, a key outside
     :data:`_USER_HOISTABLE_ENTRY_KEYS`, a ``versionNegotiation`` KAS does not know,
-    or an ``env`` value holding ``${``. Its ``_meta.kiro`` carries that
-    ``versionNegotiation``, else ``legacy``, and the ``timeout`` the block would get
-    from :func:`~kiro_crew.acp.kas_settings_mcp.finish_settings_mcp` (its own, else
-    *budget_ms*); that ``versionNegotiation`` is what :func:`is_moved_user_element`
-    reads.
+    a ``waitForReady`` that is not a bool, or an ``env`` value holding ``${``. Its
+    ``_meta.kiro`` carries that ``versionNegotiation``, else ``legacy``, the
+    ``timeout`` the block would get from
+    :func:`~kiro_crew.acp.kas_settings_mcp.finish_settings_mcp` (its own, else
+    *budget_ms*) and a ``waitForReady`` it sets; that ``versionNegotiation`` is what
+    :func:`is_moved_user_element` reads.
     """
     from kiro_crew.acp.session_mcp import acp_server_element
 
     if not isinstance(entry, dict) or entry.get("type", "stdio") != "stdio":
         return None
     negotiation = entry.get("versionNegotiation", "legacy")
-    if not set(entry) <= _USER_HOISTABLE_ENTRY_KEYS or not (
-        isinstance(negotiation, str) and negotiation in _NEGOTIATIONS
+    waits = entry.get("waitForReady", False)
+    if (
+        not set(entry) <= _USER_HOISTABLE_ENTRY_KEYS
+        or not (isinstance(negotiation, str) and negotiation in _NEGOTIATIONS)
+        or not isinstance(waits, bool)
     ):
         return None
     env = entry.get("env")
@@ -425,6 +473,7 @@ def _user_element(name: str, entry: Any, budget_ms: int) -> dict[str, Any] | Non
     kiro = {
         "versionNegotiation": negotiation,
         "timeout": _with_timeout(entry, budget_ms)["timeout"],
+        **({"waitForReady": True} if waits else {}),
     }
     return {**element, "_meta": {"kiro": kiro}}
 
@@ -433,8 +482,8 @@ def _mounts_whole(descriptor: Mapping[str, Any], name: str) -> bool:
     """Whether projected *descriptor* reaches server *name* with none of its tools held back.
 
     Its ``tools`` is ``"*"``, holds ``"*"`` or ``@<name>``, and no ``excludedTools``
-    entry could cover a tool of it: ``@<name>``, ``@<name>/<tool>`` (a
-    ``disabledTools`` entry lands there), ``@mcp``, ``@powers`` or any glob.
+    entry may match a tool of it (:func:`_may_cover`); a ``disabledTools`` entry
+    lands there as ``@<name>/<tool>``.
     """
     tools = descriptor.get("tools")
     named = tools == "*" or (isinstance(tools, list) and ("*" in tools or f"@{name}" in tools))
@@ -445,12 +494,21 @@ def _mounts_whole(descriptor: Mapping[str, Any], name: str) -> bool:
 
 
 def _may_cover(ref: Any, name: str) -> bool:
-    """Whether ``excludedTools`` entry *ref* may exclude a tool of server *name*."""
+    """Whether ``excludedTools`` entry *ref* may exclude a tool of server *name*.
+
+    The engine matches it, with ``*`` and ``?`` as the only wildcards, against a
+    tool's id ``mcp_<server>_<tool>`` and its tags ``@<name>/<tool>``, ``@<name>``
+    and ``@mcp``. Any ``mcp_`` id counts, as the engine rewrites the name in it:
+    ``shell*`` and ``@powers`` match none of them, ``mcp_*`` and ``*delete*`` may.
+    """
     if not isinstance(ref, str):
         return False
-    if "*" in ref or "?" in ref:
-        return True
-    return ref.startswith("@") and ref[1:].split("/", 1)[0] in (name, "mcp", "powers")
+    head = ref.split("*", 1)[0].split("?", 1)[0]
+    if head == ref:
+        return ref in (f"@{name}", "@mcp") or ref.startswith((f"@{name}/", "mcp_"))
+    return "@mcp".startswith(head) or any(
+        form.startswith(head) or head.startswith(form) for form in (f"@{name}/", "mcp_")
+    )
 
 
 def is_moved_user_element(element: Any) -> bool:
@@ -468,11 +526,61 @@ def is_moved_user_element(element: Any) -> bool:
     return isinstance(kiro, dict) and "versionNegotiation" in kiro
 
 
-#: Crew's own servers whose every tool refuses a ``subagent:`` caller at the
-#: gateway (``dashboard.handlers.guide._resolve_agent_caller``), so a sub-agent
-#: run that mounts one starts a Python process it cannot use (measured 75 MB
-#: RSS / 61 MB PSS per run on the KAS 0.66.117 engine).
-SUBAGENT_REFUSED_SERVERS = frozenset({"kirocrew-mate"})
+#: The connect budget KAS gives a server whose entry names none
+#: (``resolveMcpTimeout``, the 0.66.117 bundle).
+_KAS_CONNECT_DEFAULT_MS = 60_000
+
+
+def waited_start_secs(params: Mapping[str, Any]) -> float:
+    """How long KAS may hold the ``session/new`` request *params* before it answers.
+
+    When its session-level array carries a server whose ``_meta.kiro`` sets
+    ``waitForReady``, KAS answers only once every waited server it started has
+    connected -- there, or in the block of the agent the session starts in
+    (``_meta.kiro.modeId``) -- for at most the longest connect budget among them.
+    ``0`` when the array carries none.
+    """
+    array = params.get("mcpServers")
+    waited = [
+        e["_meta"]["kiro"]
+        for e in (array if isinstance(array, list) else ())
+        if isinstance(e, dict) and _waited(e)
+    ]
+    if not waited:
+        return 0.0
+    meta = params.get("_meta")
+    kiro = meta.get("kiro") if isinstance(meta, dict) else None
+    agents, mode = (
+        (kiro.get("customAgents"), kiro.get("modeId")) if isinstance(kiro, dict) else (None, None)
+    )
+    for agent in agents if isinstance(agents, list) else ():
+        if not isinstance(agent, dict) or agent.get("id") != mode:
+            continue
+        servers = agent.get("mcpServers")
+        waited += [
+            entry
+            for entry in (servers.values() if isinstance(servers, dict) else ())
+            if isinstance(entry, dict) and entry.get("waitForReady") is True
+        ]
+    return max(_connect_ms(entry.get("timeout")) for entry in waited) / 1000
+
+
+def _connect_ms(timeout: Any) -> int:
+    """KAS's connect budget for a server whose entry names *timeout*."""
+    # A block entry is the user's own, so its value need not be an int.
+    if not isinstance(timeout, int) or isinstance(timeout, bool):
+        return _KAS_CONNECT_DEFAULT_MS
+    return min(timeout, KAS_MAX_MCP_TIMEOUT_MS)
+
+
+#: Crew's own servers a ``subagent:`` run does not start. Every ``kirocrew-mate``
+#: tool refuses that caller at the gateway
+#: (``dashboard.handlers.guide._resolve_agent_caller``; 75 MB RSS / 61 MB PSS per
+#: run on the KAS 0.66.117 engine). ``kirocrew-guide`` is for the main agent to
+#: guide the person through the dashboard, and a sub-agent never talks to the
+#: person: its guide and card tools refuse it the same way, and the owner ruled
+#: its read-only ``find_ui`` / ``search_docs`` are not worth ~59 MB RSS per run.
+SUBAGENT_REFUSED_SERVERS = frozenset({"kirocrew-mate", "kirocrew-guide"})
 
 
 def _names_refused_server(ref: Any) -> bool:
@@ -486,7 +594,7 @@ def _names_refused_server(ref: Any) -> bool:
 def without_subagent_refused_servers(
     custom_agents: list[dict[str, Any]], session_key: str
 ) -> list[dict[str, Any]]:
-    """*custom_agents* without the servers a sub-agent run is always refused by.
+    """*custom_agents* without :data:`SUBAGENT_REFUSED_SERVERS`.
 
     Only for a ``subagent:`` session; every other session is returned as is. The
     server's ``@`` refs leave ``tools`` and ``allowedTools`` with it, so the entry

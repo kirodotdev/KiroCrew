@@ -808,12 +808,12 @@ async def transcribe_audio_attachments(result: IngestResult, source: str) -> Ing
 def image_location_note(path: str) -> str:
     """Tell the agent where an inlined image is saved.
 
-    ``build_prompt_blocks`` replaces an inlined image's path with
-    ``[image: <name>]``, so the model sees the picture but not where the file
-    is, and its file tools cannot open the original. This note names the folder
-    and the file SEPARATELY: a whole path ending in an image suffix would be
-    rewritten to the marker again, while a folder alone matches no image path.
-    Every messaging channel adds it; the dashboard keeps its prompt unchanged.
+    ``build_prompt_blocks`` keeps an inlined image's path after its
+    ``[image: <name>]`` marker; this note adds that a channel's saved copy lasts
+    only until the turn ends. It names the folder and the file SEPARATELY: a
+    whole path ending in an image suffix would be rewritten to the marker again,
+    while a folder alone matches no image path. Every messaging channel adds it;
+    a dashboard turn needs none, since the path the user wrote stays.
     """
     folder, name = os.path.split(path)
     return (

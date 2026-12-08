@@ -1,9 +1,13 @@
 import { createElement } from 'react'
 import type { RootState } from '../store'
 import type { ConfirmOptions } from '../components/ConfirmDialog'
-import { joinSentences } from '../i18n/format'
+import { fmtList, joinSentences } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import { api } from '../api/client'
+import { queryClient } from '../api/queryClient'
+import { cronJobsQuery } from '../api/cronJobsQuery'
+import type { CronJob } from '../types'
+import { dashboardAutomationSlotKey } from '../monitoring/automation'
 import { closeBusyReasons, openWorkerCount, type CloseBusyReason } from './closeBusyGate'
 import { displayName } from '../api/sharedCrewMode'
 import { isUnknownPrincipal } from '../api/sharedCrewUi'
@@ -43,6 +47,10 @@ export function reasonLine(reason: CloseBusyReason): string {
  * workers or another person started the chat (below). It decides only WHETHER
  * to ask; when the alias does ask, the text still names any live work.
  *
+ * A chat that scheduled jobs report to (`reportingJobNames`) always asks too, on
+ * every path, and names them: while it is closed their results arrive as
+ * notifications instead of in the chat.
+ *
  * In a shared Crew a close removes the chat for every person in it, so a chat
  * another person started always asks, on every path, and names them. That
  * person is known from the chat's attribution against `viewerIds`, every id
@@ -59,11 +67,12 @@ export function closeConfirmPrompt(
   // check still must not tell the user "nothing is running" over a live turn.
   const reasons = closeBusyReasons(state, slotKey)
   const starter = otherStarter(state, slotKey, viewerIds)
+  const jobs = jobsLine(reportingJobNames(slotKey), 'close')
   // Taking workers always asks; `null` is a count that could not be read.
-  if (workers === null || workers > 0) return conductorClosePrompt(reasons, workers, starter)
-  if (starter === null && !settingOn && (!checkBusy || reasons.length === 0)) return null
+  if (workers === null || workers > 0) return conductorClosePrompt(reasons, workers, starter, jobs)
+  if (starter === null && !jobs && !settingOn && (!checkBusy || reasons.length === 0)) return null
   // The reasons share one paragraph however many there are.
-  const busy = reasons.length > 0 ? joinSentences(reasons.map(reasonLine)) : ''
+  const busy = joinSentences([...reasons.map(reasonLine), jobs])
   const why = starter !== null
     ? joinSentences([i18nT('hooks.useSessionActions.close_confirm.reason_other_starter', { name: starter }), ...(busy ? [busy] : [])])
     : busy || i18nT('hooks.useSessionActions.close_confirm.reason_setting', {
@@ -118,6 +127,37 @@ export function decideClosePrompt(
   void closeWorkerCount(slotKey).then(workers => decide(closeConfirmPrompt(getState(), slotKey, opts, workers)))
 }
 
+/**
+ * The names of the scheduled jobs whose results land in the chat `key` names.
+ * Only a script job's result goes into the chat that owns it (`session_key`,
+ * folded as the server folds it: `dashboard:` off and the persisted filename
+ * fold, so a channel-born chat's `slack:<ts>` names its `slack_<ts>` tab), so
+ * the rule is: enabled, not silent, `script` set and no `command` (a command
+ * wins when both are set). An agent job's result goes to its own tab and the
+ * bell, a command job's to the bell. Read from the cached ['cron-jobs'] list so
+ * a close never waits on the network; no cached list, no names.
+ */
+export function reportingJobNames(
+  key: string,
+  jobs: readonly CronJob[] | undefined = queryClient.getQueryData<CronJob[]>(cronJobsQuery.queryKey),
+): string[] {
+  const slot = dashboardAutomationSlotKey(key)
+  return (jobs ?? []).filter(j => j.enabled && !j.silent && !!j.script && !j.command
+    && !!j.session_key && dashboardAutomationSlotKey(j.session_key) === slot).map(j => j.name)
+}
+
+/** The line naming `names` (the first three, then a count of the rest) and what
+ *  a close or a history delete does to them; `''` for no jobs. */
+export function jobsLine(names: readonly string[], action: 'close' | 'delete'): string {
+  if (names.length === 0) return ''
+  const shown = names.slice(0, 3).map(name => i18nT('hooks.useSessionActions.close_confirm.job_name', { name }))
+  const rest = names.length - shown.length
+  const jobs = fmtList(rest > 0 ? [...shown, i18nT('hooks.useSessionActions.close_confirm.jobs_more', { count: rest })] : shown)
+  return action === 'close'
+    ? i18nT('hooks.useSessionActions.close_confirm.reason_jobs', { jobs, count: names.length })
+    : i18nT('pages.chatSidebar.delete_history_session_jobs', { jobs, count: names.length })
+}
+
 /** The folder-cleanup row line for a conductor that would take `count` open
  *  workers with it (`null`: the count could not be read); that panel's Close
  *  button is its confirm. */
@@ -134,10 +174,11 @@ export function workersLine(count: number | null): string {
  * itself, then what happens to the workers, then what is kept. Confirming runs
  * the ordinary close, which takes the workers with it; Cancel closes nothing.
  */
-function conductorClosePrompt(reasons: CloseBusyReason[], workers: number | null, starter: string | null): ConfirmOptions {
+function conductorClosePrompt(reasons: CloseBusyReason[], workers: number | null, starter: string | null, jobs: string): ConfirmOptions {
   const why = [
     ...(starter !== null ? [i18nT('hooks.useSessionActions.close_confirm.reason_other_starter', { name: starter })] : []),
     ...reasons.map(reasonLine),
+    ...(jobs ? [jobs] : []),
   ]
   const paragraphs = [
     ...(why.length > 0 ? [joinSentences(why)] : []),

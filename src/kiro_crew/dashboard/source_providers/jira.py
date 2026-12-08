@@ -600,20 +600,23 @@ async def _fetch_jira_issue(ref: SourceRef) -> dict[str, Any]:
 
     # Comments
     comment_obj = fields.get("comment") or {}
-    comment_list = projection._as_list(
+    read_comments = projection._as_list(
         comment_obj.get("comments") if isinstance(comment_obj, dict) else []
     )
+    comment_list = read_comments[:_JIRA_MAX_COMMENTS]
     partial_sections: list[str] = []
     total_comments = (
         projection._int_or_zero(comment_obj.get("total"))
         if isinstance(comment_obj, dict)
-        else len(comment_list)
+        else len(read_comments)
     )
-    if total_comments > len(comment_list):
+    # Partial when the issue holds more than the panel keeps: comments the read
+    # left out and comments the cap cuts from the read are the same loss.
+    if max(total_comments, len(read_comments)) > len(comment_list):
         projection._mark_partial(partial_sections, "comments")
 
     comments = []
-    for c in comment_list[:_JIRA_MAX_COMMENTS]:
+    for c in comment_list:
         c_author = projection._as_dict(c.get("author"))
         c_body_raw = c.get("body")
         if isinstance(c_body_raw, dict):

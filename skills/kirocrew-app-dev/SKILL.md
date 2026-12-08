@@ -464,7 +464,7 @@ schedule configuration visible in the app UI and README.
 **A 5-minute schedule gets no jitter from the platform, so add your own.**
 `compute_jitter` (`src/kiro_crew/cron_service/schedule.py`; `cron.py` only
 aliases it as `_compute_jitter`) returns `0.0` for a `strict_schedule` job, a
-one-shot `at` job, `every` under 3600s, and any `cron_expr` whose minute field
+`notify_only` reminder, a one-shot `at` job, `every` under 3600s, and any `cron_expr` whose minute field
 expands (via croniter) to `*` or to more than one value, so ranges, lists and
 steps all count; only hourly schedules get spread (0 to 5 minutes) and daily
 ones (0 to 59).
@@ -719,7 +719,7 @@ copy.
 ## In-Process Backend for External Apps (CRITICAL — differs from builtins)
 
 External (installed) apps CAN ship a Python backend that runs inside the gateway
-process — but the contract DIFFERS from builtins (`auto_research` etc.):
+process — but the contract DIFFERS from builtins (`aws_control` etc.):
 
 - Manifest: use ONLY `backend.hooks` (`"routes": "backend.routes:register_routes"`).
   Do NOT set the `backend.routes` base-path string — that field triggers the

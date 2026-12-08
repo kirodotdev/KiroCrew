@@ -41,6 +41,7 @@ from kiro_crew.acp.image_dimension_wedge import (
     format_many_image_dimension_message,
     is_many_image_dimension,
 )
+from kiro_crew.acp.kas_gateway_errors import kas_gateway_error
 from kiro_crew.acp.malformed_request_errors import (
     _RE_MALFORMED_REQUEST,
     ADAPTER_INVALID_JSON_BODY_TEXT,
@@ -197,6 +198,8 @@ class AcpError(Exception):
         # fact with ``getattr`` and both halves must spell it the same way. Only
         # the raise sites that know the method set it True.
         self.session_start_failed: bool = False
+        # _start_exit_error confirmed that the child exited without a client kill.
+        self.startup_process_exit: bool = False
         # Whether the kiro-cli binary was not found, so no process was spawned.
         # The twin of ``AcpKiroCliMissing.kiro_cli_missing`` on the runtime
         # path, read with ``getattr`` for the same reason as the tag above. Only
@@ -238,11 +241,17 @@ class AcpError(Exception):
         # was asked for (``structured_error_data.frame_is_unknown_session``); the
         # same reset-and-reload-once path as a "Session not found" answer.
         self.session_unknown: bool = False
+        # The provider-failure text the harness sent as a reply just before this
+        # error, redacted, which ``acp.failure_text_hold`` moved here; "" when none.
+        self.harness_failure_text: str = ""
         # The AWS exception name of a credential rejection (``ExpiredTokenException``),
         # set by :func:`_raise_acp_error` from the raw frame, so a caller compares a code.
         self.auth_error_code: str = ""
         # Redacted harness frame behind curated wording; see error_frames.raw_error_detail.
         self.raw_detail: str = ""
+        # The ``data.errorType`` of a KAS model-gateway error, whose text is KAS's and
+        # the gateway's, so no text rule may read it (``acp/kas_gateway_errors.py``).
+        self.kas_gateway_error: str = ""
 
 
 class AcpTimeoutError(AcpError):
@@ -1037,10 +1046,14 @@ def registration_rate_limited_error(base: str, cause: str) -> "AcpRegistrationRa
 # must be one of these NAMED spellings, not any word before "limit", so a genuine
 # "hit your rate limit" stays a retryable throttle, not a terminal usage limit.
 # Kiro's cap on paid overage ("You've reached your overage limit.") is a spent
-# allowance too; "overage" alone, without "limit", is not.
+# allowance too; "overage" alone, without "limit", is not. So is Codex's
+# usageLimitExceeded refusal ("You've hit your usage limit."), which names the
+# allowance itself instead of a window; it needs its "hit" or "reached", so a
+# warning that a limit is near ("approaching your usage limit") is not one.
 _RE_USAGE_LIMIT = re.compile(
     r"\b(?:monthly|daily|weekly|session)\s+(?:usage\s+)?limit\b"
     r"|\boverage\s+limit\b"
+    r"|\b(?:hit|reached)\s+your\s+usage\s+limit\b"
     r"|\b(?:5|five)[\s-]?hour\s+limit\b"
     r"|\busage\s+limit\s+has\s+been\s+reached\b"
     r"|\b(?:MonthlyLimitError|FreeTierLimitExceeded)\b",
@@ -1806,7 +1819,13 @@ def _raise_acp_error(
     runtime, and both harnesses there resolve tokens from kiro-cli's own store,
     so kiro's message is the right answer for it. The retry verdict does not
     depend on it.
+
+    A KAS model-gateway error skips all of this and raises in KAS's own words
+    (``acp/kas_gateway_errors.py``).
     """
+    gateway_error = kas_gateway_error(error)
+    if gateway_error is not None:
+        raise gateway_error
     formatted, worded = _format_acp_error_worded(error, available_models, backend=backend)
     # Detect prompt-busy from the raw error (before formatting rewrites it)
     raw_data = ""

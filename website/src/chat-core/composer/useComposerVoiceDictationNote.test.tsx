@@ -18,6 +18,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 type Delivery = (text: string, sessionId: string | null, origin: 'stream' | 'batch') => void
 type Partial = (text: string, sessionId: string | null) => void
+type SegmentedPartial = (
+  text: string,
+  sessionId: string | null,
+  parts: { parts: readonly string[]; finals: number },
+) => void
 
 const fx = vi.hoisted(() => {
   const captured: { onText: unknown; onPartial: unknown } = { onText: null, onPartial: null }
@@ -70,7 +75,13 @@ function mount(opts: { onScreen?: boolean; deliverOffScreen?: (target: string, a
   return {
     view, inputRef, switchSlot,
     deliver: () => fx.captured.onText as Delivery,
-    partial: () => fx.captured.onPartial as Partial,
+    partial: (): Partial => (text, sessionId) => {
+      (fx.captured.onPartial as SegmentedPartial)(
+        text,
+        sessionId,
+        { parts: [text], finals: 0 },
+      )
+    },
   }
 }
 

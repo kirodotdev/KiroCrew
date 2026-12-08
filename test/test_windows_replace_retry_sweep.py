@@ -18,7 +18,9 @@ from __future__ import annotations
 import ast
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from windows_sim import replace_sharing_violation
@@ -245,8 +247,6 @@ _CONVERTED: list[tuple[str, str]] = [
     ("eval/tasks.py", "_write_record"),
     ("memory_provider/migration.py", "_atomic_write"),
     ("apps/builtins/auto_improvement/backend/store.py", "write_json_atomic"),
-    ("apps/builtins/crew_companion/store.py", "_save_locked"),
-    ("apps/builtins/code_review_sage/sage_lib/store.py", "atomic_write_locked"),
     ("weixin/client.py", "_atomic_json_write"),
     ("embeddings_download.py", "_install_file"),
     ("sel_rotation.py", "_prune_live_locked"),
@@ -254,6 +254,11 @@ _CONVERTED: list[tuple[str, str]] = [
     ("browser_harness/recording.py", "_write_meta"),
     ("dashboard/handlers/crewmate_import_files.py", "_stage"),
     ("apps/builtin_adoption_fetch.py", "_download_archive_sync"),
+    ("agent_plugins/convert.py", "convert_plugin"),
+    ("agent_plugins/convert.py", "_place_skills"),
+    ("appearance_packs/store.py", "save_pack"),
+    ("appearance_packs/store.py", "_recover_orphaned_backups"),
+    ("apps/plugin_import.py", "convert_plugin_package"),
 ]
 
 
@@ -396,3 +401,152 @@ def test_a_held_adoption_archive_is_a_local_failure_not_a_network_one(tmp_path: 
 
     assert refused.value.code == "stage_io_failed"
     assert list(dest.parent.iterdir()) == []
+
+
+def _hold_renames(
+    monkeypatch: pytest.MonkeyPatch, *holds: tuple[Callable[[Path, Path], bool], int]
+) -> list[int]:
+    """Fail each matched rename its count of times (-1: always); return the attempts per hold."""
+    real = os.replace
+    attempts = [0] * len(holds)
+
+    def _replace(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        for i, (matches, count) in enumerate(holds):
+            if matches(Path(os.fspath(src)), Path(os.fspath(dst))):
+                attempts[i] += 1
+                if count < 0 or attempts[i] <= count:
+                    raise PermissionError(13, "Access is denied", os.fspath(src), 5)
+        real(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", _replace)
+    return attempts
+
+
+def _claude_package(root: Path) -> Path:
+    files = {
+        ".claude-plugin/plugin.json": json.dumps({"name": "Acme Tools", "version": "1.0.0"}),
+        "skills/lint/SKILL.md": "---\nname: lint\ndescription: Does a thing.\n---\nBody.\n",
+    }
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    return root
+
+
+def test_plugin_conversion_publish_survives_a_contended_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.agent_plugins.convert import convert_plugin
+
+    dest = tmp_path / "out" / "acme-tools"
+    attempts = _hold_renames(monkeypatch, (lambda _src, dst: dst == dest, 2))
+    convert_plugin(_claude_package(tmp_path / "src"), dest)
+
+    assert attempts == [3]
+    assert (dest / "skills" / "lint" / "SKILL.md").is_file()
+    assert [p.name for p in dest.parent.iterdir()] == [dest.name]
+
+
+def test_plugin_conversion_skills_swap_survives_a_contended_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.agent_plugins.convert import convert_plugin
+
+    dest = tmp_path / "out" / "acme-tools"
+    attempts = _hold_renames(
+        monkeypatch, (lambda src, _dst: ".skills-" in src.parent.name and src.name == "skills", 2)
+    )
+    convert_plugin(_claude_package(tmp_path / "src"), dest)
+
+    assert attempts == [3]
+    assert (dest / "skills" / "lint" / "SKILL.md").is_file()
+    assert [p.name for p in dest.parent.iterdir()] == [dest.name]
+
+
+def _pack(store: Any, marker: str) -> bool:
+    manifest = {"meta": {"id": "mine", "format": "svg", "type": "custom"}, "states": {}}
+    return store.save_pack("mine", manifest, {"idle.svg": f"<svg data-marker='{marker}'/>"})
+
+
+def test_pack_install_survives_a_contended_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.appearance_packs import store as ap
+
+    store = ap.AppearanceStore(tmp_path)
+    packs = tmp_path / ap.PACKS_DIRNAME
+    attempts = _hold_renames(monkeypatch, (lambda _src, dst: dst == packs / "mine", 2))
+
+    assert _pack(store, "new") is True
+    assert attempts == [3]
+    assert "new" in (packs / "mine" / "idle.svg").read_text("utf-8")
+    assert [p.name for p in packs.iterdir()] == ["mine"]
+
+
+def test_pack_overwrite_move_aside_survives_a_contended_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.appearance_packs import store as ap
+
+    store = ap.AppearanceStore(tmp_path)
+    packs = tmp_path / ap.PACKS_DIRNAME
+    assert _pack(store, "old") is True
+    attempts = _hold_renames(monkeypatch, (lambda _src, dst: ".old." in dst.name, 2))
+
+    assert _pack(store, "new") is True
+    assert attempts == [3]
+    assert "new" in (packs / "mine" / "idle.svg").read_text("utf-8")
+    assert [p.name for p in packs.iterdir()] == ["mine"]
+
+
+def test_pack_restore_after_a_held_install_survives_a_contended_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.appearance_packs import store as ap
+
+    store = ap.AppearanceStore(tmp_path)
+    packs = tmp_path / ap.PACKS_DIRNAME
+    assert _pack(store, "old") is True
+    attempts = _hold_renames(
+        monkeypatch,
+        (lambda src, dst: dst == packs / "mine" and ".old." not in src.name, -1),
+        (lambda src, dst: dst == packs / "mine" and ".old." in src.name, 2),
+    )
+
+    assert _pack(store, "new") is False
+    assert attempts == [aw._REPLACE_MAX_ATTEMPTS, 3]
+    assert "old" in (packs / "mine" / "idle.svg").read_text("utf-8")
+    assert [p.name for p in packs.iterdir()] == ["mine"]
+
+
+def test_orphaned_pack_backup_restore_survives_a_contended_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.appearance_packs import store as ap
+
+    packs = tmp_path / ap.PACKS_DIRNAME
+    assert _pack(ap.AppearanceStore(tmp_path), "kept") is True
+    (packs / "mine").rename(packs / "mine.old.1")
+    attempts = _hold_renames(monkeypatch, (lambda src, dst: ".old." in src.name, 2))
+
+    ap.AppearanceStore(tmp_path).load()
+
+    assert attempts == [3]
+    assert "kept" in (packs / "mine" / "idle.svg").read_text("utf-8")
+    assert [p.name for p in packs.iterdir()] == ["mine"]
+
+
+def test_plugin_import_publish_survives_a_contended_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from plugin_import_helpers import _package
+
+    from kiro_crew.apps.plugin_import import convert_plugin_package
+
+    out = tmp_path / "out"
+    attempts = _hold_renames(monkeypatch, (lambda _src, dst: dst == out, 2))
+    convert_plugin_package(_package(tmp_path), out)
+
+    assert attempts == [3]
+    assert (out / "app.json").is_file()
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".")] == []

@@ -1004,8 +1004,8 @@ async def _api_prompt_write(request: web.Request) -> web.Response:
             status=409,
         )
     if err == "busy":
-        # Every check passed, but another process held the prompt file open at
-        # the final rename (Windows refuses to replace an open file). Nothing
+        # Another process held the prompt file open (Windows refuses to replace
+        # an open file, and to open one held with no sharing at all). Nothing
         # was written, and the same save can succeed once that handle closes,
         # so this is a retryable 503, not the security refusal below.
         _refuse(op, "error", "prompt_busy", name=name, scope=scope)

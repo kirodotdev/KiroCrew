@@ -33,6 +33,7 @@ OFFICIAL_INSTALL_DOCS_URL = "https://kiro.dev/cli/"
 def login_commands_for(
     binary: str,
     environ: Mapping[str, str],
+    resolved_override: str = "",
 ) -> tuple[str, str, bool]:
     """Sign-in commands for the RESOLVED binary, plus whether it is bundled.
 
@@ -40,7 +41,12 @@ def login_commands_for(
     composition lives in that stdlib-only leaf so the sign-in remedy in
     ``agent_sdk.host_auth`` names the same command the setup gate serves.
     """
-    return login_commands(binary, environ, windows=platform_compat.IS_WINDOWS)
+    return login_commands(
+        binary,
+        environ,
+        windows=platform_compat.IS_WINDOWS,
+        resolved_override=resolved_override,
+    )
 
 
 def config_set_hints_for_launcher(launcher: str, platform_name: str) -> dict[str, Any]:

@@ -725,6 +725,10 @@ describe("window lifecycle tray-close wiring", () => {
     path.join(__dirname, "..", "ipc-registrar.js"),
     "utf8",
   );
+  const FOUND_NOTICE_JS = fs.readFileSync(
+    path.join(__dirname, "..", "runtime", "update", "found-notice.js"),
+    "utf8",
+  );
 
   it("the owning window boundary requires the helper and main composes that owner", () => {
     assert.match(WINDOW_LIFECYCLE_JS, /require\("\.\/hide-to-tray"\)/);
@@ -852,10 +856,17 @@ describe("window lifecycle tray-close wiring", () => {
         MAIN_JS,
         /app\.on\("second-instance"[\s\S]*?windows\?\.showMainWindow\(\{ focus: true \}\)/,
       ],
+      // The registrar hands the notice its click action; the notice owner
+      // (runtime/update/found-notice.js) binds that action to the click.
       [
         "update-notification click",
         IPC_REGISTRAR_JS,
-        /notification\.on\("click"[\s\S]*?windows\.showMainWindow\(\{ focus: true \}\)/,
+        /createUpdateFoundNotice\(\{[\s\S]*?showMainWindow: \(\) => windows\.showMainWindow\(\{ focus: true \}\)/,
+      ],
+      [
+        "update-notification click handler",
+        FOUND_NOTICE_JS,
+        /notification\.on\("click", showMainWindow\);/,
       ],
     ];
     for (const [name, source, route] of composedUserIntents) {

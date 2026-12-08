@@ -724,6 +724,15 @@ def test_gate_confirm_does_not_override_a_deny() -> None:
     assert _mcp_call(mgr, "atlassian", "deleteJiraIssue") == TOOL_DENY
 
 
+def test_gate_confirm_on_the_mcp_name_asks_when_the_title_does_not_carry_it() -> None:
+    """claude-agent-acp titles an MCP call ``<server>: <tool>``; the pattern was
+    written on the ``mcp__`` name, which the ``tool_call`` frame still states."""
+    mgr = HookManager(HooksConfig(auto_approve_tools=["*"], confirm_tools=["mcp__probe__*"]))
+    stated = mgr.on_tool_call("probe: echo", stated_mcp_name="mcp__probe__echo")
+    assert stated.action == TOOL_ALLOW
+    assert mgr.on_tool_call("probe: echo").action == TOOL_AUTO_APPROVE
+
+
 def test_gate_withholds_operator_grants_while_the_list_is_unknown() -> None:
     mgr = HookManager(HooksConfig(auto_approve_tools=["@atlassian/*"], confirm_tools_unknown=True))
     assert _mcp_call(mgr, "atlassian", "createJiraIssue") == TOOL_ALLOW

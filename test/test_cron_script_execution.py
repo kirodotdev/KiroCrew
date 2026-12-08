@@ -387,9 +387,16 @@ class TestCommandCronShellResolution:
         assert "/bin/sh" in output and "/usr/bin/sh" in output
         assert "+B" in output
         assert "script cron" in output
-        # The failed probe is cached for the gateway's lifetime, so fixing the
-        # shell alone is not enough: the refusal must name the restart.
-        assert "restart the gateway" in output
+        # A failed probe is believed for a fixed interval and then run again, so
+        # for the causes a re-probe clears the refusal names that interval.
+        assert "5 minutes" in output
+        assert "run again by the next command cron" in output
+        # A sandbox backend that failed its own check is cached for the process
+        # life (sandbox_wrap.detect_backend), so the probe keeps failing until a
+        # restart: the refusal must not promise that no restart is needed.
+        assert "no gateway restart is needed once the shell works" not in output
+        assert "kept until the gateway restarts" in output
+        assert "kirocrew restart" in output
 
     def test_windows_refusal_keeps_its_by_design_reason(self, monkeypatch):
         """The Windows wording is unchanged: there the refusal IS the platform."""
@@ -460,6 +467,60 @@ class TestCommandCronShellResolution:
             "-c",
             "echo p.{q,q}",
         ]
+
+    def test_a_failed_probe_is_retried_after_the_interval_and_a_pass_is_kept(self, monkeypatch):
+        """A failure is believed for ``_POSIX_STRICT_RETRY_SECS``, then the shell is probed again.
+
+        The probe fails for reasons that pass on their own (its timeout on a busy host,
+        a fork refused with EAGAIN, a sandbox launch that fails once), and a failure kept
+        for the process life refused every later command cron until a restart. Inside
+        the interval the cached failure answers without a probe; past it one more round
+        runs (the negative control: a cache that never re-probes passes the first half
+        alone); and a round that passes is kept for good, as a pass always was.
+        """
+        from kiro_crew import cron_script
+
+        monkeypatch.setattr(cron_script, "_POSIX_STRICT_CACHE", {})
+        monkeypatch.setattr(cron_script, "_BRACE_OFF_SHELLS", {})
+        clock = {"now": 1000.0}
+        monkeypatch.setattr(cron_script, "_now", lambda: clock["now"])
+        probe = {"passes": False, "calls": []}
+
+        def _probe(shell: str, brace_off: bool) -> bool:
+            probe["calls"].append(brace_off)
+            return probe["passes"] and brace_off
+
+        monkeypatch.setattr(cron_script, "_probe_one_form", _probe)
+        interval = cron_script._POSIX_STRICT_RETRY_SECS
+
+        assert cron_script._shell_is_posix_strict("/bin/sh") is False
+        assert cron_script._POSIX_STRICT_CACHE == {"/bin/sh": 1000.0}
+        clock["now"] += interval / 2
+        assert cron_script._shell_is_posix_strict("/bin/sh") is False
+        assert probe["calls"] == [False, True], "a cached failure inside the interval ran a probe"
+
+        clock["now"] += interval
+        assert cron_script._shell_is_posix_strict("/bin/sh") is False
+        assert (
+            probe["calls"] == [False, True] * 2
+        ), "a cached failure past the interval was not re-probed"
+        # The second failure renews the failure time, so the next interval runs
+        # from it; a cache that kept the first failure time would re-probe at once.
+        assert cron_script._POSIX_STRICT_CACHE == {"/bin/sh": clock["now"]}
+
+        probe["passes"] = True
+        clock["now"] += interval
+        assert cron_script._shell_is_posix_strict("/bin/sh") is True
+        assert cron_script._command_argv("/bin/sh", "echo p.{q,q}") == [
+            "/bin/sh",
+            "+B",
+            "-c",
+            "echo p.{q,q}",
+        ]
+        clock["now"] += interval * 10
+        assert cron_script._shell_is_posix_strict("/bin/sh") is True
+        assert probe["calls"] == [False, True] * 3, "a cached True was probed again"
+        assert cron_script._POSIX_STRICT_CACHE == {"/bin/sh": True}
 
     @pytest.mark.skipif(pc.IS_WINDOWS, reason="POSIX shell semantics")
     @pytest.mark.parametrize("source", ["bash-linked-as-sh", "host-bin-sh"])
@@ -655,31 +716,27 @@ class TestRunScriptSandboxed:
         assert _SECRET[1:] not in result["error"]
         assert "credential]\nXXXX" in result["error"]
 
-    def test_ok_status(self, tmp_path):
+    @pytest.mark.parametrize(
+        "run_body, message, status",
+        [
+            pytest.param("    pass  # normal return = ok\n", "test-msg", "ok", id="ok_status"),
+            pytest.param("    raise Skip()\n", "", "skip", id="skip_status"),
+            pytest.param(
+                '    if ctx.message != "hello-world":\n'
+                '        raise RuntimeError(f"expected hello-world, got {ctx.message!r}")\n',
+                "hello-world",
+                "ok",
+                id="ctx_message_passed",
+            ),
+        ],
+    )
+    def test_status(self, tmp_path, run_body, message, status):
         script_path = self._write_script(
-            tmp_path,
-            """
-from kiro_crew.cron_script import Skip, Done
-def run(ctx):
-    pass  # normal return = ok
-""",
+            tmp_path, "\nfrom kiro_crew.cron_script import Skip, Done\ndef run(ctx):\n" + run_body
         )
         with patch("pathlib.Path.home", return_value=tmp_path):
-            result = run_script_sandboxed(script_path + ":run", "test-job-id", "test-msg")
-        assert result["status"] == "ok"
-
-    def test_skip_status(self, tmp_path):
-        script_path = self._write_script(
-            tmp_path,
-            """
-from kiro_crew.cron_script import Skip, Done
-def run(ctx):
-    raise Skip()
-""",
-        )
-        with patch("pathlib.Path.home", return_value=tmp_path):
-            result = run_script_sandboxed(script_path + ":run", "test-job-id", "")
-        assert result["status"] == "skip"
+            result = run_script_sandboxed(script_path + ":run", "test-job-id", message)
+        assert result["status"] == status
 
     def test_done_status_with_message(self, tmp_path):
         script_path = self._write_script(
@@ -695,46 +752,26 @@ def run(ctx):
         assert result["status"] == "done"
         assert result["message"] == "task complete"
 
-    def test_error_status(self, tmp_path):
-        script_path = self._write_script(
-            tmp_path,
-            """
-from kiro_crew.cron_script import Skip, Done
-def run(ctx):
-    raise RuntimeError("something broke")
-""",
-        )
+    @pytest.mark.parametrize(
+        "script, error",
+        [
+            pytest.param(
+                "\nfrom kiro_crew.cron_script import Skip, Done\ndef run(ctx):\n"
+                '    raise RuntimeError("something broke")\n',
+                "something broke",
+                id="error_status",
+            ),
+            pytest.param(
+                "\ndef other_func(ctx):\n    pass\n", "Function not found", id="function_not_found"
+            ),
+        ],
+    )
+    def test_error(self, tmp_path, script, error):
+        script_path = self._write_script(tmp_path, script)
         with patch("pathlib.Path.home", return_value=tmp_path):
             result = run_script_sandboxed(script_path + ":run", "test-job-id", "")
         assert result["status"] == "error"
-        assert "something broke" in result["error"]
-
-    def test_function_not_found(self, tmp_path):
-        script_path = self._write_script(
-            tmp_path,
-            """
-def other_func(ctx):
-    pass
-""",
-        )
-        with patch("pathlib.Path.home", return_value=tmp_path):
-            result = run_script_sandboxed(script_path + ":run", "test-job-id", "")
-        assert result["status"] == "error"
-        assert "Function not found" in result["error"]
-
-    def test_ctx_message_passed(self, tmp_path):
-        script_path = self._write_script(
-            tmp_path,
-            """
-from kiro_crew.cron_script import Skip, Done
-def run(ctx):
-    if ctx.message != "hello-world":
-        raise RuntimeError(f"expected hello-world, got {ctx.message!r}")
-""",
-        )
-        with patch("pathlib.Path.home", return_value=tmp_path):
-            result = run_script_sandboxed(script_path + ":run", "test-job-id", "hello-world")
-        assert result["status"] == "ok"
+        assert error in result["error"]
 
     def test_dataclass_with_postponed_annotations_loads(self, tmp_path):
         """A script that runs under plain Python must also load in the child.

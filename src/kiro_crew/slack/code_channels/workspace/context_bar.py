@@ -60,6 +60,7 @@ the actions the channel needs; the PR link still leads to its checks.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -341,3 +342,20 @@ def pr_status_for(state: str, ci: str = "", review: str = "", mergeable: str = "
             return "blocked"
         return "open"
     return state if state in {"draft", "merged", "closed"} else None
+
+
+#: Slack's order for rolling several pull requests up into the one ``pr_status``.
+_PR_STATUS_ORDER = ("blocked", "open", "draft", "merged", "closed")
+
+
+def pr_status_rollup(statuses: Iterable[str | None]) -> str | None:
+    """The one ``pr_status`` for several PRs, each given as :func:`pr_status_for`
+    reads it; None when none of them is known.
+
+    Slack's rule, first match: ``blocked`` when an open PR needs the user,
+    ``open`` when one is ready for review, ``draft`` when every open PR is a
+    draft, ``merged`` when none is open and one merged, ``closed`` when every
+    one was closed without merging.
+    """
+    found = set(statuses)
+    return next((value for value in _PR_STATUS_ORDER if value in found), None)

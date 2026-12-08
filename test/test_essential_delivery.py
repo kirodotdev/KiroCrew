@@ -335,7 +335,7 @@ async def test_unreadable_declared_source_still_refuses_on_warm_hit(env):
         {"needs_reinjection": True},
         {"blocks_reads": True},
         {"minimal_context": True},
-        {"model_window": 32_000},
+        {"model_window": 32_000, "window_before": 200_000},
         {"context_groups": frozenset()},
         {"workspace": "another"},
         {"mode": "member"},
@@ -343,11 +343,41 @@ async def test_unreadable_declared_source_still_refuses_on_warm_hit(env):
 )
 async def test_lifecycle_and_scope_changes_refresh_once(env, options):
     target = provider(env.project)
-    await send(target, build(env, target, fresh=True))
+    options = dict(options)
+    # A window known on the first turn, so the second names another known one.
+    before = {"model_window": options.pop("window_before")} if "window_before" in options else {}
+    await send(target, build(env, target, fresh=True, **before))
     await send(target, build(env, target, fresh=bool(options.get("resumed")), **options))
     warm_options = {k: v for k, v in options.items() if k not in {"resumed", "needs_reinjection"}}
     await send(target, build(env, target, **warm_options))
     assert [m.count(HEADER) for m in target.client.messages] == [1, 1, 0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("models", "windows", "sends"),
+    [
+        # Stable model and window: sent once.
+        (["m-one"] * 4, [200_000] * 4, [1, 0, 0, 0]),
+        # ``auto``: model and window unknown on turn 1 and reported from turn 2
+        # on. The same conversation, so nothing is sent again.
+        (["", "m-one", "m-one", "m-one"], [None] * 4, [1, 0, 0, 0]),
+        ([""] * 4, [None, 200_000, 200_000, 200_000], [1, 0, 0, 0]),
+        (["", "m-one", "m-one", "m-one"], [None, 200_000, 200_000, 200_000], [1, 0, 0, 0]),
+        # An unknown reading later changes nothing either.
+        (["m-one", "", "m-one", "m-one"], [200_000, None, 200_000, 200_000], [1, 0, 0, 0]),
+        # A real switch between two known values still sends once.
+        (["m-one", "m-one", "m-two", "m-two"], [200_000] * 4, [1, 0, 1, 0]),
+        (["", "m-one", "m-two", "m-two"], [None] * 4, [1, 0, 1, 0]),
+        ([""] * 4, [None, 200_000, 1_000_000, 1_000_000], [1, 0, 1, 0]),
+    ],
+)
+async def test_first_known_model_or_window_is_not_a_switch(env, models, windows, sends):
+    target = provider(env.project)
+    for turn, (model, window) in enumerate(zip(models, windows)):
+        target.client._resolved_model_id = model
+        await send(target, build(env, target, fresh=turn == 0, model_window=window))
+    assert [m.count(HEADER) for m in target.client.messages] == sends
 
 
 @pytest.mark.asyncio
@@ -585,7 +615,7 @@ async def test_startup_captures_native_inputs_after_real_private_binding(env, mo
     from kiro_crew.member_memory_auth import bind_private_session_store
 
     key = "dashboard:native-start"
-    bind_private_session_store(key, env.store)
+    await asyncio.to_thread(bind_private_session_store, key, env.store)
     await asyncio.to_thread(
         ConversationLog().update_metadata, key, {"memory_store": env.store, "agent": "writer"}
     )
@@ -624,7 +654,7 @@ async def test_existing_receipt_preserves_captured_store_after_legacy_metadata_c
     from kiro_crew.member_memory_auth import bind_private_session_store
 
     key = "dashboard:private"
-    bind_private_session_store(key, env.store)
+    await asyncio.to_thread(bind_private_session_store, key, env.store)
     log = ConversationLog()
     await asyncio.to_thread(
         log.update_metadata, key, {"memory_store": env.store, "agent": "writer"}

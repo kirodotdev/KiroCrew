@@ -224,8 +224,13 @@ describe("main.js executes under a stubbed electron (load test)", () => {
     assert.match(run.stdout, /^APP_EXIT:0$/m);
     assert.doesNotMatch(run.stdout, /MAIN_LOADED/);
     assert.match(run.log, /single-instance lock held by another process; exiting/);
-    assert.match(run.log, /stale SingletonLock in .*userData/);
-    assert.match(run.log, /no SingletonLock file/);
+    if (process.platform === "win32") {
+      assert.match(run.log, /forwarded to the Kiro Crew process already running with userData .*userData/);
+      assert.doesNotMatch(run.log, /SingletonLock/);
+    } else {
+      assert.match(run.log, /stale SingletonLock in .*userData/);
+      assert.match(run.log, /no SingletonLock file/);
+    }
     assert.doesNotMatch(run.log, /native logging armed/);
   });
 

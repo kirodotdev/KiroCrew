@@ -2572,6 +2572,12 @@ things:
   shaped `error` document whose sentence is the handler's own, never the
   exception text.
 
+**A status read takes the install progress before the disk.** The install writes
+its record and only then clears `running`, so `get_setup_status()` snapshots
+`PROGRESS` first. Read the other way round, a poll that lands as the install ends
+sees the old disk state with `running` already off and reports `not_configured`
+with no driver installed.
+
 **Failure reasons travel in `problem`, never in `limitations`.** Every state in `setup.FAILURE_STATES`
 (`install_failed`, `temporarily_unavailable`, `unsupported`, `error`) carries
 `problem: {code, message, recoverable}`; every other state carries

@@ -11,7 +11,7 @@ a session whose seed Crew does not govern, but never a zero-tool envelope or a S
 Chat's, which carries deny rules for those paths instead. Settings that would pass the
 command-line budget go without Crew's copies, a sibling Crew seed's included, and a
 target set that cannot be built starts the session without them; each logs one
-warning.
+warning. The budget counts the bytes the frame sends, a lone surrogate included.
 
 The target set is replaced by a fake one; no test reads the real home.
 """
@@ -30,7 +30,8 @@ from acp_seed_provenance_helpers import _client, _seed, _settings
 
 from kiro_crew import model_registry as mr
 from kiro_crew.acp import client as client_mod
-from kiro_crew.acp import client_claude_seed, client_claude_session
+from kiro_crew.acp import client_claude_file_asks, client_claude_seed, client_claude_session
+from kiro_crew.acp.transport_framing import _repair_lone_surrogates
 
 _SCHEDULER_TOOLS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
 _FAKE_TARGETS = ("/fake-home/.aws", "/fake-home/.ssh")
@@ -52,6 +53,8 @@ _BUDGET_WARNING = "too long for the command line"
 def _fake_targets(_floor_monkeypatch):
     """A fixed credential target set and a cold model cache, so the payload is exact."""
     _floor_monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: _FAKE_TARGETS)
+    # The write-protected asks have their own tests (test_claude_write_protected_ask_rules).
+    _floor_monkeypatch.setattr(client_claude_file_asks, "_claude_write_ask_rules", lambda: ())
     _floor_monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {})
     _floor_monkeypatch.setattr(
         client_claude_seed, "other_sources_define_available_models", lambda *a, **k: False
@@ -167,6 +170,16 @@ class TestCredentialAskRules:
 
         assert ask == _SCHEDULER_TOOLS
         assert len(_logged(caplog, _BUDGET_WARNING)) == 1
+
+    def test_the_budget_counts_a_lone_surrogate_as_the_frame_sends_it(self, monkeypatch):
+        settings = {"disabledMcpjsonServers": ["ordinary", chr(0xD800)]}
+        sent = json.dumps(
+            _repair_lone_surrogates(settings), ensure_ascii=False, separators=(",", ":")
+        )
+        size = len(sent.encode("utf-8"))
+        for budget, fits in ((size, True), (size - 1, False)):
+            monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", budget)
+            assert client_claude_session._fits_credential_ask_argv_budget(settings) is fits
 
     def test_an_exclusion_over_the_budget_keeps_the_project_rules(
         self, tmp_path, monkeypatch, caplog

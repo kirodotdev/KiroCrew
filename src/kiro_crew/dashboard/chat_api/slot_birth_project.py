@@ -18,6 +18,7 @@ if TYPE_CHECKING:
         SlotOrigin,
         _ChatSlot,
         _normalize_slot_key,
+        configured_backend_for_session,
         default_project_dir,
         is_owner_dashboard_request,
         logger,
@@ -55,17 +56,31 @@ async def _birth_default_project(cfg: KiroCrewConfig | None, workspace: str) -> 
     return await asyncio.to_thread(resolve)
 
 
+def _birth_spawn_backend(cfg: KiroCrewConfig | None) -> str | None:
+    """The backend an unnamed create's chat will launch on, for the project pre-flight.
+
+    Such a create mints a plain chat key with no backend pick and no crewmate pin, so
+    the member-aware gate answers for it what it answers for no session at all: the
+    configured default. ``None`` keeps the strict answer when the config could not be
+    read.
+    """
+    return None if cfg is None else configured_backend_for_session(None, cfg)
+
+
 async def _resolved_birth_project(
-    raw: Any, *, caller: str
+    raw: Any, *, caller: str, backend: str | None = None
 ) -> tuple[str, tuple[int, dict[str, Any]] | None]:
     """A create's ``project``: the resolved directory, or the status and body refusing it.
 
     The one judgment ``POST /api/chat/slots`` and ``ChatSlotSDK.open(project=)`` ask,
-    with no request: *caller* names who asked on a refusal's audit row.
+    with no request: *caller* names who asked on a refusal's audit row. The data-home
+    overlap is judged for *backend*, the one the chat will launch on, as the project
+    route judges a pick; ``None`` is the strict answer.
     """
     from kiro_crew.hooks import is_unc_shape, unc_probe_allowed
 
     not_a_directory = (400, {"error": "Not a directory", "code": "not_a_directory"})
+    # Judged as sent, like the project route: a folder name can end in a space.
     if not isinstance(raw, str) or not raw.strip():
         return "", not_a_directory
     # The text can come from an app, so on Windows a share outside the gateway's own
@@ -73,17 +88,19 @@ async def _resolved_birth_project(
     # Off the loop: the first call resolves and caches the trusted roots.
     if (
         os.name == "nt"
-        and is_unc_shape(raw.strip())
-        and not await asyncio.to_thread(unc_probe_allowed, raw.strip())
+        and is_unc_shape(raw)
+        and not await asyncio.to_thread(unc_probe_allowed, raw)
     ):
         return "", not_a_directory
-    probed = await asyncio.to_thread(probe_project_dir, raw.strip())
+    probed = await asyncio.to_thread(probe_project_dir, raw)
     if probed is None or not probed[1]:
         return "", not_a_directory
     project, _is_dir, sensitive = probed
     refusal = "sensitive path" if sensitive else ""
     conflict = (
-        None if sensitive else await asyncio.to_thread(voice_runtime_workspace_conflict, project)
+        None
+        if sensitive
+        else await asyncio.to_thread(voice_runtime_workspace_conflict, project, backend=backend)
     )
     if conflict is not None:
         refusal = "voice runtime overlap"
@@ -101,9 +118,13 @@ async def _resolved_birth_project(
     return project, None
 
 
-async def _birth_project(request: web.Request, raw: Any) -> tuple[str, web.Response | None]:
+async def _birth_project(
+    request: web.Request, raw: Any, *, backend: str | None = None
+) -> tuple[str, web.Response | None]:
     """A create's ``project``: the resolved directory, or the refusal the project route gives."""
-    project, refusal = await _resolved_birth_project(raw, caller=request.get("user", "dashboard"))
+    project, refusal = await _resolved_birth_project(
+        raw, caller=request.get("user", "dashboard"), backend=backend
+    )
     if refusal is None:
         return project, None
     status, payload = refusal
@@ -188,6 +209,7 @@ async def _previous_chat_carry(
     *,
     folder_project: str,
     folder_from_default: bool,
+    backend: str | None = None,
 ) -> PreviousChatCarry:
     """The directory a New chat carries from *source*, judged as a pick is.
 
@@ -202,7 +224,7 @@ async def _previous_chat_carry(
     if folder_project and not folder_from_default:
         return PreviousChatCarry()
     judged, refusal = await _resolved_birth_project(
-        project, caller=request.get("user", "dashboard")
+        project, caller=request.get("user", "dashboard"), backend=backend
     )
     if refusal is not None:
         return PreviousChatCarry(notice="previous_project_unavailable")

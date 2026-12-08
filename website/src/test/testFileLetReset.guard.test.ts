@@ -26,7 +26,8 @@ import { readSource } from './readSource'
  *    anything, so it never sees another test's value.
  * A writer that reads the value first (`count++`, `expect(mobile)…` then
  * `mobile = true`) is a reader of every other writer's value, and of its own
- * when it runs more than once (`it.each`, or inside a `describe.each`). A write
+ * when it runs more than once (`it.each`, inside a `describe.each`, or with a
+ * `repeats` or `retry` option on the test or an enclosing `describe`). A write
  * in a `beforeAll`/`afterAll` runs once per `describe`, so it resets nothing.
  *
  * Not covered: a binding assigned only through a helper function (a render
@@ -52,6 +53,8 @@ const RESET_HOOKS = new Set(['beforeEach', 'afterEach'])
 const ONCE_HOOKS = new Set(['beforeAll', 'afterAll'])
 const RESTORE_CALLS = new Set(['onTestFinished', 'onTestFailed'])
 const REPEATING_MODIFIERS = new Set(['each', 'for'])
+const RUN_AGAIN_OPTIONS = new Set(['repeats', 'retry'])
+const RETRY_COUNT = new Set(['count'])
 
 type Callback = ts.ArrowFunction | ts.FunctionExpression
 
@@ -203,12 +206,50 @@ function assignsBeforeReading(test: Callback, name: string): boolean {
   return false
 }
 
-/** True when `test` runs more than once for one binding: an `it.each` row, or a test inside a `describe.each` below the binding's scope. */
+const keyOf = (prop: ts.ObjectLiteralElementLike) =>
+  prop.name && (ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name)) ? prop.name.text : null
+
+/**
+ * True when an options object can make a count option above zero: a key in `keys`
+ * whose value is not a literal `0`, or anything the guard cannot read (a variable,
+ * a spread, a shorthand, a computed key), which counts as above zero.
+ */
+function setsCount(options: ts.Expression, keys: ReadonlySet<string>, nested?: (value: ts.Expression) => boolean) {
+  const node = skipOuterExpressions(options)
+  if (!ts.isObjectLiteralExpression(node)) return true
+  return node.properties.some(prop => {
+    if (ts.isSpreadAssignment(prop) || (prop.name && ts.isComputedPropertyName(prop.name))) return true
+    const key = keyOf(prop)
+    if (key === null || !keys.has(key)) return false
+    if (!ts.isPropertyAssignment(prop)) return true
+    const value = skipOuterExpressions(prop.initializer)
+    if (ts.isObjectLiteralExpression(value) && nested) return nested(value)
+    return !(ts.isNumericLiteral(value) && Number(value.text) === 0)
+  })
+}
+
+/** True when a test's or describe's options set `repeats`, or `retry` (a number or `{ count }`), above zero. */
+const runsAgain = (options: ts.Expression) =>
+  setsCount(options, RUN_AGAIN_OPTIONS, retry => setsCount(retry, RETRY_COUNT))
+
+/**
+ * True when `test` runs more than once for one binding: an `it.each` row, a test inside a
+ * `describe.each` below the binding's scope, or a test whose own options or any enclosing
+ * `describe`'s options set `repeats` or `retry`. Those options rerun the tests without
+ * running the `describe` body again, so they repeat a test even above the binding's scope.
+ */
 function repeats(test: Callback, scope: ts.Node): boolean {
-  for (let p: ts.Node = test; p && p !== scope; p = p.parent) {
+  let belowScope = true
+  for (let p: ts.Node | undefined = test; p; p = p.parent) {
+    if (p === scope) belowScope = false
     const call = callbackOf(p)
     if (!call || !(TEST_CALLS.has(call) || call === 'describe')) continue
-    let callee: ts.Expression = (p.parent as ts.CallExpression).expression
+    const collector = p.parent as ts.CallExpression
+    // vitest 4 reads options only as the second argument, before the callback.
+    const options = collector.arguments[1]
+    if (options && options !== p && collector.arguments.length >= 3 && runsAgain(options)) return true
+    if (!belowScope) continue
+    let callee: ts.Expression = collector.expression
     while (ts.isPropertyAccessExpression(callee) || ts.isCallExpression(callee)) {
       if (ts.isPropertyAccessExpression(callee) && REPEATING_MODIFIERS.has(callee.name.text)) return true
       callee = callee.expression
@@ -357,11 +398,62 @@ describe('test-file lets are reset between tests', () => {
         it.each([1, 2])('a %s', n => { mobile += n })` },
     { name: 'a describe.each below the binding that repeats its writer', tests: `
         describe.each([1, 2])('d %s', n => { it('a', () => { mobile += n }) })` },
+    { name: 'a test with repeats', tests: `
+        it('a', { repeats: 2 }, () => { mobile++ })` },
+    { name: 'a test with retry', tests: `
+        it('a', { retry: 2 }, () => { mobile++ })` },
+    { name: 'a test with a retry count', tests: `
+        test('a', { retry: { count: 1, delay: 10 } }, () => { mobile++ })` },
+    { name: 'a describe with repeats', tests: `
+        describe('d', { repeats: 1 }, () => { it('a', () => { mobile++ }) })` },
+    { name: 'a describe with retry', tests: `
+        describe('d', { retry: 3 }, () => { it('a', () => { mobile++ }) })` },
+    { name: 'an outer describe with repeats around a nested one', tests: `
+        describe('d', { repeats: 1 }, () => { describe('e', () => { it('a', () => { mobile++ }) }) })` },
+    { name: 'a chained test with retry', tests: `
+        it.concurrent('a', { retry: 1 }, () => { mobile++ })` },
+    { name: 'options the guard cannot read', tests: `
+        it('a', options, () => { mobile++ })` },
+    { name: 'an option under a computed key', tests: `
+        it('a', { ['retry']: 2 }, () => { mobile++ })` },
   ]
   it.each(readThenWriteLeaks)('flags a test that reads the value before it writes it: $name', ({ tests }) => {
     expect(unresetTestLets(`
       let mobile = 0
       ${tests}`)).toEqual(['probe.test.ts:2 let mobile'])
+  })
+
+  it('flags a describe with repeats or retry around the binding, which its tests share across runs', () => {
+    for (const options of ['{ repeats: 2 }', '{ retry: 1 }']) {
+      expect(unresetTestLets(`
+        describe('d', ${options}, () => {
+          let mobile = 0
+          it('a', () => { mobile++ })
+        })`), options).toEqual(['probe.test.ts:3 let mobile'])
+    }
+  })
+
+  it('accepts options that never run a test again, and a repeated test that assigns first or is reset', () => {
+    const noRerun = ['{ repeats: 0 }', '{ retry: 0, timeout: 5_000 }', '{ retry: { delay: 10 } }',
+      '{ retry: { count: 0 } }', '{ timeout: 1_000 }', '{ skip: false }']
+    for (const options of noRerun) {
+      expect(unresetTestLets(`
+        let mobile = 0
+        it('a', ${options}, () => { mobile++ })`), options).toEqual([])
+    }
+    const timeoutAfterTheCallback = `
+      let mobile = 0
+      it('a', () => { mobile++ }, 5_000)`
+    const repeatedButAssignsFirst = `
+      let mobile = 0
+      it('a', { repeats: 3 }, () => { mobile = 1; mobile++ })`
+    const repeatedAndReset = `
+      let mobile = 0
+      beforeEach(() => { mobile = 0 })
+      describe('d', { retry: 2 }, () => { it('a', () => { mobile++ }) })`
+    for (const source of [timeoutAfterTheCallback, repeatedButAssignsFirst, repeatedAndReset]) {
+      expect(unresetTestLets(source)).toEqual([])
+    }
   })
 
   const onceHookLeaks = [

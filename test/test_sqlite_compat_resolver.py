@@ -169,7 +169,6 @@ STDLIB_CONNECT_SITES = {
     "agent_sdk/opencode_transcripts.py": (
         "OpenCode's own session store, to delete a disposable session's rows"
     ),
-    "apps/builtins/auto_research/campaign/storage.py": "the app's campaign database",
     "apps/builtins/aws_control/crew/runtime/container/supervisor/kiro_login.py": (
         "kiro-cli's login store inside the app's container"
     ),
@@ -184,6 +183,9 @@ STDLIB_CONNECT_SITES = {
         "the skill's ledger, in its own process"
     ),
     "onboarding_scan.py": "a private snapshot of another agent's database",
+    "research_lab_state.py": (
+        "Research Lab's old campaigns database, copied once into the app's data directory"
+    ),
     "taskq/store.py": "the task queue database, which only the stdlib driver opens",
 }
 

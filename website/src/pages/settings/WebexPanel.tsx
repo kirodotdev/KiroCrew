@@ -11,6 +11,7 @@ import { api, type WebexConfigData, type WebexConfigSave } from '../../api/clien
 
 import { i18nT } from '../../i18n/t'
 import { ChannelFolderBackfill } from './ChannelFolderBackfill'
+import { parseWholeNumber } from '../../utils/wholeNumber'
 /** Brand name — do-not-translate, so it lives here rather than in the catalog. */
 const CHANNEL_NAME = "Webex"
 const CREATE_BOT_URL = 'https://developer.webex.com/my-apps/new/bot'
@@ -210,17 +211,19 @@ export function WebexPanel() {
     // save with nothing saying why. The hard threshold governs automatic
     // compaction, so a value the user did not choose changes behaviour they
     // believe they set.
-    const soft = Number(draft.soft_threshold_pct)
-    const hard = Number(draft.hard_threshold_pct)
+    const soft = parseWholeNumber(draft.soft_threshold_pct)
+    const hard = parseWholeNumber(draft.hard_threshold_pct)
     const bad = [
       [soft, i18nT('pages.settings.webexPanel.soft_threshold_must_be_1_to_100'), 'soft'] as const,
       [hard, i18nT('pages.settings.webexPanel.hard_threshold_must_be_1_to_100'), 'hard'] as const,
-    ].find(([v]) => !Number.isInteger(v) || v < 1 || v > 100)
+    ].find(([v]) => v === null || v < 1 || v > 100)
     if (bad) {
       setThresholdErrorField(bad[2])
       setThresholdError(bad[1])
       return
     }
+    // Only narrows the type: `bad` above already refused a null.
+    if (soft === null || hard === null) return
     if (soft > hard) {
       setThresholdErrorField('soft')
       setThresholdError(i18nT('pages.settings.webexPanel.soft_threshold_must_not_exceed_hard'))

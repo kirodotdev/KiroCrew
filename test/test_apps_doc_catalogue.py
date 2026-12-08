@@ -46,6 +46,12 @@ _ROW_RE = re.compile(r"\*\*(?P<display>[^*]+)\*\* \(`(?P<slug>[a-z0-9-]+)`\)")
 #: Crew accepts no new built-in app), so only the counts it can still reach are listed;
 #: a count outside them fails loudly rather than silently passing an unspelled number.
 _COUNT_WORDS = {
+    4: "Four",
+    5: "Five",
+    6: "Six",
+    7: "Seven",
+    8: "Eight",
+    9: "Nine",
     10: "Ten",
     11: "Eleven",
     12: "Twelve",
@@ -206,7 +212,7 @@ def test_the_page_names_the_apps_that_need_the_desktop_app(doc_text: str) -> Non
     desktop = sorted(
         str(m["displayName"]) for m in _manifests().values() if _requires_desktop_app(m)
     )
-    assert desktop == ["Crew Companion"], (
+    assert desktop == [], (
         f"the set of desktop-app-only shipped apps changed to {desktop}; update the "
         "desktop-app sentence in apps.md and this expectation"
     )
@@ -255,10 +261,20 @@ def test_the_agents_bullet_names_every_app_and_its_count(doc_text: str) -> None:
 def test_resource_bullet_names_exactly_the_contributing_apps(
     doc_text: str, label: str, field: str, end: str
 ) -> None:
-    """Adding or removing an app's resource must reach the bullet that names its owners."""
-    names = re.split(end, _resource_claim(doc_text, label), maxsplit=1)[0]
-    stated = set(re.split(r", | and ", names))
+    """Adding or removing an app's resource must reach the bullet that names its owners.
+
+    When no shipped app contributes the resource, the page has no bullet for it.
+    """
+    claim = _resource_claim(doc_text, label)
     expected = {str(m["displayName"]) for m in _manifests().values() if m.get(field)}
+    if not expected:
+        assert not claim, (
+            f"No shipped app.json has a non-empty {field}: drop the {label} bullet under "
+            "'Agents, skills and MCP tools an app brings' in src/kiro_crew/docs/apps.md"
+        )
+        return
+    names = re.split(end, claim, maxsplit=1)[0]
+    stated = set(re.split(r", | and ", names))
     assert stated == expected, (
         f"Update the {label} bullet under 'Agents, skills and MCP tools an app brings' "
         f"in src/kiro_crew/docs/apps.md to name exactly the apps with non-empty {field} "

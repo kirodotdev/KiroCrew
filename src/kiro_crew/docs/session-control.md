@@ -52,11 +52,13 @@ conductor: a session that can dispatch but cannot edit a file. Always pass
 | `title` | no | Short sidebar name. Say what the session is FOR. Follows `session_rename`'s character rules (`invalid_title`), then is cut to 200 characters; a title whose first 200 characters show nothing is refused |
 | `agent` | no (but always pass it) | Agent to bind the session to. In a Bot's own chat it is not used: the session is always the Bot's own worker, on the Bot's memory and workspace with the worker's own tools plus whatever the Bot's settings add. Naming another Bot there is refused like any cross-workspace agent |
 | `agent_kind` | no | One value, `template`: run the shared template `agent` names on your own memory, even when a Bot carries the same name. Omit for name-first resolution (a Bot wins, with its own memory). A bare `kirocrew-worker` already means `template`, because that worker needs no memory of its own. Requires `agent` (`agent_kind_requires_agent` otherwise); a kind that does not resolve is refused `agent_unresolved` rather than falling back to whoever answers by default |
-| `folder` | no | Sidebar folder id or `/`-separated path to file it into, atomically with creation. Missing path segments are created (`mkdir -p`). The create is checked first, so a create that would be refused normally leaves no new empty folder behind (a race can still leave one). A folder with a project gives the new session that project; without one, the new session works in your own project |
+| `folder` | no | Sidebar folder id or `/`-separated path to file it into, atomically with creation. Missing path segments are created (`mkdir -p`). The create is checked first, so a create that would be refused normally leaves no new empty folder behind (a race can still leave one). Omitted, the session is filed in the folder your own session is filed in (the top level when yours is in none); `./x` is a path below your folder and `/` is the top level. A folder you name with a project gives the new session that project; otherwise the new session works in your own project |
 | `model` | no | Model the session starts on, pinned as if the person picked it in the model dropdown (same guard; refused with `model_rejected` when the picker would refuse it). Omitted, it is filled as below |
 | `reasoning_effort` | no | Reasoning effort the session starts at, one of the five standard levels: `low`, `medium`, `high`, `xhigh`, `max`. Any other value is refused with `effort_rejected` before anything is created. Omitted, it is filled as below |
 | `backend` | no | Harness (agent backend) the session runs on, spelled as `spawn_run`'s `backend` takes it: `kiro`, `claude`, `codex`, ... It is kept for the session's whole life (every turn, restart, reset and compaction), it outranks a Bot's own harness setting, and a `spawn_run` from that session with no `backend` (and no `crew`) starts its child on it too. One that is unknown, not allowed by policy or not installed is refused before anything is created (`unknown_backend`, `backend_not_installed`, `backend_restart_required`), listing the ones that can start. `model` must then be an id that harness serves (`model_rejected`). Not taken with `crew` (`backend_with_crew`). Omit to run on the default harness. Offered only while the feature preview `dashboard.feature_previews.session_harness` is on (Settings > Developer > Feature previews > Agent Harness for worker chats); off, it is not in the schema and one passed is refused with code session_harness_preview_off (HTTP 403) and nothing is created |
 | `skills` | no | Up to 32 skill keys whose triggers may fire in the new session; `skills.max_triggered` still caps them, and `skill_search` and `$key` still reach the whole skill scope. Only for a `kirocrew-worker` or a Bot's own worker (`skills_not_for_agent` otherwise). A key outside the session's skill scope refuses the create (`unknown_skills`), with nothing created. Omit for the usual trigger matching |
+| `include_lessons` | no | `false` keeps lessons out of the new session for its whole life. Only for a session that just reads and reports; one that edits, runs git or pushes needs them. Left out, the session keeps them. Not taken with `crew`. |
+| `include_memory` | no | `false` keeps stored memory out of the new session for its whole life; for a bot's worker that is the bot's preference and project documents and its briefing. Put any fact the session needs in `message`. Left out, the session keeps it; `agent.subagent_memory` does not apply here. Not taken with `crew`. |
 | `autocompact_pct` | no | Context-usage percent (5 to 90) at which the NEW session auto-compacts, set as its own override as if the person set "Auto-compact at" in its context meter. Only the new session gets it; the global `session.autocompact_pct` and every other session are unchanged. The tool schema refuses an out-of-range value before any request reaches the dashboard. The reply is `Error: autocompact_pct: must be <= 90.0`, or `Error: autocompact_pct: must be >= 5.0` for a value below the range. Omit to follow the agent's own default, else the global value |
 | `message` | no | The new session's first message, delivered in the same call through `session_send`'s own path: same authorization, same size limit (`message_too_long`), same `[sent by session …]` line. A message `session_send` would refuse is refused before anything is created, and so is any message from an agent that auto-approves `session_create` but not `session_send` (`message_needs_send_approval`). If the session opens but delivery fails, the reply still names the key and the delivery error, and the session is kept |
 
@@ -109,7 +111,7 @@ use `session_fork` instead.
 |---|---|---|
 | `source` | no | The session to copy from: a session key, slot key, or its exact unique title. Omit to fork **your own** session |
 | `title` | no | Short sidebar name, kept as given within `session_create`'s title rules. Omit to start from `Fork of <source title>`, which is renamed automatically after the first message a person sends the fork |
-| `folder` | no | Sidebar folder id or `/`-separated path, created if missing (`mkdir -p`), as for `session_create`. Omit to leave the child in the source's folder |
+| `folder` | no | Sidebar folder id or `/`-separated path, created if missing (`mkdir -p`). Omit to leave the child in the source's folder |
 | `at_message_index` | no | Fork point: the position of the LAST message to carry, counting the source's user and assistant messages from 0. Omit to carry the whole transcript |
 
 The same thing as the dashboard's Fork button, for an agent. The new session
@@ -385,6 +387,9 @@ Neither field alone says the combined count is exact. A short list under an
 The roster holds at most **256** rows. Two counts say what was cut:
 `roster_omitted` is how many rows the 256-row cap dropped from the combined
 list, and `history_omitted` is how many the transcript scan itself left out.
+The cap keeps your open sessions ahead of the ones that are gone, and lost or
+unknown ones ahead of closed ones, so it never drops an open session to keep a
+gone one, or a lost or unknown one to keep a closed one.
 Both are `0` when nothing was cut. A call answers `caller_changed_mid_read` when
 your own session moved workspace during the read; call again.
 Read-only: it sends nothing and changes nothing.
@@ -394,7 +399,7 @@ Read-only: it sends nothing and changes nothing.
 | Argument | Required | Meaning |
 |---|---|---|
 | `target` | yes | Session key, or its exact title |
-| `limit` | no (default 20, max 100) | Max messages to return |
+| `limit` | no (default 20, max 100) | Max messages to return; fewer when long messages would pass the reply size cap: a tail read then keeps the newest, a `since` read the oldest, and its cursor resumes at the first left out. One message too long for the cap by itself arrives cut short |
 | `since` | no | Return messages from this index onward |
 
 Read-only: it sends nothing and changes nothing about the target. This is how you
@@ -531,7 +536,9 @@ Takes one optional argument, `logins` (boolean). Advertised only while `work_led
 ### `worker_capabilities`
 
 Takes three optional arguments: `agent` and `backend` (as `session_create` takes
-them; omitted, the ones `session_create` would pick) and `query` (a server, tool
+them; pass the agent you will dispatch with, since with no `agent` the answer is
+for what `session_create` with no `agent` opens: a Bot's chat or its conducting
+worker gets the Bot's worker, any other caller its own agent) and `query` (a server, tool
 or skill name or keyword, at most 100 characters). Template additions count only on a backend that
 reads them at spawn. It answers for the worker your next `session_create` or
 `work_dispatch` would open: a Bot's own chat, and its worker that conducts, get
@@ -978,7 +985,7 @@ that turn does not take the note as background context; its transcript line stay
 | Argument | Required | Meaning |
 |---|---|---|
 | `target` | yes | The archived session: its slot key (`chat-7-...`), its `dashboard:<slot>` session key, the transcript name `list_sessions` reports, or its exact title when it is unique among archived sessions |
-| `folder` | no | Sidebar folder id or `/`-separated path to file it into once it is live (best-effort; the result's `filed` says whether it happened). Missing path segments are created (`mkdir -p`), like `session_create`'s `folder` |
+| `folder` | no | Sidebar folder id or `/`-separated path to file it into once it is live (best-effort; the result's `filed` says whether it happened). Missing path segments are created (`mkdir -p`) |
 
 The mirror of `session_close`: it pulls a history session back up into a live
 tab with its full transcript — the same thing as clicking it under Older Sessions at the
@@ -1191,7 +1198,8 @@ dashboard refuses an app agent or a Bot outright.
 ## Pinned order
 
 Pinned sessions sit at the top of their folder (or of the top level), in an
-order the person sets by dragging them. The gateway stores that order, so every
+order the person sets by dragging them. Dragging an unpinned session onto those
+rows pins it in the place it is dropped. The gateway stores that order, so every
 browser and every agent sees the same one.
 
 | Tool | Arguments | What it does |

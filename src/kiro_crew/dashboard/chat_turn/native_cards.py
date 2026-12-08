@@ -23,6 +23,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    NATIVE_CHILD_RUNNING_STATUSES,
     STOP_REASON_CANCEL_UNACKED,
     STOP_REASON_TIMEOUT,
     BackgroundCardRow,
@@ -243,7 +244,7 @@ def _native_subagent_sync(state, slot, subagents, tracker, card_output=None) -> 
     """
     if not isinstance(subagents, list):
         return
-    _running = ("working", "running", "pending", "queued", "in_progress", "")
+    _running = NATIVE_CHILD_RUNNING_STATUSES
     now = time.time()
     # Track which sids are still reported by kiro-cli this update
     _seen_sids: set[str] = set()

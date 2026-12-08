@@ -209,6 +209,177 @@ starts no other session, and retires them through the dashboard's delete, never 
 person or another app made. A Bot is the app's while its roster record names the app as
 its source, the grant is read with the owner's approval and enable on every call, and it
 is shown at install and held on an update that adds it.
+
+Level 37 adds the controls an app needs to run an unattended worker loop of its own:
+``update`` on ``ctx.chat_slots.nudges()``, which pauses one of the app's own AutoNudge
+loops, optionally marked ``app:<name>:<marker>``, and revives one only from a plain
+pause or the host's app-disable stop, on the app's own live slot, never as a fresh run;
+and ``ctx.auto_approve.holds``, which reads whether the app's worker grant is still live
+on its slot, so a grant a person took away is not minted again.
+
+Level 38 adds ``ctx.turns.pool()``, an app's bounded pool of one-session-per-task
+turns: each task gated, admitted and asked of ``capabilities.spawn`` as ``ctx.turns.run``
+is, in a work dir inside the app's own data directory, at its own model and reasoning
+effort, with a redacted tool-event callback, under one per-app bound the app may lower
+but never raise past the host's ceiling; it runs only one of the app's own agents.
+
+Level 39 adds ``permissions.hostData``, the gateway's own records an app reads or edits
+through the gateway, each an entry of a frozen table shown at install, an added one held
+for the owner, and every call checked against the live declaration, the approved set and
+the owner's enable: ``ctx.aws_profiles``, the deploy profile registry read
+(``awsProfiles.read``) and edited under the registry's own lock (``awsProfiles.edit``);
+and ``ctx.artifact_library``, the person's artifact library listed and read, read-only,
+every read through a pinned, no-follow open (``artifacts.read``).
+
+Level 40 adds ``ctx.chat_launch`` for an app that declares ``permissions.chatLaunch``:
+``prepare`` finds or makes the declared folder and checks a resume of a transcript the
+gateway recorded as the app's own pooled turn (``pool.run(..., keep_transcript=True)``,
+whose ``PooledTurn.resume`` names that record), and the page's create carries the
+checked id as ``resume``, which the create alone applies, only to a new chat it makes.
+
+Level 41 adds ``ctx.host_exports``, behind three more ``permissions.hostData`` entries:
+redacted copies of the person's data the gateway makes itself and writes into the app's
+own ``exports`` folder through a pinned, exclusive, no-follow create. ``export.snapshot``
+is the data-home snapshot, always redacted by the snapshot format's own egress pass;
+``export.sessions`` the chat sessions (and kiro-cli's session files on request), each file
+redacted; ``export.conversations`` adds kiro-cli's conversation tables, table-scoped and
+redacted, under core's own credential-read audit.
+
+Level 42 adds the dashboard SDK's ``ChatPanel`` ``hide`` prop,
+the parts of the panel's chat an app can remove (the follow-up option chips); the backend
+gains nothing at that level.
+
+Level 43 adds to ``ctx.turns.pool().run`` a tool allowlist that only narrows the app's
+own agent's tools, a step cap and a credit cap that stop the task, and the credits and
+steps on ``PooledTurn``.
+
+Level 44 adds ``permissions.unattended`` (shown at install, held on an update that adds
+it): a pooled task run ``unattended=True`` has a call approved without a prompt only when
+its tool is on the allowlist, every path it touches is inside the task's work dir and
+``POLICY ∩ PROFILE`` does not deny it, under a grant of its own, and every other call is
+refused and never asked.
+
+Level 45 adds the dashboard SDK's ``ChatPanel`` ``onStatus`` prop, which tells the app
+whether the panel's chat is opening, shown (with the ``meta.mid`` of each row it drew),
+failed or gone; the backend gains nothing at that level.
+
+Level 46 adds two backend SDK reads by reference, neither gated: ``read_prefix_nofollow``,
+the gateway's no-follow read cut at a byte count, which refuses a hardlinked file and
+judges a link by its real target as the whole-file read does; and
+``vetted_executable``, the gateway's provenance check of an executable the app found,
+which only refuses and runs nothing.
+
+Level 47 adds the same ``onStatus`` to the dashboard SDK's ``ChatEmbed``; the backend gains
+nothing at that level.
+
+Level 48 adds the backend SDK's ``stricter_sandbox_mode``, ungated: the stricter of two
+sandbox tiers under governance's own strictness order, the clamp every spawn path
+applies to a governed floor, named as the gateway names it (``auto`` as ``standard``).
+It only answers.
+
+Level 49 completes the JSON the pod CLI's read verbs print for an app that drives the
+CLI: ``pod status --json`` names the checkout the pod's env file pins, opened at its
+own name with no link followed and answered ``unreadable``, with no checkout and a
+denial row, when the file is there but cannot be read positively, and whether the checkout
+``pod up`` would boot has its venv and SPA dist built; each ``pod ls --json`` row names
+its service unit and home as ``pod status --json`` does.
+
+Level 50 adds ``permissions.slack`` (shown at install, held on an update that adds it)
+and ``ctx.slack``: an app posts and edits only its own messages, only in a channel the
+owner configured under ``slack.channels``, and replies only under a thread it started,
+each call checked against the grant and governance and audited; and the backend
+SDK's ``AppSlackRefused``, ``AppSlackUnavailable`` and ``AppSlackUnrecorded``, the
+classes it raises.
+
+Level 51 adds ``harden_bucket`` on ``ctx.aws_cli``: the gateway locks down a bucket the
+app's own ``create-bucket`` call just made, once, with steps and parameters it sets
+itself (versioning on, then the deploy engine's public access block, ownership
+controls, default encryption and the drive's tags), each step audited and the first
+that fails stopping the run and naming itself. The four bucket-hardening puts stay off
+the ``permissions.awsCli`` table.
+
+Level 52 adds the reads an app that runs its own provider CLI and its own worker slot's
+model took by private name, none gated: the backend SDK's
+``provider_executable_candidates``, where the gateway looks for ``gh``, ``glab`` or
+``az``, which only lists; and ``apply_session_bus_address``, the session-bus pin the
+gateway gives a provider CLI's environment, which sets that one variable. And four state
+fields on ``ctx.chat_slots.status``, with no content: ``model_pick_generation``, the
+count of deliberate model picks on the slot; ``model_pick_by_runtime``, whether the
+newest was the gateway's own write; ``model_withheld``, the backend's verdict on the
+slot's model; and ``retry_queued``, whether a retry of a message sent with consumption
+callbacks waits in the slot's queue.
+
+Level 53 adds ``legacy`` on ``ctx.chat_slots.read_log``: a former built-in whose
+adoption pin row names the core crew log entry types its ledger writer appended
+(``legacyLogEntryTypes``) reads back, from its own slots' units, the entries of those
+types the gateway's own writer signed, beside its ``app:<name>/`` ones, so the record it
+held before the seam is not lost. It reads only, and a pin table or row that cannot be
+read refuses the read and writes a denial row.
+
+Level 54 adds ``ctx.sealed_record``, one JSON record per app in the data home's
+``host-exec-grants/`` folder, which every sandbox seals read-only (the app backend's own
+included) and only the gateway writes: an in-process app reads and writes its own record,
+atomically and no-follow, under a size cap and with a Security Event Log row on every
+write, and a read fails closed on any state it cannot read; and the backend SDK's
+``read_sealed_record`` and ``SealedRecordUnreadable``, the read alone, for a spawned
+backend's own app.
+
+Level 55 adds five backend SDK reads by reference for an app that pulls and rebuilds a
+checkout, none gated: ``locked_console_scripts``, ``installed_package_origin`` and
+``venv_not_mapped_to``, the dependency sync's own checks of the venv it would write;
+``dep_sync_module_path``, the file the app copies and runs by path in its own sandboxed
+spawn; and ``edition_configured``, whether a stock rebuild must leave the dashboard alone.
+
+Level 56 adds ``--expect-checkout PATH`` on ``pod down``: the pod is stopped and its home
+reclaimed only when its env file pins that checkout, read fail-closed under the pod's
+lock, so the check, the stop and the reclaim are one step; any other pin, none, or one
+that cannot be read refuses with a denial row and stops nothing.
+
+Level 57 adds ``ctx.checkout_start_reservation``: an in-process start from a checkout
+held against removal leases in the gateway's own lease registry, refused while a lease
+names the checkout and refusing a new lease while it runs, reached by the grant the lease
+route already takes (the approved exact entry ``=/api/gateway/live-target/removal-lease``).
+
+Level 58 adds ``ctx.slack.link_thread``: an app links a thread it posted to a chat slot it
+owns, so a reply there reaches that slot. The link is checked as a post is, recorded as the
+app's in the sandbox-hidden post store before the binding is written, and invisible to
+both routing directions until that write lands; every turn mirrored into the thread asks
+the app's grant and governance again. It adds no backend SDK name: a refusal is
+``AppSlackRefused`` with the new codes ``not_own_slot``, ``thread_linked``,
+``channel_agent_mismatch`` and ``link_limit``.
+
+Level 59 adds the manifest's ``ownerCeilings``: an app names the data-home file that
+holds a setting only the owner may change, and the fields it holds, and the owner edits
+them on the app's page in core through the owner-only
+``/api/apps/<name>/owner-ceilings`` routes. The app reads its own file and gets no way to
+write it; core serves only a first-party app's file that is already on core's floor over
+the agent, and every save and every refusal leaves a Security Event Log row. It adds no
+backend SDK name and no context seam.
+
+Level 60 adds two backend SDK names by reference, neither gated: ``is_sensitive_write_path``,
+the write-side sensitive-path gate the agent's file-edit tool asks, answered as a bool; and
+``aws_executable``, the ``aws`` CLI the gateway's own spawns of it run, answered as an
+absolute path or ``None``. Both only answer.
+
+Level 61 adds backend SDK names, one batch, each the gateway's own class by reference:
+``AWSError``, what ``ctx.aws_cli`` raises for a failed call; and ``ArtifactNotFoundError``
+and ``ArtifactValidationError``, what ``ctx.artifact_library.read`` raises. An app catches
+them in code that runs before a hook has handed it a context. They grant nothing.
+
+Level 62 adds one backend SDK name by reference, not gated: ``copy_file_nofollow``, the
+gateway's descriptor-pinned copy of a file into a new owner-only file in a directory the
+app names, refused for a sensitive real target, a hardlinked or non-regular source, or a
+link swapped in after the check. It copies only what ``read_bytes_nofollow`` would read,
+without holding it in memory.
+
+Level 63 adds ``agent`` on ``ctx.members.create``: an app makes a Bot on one of its own
+agents. The Bot is made as every Bot is, on its own file, and then given that agent's
+abilities as the Bot editor's Add abilities gives them (its servers, skills, resources and
+directions on the Bot's file, its hooks, permissions and tool settings on the Bot's worker
+only); an agent that is not the app's own, an add the worker cannot carry exactly and an
+add that would grant anything (an approval, or a setting that lets a tool run without a
+prompt) are refused, and the Bot made for the add is not kept. It adds no backend SDK name
+and no context seam.
 """
 
-APP_SDK_LEVEL = 36
+APP_SDK_LEVEL = 63

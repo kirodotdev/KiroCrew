@@ -24,6 +24,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "src/kiro_crew/apps/builtins/aws_control/crew/scripts/crew_image_build_plan.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "crew-image-build.yml"
@@ -506,7 +508,7 @@ def test_the_paths_filter_stops_short_of_every_script() -> None:
         "scripts/check_comment_history.py",
         "scripts/build_something_else.sh",
         f"{plan_mod.CREW_SUBPATH}/scripts/build_something_else.sh",
-        f"{plan_mod.CREW_SUBPATH}/packaging/build.py",
+        "src/kiro_crew/crew_packaging/build.py",
     ):
         assert not _covered(unrelated, patterns), (
             f"crew-image-build.yml's paths filter matches {unrelated}, which this lane does "
@@ -748,6 +750,7 @@ def test_the_plan_script_is_recorded_executable() -> None:
         capture_output=True,
         encoding="utf-8",
         check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout
     assert listed.strip(), "the plan script is not tracked, so git records no mode for it"
     mode = listed.split()[0]

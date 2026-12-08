@@ -41,8 +41,12 @@ Rules (each is pinned by `test/test_ci_shard_retry.py`):
    the group's name. Report-writing options are dropped from all three
    sources, so the first session's reports stay whole. Its command line is
    built from the session's command line and ini file alone: $PYTEST_ADDOPTS
-   reaches the pass through its environment, never as arguments. It never
-   retries again.
+   reaches the pass through its environment, never as arguments. It is given
+   the session's config file, or with none its rootdir: pytest picks both
+   before it loads a plugin, so a plugin option's value given as its own token
+   counts as a test path there, and once that value names a folder the session
+   made (the CI progress folder, outside the checkout) a pass left to pick
+   again places its rootdir above the checkout. It never retries again.
 4. The job turns green only when every retried test passed, the retry pass
    exited 0 and the record was written. A test that fails again keeps the job
    red.
@@ -53,7 +57,8 @@ Rules (each is pinned by `test/test_ci_shard_retry.py`):
    a test that did not pass its retry: it failed again, the retry pass did not
    run it, or the pass did not report. The record never changes what the job
    does; a line with no ``outcome`` is a flaky pass, as every line was before
-   the field existed.
+   the field existed. The format is `scripts/ci_shard_retry_record.py`'s, which
+   the nightly test-selection ledger reads too.
 """
 
 from __future__ import annotations
@@ -70,6 +75,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
+try:  # loaded as `-p scripts.ci_shard_retry`, or imported by a test
+    from scripts import ci_shard_retry_record as record
+except ImportError:  # run as `python scripts/ci_shard_retry.py summary`: its folder is on sys.path
+    import ci_shard_retry_record as record  # type: ignore[no-redef]
 
 ENV_ON = "CI_SHARD_RETRY"
 ENV_EVENT = "CI_SHARD_RETRY_EVENT"
@@ -88,8 +98,8 @@ ENV_TARGETS = "CI_SHARD_RETRY_TARGETS"
 PLUGIN = "scripts.ci_shard_retry"
 MAX_RETRY = 5
 # The record's `outcome` for a retried test.
-PASSED_ON_RETRY = "passed"
-FAILED_AGAIN = "failed"
+PASSED_ON_RETRY = record.PASSED_ON_RETRY
+FAILED_AGAIN = record.FAILED_AGAIN
 SUMMARY_CHARS = 200
 # Bounds the retry pass; far above five tests' worth of pytest-timeout.
 RETRY_TIMEOUT_SECONDS = 1800
@@ -166,7 +176,38 @@ def changed_files(env: dict[str, str]) -> frozenset[str] | None:
         return None
     if not lines or lines[0].strip() != CHANGED_MARKER:
         return None
-    return frozenset(path for path in map(repo_path, lines[1:]) if path)
+    return frozenset(path for path in (repo_path(git_unquoted(line)) for line in lines[1:]) if path)
+
+
+# The escapes git's quote_c_style writes as one letter; any other quoted byte is
+# three octal digits.
+_C_LETTER_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+def git_unquoted(line: str) -> str:
+    """The name git lists as *line*: a C-quoted spelling decoded, any other as it is.
+
+    Even with ``core.quotePath`` off, ``git diff --name-only`` quotes a name that
+    holds a control character, a double quote or a backslash
+    (``"test/test_say\\"hi\\".py"``), and the quoted spelling names no test file.
+    """
+    name = line.strip()
+    if len(name) < 2 or not (name.startswith('"') and name.endswith('"')):
+        return line
+    body, out, at = name[1:-1], bytearray(), 0
+    while at < len(body):
+        if body[at] != "\\":
+            out += body[at].encode("utf-8", "surrogateescape")
+            at += 1
+        elif body[at + 1 : at + 2] in _C_LETTER_ESCAPES:
+            out.append(_C_LETTER_ESCAPES[body[at + 1]])
+            at += 2
+        elif re.fullmatch(r"[0-3][0-7]{2}", body[at + 1 : at + 4]):
+            out.append(int(body[at + 1 : at + 4], 8))
+            at += 4
+        else:
+            return line
+    return out.decode("utf-8", "replace")
 
 
 def _is_test_module(name: str) -> bool:
@@ -196,7 +237,7 @@ def changed_for(test_path: str, changed: frozenset[str]) -> str | None:
 def record_path(env: dict[str, str]) -> Path:
     if env.get(ENV_RECORD):
         return Path(env[ENV_RECORD])
-    return Path(env.get("RUNNER_TEMP") or tempfile.gettempdir()) / "ci-shard-retry.jsonl"
+    return Path(env.get("RUNNER_TEMP") or tempfile.gettempdir()) / record.NAME
 
 
 def failure_summary(report: Any) -> str:
@@ -265,13 +306,24 @@ def split_terminator(args: list[str]) -> tuple[list[str], list[str]]:
     return args[:at], args[at:]
 
 
-def retry_argv(args: list[str], xdist: bool, addopts: list[str] | None = None) -> list[str]:
+def retry_argv(
+    args: list[str],
+    xdist: bool,
+    addopts: list[str] | None = None,
+    rootdir: Path | None = None,
+    inifile: Path | None = None,
+) -> list[str]:
     """The session's own arguments, serial, for a pass that deselects all but the failed tests.
 
     Report-writing options are dropped from the command line and from the ini
     ``addopts`` (passed back as the last ``-o addopts=``, which wins over the
     ini file and any earlier override). What this adds goes before a ``--``
     terminator, where pytest still reads options.
+
+    The session's config file, or with none its rootdir, is added as one token
+    (rule 3 of the module docstring). With a config file the rootdir is that
+    file's folder, as the session's was, unless the session's own
+    ``--rootdir``, kept among its arguments, names another.
 
     Built from the session's command line and ini file only. $PYTEST_ADDOPTS is
     not read here: the retry pass inherits it (`retry_env`) and pytest parses
@@ -284,6 +336,10 @@ def retry_argv(args: list[str], xdist: bool, addopts: list[str] | None = None) -
     ini = drop_report_options(list(addopts or []))
     loaded = names_plugin(options) or names_plugin(ini)
     extra = ([] if loaded else ["-p", PLUGIN]) + (["-n", "0"] if xdist else [])
+    if inifile is not None:
+        extra.append(f"--config-file={inifile}")
+    elif rootdir is not None:
+        extra.append(f"--rootdir={rootdir}")
     override = ["-o", "addopts=" + shlex.join(ini)]
     return [sys.executable, "-m", "pytest", *options, *extra, *override, *positional]
 
@@ -382,19 +438,19 @@ class _Retry:
         flaky = [nodeid for nodeid in nodeids if nodeid in passed]
         env = dict(os.environ)
         path = record_path(env)
+        rows = [
+            record.row(
+                # The plain id the pass ran; the reported one when it ran none.
+                passed.get(nodeid) or ran.get(nodeid) or nodeid,
+                self.failures[nodeid],
+                nodeid in passed,
+                env.get(ENV_SHARD),
+                env.get(ENV_HEAD_SHA),
+            )
+            for nodeid in nodeids
+        ]
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as handle:
-                for nodeid in nodeids:
-                    row = {
-                        # The plain id the pass ran; the reported one when it ran none.
-                        "nodeid": passed.get(nodeid) or ran.get(nodeid) or nodeid,
-                        "first_failure": self.failures[nodeid],
-                        "outcome": PASSED_ON_RETRY if nodeid in passed else FAILED_AGAIN,
-                        "shard": env.get(ENV_SHARD) or None,
-                        "head_sha": env.get(ENV_HEAD_SHA) or None,
-                    }
-                    handle.write(json.dumps(row, sort_keys=True) + "\n")
+            record.append(path, rows)
         except OSError as exc:
             self._say(
                 session, f"::warning::shard-retry: cannot write {path} ({exc}); job stays red."
@@ -423,6 +479,8 @@ class _Retry:
             list(config.invocation_params.args),
             config.pluginmanager.hasplugin("xdist"),
             [str(arg) for arg in config.getini("addopts")],
+            config.rootpath,
+            config.inipath,
         )
         self._say(session, f"shard-retry: retrying {len(nodeids)} failed test(s) once.")
         with tempfile.TemporaryDirectory(prefix="ci-shard-retry-") as scratch:
@@ -521,22 +579,7 @@ def read_record(path: Path) -> list[dict[str, Any]]:
     A row with no ``outcome`` is a flaky pass: every row was one before the
     field existed.
     """
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return []
-    rows = []
-    for line in text.splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(row, dict) or not isinstance(row.get("nodeid"), str):
-            continue
-        row.setdefault("outcome", PASSED_ON_RETRY)
-        if row["outcome"] in (PASSED_ON_RETRY, FAILED_AGAIN):
-            rows.append(row)
-    return rows
+    return record.read(path)
 
 
 def count_outcomes(rows: list[dict[str, Any]]) -> tuple[int, int]:

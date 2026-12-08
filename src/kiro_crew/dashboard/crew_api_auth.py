@@ -13,12 +13,15 @@ app-scope check and audit as for a cookie. A new credential kind is added here.
 :func:`judge_app_credential` recognises the second kind, the access token local
 authorization issues to an app, and judges it by the matched route's row in
 :mod:`kiro_crew.dashboard.crew_api_scopes`. It admits the credential on the routes
-:data:`APP_SERVED_ROUTES` names and refuses it on every other.
+:data:`APP_SERVED_ROUTES` names and refuses it on every other. While the owner has
+paused its grant it is refused ``grant_paused`` there too, except on
+:data:`PAUSED_SERVED_ROUTES`.
 
 :data:`OWNER_ONLY_PUBLIC_ROUTES` names the Public routes (``/v1/models``,
 ``/v1/responses``, the two that read a response back and the one that cancels it,
 the two conversation routes, the two read-only approval routes,
-``/v1/crew/capabilities``, ``/v1/crew/info``) served through
+``/v1/crew/capabilities``, ``/v1/crew/info``, the Bot and artifact routes and the chat
+list) served through
 :func:`kiro_crew.dashboard.crew_api_owner.owner_route`.
 
 The frozen ``/v1/chat/completions`` is outside this module: it keeps the credentials
@@ -33,7 +36,8 @@ from typing import Final
 
 from aiohttp import web
 
-from kiro_crew.dashboard import crew_api_scopes, local_authorization
+from kiro_crew.dashboard import crew_api_chat_names, crew_api_scopes, local_authorization
+from kiro_crew.dashboard.crew_api_app_turn import LOCAL_GRANT_APP_PREFIX
 from kiro_crew.dashboard.crew_api_errors import contract_error, is_crew_api_path, request_id_for
 from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
 from kiro_crew.dashboard.origin import is_direct_local_request, is_proxied_request
@@ -48,7 +52,7 @@ _SCHEME = "bearer"
 #: ``request["app"]``, each followed by the grant id. The ``:`` keeps either from
 #: being an installed app's name, which holds no ``:``.
 APP_CREDENTIAL_USER_PREFIX = "app:"
-APP_CREDENTIAL_APP_PREFIX = "local-grant:"
+APP_CREDENTIAL_APP_PREFIX = LOCAL_GRANT_APP_PREFIX
 APP_CREDENTIAL_OPERATION = "crew_api.app_credential"
 APP_CREDENTIAL_REFUSED = crew_api_scopes.APP_REFUSED
 #: The audit word for a route whose row admits the credential and which serves no app.
@@ -97,6 +101,14 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     # Not a ``.read``: the handler opens a report through ``ArtifactStore.get``,
     # which can write to the artifact's record.
     "/v1/crew/bots/{bot_id}/reports": "crew_api.bots.reports.resolve",
+    crew_api_chat_names.PATH: "crew_api.chats.list",
+    # The path's GET lists, under its own name (crew_api_artifacts.LIST_OPERATION).
+    "/v1/crew/artifacts": "crew_api.artifacts.create",
+    # Not a ``.read``: ``ArtifactStore.get`` can write to the artifact's record.
+    "/v1/crew/artifacts/{artifact_id}": "crew_api.artifacts.resolve",
+    "/v1/crew/artifacts/{artifact_id}/versions": "crew_api.artifacts.versions.list",
+    # The path's GET lists, under its own name (crew_api_artifact_comments.LIST_OPERATION).
+    "/v1/crew/artifacts/{artifact_id}/comments": "crew_api.artifacts.comments.create",
 }
 
 #: The routes that serve an app credential, by their ``crew_api_scopes.ROUTES`` key.
@@ -106,13 +118,35 @@ OWNER_ONLY_PUBLIC_ROUTES = {
 APP_SERVED_ROUTES: Final = frozenset(
     {
         ("GET", "/v1/models"),
+        ("POST", "/v1/responses"),
+        ("GET", "/v1/responses/{response_id}"),
+        ("GET", "/v1/responses/{response_id}/input_items"),
         ("GET", "/v1/crew/grant"),
         ("GET", "/v1/crew/bots"),
         ("GET", "/v1/crew/bots/{bot_id}/goals"),
         ("GET", "/v1/crew/bots/{bot_id}/reports"),
+        ("GET", crew_api_chat_names.PATH),
         ("GET", "/v1/crew/capabilities"),
         ("GET", "/v1/crew/info"),
+        ("GET", "/v1/crew/artifacts"),
+        ("POST", "/v1/crew/artifacts"),
+        ("GET", "/v1/crew/artifacts/{artifact_id}"),
+        ("PATCH", "/v1/crew/artifacts/{artifact_id}"),
+        ("DELETE", "/v1/crew/artifacts/{artifact_id}"),
+        ("GET", "/v1/crew/artifacts/{artifact_id}/versions"),
+        ("GET", "/v1/crew/artifacts/{artifact_id}/comments"),
+        ("POST", "/v1/crew/artifacts/{artifact_id}/comments"),
     }
+)
+
+
+#: The :data:`APP_SERVED_ROUTES` a paused grant's credential still reaches: the app's
+#: own grant, so it can tell the user why it stopped. Every other route answers it
+#: ``403 grant_paused``.
+PAUSED_SERVED_ROUTES: Final = frozenset({("GET", "/v1/crew/grant")})
+GRANT_PAUSED: Final = "grant_paused"
+_GRANT_PAUSED_MESSAGE = (
+    "This grant is paused and the user has to resume it; do not retry automatically."
 )
 
 
@@ -253,7 +287,10 @@ async def judge_app_credential(
     row admits it answers :data:`ADMITTED` only when :data:`APP_SERVED_ROUTES` names the
     route, after the ``allowed`` audit row. On any other route it is
     refused ``403 owner_only`` with :data:`NO_APP_ROUTE` on the audit row, and the
-    request never reaches a handler. It is accepted only from this machine, like the
+    request never reaches a handler. A credential of a paused grant that would be let
+    in is refused ``403 grant_paused`` instead, on every route but
+    :data:`PAUSED_SERVED_ROUTES`: a new app route is covered by joining
+    :data:`APP_SERVED_ROUTES`. It is accepted only from this machine, like the
     routes that issued it: through any forwarder this returns ``None`` as well, so the
     answer is byte for byte the 401 of a credential that does not verify.
 
@@ -287,6 +324,10 @@ async def judge_app_credential(
     refusal = crew_api_scopes.refusal_for(key, found.scopes, app_owner_only_routes())
     if refusal is None and key not in APP_SERVED_ROUTES:
         refusal = crew_api_scopes.Refusal("owner_only", APP_CREDENTIAL_REFUSED, NO_APP_ROUTE)
+    # Last, so a paused grant is told grant_paused only where it would be let in, and
+    # before any handler reads the path: the answer is the same for every resource.
+    if refusal is None and found.paused and key not in PAUSED_SERVED_ROUTES:
+        refusal = crew_api_scopes.Refusal(GRANT_PAUSED, _GRANT_PAUSED_MESSAGE, GRANT_PAUSED)
     await _audit_app_credential(
         request, caller, "" if refusal is None else refusal.audit, resources
     )

@@ -30,7 +30,6 @@ from kiro_crew.messaging.spawn_approval_delivery import (
     register_channel_delivery,
     unregister_channel_delivery,
 )
-from kiro_crew.messaging.transport import InboundMessage
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -416,9 +415,6 @@ async def maybe_start_discord(orch: "GatewayOrchestrator") -> "DiscordClient | N
             enable_guild_threads=bool(allowed_threads or allowed_channels),
         )
 
-        async def _dispatch(message: InboundMessage) -> None:
-            await dispatcher.handle_message(message)
-
         transport = DiscordTransport(
             client,
             allowed_user_ids=allowed_ids,
@@ -426,7 +422,9 @@ async def maybe_start_discord(orch: "GatewayOrchestrator") -> "DiscordClient | N
             allowed_channel_ids=allowed_channels,
             auto_thread=auto_thread,
             on_thread_created=dispatcher.register_allowed_thread,
-            dispatch=_dispatch,
+            # The bound method, not a wrapper: `transport.dispatcher` finds the
+            # dispatcher through it, and the loop routes read that property.
+            dispatch=dispatcher.handle_message,
         )
         # Inbound: Gateway WS -> transport.receive (authorize + normalize)
         # -> dispatcher.handle_message (drive the turn on the shared TurnDriver).

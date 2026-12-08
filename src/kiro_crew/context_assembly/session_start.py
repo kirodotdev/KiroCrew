@@ -92,6 +92,21 @@ def _emit_context_section_timings(
         logger.debug("Context section metric emission failed", exc_info=True)
 
 
+def current_date_block() -> str:
+    """The ``[CURRENT DATE]`` line: now, in ``KiroCrewConfig.timezone``, naming that zone.
+
+    The gateway host is often UTC, which would make "today" wrong for the user.
+    ``%Z`` alone is ambiguous (``CST`` is Chicago and Shanghai), so the IANA name
+    follows it; a zone whose abbreviation is already its name (``UTC``) gets none.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    tz_name, tz = ctx.get_local_tz()
+    now = ctx.datetime.now(tz)
+    named = "" if tz_name == now.strftime("%Z") else f" ({tz_name})"
+    return f"[CURRENT DATE] {now.strftime('%A, %Y-%m-%d %H:%M %Z')}{named}\n\n"
+
+
 def build_session_context(
     self,
     session_key: str | None = None,
@@ -158,7 +173,8 @@ def build_session_context(
 
     *loads_project_memory* is the live provider's record that this session's harness
     loads the project's own memory files (``LLMProvider.loads_project_memory``); it
-    only decides whether the steering load leaves ``AGENTS.md`` out on Claude Code.
+    only decides whether the steering load and a member's essentials leave
+    ``AGENTS.md`` out on Claude Code.
 
     *context_groups* selects which switchable groups are injected (see
     ``SWITCHABLE_CONTEXT_GROUPS``). ``None`` injects all of them. An omitted
@@ -216,14 +232,13 @@ def build_session_context(
             desk_withheld=ctx._desk_withheld(execution_context, desk_member),
             provider_type=provider_type,
             dispatch_mounted=member_dispatch_mounted,
+            loads_project_memory=loads_project_memory,
         )
 
     # Minimal V1 is date/time + agent identity (~30-50k tokens less per cron
     # run). Private V2 also carries the full essential envelope.
     if minimal_context:
-        _, tz = ctx.get_local_tz()
-        now = ctx.datetime.now(tz)
-        parts.append(f"[CURRENT DATE] {now.strftime('%A, %Y-%m-%d %H:%M %Z')}\n\n")
+        parts.append(current_date_block())
         agent_label = agent or "kirocrew"
         parts.append(f"[CURRENT AGENT] {agent_label}\n")
         if session_key:
@@ -301,11 +316,8 @@ def build_session_context(
         else:
             append_required(rules)
 
-    # Date/time for ALL agents, in KiroCrewConfig.timezone: the gateway host
-    # is often UTC, which would make "today" wrong for the user.
-    _, tz = ctx.get_local_tz()
-    now = ctx.datetime.now(tz)
-    append_required(f"[CURRENT DATE] {now.strftime('%A, %Y-%m-%d %H:%M %Z')}\n\n")
+    # Date/time for ALL agents.
+    append_required(current_date_block())
 
     # Agent identity and runtime for ALL agents; without it the model may tell
     # a dashboard user to "go to the dashboard". The dispatcher's trusted

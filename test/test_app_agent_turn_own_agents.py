@@ -17,6 +17,7 @@ import asyncio
 import json
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -112,6 +113,10 @@ def denials(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     monkeypatch.setattr(agent_turn_sdk, "_own_agent_by_session", {})
     # A new conversation: no session-map entry names an owner for the key.
     monkeypatch.setattr(agent_turn_sdk, "_entry_owner", lambda _sessions, _key: None)
+    # The launch of the registered spec has its own file, test_app_agent_turn_launch.py.
+    monkeypatch.setattr(agent_turn_sdk, "_launch_plan", lambda _app, _agent, _backend: (None, ""))
+    monkeypatch.setattr(agent_turn_sdk, "_turn_backend", AsyncMock(return_value=None))
+    monkeypatch.setattr(agent_turn_sdk, "_claim_refusal", lambda _app, _provider, _copy: None)
 
     async def _admit(work: Any, **_kwargs: Any) -> Any:
         return await work
@@ -153,6 +158,45 @@ def test_an_app_naming_a_persons_bot_is_refused_before_a_session_opens(agents_di
 
     assert repr(BOT) in message
     assert manager.opened == [] and manager.released == []
+    _the_denial(denials, BOT)
+
+
+def test_a_pooled_turn_naming_a_persons_bot_is_refused_before_a_session_opens(
+    agents_dir, denials, tmp_path
+):
+    """``ctx.turns.pool`` runs through the same refusal: never a Bot, never its session."""
+    _ship(agents_dir, APP, OWN)
+    cfg = KiroCrewConfig.load()
+    cfg.agents[BOT] = KiroCrewAgentConfig(kiro_agent="kirocrew")
+    assert resolve_crew_identity(cfg, BOT, None) == BOT
+    manager = _Manager()
+    data = tmp_path / "data"
+    data.mkdir()
+    pool = AgentTurnSDK(APP, lambda: manager, lambda: None, data_dir=data).pool()
+
+    with pytest.raises(AgentTurnRefused, match="not one of this app's own agents") as caught:
+        asyncio.run(asyncio.wait_for(pool.run("a line", agent=BOT), _BOUND))
+
+    assert repr(BOT) in str(caught.value)
+    assert manager.opened == [] and manager.released == []
+    _the_denial(denials, BOT)
+    # Its own agent runs, in the template namespace like any turn.
+    assert asyncio.run(asyncio.wait_for(pool.run("a line", agent=OWN), _BOUND)).reply == "reply"
+    ((_key, agent, kwargs),) = manager.opened
+    assert (agent, kwargs["crew_agent"], kwargs["owning_app"]) == (OWN, "", APP)
+
+
+def test_a_pooled_session_recorded_as_a_bot_is_refused_and_released(agents_dir, denials, tmp_path):
+    """The recorded agent is asked again under the same rule, for a pooled turn as for ``run``."""
+    _ship(agents_dir, APP, OWN)
+    manager = _Manager(reuse_as=BOT)
+    pool = AgentTurnSDK(APP, lambda: manager, lambda: None, data_dir=tmp_path).pool()
+
+    with pytest.raises(AgentTurnRefused, match="not one of this app's own agents"):
+        asyncio.run(asyncio.wait_for(pool.run("a line", agent=OWN), _BOUND))
+
+    ((key, _agent, _kwargs),) = manager.opened
+    assert manager.released == [key]
     _the_denial(denials, BOT)
 
 

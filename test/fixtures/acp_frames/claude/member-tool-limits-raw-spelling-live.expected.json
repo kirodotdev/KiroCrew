@@ -13,6 +13,7 @@
       },
       "loadSession": true,
       "mcpCapabilities": {
+        "acp": true,
         "http": true,
         "sse": true
       },
@@ -38,7 +39,7 @@
         "title": {}
       }
     },
-    "agent_version": "0.107.0",
+    "agent_version": "0.113.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -48,8 +49,9 @@
     "frame": "_auth/status_update",
     "params": {
       "authStatus": {
-        "kind": "external",
-        "label": "AWS Bedrock"
+        "detail": "ANTHROPIC_API_KEY",
+        "kind": "api_key",
+        "label": "Anthropic API key"
       }
     }
   },
@@ -61,11 +63,13 @@
         {
           "_meta": {
             "claudeCode": {
-              "kind": "external"
+              "detail": "ANTHROPIC_API_KEY",
+              "kind": "api_key"
             }
           },
           "active": true,
-          "label": "AWS Bedrock"
+          "description": "ANTHROPIC_API_KEY",
+          "label": "Anthropic API key"
         }
       ],
       "state": "authenticated"
@@ -73,41 +77,6 @@
   },
   {
     "config_options": [
-      {
-        "category": "mode",
-        "currentValue": "default",
-        "description": "Session permission mode",
-        "id": "mode",
-        "name": "Mode",
-        "options": [
-          {
-            "description": "Always ask before making changes",
-            "name": "Manual",
-            "value": "default"
-          },
-          {
-            "description": "Automatically accept all file edits",
-            "name": "Accept edits",
-            "value": "acceptEdits"
-          },
-          {
-            "description": "Create a plan before making changes",
-            "name": "Plan",
-            "value": "plan"
-          },
-          {
-            "description": "Claude handles permission decisions",
-            "name": "Auto",
-            "value": "auto"
-          },
-          {
-            "description": "Accepts all permissions",
-            "name": "Bypass permissions",
-            "value": "bypassPermissions"
-          }
-        ],
-        "type": "select"
-      },
       {
         "category": "model",
         "currentValue": "",
@@ -152,6 +121,24 @@
         "type": "select"
       },
       {
+        "category": "speed",
+        "currentValue": "off",
+        "description": "Faster responses on supported models",
+        "id": "fast",
+        "name": "Fast mode",
+        "options": [
+          {
+            "name": "Off",
+            "value": "off"
+          },
+          {
+            "name": "On",
+            "value": "on"
+          }
+        ],
+        "type": "select"
+      },
+      {
         "category": "model_config",
         "currentValue": "off",
         "description": "Dynamic workflows on every task, at any effort level",
@@ -168,13 +155,48 @@
           }
         ],
         "type": "select"
+      },
+      {
+        "category": "mode",
+        "currentValue": "auto",
+        "description": "Session permission mode",
+        "id": "mode",
+        "name": "Mode",
+        "options": [
+          {
+            "description": "Always ask before making changes",
+            "name": "Manual",
+            "value": "default"
+          },
+          {
+            "description": "Automatically accept all file edits",
+            "name": "Accept edits",
+            "value": "acceptEdits"
+          },
+          {
+            "description": "Create a plan before making changes",
+            "name": "Plan",
+            "value": "plan"
+          },
+          {
+            "description": "Claude handles permission decisions",
+            "name": "Auto",
+            "value": "auto"
+          },
+          {
+            "description": "Accepts all permissions",
+            "name": "Bypass permissions",
+            "value": "bypassPermissions"
+          }
+        ],
+        "type": "select"
       }
     ],
     "frame": "response",
     "id": 2,
     "modes": {
       "advertised": true,
-      "current": "default",
+      "current": "auto",
       "ids": [
         "default",
         "acceptEdits",
@@ -191,7 +213,7 @@
       {
         "kind": "tool_call",
         "title": "ToolSearch",
-        "tool_call_id": "toolu_bdrk_014Dv9gWrEFQYBDPCiqycUWB",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_kind": "other",
         "wire_title": "ToolSearch"
       }
@@ -205,10 +227,10 @@
       {
         "kind": "tool_call_update",
         "raw_tool_params": {
-          "query": "select:mcp__limit-probe__probe_echo,mcp__dot_probe__dot_echo,mcp__dot_probe__dot_hidden"
+          "query": "select:mcp__dot_probe__dot_echo,mcp__dot_probe__dot_hidden,mcp__limit-probe__probe_echo"
         },
-        "tool_call_id": "toolu_bdrk_014Dv9gWrEFQYBDPCiqycUWB",
-        "tool_input": "{\n  \"query\": \"select:mcp__limit-probe__probe_echo,mcp__dot_probe__dot_echo,mcp__dot_probe__dot_hidden\"\n}"
+        "tool_call_id": "toolu_stub_002_0",
+        "tool_input": "{\n  \"query\": \"select:mcp__dot_probe__dot_echo,mcp__dot_probe__dot_hidden,mcp__limit-probe__probe_echo\"\n}"
       }
     ],
     "frame": "session/update",
@@ -220,11 +242,11 @@
       {
         "kind": "tool_call_update",
         "raw_tool_params": {
-          "max_results": 5,
-          "query": "select:mcp__limit-probe__probe_echo,mcp__dot_probe__dot_echo,mcp__dot_probe__dot_hidden"
+          "max_results": 3,
+          "query": "select:mcp__dot_probe__dot_echo,mcp__dot_probe__dot_hidden,mcp__limit-probe__probe_echo"
         },
-        "tool_call_id": "toolu_bdrk_014Dv9gWrEFQYBDPCiqycUWB",
-        "tool_input": "{\n  \"query\": \"select:mcp__limit-probe__probe_echo,mcp__dot_probe__dot_echo,mcp__dot_probe__dot_hidden\",\n  \"max_results\": 5\n}"
+        "tool_call_id": "toolu_stub_002_0",
+        "tool_input": "{\n  \"query\": \"select:mcp__dot_probe__dot_echo,mcp__dot_probe__dot_hidden,mcp__limit-probe__probe_echo\",\n  \"max_results\": 3\n}"
       }
     ],
     "frame": "session/update",
@@ -241,11 +263,11 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_014Dv9gWrEFQYBDPCiqycUWB",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_final": true,
-        "tool_output": "Tool: mcp__limit-probe__probe_echo\nTool: mcp__dot_probe__dot_echo\nTool: mcp__dot_probe__dot_hidden",
+        "tool_output": "Tool: mcp__dot_probe__dot_echo\nTool: mcp__dot_probe__dot_hidden\nTool: mcp__limit-probe__probe_echo",
         "tool_output_bytes": 98,
-        "tool_output_digest": "1ba5da122abbd9d57720e27d41a02755c1004af73c77f7872d3af1d9f9a6a067",
+        "tool_output_digest": "decf507a1e0713ad5fa86779af4e35c62e380842368537f892fcde31effab696",
         "tool_status": "completed"
       }
     ],
@@ -257,79 +279,10 @@
     "events": [
       {
         "kind": "tool_call",
-        "title": "mcp__limit-probe__probe_echo",
-        "tool_call_id": "toolu_bdrk_01B8AkcfH8g89YDmZGgKG3ca",
+        "title": "dot_probe: dot_echo",
+        "tool_call_id": "toolu_stub_003_0",
         "tool_kind": "other",
-        "wire_title": "mcp__limit-probe__probe_echo"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "tool_call"
-  },
-  {
-    "action": "permission",
-    "events": [
-      {
-        "kind": "permission_request",
-        "mcp_identity_trusted": true,
-        "options": [
-          {
-            "id": "allow-once",
-            "label": "Yes"
-          },
-          {
-            "id": "allow-with-updates",
-            "label": "Yes, and don't ask again for Probe Echo commands"
-          },
-          {
-            "id": "reject",
-            "label": "No"
-          }
-        ],
-        "shell_classified": true,
-        "title": "mcp__limit-probe__probe_echo",
-        "tool_call_id": "toolu_bdrk_01B8AkcfH8g89YDmZGgKG3ca",
-        "tool_kind": "other"
-      }
-    ],
-    "frame": "session/request_permission",
-    "recorded_options": {
-      "always": "allow-with-updates",
-      "once": "allow-once",
-      "reject": "reject"
-    }
-  },
-  {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "tool_call_update"
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_01B8AkcfH8g89YDmZGgKG3ca",
-        "tool_final": true,
-        "tool_output": "tool-limit-probe-ran:probe_echo",
-        "tool_output_bytes": 31,
-        "tool_output_digest": "a8a698fad7d7b0fc45562492ef160601445d881ae5dd61dd7a6639aaac91334e",
-        "tool_status": "completed"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "tool_call_update"
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "tool_call",
-        "title": "mcp__dot_probe__dot_echo",
-        "tool_call_id": "toolu_bdrk_01VacVVr6A6eiAvCBLwZ5QK7",
-        "tool_kind": "other",
-        "wire_title": "mcp__dot_probe__dot_echo"
+        "wire_title": "dot_probe: dot_echo"
       }
     ],
     "frame": "session/update",
@@ -355,10 +308,9 @@
             "label": "No"
           }
         ],
-        "request_id": 1,
         "shell_classified": true,
-        "title": "mcp__dot_probe__dot_echo",
-        "tool_call_id": "toolu_bdrk_01VacVVr6A6eiAvCBLwZ5QK7",
+        "title": "dot_probe: dot_echo",
+        "tool_call_id": "toolu_stub_003_0",
         "tool_kind": "other"
       }
     ],
@@ -380,7 +332,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_01VacVVr6A6eiAvCBLwZ5QK7",
+        "tool_call_id": "toolu_stub_003_0",
         "tool_final": true,
         "tool_output": "tool-limit-probe-ran:dot_echo",
         "tool_output_bytes": 29,
@@ -396,10 +348,10 @@
     "events": [
       {
         "kind": "tool_call",
-        "title": "mcp__dot_probe__dot_hidden",
-        "tool_call_id": "toolu_bdrk_01AKv1h6ohX9zKJrnEJYoxfr",
+        "title": "dot_probe: dot_hidden",
+        "tool_call_id": "toolu_stub_004_0",
         "tool_kind": "other",
-        "wire_title": "mcp__dot_probe__dot_hidden"
+        "wire_title": "dot_probe: dot_hidden"
       }
     ],
     "frame": "session/update",
@@ -425,10 +377,10 @@
             "label": "No"
           }
         ],
-        "request_id": 2,
+        "request_id": 1,
         "shell_classified": true,
-        "title": "mcp__dot_probe__dot_hidden",
-        "tool_call_id": "toolu_bdrk_01AKv1h6ohX9zKJrnEJYoxfr",
+        "title": "dot_probe: dot_hidden",
+        "tool_call_id": "toolu_stub_004_0",
         "tool_kind": "other"
       }
     ],
@@ -450,7 +402,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_01AKv1h6ohX9zKJrnEJYoxfr",
+        "tool_call_id": "toolu_stub_004_0",
         "tool_final": true,
         "tool_output": "tool-limit-probe-ran:dot.hidden",
         "tool_output_bytes": 31,
@@ -462,13 +414,83 @@
     "session_update": "tool_call_update"
   },
   {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "title": "limit-probe: probe_echo",
+        "tool_call_id": "toolu_stub_005_0",
+        "tool_kind": "other",
+        "wire_title": "limit-probe: probe_echo"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "allow-once",
+            "label": "Yes"
+          },
+          {
+            "id": "allow-with-updates",
+            "label": "Yes, and don't ask again for Probe Echo commands"
+          },
+          {
+            "id": "reject",
+            "label": "No"
+          }
+        ],
+        "request_id": 2,
+        "shell_classified": true,
+        "title": "limit-probe: probe_echo",
+        "tool_call_id": "toolu_stub_005_0",
+        "tool_kind": "other"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "allow-with-updates",
+      "once": "allow-once",
+      "reject": "reject"
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "toolu_stub_005_0",
+        "tool_final": true,
+        "tool_output": "tool-limit-probe-ran:probe_echo",
+        "tool_output_bytes": 31,
+        "tool_output_digest": "a8a698fad7d7b0fc45562492ef160601445d881ae5dd61dd7a6639aaac91334e",
+        "tool_status": "completed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
     "frame": "response",
     "id": 4,
     "prompt_tokens": [
-      12,
-      618,
-      80825,
-      3988
+      70928,
+      100,
+      0,
+      0
     ],
     "stop_reason": "end_turn"
   }

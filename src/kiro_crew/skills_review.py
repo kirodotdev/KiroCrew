@@ -24,7 +24,7 @@ from itertools import islice
 from pathlib import Path
 
 from kiro_crew import pinned_fs, skill_trust
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, rename_with_retry
 from kiro_crew.bounded_read import bounded_read, bounded_read_fd
 from kiro_crew.platform_compat import pinned_directory
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -117,15 +117,15 @@ def catalog_project_skills(self, project_dir: str | Path) -> list[dict]:
     grants it. Project rows therefore cannot use the legacy Kiro workspace
     scanner, which resolves and reads link targets before the loader can
     reject them. This path enumerates through the loader's confined walker
-    and reads each row through the descriptor-pinned no-link reader.
+    and reads each row through the descriptor-pinned no-link reader. Only the
+    project root is walked once the loader holds the global catalog, whose
+    names decide which project rows an operator-installed skill shadows.
     """
     key = skill_trust.canonical_key(project_dir)
     if key is None:
         return []
     skills: list[dict] = []
-    for name, skill_file, confined_root in self._iter_uncached(key):
-        if confined_root != key:
-            continue
+    for name, skill_file, confined_root in self._project_catalog_rows(key):
         raw = self._read_enumerated_skill_bytes(
             skill_file, confined_root, max_bytes=PROJECT_SKILL_BODY_CAP
         )
@@ -1429,7 +1429,7 @@ def approve_pending_skill_checked(self, slug: str, *, src: Path | None = None) -
     # survive the resolve.
     consumed_at = datetime.now(tz=timezone.utc).isoformat()
     try:
-        shutil.move(str(src), str(dest))
+        rename_with_retry(src, dest)
     except OSError:
         # Promotion failed after we deleted the pending bookkeeping — restore
         # .meta.json AND the redacted files so the candidate stays intact in

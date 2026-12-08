@@ -42,6 +42,9 @@ QUALIFIED = [
     "provider/org/team/model-7b",
     "hf.co/org/Model-GGUF:Q4_K_M",
     "bedrock/us.vendor.model-v1:0",
+    # Claude Code on Bedrock advertises the inference profile's ARN.
+    "arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.anthropic.claude-fable-5-2[1m]",
+    "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-3-5-sonnet-20241022-v2:0",
 ]
 UNCHANGED = [
     "deepseek-3.2",

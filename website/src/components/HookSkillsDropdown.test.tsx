@@ -34,6 +34,7 @@ describe('HookSkillsDropdown', () => {
     filter: '',
     setFilter: vi.fn(),
     onClose: vi.fn(),
+    catalogStatus: 'success' as const,
     selected: ['kirocrew-dev/prepare-pr'],
     filtered: [mockSkills[1]],
     byKey: mockByKey,
@@ -137,6 +138,36 @@ describe('HookSkillsDropdown', () => {
 
     move({ left: 40, bottom: 180 })
     rerender(<HookSkillsDropdown {...baseProps} anchorRef={ref} selected={[]} />)
+
+    expect(menu.style.top).toBe('184px')
+  })
+
+  it('repositions the menu when the skill catalog settles', () => {
+    const anchor = document.createElement('button')
+    let bottom = 132
+    vi.spyOn(anchor, 'getBoundingClientRect').mockImplementation(() => ({
+      top: bottom - 32,
+      left: 40,
+      bottom,
+      right: 140,
+      width: 100,
+      height: 32,
+      x: 40,
+      y: bottom - 32,
+      toJSON: () => ({}),
+    }))
+    document.body.appendChild(anchor)
+    const anchorRef = { current: anchor }
+    const { rerender } = renderWithProviders(
+      <HookSkillsDropdown {...baseProps} anchorRef={anchorRef} catalogStatus="pending" />,
+    )
+    const menu = screen.getByPlaceholderText(/filter/i).closest('div.fixed') as HTMLElement
+    expect(menu.style.top).toBe('136px')
+
+    bottom = 180
+    rerender(
+      <HookSkillsDropdown {...baseProps} anchorRef={anchorRef} catalogStatus="error" />,
+    )
 
     expect(menu.style.top).toBe('184px')
   })

@@ -90,6 +90,15 @@ def _turn_seams(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     _floor_monkeypatch.setattr(
         agent_turn_sdk, "_not_own_denial", lambda _app, _agent: None, raising=False
     )
+    # The launch of the registered spec (the launch copy, the claimed-session check)
+    # has its own file, ``test_app_agent_turn_launch.py``.
+    _floor_monkeypatch.setattr(
+        agent_turn_sdk, "_launch_plan", lambda _app, _agent, _backend: (None, "")
+    )
+    _floor_monkeypatch.setattr(agent_turn_sdk, "_turn_backend", AsyncMock(return_value=None))
+    _floor_monkeypatch.setattr(
+        agent_turn_sdk, "_claim_refusal", lambda _app, _provider, _copy: None
+    )
     # No key here has a session-map entry (``test_app_agent_turn_key_owner.py``).
     _floor_monkeypatch.setattr(
         agent_turn_sdk, "_entry_owner", lambda _sessions, _key: None, raising=False
@@ -251,8 +260,8 @@ class _Ownership:
         monkeypatch.setattr(agent_turn_sdk, "_is_own_agent", _own)
         _register(monkeypatch, _factory)
 
-    def turn(self) -> None:
-        asyncio.run(asyncio.wait_for(self.sdk.run(f"{APP}-n-1", "a line"), _BOUND))
+    def turn(self, agent: str = "") -> None:
+        asyncio.run(asyncio.wait_for(self.sdk.run(f"{APP}-n-1", "a line", agent=agent), _BOUND))
 
 
 @pytest.mark.parametrize("first", [True, False])
@@ -294,7 +303,8 @@ def test_a_reused_session_now_recording_another_agent_is_not_own(monkeypatch, on
     probe.turn()
     probe.manager.is_new = False
     probe.manager.agents[f"{APP}-n-1"] = "other-agent"
-    probe.turn()
+    # Asked as the agent the session now records, so it is not refused as another's.
+    probe.turn(agent="other-agent")
 
     assert probe.told == [True, False]
     assert probe.seen == ["host-default"]

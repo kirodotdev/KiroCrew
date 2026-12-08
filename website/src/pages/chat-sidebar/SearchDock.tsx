@@ -46,6 +46,8 @@ import RemoveMergedCrChips from './RemoveMergedCrChips'
 /** The unread-first toggle's note, which the toggle names as its description. One
  *  sort menu is open at a time and its content mounts only while open, so one id. */
 const UNREAD_FIRST_NOTE_ID = 'folder-order-unread-first-note'
+/** The sort rows' caption while a search ranks the list, named by each row as its description. */
+const SEARCH_SORT_CAPTION_ID = 'sidebar-search-sort-caption'
 
 /**
  * The menu's Folders section, its separator included. Opened for it (`reveal`, the board
@@ -161,10 +163,10 @@ export const FOLDER_SORT_LABEL_KEY: Record<FolderSortMode, string> = {
  *  runs-elsewhere chips, mounted only where InstanceTabBar is not: an embedded pane (the bar never
  *  polls there) and a top-level /embed/* route (that layout has no top bar).
  *  Everywhere else the bar shows the same failure, so a second notice would
- *  duplicate it. Both surfaces stay silent on exactly one denial, decided by
- *  the shared `isInstancesDisabledError`: the gateway's own `instances_disabled`
- *  403 (the feature is simply off). The route's other 403s (non-owner,
- *  Slack-origin) are real authorization failures and show on both. */
+ *  duplicate it. Both stay silent on two denials: `instances_disabled` (the feature
+ *  is off, `isInstancesDisabledError`) and `owner_only` (the list is not this
+ *  person's to read, `isPermissionRefusal`). The route's other 403s
+ *  (Slack-origin) are real authorization failures and show on both. */
 function RemoteCrewNamesError() {
   const { pathname } = useLocation()
   const topBarAbsent = isEmbeddedPane() || pathname.startsWith('/embed/')
@@ -174,7 +176,7 @@ function RemoteCrewNamesError() {
     queryFn: () => api.listInstances(),
     enabled: topBarAbsent,
   })
-  if (!topBarAbsent || !error || isInstancesDisabledError(error)) return null
+  if (!topBarAbsent || !error || isInstancesDisabledError(error) || isPermissionRefusal(error)) return null
   // Lead with what failed in product terms; the server's text follows it.
   const detail = errMessage(error)
   return (
@@ -203,7 +205,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
     hasRemoteExecutedRow, hiddenFilters, hiddenFolderCount, instanceSessions, isMobile, lane,
     laneSwitchLabel, listNarrowed, manualOrderError, modelFilterInverted, modelFilterRows, newChatError, nextLane, pinnedOrderError, prStatusRefreshError,
     recentAmountDraft, recentUnitDraft, recentWindowMs, refetchColumns, refetchFolders, remoteSessionsError,
-    renameError, seedError, seedStateLanesMutation, selectRecentPreset, setAllFiltersPaused, toggleFilterPaused,
+    renameError, searchRanked, seedError, seedStateLanesMutation, selectRecentPreset, setAllFiltersPaused, toggleFilterPaused,
     setAutoTitleError, setFilterSortOpen, setFolderActionError, setFolderOfflineNotice, setManualOrderError, setModelFilterExcluded, setNewChatError,
     setPinnedOrderError, setPrStatusRefreshError, setRecentAmountDraft, setRenameError, setSeedError, setSlotFilter, setSortKey, setStaleCollapseMs,
     setToggleSaveFailed, showAllFolders, slotFilter, sortError, sortKey, staleCollapseMs, tagFilterRows, toggleFilter,
@@ -244,19 +246,21 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
              *  Hidden entirely when only the tree is available, which is the
              *  pre-existing "no folders, nothing to flatten" case. */}
             {availableLanes.length > 1 && (
-            <button
-              type="button"
-              className={`relative w-6 h-6 rounded flex items-center justify-center cursor-pointer transition-colors border-none ${lane !== 'tree' ? 'text-accent bg-accent-subtle' : 'text-muted hover:text-text hover:bg-bg-hover bg-transparent'}`}
+            <IconButton
+              /* This row's 24px box and lane tint, with no press scale, like the funnel beside it. */
+              className={`relative w-6 h-6 p-0 flex items-center justify-center transition-colors active:scale-100 ${lane !== 'tree' ? 'text-accent bg-accent-subtle hover:text-accent hover:bg-accent-subtle' : ''}`}
               onClick={cycleLane}
-              /* Both strings describe the ACTION and are derived from `nextLane`, not
+              /* The name describes the ACTION and is derived from `nextLane`, not
                * from the lane in view: this is the feature's only entry point, so a
                * label naming the current lane tells every user -- and every screen
                * reader -- that the press goes somewhere it does not.
                *
                * With a board configured the toggle flattens INSIDE each column rather
                * than producing the single flat lane, so the copy must not promise
-               * "all chats without folders" (one combined list). */
-              title={laneSwitchLabel}
+               * "all chats without folders" (one combined list).
+               *
+               * No `title`: `IconButton` shows this name as its hint, on hover and
+               * on keyboard focus, where a native tooltip never shows. */
               aria-label={laneSwitchLabel}
               /* NOT `aria-pressed`. This cycles three positions, and a boolean would
                * announce the same "pressed" for conductor and for flat -- two different
@@ -272,8 +276,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                 * dissolve is what says "the same button changed" instead.
                 *
                 * The icon takes no pointer events, so the node under the cursor is the
-                * button that carries the `title`, never the animated span: the native
-                * tooltip then reads the same plain element the funnel beside it does. */}
+                * button that carries the hint's handlers, never the animated span. */}
               <AnimatePresence mode="wait" initial={false}>
                 <motion.span
                   key={conductorView ? 'conductor' : 'list'}
@@ -287,7 +290,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                   {conductorView ? <ListTree size={14} /> : <List size={14} />}
                 </motion.span>
               </AnimatePresence>
-            </button>
+            </IconButton>
             )}
             <DropdownMenu open={filterSortOpen !== false} onOpenChange={setFilterSortOpen}>
               <DropdownMenuTrigger asChild>
@@ -604,6 +607,18 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                     which list each one changes. The members page keeps the bare
                     key -- it has no second list. */}
                 <FilterMenuLabel>{i18nT('pages.chatSidebar.sort_sessions_by')}</FilterMenuLabel>
+                {/* While a search ranks the list the rows are in the server's order,
+                    best first, and this sort orders only the rows it did not rank. The
+                    saved sort stays checked (still the setting, a pick still saves), so
+                    the menu says what is in effect, as the stale collapse's paused hint
+                    does below. Bounded and wrapping like the other notes (the menu sizes
+                    to its widest child). Each row names it as its description while it
+                    shows: a screen reader in menu mode reads only the focused row. */}
+                {searchRanked && (
+                  <div id={SEARCH_SORT_CAPTION_ID} className="px-2 pt-0.5 pb-1.5 text-[11px] text-muted italic whitespace-normal max-w-[300px]" data-testid="sidebar-search-sort-caption">
+                    {i18nT('pages.chatSidebar.sort_search_ranked_caption')}
+                  </div>
+                )}
                 {/* A switcher over mutually exclusive sorts, so each row is a
                     `menuitemradio` reporting `aria-checked` -- a screen reader
                     says WHICH sort is in effect, which a plain item's check icon
@@ -619,7 +634,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                     re-pick of the shown-but-not-yet-saved sort. */}
                 <DropdownMenuRadioGroup value={sortKey}>
                   {SORT_OPTIONS.map(o => (
-                    <DropdownMenuRadioItem key={o.value} value={o.value} onSelect={() => setSortKey(o.value)}>
+                    <DropdownMenuRadioItem key={o.value} value={o.value} onSelect={() => setSortKey(o.value)} aria-describedby={searchRanked ? SEARCH_SORT_CAPTION_ID : undefined}>
                       <span className="flex-1">{i18nT(SORT_LABEL_KEY[o.value])}</span>
                       {sortKey === o.value && <Check size={14} className="text-accent shrink-0" aria-hidden="true" />}
                     </DropdownMenuRadioItem>

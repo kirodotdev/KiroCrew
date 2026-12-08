@@ -32,7 +32,7 @@ const TABS: [MemoryPageTab, string][] = [
   ['failures', 'memoryPage.tab_failures'], ['audit', 'memoryPage.tab_audit'], ['settings', 'memoryPage.tab_settings'],
 ]
 
-export default function MemoryPageShell({ id, label, botName, switcher, notices, embedded, initialTab = 'memories', mountAll = false, canCreate, canRecall, onCopy, copyDisabled, onCreated, onDraftChange, memories, panels }: {
+export default function MemoryPageShell({ id, label, botName, switcher, switcherLine, notices, embedded, initialTab = 'memories', mountAll = false, canCreate, canRecall, onCopy, copyDisabled, onCreated, onDraftChange, memories, panels }: {
   /** The store's id: Test recall reads it, and it keeps this store's tab underline apart from another store's as it slides. */
   id: string
   /** The store's name: the tab list's accessible name and the phone sheet's title. */
@@ -41,6 +41,8 @@ export default function MemoryPageShell({ id, label, botName, switcher, notices,
   botName?: string
   /** The store switcher, at the left of the header row. */
   switcher: ReactNode
+  /** A phone's row under the header for what the switcher has no room for. */
+  switcherLine?: ReactNode
   /** Store notices (a refused store list, a missing database), under the header row. */
   notices?: ReactNode
   /** The embedded count line, shown while vector memory is on. */
@@ -116,7 +118,10 @@ export default function MemoryPageShell({ id, label, botName, switcher, notices,
       <div className="flex min-w-0 items-center justify-between gap-1.5 sm:gap-2">
         <div className="min-w-0">{switcher}</div>
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-          {canCreate && <Btn primary className="min-h-11 sm:min-h-9" onClick={() => setCreating({ rule: '' })}><Plus className="lucide-inline" />{t('memoryPage.new_memory')}</Btn>}
+          {/* A phone shows the icon only, as other phone headers do, so the store's name keeps the row's room. */}
+          {canCreate && (phone
+            ? <Btn primary aria-label={t('memoryPage.new_memory')} title={t('memoryPage.new_memory')} className="min-h-11 min-w-11 justify-center" onClick={() => setCreating({ rule: '' })}><Plus className="lucide-inline" aria-hidden="true" /></Btn>
+            : <Btn primary className="min-h-11 sm:min-h-9" onClick={() => setCreating({ rule: '' })}><Plus className="lucide-inline" />{t('memoryPage.new_memory')}</Btn>)}
           {more && (phone
             ? <IconButton aria-label={t('memoryPage.more_actions')} aria-haspopup="dialog" className={moreButtonClass} onClick={() => setSheetOpen(true)}><MoreHorizontal className="lucide-inline" aria-hidden="true" /></IconButton>
             : <DropdownMenu>
@@ -128,6 +133,7 @@ export default function MemoryPageShell({ id, label, botName, switcher, notices,
             </DropdownMenu>)}
         </div>
       </div>
+      {switcherLine}
       {embedded}
       {notices}
     </header>

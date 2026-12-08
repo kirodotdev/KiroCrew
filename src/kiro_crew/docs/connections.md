@@ -257,10 +257,22 @@ Who runs the OAuth chain depends on the backend and one preview:
   Crew to keep (below).
 - **The gateway itself** runs it for a Connections card while the **MCP sign-in
   by Kiro Crew** preview (`dashboard.feature_previews.crew_oauth`, off by default)
-  is on and chats run on KAS: it opens the consent page, swaps the code for
-  tokens, keeps the pair in your Settings → Secrets vault, refreshes it before
-  it expires, and serves the access token to KAS chats. **Disconnect** revokes it
-  upstream and deletes the vault entry.
+  is on and chats run on a harness that reaches it through the gateway bridge (KAS,
+  Claude Code and the other bridged harnesses): it opens the consent page, swaps the
+  code for tokens, keeps the pair in your Settings → Secrets vault, refreshes it
+  before it expires, and serves the access token to those chats. **Disconnect**
+  revokes it upstream and deletes the vault entry.
+
+On a harness other than Kiro CLI and KAS, a sign-in from the Connections page or
+the MCP Servers table that Kiro Crew does not hold runs on kiro-cli, and those
+chats do not read its grant.
+Claude Code's own MCP sign-in cannot open a browser in a session Kiro Crew starts,
+so with the preview off a Claude Code chat gets an OAuth server's tools only from a
+sign-in you made in Claude Code itself. The MCP Servers row says so beside its
+sign-in control, naming the harness. Where the harness reaches the preview, the row
+also links to it, unless the bridge cannot serve that server (a legacy SSE server you
+added, or one that sends its own credential header, for example). A DCR card such as
+Atlassian carries the "Some chats can't use this kind of sign-in yet" caveat.
 
 On the Kiro CLI backend, a successful sign-in writes two
 files into kiro-cli's own cache directory, keyed by a hash of the server's URL — one holding
@@ -299,7 +311,8 @@ Enter both under **Settings → Connections**, which also shows the exact redire
 to register in the vendor console. The panel is write-only for the secret: it never
 reads one back, so a screenshot of it leaks nothing. An environment pair
 (`KIROCREW_CONNECTIONS_<SLUG>_CLIENT_ID` and `_CLIENT_SECRET`) overrides both, for
-containers and CI. The registered redirect URI is fixed and cannot be renumbered —
+containers and CI. Only the gateway reads that environment secret: agent processes
+and scheduled jobs start without it. The registered redirect URI is fixed and cannot be renumbered —
 every operator who followed the runbook registered that exact string.
 
 Do not hand-write a client secret into a server entry instead. A secret there sits in
@@ -548,7 +561,7 @@ changes, Details names the folders added and removed. A row's state is one of:
 | State | Meaning |
 |---|---|
 | **shared** | All new chats use one copy |
-| **direct** | Each chat launches its own MCP server. A row with Share on also reads **direct** while the switch at the top is off, when its env names a vault secret, or when it needs a setting each chat keeps. The server's [MCP Apps](mcp-apps.md) need Share on, whatever the switch at the top says; with Share off they show as plain text |
+| **direct** | Each chat launches its own MCP server. A row with Share on also reads **direct** while the switch at the top is off, when its env names a vault secret, or when it needs a setting each chat keeps. On kiro-cli the server's [MCP Apps](mcp-apps.md) need Share on, whatever the switch at the top says; with Share off they show as plain text. On KAS the engine renders them with Share off too |
 | **Can't share** | It has no stdio pipe, it hands out credentials, or its command cannot be approved here, such as when too many agents start it with different settings (the row names the limit and the way back) |
 | **Paused · command changed** | Its command or settings changed since you approved it, so it runs inside each chat until you press **Approve update** |
 | **Paused · not approved yet** | It was added in a config file and never approved here; **Share across chats** shares it |

@@ -251,6 +251,10 @@ export async function stubDashboardApi(page, opts = {}) {
     if (path === '/api/agent/config') return json(route, AGENT_CONFIG_FIXTURE)
     if (path === '/api/kas-bundle') return json(route, KAS_BUNDLE_STATUS_FIXTURE)
     if (path === '/api/knowledge/stats') return json(route, KNOWLEDGE_STATS_FIXTURE)
+    // An empty store's memory graph, in the shapes the server answers: a guessed `[]`
+    // reaches the graph's page reader as a list with no `nodes` and shows a raw error.
+    if (path === '/api/memory/graph/overview') return json(route, { status: 'ready', layout: '0.0', clusters: [], totals: {}, revision: '0' })
+    if (path === '/api/memory/graph/nodes') return json(route, { status: 'ready', layout: '0.0', nodes: [], cursor: null })
     // Endpoints not worth naming individually: anything object-shaped gets {},
     // everything else gets []. Guessing wrong only costs an empty panel — in
     // the cases where it does not, the endpoint belongs above this line.

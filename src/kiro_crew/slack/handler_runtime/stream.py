@@ -47,6 +47,7 @@ if TYPE_CHECKING:
         echo_prefix_len,
         edit_into_markdown,
         ends_plain_sentence,
+        format_raw_command,
         is_control_tag_tail,
         is_echo,
         is_wait_identity,
@@ -543,7 +544,7 @@ class _AnswerStream:
         """Stop the dead stream and start a fresh one. Returns new ts or None.
 
         Best-effort: MUST NOT raise. The
-        real ``SlackClient`` swallows its own API errors, but a client or
+        ``RealSlackClient`` swallows its own API errors, but a client or
         transport that does not would send the exception up into the streaming
         loop, where the typed ``except`` arms are all ``kiro_crew.acp.client``
         errors — it reaches the generic ``except Exception`` catch-all, renders
@@ -824,7 +825,7 @@ class _AnswerStream:
             return False
         if self.channel_activation == ACTIVATION_REVIEW:
             return True  # Suppress task cards in review mode
-        # Best-effort, and it MUST NOT raise. ``SlackClient.append_task`` swallows
+        # Best-effort, and it MUST NOT raise. ``RealSlackClient.append_task`` swallows
         # its own API errors and returns False, but a client that does not (or a
         # transport that raises before that guard) would send the exception up
         # into the streaming loop, where nothing catches a non-ACP error: the
@@ -991,7 +992,7 @@ class _AnswerStream:
                 )
             except Exception:
                 logger.debug("Failed to reserve thinking slot", exc_info=True)
-        # Best-effort: MUST NOT raise. The real ``SlackClient.start_stream``
+        # Best-effort: MUST NOT raise. ``RealSlackClient.start_stream``
         # swallows its own errors and returns None, but a client or transport
         # that raises instead would escape into the loop's generic catch-all
         # from the first TEXT_CHUNK or TOOL_CALL event. A raise is the same
@@ -1012,7 +1013,7 @@ class _AnswerStream:
         self.stream_started_at = stream_clock() if self.use_slack_stream else 0.0
         self.stream_messages_noted = noted if self.use_slack_stream else None
         if not self.use_slack_stream:
-            # ``SlackClient.start_stream`` swallows its own errors and returns
+            # ``RealSlackClient.start_stream`` swallows its own errors and returns
             # None, but the ``chat.update`` fallback below goes through the base
             # ``post_message``, which raises (``resp["ts"]``) on a Slack refusal.
             # A raise here escapes the streaming loop while the ACP turn is still
@@ -1227,6 +1228,8 @@ class _AnswerStream:
             self.active_task_title = event.tool_purpose or tool_name
             self.active_task_title, _ = redact_exfiltration_urls(self.active_task_title)
             self.active_task_title, _ = redact_credentials(self.active_task_title)
+            # One line, cut after redaction, or the ``⏱`` suffix falls off the card.
+            self.active_task_title = format_raw_command(self.active_task_title)
             self.active_task_has_purpose = bool(event.tool_purpose)
             _details = tool_name if tool_detail else ""
             self.active_task_has_details = bool(_details)

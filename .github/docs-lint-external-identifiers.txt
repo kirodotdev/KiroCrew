@@ -39,6 +39,9 @@ sessionPath
 sessionSubscribers
 sessionTtl
 
+# KAS engine sub-agent option the host can declare (mcp-apps.md)
+subagentSessions
+
 # kiro-cli and the Kiro agent protocol
 acp_client_name
 afterFileEdit
@@ -186,6 +189,7 @@ read_file_content
 read_slide_page
 read_slide_page_thumbnail
 redirect_uri_mismatch
+create_label
 search_events
 suggest_time
 toolUser
@@ -278,9 +282,6 @@ zero_count
 # Antigravity settings file (onboarding-import.md)
 userSettings
 
-# Prometheus Alertmanager config (ops-mission-control.md)
-webhook_config
-
 # electron-updater (build/release.md)
 DebUpdater
 RpmUpdater
@@ -324,8 +325,11 @@ checkpoint_revert
 # KAS session-level turn profiling declaration, `_meta.kiro` (metrics.md)
 automaticTurnProfiling
 
-# AWS CloudWatch API (ops-mission-control.md)
-DescribeAlarmHistory
-
 # The external Crew Tunnel app's package name (dashboard-token-auth.md)
 PdebieKiroCrewTunnelDist
+
+# A2UI web renderer, @a2ui/web_core (guides/a2ui-sample-mcp-server.md)
+MessageProcessor
+
+# Rust toolchain crate (build/desktop-app.md)
+compiler_builtins

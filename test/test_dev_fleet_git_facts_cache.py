@@ -164,6 +164,16 @@ async def test_repeat_call_with_unchanged_key_spawns_no_git(spawns, repo, which)
 
 
 @pytest.mark.asyncio
+async def test_a_local_branch_named_origin_main_does_not_move_the_base(spawns, repo):
+    # git reads a short `origin/main` as this local branch, one commit past the base.
+    _sh(repo.main, "branch", "origin/main", "feat")
+
+    assert await repository._own_commits_count(str(repo.feat)) == 1
+    assert await repository._git_ahead(str(repo.feat)) == 1
+    assert (await repository._git_info(str(repo.even)))["behind"] == 0
+
+
+@pytest.mark.asyncio
 async def test_new_commit_on_head_invalidates(spawns, repo):
     info, _ = await git_facts._git_facts(str(repo.feat))
     assert await git_facts._git_ahead_cached(str(repo.feat)) == 1
@@ -450,6 +460,28 @@ async def test_retain_drops_vanished_worktrees(spawns, repo):
     git_facts._git_facts_retain({str(repo.main)})
 
     assert set(git_facts._GIT_FACTS_CACHE) == {str(repo.main)}
+
+
+@pytest.mark.asyncio
+async def test_a_locked_worktree_whose_checkout_is_gone_is_not_discovered(spawns, repo):
+    """git never flags a LOCKED record prunable, so discovery checks its checkout.
+
+    A worktree under another session's scratch is locked and masked from this
+    backend. Listed, it is a row whose every git read fails, on every refresh.
+    """
+    _sh(repo.main, "worktree", "lock", str(repo.even))
+    shutil.rmtree(repo.even)
+    assert "prunable" not in _sh(repo.main, "worktree", "list", "--porcelain")
+
+    found = await repository._discover_worktrees()
+    infos = [await git_facts._git_facts(w["path"]) for w in found]
+
+    assert [Path(w["path"]).name for w in found] == ["main", "feat"]
+    assert all(key is not None for _, key in infos)
+    spawns.clear()
+    for w in found:
+        await git_facts._git_facts(w["path"])
+    assert [c for c in spawns if c[3] != "worktree"] == []
 
 
 @pytest.mark.asyncio

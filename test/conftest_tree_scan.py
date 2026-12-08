@@ -66,11 +66,25 @@ def _test_helpers_reached(modules: Iterable[ModuleType]) -> dict[str, ModuleType
     return reached
 
 
+#: ``(module, memo)`` pairs a group's end leaves filled. Each holds no file text and no
+#: parsed tree, and gives every group the same answer, so emptying it would only make the
+#: next group pay for it again.
+#:
+#: ``source_corpus._repo_files_under`` is the checkout's file list behind
+#: ``source_corpus.repo_files``: about 28k paths and 36 MiB, which every group that reads
+#: the tree holds while it runs anyway. The ``git ls-files`` behind it takes 1.2-1.5 s on
+#: a fast host and a facade patch scan 2.5-4 s after it, so emptying it at each group's
+#: end would add a third to every such scan. It is keyed on the checkout root, so a test
+#: that points ``repo_root`` at a temporary checkout is never handed this list.
+KEPT_ACROSS_GROUPS = frozenset({("source_corpus", "_repo_files_under")})
+
+
 def _clear_own_memos(module: ModuleType) -> None:
-    for value in list(vars(module).values()):
+    for name, value in list(vars(module).items()):
         if (
             isinstance(value, functools._lru_cache_wrapper)
             and getattr(value, "__module__", None) == module.__name__
+            and (module.__name__, name) not in KEPT_ACROSS_GROUPS
         ):
             value.cache_clear()
 
@@ -87,7 +101,8 @@ def release_tree_scan_memos(item: pytest.Item, nextitem: pytest.Item | None) -> 
     ``test_facade_shared_checks.py`` params that reuse another module's memo, so the memo
     is released when the next item is in a different group, never in the middle.
     Only caches defined in the group's own modules and in the helpers they reach are
-    cleared; a cache in ``src`` or a third-party module is left alone.
+    cleared, less the memos :data:`KEPT_ACROSS_GROUPS` names; a cache in ``src`` or a
+    third-party module is left alone.
     """
     if not in_tree_scan_group(item):
         return

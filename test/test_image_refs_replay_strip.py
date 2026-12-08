@@ -722,7 +722,7 @@ class TestBarePathPassKeepsProse:
         blocks = build_prompt_blocks(f"look at {p} please", allow_image=True)
 
         assert [b["type"] for b in blocks] == ["text", "image"]
-        assert blocks[0]["text"] == f"look at [image: {p.name}] please"
+        assert blocks[0]["text"] == f"look at [image: {p.name}] {p} please"
 
     def test_the_channel_writer_mints_the_name_the_scrubber_vouches_for(
         self, tmp_path, monkeypatch
@@ -865,7 +865,7 @@ class TestReplayedHistoryCarriesNoImage:
 
         assert [b["type"] for b in blocks] == ["text", "image"]
         assert base64.b64decode(blocks[1]["data"]) == _PNG
-        assert blocks[0]["text"] == f"look at [image: {p.name}] please"
+        assert blocks[0]["text"] == f"look at [image: {p.name}] {p} please"
 
 
 class TestImportSafety:

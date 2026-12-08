@@ -14,7 +14,7 @@ import { configureStore } from '@reduxjs/toolkit'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import chatReducer, { appendMessage } from '../store/chatSlice'
-import dashboardReducer, { updateSlot } from '../store/dashboardSlice'
+import dashboardReducer, { sseStatus, updateSlot } from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 import { ThemeProvider } from '../hooks/useTheme'
 import { store as appStore, type RootState } from '../store'
@@ -39,6 +39,8 @@ const dashboardConfig = vi.hoisted(() => vi.fn().mockResolvedValue({}))
 // The worker list read; by default it fails, which the breadcrumb says with a notice.
 const crewWorkers = vi.hoisted(() => vi.fn((): Promise<unknown> => Promise.reject(new Error('no worker list'))))
 const sendChat = vi.hoisted(() => vi.fn(async () => ({ ok: true, json: async () => ({ ok: true }) })))
+// The native (macOS) screenshot; a test keeps it pending to model `screencapture -i`.
+const screenshot = vi.hoisted(() => vi.fn())
 vi.mock('../api/client', () => ({
   api: {
     createChatSlot,
@@ -47,6 +49,7 @@ vi.mock('../api/client', () => ({
     dashboardConfig,
     crewWorkers,
     sendChat,
+    screenshot,
     chatSlots: vi.fn().mockResolvedValue([]),
     chatSlotDetail: vi.fn(() => detail.hold
       ? new Promise(() => {})
@@ -86,9 +89,9 @@ vi.mock('../components/MarkdownPanel', () => ({ default: () => null }))
 vi.mock('../pages/chat/ActivityViewer', () => ({ default: () => null }))
 vi.mock('../components/DetailPanel', () => ({ default: () => null }))
 vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ({ subscribeLogs: () => {} }), emitSlotFocused: () => {}, endSplitPaneFocus: () => {} }))
-// The test DOM has no layout, so the side panel's on-screen check reads every open
-// panel as zero-size and closes it mid-test; its own spec covers it.
-vi.mock('../hooks/useSidePanelHealth', () => ({ useSidePanelHealth: vi.fn() }))
+// A test gives one memory switch a sentinel timeout, to fire it by hand.
+const switchTimeout = vi.hoisted(() => vi.fn(() => 15_000))
+vi.mock('../utils/memorySwitchTimeout', () => ({ memorySwitchTimeoutMs: switchTimeout }))
 
 Object.defineProperty(window, 'matchMedia', {
   writable: true,
@@ -96,6 +99,7 @@ Object.defineProperty(window, 'matchMedia', {
 })
 
 import ChatPage from '../pages/ChatPage'
+import { api } from '../api/client'
 import { setCrewModeCatalog } from '../lib/crewMode'
 import { openCrewSession } from '../pages/chat/command-center/CrewWorkerList'
 import { __resetPanelTabs, panelStripOf } from '../hooks/usePanelTabs'
@@ -107,6 +111,7 @@ import { __resetPanelTabs, panelStripOf } from '../hooks/usePanelTabs'
 import '../surfaces/builtins'
 import { turnOffCrewModeAsLts } from './crewModeOff'
 import { pressMouse } from './mousePress'
+import { isComposerSendHeld, takeComposerArrivals } from '../utils/composerSendHolds'
 
 type Slot = {
   messages: Msg[]; mode?: string; agent?: string; agentKind?: string; origin?: string; memoryMode?: string; slotKeys?: string[]
@@ -348,6 +353,127 @@ describe('Conductor mode on ChatPage', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
       await waitFor(() => expect(store.getState().chat.activityOpen).toBe(true))
     } finally {
+      dashboardConfig.mockResolvedValue({})
+    }
+  })
+
+  it('in Split View, the pane holding this new chat switches its memory mode in place, and the main chat follows it with its draft', async () => {
+    dashboardConfig.mockResolvedValue({ session_grid: true })
+    createChatSlot.mockClear()
+    createChatSlot.mockResolvedValueOnce({ key: 'slot-b', messages: 0, running: false, memory_mode: 'temporary' })
+    deleteChatSlot.mockClear()
+    try {
+      const store = await renderWith({ messages: [] })
+      // The main chat's own draft, kept apart from the pane's (empty) one while the split is open.
+      fireEvent.change(within(screen.getByTestId('composer-dock')).getByRole('textbox'), { target: { value: 'plan the release' } })
+      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      const row = await screen.findByTestId('chat-pane-chip-row')
+      fireEvent.click(within(row).getByTestId('memory-mode-chip'))
+      fireEvent.click(screen.getByText('Temporary').closest('button')!)
+      // Past the lazy import of the switch module, the create and the switch.
+      await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-a', undefined), { timeout: 5000 })
+      expect(createChatSlot.mock.calls[0][4]).toBe('temporary')
+      expect(store.getState().chat.activeSlot).toBe('slot-b')
+      // The pane now shows the replacement, whose chip offers the way back.
+      await waitFor(() => expect(within(screen.getByTestId('chat-pane-chip-row')).getByTestId('memory-mode-chip')).toHaveTextContent('Temporary — switch to persistent mode'))
+      expect(screen.getByRole('button', { name: 'Close cell' })).toBeInTheDocument()
+      // Back in the single chat, the draft typed there before the split is on the replacement.
+      fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
+      await waitFor(() => expect(within(screen.getByTestId('composer-dock')).getByRole('textbox')).toHaveValue('plan the release'))
+    } finally {
+      dashboardConfig.mockResolvedValue({})
+    }
+  })
+
+  it('in Split View, a native screenshot still running when the pane switches its memory mode lands in the replacement', async () => {
+    dashboardConfig.mockResolvedValue({ session_grid: true })
+    createChatSlot.mockClear()
+    createChatSlot.mockResolvedValueOnce({ key: 'slot-b', messages: 0, running: false, memory_mode: 'temporary' })
+    deleteChatSlot.mockClear()
+    let finishShot: (result: { path: string }) => void = () => {}
+    screenshot.mockImplementationOnce(() => new Promise(resolve => { finishShot = resolve }))
+    try {
+      const store = await renderWith({ messages: [] })
+      // macOS, where the attach menu offers the native `screencapture -i`.
+      await act(async () => { store.dispatch(sseStatus({ platform: 'darwin' } as never)) })
+      await act(async () => { fireEvent.click(within(screen.getByTestId('composer-dock')).getByTitle('Add files & options')) })
+      await act(async () => { fireEvent.click(screen.getByText('Screenshot')) })
+      await waitFor(() => expect(screenshot).toHaveBeenCalled())
+      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      const row = await screen.findByTestId('chat-pane-chip-row')
+      fireEvent.click(within(row).getByTestId('memory-mode-chip'))
+      fireEvent.click(screen.getByText('Temporary').closest('button')!)
+      await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-a', undefined), { timeout: 5000 })
+      await waitFor(() => expect(within(screen.getByTestId('chat-pane-chip-row')).getByTestId('memory-mode-chip')).toHaveTextContent('Temporary — switch to persistent mode'))
+      // The capture finishes after its session was replaced and deleted.
+      await act(async () => { finishShot({ path: '/shots/pane-switch.png' }) })
+      expect(await screen.findByRole('group', { name: '/shots/pane-switch.png' })).toBeInTheDocument()
+      expect(takeComposerArrivals('slot-a')).toEqual([])
+      expect(isComposerSendHeld('slot-a')).toBe(false)
+    } finally {
+      dashboardConfig.mockResolvedValue({})
+    }
+  })
+
+  it("in Split View, a pane's timed-out memory switch settling after its retry handed over leaves a running native screenshot to the retry's replacement", async () => {
+    dashboardConfig.mockResolvedValue({ session_grid: true })
+    createChatSlot.mockClear()
+    createChatSlot
+      .mockResolvedValueOnce({ key: 'slot-b', messages: 0, running: false, memory_mode: 'temporary' })
+      .mockResolvedValueOnce({ key: 'slot-c', messages: 0, running: false, memory_mode: 'temporary' })
+    deleteChatSlot.mockClear()
+    let finishShot: (result: { path: string }) => void = () => {}
+    screenshot.mockImplementationOnce(() => new Promise(resolve => { finishShot = resolve }))
+    // The first switch's timeout is captured and fired by hand once its switch is in flight.
+    const TIMEOUT_SENTINEL = 987_654
+    switchTimeout.mockReturnValueOnce(TIMEOUT_SENTINEL)
+    const realSetTimeout = window.setTimeout
+    let fireTimeout: () => void = () => {}
+    const timerSpy = vi.spyOn(window, 'setTimeout').mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) => {
+      if (ms === TIMEOUT_SENTINEL) { fireTimeout = fn; return 0 }
+      return realSetTimeout(fn, ms, ...rest)
+    }) as typeof window.setTimeout)
+    // The first switch's read of its replacement is held until the retry has handed over.
+    const detailRead = vi.mocked(api.chatSlotDetail)
+    const readDetail = detailRead.getMockImplementation()!
+    let releaseSwitch: () => void = () => {}
+    const switchHeld = new Promise<void>(resolve => { releaseSwitch = resolve })
+    detailRead.mockImplementation((key, ...rest) => key === 'slot-b' ? switchHeld.then(() => readDetail(key, ...rest)) : readDetail(key, ...rest))
+    let getState: { mockRestore: () => void } | undefined
+    try {
+      const store = await renderWith({ messages: [] })
+      // The pane's switch reads the app store, as on the page: this test's store, so it sees slot-a active.
+      getState = vi.spyOn(appStore, 'getState').mockImplementation(store.getState)
+      await act(async () => { store.dispatch(sseStatus({ platform: 'darwin' } as never)) })
+      await act(async () => { fireEvent.click(within(screen.getByTestId('composer-dock')).getByTitle('Add files & options')) })
+      await act(async () => { fireEvent.click(screen.getByText('Screenshot')) })
+      await waitFor(() => expect(screenshot).toHaveBeenCalled())
+      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      const paneChip = () => within(screen.getByTestId('chat-pane-chip-row')).getByTestId('memory-mode-chip')
+      fireEvent.click(within(await screen.findByTestId('chat-pane-chip-row')).getByTestId('memory-mode-chip'))
+      fireEvent.click(within(screen.getByTestId('memory-mode-popover')).getByText('Temporary').closest('button')!)
+      // The main chat moves to slot-b at once; the pane still shows slot-a.
+      await waitFor(() => expect(store.getState().chat.activeSlot).toBe('slot-b'), { timeout: 5000 })
+      await act(async () => { fireTimeout() })
+      await waitFor(() => expect(screen.getByTestId('chat-pane-switch-error')).toHaveTextContent('taking too long'))
+      // Unlocked, the pane switches again, and this time hands over: slot-a is closed.
+      await waitFor(() => expect(paneChip()).not.toBeDisabled())
+      fireEvent.click(paneChip())
+      fireEvent.click(within(screen.getByTestId('memory-mode-popover')).getByText('Temporary').closest('button')!)
+      await waitFor(() => expect(deleteChatSlot).toHaveBeenCalledWith('slot-a', undefined), { timeout: 5000 })
+      await waitFor(() => expect(paneChip()).toHaveTextContent('Temporary — switch to persistent mode'))
+      // Only now does the first switch settle.
+      await act(async () => { releaseSwitch() })
+      await waitFor(() => expect(store.getState().chat.slotSwitchRequestId).toBeNull())
+      await act(async () => { finishShot({ path: '/shots/pane-retry.png' }) })
+      expect(await screen.findByRole('group', { name: '/shots/pane-retry.png' })).toBeInTheDocument()
+      expect(takeComposerArrivals('slot-a')).toEqual([])
+      expect(isComposerSendHeld('slot-a')).toBe(false)
+    } finally {
+      detailRead.mockImplementation(readDetail)
+      timerSpy.mockRestore()
+      getState?.mockRestore()
+      switchTimeout.mockReset().mockReturnValue(15_000)
       dashboardConfig.mockResolvedValue({})
     }
   })
@@ -676,7 +802,9 @@ describe('Conductor mode on ChatPage', () => {
     await renderWith({ messages: [{ role: 'user', content: 'hello' }] })
     const sw = screen.getByTestId('crew-mode-switch')
     expect(sw).toHaveAttribute('aria-pressed', 'false')
-    expect(sw).toHaveTextContent('Conductor mode')
+    // The bolt alone: the name is on the button, not in it.
+    expect(sw).toHaveAccessibleName('Conductor mode')
+    expect(sw.textContent).toBe('')
     const perm = screen.getByRole('button', { name: /^Approval mode:/ })
     expect(perm.nextElementSibling ?? perm.parentElement?.nextElementSibling).toBe(sw)
   })

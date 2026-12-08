@@ -7,8 +7,8 @@ child, ``_inprocess`` in this process), the fixture git environment and ``_git``
 the ``repo_pair`` fixture and its session template (built once per worker and
 shared by every module that binds it), the commit builders
 (``_commit_tree``, ``_feature``, ``_land_on_main``, ``_bless``), the squash message
-helpers, the ``Popen`` spy and the hook installers. ``_no_inherited_git_c`` is
-autouse, so every test module binds it.
+helpers, the ``Popen`` spy, the hook installers and ``WindowsSys``.
+``_no_inherited_git_c`` is autouse, so every test module binds it.
 """
 
 from __future__ import annotations
@@ -362,6 +362,20 @@ def _install_hooks(clone_dir: str, tmp_path: Path, **bodies: str) -> Path:
         hook.chmod(0o755)
     _git(clone_dir, "config", "core.hooksPath", str(hooks))
     return hooks
+
+
+class WindowsSys:
+    """``sys`` as a run's copy of the script sees it on Windows: only ``platform`` differs.
+
+    Set as that copy's ``sys`` (an ``overrides`` entry), so the guard's own platform
+    checks take their Windows branch while every other ``sys`` name, and this process,
+    stays as it is.
+    """
+
+    platform = "win32"
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(sys, name)
 
 
 def _run_from(cwd: str, args: list[str]) -> tuple[int, str, str]:

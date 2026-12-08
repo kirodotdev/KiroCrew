@@ -14,9 +14,10 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
+from crew_pause_store import isolate_pause_store
 
 import kiro_crew.dashboard.chat_handlers as ch
-from kiro_crew import members
+from kiro_crew import crew_pause, members
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.handlers import members as m
 from kiro_crew.dashboard.responsive_chat import QUEUED_ROW_META_KEY
@@ -231,6 +232,51 @@ class TestOrder:
         assert status == 200
         assert state._slots == before
         assert state._slots[member_slot_key(SLUG)] is slot
+
+    @pytest.mark.asyncio
+    async def test_a_paused_bots_own_stopped_turn_goes_with_the_clear(
+        self, tmp_path, monkeypatch, fast_waits
+    ):
+        """Resume continues what ``stopped`` names: the Bot's own turn belonged to
+        the dropped conversation, so it leaves; the Bot stays paused for its worker."""
+        isolate_pause_store(monkeypatch, tmp_path / "work-ledger" / "crew-pause.json")
+        state = _make_state(tmp_path)
+        slot = _bound_slot(state)
+        crew_pause.pause(slot.key, ["worker-1"], [slot.key, "worker-1"])
+        _record_discard(state, [])
+        status, body = await _press(state)
+        assert (status, body["outcome"]) == (200, "cleared")
+        assert crew_pause.record(slot.key)["stopped"] == ["worker-1"]
+        assert crew_pause.root_paused(slot.key)
+
+    @pytest.mark.asyncio
+    async def test_a_paused_bots_stopped_turn_stays_owed_while_nothing_is_cleared(
+        self, tmp_path, monkeypatch, fast_waits
+    ):
+        """The drop is saved before the clear: a pause file that refuses it clears
+        nothing, and a clear that stays queued puts the Bot's own turn back."""
+        isolate_pause_store(monkeypatch, tmp_path / "work-ledger" / "crew-pause.json")
+        state = _make_state(tmp_path)
+        slot = _bound_slot(state)
+        crew_pause.pause(slot.key, ["worker-1"], [slot.key, "worker-1"])
+        owed = sorted([slot.key, "worker-1"])
+        order: list[str] = []
+        _record_discard(state, order)
+
+        def _fail(*_a, **_k):
+            raise OSError("disk full")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(crew_pause, "atomic_write", _fail)
+            status, body = await _press(state)
+        assert (status, body.get("code")) == (500, "pause_file_unsaved")
+        assert order == []
+        assert crew_pause.record(slot.key)["stopped"] == owed
+
+        state.sessions.discard_conversation = AsyncMock(return_value=False)
+        status, body = await _press(state)
+        assert (status, body["outcome"]) == (200, "queued")
+        assert crew_pause.record(slot.key)["stopped"] == owed
 
 
 def _held_entry(slot, queue_id: str, content: str, *, written: bool) -> None:

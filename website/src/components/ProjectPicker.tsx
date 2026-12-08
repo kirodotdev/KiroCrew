@@ -200,7 +200,9 @@ interface Props {
   errorHandoff?: boolean
   /**
    * The caller's current selection: the directory the Browse pane opens in.
-   * Empty or absent opens at `$HOME`, the backend's default listing. Read once
+   * Empty, blank or absent opens at `$HOME`, the backend's default listing.
+   * Otherwise it is listed as given, since a folder name can end in a space.
+   * Read once
    * per open, so editing the caller's field while the picker is up does not
    * move the listing under the user.
    */
@@ -522,8 +524,8 @@ export default function ProjectPicker({ open, onOpenChange, anchorRef, anchorRec
       if (holdTab.current) return
       setTab(favorites?.length ? 'favorites' : recent?.length ? 'recent' : 'browse')
     }
-    const start = startPathRef.current.trim()
-    if (start) browse(start, false, true)
+    const start = startPathRef.current
+    if (start.trim()) browse(start, false, true)
     else browse()
     api.recentProjects().then(d => {
       if (ticket !== recentSeq.current) return
@@ -650,8 +652,8 @@ export default function ProjectPicker({ open, onOpenChange, anchorRef, anchorRec
     // Alt+Enter on a row never reaches the root detector. Above the early return: the
     // keypress is the engagement whatever the write then does.
     engage()
-    const clean = stripTrailingSeparator(path.trim())
-    if (!clean || favoriteBusy) return
+    const clean = stripTrailingSeparator(path)
+    if (!clean.trim() || favoriteBusy) return
     setFavoriteBusy(clean)
     setFavoriteWriteError(null)
     const write = favoriteSet.has(clean) ? api.removeFavoriteProject(clean) : api.addFavoriteProject(clean)

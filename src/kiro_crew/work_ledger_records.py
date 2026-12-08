@@ -128,6 +128,7 @@ EVENT_KINDS: frozenset[str] = frozenset(
         "retire",
         "destroy",
         "ask",
+        "release",
     }
 )
 
@@ -403,7 +404,7 @@ class WorkItem:
     """One dispatched work item. Two writers, one per-item lock, disjoint fields.
 
     Conductor-owned: ``title``, ``acceptance``, ``state``, ``verdict``, ``decision``,
-    ``worker_session_key``, ``round``, ``fails``, ``ask``.
+    ``worker_session_key``, ``round``, ``fails``, ``pending_wake_at``, ``ask``.
     Worker-owned: ``status``, ``reason``, ``wake_at``, ``summary``, ``artifacts``,
     ``pr``, ``discussion``, ``last_report_at``, ``received_at``.
     Server-owned: ``item_id``, ``created_at``, ``closed_at``, ``decided_at``,
@@ -463,6 +464,10 @@ class WorkItem:
     #: first ``pending`` verdict stamps it; any other verdict, or a new bar from
     #: ``accept``, clears it. See :func:`is_pending_overdue`.
     pending_since: str | None = None
+    #: When a ``pending`` verdict asked the patrol to wake the conductor for a recheck,
+    #: or ``None``. Every verdict replaces it and ``accept`` clears it; see
+    #: :func:`is_recheck_due`. Serialized only when set, like ``wake_at``.
+    pending_wake_at: str | None = None
     #: What the item needs from the person, as the conductor wrote it when it relayed
     #: the question (:func:`~kiro_crew.work_vocab.coerce_ask`), or ``None``. ``decide``
     #: and ``close`` clear it. Serialized only when set, so an item that never asked
@@ -488,6 +493,8 @@ class WorkItem:
             out["worker_instance_id"] = self.worker_instance_id
         if self.wake_at:
             out["wake_at"] = self.wake_at
+        if self.pending_wake_at:
+            out["pending_wake_at"] = self.pending_wake_at
         if self.received_at:
             out["received_at"] = self.received_at
         if self.retired_bindings:
@@ -562,6 +569,7 @@ class WorkItem:
             closed_at=_as_opt_str(raw.get("closed_at")),
             decided_at=_as_opt_str(raw.get("decided_at")),
             pending_since=_as_opt_str(raw.get("pending_since")),
+            pending_wake_at=_as_opt_str(raw.get("pending_wake_at")) or None,
             ask=coerce_ask(raw.get("ask")),
             discussion=coerce_discussion(raw.get("discussion")),
             recorded_at=_as_str(raw.get("recorded_at")),

@@ -127,6 +127,12 @@ describe('useCrewAvatarState — the face', () => {
     expect(stateText()).toBe('idle')
   })
 
+  it('a member whose turn waits in fair admission is not drawn working', () => {
+    const store = makeStore([slot({ running: true, admission_queued: true } as Partial<ChatSlot>)])
+    render(<Provider store={store}><Switcher slotKey={SLOT} /></Provider>)
+    expect(stateText()).toBe('idle')
+  })
+
   it('working outranks a flash still on screen', () => {
     const { rerender } = mount(true)
     act(() => { rerender(false) })

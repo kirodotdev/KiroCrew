@@ -314,7 +314,8 @@ jobs:
       # shadow the path, and the tree is never modified by the fetch.
       #
       # The diff comes from .github/scripts/review_diff.py, which omits the body
-      # of a whole-file deletion off the security-relevant paths. It runs from
+      # of a whole-file deletion off the security-relevant paths and of a locale
+      # catalog hunk that removes lines and adds none. It runs from
       # its BASE commit blob, never from this checkout: the checkout is the
       # change under review, which must not supply the program that decides
       # which of its own lines the reviewer reads. A base tree without it is the

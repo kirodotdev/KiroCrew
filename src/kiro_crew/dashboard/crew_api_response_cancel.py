@@ -35,18 +35,22 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import logging
 from typing import Any, Final
 
 from aiohttp import web
 
 from kiro_crew.dashboard.chat_handlers import stop_slot_turn
+from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.crew_api_approvals import stop_turn_refusing_its_approvals
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_reads import _find, _missing, _unreadable, _Unreadable
-from kiro_crew.dashboard.crew_api_response_records import STORE_KEY, ResponseStore
+from kiro_crew.dashboard.crew_api_response_records import STORE_KEY, ResponseStore, belongs_to
 from kiro_crew.dashboard.turn_dispatch import native_cancel_ack_timeout_secs
+
+logger = logging.getLogger(__name__)
 
 CANCEL_PATH: Final = "/v1/responses/{response_id}/cancel"
 
@@ -63,7 +67,9 @@ async def _cancel(request: web.Request) -> web.Response:
         return denied
     store: ResponseStore = request.app[STORE_KEY]
     running = store.live.get(request.match_info["response_id"])
-    if running is not None:
+    # A grant's turn is absent to this route, as it is to the read below: it is
+    # stopped by pausing or revoking its grant, or from the owner's dashboard.
+    if running is not None and belongs_to(running, None):
         state = request.app["state"]
         slot = running["slot"]
         stream = running["stream"]
@@ -85,6 +91,72 @@ async def _cancel(request: web.Request) -> web.Response:
     if built is None:
         return _missing(request)
     return web.json_response(built)
+
+
+async def stop_turns_of_grant(request: web.Request, grant_id: str) -> int:
+    """Stop every running turn whose session belongs to local grant *grant_id*.
+
+    Each is stopped as :func:`_cancel` stops one, so a tool approval it waits on is
+    refused in the step that starts the stop and cannot be allowed afterwards. A
+    stop that raises is logged and the next turn is stopped all the same. The wait
+    for all of them to be kept is one cancel-acknowledgement budget. Returns how
+    many were running.
+
+    The owner's revoke route calls this with the grant it revoked. The routes where a
+    grant ends another way call :func:`stop_turns_of_ended_grants`.
+    """
+    store: ResponseStore | None = request.app.get(STORE_KEY)
+    if store is None:
+        return 0
+    state = request.app["state"]
+    running = [entry for entry in list(store.live.values()) if belongs_to(entry, grant_id)]
+    for entry in running:
+        slot = entry["slot"]
+        stream = entry["stream"]
+        try:
+            await stop_turn_refusing_its_approvals(
+                state,
+                request,
+                slot.key,
+                functools.partial(stop_slot_turn, state, slot, source="crew_api", escalate=False),
+                refused=stream.ended_by_cancel if stream is not None else None,
+            )
+        except Exception:  # noqa: BLE001 - one turn's failed stop must not skip the others
+            logger.warning("could not stop a turn of a revoked local grant", exc_info=True)
+    if running:
+        await asyncio.wait(
+            {entry["ended"] for entry in running}, timeout=native_cancel_ack_timeout_secs()
+        )
+    return len(running)
+
+
+async def stop_turns_of_ended_grants(request: web.Request) -> int:
+    """Stop the running turns of every local grant that does not work now.
+
+    For the routes where a grant ends without the owner's revoke: the app gives it up
+    (``POST /oauth/revoke``), or the store revokes it because an authorization code
+    or a rotated-out refresh token came back (``POST /oauth/token``). Those calls do
+    not say which grant ended, so each running turn's grant is asked for again
+    (``LocalAuthorization.works_now``). Returns how many turns were running under an
+    ended grant.
+    """
+    store: ResponseStore | None = request.app.get(STORE_KEY)
+    if store is None:
+        return 0
+    running = {grant_of(entry["slot"]) for entry in list(store.live.values())} - {""}
+    if not running:
+        return 0
+    from kiro_crew.dashboard import local_authorization
+
+    def ended() -> list[str]:
+        grants = local_authorization.gateway_local_authorization()
+        return [grant_id for grant_id in sorted(running) if not grants.works_now(grant_id)]
+
+    stopped = 0
+    # Off the loop: one read of the grant record.
+    for grant_id in await asyncio.to_thread(ended):
+        stopped += await stop_turns_of_grant(request, grant_id)
+    return stopped
 
 
 #: POST /v1/responses/{response_id}/cancel. Served by the owner gate, then by the

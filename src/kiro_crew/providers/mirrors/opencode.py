@@ -33,10 +33,11 @@ Measured against opencode 1.18.30
 Crew writes no opencode config file of its own beyond the permission routing
 (``AcpClient._opencode_routing_config`` seeds ``OPENCODE_CONFIG_CONTENT`` with the
 one setting ``tool_gate`` demands, plus one ``deny`` rule per switched-off MCP tool
--- see :func:`opencode_projection`; for a conductor's or a Bot's own chat,
-``OpencodeLaunch.resolve_spawn`` also switches off each server opencode's own config
-mounts when that edit reads back), and Crew's MCP servers deliberately do NOT travel
-there. That channel works, but ``OPENCODE_CONFIG_CONTENT`` MERGES with the project
+-- see :func:`opencode_projection`; for a conductor's or a Bot's own chat and a
+``spawn_run`` sub-agent, ``OpencodeLaunch.resolve_spawn`` also switches off each
+server opencode's own config mounts when that edit reads back), and Crew's MCP
+servers deliberately do NOT travel there. That channel works, but
+``OPENCODE_CONFIG_CONTENT`` MERGES with the project
 and user config rather than replacing them, and declaring the same server in both
 the config block and the array DOUBLE-MOUNTS it: both children spawn, because the
 array does not go through config resolution at all. So the array is the one

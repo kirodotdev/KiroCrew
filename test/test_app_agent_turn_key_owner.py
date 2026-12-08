@@ -8,6 +8,8 @@ SDK refuses, before any session opens and with one SEL denial row, a key whose e
 another app. An entry that names none predates the field: only the longest installed app that
 covers the key may resume it, and it is stamped that app's first.
 
+A pooled turn (``ctx.turns.pool``) passes the same check, on the same path.
+
 The session map is real (tmp); the session manager around it is a recorder.
 """
 
@@ -15,13 +17,14 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from kiro_crew import llm_helpers
-from kiro_crew.apps import agent_turn_sdk
+from kiro_crew.apps import agent_turn_pool, agent_turn_sdk
 from kiro_crew.apps import manager as app_manager
 from kiro_crew.apps import spawn_sdk
 from kiro_crew.apps.agent_turn_sdk import AgentTurnRefused, AgentTurnSDK
@@ -54,6 +57,9 @@ class _Manager:
         return self.agents.get(key, "")
 
     def release(self, key: str) -> None:
+        return None
+
+    async def destroy(self, key: str) -> None:
         return None
 
 
@@ -96,6 +102,10 @@ def denials(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     )
     monkeypatch.setattr(agent_turn_sdk, "_not_own_denial", lambda _app, _agent: None)
     monkeypatch.setattr(agent_turn_sdk, "_own_agent_by_session", {})
+    # The launch of the registered spec has its own file, test_app_agent_turn_launch.py.
+    monkeypatch.setattr(agent_turn_sdk, "_launch_plan", lambda _app, _agent, _backend: (None, ""))
+    monkeypatch.setattr(agent_turn_sdk, "_turn_backend", AsyncMock(return_value=None))
+    monkeypatch.setattr(agent_turn_sdk, "_claim_refusal", lambda _app, _provider, _copy: None)
 
     async def _admit(work: Any, **_kwargs: Any) -> Any:
         return await work
@@ -433,3 +443,31 @@ async def test_a_turn_that_meets_a_claim_still_being_saved_is_refused(
     assert smap.app_owner(KEY) == LONG
     assert len(manager.opened) == 1
     _one_denial(denials, LONG)
+
+
+def test_a_pooled_task_on_another_apps_key_is_refused_before_a_session_opens(
+    smap, denials, monkeypatch
+):
+    """A pooled turn passes the same check: the pool's key generator pinned to a key
+    whose saved conversation the longer-named app opened is refused, and no session
+    opens."""
+    task_id = "0" * 32
+    monkeypatch.setattr(
+        agent_turn_pool, "uuid", SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=task_id))
+    )
+    pooled = f"{SHORT}-followup-{task_id}"
+    smap.set(pooled, "sid-longer")
+    assert smap.stamp_app_owner(pooled, LONG) is True
+    manager = _Manager(smap)
+    pool = AgentTurnSDK(SHORT, lambda: manager).pool()
+
+    with pytest.raises(AgentTurnRefused, match="refused by key ownership") as caught:
+        asyncio.run(asyncio.wait_for(pool.run("a line", agent="a1", label="followup"), _BOUND))
+
+    assert "belongs to another app" in str(caught.value)
+    assert manager.opened == []
+    assert [(r["tool_name"], r["outcome"], r["metadata"]["app"]) for r in denials] == [
+        ("agent_turn", "denied", SHORT)
+    ]
+    assert repr(pooled) in denials[0]["error"]
+    assert smap.app_owner(pooled) == LONG

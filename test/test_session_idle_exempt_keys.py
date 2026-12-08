@@ -119,6 +119,8 @@ async def test_the_rss_recycle_still_resets_a_listed_session() -> None:
     manager = SessionManager(cfg=cfg, provider_factory=None)
     session = MagicMock()
     session.semaphore.locked.return_value = False
+    # Its turn ended long before the RSS tick reads it (``RSS_SETTLE_SECS``).
+    session.last_used = float("-inf")
     manager._sessions[EXEMPT_KEY] = session
     manager.reset = AsyncMock(return_value=True)
     manager.get_pid = MagicMock(return_value=4242)

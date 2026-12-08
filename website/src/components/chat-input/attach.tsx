@@ -17,8 +17,9 @@ import { chordMatchesEvent, shortcutEntry } from '../../lib/shortcutRegistry'
    screenshot, sketch, collapse, and the `/` `@` `$` shortcuts) on a pointer
    device and on a touch host that is not collapsible, a bare file-input label
    on the collapsible touch host. It stays itself while uploads run: each
-   upload in flight is a chip of its own above the composer (UploadingStrip),
-   with its own status and cancel, so "+" and its menu stay usable. */
+   upload in flight is a tile of its own in the attachment tray
+   (UploadingStrip), with its own status and cancel, so "+" and its menu stay
+   usable. */
 
 /**
  * Where focus goes once the "+" -> Upload file picker closes.

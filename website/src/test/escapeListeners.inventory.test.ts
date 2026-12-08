@@ -20,7 +20,7 @@ import { join } from 'node:path'
 const SRC = join(__dirname, '..')
 
 const GLOBAL_KEY_LISTENER = /\b(?:document|window)\.addEventListener\(\s*['"]key(?:down|up)['"]/
-const ON_STACK = /\buseEscapeLayer\b/
+const ON_STACK = /\buseEscapeLayer(?:AfterHandlers)?\b/
 
 /** Page-wide Escape listeners that stay off the stack on purpose. */
 const OFF_STACK: Record<string, string> = {
@@ -32,81 +32,45 @@ const OFF_STACK: Record<string, string> = {
     'the speech read-back stop must hear every Escape and never consumes it; it marks the press instead',
   'components/notifications/NotificationBanner.tsx':
     'acts only on an unclaimed press: window bubble, skips a defaultPrevented Escape',
+  'pages/ChatSidebar.tsx':
+    'its page-wide keydown listener only ends the folder-order hold; it never acts on Escape',
+  'pages/chat-sidebar/rename.ts':
+    'its page-wide keydown listener only records that the last input was a key; it never acts on Escape',
+  'hooks/useCommandPalette.ts':
+    'its page-wide keydown listener only opens the palette on its shortcut; it never acts on Escape',
+  'hooks/useMenuKeyboard.ts':
+    'its page-wide keydown listener only walks and contains menu rows; it never acts on Escape',
+  'lib/quietFocusReturn.ts':
+    'its page-wide keydown listener only records that the last input was a key; it never acts on Escape',
+  'api/qrScan.ts':
+    'the camera viewfinder covers the page and claims every key on window capture while open, installed at import ahead of the stack, so nothing under it hears a key',
+  'components/FrameLinkChip.tsx':
+    'its page-wide listener dismisses the chip on any key outside it and never consumes the press; its own Escape is the chip\'s onKeyDown',
+  'components/CommandPalette.tsx':
+    'its page-wide keydown listener handles Tab, Backspace and Alt+Enter only; the palette closes on Escape through useListKeyboardNav',
+  'hooks/useGlobalHotkey.ts':
+    'a shortcut recorder: while recording it must see every key, Escape included, on window capture ahead of the stack, and stops it there, so the press reaches no layer',
+  'hooks/usePanelToggleShortcuts.ts':
+    'a shortcut recorder: while recording it must see every key, Escape included, on window capture ahead of the stack, and stops it there, so the press reaches no layer',
+  'hooks/useQuickSearchShortcut.ts':
+    'a shortcut recorder: while recording it must see every key, Escape included, on window capture ahead of the stack, and stops it there, so the press reaches no layer',
+  'components/chat-input/keyboard.ts':
+    'its page-wide keydown listener only focuses the composer on `/`; its Escape is the prompt box\'s own onKeyDown, handed to the composer\'s gate, whose stack layer lives in ChatInput',
+  'components/chat-input/typingLockKeys.ts':
+    'its page-wide keydown listener only steers a running turn on the send key; its Escape is the locked prompt box\'s own onKeyDown, handed to the composer\'s gate, whose stack layer lives in ChatInput',
 }
 
 /** Listeners that predate the stack. They move onto it when they collide
  *  (#25202); this list may only shrink. */
 const PREDATES_STACK = [
-  'api/qrScan.ts',
   'apps/crew-companion/BreathingOverlay.tsx',
   'apps/crew-companion/ContextMenu.tsx',
   'apps/crew-companion/GalleryPanel.tsx',
   'apps/crew-companion/panel.tsx',
   'apps/dev-fleet/DevFleetPageMenus.tsx',
-  'apps/file-explorer/FileExplorerPage.tsx',
-  'apps/issue-radar/components/PrList.tsx',
-  'apps/mochi/src/renderer/ContextMenu.tsx',
-  'apps/mochi/src/renderer/PackEditor.tsx',
-  'apps/mochi/src/renderer/WatchlistPanel.tsx',
-  'components/AgentImportFlow.tsx',
-  'components/AgentSelector.tsx',
-  'components/AgentSkillsEditor.tsx',
-  'components/ArtifactPanel.tsx',
-  'components/ChatDropOverlay.tsx',
-  'components/CommandPalette.tsx',
-  'components/CommentThreadPopover.tsx',
-  'components/DiagramLightbox.tsx',
-  'components/FrameLinkChip.tsx',
-  'components/ImageCommentLayer.tsx',
-  'components/InfoTip.tsx',
-  'components/InlineStyledConfirm.tsx',
   'components/InstantTip.tsx',
   'components/MarkdownPanel.tsx',
-  'components/MemoryModeChip.tsx',
-  'components/MicSourceMenu.tsx',
-  'components/OnboardingFlow.tsx',
-  'components/PasteHoverLayer.tsx',
-  'components/PastedChip.tsx',
-  'components/RedactionCards.tsx',
-  'components/SelectionToolbar.tsx',
-  'components/SessionControlHost.tsx',
-  'components/ShortcutsModal.tsx',
-  'components/SnipOverlay.tsx',
-  'components/UpdateFoundModal.tsx',
-  'components/UpdateModal.tsx',
-  'components/canvas/ShapeToolbar.tsx',
-  'components/canvas/SwatchPicker.tsx',
-  'components/canvas/TextSizeMenu.tsx',
-  'components/chat-input/composerActions.tsx',
-  'components/chat-input/keyboard.ts',
-  'components/chat-input/typingLockKeys.ts',
-  'components/chat-input/voice.ts',
-  'components/markdown/Lightbox.tsx',
-  'components/milestones/MilestonesSheet.tsx',
-  'hooks/useCommandPalette.ts',
-  'hooks/useGlobalHotkey.ts',
-  'hooks/useMenuKeyboard.ts',
-  'hooks/useMessageSearch.ts',
-  'hooks/usePanelToggleShortcuts.ts',
-  'hooks/useQuickSearchShortcut.ts',
-  'lib/quietFocusReturn.ts',
   'linkPreview/LinkPreviewLayer.tsx',
-  'messageActions/MessageActionLayer.tsx',
-  'pages/ChannelPage.tsx',
-  'pages/ChatSidebar.tsx',
-  'pages/chat-sidebar/NeedsMeHoverCard.tsx',
-  'pages/chat-sidebar/rename.ts',
-  'pages/chat/McpInfoButton.tsx',
-  'pages/chat/page/welcomeState.ts',
-  'pages/connections/ConnectionsPageCard.tsx',
-  'pages/knowledge/index.tsx',
-  'pages/members/BotSessionsPanelTab.tsx',
-  'pages/members/CrewProfilePanel.tsx',
-  'pages/settings/AboutPanel.tsx',
-  'pages/useArtifactDetailPageEditor.ts',
-  'shell/appShell.tsx',
-  'shell/notifications/notificationSheet.tsx',
-  'shell/topbar/metricsReadout.tsx',
 ]
 
 function escapeListeners(): { file: string; onStack: boolean }[] {

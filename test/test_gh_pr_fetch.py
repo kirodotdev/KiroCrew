@@ -20,6 +20,7 @@ module goes through. Faking above it would leave a real subprocess in the path.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import types
 from datetime import datetime, timedelta, timezone
@@ -110,7 +111,7 @@ class _Forge:
         self.timeouts: list[float] = []
 
     def install(self, monkeypatch) -> "_Forge":
-        monkeypatch.setattr(gh_pr, "resolve_gh", lambda: "/usr/bin/gh")
+        monkeypatch.setattr(gh_pr, "resolve_monitor_gh", lambda: "/usr/bin/gh")
         monkeypatch.setattr(gh_pr, "run_gh", self._run)
         monkeypatch.setattr(
             gh_pr._Transport, "_sleep", lambda _self, seconds: self.slept.append(seconds)
@@ -252,7 +253,7 @@ class TestTheTransport:
             seen.append(kwargs.get("pin_host", ""))
             return _reply(_core())
 
-        monkeypatch.setattr(gh_pr, "resolve_gh", lambda: "/usr/bin/gh")
+        monkeypatch.setattr(gh_pr, "resolve_monitor_gh", lambda: "/usr/bin/gh")
         monkeypatch.setattr(gh_pr, "run_gh", _fake)
         gh_pr.fetch(_msg())
         assert seen and set(seen) == {"github.com"}
@@ -270,7 +271,7 @@ class TestTheTransport:
             seen.append(kwargs.get("pin_host", ""))
             return _reply(_core())
 
-        monkeypatch.setattr(gh_pr, "resolve_gh", lambda: "/usr/bin/gh")
+        monkeypatch.setattr(gh_pr, "resolve_monitor_gh", lambda: "/usr/bin/gh")
         monkeypatch.setattr(gh_pr, "run_gh", _fake)
         gh_pr.fetch(json.dumps({"repo": "acme/widgets", "pr": 42}))
         assert seen and set(seen) == {""}
@@ -799,6 +800,69 @@ class TestTheCheckBoardIsReadWhole:
         observation = gh_pr.fetch(_msg())
         assert observation.bucket("passing") == ("CI / Tests",)
         assert [argv for argv in forge.argv if "/actions/runs/" in argv[-1]] == []
+
+    @staticmethod
+    def _shared_name_board(forge: "_Forge") -> list[dict]:
+        rows = [
+            _check("Tests", run="11"),
+            _check("Tests", "FAILURE", run="12"),
+            _check("Docs Lint", run="13"),
+        ]
+        forge.paginate(rows)
+        return rows
+
+    def test_a_quiet_tick_asks_about_no_resolved_run_again(self, monkeypatch) -> None:
+        """A run belongs to one workflow for life, so the first answer is the answer."""
+        forge = _Forge().install(monkeypatch)
+        forge.runs = {"11": "backend", "12": "frontend"}
+        self._shared_name_board(forge)
+        lookups, readings = [], []
+        for _tick in range(3):
+            forge.argv.clear()
+            readings.append(dataclasses.replace(gh_pr.fetch(_msg()), observed_at=0.0))
+            lookups.append([argv for argv in forge.argv if "/actions/runs/" in argv[-1]])
+        assert len(lookups[0]) == len(forge.runs)
+        assert lookups[1:] == [[], []], "a quiet tick re-asked which workflow a run is in"
+        assert readings[0] == readings[1] == readings[2]
+        assert readings[0].checks_complete is True
+
+    def test_an_unreadable_run_is_asked_about_until_it_answers(self, monkeypatch) -> None:
+        """Only an answer is remembered, so the reading stays partial until one comes."""
+        forge = _Forge().install(monkeypatch)
+        forge.runs = {}
+        shared = gh_pr._ambiguous_runs(self._shared_name_board(forge))
+        for _tick in range(2):
+            forge.argv.clear()
+            observation = gh_pr.fetch(_msg())
+            looked_up = [argv for argv in forge.argv if "/actions/runs/" in argv[-1]]
+            assert len(looked_up) == len(shared), "an unreadable run must be asked about again"
+            assert observation.checks_complete is False
+        forge.runs = {"11": "backend", "12": "frontend"}
+        observation = gh_pr.fetch(_msg())
+        assert observation.checks_complete is True
+        assert observation.bucket("failing") == (".github/workflows/frontend.yml / Tests",)
+
+    def test_one_run_id_in_another_repo_is_its_own_question(self, monkeypatch) -> None:
+        """A run id is unique to its repository, so another repo's answer is not reused."""
+        forge = _Forge().install(monkeypatch)
+        forge.runs = {"11": "backend", "12": "frontend"}
+        self._shared_name_board(forge)
+        gh_pr.fetch(_msg())
+        forge.runs = {"11": "frontend", "12": "backend"}
+        forge.argv.clear()
+        observation = gh_pr.fetch(_msg(repo="acme/gadgets"))
+        looked_up = [argv[-1] for argv in forge.argv if "/actions/runs/" in argv[-1]]
+        assert looked_up and all("repos/acme/gadgets/" in target for target in looked_up)
+        assert observation.bucket("failing") == (".github/workflows/backend.yml / Tests",)
+
+    def test_the_remembered_answers_stay_within_their_cap(self, monkeypatch) -> None:
+        """The memo lives as long as the gateway, so its size is bounded."""
+        forge = _Forge().install(monkeypatch)
+        forge.runs = {"11": "backend", "12": "frontend"}
+        self._shared_name_board(forge)
+        monkeypatch.setattr(gh_pr, "_RUN_WORKFLOWS_MAX", 1)
+        assert gh_pr.fetch(_msg()).checks_complete is True
+        assert len(gh_pr._RUN_WORKFLOWS) == gh_pr._RUN_WORKFLOWS_MAX
 
     def test_two_external_apps_posting_one_name_stay_two_rows(self, monkeypatch) -> None:
         """A workflow-less row is discriminated by its details URL prefix.

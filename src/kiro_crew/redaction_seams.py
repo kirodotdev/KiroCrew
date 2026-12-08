@@ -77,6 +77,7 @@ OUTPUT_SEAMS: Mapping[str, str] = MappingProxyType(
             "dashboard's send and update handlers, a Slack code channel's display sink "
             "(slack.code_channels.surface.display_text: its wrap-up, pickers and cards) and "
             "a channel file upload's comment or caption (dashboard.file_api.channel_upload), "
+            "an app's own Slack posts and edits (apps.slack_sdk._scrub, ctx.slack), "
             "and the channel sinks themselves, so a post made inside another seam (the "
             "owner's chat turn) is still a channel post: every MessagingTransport's sends "
             "(messaging.transport), the Slack renderers (slack.format.render_for_slack, "
@@ -147,6 +148,7 @@ SEAM_SITES: Mapping[str, tuple[str, ...]] = MappingProxyType(
         ),
         TRANSCRIPT: ("dashboard/slot_persistence/message_entries.py",),
         CHANNELS: (
+            "apps/slack_sdk.py",
             "dashboard/chat_turn/recipient.py",
             "dashboard/chat_turn/tool_rows.py",
             "dashboard/file_api/channel_upload.py",
@@ -191,8 +193,9 @@ ALWAYS_REDACTED: tuple[str, ...] = (
 #: context that no seam reaches.
 ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
     {
-        "apps/github_cli_sdk.py": (
-            "_redacted: the output of a gh command the gateway ran for an app goes to the "
+        "apps/app_redaction.py": (
+            "redacted_for_app: the output of a gh command the gateway ran for an app, the "
+            "reply an app's agent turn hands back and a pooled turn's tool title go to the "
             "app's own code, never the owner alone"
         ),
         "apps/workflows_sdk.py": (
