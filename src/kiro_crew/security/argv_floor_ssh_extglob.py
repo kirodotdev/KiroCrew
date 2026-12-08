@@ -14,8 +14,8 @@ rather than passes:
   every quote and backslash removed. No ssh-family name holds a blank, a separator,
   ``= : / ( ) $ ` { } [ ] , ~ #`` or a quote, so reading a removed quote's neighbours as syntax
   only widens. The one narrowing case is a group's ``)``: a stripped ``\\)`` or quoted ``)``
-  would end the group early, so a ``)`` after a group ends the word only when the text from
-  the opener to it held no quote or backslash; otherwise the rest of the word is "anything".
+  would end the group early, so a group is read only when the text from its opener to its
+  ``)`` held no quote or backslash; otherwise the rest of the word is "anything".
 - Before the opener. Name characters are literal, ``?`` is one character, ``*`` anything, a
   plain ``[..]`` one character of its class. A blank or ``; & | < > ( = /`` starts the word
   (``/`` starts the base name). Any other character (``$ ` ) } { , : ~ #``) may end an
@@ -70,17 +70,25 @@ def _strip(text: str) -> "tuple[str, list[int]]":
     return "".join(out), index
 
 
-def _views(text: str) -> "list[tuple[str, str | None, list[int] | None]]":
-    """``(view, raw, index map)`` per distinct view. Only the plain lowered view keeps its
-    map, so only there can a group's ``)`` be proven clean."""
+def _views(text: str) -> "list[tuple[str, str, list[int]]]":
+    """``(view, form, index map)`` per distinct view: *form* is the text before its quotes and
+    backslashes were removed, and the map gives each view character's place in it, so a
+    group's ``)`` is proven clean against the text that view came from."""
     low = text.lower()
-    plain, index = _strip(low)
-    seen: "dict[str, tuple[str, str | None, list[int] | None]]" = {plain: (plain, low, index)}
+    seen: "dict[str, tuple[str, str, list[int]]]" = {}
     for form in (low, _decode_shell_quoted_literals(low)):
         for folded in (form, _FOLD.sub("", form)):
-            view, _ = _strip(folded)
-            seen.setdefault(view, (view, None, None))
+            view, index = _strip(folded)
+            seen.setdefault(view, (view, folded, index))
     return list(seen.values())
+
+
+def _clean(form: str, index: "list[int]", start: int, end: int) -> bool:
+    """Whether the view span *start*..*end* (an opener to its ``)``) held no quote or
+    backslash, and the opener was not escaped: only then is that ``)`` the group's end. A
+    stripped ``\\)`` or quoted ``)`` would end the group early."""
+    a, b = index[start], index[end]
+    return not set(form[a : b + 1]) & _QUOTES and (a == 0 or form[a - 1] != "\\")
 
 
 def _glob_rx(text: str) -> "str | None":
@@ -208,7 +216,7 @@ def _group_rx(op: str, content: str) -> str:
     return "(?:" + "|".join(alternatives) + ")" + _QUANTIFIER[op]
 
 
-def _suffix_rx(view: str, j: int, close_clean: bool) -> str:
+def _suffix_rx(view: str, j: int, close_clean: bool, form: str, index: "list[int]") -> str:
     out: "list[str]" = []
     n = len(view)
     groups = 0
@@ -221,7 +229,7 @@ def _suffix_rx(view: str, j: int, close_clean: bool) -> str:
         if ch in "@!?*+" and j + 1 < n and view[j + 1] == "(":
             end = _group_end(view, j + 1)
             groups += 1
-            if end < 0 or groups > _GROUP_CAP:
+            if end < 0 or groups > _GROUP_CAP or not _clean(form, index, j, end):
                 return "".join(out) + ".*"
             out.append(_group_rx(ch, view[j + 2 : end]))
             j = end + 1
@@ -250,35 +258,35 @@ def extglob_could_name_ssh_verb(text: str) -> bool:
     """True when some view of *text* holds an extglob word that could name an ssh program."""
     if "(" not in text and "\\" not in text:  # a ``(`` can only come from an ANSI-C escape
         return False
-    for view, raw, index in _views(text):
+    for view, form, index in _views(text):
         for m in _OPENER.finditer(view):
             i = m.start()
             glued = _glued_redirect_word_rx(view, i)
             if glued is not None and _rx_can_name(glued):
                 return True
             end = _group_end(view, i + 1)
-            if end < 0:
+            if end < 0 or not _clean(form, index, i, end):
+                # Unclosed, or a ``)`` that may not be the group's end: the rest of the word
+                # is anything.
                 rx = _prefix_rx(view, i) + ".*"
             else:
-                clean = bool(
-                    raw is not None
-                    and index is not None
-                    and not set(raw[index[i] : index[end] + 1]) & _QUOTES
-                    and (index[i] == 0 or raw[index[i] - 1] != "\\")
-                )
                 rx = (
                     _prefix_rx(view, i)
                     + _group_rx(view[i], view[i + 2 : end])
-                    + _suffix_rx(view, end + 1, clean)
+                    + _suffix_rx(view, end + 1, True, form, index)
                 )
             if _rx_can_name(rx):
                 return True
         for m in _ASSEMBLED.finditer(view):
             k = m.end() - 1
             end = _group_end(view, k)
-            if end < 0:
+            if end < 0 or not _clean(form, index, k, end):
                 return True
-            rx = ".*" + _group_rx("@", view[k + 1 : end]) + _suffix_rx(view, end + 1, False)
+            rx = (
+                ".*"
+                + _group_rx("@", view[k + 1 : end])
+                + _suffix_rx(view, end + 1, False, form, index)
+            )
             if _rx_can_name(rx):
                 return True
     return False

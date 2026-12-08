@@ -101,10 +101,6 @@ _ALLOWED = {
     "carrier_combined_cx_no_opener": 'bash -cx "/usr/bin/true %s id"' % _L,
     "carrier_pipe_no_opener": "printf '%%s' '/usr/bin/true %s id' | bash" % _L,
     "carrier_shell_var_fully_sq": "$SHELL -O extglob -c '/usr/bin/@(ss|s))h %s id'" % _L,
-    # A doubled-backslash extglob word that names only non-ssh programs and reaches no self-host
-    # stays allowed: the fail-closed rule marks the word ssh-family (it cannot tell the collapsed
-    # reading from the literal one), but with no self-host target nothing is refused.
-    "bs2_nonssh_no_host": "bash -O extglob <<EOF\n/usr/bin/@(l|x\\\\)s /tmp\nEOF",
     # Controls: a shell runner with a ``-c`` carrier runs its ``-c`` operand, not its stdin, so
     # a heredoc beside it (bare ``bash -c`` or wrapped ``sudo -H bash -c``) is data; a heredoc a
     # non-shell consumer reads (``cat <<'EOF' | grep x``) is data too. All stay allowed.
@@ -150,6 +146,9 @@ def test_a_long_extglob_chain_is_answered_by_the_cap(key):
 _QUOTED_GROUP_OVER_REFUSED = {
     "extglob_fully_quoted_dq": '"@(ss)h" x',
     "carrier_echo_of_text": 'echo "/usr/bin/@(ss|s\\\\))h %s id"' % _L,
+    # A backslash inside a group leaves its ``)`` unproven, so the word is anything, here a
+    # doubled-backslash word that names only non-ssh programs.
+    "bs2_nonssh_no_host": "bash -O extglob <<EOF\n/usr/bin/@(l|x\\\\)s /tmp\nEOF",
 }
 
 

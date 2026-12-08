@@ -16,7 +16,6 @@ import subprocess
 
 import pytest
 
-from kiro_crew.security import argv_floor_ssh_extglob as _ext
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 #: A live-extglob opener: a ``(`` introduced by one of ``@ ? * + !``.
@@ -87,10 +86,16 @@ def _bash_matches_a_verb(patterns):
 def test_the_check_finds_every_verb_bash_extglob_matches():
     patterns = _patterns()
     bash = _bash_matches_a_verb(patterns)
+    # Imported here, not at module level, so a revert of the check fails this test at call
+    # time instead of erroring the whole run at collection.
+    from kiro_crew.security import argv_floor_ssh_extglob as _ext
+
     missed = [p for p, hit in bash.items() if hit and not _ext.extglob_could_name_ssh_verb(p)]
     assert missed == [], missed[:20]
 
 
 @pytest.mark.parametrize("pat", ["ss+(h)", "+(s)h", "s+(s)h", "s!(x)h"])
 def test_a_plus_or_bang_extglob_can_name_ssh(pat):
+    from kiro_crew.security import argv_floor_ssh_extglob as _ext
+
     assert _ext.extglob_could_name_ssh_verb(pat) is True

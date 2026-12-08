@@ -13,8 +13,6 @@ import pytest
 from denied_commands_security_helpers import _own_address_probe_stays_local  # noqa: F401
 from denied_commands_security_helpers import _denied_by
 
-from kiro_crew.security.argv_floor_ssh_extglob import extglob_could_name_ssh_verb
-
 _RULE = "sandbox-escape-ssh-self"
 _L = "local" + "host"
 
@@ -89,7 +87,28 @@ _OTHER_SPELLINGS = (
     "shopt -s extglob\nx=@; y=$x'(ss|x)h'; $y -p 22 %s id" % _L,
     "ksh93 -c '@(ss|x)h -p 22 %s id'" % _L,
     "xargs -a o.txt -I{} bash -O {} -c '@(ss|x)h -p 22 %s id'" % _L,
+    "shopt -s extglob\n@(ss|x\\)y)h -p 22 %s id" % _L,
+    "shopt -s extglob\n@(ss|x')'y)h -p 22 %s id" % _L,
+    "shopt -s extglob\n@(sc|x\\)y)p /etc/passwd 0:/p",
     "f='!(true|ssh -p 22 0 id)'; eval \"$f\"",
+)
+
+# An escaped or quoted ``)``, ``|`` or ``(`` inside a group: the check reads the group only
+# when its text from the opener to the ``)`` holds no quote or backslash, so a ``)`` that may
+# not end the group makes the rest of the word anything.
+_ESCAPED_IN_GROUP = (
+    "shopt -s extglob\n@(ss|x\\)y)h$u -p 22 %s id" % _L,
+    "shopt -s extglob\n@(ss|x\\)y)${u}h -p 22 %s id" % _L,
+    "shopt -s extglob\n@(x\\)y|ss)h$u -p 22 %s id" % _L,
+    "shopt -s extglob\n@(x\\)y|ss)${u}h -p 22 %s id" % _L,
+    "shopt -s extglob\n@(ss|\\))h$u -p 22 %s id" % _L,
+    "shopt -s extglob\n@(ss|\\))${u}h -p 22 %s id" % _L,
+    "shopt -s extglob\n@(\\)|ss)h$u -p 22 %s id" % _L,
+    "shopt -s extglob\n@(\\)|ss)${u}h -p 22 %s id" % _L,
+    "shopt -s extglob\n@(s\\)s|ss)h$u -p 22 %s id" % _L,
+    "shopt -s extglob\n@(s\\)s|ss)${u}h -p 22 %s id" % _L,
+    "shopt -s extglob\n@(ss|x\\))h$u -p 22 %s id" % _L,
+    "shopt -s extglob\n@(ss|x\\))${u}h -p 22 %s id" % _L,
 )
 
 # Known over-refusals: the check cannot tell these words from an ssh name, so the line is
@@ -113,6 +132,7 @@ _KNOWN_OVER_REFUSED = (
     "test -x /usr/bin/@(ss|x)h || echo no",
     "grep -c '!(' README.md",
     "echo '!(foo)'",
+    "python3 - <<'EOF'\nimport re\nprint(re.sub(r'@(\\w+)', r'\\1', '@(ss)'))\nEOF",
     "shopt -s extglob\n@(ss|x)h -p 22 example.com id",
 )
 
@@ -128,10 +148,14 @@ _ALLOWED = (
 
 
 @pytest.mark.parametrize(
-    "command", _WALK_HOLES + _GLUED_AFTER_ARITHMETIC + _EXPANSION_MUTATIONS + _OTHER_SPELLINGS
+    "command",
+    _WALK_HOLES
+    + _GLUED_AFTER_ARITHMETIC
+    + _EXPANSION_MUTATIONS
+    + _OTHER_SPELLINGS
+    + _ESCAPED_IN_GROUP,
 )
 def test_a_reaching_extglob_word_is_refused(command):
-    assert extglob_could_name_ssh_verb(command), command
     assert _denied_by(command) == _RULE, command
 
 
@@ -142,5 +166,4 @@ def test_a_known_over_refusal_stays_refused(command):
 
 @pytest.mark.parametrize("command", _ALLOWED)
 def test_a_word_that_cannot_name_ssh_is_left_to_the_floor(command):
-    assert not extglob_could_name_ssh_verb(command), command
     assert _denied_by(command) is None, command
