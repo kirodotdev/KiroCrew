@@ -89,6 +89,25 @@ import { defaultAgentQuery, type DefaultAgentReadout } from '../api/defaultAgent
 import type { TemplateRow } from '../pages/overview/AgentTemplatesTab'
 import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
 import { namedCeiling } from './namedCeiling'
+import { confirmAction } from './confirmAction'
+import SidePanelLayout, { type SidePanelTab } from '../components/SidePanelLayout'
+
+/** The in-app confirm, when one is open. */
+const openConfirm = () => screen.queryAllByRole('dialog').find(d => d.querySelector('[data-guide-confirm]')) ?? null
+
+/** Wait for the in-app confirm to open and return it. */
+const awaitConfirm = () => waitFor(() => {
+  const found = openConfirm()
+  if (!found) throw new Error('Confirmation dialog is not open')
+  return found
+})
+
+/** Answer the open in-app confirm with its Cancel button. */
+async function declineConfirm() {
+  const dialog = await awaitConfirm()
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(dialog).not.toBeInTheDocument())
+}
 
 const row = (over: Partial<TemplateRow>): TemplateRow => ({
   name: 'x', filename: 'x.json', description: '', model: '', skills: [], mcp_servers: [],
@@ -133,7 +152,12 @@ const openMore = () => {
 // Where KIRO_HOME puts the agents folder: the copy must name it, not ~/.kiro/agents.
 const AGENTS_FOLDER = '/srv/kiro-home/agents'
 
+// Every question this pane asks goes through its in-app dialog. A native
+// confirm() can leave the Windows desktop window ignoring the keyboard.
+let nativeConfirm: ReturnType<typeof vi.spyOn>
 beforeEach(() => {
+  nativeConfirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+  nativeConfirm.mockClear()
   Object.values(mockApi).forEach(m => m.mockReset())
   mockDispatch.mockReset(); mockNavigate.mockReset(); mockCreateSlot.mockClear()
   mockApi.agentTemplates.mockResolvedValue({ templates: [MINE, PKG, RUNTIME, COPY], agents_folder: AGENTS_FOLDER })
@@ -150,6 +174,11 @@ beforeEach(() => {
   mockApi.defaultAgent.mockResolvedValue({ default_agent: 'default', default_template: 'kirocrew', overridden: false })
   mockApi.setDefaultAgent.mockResolvedValue({ ok: true, default_agent: 'default' })
   mockDispatch.mockImplementation(() => ({ unwrap: () => Promise.resolve({ key: 'chat-1' }) }))
+})
+
+afterEach(() => {
+  expect(nativeConfirm).not.toHaveBeenCalled()
+  nativeConfirm.mockRestore()
 })
 
 describe('AgentTemplatesTab roster', () => {
@@ -224,8 +253,6 @@ describe('AgentTemplatesTab roster', () => {
         { kind: 'webhook', id: 'wht_1', label: 'ci-hook' }, { kind: 'private_copy', id: 'pr-bot-copy', label: 'pr-bot' },
       ] })],
     })
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
-    confirm.mockClear()
     renderTab()
     await waitFor(() => expect(mockApi.agentDetail).toHaveBeenCalledWith('reviewer'))
     // The usage line names every holder kind the guard counts, up front, and
@@ -253,7 +280,7 @@ describe('AgentTemplatesTab roster', () => {
     // The row already shows holders, so the "nothing points at it" confirm is
     // never asked and no request is sent: the reference list opens directly.
     const dialog = await screen.findByRole('dialog', { name: /Can’t delete reviewer yet/ })
-    expect(confirm).not.toHaveBeenCalled()
+    expect(openConfirm()).toBeNull()
     expect(mockApi.agentTemplateDelete).not.toHaveBeenCalled()
     expect(within(dialog).getByText('Chat folder')).toBeInTheDocument()
     expect(within(dialog).getByText('Reviews')).toBeInTheDocument()
@@ -411,11 +438,13 @@ describe('AgentTemplatesTab editing', () => {
     const prompt = await screen.findByRole('textbox', { name: 'Prompt' })
     await waitFor(() => expect(prompt).toHaveValue('prompt of reviewer'))
     fireEvent.change(prompt, { target: { value: 'changed' } })
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
     fireEvent.click(option('atlas'))
-    expect(confirmSpy).toHaveBeenCalled()
+    await declineConfirm()
     expect(mockApi.agentDetail).not.toHaveBeenCalledWith('atlas')
-    confirmSpy.mockRestore()
+    expect(prompt).toHaveValue('changed')
+    fireEvent.click(option('atlas'))
+    await confirmAction('Discard')
+    await waitFor(() => expect(mockApi.agentDetail).toHaveBeenCalledWith('atlas'))
   })
 
   it('reports a refused save inside the save bar, beside the Save button', async () => {
@@ -434,13 +463,13 @@ describe('AgentTemplatesTab editing', () => {
     expect(alert.closest('div')).toBe(saveBtn.closest('div'))
     // Discard asks first (one click must not erase a long edit for good), then
     // clears the error along with the draft. Declined, both stay.
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
-    expect(confirm).toHaveBeenLastCalledWith('Discard unsaved changes?')
+    expect(await awaitConfirm()).toHaveAccessibleName('Discard unsaved changes?')
+    await declineConfirm()
     expect(screen.getByRole('alert')).toBeInTheDocument()
     expect(prompt).toHaveValue('x')
-    confirm.mockReturnValue(true)
     fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+    await confirmAction('Discard')
     expect(screen.queryByRole('alert')).toBeNull()
     expect(prompt).toHaveValue('prompt of reviewer')
   })
@@ -534,12 +563,11 @@ describe('AgentTemplatesTab actions', () => {
     fireEvent.change(prompt, { target: { value: 'dirty' } })
     const chat = screen.getByRole('button', { name: /Chat with this custom agent/ })
     expect(chat).toBeEnabled()
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
     fireEvent.click(chat)
-    expect(confirmSpy).toHaveBeenCalled()
+    await declineConfirm()
     expect(mockCreateSlot).not.toHaveBeenCalled()
-    confirmSpy.mockReturnValue(true)
     fireEvent.click(chat)
+    await confirmAction('Discard')
     await waitFor(() => expect(mockCreateSlot).toHaveBeenCalledWith({ agent: 'reviewer', agent_kind: 'template', startModeDefault: true }))
   })
 
@@ -551,34 +579,52 @@ describe('AgentTemplatesTab actions', () => {
       code: 'template_referenced',
       references: [{ kind: 'crew', id: 'pr-bot', label: 'pr-bot' }, { kind: 'schedule', id: 'job-1', label: 'nightly triage' }],
     }))
-    // The spy is shared across this file's tests; count from here.
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
-    confirm.mockClear()
     renderTab()
     await waitFor(() => expect(mockApi.agentDetail).toHaveBeenCalledWith('reviewer'))
     const items = await openMore()
     fireEvent.click(items.find(i => i.textContent === 'Delete')!)
+    await confirmAction('Delete')
     const dialog = await screen.findByRole('dialog', { name: /Can’t delete reviewer yet/ })
-    expect(confirm).toHaveBeenCalledTimes(1)
     expect(within(dialog).getByText('nightly triage')).toBeInTheDocument()
     expect(within(dialog).getByText('pr-bot')).toBeInTheDocument()
     // The roster is untouched: the row is still listed.
     expect(option('reviewer')).toBeInTheDocument()
   })
 
+  it('moves focus into a confirm opened from More actions, and back to the trigger after Cancel', async () => {
+    mockApi.agentTemplates.mockResolvedValue({ templates: [FREE, PKG, RUNTIME, COPY] })
+    renderTab()
+    await waitFor(() => expect(mockApi.agentDetail).toHaveBeenCalledWith('reviewer'))
+    const prompt = await screen.findByRole('textbox', { name: 'Prompt' })
+    await waitFor(() => expect(prompt).toHaveValue('prompt of reviewer'))
+    const trigger = screen.getByRole('button', { name: 'More actions' })
+    for (const [item, dirty] of [['Delete', false], [/^Duplicate/, true]] as const) {
+      if (dirty) fireEvent.change(prompt, { target: { value: 'dirty' } })
+      const items = await openMore()
+      fireEvent.click(items.find(i => (typeof item === 'string' ? i.textContent === item : item.test(i.textContent ?? '')))!)
+      const ask = await awaitConfirm()
+      await waitFor(() => expect(ask.contains(document.activeElement)).toBe(true))
+      await declineConfirm()
+      await waitFor(() => expect(trigger).toHaveFocus())
+    }
+    expect(mockApi.agentTemplateDelete).not.toHaveBeenCalled()
+    expect(prompt).toHaveValue('dirty')
+  })
+
   it('names the agents folder the server reports in the delete confirm and the New dialog', async () => {
     mockApi.agentTemplates.mockResolvedValue({ templates: [FREE, PKG, RUNTIME, COPY], agents_folder: AGENTS_FOLDER })
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
-    confirm.mockClear()
     renderTab()
     await waitFor(() => expect(mockApi.agentDetail).toHaveBeenCalledWith('reviewer'))
     const items = await openMore()
     fireEvent.click(items.find(i => i.textContent === 'Delete')!)
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('only its file is removed from “/srv/kiro-home/agents”;'))
+    const ask = await awaitConfirm()
+    expect(ask).toHaveTextContent('only its file is removed from “/srv/kiro-home/agents”;')
+    expect(ask).not.toHaveTextContent('~/.kiro/agents')
+    await declineConfirm()
+    expect(mockApi.agentTemplateDelete).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: /New custom agent/ }))
     const dialog = await screen.findByRole('dialog', { name: 'New custom agent' })
     expect(dialog).toHaveTextContent('Saved to /srv/kiro-home/agents/<name>.json and offered in the chat picker right away.')
-    expect(confirm.mock.calls.flat().join(' ')).not.toContain('~/.kiro/agents')
     expect(document.body).not.toHaveTextContent('~/.kiro/agents')
   })
 
@@ -672,17 +718,16 @@ describe('AgentTemplatesTab actions', () => {
     await waitFor(() => expect(prompt).toHaveValue('prompt of reviewer'))
     fireEvent.change(prompt, { target: { value: 'edited reviewer prompt' } })
     // New template is a row switch: the dirty guard asks first.
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
     fireEvent.click(screen.getByRole('button', { name: /New custom agent/ }))
+    await declineConfirm()
     expect(screen.queryByRole('dialog')).toBeNull()
-    expect(confirmSpy).toHaveBeenCalled()
-    confirmSpy.mockReturnValue(true)
     const CREATED = row({ name: 'fresh', filename: 'fresh.json' })
     mockApi.agentTemplateCreate.mockImplementation(async () => {
       mockApi.agentTemplates.mockResolvedValue({ templates: [MINE, CREATED, PKG, RUNTIME, COPY] })
       return { ok: true, name: 'fresh', filename: 'fresh.json' }
     })
     fireEvent.click(screen.getByRole('button', { name: /New custom agent/ }))
+    await confirmAction('Discard')
     const dialog = await screen.findByRole('dialog', { name: 'New custom agent' })
     fireEvent.change(within(dialog).getByRole('textbox', { name: 'Name' }), { target: { value: 'fresh' } })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Create and edit' }))
@@ -884,13 +929,13 @@ describe('AgentTemplatesTab actions', () => {
     mockApi.agentTemplates.mockResolvedValue({ templates: [FREE, PKG, RUNTIME, COPY] })
     renderTab()
     await waitFor(() => expect(mockApi.agentDetail).toHaveBeenCalledWith('reviewer'))
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     mockApi.agentTemplateDelete.mockImplementation(async () => {
       mockApi.agentTemplates.mockResolvedValue({ templates: [PKG, RUNTIME, COPY] })
       return { ok: true }
     })
     const items = await openMore()
     fireEvent.click(items.find(i => i.textContent === 'Delete')!)
+    await confirmAction('Delete')
     await waitFor(() => expect(mockApi.agentTemplateDelete).toHaveBeenCalledWith('reviewer'))
     // The list picks another row and the line rides over its detail, so it
     // names what went rather than reading as a verdict on the row on screen.
@@ -903,11 +948,11 @@ describe('AgentTemplatesTab actions', () => {
     mockApi.agentTemplates.mockResolvedValue({ templates: [FREE, OTHER] })
     renderTab()
     await waitFor(() => expect(mockApi.agentDetail).toHaveBeenCalledWith('reviewer'), EDITOR_CHAIN)
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     let land!: (v: { ok: boolean }) => void
     mockApi.agentTemplateDelete.mockImplementation(() => new Promise(resolve => { land = resolve }))
     const items = await openMore()
     fireEvent.click(items.find(i => i.textContent === 'Delete')!)
+    await confirmAction('Delete')
     await waitFor(() => expect(mockApi.agentTemplateDelete).toHaveBeenCalledWith('reviewer'))
 
     fireEvent.click(option('writer'))
@@ -931,13 +976,13 @@ describe('AgentTemplatesTab actions', () => {
       await waitFor(() => expect(prompt).toHaveValue('prompt of reviewer'))
       fireEvent.change(prompt, { target: { value: 'dirty' } })
       expect(screen.queryByRole('listbox')).toBeNull()
-      vi.spyOn(window, 'confirm').mockReturnValue(true)
       mockApi.agentTemplateDelete.mockImplementation(async () => {
         mockApi.agentTemplates.mockResolvedValue({ templates: [PKG, RUNTIME, COPY] })
         return { ok: true }
       })
       const items = await openMore()
       fireEvent.click(items.find(i => i.textContent === 'Delete')!)
+      await confirmAction('Delete')
       await waitFor(() => expect(mockApi.agentTemplateDelete).toHaveBeenCalledWith('reviewer'))
       // Back on the list, with the deleted template's draft gone -- not a
       // detail pane over a hidden list with nothing selected.
@@ -960,8 +1005,8 @@ describe('AgentTemplatesTab actions', () => {
     fireEvent.change(prompt, { target: { value: 'dirty' } })
     await waitFor(() => expect(added.mock.calls.filter(c => c[0] === 'beforeunload').length).toBe(1))
     // Discard (confirmed) cleans the draft; the reload warning goes with it.
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+    await confirmAction('Discard')
     await waitFor(() => expect(removed.mock.calls.filter(c => c[0] === 'beforeunload').length).toBe(1))
     added.mockRestore(); removed.mockRestore()
   })
@@ -1409,5 +1454,41 @@ describe('AgentTemplatesTab roster scroll cue', () => {
     await waitFor(() => expect(box.className).toContain(MASK_CLASS))
     fireEvent.change(screen.getByPlaceholderText(/filter/i), { target: { value: 'no-such-template' } })
     await waitFor(() => expect(box.className).not.toContain(MASK_CLASS))
+  })
+})
+
+describe('AgentTemplatesTab rail leave guard', () => {
+  const TABS: SidePanelTab[] = [
+    { key: 'templates', label: 'Custom agents', icon: null },
+    { key: 'other', label: 'Other', icon: null },
+  ]
+  function renderInLayout() {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    return render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/capabilities']}>
+          <SidePanelLayout title="Capabilities" tabs={TABS}>
+            {tab => (tab === 'templates' ? <AgentTemplatesTab /> : <div data-testid="other-pane">other</div>)}
+          </SidePanelLayout>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  }
+
+  it('asks in-app before a rail click drops an edit, keeps it on Cancel and leaves on Discard', async () => {
+    renderInLayout()
+    await waitFor(() => expect(mockApi.agentDetail).toHaveBeenCalledWith('reviewer'))
+    const prompt = await screen.findByRole('textbox', { name: 'Prompt' })
+    await waitFor(() => expect(prompt).toHaveValue('prompt of reviewer'))
+    fireEvent.change(prompt, { target: { value: 'rail draft' } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Other' }))
+    await declineConfirm()
+    expect(prompt).toHaveValue('rail draft')
+    expect(screen.queryByTestId('other-pane')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Other' }))
+    await confirmAction('Discard')
+    expect(await screen.findByTestId('other-pane')).toBeInTheDocument()
   })
 })

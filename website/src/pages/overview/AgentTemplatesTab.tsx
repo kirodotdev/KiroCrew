@@ -14,8 +14,10 @@ import ListDetailBack from '../../components/ListDetailBack'
 import SimpleSelect from '../../components/SimpleSelect'
 import AgentSkillsEditor from '../../components/AgentSkillsEditor'
 import { useSidePanelLeaveGuard } from '../../components/SidePanelLayout'
+import { useConfirm } from '../../components/ConfirmDialog'
 import { useGuardedLeave } from '../../components/NavigationLeaveGuard'
 import { useListDetailView } from '../../hooks/useListDetailView'
+import { useMenuOpensDialog } from '../../hooks/useMenuOpensDialog'
 import { useAvailableModels } from '../../hooks/useAvailableModels'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
 import { MORE_BELOW_MASK } from '../../components/ModelEffortDropdown'
@@ -403,10 +405,41 @@ export default function AgentTemplatesTab() {
     setDraft(d); setBaseline(d)
   }, [detailQuery.data, detailQuery.isFetching, dirty])
   const editable = !!selected && selected.read_only === null
-  const dirtyMessage = i18nT('pages.overview.agentTemplatesTab.discard_unsaved_changes')
+  // Every discard and delete asks in this in-app dialog, never the browser's
+  // native one: on the Windows desktop app a native dialog can leave the window
+  // ignoring the keyboard after it closes.
+  const { confirm, confirmDialog } = useConfirm()
+  // A More-actions item that opens a dialog opens it after the menu has
+  // closed, so the closing menu does not pull focus back out of it. Focus goes
+  // to the menu's trigger first: a dialog hands focus back on close to what
+  // held it when it opened, so the person lands on the trigger again.
+  const menuLayer = useMenuOpensDialog()
+  const openFromMenu = (open: () => void) => menuLayer.openLayer(() => { menuLayer.returnFocus(); open() })
+  const askDiscard = useCallback(() => confirm({
+    title: i18nT('pages.overview.agentTemplatesTab.discard_unsaved_changes'),
+    confirmLabel: i18nT('pages.overview.agentTemplatesTab.discard'),
+  }), [confirm])
+  /** Run `discard` at once when the draft is clean; otherwise only after the
+   *  person confirms. */
+  const discardIfDirty = (discard: () => void) => {
+    if (!dirty) { discard(); return }
+    void askDiscard().then(ok => { if (ok) discard() })
+  }
   // The rail click belongs to the shell; it consults this guard before
-  // unmounting the pane and taking an unsaved draft with it.
-  useSidePanelLeaveGuard(useCallback(() => !dirty || confirm(dirtyMessage), [dirty, dirtyMessage]), dirty)
+  // unmounting the pane and taking an unsaved draft with it. The shell needs a
+  // synchronous answer, so a dirty draft refuses the leave and asks. Discard
+  // puts the saved draft back and finishes the leave when the layout can
+  // replay it; otherwise the person repeats it.
+  useSidePanelLeaveGuard(useCallback((proceed?: () => void) => {
+    if (!dirty) return true
+    void askDiscard().then(ok => {
+      if (!ok) return
+      if (baseline) setDraft(baseline)
+      setSaveError(null)
+      proceed?.()
+    })
+    return false
+  }, [dirty, askDiscard, baseline]), dirty)
   // The layout's guard covers the exits the SHELL owns (rail, sidebar, Back).
   // This tab's own links -- a holder in the usage line, Open crewmate, the
   // refused-delete dialog's Open -- are in-app `navigate()` calls that unmount
@@ -618,7 +651,7 @@ export default function AgentTemplatesTab() {
   const chatWith = async (row: TemplateRow) => {
     // Leaving for the chat unmounts the editor: the same dirty confirm a row
     // switch uses, instead of a disabled button whose reason hides in a title.
-    if (dirty && !confirm(dirtyMessage)) return
+    if (dirty && !(await askDiscard())) return
     try {
       // The template namespace, so a same-name crewmate is not what answers.
       await dispatch(createSlot({ agent: row.name, agent_kind: 'template', startModeDefault: true })).unwrap()
@@ -630,11 +663,12 @@ export default function AgentTemplatesTab() {
 
   const select = (row: TemplateRow) => {
     if (row.name === selectedName) { openDetail(); return }
-    if (dirty && !confirm(dirtyMessage)) return
-    setNotice(null); setSaveError(null); setSaveOk(null)
-    setDraft(null); setBaseline(null)
-    setSelectedName(row.name)
-    openDetail()
+    discardIfDirty(() => {
+      setNotice(null); setSaveError(null); setSaveOk(null)
+      setDraft(null); setBaseline(null)
+      setSelectedName(row.name)
+      openDetail()
+    })
   }
 
   // The MCP server names are searched too, so typing a server's name finds
@@ -772,8 +806,9 @@ export default function AgentTemplatesTab() {
   // Creating lands on the new template, which is a row switch: the dirty
   // guard applies here exactly as it does to a click in the list.
   const openCreate = (from = '') => {
-    if (dirty && !confirm(dirtyMessage)) return
-    setNotice(null); setCreateForm({ name: '', description: '', from }); setCreateViaDuplicate(!!from); setCreating(true)
+    discardIfDirty(() => {
+      setNotice(null); setCreateForm({ name: '', description: '', from }); setCreateViaDuplicate(!!from); setCreating(true)
+    })
   }
   const nameProblem = (n: string) => n.trim() && !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/.test(n.trim())
   const setD = (patch: Partial<Draft>) => { setSaveOk(null); setDraft(d => d ? { ...d, ...patch } : d) }
@@ -962,12 +997,12 @@ export default function AgentTemplatesTab() {
                     <div className="flex flex-wrap gap-2 justify-end">
                       <Btn onClick={() => void chatWith(selected)} title={i18nT('pages.overview.agentTemplatesTab.chat_with_hint')}><MessageSquare className="lucide-inline" aria-hidden /> {i18nT('pages.overview.agentTemplatesTab.chat_with')}</Btn>
                       <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
+                        <DropdownMenuTrigger asChild onPointerDown={menuLayer.rememberOpener} onKeyDown={menuLayer.rememberOpener} onClick={menuLayer.rememberOpener}>
                           <Btn className="!px-1.5" aria-label={i18nT('pages.overview.agentTemplatesTab.more_actions')} title={i18nT('pages.overview.agentTemplatesTab.more_actions')}>
                             <MoreHorizontal className="lucide-inline" aria-hidden />
                           </Btn>
                         </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="min-w-[260px] max-w-[min(360px,calc(100vw-2rem))]">
+                        <DropdownMenuContent align="end" className="min-w-[260px] max-w-[min(360px,calc(100vw-2rem))]" onCloseAutoFocus={menuLayer.onCloseAutoFocus}>
                           {!selected.private_to && (
                             <DropdownMenuItem onSelect={() => setEnrolling(selected.name)} className="items-start">
                               <UserPlus className="lucide-inline mt-0.5 shrink-0 text-muted" aria-hidden />
@@ -981,7 +1016,7 @@ export default function AgentTemplatesTab() {
                               </span>
                             </DropdownMenuItem>
                           )}
-                          <DropdownMenuItem onSelect={() => openCreate(selected.name)}>
+                          <DropdownMenuItem onSelect={() => { const from = selected.name; openFromMenu(() => openCreate(from)) }}>
                             <Copy className="lucide-inline shrink-0 text-muted" aria-hidden />
                             <span>{editable ? i18nT('pages.overview.agentTemplatesTab.duplicate') : i18nT('pages.overview.agentTemplatesTab.duplicate_to_edit')}</span>
                           </DropdownMenuItem>
@@ -992,7 +1027,13 @@ export default function AgentTemplatesTab() {
                               // refuse anyway, so open the reference list straight away (the
                               // server's own refusal still wins if a holder landed since).
                               if (selected.used_by.length) { setBlocked({ name: selected.name, references: selected.used_by }); return }
-                              if (confirm(i18nT('pages.overview.agentTemplatesTab.delete_confirm', { name: selected.name, folder: agentsFolder }))) remove.mutate(selected.name)
+                              // Captured before the wait: the answer can arrive after the selection moved.
+                              const name = selected.name
+                              openFromMenu(() => void confirm({
+                                title: i18nT('pages.overview.agentTemplatesTab.delete'),
+                                body: i18nT('pages.overview.agentTemplatesTab.delete_confirm', { name, folder: agentsFolder }),
+                                confirmLabel: i18nT('pages.overview.agentTemplatesTab.delete'),
+                              }).then(ok => { if (ok) remove.mutate(name) }))
                             }}>
                               <Trash2 className="lucide-inline shrink-0" aria-hidden />
                               <span>{i18nT('pages.overview.agentTemplatesTab.delete')}</span>
@@ -1214,7 +1255,7 @@ export default function AgentTemplatesTab() {
                       {/* The bar's text can wrap; its buttons must not. */}
                       {/* Same ask as a row switch over this draft: one click must not
                           erase a long prompt edit irreversibly. */}
-                      <Btn className="shrink-0 whitespace-nowrap" disabled={save.isPending} onClick={() => { if (!window.confirm(dirtyMessage)) return; if (baseline) setDraft(baseline); setSaveError(null) }}>{i18nT('pages.overview.agentTemplatesTab.discard')}</Btn>
+                      <Btn className="shrink-0 whitespace-nowrap" disabled={save.isPending} onClick={() => { void askDiscard().then(ok => { if (!ok) return; if (baseline) setDraft(baseline); setSaveError(null) }) }}>{i18nT('pages.overview.agentTemplatesTab.discard')}</Btn>
                       <Btn primary className="shrink-0 whitespace-nowrap" disabled={save.isPending} onClick={() => { if (draft && baseline) save.mutate({ name: selected.name, d: draft, base: baseline }) }}>{i18nT('pages.overview.agentTemplatesTab.save')}</Btn>
                     </div>
                   )}
@@ -1292,5 +1333,6 @@ export default function AgentTemplatesTab() {
         })}
       </div>
     </Modal>
+    {confirmDialog}
   </>)
 }

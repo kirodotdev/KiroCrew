@@ -31,6 +31,7 @@ const StubApiError = vi.hoisted(() => class ApiError extends Error {
 vi.mock('../api/client', () => ({ api: mockApi, ApiError: StubApiError }))
 
 import PromptsTab from '../pages/overview/PromptsTab'
+import { confirmAction } from './confirmAction'
 
 const BASE = { description: 'mine', package: '', source: 'global' }
 const AAA = { ...BASE, name: 'aaa', fullName: 'aaa', path: '/prompts/aaa.md' }
@@ -55,6 +56,7 @@ async function failDeleteWithMenuOpen() {
   fireEvent.click(await screen.findByRole('option', { name: /aaa/ }))
   await waitFor(() => expect(screen.queryByText('Loading prompt…')).toBeNull())
   fireEvent.click(screen.getByRole('button', { name: /^Delete/ }))
+  await confirmAction('Delete')
   await screen.findByText(REFUSAL)
   fireEvent.click(screen.getByRole('button', { name: /Use in chat/i }))
   expect(await screen.findByText('Send to…')).toBeInTheDocument()
@@ -65,7 +67,6 @@ beforeEach(() => {
   mockApi.prompts.mockResolvedValue([AAA, BBB])
   mockApi.promptDetail.mockResolvedValue({ content: 'PROMPT BODY', redacted: false, hash: 'a'.repeat(64) })
   mockApi.deletePrompt.mockRejectedValue(new Error(REFUSAL))
-  vi.spyOn(window, 'confirm').mockReturnValue(true)
 })
 
 describe('PromptsTab auto-pick after a filter hides the selected prompt', () => {

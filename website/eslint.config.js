@@ -239,10 +239,8 @@ export default [
       'src/hooks/useSessionActions.ts',
       'src/pages/members/MembersPage.tsx',
       'src/pages/members/NewCrewmateDialog.tsx',
-      'src/pages/overview/AgentTemplatesTab.tsx',
       'src/pages/overview/KiroCrewCfgTab.tsx',
       'src/pages/overview/MemoryTab.tsx',
-      'src/pages/overview/PromptsTab.tsx',
       'src/utils/popoutController.ts',
     ],
     rules: {

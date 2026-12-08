@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 
@@ -38,6 +38,8 @@ vi.mock('../store', () => ({
 
 import PromptsTab from '../pages/overview/PromptsTab'
 import { parsePromptContent, assemblePromptContent } from '../components/PromptForm'
+import { confirmAction } from './confirmAction'
+import SidePanelLayout, { type SidePanelTab } from '../components/SidePanelLayout'
 
 const USER_PROMPT = {
   name: 'my-prompt', fullName: 'my-prompt', description: 'mine',
@@ -76,7 +78,25 @@ async function select(name: string) {
   await detailSettled()
 }
 
+/** The in-app confirm, when one is open. */
+const openConfirm = () => screen.queryAllByRole('dialog').find(d => d.querySelector('[data-guide-confirm]')) ?? null
+
+/** Answer the open in-app confirm with its Cancel button. */
+async function declineConfirm() {
+  const dialog = await waitFor(() => {
+    const found = openConfirm()
+    if (!found) throw new Error('Confirmation dialog is not open')
+    return found
+  })
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(dialog).not.toBeInTheDocument())
+}
+
+// Every question this pane asks goes through its in-app dialog. A native
+// confirm() can leave the Windows desktop window ignoring the keyboard.
+let nativeConfirm: ReturnType<typeof vi.spyOn>
 beforeEach(() => {
+  nativeConfirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
   Object.values(mockApi).forEach(m => m.mockReset())
   mockApi.prompts.mockResolvedValue([])
   mockApi.promptDetail.mockResolvedValue({
@@ -92,6 +112,7 @@ beforeEach(() => {
 // `vi.spyOn` on the same method returns that same spy with its calls intact. So
 // a confirm one test triggered reads as a confirm in whichever test runs next.
 afterEach(() => {
+  expect(nativeConfirm).not.toHaveBeenCalled()
   vi.restoreAllMocks()
 })
 
@@ -452,8 +473,8 @@ describe('PromptsTab authoring', () => {
     await waitFor(() => expect(beforeUnloadAdds()).toBe(1))
 
     // Cancel the edit: nothing is at stake any more, so the warning must go.
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await confirmAction('Discard')
     await waitFor(() => expect(beforeUnloadRemoves()).toBe(1))
     expect(beforeUnloadAdds()).toBe(1)
   })
@@ -468,19 +489,17 @@ describe('PromptsTab authoring', () => {
 
     // Selecting another prompt must ASK before destroying typed work: the row
     // targets are large and a misclick has no undo.
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
     fireEvent.click(screen.getByRole('option', { name: /other/ }))
-    expect(confirmSpy).toHaveBeenCalled()
+    await declineConfirm()
     // Declined: the draft and its editor survive, and no second read fired.
     expect(screen.getByDisplayValue('abandoned draft')).toBeInTheDocument()
     expect(mockApi.promptDetail).toHaveBeenCalledTimes(1)
 
     // Accepted: the draft goes and the newly selected prompt is read.
-    confirmSpy.mockReturnValue(true)
     fireEvent.click(screen.getByRole('option', { name: /other/ }))
+    await confirmAction('Discard')
     await waitFor(() => expect(mockApi.promptDetail).toHaveBeenCalledTimes(2))
     expect(screen.queryByDisplayValue('abandoned draft')).not.toBeInTheDocument()
-    confirmSpy.mockRestore()
   })
 
   it('asks before Cancel discards a dirty draft, and closes clean ones silently', async () => {
@@ -492,22 +511,20 @@ describe('PromptsTab authoring', () => {
 
     // Cancel sits a pixel from Save and destroys the same draft a row-switch
     // would — so it gets the same guard.
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
     fireEvent.click(screen.getByText('Cancel'))
-    expect(confirmSpy).toHaveBeenCalled()
+    await declineConfirm()
     expect(screen.getByDisplayValue('typed work')).toBeInTheDocument()
 
-    confirmSpy.mockReturnValue(true)
     fireEvent.click(screen.getByText('Cancel'))
+    await confirmAction('Discard')
     expect(screen.queryByDisplayValue('typed work')).not.toBeInTheDocument()
 
     // A zero-edit editor closes without asking: there is nothing to discard,
     // and a confirm the user never earned teaches them to click through it.
-    confirmSpy.mockClear()
     fireEvent.click(await screen.findByText('Edit'))
     fireEvent.click(screen.getByText('Cancel'))
-    expect(confirmSpy).not.toHaveBeenCalled()
-    confirmSpy.mockRestore()
+    expect(openConfirm()).toBeNull()
+    expect(screen.getByText('Edit')).toBeInTheDocument()
   })
 
   it('maps a save conflict to prose naming the recovery, not the server error', async () => {
@@ -538,9 +555,8 @@ describe('PromptsTab authoring', () => {
     // The copy says "reopen the prompt": after Cancel, clicking the selected
     // row again must actually reload — a no-op here is an instructed recovery
     // that doesn't work, looping the user back into the same 409.
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
     fireEvent.click(screen.getByText('Cancel'))
-    confirmSpy.mockRestore()
+    await confirmAction('Discard')
     fireEvent.click(screen.getByRole('option', { name: /my-prompt/ }))
     await waitFor(() => expect(mockApi.promptDetail).toHaveBeenCalledTimes(2))
 
@@ -564,9 +580,8 @@ describe('PromptsTab authoring', () => {
 
     // Empty form: Cancel closes without a confirm the user never earned.
     // (Absence is awaited: the modal unmounts after its exit animation.)
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
     fireEvent.click(screen.getByText('Cancel'))
-    expect(confirmSpy).not.toHaveBeenCalled()
+    expect(openConfirm()).toBeNull()
     await waitFor(() => expect(screen.queryByPlaceholderText('my-prompt-name')).not.toBeInTheDocument())
 
     // Typed work: the footer Cancel sits beside Create, and unlike the
@@ -574,13 +589,12 @@ describe('PromptsTab authoring', () => {
     fireEvent.click(screen.getByText('Create New Prompt'))
     fireEvent.change(screen.getByPlaceholderText(/markdown the agent receives/), { target: { value: 'typed body' } })
     fireEvent.click(screen.getByText('Cancel'))
-    expect(confirmSpy).toHaveBeenCalled()
+    await declineConfirm()
     expect(screen.getByDisplayValue('typed body')).toBeInTheDocument()
 
-    confirmSpy.mockReturnValue(true)
     fireEvent.click(screen.getByText('Cancel'))
+    await confirmAction('Discard')
     await waitFor(() => expect(screen.queryByDisplayValue('typed body')).not.toBeInTheDocument())
-    confirmSpy.mockRestore()
   })
 
   it('presents the hash a save created when saving again without a fresh read', async () => {
@@ -604,17 +618,18 @@ describe('PromptsTab authoring', () => {
 
   it('deletes only after the confirm prompt is accepted', async () => {
     mockApi.prompts.mockResolvedValue([USER_PROMPT])
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
     renderTab()
     await select('my-prompt')
 
     fireEvent.click(await screen.findByText('Delete'))
+    // Today's question, now in the dialog body.
+    await waitFor(() => expect(openConfirm()).toHaveTextContent('Delete prompt “my-prompt”? This removes the file.'))
+    await declineConfirm()
     expect(mockApi.deletePrompt).not.toHaveBeenCalled()
 
-    confirmSpy.mockReturnValue(true)
     fireEvent.click(await screen.findByText('Delete'))
+    await confirmAction('Delete')
     await waitFor(() => expect(mockApi.deletePrompt).toHaveBeenCalledWith('my-prompt', 'global'))
-    confirmSpy.mockRestore()
   })
 
   it('offers no write actions for a source it cannot address', async () => {
@@ -664,15 +679,14 @@ describe('PromptsTab feedback', () => {
   it('reports a failed delete, which has no form of its own to report in', async () => {
     mockApi.prompts.mockResolvedValue([USER_PROMPT])
     mockApi.deletePrompt.mockRejectedValue(new Error('permission denied'))
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
     renderTab()
     await select('my-prompt')
 
     fireEvent.click(await screen.findByText('Delete'))
+    await confirmAction('Delete')
     // Before: mutationError rendered only inside the edit form and the create
     // modal, so authorizing a destructive act that failed produced silence.
     await waitFor(() => expect(screen.getByText(/permission denied/)).toBeInTheDocument())
-    confirmSpy.mockRestore()
   })
 
   it('disables Create while the write is in flight, so a double-click cannot 409 itself', async () => {
@@ -775,7 +789,6 @@ describe('PromptsTab in-flight writes', () => {
     mockApi.promptDetail.mockResolvedValue({
       content: '---\ndescription:   padded out\n---\nno blank line after the fence\n', redacted: false,
     })
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
     renderTab()
     await select('my-prompt')
     fireEvent.click(await screen.findByText('Edit'))
@@ -783,8 +796,7 @@ describe('PromptsTab in-flight writes', () => {
     fireEvent.click(screen.getByRole('option', { name: /other/ }))
     await waitFor(() => expect(mockApi.promptDetail).toHaveBeenCalledTimes(2))
     await waitFor(() => expect(screen.getByRole('option', { name: /other/ })).toHaveAttribute('aria-selected', 'true'))
-    expect(confirmSpy).not.toHaveBeenCalled()
-    confirmSpy.mockRestore()
+    expect(openConfirm()).toBeNull()
   })
 
   it('retries a failed read when its own row is clicked again', async () => {
@@ -1170,5 +1182,41 @@ describe('PromptsTab list Retry', () => {
 
     settle([])
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument())
+  })
+})
+
+describe('PromptsTab rail leave guard', () => {
+  const TABS: SidePanelTab[] = [
+    { key: 'prompts', label: 'Prompts', icon: null },
+    { key: 'other', label: 'Other', icon: null },
+  ]
+  function renderInLayout() {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    return render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/capabilities']}>
+          <SidePanelLayout title="Capabilities" tabs={TABS}>
+            {tab => (tab === 'prompts' ? <PromptsTab /> : <div data-testid="other-pane">other</div>)}
+          </SidePanelLayout>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  }
+
+  it('asks in-app before a rail click drops an edit, keeps it on Cancel and leaves on Discard', async () => {
+    mockApi.prompts.mockResolvedValue([USER_PROMPT])
+    renderInLayout()
+    await select('my-prompt')
+    fireEvent.click(await screen.findByText('Edit'))
+    fireEvent.change(screen.getByPlaceholderText(/markdown the agent receives/), { target: { value: 'rail draft' } })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Other' }))
+    await declineConfirm()
+    expect(screen.getByDisplayValue('rail draft')).toBeInTheDocument()
+    expect(screen.queryByTestId('other-pane')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Other' }))
+    await confirmAction('Discard')
+    expect(await screen.findByTestId('other-pane')).toBeInTheDocument()
   })
 })

@@ -13,6 +13,7 @@ import InfoTip from '../../components/InfoTip'
 import ErrorNotice from '../../components/ErrorNotice'
 import ListDetailBack from '../../components/ListDetailBack'
 import { useSidePanelLeaveGuard } from '../../components/SidePanelLayout'
+import { useConfirm } from '../../components/ConfirmDialog'
 import { parseErrorCode, findReport, type ErrorReport } from '../../utils/errorReport'
 import { isUntitledSession, sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { useListDetailView } from '../../hooks/useListDetailView'
@@ -354,6 +355,21 @@ export default function PromptsTab() {
   const createDirty = () =>
     !!(createForm.name.trim() || createForm.description.trim() || createForm.body.trim())
 
+  // Every discard and delete asks in this in-app dialog, never the browser's
+  // native one: on the Windows desktop app a native dialog can leave the window
+  // ignoring the keyboard after it closes.
+  const { confirm, confirmDialog } = useConfirm()
+  const askDiscard = () => confirm({
+    title: i18nT('pages.overview.promptsTab.discard_unsaved_changes'),
+    confirmLabel: i18nT('pages.overview.mcpTab.discard'),
+  })
+  /** Run `discard` at once when `dirty` is false; otherwise only after the
+   *  person confirms. */
+  const discardIf = (dirty: boolean, discard: () => void) => {
+    if (!dirty) { discard(); return }
+    void askDiscard().then(ok => { if (ok) discard() })
+  }
+
   // The host page renders this tab conditionally (`{tab === 'prompts' &&
   // <PromptsTab />}`), so clicking another tab in the rail UNMOUNTS the pane and
   // takes the open editor with it. Every in-pane exit already asks before
@@ -377,10 +393,19 @@ export default function PromptsTab() {
   // browser Back guard: that gesture reaches no component, so it has to be armed
   // before the press rather than asked at it. Same predicate as the guard above,
   // so the two cannot disagree about whether there is a draft.
-  useSidePanelLeaveGuard(
-    () => !editDirty() || confirm(i18nT('pages.overview.promptsTab.discard_unsaved_changes')),
-    editDirty(),
-  )
+  //
+  // The shell needs a synchronous answer, so a dirty editor refuses the leave
+  // and asks in-app. Discard closes the editor and finishes the leave when the
+  // layout can replay it; otherwise the person repeats it.
+  useSidePanelLeaveGuard(proceed => {
+    if (!editDirty()) return true
+    void askDiscard().then(ok => {
+      if (!ok) return
+      setDetailEditing(false); setMutationError('')
+      proceed?.()
+    })
+    return false
+  }, editDirty())
 
   // The guard above is consulted by every exit that has been wired to ask: this
   // layout's own rail and mobile back bar, the global sidebar, the command
@@ -434,16 +459,16 @@ export default function PromptsTab() {
     // it are large. The create modal already guards its body this way
     // (guardAccidentalDismiss), so the editor — the same kind of typed work —
     // asks too rather than discarding on one misclick.
-    if (key !== selectedKey && editDirty()
-        && !confirm(i18nT('pages.overview.promptsTab.discard_unsaved_changes'))) return
-    setDetailEditing(false)
-    setEditForm(EMPTY_FORM)
-    setMutationError('')
-    setPickerOpen(false)
-    userPickedRef.current = true
-    setSelectedKey(key)
-    openDetail()
-    void load(p)
+    discardIf(key !== selectedKey && editDirty(), () => {
+      setDetailEditing(false)
+      setEditForm(EMPTY_FORM)
+      setMutationError('')
+      setPickerOpen(false)
+      userPickedRef.current = true
+      setSelectedKey(key)
+      openDetail()
+      void load(p)
+    })
   }
 
   // Keep a desktop detail pane populated: with both panes always on screen, an
@@ -504,11 +529,16 @@ export default function PromptsTab() {
     setEditForm(seeded)
     setDetailEditing(true)
   }
-  const confirmDelete = () => {
+  const confirmDelete = async () => {
     if (!selected || !detailScope) return
-    if (confirm(i18nT('pages.overview.promptsTab.delete_confirm', { name: selected.name }))) {
-      deletePrompt.mutate({ ...selected, scope: detailScope })
-    }
+    // Captured before the wait: the answer can arrive after the selection moved.
+    const target = { ...selected, scope: detailScope }
+    const ok = await confirm({
+      title: i18nT('pages.overview.promptsTab.delete'),
+      body: i18nT('pages.overview.promptsTab.delete_confirm', { name: target.name }),
+      confirmLabel: i18nT('pages.overview.promptsTab.delete'),
+    })
+    if (ok) deletePrompt.mutate(target)
   }
   const useInChatBtn = selected ? (
     <div ref={pickerHostRef} className="relative">
@@ -523,7 +553,7 @@ export default function PromptsTab() {
     </Btn>
   )
   const deleteBtn = (
-    <Btn danger disabled={deletePrompt.isPending} onClick={confirmDelete}>
+    <Btn danger disabled={deletePrompt.isPending} onClick={() => void confirmDelete()}>
       <Trash2 size={13} className="shrink-0" />
       {i18nT('pages.overview.promptsTab.delete')}
     </Btn>
@@ -633,8 +663,7 @@ export default function PromptsTab() {
                           two destroy the same draft, and this one sits a pixel
                           from Save. */}
                       <Btn disabled={updatePrompt.isPending} onClick={() => {
-                        if (editDirty() && !confirm(i18nT('pages.overview.promptsTab.discard_unsaved_changes'))) return
-                        setDetailEditing(false); setMutationError('')
+                        discardIf(editDirty(), () => { setDetailEditing(false); setMutationError('') })
                       }}>{i18nT('pages.overview.promptsTab.cancel')}</Btn>
                       <Btn primary disabled={!editForm.body.trim() || updatePrompt.isPending} onClick={() => { writingRef.current = selectedKey; updatePrompt.mutate(editForm) }}>{i18nT('pages.overview.promptsTab.save')}</Btn>
                     </div>
@@ -716,12 +745,10 @@ export default function PromptsTab() {
         when a field holds something, close silently when the form is empty. */}
     <Modal open={creating} onClose={() => {
       if (createPrompt.isPending) return
-      if (createDirty() && !confirm(i18nT('pages.overview.promptsTab.discard_unsaved_changes'))) return
-      setCreating(false); setMutationError('')
+      discardIf(createDirty(), () => { setCreating(false); setMutationError('') })
     }} title={i18nT('pages.overview.promptsTab.create_new_prompt')} maxWidth={560} guardAccidentalDismiss footer={<>
       <Btn disabled={createPrompt.isPending} onClick={() => {
-        if (createDirty() && !confirm(i18nT('pages.overview.promptsTab.discard_unsaved_changes'))) return
-        setCreating(false); setMutationError('')
+        discardIf(createDirty(), () => { setCreating(false); setMutationError('') })
       }}>{i18nT('pages.overview.promptsTab.cancel')}</Btn>
       {/* Gated on the rule the SERVER applies, not on `.trim()`: a name whose
           every character is outside a-z0-9 is non-empty here but empty there,
@@ -734,5 +761,7 @@ export default function PromptsTab() {
       <PromptForm data={createForm} onChange={setCreateForm} />
       {mutationError && <p className="text-danger text-[12px] mt-2">{mutationError}</p>}
     </Modal>
+    {/* After the create modal, so a discard question over it paints on top. */}
+    {confirmDialog}
   </>)
 }
