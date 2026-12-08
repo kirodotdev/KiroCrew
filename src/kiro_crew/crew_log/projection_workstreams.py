@@ -565,6 +565,10 @@ def _workstreams_work(state: dict[str, Any], entry: Entry) -> None:
             item[name] = _work_text(name, data[name])[:WORKSTREAMS_DECISION_LIMIT]
             continue
         item[name] = _work_field(name, data[name])
+    if action == "accept":
+        # The ``work`` fold's and the store's rule: a verdict belongs to the bar it
+        # measured, so a promoted or corrected bar starts with none.
+        item["verdict"] = None
     # AFTER the field copy, so the state this reads is the one this entry set.
     _workstreams_span_closed(item, data, entry.time)
     if "round" in data:
