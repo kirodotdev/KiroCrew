@@ -821,6 +821,8 @@ if _typing.TYPE_CHECKING:
         _git_target_is_unsupported,
         _git_transport_env,
         _git_url_host,
+        _grant_repository,
+        _has_git_suffix,
         _is_ssh_auth_refusal,
         _is_ssh_git_url,
         _lfs_endpoint_pin_argv,
