@@ -528,6 +528,42 @@ def withheld_servers(
     )
 
 
+def spec_withheld(agent: str, spec: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+    """:func:`withheld_servers` for a KAS session of *agent* on *spec* that has not started.
+
+    What a session will not get is decided from its spec before it starts, so a
+    surface that names it (a crewmate's hand-off line, ``find_capabilities``,
+    ``request_capabilities``: ``mate_capability_catalog.spec_unusable``) reads it
+    here and does not wait for a live session's report. Built from the spec's own
+    block only (``kas_agents_mcp_servers.spec_withheld_codes``).
+
+    shortcut: a refused url, a registry drop and a withdrawn worker stub depend on
+    the route a start takes, so a live session's report
+    (``McpSessionReport.withheld``) names those. Upgrade by sharing the start's
+    header bridge and ``stamp_settings_mcp`` reads when a surface needs them before
+    a start. Blocking (reads the MCP config scopes).
+    """
+    from kiro_crew.acp import kas_agents as kas_agents_mod
+    from kiro_crew.acp.kas_agents_mcp_servers import spec_withheld_codes
+
+    codes = spec_withheld_codes(spec)
+    servers = spec.get("mcpServers")
+    block = {
+        name: entry
+        for name, entry in (servers.items() if isinstance(servers, dict) else ())
+        if name not in codes
+    }
+    return withheld_servers(
+        agent,
+        spec,
+        codes,
+        frozenset(),
+        [{"id": agent, "mcpServers": block}],
+        set(),
+        kas_agents_mod._registry_governed(),
+    )
+
+
 def muted_stubs(spec: dict[str, Any], stub_names: frozenset[str]) -> frozenset[str]:
     """The names in *stub_names* whose ``mcpServers`` entry in *spec* is muted.
 

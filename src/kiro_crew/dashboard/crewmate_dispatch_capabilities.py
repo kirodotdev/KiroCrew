@@ -57,7 +57,7 @@ def _note(
         return ""
     catalog = _capability_service(app)._mate_catalog(member)
     spec = catalog_mod.worker_spec(member)
-    return catalog_mod.dispatch_summary(spec, catalog, report)
+    return catalog_mod.dispatch_summary(spec, catalog, report, member=member)
 
 
 def current_report(state: Any, slot: Any) -> dict[str, Any] | None:
@@ -85,7 +85,9 @@ def current_report(state: Any, slot: Any) -> dict[str, Any] | None:
             or getattr(slot, "linked_session_key", "")
             or f"dashboard:{slot.key}"
         )
-        if getattr(get_provider(key), "_mcp_reinject_pending", False) is True:
+        # ``AcpProvider.mcp_reinject_pending``: the outer provider forwards the
+        # inner session provider's mark.
+        if getattr(get_provider(key), "mcp_reinject_pending", False) is True:
             return None
     return slot.mcp_report_payload()
 

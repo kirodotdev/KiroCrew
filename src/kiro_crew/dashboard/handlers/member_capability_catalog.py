@@ -271,7 +271,7 @@ async def api_member_self_capabilities(request: web.Request) -> web.Response:
             logger.warning("worker kit of %s unreadable: %s", member, exc)
             return _deny(409, "worker_kit_unreadable", "your worker's settings cannot be read now")
         found = await asyncio.to_thread(catalog_mod.lookup, spec, query)
-        unusable, omitted = _unusable(request.app, member, spec)
+        unusable, omitted = await _unusable(request.app, member, spec)
         if unusable:
             found["unusable"] = await asyncio.to_thread(_unusable_rows, unusable)
         if omitted:
@@ -291,7 +291,7 @@ async def api_member_self_capabilities(request: web.Request) -> web.Response:
         "worker": catalog_mod.worker_has(spec, catalog),
         "gateway": await asyncio.to_thread(catalog_mod.gateway_lacks, spec, catalog),
     }
-    unusable, omitted = _unusable(request.app, member, spec)
+    unusable, omitted = await _unusable(request.app, member, spec)
     if unusable:
         rows = await asyncio.to_thread(_unusable_rows, unusable)
         for row in answer["worker"]["servers"]:
@@ -319,23 +319,24 @@ async def api_member_self_capabilities(request: web.Request) -> web.Response:
     return web.json_response(answer)
 
 
-def _unusable(
+async def _unusable(
     app: Any, member: str, spec: dict[str, Any]
 ) -> tuple[dict[str, dict[str, str]], dict[str, int]]:
-    """``{server: {worker key: how}}`` for *spec*'s servers a live worker of *member* cannot
-    use, and ``{worker key: N}`` for each worker whose report cut N more it knows of.
+    """``{server: {key: how}}`` for *spec*'s servers a worker of *member* cannot use, and
+    ``{worker key: N}`` for each worker whose report cut N more it knows of.
 
-    Read from *member*'s open worker sessions' MCP reports
-    (``mate_capability_catalog.worker_unusable``, ``unusable_omitted``); empty when
-    there is none.
+    Read from *spec* itself, then from *member*'s open worker sessions' MCP reports
+    (``mate_capability_catalog.worker_unusable``, ``unusable_omitted``), so a worker
+    that has not started or has closed is still answered. The live reports are read
+    on the loop, where the slots live; the spec's answer reads config, off it.
     """
     from kiro_crew.dashboard.crewmate_dispatch_capabilities import live_worker_reports
 
     state = app.get("state") if hasattr(app, "get") else None
-    if state is None:
-        return {}, {}
-    reports = live_worker_reports(state, member)
-    return catalog_mod.worker_unusable(spec, reports), catalog_mod.unusable_omitted(reports)
+    # With no gateway state the spec's own answer still holds.
+    reports = live_worker_reports(state, member) if state is not None else {}
+    unusable = await asyncio.to_thread(catalog_mod.worker_unusable, spec, reports, member)
+    return unusable, catalog_mod.unusable_omitted(reports)
 
 
 def _unusable_rows(unusable: dict[str, dict[str, str]]) -> dict[str, dict[str, Any]]:
@@ -537,7 +538,7 @@ async def additions_to_draft(
         ) from None
     has = catalog_mod.worker_has(spec, catalog)
     have_servers = {s["name"] for s in has["servers"]}
-    unusable, _omitted = _unusable(app, member, spec)
+    unusable, _omitted = await _unusable(app, member, spec)
 
     async def _has_server(server: str) -> catalog_mod.AdditionError:
         # The spec has it. A live worker whose session cannot use it is told apart,

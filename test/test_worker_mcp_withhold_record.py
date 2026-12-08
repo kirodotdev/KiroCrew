@@ -417,6 +417,14 @@ def test_the_fix_link_names_a_place_or_nothing(monkeypatch):
     assert cat.fix_link("its feature is off") == ""
 
 
+def test_a_bare_host_port_dashboard_url_still_gives_a_link_that_opens(monkeypatch):
+    monkeypatch.setattr(
+        "kiro_crew.config.loader.KiroCrewConfig.load",
+        lambda: SimpleNamespace(dashboard=SimpleNamespace(url="myhost:8080")),
+    )
+    assert cat.fix_link("switched off") == "http://myhost:8080/mcp"
+
+
 # ── which reports are read: this bot's live workers, in the session their next turn runs ──
 
 
@@ -435,10 +443,19 @@ class _Sessions:
         self._reinject = reinject
 
     def get_provider(self, key: str):
+        from kiro_crew.providers.acp import AcpProvider
+
         sid = self._ids.get(key)
         if sid is None:
             return None
-        return SimpleNamespace(session_id=sid, _mcp_reinject_pending=key in self._reinject)
+        # The real outer provider (what ``SessionManager.get_provider`` returns),
+        # holding an inner session provider that carries the mark, as
+        # ``AcpProvider.mark_mcp_config_changed`` leaves it.
+        outer = AcpProvider.__new__(AcpProvider)  # no spawn
+        outer._client = SimpleNamespace(
+            _session_id=sid, _mcp_reinject_pending=key in self._reinject
+        )
+        return outer
 
 
 def _live(state: FakeState, ids: dict[str, str], reinject=frozenset()) -> FakeState:
@@ -617,3 +634,168 @@ def test_the_fix_link_reaches_the_bots_tool_answer():
     )
     text = mcp_mate._error(_http_error_body(exc))
     assert text == "Error: why (not_loaded)\nhttps://crew.example/mcp"
+
+
+# ── the worker's spec answers first: no live session is needed to say it ──
+
+
+def _muted_outlook(monkeypatch, backend: str = "kas") -> None:
+    """outlook switched off in an MCP config scope, the way the MCP page's switch does,
+    for a bot whose workers run on *backend*."""
+    from kiro_crew import mate_worker, mcp_cleanup
+
+    monkeypatch.setattr(mcp_cleanup, "mcp_scope_muted_aliases", lambda: frozenset({"outlook"}))
+    monkeypatch.setattr(mate_worker, "crewmate_worker_backend", lambda _cfg, _m=None: backend)
+    _with_outlook(monkeypatch)
+
+
+SWITCHED_OFF = "switched off in an MCP config"
+
+
+def test_the_projection_and_the_spec_reading_record_the_same_route_free_servers(
+    registry, monkeypatch
+):
+    from kiro_crew.acp.kas_agents_mcp_servers import spec_withheld_codes
+
+    registry(True)
+    monkeypatch.setattr(kas_agents, "_gated_off_managed_servers", lambda: {"gated"})
+    servers = {
+        "outlook": {"command": "outlook-mcp"},
+        "muted": {"command": "m"},
+        "off": {"command": "o", "disabled": True},
+        "gated": {"command": "g"},
+        "remote": {"url": "http://mcp.example/v1"},
+    }
+    spec = {"tools": ["*"], "mcpServers": {"kirocrew-core": {"command": "x"}, **servers}}
+    muted = frozenset({"muted", "off"})
+    _declared, dropped = _project(servers, scope_muted=muted)
+    route_free = {n: c for n, c in dropped.items() if c in ("switched_off", "feature_off")}
+    assert route_free == {"muted": "switched_off", "gated": "feature_off"}
+    assert spec_withheld_codes(spec, scope_muted=muted) == route_free
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        # A start bridges an http url that carries headers, so the worker gets it.
+        {"url": "http://mcp.corp.example/v1", "headers": {"Authorization": "x"}},
+        # A start may get it from a marked mcp.json server, or as a registry pointer.
+        {"command": "outlook-mcp"},
+        {"command": "o", "type": "registry"},
+    ],
+)
+def test_a_decision_that_depends_on_the_start_is_left_to_the_session(registry, entry):
+    from kiro_crew.acp.kas_agents_mcp_servers import spec_withheld_codes
+
+    registry(True)
+    spec = {"mcpServers": {"outlook": entry}}
+    assert spec_withheld_codes(spec, scope_muted=frozenset()) == {}
+
+
+def test_right_after_session_create_the_hand_off_line_names_it(monkeypatch):
+    _muted_outlook(monkeypatch)
+    # No session yet, so no report: the spec alone decides the line.
+    text = cat.dispatch_summary(cat.worker_spec(MEMBER), {}, None, member=MEMBER)
+    assert "Worker MCP servers: jira, kirocrew-core." in text
+    assert f"outlook ({SWITCHED_OFF})" in text
+
+
+def test_a_report_from_the_workers_previous_session_is_not_read(monkeypatch):
+    # The live session is not the one the report was taken under, as while a send
+    # starts the worker's next session: the report is dropped (slots_frame).
+    state = _live(FakeState(), {"dashboard:chat-w1": "s1"})
+    _thread(state)
+    slot = _cached(state, "chat-w1", "s0", _payload(withheld={"outlook": "switched_off"}))
+    assert dispatch.current_report(state, slot) is None
+
+
+def test_right_after_a_send_the_hand_off_line_still_names_it(monkeypatch):
+    _muted_outlook(monkeypatch)
+    state = _live(FakeState(), {"dashboard:chat-w1": "s1"})
+    _thread(state)
+    slot = _cached(state, "chat-w1", "s0", _payload(withheld={"outlook": "switched_off"}))
+    text = cat.dispatch_summary(
+        cat.worker_spec(MEMBER), {}, dispatch.current_report(state, slot), member=MEMBER
+    )
+    assert f"outlook ({SWITCHED_OFF})" in text
+
+
+def test_find_right_after_a_send_still_marks_it(crewmate, monkeypatch):  # noqa: F811
+    _muted_outlook(monkeypatch)
+    state = _live(FakeState(), {"dashboard:chat-w1": "s1"})
+    _thread(state)
+    _cached(state, "chat-w1", "s0", _payload(withheld={"outlook": "switched_off"}))
+    status, body = _post(state, FIND, "/api/member/self/capabilities", {})
+    assert status == 200, body
+    rows = {s["name"]: s for s in body["worker"]["servers"]}
+    assert rows["outlook"]["unusable_in"] == {cat.SPEC_KEY: SWITCHED_OFF}
+
+
+def test_after_the_bot_closed_its_worker_find_and_request_still_say_why(
+    crewmate, proposed, monkeypatch  # noqa: F811
+):
+    _muted_outlook(monkeypatch)
+    state = FakeState()
+    _thread(state)  # no worker slot at all
+    status, body = _post(state, FIND, "/api/member/self/capabilities", {})
+    assert status == 200, body
+    rows = {s["name"]: s for s in body["worker"]["servers"]}
+    assert rows["outlook"]["unusable_in"] == {cat.SPEC_KEY: SWITCHED_OFF}
+    status, body = _ask(state, {"additions": [{"server": "outlook", "source": "gateway"}]})
+    assert (status, body["code"]) == (400, "not_loaded"), body
+    assert f"({SWITCHED_OFF})" in body["error"]
+    assert proposed == []
+
+
+def test_a_server_that_only_fails_at_start_comes_from_the_live_report(
+    crewmate, monkeypatch  # noqa: F811
+):
+    _with_outlook(monkeypatch)
+    state = FakeState()
+    _thread(state)
+    _worker(state, "chat-w1", _payload(failed=["jira"]))
+    status, body = _post(state, FIND, "/api/member/self/capabilities", {})
+    assert status == 200, body
+    rows = {s["name"]: s for s in body["worker"]["servers"]}
+    assert rows["jira"]["unusable_in"] == {"chat-w1": "failed to start"}
+    assert "unusable_in" not in rows["outlook"]
+
+
+def test_a_worker_on_another_harness_is_not_answered_from_the_kas_rule(
+    crewmate, proposed, monkeypatch  # noqa: F811
+):
+    # Another harness mounts by its own rule, so the KAS reading says nothing there.
+    _muted_outlook(monkeypatch, backend="claude")
+    assert f"outlook ({SWITCHED_OFF})" not in cat.dispatch_summary(
+        cat.worker_spec(MEMBER), {}, None, member=MEMBER
+    )
+    state = FakeState()
+    _thread(state)
+    status, body = _post(state, FIND, "/api/member/self/capabilities", {})
+    assert status == 200, body
+    assert all("unusable_in" not in s for s in body["worker"]["servers"])
+    status, body = _ask(state, {"additions": [{"server": "outlook", "source": "gateway"}]})
+    assert (status, body["code"]) == (400, "already_has"), body
+
+
+def test_only_session_unusable_reads_a_reports_withheld_key():
+    """The surfaces get the withhold from the spec (spec_unusable) or through
+    session_unusable; no other product code reads the report's key itself."""
+    import pathlib
+
+    import kiro_crew
+
+    root = pathlib.Path(kiro_crew.__file__).parent
+    readers = sorted(
+        str(path.relative_to(root))
+        for path in root.rglob("*.py")
+        if any(
+            needle in path.read_text(encoding="utf-8")
+            for needle in ('.get("withheld")', '["withheld"]', ".get('withheld')")
+        )
+    )
+    assert readers == ["cron_script_context.py", "mate_capability_catalog.py"]
+    source = (root / "mate_capability_catalog.py").read_text(encoding="utf-8")
+    assert source.count('report.get("withheld")') == 1
+    body = source.split("def session_unusable", 1)[1].split("\ndef ", 1)[0]
+    assert 'report.get("withheld")' in body

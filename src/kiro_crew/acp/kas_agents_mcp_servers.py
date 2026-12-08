@@ -85,6 +85,45 @@ NOT_RUN_SCOPE_MUTED = "scope-muted"
 _WRAPPER_MARKERS = ("_kirocrew_mcp_gateway_wrapped", "_mc_mcp_gateway_wrapped")
 
 
+def spec_withheld_codes(
+    spec: dict[str, Any], scope_muted: frozenset[str] | None = None
+) -> dict[str, str]:
+    """``{server: reason code}`` for the servers of *spec* that no KAS start delivers,
+    read from the spec alone, with no session, launch or log.
+
+    Only the decisions no delivery route undoes, made with the checks and in the
+    order of :func:`_project_mcp_servers`: a scope mute (the ``mcp.json`` stamp
+    leaves a muted name out of ``declared_servers``, so ``excluded_whole`` keeps it
+    out of the agent, and the gateway never wraps it as a stub) and a closed
+    ``spec_gate``. So a surface can say them before the worker's session exists
+    (``kas_spec_projection.spec_withheld``). The other codes depend on the route a
+    start takes and stay with that session's own report: a refused url (a start
+    bridges an ``http`` url that carries headers, ``kas_env_launch.relay_withheld_headers``)
+    and a registry drop (a marked ``mcp.json`` server KAS starts itself, or an engine
+    that takes registry pointers). ``test_worker_mcp_withhold_record`` pins this
+    against the projection's own *dropped_out*.
+    """
+    servers = spec.get("mcpServers")
+    if not isinstance(servers, dict):
+        return {}
+    gated_off = _gated_off_managed_servers()
+    if scope_muted is None:
+        scope_muted = mcp_cleanup.mcp_scope_muted_aliases()
+    out: dict[str, str] = {}
+    for name, entry in servers.items():
+        if not isinstance(name, str) or not name or not isinstance(entry, dict):
+            continue
+        if mcp_server_muted_in_any_store(name, entry, scope_muted=scope_muted):
+            # The projection records only the scope mute; a spec's own ``disabled``
+            # reaches the report from the host (``states.disabled``).
+            if entry.get("disabled", False) is False:
+                out[name] = WITHHELD_SWITCHED_OFF
+            continue
+        if name in gated_off:
+            out[name] = WITHHELD_FEATURE_OFF
+    return out
+
+
 def _project_mcp_servers(
     spec: dict[str, Any],
     agent_id: str,

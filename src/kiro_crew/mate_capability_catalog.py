@@ -239,24 +239,64 @@ def fix_link(how: str) -> str:
         return ""
     try:
         from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.dashboard.urls import dashboard_origin
 
-        origin = str(KiroCrewConfig.load().dashboard.url or "").rstrip("/")
+        # The one normaliser every outbound dashboard link uses: a bare
+        # ``host:port`` gets its scheme, so the link opens.
+        origin = dashboard_origin(str(KiroCrewConfig.load().dashboard.url or ""))
     except Exception:  # noqa: BLE001 - no origin is no link
         logger.debug("no dashboard origin for the MCP page link", exc_info=True)
         return ""
     return f"{origin}/mcp" if origin else ""
 
 
-def worker_unusable(spec: dict[str, Any], reports: dict[str, Any]) -> dict[str, dict[str, str]]:
-    """``{server: {worker session key: how}}`` for *spec*'s servers a live worker cannot use.
+#: The key :func:`worker_unusable` files a server under when the worker's spec decides
+#: it (:func:`spec_unusable`), beside the live workers' session keys.
+SPEC_KEY = "worker kit"
 
-    *reports* maps each live worker session's key to its MCP report payload
-    (``crewmate_dispatch_capabilities.live_worker_reports``). Only servers *spec*
-    mounts (:func:`_mounted`), each read through :func:`session_unusable`, so a
-    server no report records is never named.
+
+def spec_unusable(spec: dict[str, Any], member: str) -> dict[str, str]:
+    """``{server: how}`` for each server a KAS worker session of *member* on *spec* will not get.
+
+    Decided from the spec before any session starts, by the KAS start's own rule
+    (``kas_spec_projection.spec_withheld``), so the hand-off line, ``find_capabilities``
+    and ``request_capabilities`` say it on a worker that has not run yet, between its
+    turns and after it closed. Empty unless *member*'s workers run on KAS
+    (``mate_worker.crewmate_worker_backend``): another harness mounts by its own rule.
+    A live session's report adds what only a start learns (:func:`session_unusable`).
+    Blocking (reads the config and the MCP config scopes).
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+    from kiro_crew.agent_sdk.kas_withheld import spec_withheld
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT, crewmate_worker_backend
+
+    try:
+        on_kas = crewmate_worker_backend(KiroCrewConfig.load(), member) == ACP_BACKEND_KAS
+        held = spec_withheld(MATE_WORKER_AGENT, spec) if on_kas else ()
+    except Exception:  # noqa: BLE001 - an unreadable config leaves the live reports to say it
+        logger.warning("could not read what the worker spec withholds", exc_info=True)
+        return {}
+    return {name: _WITHHELD_HOW[code] for name, code in held if code in _WITHHELD_HOW}
+
+
+def worker_unusable(
+    spec: dict[str, Any], reports: dict[str, Any], member: str = ""
+) -> dict[str, dict[str, str]]:
+    """``{server: {key: how}}`` for *spec*'s servers a worker cannot use.
+
+    The spec's own answer for *member* first, under :data:`SPEC_KEY` (:func:`spec_unusable`;
+    none without a *member*), then
+    each live worker session's, under its key: *reports* maps each live worker's key
+    to its MCP report payload (``crewmate_dispatch_capabilities.live_worker_reports``),
+    read through :func:`session_unusable`. Only servers *spec* mounts
+    (:func:`_mounted`), so a server neither records is never named.
     """
     mounted = _mounted(spec)
     out: dict[str, dict[str, str]] = {}
+    for name, how in (spec_unusable(spec, member) if member else {}).items():
+        if name in mounted:
+            out.setdefault(name, {})[SPEC_KEY] = how
     for key in sorted(reports):
         for name, how in session_unusable(reports[key]).items():
             if name in mounted:
@@ -362,7 +402,10 @@ def sign_in_line(names: list[str], where: str) -> str:
 
 
 def dispatch_summary(
-    spec: dict[str, Any], catalog: dict[str, str], report: dict[str, Any] | None = None
+    spec: dict[str, Any],
+    catalog: dict[str, str],
+    report: dict[str, Any] | None = None,
+    member: str = "",
 ) -> str:
     """Short lines for a conductor's hand-off result: what its worker can use and what it lacks.
 
@@ -371,11 +414,14 @@ def dispatch_summary(
     servers are, and which servers this gateway has loaded that the worker
     lacks and the user has not switched off. The registry stays on demand. Names are cut to a plain character set
     and a bounded count, so a server name cannot carry text into the result.
-    A server of the worker's that its session's MCP *report* says it cannot use
-    is named on its own line (:func:`unusable_line`) instead of among them.
+    A server of the worker's that its spec withholds from *member*'s workers
+    (:func:`spec_unusable`; none without a *member*) or its
+    session's MCP *report* says it cannot use is named on its own line (:func:`unusable_line`) instead of among them.
     Blocking (the gateway list reads the MCP config).
     """
-    unusable = session_unusable(report)
+    unusable = spec_unusable(spec, member) if member else {}
+    for name, how in session_unusable(report).items():
+        unusable.setdefault(name, how)
     has = [
         row["name"] for row in worker_has(spec, catalog)["servers"] if row["name"] not in unusable
     ]
