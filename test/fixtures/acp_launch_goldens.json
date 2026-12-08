@@ -42,6 +42,7 @@
     ],
     "env_added": {
       "CODEX_ACP_EXTERNAL_SANDBOX": "true",
+      "CODEX_CONFIG": "{\"tools\":{\"update_plan\":{\"enabled\":true}}}",
       "CODEX_SQLITE_HOME": "<scratch>",
       "DISABLE_MCP_CONFIG_FILTERING": "true",
       "KIROCREW_RUNTIME_AGENT": "kirocrew",
