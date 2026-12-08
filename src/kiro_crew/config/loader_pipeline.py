@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -18,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import kiro_crew.config.resolution as _resolution
+from kiro_crew import platform_compat, windows_acl
 from kiro_crew.atomic_write import atomic_write, retry_read_sharing_window
 from kiro_crew.aws_project_profiles import coerce_project_profiles
 from kiro_crew.config import loosening_provenance
@@ -188,6 +190,68 @@ def _drop_unsafe_agent_rows(data: dict) -> None:
         )
 
 
+def _warn_if_overlay_permissions_unsafe(path: Path) -> None:
+    """Warn when ``config.local.json`` is writable outside this host's trust boundary.
+
+    CPython synthesizes permissive POSIX mode bits for native Windows files, so
+    ``st_mode & 0o002`` reports ordinary NTFS files as world-writable. Windows
+    access comes from the security descriptor; use the same descriptor parser
+    and trusted machine principals as the other executable/config trust checks.
+    An unreadable or partially understood DACL warns rather than being mistaken
+    for a clean result.
+    """
+    if sys.platform != "win32":
+        st_mode = path.stat().st_mode
+        if st_mode & 0o002:
+            logger.warning(
+                "SECURITY: config.local.json is world-writable (%o); "
+                "consider running: chmod 600 %s",
+                st_mode & 0o777,
+                path,
+            )
+        return
+
+    try:
+        security = windows_acl.describe(path)
+    except windows_acl.AclUnavailable as exc:
+        logger.warning(
+            "SECURITY: config.local.json Windows ACL could not be verified: %s",
+            exc,
+        )
+        return
+
+    current_sid = platform_compat.current_user_sid() or ""
+    trusted = set(windows_acl.WELL_KNOWN_TRUSTED_SIDS)
+    if current_sid:
+        trusted.add(current_sid)
+    if security.owner_sid in trusted:
+        trusted.add(platform_compat._OWNER_RIGHTS_SID)
+
+    problems: list[str] = []
+    if not current_sid:
+        problems.append("the current user SID is unavailable")
+    if not security.volume_is_local:
+        problems.append("the file is not on a local volume")
+    if security.null_dacl:
+        problems.append("the file has a NULL DACL")
+    if security.unparsable_ace_types:
+        kinds = ",".join(str(kind) for kind in security.unparsable_ace_types)
+        problems.append(f"the DACL contains unsupported ACE types ({kinds})")
+    if security.owner_sid not in trusted:
+        problems.append(f"the owner is outside the trusted set ({security.owner_sid})")
+    offenders = [writer for writer in security.writers if writer.sid not in trusted]
+    if offenders:
+        problems.append(
+            "untrusted principals can replace it: "
+            + "; ".join(writer.describe() for writer in offenders)
+        )
+    if problems:
+        logger.warning(
+            "SECURITY: config.local.json has an unsafe or unverifiable Windows ACL: %s",
+            "; ".join(problems),
+        )
+
+
 def _recording_config_reader(
     seen: list[bytes], *, overlay: bool = False
 ) -> Callable[[Path], bytes]:
@@ -207,14 +271,7 @@ def _recording_config_reader(
         if overlay:
             if not p.is_file():
                 raise FileNotFoundError(p)
-            st_mode = p.stat().st_mode
-            if st_mode & 0o002:
-                logger.warning(
-                    "SECURITY: config.local.json is world-writable (%o); "
-                    "consider running: chmod 600 %s",
-                    st_mode & 0o777,
-                    p,
-                )
+            _warn_if_overlay_permissions_unsafe(p)
         seen.append(retry_read_sharing_window(lambda: read_config_text(p), p).encode("utf-8"))
         return seen[-1]
 

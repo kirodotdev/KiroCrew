@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import errno
 import json
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
 from kiro_crew import atomic_write as aw
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, windows_acl
 from kiro_crew.config.loader import (
     DEGRADED_WHOLE_CONFIG,
     KiroCrewConfig,
@@ -459,6 +461,7 @@ class TestConfigOverlayLoad:
 
         assert cfg.agent.dangerously_skip_permissions is False
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows uses its native DACL")
     def test_world_writable_warning_fires(self, tmp_path: Path, caplog) -> None:
         import logging
         import os
@@ -479,6 +482,68 @@ class TestConfigOverlayLoad:
 
         assert cfg.agent.dangerously_skip_permissions is True
         assert "world-writable" in caplog.text
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows DACL semantics")
+    def test_windows_uses_dacl_instead_of_synthetic_mode_bits(self, tmp_path: Path, caplog) -> None:
+        import logging
+
+        config_dir = tmp_path / ".kirocrew"
+        config_dir.mkdir()
+        (config_dir / "config.json").write_text(json.dumps({"agent": {"provider": "acp"}}))
+        local_file = config_dir / "config.local.json"
+        local_file.write_text(json.dumps({"agent": {"yolo": True}}))
+        me_sid = platform_compat.current_user_sid()
+        assert me_sid
+        trusted = SimpleNamespace(
+            owner_sid=me_sid,
+            null_dacl=False,
+            writers=(),
+            unparsable_ace_types=(),
+            volume_is_local=True,
+        )
+
+        with (
+            patch("kiro_crew.config.loader.config_dir", return_value=config_dir),
+            patch.object(windows_acl, "describe", return_value=trusted),
+            caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"),
+        ):
+            cfg = KiroCrewConfig.load()
+
+        assert cfg.agent.dangerously_skip_permissions is True
+        assert "world-writable" not in caplog.text
+        assert "unsafe or unverifiable Windows ACL" not in caplog.text
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows DACL semantics")
+    def test_windows_warns_for_an_untrusted_dacl_writer(self, tmp_path: Path, caplog) -> None:
+        import logging
+
+        config_dir = tmp_path / ".kirocrew"
+        config_dir.mkdir()
+        (config_dir / "config.json").write_text(json.dumps({"agent": {"provider": "acp"}}))
+        (config_dir / "config.local.json").write_text(json.dumps({"agent": {"yolo": True}}))
+        me_sid = platform_compat.current_user_sid()
+        assert me_sid
+        offender = SimpleNamespace(
+            sid="S-1-1-0",
+            describe=lambda: "Everyone (S-1-1-0) [GENERIC_WRITE]",
+        )
+        unsafe = SimpleNamespace(
+            owner_sid=me_sid,
+            null_dacl=False,
+            writers=(offender,),
+            unparsable_ace_types=(),
+            volume_is_local=True,
+        )
+
+        with (
+            patch("kiro_crew.config.loader.config_dir", return_value=config_dir),
+            patch.object(windows_acl, "describe", return_value=unsafe),
+            caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"),
+        ):
+            KiroCrewConfig.load()
+
+        assert "unsafe or unverifiable Windows ACL" in caplog.text
+        assert "S-1-1-0" in caplog.text
 
 
 class TestSubtractOverlay:
