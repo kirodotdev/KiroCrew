@@ -761,6 +761,20 @@ class TestMergeScope:
         assert resp.status == 409
         assert ONE in isolated_store.get("board").content
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bad", [{"event_type": "invalid"}, {"from_version": 99}])
+    async def test_a_refused_kind_change_patch_keeps_the_token(
+        self, isolated_store, patch_restricted, bad
+    ) -> None:
+        isolated_store.create(name="board", content=STORED, slug="board", kind="canvas")
+        token = isolated_store.get("board").content_token
+        resp = await api_artifact_update(
+            _request(body={"kind": "text", "snapshot": False, **bad}, match={"slug": "board"})
+        )
+        assert resp.status == 400
+        stored = isolated_store.get("board")
+        assert (stored.content_token, stored.kind) == (token, "canvas")
+
     def test_a_refused_kind_change_on_a_canvas_keeps_its_token(self, isolated_store) -> None:
         isolated_store.create(name="board", content=STORED, slug="board", kind="canvas")
         token = isolated_store.get("board").content_token
@@ -853,6 +867,17 @@ class TestPastedThenEditedNote:
         with pytest.raises(MaskedMergeError) as err:
             restore_masked_values(self.PAIR, save)
         assert err.value.code == "masked_merge_copied"
+
+    def test_a_longer_label_pasted_with_a_typed_credential_is_still_refused(self) -> None:
+        stored = _doc(_node("a", f"production key {ONE}"), _node("b", f"key {TWO}"))
+        save = _edit(_redact_text(stored), b=f"production key {TAG} {THREE}")
+        with pytest.raises(MaskedMergeError) as err:
+            restore_masked_values(stored, save)
+        assert err.value.code == "masked_merge_copied"
+
+    def test_typing_a_new_credential_before_the_notes_words_still_saves(self) -> None:
+        save = _edit(_redact_text(self.PAIR), b=f"{THREE} staging key {TAG}")
+        assert _texts(restore_masked_values(self.PAIR, save))["b"] == (f"{THREE} staging key {TWO}")
 
     def test_typing_a_new_credential_after_the_placeholder_still_saves(self) -> None:
         save = _edit(_redact_text(self.PAIR), b=f"staging key {TAG} extra {THREE}")
