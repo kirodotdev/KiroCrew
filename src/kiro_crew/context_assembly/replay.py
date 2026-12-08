@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict, deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from collections.abc import Set as AbstractSet
 
 from kiro_crew.context_assembly import budget as _budgets
@@ -433,12 +433,12 @@ def _merge_candidates(
     merge, filters, ``/clear`` cut and quotas give the same rows over this subset as
     over all of *rows*, while only a few hundred rows are held. The subset keeps,
     for both orders the merge can produce (by timestamp when every row has one,
-    else by position): the newest rows each quota can admit, the newest
-    ``/clear`` row and the newest notice a rotation posted. The replay counts no
-    such notice toward a quota and reads only the newest (``_quota_tail``'s
-    *rotated_out*). It also keeps every row a *live* row can match by delivery
-    identity, and one row with no timestamp if any has none, so the merge picks
-    the same order.
+    else by position): the newest rows each quota can admit and the newest
+    ``/clear`` row; a compaction notice tied to a rotation method
+    (``is_rotation_notice``) takes no quota slot, since the replay leaves it out.
+    It also keeps every row a *live* row can match by
+    delivery identity, and one row with no timestamp if any has none, so the
+    merge picks the same order.
     """
     import heapq
     import itertools
@@ -457,8 +457,6 @@ def _merge_candidates(
     keep: dict[int, dict] = {}
     clear_by_ts: tuple | None = None
     clear_by_pos: tuple | None = None
-    notice_by_ts: tuple | None = None
-    notice_by_pos: tuple | None = None
     untimed = False
     for pos, row in enumerate(rows):
         if _replay_identity(row) in live_ids:
@@ -479,9 +477,6 @@ def _merge_candidates(
         if _is_steer_row(row) and row["meta"].get("steerState") == _STEER_STATE_RETRACTED:
             continue
         if is_rotation_notice(row):
-            notice_by_pos = (None, pos, row)
-            if order is not None and (notice_by_ts is None or order[:2] > notice_by_ts[:2]):
-                notice_by_ts = order
             continue
         role = row.get("role")
         if role == "inject":
@@ -499,9 +494,8 @@ def _merge_candidates(
                 heapq.heappush(heap, order)
             else:
                 heapq.heappushpop(heap, order)
-    marks = (clear_by_ts, clear_by_pos, notice_by_ts, notice_by_pos)
-    newest_marks = [mark for mark in marks if mark is not None]
-    held = itertools.chain(*newest_by_pos.values(), *newest_by_ts.values(), newest_marks)
+    newest_clear = [clear for clear in (clear_by_ts, clear_by_pos) if clear is not None]
+    held = itertools.chain(*newest_by_pos.values(), *newest_by_ts.values(), newest_clear)
     for _key, pos, row in held:
         keep[pos] = row
     return [keep[pos] for pos in sorted(keep)]
@@ -518,7 +512,6 @@ def _quota_tail(
     conv_max: int,
     inject_max: int,
     skip_rotation_notices: bool = False,
-    rotated_out: list[bool] | None = None,
 ) -> list[dict]:
     """:func:`_quota_tail_newest_first` over *messages*, which are oldest first."""
     return _quota_tail_newest_first(
@@ -526,7 +519,6 @@ def _quota_tail(
         conv_max=conv_max,
         inject_max=inject_max,
         skip_rotation_notices=skip_rotation_notices,
-        rotated_out=rotated_out,
     )
 
 
@@ -536,7 +528,6 @@ def _quota_tail_newest_first(
     conv_max: int,
     inject_max: int,
     skip_rotation_notices: bool = False,
-    rotated_out: list[bool] | None = None,
 ) -> list[dict]:
     """The newest rows under separate conversation and ``inject`` row quotas, oldest first.
 
@@ -556,14 +547,13 @@ def _quota_tail_newest_first(
     resurrecting an image a compaction already dropped -- or, once the file is gone,
     as prose naming a picture the model cannot see.
 
-    *skip_rotation_notices* leaves out every compaction notice a rotation posted
-    (``session_compaction_methods.is_rotation_notice``). Such a row is status for
-    the person, not conversation, and counted by the successor's replay it would
-    spend tail budget the rotation's projection already charged. The session
-    replay always passes it: such rows exist only after a rotation ran, so a
-    transcript with no rotation admits every row as before. *rotated_out*, when
-    given, gets ``True`` when such a notice is newer than every user and
-    assistant row kept: the session a rotation started has not answered yet.
+    *skip_rotation_notices* leaves out every compaction notice tied to a
+    rotation method (``session_compaction_methods.is_rotation_notice``). Such a
+    row is status for the person, not conversation, and counted by the
+    successor's replay it would spend tail budget the rotation's projection
+    already charged. The session replay always passes it: such rows exist only
+    where a turn or a rotation read a rotation method, so a transcript without
+    one admits every row as before.
     """
     from kiro_crew.image_refs import strip_image_refs
     from kiro_crew.session_compaction_methods import is_rotation_notice
@@ -582,8 +572,6 @@ def _quota_tail_newest_first(
             # conversation, and its text was cleared when it was taken back.
             continue
         if skip_rotation_notices and is_rotation_notice(m):
-            if conv == 0 and rotated_out is not None and not rotated_out:
-                rotated_out.append(True)
             continue
         if role == "inject":
             if inj >= inject_max:
@@ -633,14 +621,17 @@ def replay_text(
     *,
     budget_chars: int = _REPLAY_BUDGET_CHARS,
     clip_newest: bool = False,
+    render_line: Callable[[str], str] | None = None,
 ) -> str:
     """The tail-heavy replay of *messages* within the window-scaled replay budget.
 
     Keeps as many recent messages as fit, newest first. ``inject`` rows are clipped
     to a per-row ceiling and spend their own share of the budget, so conversation is
     never starved by breadcrumbs. The newest row is kept whatever its size; with
-    *clip_newest* it is clipped to the budget with the truncation mark (see
-    ``build_session_replay``). Returned unredacted; the caller redacts.
+    *clip_newest* it is clipped to the budget with the folded truncation mark (see
+    ``build_session_replay``). When supplied, *render_line* receives each formatted
+    line after the inject cap and before budget checks. Rows are otherwise returned
+    unchanged; the caller owns redaction and punctuation folding.
 
     *budget_chars* is the budget at the reference window: ``_REPLAY_BUDGET_CHARS``
     for every cold start but the conductor context cap's trim, which passes a
@@ -649,6 +640,11 @@ def replay_text(
     factor = replay_scale(model_window)
     replay_budget = replay_budget_chars(model_window, budget_chars=budget_chars)
     inject_cap = max(1, min(replay_budget, round(_REPLAY_INJECT_CAP_CHARS * factor)))
+    truncated_mark = _TRUNCATED_MARK
+    if clip_newest:
+        from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+        truncated_mark = _TRUNCATED_MARK.translate(ctx._MULTIBYTE_TABLE)
 
     # Reserved so conversation cannot be starved by breadcrumbs: inject rows spend
     # their own share and older ones are skipped, while the scan keeps looking for
@@ -662,14 +658,17 @@ def replay_text(
         role = m["role"].title()
         content = m.get("content", "")
         if m["role"] == "inject" and len(content) > inject_cap:
-            content = content[:inject_cap] + _TRUNCATED_MARK
+            room = inject_cap - len(truncated_mark) if clip_newest else inject_cap
+            content = content[: max(0, room)] + truncated_mark
         line = f"{role}: {content}"
+        if clip_newest and render_line is not None:
+            line = render_line(line)
         if m["role"] == "inject" and inject_total + len(line) > inject_budget and lines:
             continue
         if total + len(line) > replay_budget and lines:
             break
         if clip_newest and not lines and len(line) > replay_budget:
-            line = line[: max(0, replay_budget - len(_TRUNCATED_MARK))] + _TRUNCATED_MARK
+            line = line[: max(0, replay_budget - len(truncated_mark))] + truncated_mark
         lines.append(line)
         total += len(line) + 2  # +2 for separator
         if m["role"] == "inject":

@@ -70,8 +70,8 @@ def configured_rotation_method(cfg: Any) -> str:
     """The rotation *cfg*'s ``session.compaction_method`` names (``soft``), else ``""``.
 
     ``""`` is ``native``. A config with no method to read (``None``, or a double
-    without a ``session`` section) reads as ``native`` too. The dashboard turn and
-    the dashboard's compaction callbacks both read the method here.
+    without a ``session`` section) reads as ``native`` too. The dashboard turn
+    reads the method here.
     """
     method = getattr(getattr(cfg, "session", None), "compaction_method", None)
     if method in COMPACTION_METHODS and method != COMPACTION_METHOD_NATIVE:

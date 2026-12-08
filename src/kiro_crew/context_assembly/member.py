@@ -59,6 +59,13 @@ def harness_loads_global_steering(provider_type: str | None) -> bool:
     return os.path.realpath(kiro_home()) == os.path.realpath(Path.home() / ".kiro")
 
 
+def essential_envelope_cap(allowance: int = 0) -> int:
+    """The member essentials ceiling, including generated prompt text."""
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    return ctx.ESSENTIAL_MAX_CHARS + allowance
+
+
 def _essential_part_cost(source: str, body: str) -> int:
     """The characters one document adds, exactly as ``render_essentials`` renders it."""
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
@@ -95,7 +102,7 @@ def _fit_folder_steering_into_envelope(
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
-    cap = ctx.ESSENTIAL_MAX_CHARS + allowance
+    cap = essential_envelope_cap(allowance)
     if isinstance(folder_docs, ctx.SteeringCollection):
         candidates = folder_docs.documents
         ceilings = folder_docs.omissions
@@ -208,7 +215,7 @@ def _fit_member_guides_into_envelope(
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.member_essential_context import ESSENTIAL_OMISSION_SOURCE
 
-    cap = ctx.ESSENTIAL_MAX_CHARS + allowance
+    cap = essential_envelope_cap(allowance)
     try:
         used = len(ctx.render_essentials([], identity=identity, allowance=allowance))
     except ctx.MemberEssentialContextError:

@@ -63,7 +63,6 @@ logger = logging.getLogger("kiro_crew.session")
 
 if TYPE_CHECKING:
     from kiro_crew.session import LLMProvider, SessionManager
-    from kiro_crew.session_compaction import SeedWriter
     from kiro_crew.session_parts.policy import _CompactCallback
     from kiro_crew.session_parts.record import _Session
 
@@ -118,6 +117,15 @@ def compaction_due_after_turn(self: SessionManager, key: str, provider: LLMProvi
     """
     self._sync_autocompact_pct()
     return self._compaction.compaction_due_after_turn(key, provider)
+
+
+def reaches_method_ladder(self: SessionManager, key: str, provider: LLMProvider) -> bool:
+    """Delegate: would a threshold compaction of *key* run ``session.compaction_method``?
+
+    Read-only, for a dashboard turn deciding after its session claim whether the
+    session can rotate. The answer reads no threshold value, so no sync is needed.
+    """
+    return self._compaction.reaches_method_ladder(key, provider)
 
 
 def agent_autocompact_default(self: SessionManager, key: str) -> tuple[str, float] | None:
@@ -199,9 +207,13 @@ def compaction_waits_for_turn(self: SessionManager, key: str) -> bool:
     return self._compaction.compaction_waits_for_turn(key)
 
 
-def set_compaction_seed_writer(self: SessionManager, writer: SeedWriter | None) -> None:
-    """Register the surface hook the rotation method asks ``supports`` of."""
-    self._compaction.set_seed_writer(writer)
+def set_compaction_seed_probe(self: SessionManager, fn: Callable[[str], bool] | None) -> None:
+    """Install the "can the surface re-seed *key*?" predicate a rotation asks first.
+
+    Synchronous by contract. ``None`` uninstalls it; with none installed ``soft``
+    is ``unavailable``.
+    """
+    self._compaction.set_seed_probe(fn)
 
 
 def mark_needs_reinjection(self: SessionManager, key: str) -> None:
@@ -334,6 +346,13 @@ def first_turn_history_owed_pending(self: SessionManager, key: str) -> bool:
     return bool(session is not None and session.first_turn_history_owed)
 
 
+def rotation_replay_owed(self: SessionManager, key: str) -> int:
+    """Return the rotation window owed to *key*'s first replay, without clearing."""
+    session = self._sessions.get(self._fold_key(key))
+    window = getattr(session, "rotation_replay_window", 0)
+    return window if type(window) is int and window > 0 else 0
+
+
 def unlanded_marker_pending(self: SessionManager, key: str) -> bool:
     """Whether *key*'s mapped sid carries an unlanded marker that must reach disk.
 
@@ -385,6 +404,8 @@ def consume_first_turn_history_owed(self: SessionManager, key: str) -> bool:
     reset suppresses it."""
     folded = self._fold_key(key)
     session = self._sessions.get(folded)
+    if session is not None:
+        session.rotation_replay_window = 0
     if session is None or not session.first_turn_history_owed:
         return False
     session.first_turn_history_owed = False

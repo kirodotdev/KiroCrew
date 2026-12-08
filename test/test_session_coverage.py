@@ -260,6 +260,7 @@ class TestAdoptProvider:
             consecutive_failures=3,
             prev_turn_cancelled=True,
             provider_switch_replay=True,
+            rotation_replay_window=200_000,
             needs_context_reinjection=True,
             first_turn=FirstTurnState.RESUMED,
         )
@@ -271,6 +272,7 @@ class TestAdoptProvider:
         assert sess.consecutive_failures == 0
         assert sess.prev_turn_cancelled is False
         assert sess.provider_switch_replay is False
+        assert sess.rotation_replay_window == 0
         assert sess.needs_context_reinjection is False
         assert sess.first_turn is FirstTurnState.FRESH, "a replacement is fresh, not resumed"
         assert sess.agent == "researcher"

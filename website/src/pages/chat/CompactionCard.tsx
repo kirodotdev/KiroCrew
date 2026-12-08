@@ -88,10 +88,8 @@ const FAILED_LEAD_RE =
 // ⏳ is U+23F3 (HOURGLASS WITH FLOWING SAND), the glyph state.py writes — not
 // U+231B (⌛ HOURGLASS). ⏹ is U+23F9, the lead on the "compaction ended by
 // Stop" notice (#14841): a status, not a failure, so it lands here. Its word
-// form `Stopped:` is the same lead on current gateways. ⏸ is U+23F8, the lead
-// on the restart's waiting-for-sub-agents notice: a status, not a warning, so
-// the tone stays info.
-const STATUS_LEAD_RE = /^\s*(?:(?:\u{1F504}|\u267B|\u23F3|\u23F9|\u23F8)\uFE0F*|Stopped:)\s*/u
+// form `Stopped:` is the same lead on current gateways.
+const STATUS_LEAD_RE = /^\s*(?:(?:\u{1F504}|\u267B|\u23F3|\u23F9)\uFE0F*|Stopped:)\s*/u
 // The one lead that names an actor rather than the app: the notice for a
 // compaction the user's own forced Stop ended. It keeps the info tone but takes
 // a stop-square glyph, so the two restart notices (this and ♻️'s) are told apart

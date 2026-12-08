@@ -123,24 +123,13 @@ describe('the stop-caused notice', () => {
   })
 })
 
-describe('the waiting-for-sub-agents notices', () => {
-  it.each([
-    [
-      'restart',
-      '\u23F8 Context reached 82%. The session is waiting for its sub-agents to finish before it restarts. Your messages are kept.',
-      'Context reached 82%.',
-    ],
-    [
-      'rotation',
-      'Auto-compacting at 82%. The session is waiting for its sub-agents to finish before it rotates (soft). Your messages are kept.',
-      'Auto-compacting at 82%.',
-    ],
-  ])('renders the %s waiting notice as an info card with no raw pause glyph', (_name, content, lead) => {
-    expect(parseCompactionNotice(content).text.startsWith(lead)).toBe(true)
+describe('the rotation waiting-for-sub-agents notice', () => {
+  it('renders as an info card', () => {
+    const content = 'Auto-compacting at 82%. The session is waiting for its sub-agents to finish before it rotates (soft). Your messages are kept.'
+    expect(parseCompactionNotice(content).text.startsWith('Auto-compacting at 82%.')).toBe(true)
     const { container } = render(<CompactionCard content={content} />)
     const card = container.querySelector('[data-testid="notice-card"]')!
-    expect(card.textContent).toContain(lead)
-    expect(card.textContent).not.toContain('\u23F8')
+    expect(card.textContent).toContain('Auto-compacting at 82%.')
     expect(card.getAttribute('data-tone')).toBe('info')
   })
 })

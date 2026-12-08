@@ -907,6 +907,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
           <SettingsSelect
             label={i18nT('pages.settings.chatPanel.compaction_method')}
             description={i18nT('pages.settings.chatPanel.compaction_method_desc')}
+            hint={i18nT('pages.settings.chatPanel.compaction_method_hint')}
             value={shownCompactionMethod}
             options={COMPACTION_METHOD_OPTIONS}
             optionLabels={compactionMethodLabels()}

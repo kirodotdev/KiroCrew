@@ -129,21 +129,6 @@ class CompactCallback(Protocol):
     ) -> None: ...
 
 
-class SeedWriter(Protocol):
-    """Surface hook the rotation method depends on.
-
-    The coordinator owns no transcript; the surface that does (the dashboard
-    slot and its conversation log) is what re-seeds a rotated session through
-    its replay. ``supports`` is asked BEFORE the rotation is projected and must
-    be cheap and synchronous (no transcript read): it answers whether this
-    surface holds a transcript for *key* at all. A ``False`` makes ``soft``
-    ``unavailable``, so ``native`` runs: without that transcript nothing would
-    re-seed the successor.
-    """
-
-    def supports(self, key: str) -> bool: ...  # noqa: E704
-
-
 @dataclass(slots=True)
 class CompactionState:
     """Mutable state owned exclusively by the compaction boundary."""
@@ -189,7 +174,13 @@ class CompactionState:
     #: from a replaced provider, and what makes every notice posted inside the
     #: rotation (a Stop's, a failed start's, its own) name the method.
     rotating: dict[str, str] = field(default_factory=dict)
-    seed_writer: SeedWriter | None = None
+    #: Whether the surface holds a transcript that re-seeds *key*'s successor
+    #: (``SessionManager.set_compaction_seed_probe``). The coordinator owns no
+    #: transcript, and the dashboard replay is the only thing that re-seeds a
+    #: rotated session, so a rotation asks this before it projects. Synchronous and
+    #: cheap (no transcript read); ``False``, or no probe, makes ``soft``
+    #: ``unavailable``, so ``native`` runs.
+    seed_probe: Callable[[str], bool] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,6 +236,8 @@ class _CompactionOwner(Protocol):
     _background_tasks: set[asyncio.Task[Any]]
 
     def _fold_key(self, key: str) -> str: ...
+
+    def _idle_held_keys(self) -> frozenset[str]: ...
 
     def _advance_session_generation(self, key: str) -> int: ...
 
@@ -715,11 +708,11 @@ class CompactionCoordinator:
         )
         return "cancelled"
 
-    def set_seed_writer(self, writer: SeedWriter | None) -> None:
-        """Register the surface hook the rotation method asks ``supports`` of."""
-        if self.state.seed_writer is not None and writer is not None:
-            self._deps.logger.warning("Compaction seed writer already registered; replacing it")
-        self.state.seed_writer = writer
+    def set_seed_probe(self, fn: Callable[[str], bool] | None) -> None:
+        """Install the predicate the rotation method asks first; ``None`` uninstalls it."""
+        if self.state.seed_probe is not None and fn is not None:
+            self._deps.logger.warning("Compaction seed probe already installed; replacing it")
+        self.state.seed_probe = fn
 
     def mark_needs_reinjection(self, key: str) -> None:
         """Flag the live session to restore skill context on its next turn.
@@ -890,15 +883,17 @@ class CompactionCoordinator:
     ) -> str | None:
         """The gate's declining rungs, in lifecycle order, with no state change.
 
-        The ONE ladder both questions read: :meth:`_compaction_gate_decision`
-        (which settles a pending verdict first, then asks here with ``log=True``)
-        and :meth:`compaction_due_after_turn` (which asks mid-turn with
+        The ONE ladder every question reads: :meth:`_compaction_gate_decision`
+        (which settles a pending verdict first, then asks here with ``log=True``),
+        :meth:`compaction_due_after_turn` (which asks mid-turn with
         ``log=False``, so a reading taken inside a turn writes no line the real
-        check writes again at turn end).
+        check writes again at turn end) and :meth:`reaches_method_ladder` (which
+        reads only the permanent rungs).
 
         *skip_threshold* drops only the ``below_threshold`` rung, for the idle
         trigger (``session_idle_compaction``), whose own minimum context replaces
-        it. Every other rung answers the same.
+        it, and for :meth:`reaches_method_ladder`, which asks before any reading.
+        Every other rung answers the same.
         """
         if self._deps.is_cc_managed(provider):
             return "cc_managed"
@@ -1032,6 +1027,29 @@ class CompactionCoordinator:
             _harness_managed_backend(provider) is None
             or self.crew_compacts_harness_managed(key, provider)
         )
+
+    def reaches_method_ladder(self, key: str, provider: LLMProvider) -> bool:
+        """Whether a threshold compaction of *key* would reach :meth:`_run_method_ladder`.
+
+        For a caller that must know before a compaction whether
+        ``session.compaction_method`` decides it (a dashboard turn reports a
+        rotation only for a session that can rotate). It reads the gate's own
+        ladder (:meth:`_gate_rung`) and changes nothing. False when a rung
+        declines the session, not one reading: ``cc_managed``;
+        ``background_compaction``, which declines a KAS chat its preview covers;
+        or ``compact_unsupported``, which declines for example a harness-managed
+        backend (KAS) at the global threshold, because the harness summarizes on
+        its own. False too when :meth:`_compact_session` takes its Claude arm,
+        which compacts in place.
+        A rung that declines one reading (``unconfirmed``, ``in_progress``,
+        ``cooldown``) delays the compaction and leaves its path as it is, so it
+        answers True.
+        """
+        key = self._owner._fold_key(key)
+        decline = self._gate_rung(key, provider, 0.0, log=False, skip_threshold=True)
+        if decline in ("cc_managed", "background_compaction", "compact_unsupported"):
+            return False
+        return not capabilities_of(provider).keeps_session_across_compaction
 
     def _trigger_compaction(
         self, key: str, reason: str, pct: float, provider: LLMProvider
@@ -1258,46 +1276,9 @@ class CompactionCoordinator:
         finally:
             self._set_compacting(key, False)
 
-    async def _run_method_ladder(
-        self,
-        key: str,
-        session: Any,
-        pct: float,
-        *,
-        idle: bool = False,
-        score_native_fallback: bool = False,
-    ) -> str:
-        """Run ``session.compaction_method``, handing to ``native`` when it cannot run.
-
-        A rotation method (``soft``, which carries the transcript tail) runs first
-        when one is configured (``session_compaction_rotation.try_rotation``);
-        ``native`` summarizes in place. ``native`` is the in-place ``/compact`` (or,
-        on a backend with no ``/compact`` to send, the unmanaged recycle) and ends
-        the walk whatever it returns, because its own failure path already
-        recycles. The default, ``native``, is this branch's dispatch without a
-        rotation, exactly. Every attempted method logs one INFO line.
-        """
-        owner = self._owner
-        rotated = await _rotation.try_rotation(self, key, session, pct, idle=idle)
-        if rotated is not None:
-            return rotated
-        if score_native_fallback:
-            self._shadow_score_compaction(key)
-        if _compaction_unmanaged_backend(session.provider) is not None:
-            # No ``/compact`` to send and no harness-side summarization to
-            # wait for, so there is nothing for ``_compact_in_place`` to do
-            # except spend its whole timeout proving it: the prompt would
-            # land as ordinary text, no compaction status would follow, and
-            # ``wait_for_compaction`` would strand until the deadline before
-            # recycling anyway. Recycle straight away instead -- same
-            # destination, none of the wait, and the reason is stated rather
-            # than inferred from a timeout.
-            return await owner._recycle_unmanaged(key, session, pct)
-        outcome = await owner._compact_in_place(key, session, pct)
-        self._deps.logger.info(
-            "Session %s compaction method %s: %s", key, COMPACTION_METHOD_NATIVE, outcome
-        )
-        return outcome
+    # The method ladder lives with the rotation it asks first
+    # (``session_compaction_rotation.run_method_ladder``).
+    _run_method_ladder = _rotation.run_method_ladder
 
     async def _rotate(self, method: str, key: str, session: Any, pct: float) -> str:
         """Run the rotation method (``session_compaction_rotation.rotate``)."""
@@ -1440,7 +1421,13 @@ class CompactionCoordinator:
         return not (stopped is not None and stopped())
 
     async def _restart_held(
-        self, key: str, session: Any, pct: float, *, uncompactable: bool = False
+        self,
+        key: str,
+        session: Any,
+        pct: float,
+        *,
+        uncompactable: bool = False,
+        successor_out: list[Any] | None = None,
     ) -> str:
         """Start the successor first and hand it the held session's queue, then recycle.
 
@@ -1449,6 +1436,7 @@ class CompactionCoordinator:
         Taken even with an empty queue: a message can still queue during the teardown.
         Both restarts come here: a failed compaction and a backend that has none
         (*uncompactable*, threaded to ``_recycle_held`` for the outcome label).
+        *successor_out*, when given, receives the successor this call started.
         """
         owner = self._owner
         if owner._sessions.get(key) is not session:
@@ -1496,6 +1484,8 @@ class CompactionCoordinator:
                     )
         try:
             successor = owner._sessions.get(key)
+            if successor_out is not None and successor is not session:
+                successor_out.append(successor)
             live = [e for e in session.queue if e[0] not in session.cancelled]
             if successor is not None and successor is not session:
                 for entry in live:

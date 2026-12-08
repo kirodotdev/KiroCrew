@@ -595,9 +595,9 @@ def wire_session_compact_callback(self: DashboardState) -> None:
 
     # circular import: compaction_seed imports chat_utils, which imports the
     # dashboard state at scope.
-    from kiro_crew.dashboard.compaction_seed import DashboardSeedWriter
+    from kiro_crew.dashboard.compaction_seed import supports_seed
 
-    self.sessions.set_compaction_seed_writer(DashboardSeedWriter(self))
+    self.sessions.set_compaction_seed_probe(lambda key: supports_seed(self, key))
 
 
 async def _notify_channel_compaction(

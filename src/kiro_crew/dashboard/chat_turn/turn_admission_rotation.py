@@ -1,6 +1,9 @@
-"""The compaction method a dashboard turn reports, narrowed to ``native`` for a
-session the coordinator would not rotate (``_rotation_method_for_session``). The
-configured method itself is ``session_compaction_methods.configured_rotation_method``."""
+"""The compaction method a dashboard turn's mid-turn notice reports.
+
+``_rotation_method_for_session`` narrows it to ``native`` for a session the
+coordinator would not rotate. The configured method itself is
+``session_compaction_methods.configured_rotation_method``.
+"""
 
 from __future__ import annotations
 
@@ -17,19 +20,28 @@ def _rotation_method_for_session(turn: _ChatTurn, method: str) -> str:
     """*method* when the coordinator would rotate the session this turn holds, else ``""``.
 
     Read after the session claim, once ``turn.client`` is final. The coordinator
-    compacts a Claude backend in place (its Claude arm, through the same
-    ``kiro_crew.session._is_claude_backend`` predicate) and hands a key the
-    dashboard seed writer does not support (a cron, hook, subagent or other
-    linked session) to ``native``. Such a session always runs ``native``, so its
-    replay and its mid-turn notice stay ``native``'s.
+    answers whether a threshold compaction of this key and backend reaches its
+    method ladder (``SessionManager.reaches_method_ladder``): it compacts a
+    Claude backend in place, and leaves a harness-managed backend (KAS) at the
+    global threshold to summarize on its own. It also hands a key the dashboard
+    holds no seed for (a cron, hook, subagent or other linked session) to
+    ``native``. Such a session always runs ``native``, so its mid-turn
+    notice stays ``native``'s. A verdict that cannot be read takes ``native``
+    too: this read never ends a turn.
     """
     if not method:
         return ""
-    # Read through the module at call time, as the coordinator's dependency
-    # does, so both answer with the same predicate (and the same patch).
-    from kiro_crew import session as _session_module
-
-    if _session_module._is_claude_backend(turn.client):
+    try:
+        on_ladder = turn.state.sessions.reaches_method_ladder(turn.session_key, turn.client)
+    except Exception:
+        logger.warning(
+            "reaches_method_ladder failed for %s; the turn reports native",
+            turn.session_key,
+            exc_info=True,
+        )
+        return ""
+    # `is not True`: only the manager's own verdict counts, never a truthy stand-in.
+    if on_ladder is not True:
         return ""
     if not supports_seed(turn.state, turn.session_key):
         return ""

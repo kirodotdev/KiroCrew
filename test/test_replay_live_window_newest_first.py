@@ -2,8 +2,7 @@
 
 The paged read must give the replay the full read gives: same merge by delivery
 identity, same order (by timestamp only when every row has one), same ``/clear``
-cut, the same quotas with the notices a rotation posted left out, and the same
-*rotated_out*.
+cut, and the same quotas with the notices a rotation posted left out.
 """
 
 from __future__ import annotations
@@ -26,10 +25,7 @@ NOTICE_META = {"kind": "compaction", ROTATION_NOTICE_META_KEY: "soft"}
 
 
 def _replay_of(disk, pending, current, excluded, *, conv_max, inject_max):
-    """The replay's merge, filters, ``/clear`` cut and quotas over *disk* (oldest first).
-
-    Returns the rows and ``_quota_tail``'s *rotated_out*.
-    """
+    """The replay's merge, filters, ``/clear`` cut and quotas over *disk* (oldest first)."""
     rows = _replay._merge_replay_rows(disk, pending, current, excluded)
     rows = context._without_warm_task_brief_messages(rows)
     rows = [r for r in rows if not _replay.is_context_cap_notice(r)]
@@ -37,15 +33,12 @@ def _replay_of(disk, pending, current, excluded, *, conv_max, inject_max):
         if is_clear_command_row(rows[i]):
             rows = rows[i + 1 :]
             break
-    rotated: list[bool] = []
-    kept = _replay._quota_tail(
+    return _replay._quota_tail(
         rows,
         conv_max=conv_max,
         inject_max=inject_max,
         skip_rotation_notices=True,
-        rotated_out=rotated,
     )
-    return kept, rotated
 
 
 def _row(rng: random.Random, i: int, untimed: bool) -> dict:
@@ -132,14 +125,8 @@ def test_the_paged_live_window_replay_matches_the_full_read(
     )
     monkeypatch.setattr(history_cache, "_TRANSCRIPT_CACHE_MAX_BYTES", 1)
     log._msg_cache.clear()
-    rotated: list[bool] = []
-    kwargs = dict(
-        pending_messages=pending,
-        current_message=current,
-        exclude_messages=excluded,
-        rotated_out=rotated,
-    )
-    assert (context._replay_rows(log, KEY, **kwargs), rotated) == want
+    kwargs = dict(pending_messages=pending, current_message=current, exclude_messages=excluded)
+    assert context._replay_rows(log, KEY, **kwargs) == want
 
 
 @pytest.mark.parametrize(
@@ -200,8 +187,6 @@ def test_rotation_notices_take_no_conversation_slot(
     log = _write(tmp_path, disk)
     current = {"role": "user", "content": "next", "ts": "2026-11-02T00:00:00Z"}
     snapshot = {"current_message": current} if live else {}
-    rotated: list[bool] = []
-    rows = context._replay_rows(log, KEY, rotated_out=rotated, **snapshot)
+    rows = context._replay_rows(log, KEY, **snapshot)
     assert len(rows) == _replay._REPLAY_CONVERSATION_MAX_ROWS
     assert rows[-1]["content"] == "a399"
-    assert rotated == [True], "the newest row is a notice: the new session has not answered"

@@ -1255,7 +1255,7 @@ describe('ChatPanel — Context', () => {
     wrap('advanced')
     const opts = await openSelect('Compaction Method')
     expect(opts.map(o => o.textContent)).toEqual([
-      'Native (Default) — summarize in place',
+      'Native (Default)',
       'Soft — rotate session, keep recent turns',
     ])
   })

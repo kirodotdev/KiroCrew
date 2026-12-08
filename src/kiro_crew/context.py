@@ -1313,16 +1313,15 @@ def _replay_rows(
     pending_messages: list[dict] | None = None,
     current_message: dict | None = None,
     exclude_messages: list[dict] | None = None,
-    rotated_out: list[bool] | None = None,
 ) -> list[dict]:
     """Tail of the chain under per-role quotas, in chronological order.
 
     Conversation rows get the full quota whatever the inject volume, which a
-    single bounded query cannot guarantee. The notices a rotation posted are
-    left out (``_quota_tail``'s *skip_rotation_notices*): they exist only after
-    a rotation ran, so a transcript with no rotation is unchanged, and they stay
-    out after the method is set back to ``native``. *rotated_out* is
-    ``_quota_tail``'s.
+    single bounded query cannot guarantee. Compaction notices tied to a rotation
+    method are left out (``_quota_tail``'s *skip_rotation_notices*): they exist
+    only where a turn or a rotation read a rotation method, so a transcript
+    without one is unchanged, and they stay out after the method is set back to
+    ``native``.
 
     Only rows after the newest ``/clear`` row are replayed: the clear kept the
     transcript but not the agent's memory of it, so a later replay must not
@@ -1341,7 +1340,6 @@ def _replay_rows(
                 conv_max=_REPLAY_CONVERSATION_MAX_ROWS,
                 inject_max=_REPLAY_INJECT_MAX_ROWS,
                 skip_rotation_notices=True,
-                rotated_out=rotated_out,
             )
 
         return conversation_log.read_newest_first(session_key, _newest, chained=True)
@@ -1376,7 +1374,6 @@ def _replay_rows(
         conv_max=_REPLAY_CONVERSATION_MAX_ROWS,
         inject_max=_REPLAY_INJECT_MAX_ROWS,
         skip_rotation_notices=True,
-        rotated_out=rotated_out,
     )
 
 
@@ -1429,7 +1426,8 @@ def build_session_replay(
     current_message: dict | None = None,
     budget_chars: int = _REPLAY_BUDGET_CHARS,
     exclude_messages: list[dict] | None = None,
-    rotation_configured: bool = False,
+    clip_newest: bool = False,
+    legacy_prefix: bool = False,
 ) -> str | None:
     """Build session replay from KiroCrew's conversation_log.
 
@@ -1453,16 +1451,14 @@ def build_session_replay(
     window). ``None`` ⇒ the 1M reference (unchanged default). The budget is
     scaled by the same factor as the section caps and floored to one message.
 
-    *rotation_configured* is passed when ``session.compaction_method`` names a
-    rotation method. A rotation is judged on a projection that charges exactly
-    this budget for the tail, so the replay then clips an oversized newest row
-    to the budget with the truncation mark. It clips the same way when a notice
-    a rotation posted is newer than every user and assistant row: the session
-    that rotation started replays as the rotation projected, whatever the method
-    says by its first turn. Otherwise the newest row is carried whole. The
-    notices a rotation posted are left out either way (``_replay_rows``).
+    *clip_newest* applies to the first replay after a rotation. The rotation
+    projection charges exactly this budget for the tail. Content is redacted and
+    folded before an inject cap, then each formatted line is rendered as its
+    prompt path will render it before budgeting and clipping. *legacy_prefix*
+    selects the legacy dashboard-prefix render; the default is the context-builder
+    render. Every other replay carries the newest row whole. Rotation notices are
+    left out either way (``_replay_rows``).
     """
-    rotated: list[bool] = []
     messages = _replay_rows(
         conversation_log,
         session_key,
@@ -1470,16 +1466,35 @@ def build_session_replay(
         pending_messages=pending_messages,
         current_message=current_message,
         exclude_messages=exclude_messages,
-        rotated_out=rotated,
     )
     if not messages:
         return None
+
+    if clip_newest:
+        # Redact and fold before the inject cap can cut through a credential or
+        # expand the text. Line-anchored prompt escapes run after replay_text adds
+        # the role label, matching the later builder and legacy prompt passes.
+        rendered: list[dict] = []
+        with redaction_seams.output_seam(redaction_seams.ACP_PROMPT):
+            for message in messages:
+                content, _ = redact_credentials(message.get("content", ""))
+                rendered.append({**message, "content": content.translate(_MULTIBYTE_TABLE)})
+        messages = rendered
+
+        def render_line(line: str) -> str:
+            with redaction_seams.output_seam(redaction_seams.ACP_PROMPT):
+                line, _ = redact_credentials(line)
+            line = line.translate(_MULTIBYTE_TABLE)
+            if legacy_prefix:
+                return _neutralize_structural_markers(line)
+            return _markers._neutralize_context_payload(_markers.neutralize_replay_sender_tag(line))
 
     replay = _replay.replay_text(
         messages,
         model_window,
         budget_chars=budget_chars,
-        clip_newest=rotation_configured or bool(rotated),
+        clip_newest=clip_newest,
+        render_line=render_line if clip_newest else None,
     )
     # An output seam: the owner's redaction setting may stand the credential pass down here.
     # The credential pass masks a credential inside a URL as well; no URL is replaced whole.

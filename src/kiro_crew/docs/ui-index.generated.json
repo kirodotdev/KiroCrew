@@ -7503,6 +7503,7 @@
 "pages.settings.chatPanel.background_model": "Arka plan modeli",
 "pages.settings.chatPanel.compact_empty_folders": "Boş klasörleri daralt",
 "pages.settings.chatPanel.compact_session_cards": "Yalnızca başlıklı oturum kartları",
+"pages.settings.chatPanel.compaction_method": "Sıkıştırma yöntemi",
 "pages.settings.chatPanel.compaction_wait_budget": "Sıkıştırma süre sınırı (saniye)",
 "pages.settings.chatPanel.completion_event_characters": "Tamamlanma olayı karakterleri",
 "pages.settings.chatPanel.completion_event_truncation": "Tamamlanma olayı kırpması",

@@ -243,13 +243,15 @@ class SessionConfig:
         metadata=_meta(
             "Compaction Method",
             "What runs when the Auto-Compact Threshold fires. native (default): "
-            "the agent summarizes the whole context in place; one model call, "
-            "minutes on a large window; everything is kept as a summary. soft: a "
-            "fresh session with only the recent turns; no model call; older "
+            "one model call summarizes the context; large windows take minutes; "
+            "everything is kept as a summary. On DeepSeek, native restarts the "
+            "session with no summary. soft: a fresh session with only the recent "
+            "turns; no summary call; older "
             "turns are gone from the agent's memory (the transcript stays on "
             "screen). soft runs in dashboard tabs only. Before it restarts, soft "
-            "waits up to 10 minutes for the tab's running sub-agents, and new "
-            "messages wait with it; then it stops any still running. When soft "
+            "waits up to 10 minutes for the sub-agents that share the chat's "
+            "process, and new messages wait with it; then it stops any still "
+            "running. When soft "
             "would not free enough context, or cannot run, native runs. A "
             "running turn defers the attempt to the next check. The chat notice "
             "names the method that ran.",
