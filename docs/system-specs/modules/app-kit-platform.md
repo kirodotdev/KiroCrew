@@ -7231,6 +7231,60 @@ Writers: `website/src/app-sdk/FileTree.tsx`, `website/src/pierre/workspaceTreeCl
 `website/src/app-sdk/index.ts`, `website/public/vendor/kirocrew-app-sdk.mjs`,
 `website/src/app-sdk/sdkLevel.ts`, `apps/app_sdk_level.py`.
 
+## 18o. `contributes.releaseNotes`: an app's release notes in a host-drawn window
+
+An app names one markdown changelog in its own tree, and the host shows the sections
+the owner has not seen in a dialog it draws, "What's new in your apps", one part per
+app. Design record: [rfc-app-release-notes](../../request-for-change/rfc-app-release-notes.md).
+
+- **Dashboard: when it opens** (`website/src/components/appReleaseNotes/`).
+  `AppReleaseNotesLaunch` mounts in `App.tsx`'s launch-surface block, so the
+  look-preview frame never mounts it. It is held while `useUpdateFlow().changelogSettled`
+  is false or What's new is open; while the update overlay, `UpdateModal` or
+  `UpdateFoundModal` is on screen (each reports it through `onOpenChange`,
+  `hooks/useReportOpen.ts`); while the shortcuts dialog or mobile connect is open;
+  while a first-run chapter is owed or open; and until the owner check says this tab
+  is the owner's. `RemoteUpdateOffer` does not hold it. `GET /api/release-notes/apps`
+  is fetched once, after the hold first clears, and never refetched; each
+  `baselinePending` app gets one `{baseline: true}` post. The dialog opens at most
+  once per load; a hold that returns before it opens keeps the fetched state, and
+  once open it stays until closed. Any close (X, Escape, the backdrop, Close, an
+  app's Open) posts each shown app's shown keys plus its `omittedKeys`, once, with no
+  retry. A mute removes the part, posts `{muted: true}` and the part's keys, and
+  closes the dialog once no part is left and every mute has saved; a mute that fails
+  is said in the dialog, which stays open until closed.
+- **Dashboard: what it draws** (`AppReleaseNotesDialog.tsx`). The title and a fixed
+  glyph, never `Package`. Per app: a header with the app's glyph (its `glyph` when that
+  is in the `apps/appIcons.tsx` set and not `Package`, else `AppWindow`) and
+  `displayName`; the provenance line with the install name in code; the first-time
+  line while `introduced` is false; the sections in a bordered box; "{n} earlier
+  updates are not shown." for `omittedKeys`; the shortened note when a body was cut,
+  naming Open only for an app with a page; **Open {displayName}** only with
+  `hasPage`, and **Don't show notes from this app**. The client caps
+  (`appReleaseNotesData.ts`) mirror the server's: 3 apps by install name, 10 sections
+  (a further section's key is acknowledged as omitted), titles 200 UTF-16 units,
+  bodies 20,000 cut at a line, `displayName` 40 with an ellipsis, and a seen post of
+  at most 200 keys of at most 1,024 characters each.
+- **Dashboard: the `appNotes` profile** (`AppNotesMarkdownRenderer` in
+  `MarkdownRenderer.tsx`, its elements in `markdown/appNotesElements.tsx`). No
+  rehype-raw, so raw HTML is text; only the elements in `APP_NOTES_ELEMENTS`, any
+  other unwrapped; an image is its alt text and no media element is drawn; a link
+  works only as an absolute `https:` URL off the dashboard's origin with no
+  credentials, opens a new tab with `noopener noreferrer` and shows its host, and any
+  other link is its text; inline code is plain, with no chip; fenced code, mermaid and
+  `$$` math included, is the read-only `CodeBlock` with its copy button; a body
+  heading is drawn one level below its usual size (`#` and `##` as `###`) and has no
+  `id`.
+- **Dashboard: disclosure.** `TrustAppModal` shows a release-notes line when
+  `TrustAppTarget.releaseNotes` is set, which every trust-target builder sets from the
+  row's `releaseNotes.declared`, on install and on update. The Permissions card
+  (`pages/AppDetailContent.tsx`) draws `AppReleaseNotesBox`
+  (`pages/AppDetailGrantBoxes.tsx`) for an installed or registry row with
+  `releaseNotes.declared`, and is drawn for the box alone when the manifest has no
+  `permissions` block. On an installed app, for the owner, the box carries **Show
+  release notes**, read from `GET /api/release-notes/apps/{name}` and written through
+  `POST /api/release-notes/apps/{name}/mute`.
+
 ## 19. Spec Builder ships from its own repository
 
 Spec Builder (`spec-builder`) has left this repository: it installs from

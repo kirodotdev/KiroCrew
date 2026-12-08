@@ -1,5 +1,6 @@
-import { EyeOff, Globe, KeyRound, Monitor, MessagesSquare, MousePointerClick, ShieldAlert, Webhook } from 'lucide-react'
+import { EyeOff, Globe, KeyRound, Monitor, MessagesSquare, MousePointerClick, ScrollText, ShieldAlert, Webhook } from 'lucide-react'
 import { useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { i18nT } from '../i18n/t'
 import { api } from '../api/client'
 import { Toggle } from '../components/ui'
@@ -13,6 +14,10 @@ import { chatLaunchLine, chatLaunchScopeLine, knownChatLaunch } from '../compone
 import { recipeLine } from '../components/appstore/browserRecipes'
 import { BrowserRecipeList, type BrowserRecipeItem } from '../components/appstore/BrowserRecipeList'
 import type { AgentToolGrant } from '../components/appstore/agentTools'
+import { appReleaseNotesStateKey } from '../components/appReleaseNotes/useAppReleaseNotes'
+import type { AppReleaseNotesState } from '../components/appReleaseNotes/appReleaseNotesData'
+import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
+import { reportForError } from '../utils/errorReport'
 
 export { browserVerbLine, knownBrowserVerbs, knownDesktopCapabilities }
 export { default as AppDetailAgentTools } from './AppDetailAgentTools'
@@ -98,6 +103,48 @@ export function HiddenSessionsBox() {
       </div>
       <div className="mt-1.5 text-[11px] text-muted">
         {i18nT('pages.appDetailPage.session_approval_manifest_key')}: <code>hiddenSessions</code>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * `contributes.releaseNotes`: the app shows its release notes in a window after it
+ * updates. On an installed app the owner gets the **Show release notes** switch,
+ * read from and written to the owner-only release-notes routes: the app's own row
+ * never carries it, because the app's token can read that row.
+ */
+export function AppReleaseNotesBox({ appName, installed }: { appName: string; installed: boolean }) {
+  const { owner } = useViewerIsNotOwner()
+  const withSwitch = installed && owner
+  const queryClient = useQueryClient()
+  const key = appReleaseNotesStateKey(appName)
+  const state = useQuery({ queryKey: key, queryFn: () => api.releaseNotesAppState(appName), enabled: withSwitch, retry: false })
+  const change = useMutation({
+    mutationFn: (muted: boolean) => api.muteReleaseNotes(appName, muted),
+    onSuccess: next => queryClient.setQueryData<AppReleaseNotesState>(key, prev => ({ declared: true, ...prev, ...next })),
+  })
+  const label = i18nT('pages.appDetailPage.release_notes_switch')
+  return (
+    <div className="rounded-md border border-border px-2.5 py-2" data-testid="release-notes-box">
+      <div className="flex items-start gap-2 text-text">
+        <ScrollText size={13} className="mt-[2px] shrink-0 text-muted" />
+        <span>{i18nT('pages.appDetailPage.release_notes_desc')}</span>
+      </div>
+      {withSwitch && state.data && (
+        <div className="mt-1.5 flex items-center justify-between gap-2" data-testid="release-notes-switch-row">
+          <span className="text-[12px]">{label}</span>
+          <Toggle checked={!state.data.muted} onChange={on => change.mutate(!on)} busy={change.isPending} label={label} />
+        </div>
+      )}
+      {withSwitch && state.error && (
+        <ErrorNotice className="mt-1.5" variant="inline" message={i18nT('pages.appDetailPage.release_notes_state_failed')} report={reportForError(state.error)} askAgent testId="release-notes-state-error" />
+      )}
+      {change.error && (
+        <ErrorNotice className="mt-1.5" variant="inline" message={i18nT('pages.appDetailPage.release_notes_switch_failed')} report={reportForError(change.error)} askAgent testId="release-notes-switch-error" />
+      )}
+      <div className="mt-1.5 text-[11px] text-muted">
+        {i18nT('pages.appDetailPage.session_approval_manifest_key')}: <code>contributes.releaseNotes</code>
       </div>
     </div>
   )

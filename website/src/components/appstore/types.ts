@@ -112,6 +112,10 @@ export type RegistryApp = {
   enabled?: boolean
   updateAvailable?: boolean
   origin?: string     // "builtin" | "registry" | "local" | "external"
+  /** The host field for `contributes.releaseNotes`: the app shows its release notes in the
+   *  host's window after it updates. Only the declaration: the owner's switch is read from
+   *  `GET /api/release-notes/apps/{name}`, never from a row an app token can read. */
+  releaseNotes?: { declared?: boolean }
   resources?: string  // "gateway" | "app"
   lifecycle?: string  // "gateway" | "app" | "locked"
   platform?: { os?: string[]; installMode?: string; clientInstall?: { shell?: string; postInstall?: string }
@@ -219,6 +223,10 @@ export type InstalledApp = StagedGrantRows & {
   installedAt: string
   source?: string
   origin?: string     // "builtin" | "registry" | "local" | "external"
+  /** The host field for `contributes.releaseNotes`: the app shows its release notes in the
+   *  host's window after it updates. Only the declaration: the owner's switch is read from
+   *  `GET /api/release-notes/apps/{name}`, never from a row an app token can read. */
+  releaseNotes?: { declared?: boolean }
   /**
    * The git URL this app was installed from, recorded at install time. It is
    * the only repo identifier that survives independently of the store's

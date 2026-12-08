@@ -2598,7 +2598,9 @@
         "revocable": "나중에 설정 → 보안 → 서드파티 앱에서 제거할 수 있습니다.",
         "source": "게시처",
         "title": "‘{{app}}’이(가) 자체 코드를 실행하도록 신뢰하시겠습니까?",
-        "working": "신뢰하고 활성화하는 중…"
+        "working": "신뢰하고 활성화하는 중…",
+        "release_notes_heading": "업데이트 후 릴리스 노트",
+        "release_notes_desc": "업데이트 후 창에 릴리스 노트를 표시합니다."
       },
       "browserRecipeList": {
         "on_site": "사이트: {{site}}",
@@ -8218,6 +8220,17 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "이 채팅의 고정 메모리를 불러올 수 없습니다."
+    },
+    "appReleaseNotes": {
+      "title": "앱의 새로운 기능",
+      "provenance": "이 릴리스 노트는 앱 <mono/>에서 제공합니다. {{productName}}이(가) 작성하지 않았습니다.",
+      "first_time": "{{name}}은(는) 업데이트 후 여기에 릴리스 노트를 표시할 수 있습니다. 아래 또는 앱 페이지에서 끌 수 있습니다.",
+      "open_app": "{{name}} 열기",
+      "mute": "이 앱의 릴리스 노트 표시 안 함",
+      "shortened_open_app": "줄여서 표시했습니다. 전체 내용은 {{name}}을(를) 열어 확인하세요.",
+      "shortened": "줄여서 표시했습니다.",
+      "mute_failed": "{{name}}의 릴리스 노트를 끌 수 없습니다. 앱 페이지에서 끄세요.",
+      "earlier_not_shown_other": "이전 업데이트 {{formatted}}개는 표시되지 않습니다."
     }
   },
   "hooks": {
@@ -8793,7 +8806,11 @@
       "owner_ceilings_add_row": "행 추가",
       "owner_ceilings_remove_row": "행 삭제",
       "owner_ceilings_ask_why": "에이전트에게 이유 묻기",
-      "owner_ceilings_ask_why_prompt": "이것이 무슨 뜻인지, 그리고 제가 직접 어떻게 고칠 수 있는지 설명해 주세요. 당신은 이 파일을 직접 열거나 바꿀 수 없습니다. {{message}}"
+      "owner_ceilings_ask_why_prompt": "이것이 무슨 뜻인지, 그리고 제가 직접 어떻게 고칠 수 있는지 설명해 주세요. 당신은 이 파일을 직접 열거나 바꿀 수 없습니다. {{message}}",
+      "release_notes_desc": "업데이트 후 창에 릴리스 노트를 표시합니다.",
+      "release_notes_switch": "릴리스 노트 표시",
+      "release_notes_state_failed": "이 앱의 릴리스 노트 표시 여부를 읽을 수 없습니다.",
+      "release_notes_switch_failed": "이 앱의 릴리스 노트 표시 여부를 변경할 수 없습니다."
     },
     "appPage": {
       "loading_app": "앱을 불러오는 중…",

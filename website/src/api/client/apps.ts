@@ -17,6 +17,12 @@ import {
 import { i18nT } from '../../i18n/t'
 import { SESSION_CONTROL_STATUS_PATH_RE } from '../../lib/sessionControlStatusPath'
 import { ApiError, toApiError } from '../apiError'
+import {
+  normalizeListing,
+  type AppReleaseNotesListing,
+  type AppReleaseNotesSeenBody,
+  type AppReleaseNotesState,
+} from '../../components/appReleaseNotes/appReleaseNotesData'
 import type { ClientTransport } from './transport'
 
 /** Final payload resolved by installFromRegistryStream's SSE `done` event. */
@@ -175,6 +181,12 @@ export function createAppsEndpoints({ get, post, put, del, j, jApps, jfetch: fet
     // (`ownerCeilings`). Both are owner-only on the gateway.
     getAppOwnerCeilings: (name: string) => fetch('/api/apps/' + encodeURIComponent(name) + '/owner-ceilings').then(j) as Promise<AppOwnerCeilings>,
     setAppOwnerCeiling: (name: string, file: string, values: Record<string, unknown>, revision: string) => put('/api/apps/' + encodeURIComponent(name) + '/owner-ceilings/' + encodeURIComponent(file), { values, revision }).then(j) as Promise<AppOwnerCeiling>,
+    // The owner's app release notes (rfc-app-release-notes §5.2), outside
+    // `/api/apps/{name}/` so no app's token owns them. All four are owner-only.
+    releaseNotesApps: () => fetch('/api/release-notes/apps').then(j).then(normalizeListing) as Promise<AppReleaseNotesListing>,
+    releaseNotesAppState: (name: string) => fetch('/api/release-notes/apps/' + encodeURIComponent(name)).then(j) as Promise<AppReleaseNotesState>,
+    markReleaseNotesSeen: (name: string, body: AppReleaseNotesSeenBody) => post('/api/release-notes/apps/' + encodeURIComponent(name) + '/seen', body).then(j) as Promise<Omit<AppReleaseNotesState, 'declared'>>,
+    muteReleaseNotes: (name: string, muted: boolean) => post('/api/release-notes/apps/' + encodeURIComponent(name) + '/mute', { muted }).then(j) as Promise<Omit<AppReleaseNotesState, 'declared'>>,
     installApp: (source: string) => post('/api/apps/install', { source }).then(j),
     // grantsConsent names the staged entries the owner was shown; only those are approved.
     enableApp: (name: string, sessionApprovalConsent = false, grantsConsent?: { api: string[]; events: string[]; bots?: string[]; linkPreviewHosts?: string[]; linkPreviewTextPatterns?: string[]; linkPreviewFullUrl?: string[]; messageActions?: string[]; linkOpenHosts?: string[]; linkOpenFullUrl?: string[]; composerActions?: string[]; selectionActions?: string[]; workerAutoApprove?: string[]; members?: string[]; unattended?: string[]; slack?: string[]; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; frameSources?: string[]; browserSites?: string[]; kiroOperations?: string[]; githubCli?: string[]; awsCli?: string[]; workflows?: string[]; hostData?: string[]; browserRecipes?: string[]; browserRecipeWatch?: string[]; browser?: string[]; agentTools?: string[] }, memberThreadsConsent = false) => post('/api/apps/' + encodeURIComponent(name) + '/enable', {

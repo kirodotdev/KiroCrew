@@ -29,6 +29,7 @@ import * as lightbox from '../components/markdown/Lightbox'
 describe('MarkdownRenderer public surface', () => {
   it('exports exactly this set of named values', () => {
     expect(Object.keys(facade).sort()).toEqual([
+      'AppNotesMarkdownRenderer',
       'BasePathCtx',
       'COPIED_FLASH_MS',
       'COPY_FAILED_FLASH_MS',

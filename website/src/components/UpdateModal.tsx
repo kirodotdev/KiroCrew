@@ -16,6 +16,7 @@ import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { CopyCommand } from './agentHarness/CopyCommand'
 import ErrorNotice from './ErrorNotice'
+import { useReportOpen } from '../hooks/useReportOpen'
 
 // Escape stays on this modal's own Escape-stack layer (below), so the trap is
 // wired with Escape off and a stable no-op in its place.
@@ -87,8 +88,9 @@ function UpdateReadyDialog({ label, dialogRef, children }: { label: string; dial
 /**
  * `held`: another update dialog (What's new) is on screen, whose app switch
  * can itself start a download. The prompt waits for it to close.
+ * `onOpenChange`: told whether the dialog is on screen (`useReportOpen`).
  */
-export default function UpdateModal({ held = false }: { held?: boolean } = {}) {
+export default function UpdateModal({ held = false, onOpenChange }: { held?: boolean; onOpenChange?: (open: boolean) => void } = {}) {
   const { data: update } = useQuery<UpdateState | null>({
     queryKey: ['update-state'],
     queryFn: () => null,
@@ -155,6 +157,7 @@ export default function UpdateModal({ held = false }: { held?: boolean } = {}) {
   const remindersOn = useUpdateReminders({ enabled: downloaded }).on
   const open = downloaded && !held && !editionOwnsUpdatePrompts(update)
     && (locked || ((lockOpened || (remindersOn && !update.replayed)) && dismissed === null))
+  useReportOpen(open, onOpenChange)
 
   // Escape dismisses the modal (unless an install is in flight), matching the
   // backdrop-click affordance and keeping the overlay keyboard-accessible. It

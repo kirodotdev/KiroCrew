@@ -40,7 +40,7 @@ export function openLocalSourceSwitch(app: AppInfo, repository: string, handlers
       // the repository's copy as a registry install.
       origin: 'registry',
       _registry: app._registry,
-      ...trustGrants(app.manifest?.permissions),
+      ...trustGrants(app.manifest?.permissions), releaseNotes: app.releaseNotes?.declared === true,
       retryInstalls: true,
       replacesInstalled: true,
       switchesLocalSource: true,

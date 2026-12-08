@@ -2750,7 +2750,9 @@
         "failed_generic_next_ask": "Choisis « Faire confiance et réessayer ». Si cela échoue encore, choisis « Demander à l'agent » pour savoir pourquoi.",
         "failed_generic_next_offline": "{{productName}} n'est pas connecté pour le moment, donc « Faire confiance et réessayer » reste désactivé jusqu'au rétablissement de la connexion.",
         "failed_desktop_unsupported": "«{{app}}» ne peut pas être installée dans la version de bureau de {{productName}}, et rien n'a été modifié.",
-        "failed_desktop_unsupported_help": "Elle a besoin de paquets Python que la version de bureau ne peut pas ajouter ; demande à l’auteur de l’app de les livrer avec l’app, ou ouvre {{productName}} dans un navigateur web plutôt que dans la version de bureau."
+        "failed_desktop_unsupported_help": "Elle a besoin de paquets Python que la version de bureau ne peut pas ajouter ; demande à l’auteur de l’app de les livrer avec l’app, ou ouvre {{productName}} dans un navigateur web plutôt que dans la version de bureau.",
+        "release_notes_heading": "Notes de version après les mises à jour",
+        "release_notes_desc": "Affiche ses notes de version dans une fenêtre après une mise à jour."
       },
       "browserRecipeList": {
         "on_site": "Sur {{site}}",
@@ -8540,6 +8542,19 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "Impossible de charger la mémoire épinglée de ce chat."
+    },
+    "appReleaseNotes": {
+      "title": "Nouveautés de tes apps",
+      "provenance": "Notes de version de l’app <mono/>. {{productName}} ne les a pas écrites.",
+      "first_time": "{{name}} peut afficher ici ses notes de version après une mise à jour. Tu peux désactiver cela ci-dessous ou sur sa page.",
+      "open_app": "Ouvrir {{name}}",
+      "mute": "Ne plus afficher les notes de cette app",
+      "shortened_open_app": "Raccourcies. Ouvre {{name}} pour lire les notes complètes.",
+      "shortened": "Raccourcies.",
+      "mute_failed": "Impossible de désactiver les notes de {{name}}. Désactive-les sur sa page.",
+      "earlier_not_shown_one": "{{formatted}} mise à jour antérieure n’est pas affichée.",
+      "earlier_not_shown_many": "{{formatted}} mises à jour antérieures ne sont pas affichées.",
+      "earlier_not_shown_other": "{{formatted}} mises à jour antérieures ne sont pas affichées."
     }
   },
   "hooks": {
@@ -9133,7 +9148,11 @@
       "owner_ceilings_add_row": "Ajouter une ligne",
       "owner_ceilings_remove_row": "Retirer la ligne",
       "owner_ceilings_ask_why": "Demander à l'agent pourquoi",
-      "owner_ceilings_ask_why_prompt": "Explique-moi ce problème et comment le corriger à la main. Tu ne peux ni ouvrir ni modifier ce fichier toi-même. {{message}}"
+      "owner_ceilings_ask_why_prompt": "Explique-moi ce problème et comment le corriger à la main. Tu ne peux ni ouvrir ni modifier ce fichier toi-même. {{message}}",
+      "release_notes_desc": "Affiche ses notes de version dans une fenêtre après une mise à jour.",
+      "release_notes_switch": "Afficher les notes de version",
+      "release_notes_state_failed": "Impossible de savoir si les notes de version de cette app sont affichées.",
+      "release_notes_switch_failed": "Impossible de modifier l’affichage des notes de version de cette app."
     },
     "appPage": {
       "loading_app": "Chargement de l'application…",

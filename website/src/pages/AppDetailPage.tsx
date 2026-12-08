@@ -321,7 +321,7 @@ export default function AppDetailPage() {
             managed: installed.managed,
             source: installed.source,
             installedAt: installed.installedAt,
-            origin: installed.origin,
+            origin: installed.origin, releaseNotes: installed.releaseNotes,
             resources: installed.resources,
             lifecycle: installed.lifecycle,
             // Set when boot skipped this built-in; the notice below reads it.
@@ -452,7 +452,7 @@ export default function AppDetailPage() {
             managed: installed.managed,
             source: installed.source,
             installedAt: installed.installedAt,
-            origin: installed.origin,
+            origin: installed.origin, releaseNotes: installed.releaseNotes,
             resources: installed.resources,
             lifecycle: installed.lifecycle,
             // Set when boot skipped this built-in; the notice below reads it.
@@ -692,7 +692,7 @@ export default function AppDetailPage() {
         displayName: app.displayName,
         trustRepository: app.trustRepository,
         origin: app.origin,
-        ...trustGrants(app.manifest?.permissions, app.installed ? undefined : app.manifest?.agentTools),
+        ...trustGrants(app.manifest?.permissions, app.installed ? undefined : app.manifest?.agentTools), releaseNotes: app.releaseNotes?.declared === true,
         desktop: desktopRequestOf(app.manifest),
         retryInstalls: true,
         // The Update buttons funnel here too, over an app that is already there.
@@ -829,7 +829,7 @@ export default function AppDetailPage() {
           displayName: app.displayName,
           trustRepository: app.trustRepository,
           origin: app.origin,
-          ...trustGrants(app.manifest?.permissions),
+          ...trustGrants(app.manifest?.permissions), releaseNotes: app.releaseNotes?.declared === true,
           desktop: desktopRequestOf(app.manifest),
         })
       } else if (action === 'disable' && stopResultOf(e)) {

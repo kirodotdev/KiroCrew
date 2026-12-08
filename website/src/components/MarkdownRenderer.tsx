@@ -116,6 +116,7 @@ import { GLOW_TAIL_CHARS, REVEAL_IDLE_SETTLE_MS, rehypeStreamingCaret, rehypeStr
 import { deferIncompleteStreamingTable, holdPartialTableRow } from './markdown/streamingTable'
 import { closeCjkAutolinkBoundaries, encodeRefusedLinkDestinations } from './markdown/linkBoundaryRepair'
 import { guideUntrusted } from '../guide/guideMarkers'
+import { APP_NOTES_COMPONENTS, APP_NOTES_ELEMENTS } from './markdown/appNotesElements'
 
 export { artifactSlugFromHref, soleLinkInParagraph, unfurlableHref } from './markdown/linkTargets'
 export { isPathCandidate, splitLineRef } from './markdown/pathReferences'
@@ -859,6 +860,33 @@ const REMARK_PLUGINS: PluggableList = [
 // `rehypeSessionRefPunctuation` runs after the sanitizer so the marker it
 // stamps is the only one a session reference can carry into `MdAnchor` / `InlineCode`.
 const REHYPE_PLUGINS: PluggableList = [rehypeBoundRawDepth, [rehypeRaw, { passThrough: ['math', 'inlineMath'] }], rehypeMarkFencedCode, rehypeUnwrapBlocks, rehypeSanitize, rehypeMarkSvgWithoutWidth, rehypeSessionRefPunctuation, rehypeKatexLazy]
+
+// The `appNotes` profile (rfc-app-release-notes §4.3): an app's release notes in
+// the host-drawn "What's new in your apps" dialog. No rehype-raw, so raw HTML
+// stays text (react-markdown turns a raw node into its text); remark-math with no
+// KaTeX pass, so math stays code; none of the chat passes (autolink rules, link
+// previews, session references, sanitize's media), and only the elements in
+// `APP_NOTES_ELEMENTS`. Composed here, once, so no call site can widen it.
+const APP_NOTES_REMARK_PLUGINS: PluggableList = [...REMARK_BASE_PLUGINS, [remarkMath, { singleDollarTextMath: false }]]
+const APP_NOTES_REHYPE_PLUGINS: PluggableList = [rehypeMarkFencedCode]
+
+/** `MarkdownRenderer`'s `appNotes` profile: app text rendered so it cannot pass for the host's.
+ *  Its own component rather than a prop of the default export, so the chat path gains no layer. */
+export const AppNotesMarkdownRenderer = memo(function AppNotesMarkdownRenderer({ content }: { content: string }) {
+  return (
+    <div className="[&>:first-child]:mt-0" data-md-profile="appNotes">
+      <ReactMarkdown
+        remarkPlugins={APP_NOTES_REMARK_PLUGINS}
+        rehypePlugins={APP_NOTES_REHYPE_PLUGINS}
+        components={APP_NOTES_COMPONENTS}
+        allowedElements={APP_NOTES_ELEMENTS}
+        unwrapDisallowed
+      >
+        {content}
+      </ReactMarkdown>
+    </div>
+  )
+})
 
 // User-message variant: base remark chain plus soft-break → hard-break.
 const REMARK_PLUGINS_WITH_BREAKS: PluggableList = [...REMARK_PLUGINS, remarkSoftBreaks]

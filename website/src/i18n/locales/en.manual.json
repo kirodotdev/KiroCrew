@@ -1310,7 +1310,9 @@
         "failed_generic_next_ask": "Choose “Trust and try again”. If it fails again, choose “Ask the agent” to find out why.",
         "failed_generic_next_offline": "{{productName}} is not connected right now, so “Trust and try again” stays off until it reconnects.",
         "failed_desktop_unsupported": "“{{app}}” can't be installed in the desktop version of {{productName}}, and nothing was changed.",
-        "failed_desktop_unsupported_help": "It needs Python packages the desktop build can't add; ask the app's author to ship them with the app, or open {{productName}} in a web browser instead of the desktop version."
+        "failed_desktop_unsupported_help": "It needs Python packages the desktop build can't add; ask the app's author to ship them with the app, or open {{productName}} in a web browser instead of the desktop version.",
+        "release_notes_heading": "Release notes after updates",
+        "release_notes_desc": "Shows its release notes in a window after it updates."
       },
       "browserRecipeList": {
         "on_site": "On {{site}}",

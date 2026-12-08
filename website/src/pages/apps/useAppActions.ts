@@ -83,7 +83,7 @@ export function useAppActions({
       trustRepository: installed.trustRepository,
       origin: installed.origin,
       _registry: row?._registry,
-      ...trustGrants(installed.manifest.permissions),
+      ...trustGrants(installed.manifest.permissions), releaseNotes: installed.releaseNotes?.declared === true,
       desktop: desktopRequestOf(installed.manifest),
     }
     if (row) return {
@@ -92,7 +92,7 @@ export function useAppActions({
       trustRepository: row.trustRepository,
       origin: row.origin,
       _registry: row._registry,
-      ...trustGrants(row.manifest?.permissions),
+      ...trustGrants(row.manifest?.permissions), releaseNotes: row.releaseNotes?.declared === true,
       desktop: desktopRequestOf(row.manifest),
     }
     return { name }

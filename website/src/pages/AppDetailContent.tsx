@@ -21,7 +21,7 @@ import AppDetailBrowserSites from './AppDetailBrowserSites'
 import AppDetailLinks, { appRepoLinks } from './AppDetailLinks'
 import AppDetailTags from './AppDetailTags'
 import {
-  AppDetailAgentTools, BrowserRecipesBox, BrowserVerbsBox, ChatLaunchBox, ChatSlotsBox,
+  AppDetailAgentTools, AppReleaseNotesBox, BrowserRecipesBox, BrowserVerbsBox, ChatLaunchBox, ChatSlotsBox,
   DesktopCapabilitiesBox, HiddenSessionsBox, KiroOperationsBox, UserSessionReachBox,
   WebhookSourceBox, WorkerAutoApproveBox, knownBrowserVerbs, knownDesktopCapabilities, reachVerbs,
 } from './AppDetailGrantBoxes'
@@ -176,6 +176,10 @@ export default function AppDetailContent({
   // mixed array that the resolver correctly rejects.
   const useCases = appUseCases(app)
   const configuration = appConfiguration(app)
+  // The host field, never the manifest dict: installed and registry rows both carry it.
+  const releaseNotesBox = app.releaseNotes?.declared === true
+    ? <AppReleaseNotesBox appName={app.name} installed={app.installed === true} />
+    : null
 
   return (
     <>
@@ -316,6 +320,7 @@ export default function AppDetailContent({
               <KiroOperationsBox grant={app.kiroOperationsGrant} />
               <BrowserRecipesBox grant={app.browserRecipesGrant} appName={app.name} enabled={app.enabled} onChanged={onGrantsChanged} />
               {app.manifest.permissions.webhookSource === true && <WebhookSourceBox source={app.name} />}
+              {releaseNotesBox}
               <div className="flex flex-wrap gap-3 text-[12px] text-muted mt-1">
                 {app.manifest.permissions.storage && <span className="flex items-center gap-1">{i18nT('pages.appDetailPage.storage_yes')}</span>}
                 {app.manifest.permissions.cron && <span className="flex items-center gap-1">{i18nT('pages.appDetailPage.cron_yes')}</span>}
@@ -323,6 +328,14 @@ export default function AppDetailContent({
                 {memoryRequested(app.manifest.permissions.memory) && <span className="flex items-center gap-1">{memoryAccessLabel(app.manifest.permissions.memory as boolean | string)}</span>}
               </div>
             </div>
+          </Card>
+        )}
+
+        {/* An app may declare release notes with no `permissions` block: the card is drawn for the box alone. */}
+        {!app.manifest?.permissions && releaseNotesBox && (
+          <Card>
+            <CardTitle>{i18nT('pages.appDetailPage.permissions')}</CardTitle>
+            <div className="grid gap-2 mt-2 text-[13px]">{releaseNotesBox}</div>
           </Card>
         )}
 
