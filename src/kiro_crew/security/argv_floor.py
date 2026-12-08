@@ -523,6 +523,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _WORD_START,
         _advance,
         _can_name,
+        _class_chars,
         _closes_a_group_no_name_holds,
         _glob_word,
         _glued_redirect_word,

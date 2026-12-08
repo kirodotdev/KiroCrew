@@ -150,10 +150,14 @@ def _class_chars(body: str) -> "frozenset[str] | None":
     j = 0
     while j < len(body):
         if j + 2 < len(body) and body[j + 1] == "-":
-            low, high = body[j], body[j + 2]
+            # The view is lowered, so a low end may have been upper case (``[T-z]`` names every
+            # lower-case letter): start at its upper-case form, and lower what the range names.
+            upper = body[j].upper()
+            low = min(ord(body[j]), ord(upper) if len(upper) == 1 else ord(body[j]))
+            high = ord(body[j + 2])
             if low > high:
                 return None
-            chars.update(chr(c) for c in range(ord(low), ord(high) + 1))
+            chars.update(chr(c).lower() for c in range(low, high + 1))
             j += 3
             continue
         chars.add(body[j])

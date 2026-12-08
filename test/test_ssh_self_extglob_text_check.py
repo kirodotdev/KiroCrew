@@ -147,6 +147,11 @@ _BRACKET_RANGES = (
     "shopt -s extglob\ns@([a-z])h %s true" % _L,
     "shopt -s extglob\ns+([r-t])h %s true" % _L,
     "bash -O extglob -c '/usr/bin/s[r-t]@(h) %s true'" % _L,
+    # A mixed-case range names letters below its lowered low end.
+    "shopt -s extglob\n/usr/bin/s[T-z]@(h) -p 22 %s id" % _L,
+    "shopt -s extglob\n@(s)[T-z]h -p 22 %s id" % _L,
+    "shopt -s extglob\ns@([H-z])p %s:/etc/hostname ." % _L,
+    "shopt -s extglob\n/usr/bin/s[D-z]@(p) %s:/etc/hostname ." % _L,
 )
 
 
