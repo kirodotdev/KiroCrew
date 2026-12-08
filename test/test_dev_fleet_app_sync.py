@@ -10,6 +10,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -35,6 +36,7 @@ from kiro_crew.testing.wait import async_wait_until
 
 #: Bound at import, before the autouse fixture stubs the guard for unrelated tests.
 _REAL_VENV_NOT_MAPPED_TO = dep_sync.venv_not_mapped_to
+_REAL_INSTALLED_PACKAGE_ORIGIN = dep_sync.installed_package_origin
 
 
 # --- sync runner emits ::step:: markers ---
@@ -382,8 +384,9 @@ async def test_sync_refuses_a_read_only_gateway_venv_before_fetch(locked, tmp_pa
 
     When the gateway runs from the checkout's own venv, its ``site-packages`` is
     read-only to every sandboxed child, so the install step could only fail after
-    the merge had moved the checkout. The real guard runs here; only the probe
-    file's creation is refused, as a read-only mount refuses it.
+    the merge had moved the checkout. The real guard runs here, its write check in
+    the origin probe the sync already runs on its executor; only the probe file's
+    creation is refused, as a read-only mount refuses it.
     """
     venv = tmp_path / "venv"
     site = venv / "lib" / "python3.12" / "site-packages"
@@ -395,14 +398,28 @@ async def test_sync_refuses_a_read_only_gateway_venv_before_fetch(locked, tmp_pa
             raise OSError(errno.EROFS, os.strerror(errno.EROFS), str(dir))
         return real_mkstemp(*args, dir=dir, **kwargs)
 
+    origin = str(Path(_SYNC_REPO) / "src" / "kiro_crew" / "__init__.py")
+
+    def probe(target_py, code, timeout=None):
+        return subprocess.CompletedProcess([str(target_py)], 0, stdout=origin + "\n", stderr="")
+
+    # The harness answers the venv lookup with this interpreter; its site-packages
+    # stands in at tmp_path so the probe file has a real directory to refuse.
+    target_py = Path("/fake/.venv/bin/python")
     with (
         patch.object(dep_sync, "venv_not_mapped_to", side_effect=_REAL_VENV_NOT_MAPPED_TO),
         patch.object(
-            dep_sync,
-            "installed_package_origin",
-            return_value=str(Path(_SYNC_REPO) / "src" / "kiro_crew" / "__init__.py"),
+            dep_sync, "installed_package_origin", side_effect=_REAL_INSTALLED_PACKAGE_ORIGIN
         ),
-        patch.object(dep_sync, "project_venv_python", return_value=venv / "bin" / "python"),
+        patch.object(dep_sync, "_probe_interpreter", side_effect=probe),
+        patch.object(dep_sync, "project_venv_python", return_value=target_py),
+        patch.object(
+            dep_sync,
+            "_venv_site_packages_dirs",
+            side_effect=lambda v: (
+                [site] if v == Path(os.path.abspath(target_py)).parent.parent else []
+            ),
+        ),
         patch.object(dep_sync.tempfile, "mkstemp", side_effect=read_only),
     ):
         result, cmd, steps = await _run_sync(mod, locked)

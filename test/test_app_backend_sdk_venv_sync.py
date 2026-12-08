@@ -6,7 +6,7 @@ looked up at call time, with the caller's arguments and nothing added; a signatu
 carries only the owner's parameters; and real calls answer what the owner answers. No
 name adds reach: the module path is the owner's own file, the one name that runs
 anything runs the owner's own isolated probe once, and nothing is left written (the
-mapping check creates and removes one probe file to learn whether the venv is writable).
+origin probe creates and removes one probe file to learn whether the venv is writable).
 """
 
 from __future__ import annotations
@@ -149,8 +149,17 @@ def test_the_venv_mapping_refuses_a_read_only_venv_up_front(monkeypatch, tmp_pat
         return real_mkstemp(*args, dir=dir, **kwargs)
 
     monkeypatch.setattr(dep_sync.tempfile, "mkstemp", read_only)
+    monkeypatch.setattr(
+        dep_sync,
+        "_probe_interpreter",
+        lambda target_py, code, timeout=None: subprocess.CompletedProcess(
+            [str(target_py)], 0, stdout=origin + "\n", stderr=""
+        ),
+    )
 
-    reason = sdk.venv_not_mapped_to(origin, repo)
+    # The order a caller uses: the origin probe (off the loop) holds the write check.
+    found = sdk.installed_package_origin(dep_sync.project_venv_python(repo))
+    reason = sdk.venv_not_mapped_to(found, repo)
     assert reason is not None
     assert "read-only to sandboxed steps" in reason
     assert reason == dep_sync.venv_not_mapped_to(origin, repo)

@@ -54,7 +54,10 @@ def installed_package_origin(target_py: Path) -> str | None:
     the package, in the caller's own process: a spawned backend's probe runs inside
     that backend's sandbox. ``None`` when the package cannot be located or the
     interpreter cannot be run; read it as "cannot be shown to serve the checkout" and
-    refuse. It blocks on a child: call it off the event loop.
+    refuse. It also creates and removes one probe file in each of the venv's
+    ``site-packages`` to learn whether this process can write them, which
+    ``venv_not_mapped_to`` then answers. It blocks on a child: call it off the event
+    loop.
     """
     return dep_sync.installed_package_origin(target_py)
 
@@ -67,10 +70,11 @@ def venv_not_mapped_to(origin: str | None, repo: Path) -> str | None:
     compares paths), and a sentence otherwise, *origin* ``None`` included. A
     dependency install into a venv that answers a sentence would change a runtime
     another checkout is served by, so the caller refuses the sync and shows it. A
-    sentence is also the answer when this process cannot write that venv's
-    ``site-packages`` (the sandbox keeps the gateway's own venv read-only to
-    sandboxed children), so a sync refuses before its fetch rather than failing at
-    pip after the merge.
+    sentence is also the answer when this process could not write ``<repo>/.venv``'s
+    ``site-packages`` at the last ``installed_package_origin`` probe of it (the sandbox
+    keeps the gateway's own venv read-only to sandboxed children), so a sync that asks
+    both before its fetch refuses then rather than failing at pip after the merge. It
+    reads that answer from memory and writes nothing.
     """
     return dep_sync.venv_not_mapped_to(origin, repo)
 

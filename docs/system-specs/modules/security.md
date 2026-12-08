@@ -3274,9 +3274,11 @@ sandboxed children like any other, so a sandboxed reinstall into that venv is re
 and the gateway's own updater, which runs unwrapped, does it instead. The refusal comes
 before anything runs: `dep_sync.venv_not_mapped_to`, which Dev Fleet Pull + Build and the
 App SDK's `venv_sync` hook ask before their fetch, merge or pip step, also answers a
-sentence when this process cannot create a file in `<repo>/.venv`'s `site-packages`
-(`venv_site_packages_unwritable`, one probe file created and removed), so the sync stops
-with the supported route instead of failing at pip after the merge
+sentence when this process could not create a file in `<repo>/.venv`'s `site-packages`
+(`venv_site_packages_unwritable`, one probe file created and removed, run inside
+`installed_package_origin`, which every caller already runs off its event loop, and
+answered from memory), so the sync stops with the supported route instead of failing at
+pip after the merge
 (`test/test_dep_sync_unwritable_venv.py`,
 `test_sync_refuses_a_read_only_gateway_venv_before_fetch`). No install-time pip
 step runs for a Python app on any interpreter: an app whose build would install into the

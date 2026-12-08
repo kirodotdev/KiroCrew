@@ -12402,8 +12402,11 @@ own directory as its working directory), in the caller's process, so a spawned b
 probe runs inside that backend's sandbox; it is the probe the module itself runs, and the
 SDK adds no spawn of its own. `venv_not_mapped_to` refuses an `origin` outside the checkout
 and an `origin` of `None`, as the module's own sync refuses them, and a checkout whose
-`.venv` `site-packages` this process cannot write (the sandbox keeps the gateway's own venv
-read-only to sandboxed children), so a sync refuses before its fetch rather than at pip. `dep_sync_module_path` is
+`.venv` `site-packages` this process could not write (the sandbox keeps the gateway's own
+venv read-only to sandboxed children), so a sync refuses before its fetch rather than at
+pip. `installed_package_origin` makes that write check, one probe file created and
+removed, beside its interpreter probe off the caller's event loop, and
+`venv_not_mapped_to` answers it from memory. `dep_sync_module_path` is
 the module's `__file__`: the app copies the file before its merge, so the copy is the
 revision this process parsed, and runs the copy by path in its own sandboxed spawn
 (`run_sandboxed_async`), which the module's stdlib-only import rule
@@ -12414,8 +12417,8 @@ answer, which the backend spawn makes the same in a spawned backend by passing
 `KIROCREW_EDITION_DIR` (and never the edition opt-in). `venv_sync` imports `dep_sync` when it
 is first touched, so an app that reads any of the names before its merge has the module
 parsed before the working tree moves, the ordering `dep_sync`'s docstring asks of every
-caller. None of the five leaves anything written (the write check creates and removes one probe
-file), installs, builds or stages anything, none takes a
+caller. None of the five leaves anything written (the origin probe's write check creates and
+removes one probe file), installs, builds or stages anything, none takes a
 parameter the owner does not take, and none writes a Security Event Log row, as the
 owner does not for these answers; `test/test_app_backend_sdk_venv_sync.py` pins the
 delegation, the equal answers and the single probe.
