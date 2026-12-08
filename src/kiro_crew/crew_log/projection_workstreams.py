@@ -72,9 +72,10 @@ WORKSTREAMS_TASK_LIMIT: Final[int] = 40
 #: report's bar chart draws. The NEWEST are kept; older hours fall off the front.
 WORKSTREAMS_SERIES_LIMIT: Final[int] = 48
 
-#: Spender slots one fold retains. A board's workers are bound by its conductor, so
-#: this is bounded in practice by the boards x their items; the cap is what keeps a
-#: slot whose units name an unbounded number of sessions from growing the state.
+#: Spender slots one fold retains: one per task the fold can hold. A conductor binds
+#: a new worker per task, so over a board's life its units name more sessions than
+#: this; a full map makes room by dropping its oldest row no held task is bound to
+#: (:func:`_workstreams_forget_unbound`), and refuses only when every row is bound.
 WORKSTREAMS_SPENDER_LIMIT: Final[int] = WORKSTREAMS_BOARD_LIMIT * WORKSTREAMS_TASK_LIMIT
 
 #: Relayed closer ids remembered so a closer is billed once (:func:`_workstreams_charged`).
@@ -630,7 +631,8 @@ def _workstreams_bill(
     """Add one charge and duration to *slot*'s spend row."""
     row = state["spend"].get(slot)
     if row is None:
-        if len(state["spend"]) >= WORKSTREAMS_SPENDER_LIMIT:
+        full = len(state["spend"]) >= WORKSTREAMS_SPENDER_LIMIT
+        if full and not _workstreams_forget_unbound(state):
             state["spenders_omitted"] += 1
             return
         row = state["spend"][slot] = {
@@ -651,6 +653,25 @@ def _workstreams_bill(
     row["credits"] = grown
     row["reported"] += 1
     _workstreams_bump(row["series"], _workstreams_hour(stamp), "credits", billed)
+
+
+def _workstreams_forget_unbound(state: dict[str, Any]) -> bool:
+    """Free one slot in a full ``spend`` map: drop its oldest row no held task binds.
+
+    A conductor binds a new worker per task, so over a board's life the map meets
+    more workers than the cap. Refusing the new one would leave every task bound
+    from then on uncosted, while a row whose worker is bound to no task the fold
+    holds is never read. A row :func:`_workstreams_bound_tasks` names is
+    what the render reads, so it stays. The dropped row is counted in
+    ``spenders_omitted``. ``False`` when every row is bound, and nothing is dropped.
+    """
+    bound = _workstreams_bound_tasks(state)
+    for slot in state["spend"]:
+        if slot not in bound:
+            del state["spend"][slot]
+            state["spenders_omitted"] += 1
+            return True
+    return False
 
 
 def _workstreams_advanced(state: dict[str, Any], entry: Entry) -> None:

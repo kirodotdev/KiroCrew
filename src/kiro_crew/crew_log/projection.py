@@ -733,6 +733,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _workstreams_copy,
         _workstreams_decided_after,
         _workstreams_event,
+        _workstreams_forget_unbound,
         _workstreams_hour,
         _workstreams_item_state,
         _workstreams_merge,
