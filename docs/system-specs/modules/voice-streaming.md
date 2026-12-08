@@ -502,6 +502,9 @@ and synthesis HTTP results echo that ID. Cancellation requires `slot` and
 `request_id`. The synthesis endpoint validates body types, text size, and ID
 size before provider work. Provider failures produce `voice_error` and a non-2xx
 response with a stable `code`; empty audio is a failure, not successful silence.
+Text with nothing to speak once `strip_markdown()` has run (a lone `[OPTIONS: …]`
+line, an emoji, a control comment) reaches no provider: it answers 200 with
+`chunks: 0` and one `voice_complete` without `audio`, so the request settles.
 
 `api_voice_voices()` caches a successful Polly catalogue in process, sorts it by
 language code and name, and does not cache the empty result produced when the

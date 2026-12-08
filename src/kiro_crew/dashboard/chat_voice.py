@@ -548,6 +548,12 @@ async def _synthesize_request(
     # client never has to re-implement it (and drift from it). Attached to the
     # voice_unavailable error payloads below; harmless on any other code.
     speakable = strip_markdown(text)
+    if not speakable:
+        # Nothing to speak (a lone [OPTIONS: ...] line, an emoji, a control
+        # comment): every provider would answer no audio, and that is not a
+        # provider failure. Settle the request with no chunks instead.
+        state.broadcast_ws("voice_complete", {**identity, "chunks": 0})
+        return web.json_response({"ok": True, "chunks": 0, "request_id": request_id})
 
     # Voice config — use defaults from handler config or body overrides
     voice_id = body.get("voice", _vc.default_voice)
