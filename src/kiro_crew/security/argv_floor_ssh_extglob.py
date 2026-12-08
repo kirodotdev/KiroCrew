@@ -32,12 +32,17 @@ rather than passes:
 
 What it cannot see is an opener only spelled at run time (``printf -v``, an opener character
 in a variable), the class main already does not cover for the ``s?h`` glob twin.
+
+The reading is linear in the text: each view's ``(`` / ``)`` pairs are matched once with a
+stack, quote characters and openers are counted once into prefix sums, and a word is matched
+against the eight fixed names by a position-set walk over its pieces, never by a regex that
+can backtrack.
 """
 
 from __future__ import annotations
 
 import re
-from functools import lru_cache
+from typing import Any, Tuple
 
 from .shell_normalizer import _decode_shell_quoted_literals
 
@@ -51,12 +56,66 @@ _LITERAL = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_.-+%^@!")
 _WORD_START = frozenset(" \t\r\n;&|<>(=/")
 _WORD_END = frozenset(" \t\r\n;&|<>(=:/")
 _GROUP_ANY = frozenset("()$`{}~/")
-_QUANTIFIER = {"@": "", "?": "?", "+": "+", "*": "*"}
 _BRACKET = re.compile(r"\[(!|\^)?([a-z0-9_.-]+)\]")
-#: Past this many chained groups or word pieces the rest of a word is read as anything (wider),
-#: which keeps the regex a fixed size whatever the input.
+#: Past this many chained groups or word pieces the rest of a word is read as anything (wider).
 _GROUP_CAP = 6
 _WORD_CAP = 64
+
+#: A word is a tuple of pieces, each matched against a name by :func:`_advance`:
+#: ``("L", ch)`` one literal character, ``("Q",)`` any one character, ``("S",)`` any run,
+#: ``("C", chars, negated)`` one character of a class, ``("G", alternatives, quantifier)``
+#: an extglob group, ``("N",)`` nothing (no ssh name can hold the word).
+_Piece = Tuple[Any, ...]
+_Word = Tuple[_Piece, ...]
+_ANY: _Word = (("S",),)
+_NO_NAME: _Word = (("N",),)
+
+
+class _View:
+    """One view of the text and the indexes read once over it."""
+
+    __slots__ = ("text", "form", "index", "close", "quotes", "openers")
+
+    def __init__(self, text: str, form: str, index: "list[int]") -> None:
+        self.text = text
+        self.form = form
+        self.index = index
+        # The ``)`` matching each ``(``, or -1 when a line break or the end comes first.
+        self.close: "dict[int, int]" = {}
+        stack: "list[int]" = []
+        for j, ch in enumerate(text):
+            if ch == "(":
+                stack.append(j)
+            elif ch == ")" and stack:
+                self.close[stack.pop()] = j
+            elif ch == "\n":
+                for k in stack:
+                    self.close[k] = -1
+                stack.clear()
+        for k in stack:
+            self.close[k] = -1
+        # Quote characters in *form* before each offset, and openers in *text* before each.
+        self.quotes = [0]
+        for ch in form:
+            self.quotes.append(self.quotes[-1] + (ch in _QUOTES))
+        self.openers = [0] * (len(text) + 1)
+        starts = {m.start() for m in _OPENER.finditer(text)}
+        for j in range(len(text)):
+            self.openers[j + 1] = self.openers[j] + (j in starts)
+
+    def group_end(self, k: int) -> int:
+        return self.close.get(k, -1)
+
+    def clean(self, start: int, end: int) -> bool:
+        """Whether the span *start*..*end* (an opener to its ``)``) held no quote or
+        backslash, and the opener was not escaped: only then is that ``)`` the group's end. A
+        stripped ``\\)`` or quoted ``)`` would end the group early."""
+        a, b = self.index[start], self.index[end]
+        return self.quotes[b + 1] == self.quotes[a] and (a == 0 or self.form[a - 1] != "\\")
+
+    def nested(self, start: int, end: int) -> bool:
+        """Whether an opener starts strictly inside the group *start*..*end*."""
+        return self.openers[end] - self.openers[start + 1] > 0
 
 
 def _strip(text: str) -> "tuple[str, list[int]]":
@@ -70,30 +129,22 @@ def _strip(text: str) -> "tuple[str, list[int]]":
     return "".join(out), index
 
 
-def _views(text: str) -> "list[tuple[str, str, list[int]]]":
-    """``(view, form, index map)`` per distinct view: *form* is the text before its quotes and
-    backslashes were removed, and the map gives each view character's place in it, so a
-    group's ``)`` is proven clean against the text that view came from."""
+def _views(text: str) -> "list[_View]":
+    """One :class:`_View` per distinct view: lowered, ANSI-C decoded, line continuations
+    folded, each with quotes and backslashes removed and an index back into its own form."""
     low = text.lower()
-    seen: "dict[str, tuple[str, str, list[int]]]" = {}
+    seen: "dict[str, _View]" = {}
     for form in (low, _decode_shell_quoted_literals(low)):
         for folded in (form, _FOLD.sub("", form)):
             view, index = _strip(folded)
-            seen.setdefault(view, (view, folded, index))
+            if view not in seen:
+                seen[view] = _View(view, folded, index)
     return list(seen.values())
 
 
-def _clean(form: str, index: "list[int]", start: int, end: int) -> bool:
-    """Whether the view span *start*..*end* (an opener to its ``)``) held no quote or
-    backslash, and the opener was not escaped: only then is that ``)`` the group's end. A
-    stripped ``\\)`` or quoted ``)`` would end the group early."""
-    a, b = index[start], index[end]
-    return not set(form[a : b + 1]) & _QUOTES and (a == 0 or form[a - 1] != "\\")
-
-
-def _glob_rx(text: str) -> "str | None":
-    """A regex for literal-and-glob *text*, or None when it holds a character not modelled."""
-    out: "list[str]" = []
+def _glob_word(text: str) -> "_Word | None":
+    """The pieces of literal-and-glob *text*, or None when it holds a character not modelled."""
+    out: "list[_Piece]" = []
     j = 0
     while j < len(text):
         ch = text[j]
@@ -101,64 +152,60 @@ def _glob_rx(text: str) -> "str | None":
             m = _BRACKET.match(text, j)
             if not m:
                 return None
-            out.append("[" + ("^" if m.group(1) else "") + re.escape(m.group(2)) + "]")
+            out.append(("C", frozenset(m.group(2)), bool(m.group(1))))
             j = m.end()
             continue
         if ch == "*":
-            out.append(".*")
+            out.append(("S",))
         elif ch == "?":
-            out.append(".")
+            out.append(("Q",))
         elif ch in _GROUP_ANY or ch == "]":
             return None
         else:
-            out.append(re.escape(ch))
+            out.append(("L", ch))
         j += 1
-    return "".join(out)
+    return tuple(out)
 
 
-def _prefix_rx(view: str, i: int) -> str:
+def _prefix(view: _View, i: int) -> "_Word":
+    text = view.text
     j = i - 1
-    while j >= 0 and view[j] not in _WORD_START:
+    while j >= 0 and text[j] not in _WORD_START:
         if i - j > _WORD_CAP:
-            return ".*"
-        ch = view[j]
+            return _ANY
+        ch = text[j]
         if ch in _LITERAL or ch in "*?":
             j -= 1
             continue
         if ch == "]":
-            k = view.rfind("[", 0, j)
-            if k >= 0 and _BRACKET.fullmatch(view, k, j + 1):
+            k = text.rfind("[", max(0, j - _WORD_CAP), j)
+            if k >= 0 and _BRACKET.fullmatch(text, k, j + 1):
                 j = k - 1
                 continue
-        if ch == ")" and _closes_a_group_no_name_holds(view, j, i):
+        if ch == ")" and _closes_a_group_no_name_holds(text, j):
             return _NO_NAME
-        return ".*"
-    rx = _glob_rx(view[j + 1 : i])
-    return ".*" if rx is None else rx
+        return _ANY
+    word = _glob_word(text[j + 1 : i])
+    return _ANY if word is None else word
 
 
-#: The prefix of an opener that no ssh-family name can have (see
-#: :func:`_closes_a_group_no_name_holds`).
-_NO_NAME = "(?!)"
-
-
-def _closes_a_group_no_name_holds(view: str, j: int, i: int) -> bool:
-    """Whether the ``)`` at *j*, in the word before the opener at *i*, closes a ``(`` that
-    leaves no ssh name for that opener. An extglob group (``*(3)*(4)``): the earlier opener
-    already read the whole chained word. A ``(`` after a name character or at a word start
-    (``a(b)?(c)``, ``(a|b)?(c)``): quoted, it is a literal ``(`` in the name, and unquoted,
-    bash refuses the word as a syntax error. A ``(`` after an expansion (``$(..)``, a
-    backquote, ``}``) may hide anything, so it does not count."""
+def _closes_a_group_no_name_holds(text: str, j: int) -> bool:
+    """Whether the ``)`` at *j*, in the word before an opener, closes a ``(`` that leaves no
+    ssh name for that opener. An extglob group (``*(3)*(4)``): the earlier opener already read
+    the whole chained word. A ``(`` after a name character or at a word start (``a(b)?(c)``,
+    ``(a|b)?(c)``): quoted, it is a literal ``(`` in the name, and unquoted, bash refuses the
+    word as a syntax error. A ``(`` after an expansion (``$(..)``, a backquote, ``}``) may
+    hide anything, so it does not count."""
     depth = 0
     k = j
     while k >= 0 and j - k <= _WORD_CAP:
-        ch = view[k]
+        ch = text[k]
         if ch == ")":
             depth += 1
         elif ch == "(":
             depth -= 1
             if depth == 0:
-                before = view[k - 1] if k else " "
+                before = text[k - 1] if k else " "
                 return before in "@!?*+" or before in _LITERAL or before in _WORD_START
         elif ch == "\n":
             return False
@@ -166,127 +213,148 @@ def _closes_a_group_no_name_holds(view: str, j: int, i: int) -> bool:
     return False
 
 
-def _glued_redirect_word_rx(view: str, i: int) -> "str | None":
+def _glued_redirect_word(text: str, i: int) -> "_Word | None":
     """When the opener's word at *i* starts right after a ``<`` / ``>`` glued to an earlier
-    word (``s?h>ou@(t)``), a regex for that earlier word's base name; else None. The opener
-    makes the line's words read differently, so that word is read as a program name too."""
+    word (``s?h>ou@(t)``), that earlier word's base name; else None. The opener makes the
+    line's words read differently, so that word is read as a program name too."""
     j = i - 1
-    while j >= 0 and view[j] not in _WORD_START:
+    while j >= 0 and text[j] not in _WORD_START:
         if i - j > _WORD_CAP:
             return None
         j -= 1
     k = j
-    while k >= 0 and view[k] in "<>&0123456789":
+    while k >= 0 and text[k] in "<>&0123456789":
         k -= 1
-    if j < 0 or view[j] not in "<>" or k < 0 or view[k] in _WORD_START:
+    if j < 0 or text[j] not in "<>" or k < 0 or text[k] in _WORD_START:
         return None
     start = k
-    while start >= 0 and view[start] not in _WORD_START:
+    while start >= 0 and text[start] not in _WORD_START:
         if k - start > _WORD_CAP:
-            return ".*"
+            return _ANY
         start -= 1
-    return _glob_rx(view[start + 1 : k + 1]) or ".*"
+    return _glob_word(text[start + 1 : k + 1]) or _ANY
 
 
-def _group_end(view: str, k: int) -> int:
-    """The index of the ``)`` closing the ``(`` at *k*, or -1 (unclosed, or a line break)."""
-    depth = 0
-    for j in range(k, len(view)):
-        ch = view[j]
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return j
-        elif ch == "\n":
-            return -1
-    return -1
-
-
-def _group_rx(op: str, content: str) -> str:
-    if op == "!" or _OPENER.search(content):
-        return ".*"
+def _group(view: _View, op: str, start: int, end: int) -> "_Word":
+    """The group whose opener is at *start* and whose ``)`` is at *end*."""
+    if op == "!" or view.nested(start, end):
+        return _ANY
     alternatives = []
-    for alternative in content.split("|"):
-        rx = _glob_rx(alternative)
-        if rx is None:
-            return ".*"
-        alternatives.append(rx)
-    return "(?:" + "|".join(alternatives) + ")" + _QUANTIFIER[op]
+    for alternative in view.text[start + 2 : end].split("|"):
+        word = _glob_word(alternative)
+        if word is None:
+            return _ANY
+        alternatives.append(word)
+    return (("G", tuple(alternatives), "" if op == "@" else op),)
 
 
-def _suffix_rx(view: str, j: int, close_clean: bool, form: str, index: "list[int]") -> str:
-    out: "list[str]" = []
-    n = len(view)
+def _suffix(view: _View, j: int, close_clean: bool) -> "_Word":
+    text = view.text
+    out: "list[_Piece]" = []
+    n = len(text)
     groups = 0
     while j < n:
-        ch = view[j]
+        ch = text[j]
         if ch in _WORD_END or (ch == ")" and close_clean):
-            return "".join(out)
+            return tuple(out)
         if len(out) > _WORD_CAP:
-            return "".join(out) + ".*"
-        if ch in "@!?*+" and j + 1 < n and view[j + 1] == "(":
-            end = _group_end(view, j + 1)
+            return tuple(out) + _ANY
+        if ch in "@!?*+" and j + 1 < n and text[j + 1] == "(":
+            end = view.group_end(j + 1)
             groups += 1
-            if end < 0 or groups > _GROUP_CAP or not _clean(form, index, j, end):
-                return "".join(out) + ".*"
-            out.append(_group_rx(ch, view[j + 2 : end]))
+            if end < 0 or groups > _GROUP_CAP or not view.clean(j, end):
+                return tuple(out) + _ANY
+            out.extend(_group(view, ch, j, end))
             j = end + 1
             continue
         if ch == "[":
-            m = _BRACKET.match(view, j)
+            m = _BRACKET.match(text, j)
             if m:
-                out.append(_glob_rx(m.group(0)) or ".")
+                out.extend(_glob_word(m.group(0)) or (("Q",),))
                 j = m.end()
                 continue
         if ch in _LITERAL or ch in "*?":
-            out.append(".*" if ch == "*" else "." if ch == "?" else re.escape(ch))
+            out.append(("S",) if ch == "*" else ("Q",) if ch == "?" else ("L", ch))
             j += 1
             continue
-        return "".join(out) + ".*"
-    return "".join(out)
+        return tuple(out) + _ANY
+    return tuple(out)
 
 
-@lru_cache(maxsize=16384)
-def _rx_can_name(rx: str) -> bool:
-    pattern = re.compile(rx, re.S)
-    return any(pattern.fullmatch(target) for target in _TARGETS)
+def _advance(word: "_Word", name: str, at: "frozenset[int]") -> "frozenset[int]":
+    """The positions in *name* reachable after matching *word* from the positions *at*.
+    Each piece maps a set of at most ``len(name) + 1`` positions to another, so the walk is
+    linear in the word's pieces and never backtracks."""
+    n = len(name)
+    cur = at
+    for piece in word:
+        if not cur:
+            return cur
+        kind = piece[0]
+        if kind == "L":
+            cur = frozenset(p + 1 for p in cur if p < n and name[p] == piece[1])
+        elif kind == "Q":
+            cur = frozenset(p + 1 for p in cur if p < n)
+        elif kind == "C":
+            cur = frozenset(p + 1 for p in cur if p < n and (name[p] in piece[1]) != piece[2])
+        elif kind == "S":
+            cur = frozenset(range(min(cur), n + 1))
+        elif kind == "N":
+            return frozenset()
+        else:
+            alternatives, quantifier = piece[1], piece[2]
+
+            def once(start: "frozenset[int]") -> "frozenset[int]":
+                return frozenset().union(*(_advance(alt, name, start) for alt in alternatives))
+
+            if quantifier == "":
+                cur = once(cur)
+            elif quantifier == "?":
+                cur = cur | once(cur)
+            else:
+                reached = once(cur)
+                frontier = reached
+                while frontier:
+                    frontier = once(frontier) - reached
+                    reached = reached | frontier
+                cur = reached | cur if quantifier == "*" else reached
+    return cur
+
+
+def _can_name(word: "_Word") -> bool:
+    start = frozenset((0,))
+    return any(len(name) in _advance(word, name, start) for name in _TARGETS)
 
 
 def extglob_could_name_ssh_verb(text: str) -> bool:
     """True when some view of *text* holds an extglob word that could name an ssh program."""
     if "(" not in text and "\\" not in text:  # a ``(`` can only come from an ANSI-C escape
         return False
-    for view, form, index in _views(text):
-        for m in _OPENER.finditer(view):
+    for view in _views(text):
+        for m in _OPENER.finditer(view.text):
             i = m.start()
-            glued = _glued_redirect_word_rx(view, i)
-            if glued is not None and _rx_can_name(glued):
+            glued = _glued_redirect_word(view.text, i)
+            if glued is not None and _can_name(glued):
                 return True
-            end = _group_end(view, i + 1)
-            if end < 0 or not _clean(form, index, i, end):
+            end = view.group_end(i + 1)
+            if end < 0 or not view.clean(i, end):
                 # Unclosed, or a ``)`` that may not be the group's end: the rest of the word
                 # is anything.
-                rx = _prefix_rx(view, i) + ".*"
+                word = _prefix(view, i) + _ANY
             else:
-                rx = (
-                    _prefix_rx(view, i)
-                    + _group_rx(view[i], view[i + 2 : end])
-                    + _suffix_rx(view, end + 1, True, form, index)
+                word = (
+                    _prefix(view, i)
+                    + _group(view, view.text[i], i, end)
+                    + _suffix(view, end + 1, True)
                 )
-            if _rx_can_name(rx):
+            if _can_name(word):
                 return True
-        for m in _ASSEMBLED.finditer(view):
+        for m in _ASSEMBLED.finditer(view.text):
             k = m.end() - 1
-            end = _group_end(view, k)
-            if end < 0 or not _clean(form, index, k, end):
+            end = view.group_end(k)
+            if end < 0 or not view.clean(k, end):
                 return True
-            rx = (
-                ".*"
-                + _group_rx("@", view[k + 1 : end])
-                + _suffix_rx(view, end + 1, False, form, index)
-            )
-            if _rx_can_name(rx):
+            word = _ANY + _group(view, "@", k - 1, end) + _suffix(view, end + 1, False)
+            if _can_name(word):
                 return True
     return False

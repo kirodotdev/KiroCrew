@@ -1,7 +1,10 @@
-+292
++360
 `argv_floor_ssh_extglob.py` is a refuse-only check the ssh-to-self floor runs before every
 other reading: it refuses a line when some view of the submitted text (lowered, ANSI-C
 decoded, line continuations folded, quotes and backslashes removed) holds an extglob word that
 could name an ssh-family program. It has no tokenizer, no position test and no host test, and
 each modelling choice only widens what it refuses, so main's readers and the script descent run
 with no extglob hooks.
+The check reads each view once: its parentheses are matched with one stack pass, quote
+characters and openers are counted into prefix sums, and a word is matched against the eight
+fixed names by a position-set walk over its pieces rather than a regex that can backtrack.
