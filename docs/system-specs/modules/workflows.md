@@ -2164,7 +2164,11 @@ runtime value is never guessed at: `if` / `for` / `while` / `try` (and `try` wit
 `except*`) / `match`, a
 conditional expression, a comprehension, `ctx.parallel` over anything but a literal
 list or tuple, `ctx.pipeline`, `ctx.workflow`, a `ctx.phase` whose title is not a
-literal (the title is read positionally or as `title=`, as the runner accepts both), and
+literal (the title is read positionally or as `title=`, as the runner accepts both), a
+`ctx.agent(..., phase=...)` whose phase is not a literal or may come from a `**`
+mapping (a literal one files the box
+under that phase, inside `ctx.parallel` too, and an empty one keeps the current phase,
+as the runner's `phase or current` does), and
 a call into a helper the script defines (inside `workflow(ctx)`, or at module level
 and either handed the context or reading the injected global `ctx`, directly or
 through another such helper) each contribute exactly one `unknown` node

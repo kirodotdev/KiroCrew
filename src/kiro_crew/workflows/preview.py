@@ -25,7 +25,9 @@ marked ``certain: False``:
 * ``ctx.pipeline(...)`` — width times stage count, both runtime.
 * ``ctx.workflow(...)`` — a nested workflow, whose own body is not read here.
 * ``ctx.phase(<not a literal string>)`` — work certainly happens, under a name only
-  the run knows, so it cannot be paired with a ``phase_started`` event at all.
+  the run knows, so it cannot be paired with a ``phase_started`` event at all. The
+  same holds for ``ctx.agent(..., phase=<not a literal>)`` or a ``**mapping`` that
+  may carry the phase, in ``ctx.parallel`` too.
 * ``<helper>(...)`` where ``helper`` is defined in the script — inside the
   entrypoint, or at module level and either handed the context or reading the
   injected global ``ctx`` (itself or through another such helper) — the validator
@@ -490,11 +492,7 @@ class _Planner:
         """Model *call* if it is one this module draws. True when fully consumed."""
         method = _ctx_method(call, self._ctx)
         if method == "agent":
-            phase = None
-            for kw in call.keywords:
-                if kw.arg == "phase":
-                    phase = _literal_str(kw.value)
-            self._add("agent", _agent_label(call), certain=certain, phase=phase)
+            self._add_agent(call, certain=certain)
             return True
         if method == "parallel":
             self._visit_parallel(call, certain=certain)
@@ -532,6 +530,30 @@ class _Planner:
             return False
         return False
 
+    def _add_agent(self, call: ast.Call, *, certain: bool) -> None:
+        """One ``ctx.agent(...)`` box, filed under the phase the run files it under.
+
+        The runner uses ``phase or self._current_phase``: a ``phase=""`` or
+        ``phase=None`` keeps the current phase, a literal title routes this one call,
+        and a computed one names a phase only the run knows -- the same case as
+        ``ctx.phase(<not a literal>)``, so it is marked instead of drawn under the
+        current phase, as is a ``**mapping`` that may hold one. A ``ctx.parallel``
+        element is read the same way.
+        """
+        phase_node = next((kw.value for kw in call.keywords if kw.arg == "phase"), None)
+        if phase_node is None and any(kw.arg is None for kw in call.keywords):
+            # ``**opts`` may carry the phase, and its value is the run's to know.
+            self._add("unknown", "phase", certain=False)
+            return
+        if phase_node is None or (isinstance(phase_node, ast.Constant) and not phase_node.value):
+            self._add("agent", _agent_label(call), certain=certain)
+            return
+        phase = _literal_str(phase_node)
+        if phase is None:
+            self._add("unknown", "phase", certain=False)
+            return
+        self._add("agent", _agent_label(call), certain=certain, phase=phase)
+
     def _visit_parallel(self, call: ast.Call, *, certain: bool) -> None:
         tasks = call.args[0] if call.args else None
         if not isinstance(tasks, (ast.List, ast.Tuple)):
@@ -544,7 +566,7 @@ class _Planner:
                 inner = _unwrap(inner.body)
             if _ctx_method(inner, self._ctx) == "agent":
                 assert isinstance(inner, ast.Call)  # _ctx_method implies Call
-                self._add("agent", _agent_label(inner), certain=certain)
+                self._add_agent(inner, certain=certain)
             else:
                 # A task that is not literally an agent call — a helper thunk, a
                 # nested parallel, anything. One node, no claim about its contents.
