@@ -48,6 +48,7 @@ from aiohttp import web
 
 from kiro_crew.dashboard.handlers._shared import read_bounded_json
 from kiro_crew.dashboard.handlers.ask_question import (
+    _asked_questions,
     _parse_answer_body,
     _resolve_or_not_found,
     pending_question_cards,
@@ -185,7 +186,7 @@ async def api_chat_slot_question_answer(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "ask_id is required", "code": "missing_ask_id"}, status=400
         )
-    parsed = _parse_answer_body(body)
+    parsed = _parse_answer_body(body, _asked_questions(state, ask_id, name))
     if isinstance(parsed, web.Response):
         return parsed
     answers, reason = parsed

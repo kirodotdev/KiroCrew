@@ -42,7 +42,8 @@ from kiro_crew.dashboard.handlers.slot_question import (
     api_chat_slot_question_answer,
 )
 from kiro_crew.dashboard.state import SlotOrigin
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.validation import _ASK_MAX_QUESTION_LEN, validate_ask_user_question
 
 _QUESTIONS = [{"question": "Which branch?", "options": [{"label": "main"}, {"label": "dev"}]}]
 #: Why the refusal says the grant is not held; read only to word the 403.
@@ -309,3 +310,36 @@ async def test_dashboard_owner_path_is_unchanged(state, sel_spy) -> None:
         )
         assert resp.status == 200
     assert await await_until(task, what="the ask") == {"Which branch?": "main"}
+
+
+@pytest.mark.asyncio
+async def test_a_redaction_lengthened_question_answers_only_on_its_own_slot(state, sel_spy) -> None:
+    """The card's own over-long key is accepted on its slot and stays bounded elsewhere."""
+    _seed(state)
+    long_question = "Deploy reads https://config.example.com/app?token=abc and fails. " * 10
+    questions = validate_ask_user_question(
+        {"questions": [{"question": long_question, "options": [{"label": "A"}, {"label": "B"}]}]}
+    )
+    own = asyncio.create_task(state.request_question(_ask_id(20), "mine", questions, 30))
+    foreign = asyncio.create_task(state.request_question(_ask_id(21), "u1", questions, 30))
+    await async_wait_until(lambda: {_ask_id(20), _ask_id(21)} <= state._pending_questions.keys())
+    key = state._pending_questions[_ask_id(20)]["questions"][0]["question"]
+    assert len(key) > _ASK_MAX_QUESTION_LEN
+    with patch(_GRANT, return_value=True):
+        async with _client(state, APP) as client:
+            # Another slot's card: its texts are not exempt here, so the bound refuses first.
+            resp = await client.post(
+                "/api/chat/slots/mine/question/answer",
+                json={"ask_id": _ask_id(21), "answers": {key: "A"}},
+            )
+            assert (resp.status, (await resp.json())["code"]) == (400, "question_key_too_long")
+            assert _ask_id(21) in state._pending_questions
+            resp = await client.post(
+                "/api/chat/slots/mine/question/answer",
+                json={"ask_id": _ask_id(20), "answers": {key: "A"}},
+            )
+            assert resp.status == 200, await resp.text()
+    assert await await_until(own, what="the ask") == {key: "A"}
+    assert not foreign.done()
+    state.resolve_question(_ask_id(21), None)
+    await await_until(foreign, what="the foreign ask")

@@ -503,14 +503,29 @@ async def api_ask_question_dismiss(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+def _asked_questions(state: DashboardState, ask_id: str, slot: str | None = None) -> frozenset[str]:
+    """The question texts *ask_id*'s card shows, the keys its Submit sends.
+
+    Empty when *slot* is given and the card is not pending on it.
+    """
+    pending = state._pending_questions.get(ask_id)
+    if not isinstance(pending, dict) or (slot is not None and pending.get("slot", "") != slot):
+        return frozenset()
+    questions = pending.get("questions")
+    return frozenset(str(q.get("question") or "") for q in questions or [] if isinstance(q, dict))
+
+
 def _parse_answer_body(
     body: dict,
+    asked: frozenset[str] = frozenset(),
 ) -> "tuple[dict[str, str] | None, str | None] | web.Response":
     """The ``(answers, reason)`` an answer body asks for, or the 400 refusing it.
 
     Shared by ``POST /api/ask-question/{ask_id}/answer`` and the app-facing
     ``POST /api/chat/slots/{slot}/question/answer`` so both bound and coerce an
-    answer the same way.
+    answer the same way. *asked* holds the card's own question texts: one of them
+    is always an accepted key, since redaction can lengthen a question past
+    ``_ASK_MAX_QUESTION_LEN`` after the validator cut it there.
     """
     reason: str | None = None
     if body.get("dismissed"):
@@ -551,7 +566,7 @@ def _parse_answer_body(
         # can shorten and retry.
         answers = {str(k): str(v) for k, v in raw.items()}
         for k, v in answers.items():
-            if len(k) > _ASK_MAX_QUESTION_LEN:
+            if len(k) > _ASK_MAX_QUESTION_LEN and k not in asked:
                 return web.json_response(
                     {
                         "error": f"question key exceeds {_ASK_MAX_QUESTION_LEN} characters",
@@ -673,7 +688,7 @@ async def api_ask_question_answer(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "body must be a JSON object", "code": "invalid_body"}, status=400
         )
-    parsed = _parse_answer_body(body)
+    parsed = _parse_answer_body(body, _asked_questions(state, ask_id))
     if isinstance(parsed, web.Response):
         return parsed
     answers, reason = parsed
