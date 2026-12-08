@@ -624,7 +624,12 @@ user confirms, and no code path treats it as a bound.
 source_exists`). For a folder source it also looks up the plain spelling and
 that spelling with a trailing separator or a trailing `.` segment
 (`<dir>`, `<dir>/`, `<dir>/.`), once with each separator the platform accepts
-(`os.sep` and `os.altsep`), so on Windows `C:/x/` and `C:\x` are one folder. A hit answers `200` with `status: exists`,
+(`os.sep` and `os.altsep`), so on Windows `C:/x/` and `C:\x` are one folder.
+When those miss, a stored folder source whose `uri` equals one of them under
+`os.path.normcase` is the same folder (`_folder_row_by_case`): on Windows that
+folds letter case and separators, so `D:\Notes` and `d:\notes` are one folder,
+and on POSIX it changes nothing, so two folders that differ only in case stay
+two sources. A hit answers `200` with `status: exists`,
 the row's `id` and a `warning`, and adds nothing: a second row would ingest
 the same folder again. It is a 200, not the exact re-add's 409, because the
 Knowledge tab's add form shows a 409 as a failed add, and these spellings
