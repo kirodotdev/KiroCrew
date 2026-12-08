@@ -34,6 +34,7 @@ from kiro_crew.apps.manager_records import (
     INSTALLED_META_FILENAME,
     AppResult,
     InstalledApp,
+    InstalledRecordShapeError,
     _approved_grants_after_manifest_change,
     _approved_grants_snapshot,
     _card_approved_agent_tools,
@@ -276,7 +277,15 @@ def install_app(
 
     # Check if already installed — reject, use update_app() or uninstall first
     hold_app_record_lock(name)
-    existing = _read_installed(name)
+    try:
+        existing = _read_installed(name)
+    except InstalledRecordShapeError as exc:
+        return AppResult(
+            ok=False,
+            name=name,
+            error=f"app {name!r} has a damaged {INSTALLED_META_FILENAME}: {exc}",
+            error_code="app_record_damaged",
+        )
     if existing:
         from kiro_crew.apps.market_source import MARKET_OVERWRITE_HINT, is_market_source
 
@@ -733,7 +742,15 @@ def update_app(
     # the record's pending state must not depend on a second manifest read.
     hold_app_record_lock(name)
     old_manifest = get_app_manifest(name)
-    existing = _read_installed(name, manifest=old_manifest)
+    try:
+        existing = _read_installed(name, manifest=old_manifest)
+    except InstalledRecordShapeError as exc:
+        return AppResult(
+            ok=False,
+            name=name,
+            error=f"app {name!r} has a damaged {INSTALLED_META_FILENAME}: {exc}",
+            error_code="app_record_damaged",
+        )
     if not existing:
         return AppResult(ok=False, name=name, error=f"app {name!r} is not installed")
 
