@@ -226,6 +226,8 @@ def test_a_refusal_main_makes_through_the_long_read_is_kept(cmd: str) -> None:
 # verb word or the reference sits. Pinned refused so a change that flips one is visible.
 _KNOWN_OVER_REFUSALS = [
     # raised by the GPT lane on a later head
+    f'MSG="$(printf now) pkill {_V}"; printf {_Q}%s\\n{_Q} "$MSG"',
+    # raised by the GPT lane on a later head
     f'MSG="$(date +%F) pkill {_V}"; printf {_Q}%s\\n{_Q} "$MSG"',
     # raised by CI's security scope candidates on a later head
     f'BODY=$(printf "%s\\n" "Doesn{_Q}t restart the gateway." "Tested against {_N} 0.9."); gh pr create --repo kirodotdev/KiroCrew --title "fix: {_V} refresh" --body "$BODY"',
