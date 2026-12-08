@@ -669,7 +669,10 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      `artifacts:write` or `artifacts:read`, and `PATCH` and `DELETE` of one
      artifact and its `/versions` (`crew_api_artifact_changes`) and `GET` and
      `POST` of its `/comments` (`crew_api_artifact_comments`), on the same
-     terms. This is the one
+     terms, and `GET /v1/responses/{response_id}` and its `/input_items`
+     (`crew_api_response_reads`), which read back a turn its own grant started
+     for a credential that holds `conversations:read` or `responses:write`
+     (the items: `conversations:read`), any other turn being `404 not_found`. This is the one
      point where token auth lets an app credential through: it publishes the actor
      and calls the handler, and runs none of the later steps, which judge a session
      (the peer pin, the link exchange, the installed-app allowlist). A route joins

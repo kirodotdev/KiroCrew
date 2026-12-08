@@ -624,6 +624,34 @@ class ContinuationCoordinator(ManagerComponent):
                     "on the parent's process — retry shortly"
                 ),
             )
+        # A continuation the gate deferred is accepted work held only by the task
+        # store, which ``_conversation_busy`` cannot see; it holds the conversation
+        # the same way, so it is read here, off the loop. The caller's
+        # ``_claim_continuation`` spans this read and the accept below, so no other
+        # continuation of *conv_id* is accepted between them. A store that cannot
+        # be read refuses as the release does.
+        from kiro_crew.subagent_manager.admission import QueuedReadUnavailable
+
+        busy_error = ""
+        try:
+            queued = await self._manager._admission.taskq_conversation_pending_id_async(busy_key)
+        except QueuedReadUnavailable:
+            busy_error = "conversation_busy: the task queue is unreadable; retry shortly"
+        else:
+            if queued:
+                busy_error = (
+                    f"conversation_busy: run {queued} is in flight on this "
+                    "conversation — use spawn_steer to inject into it, or wait "
+                    "for its completion event"
+                )
+        if busy_error:
+            return SubagentInfo(
+                id=self._manager._mint_agent_id(),
+                task=_redact(task),
+                done=True,
+                parent_session_key=parent_session_key,
+                error=busy_error,
+            )
         settings_id = _settings_from or conv_id
         original = self._manager._agents.get(settings_id)
         execution = original.execution_context if original is not None else None
