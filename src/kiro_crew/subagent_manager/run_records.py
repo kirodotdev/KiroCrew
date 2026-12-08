@@ -9,6 +9,7 @@ the run streams and the ending's rewrite in a worker thread and drain each throu
 ``_await_spawn_record_impl``, ``_write_tombstone_off_loop_impl``, ``_tombstone_landed_impl``
 and ``_await_record_writer_impl`` wait, the same way, for the two record writes that are
 queued per run (``queue_record_write``): the spawn's folder write and an ending's tombstone.
+``_write_record_in_order_impl`` puts a delivery's tombstone on that same queue.
 ``_cap_unclaimed_result_impl`` caps ``result.txt`` for every ending but a claim.
 ``_remember_identity_off_loop`` and ``_await_identity_write`` persist the protected cleanup
 identity, and ``_forget_finished_live_state`` drops a settled run's transient payload. New
@@ -36,8 +37,11 @@ if TYPE_CHECKING:
     from ..subagent import (
         _STATE_DRAIN_TIMEOUT,
         Any,
+        Callable,
+        Iterable,
         SubagentInfo,
         logger,
+        queue_records_write,
         update_state,
         write_finished_result,
         write_result_chunk,
@@ -314,6 +318,33 @@ async def _tombstone_landed_impl(
         logger.debug("tombstone write for %s drained through a cancel", info.id)
     except Exception:
         logger.debug("tombstone write for %s failed", info.id, exc_info=True)
+
+
+async def _write_record_in_order_impl(
+    self: RunEventCoordinator,
+    infos: "Iterable[SubagentInfo]",
+    write: "Callable[..., Any]",
+    /,
+    *args: Any,
+    **fields: Any,
+) -> Any:
+    """Run ``write(*args, **fields)`` off the loop behind the earlier record write of each run.
+
+    How a ``delivered`` tombstone is written: ``mark_delivered`` after the
+    parent took a completion, ``settle_delivered_batch`` for held or queued
+    ones. An ending's tombstone can outlast every bounded wait on it and still
+    be on its worker thread at delivery. Written straight to a thread, the
+    delivery's tombstone would land first and the ending's would then replace
+    it, dropping ``delivered`` and ``leaked_process``. Through the runs' writer
+    queue (``queue_records_write``) it starts only once that write has landed.
+
+    Awaited like ``asyncio.to_thread``: the answer or the error is the
+    write's, and a cancelled awaiter leaves the write to finish, in order.
+    """
+    writer = queue_records_write(infos, lambda: write(*args, **fields))
+    # A write whose awaiter was cancelled still has its error retrieved.
+    writer.add_done_callback(lambda done: done.cancelled() or done.exception())
+    return await asyncio.shield(writer)
 
 
 async def _await_record_writer_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:

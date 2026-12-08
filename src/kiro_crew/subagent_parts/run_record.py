@@ -6,7 +6,7 @@ One mutable record per run, shared by the manager, its coordinators and the gate
 from __future__ import annotations
 
 import time
-from collections.abc import Awaitable, Callable, MutableMapping
+from collections.abc import Awaitable, Callable, Iterable, MutableMapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -1020,18 +1020,34 @@ def queue_record_write(info: "SubagentInfo", job: Callable[[], Any]) -> Any:
     replaces the file. Nothing here cancels a write, and an awaiter drains it
     through ``_drain_state_writer``.
     """
+    return queue_records_write((info,), job)
+
+
+def queue_records_write(infos: "Iterable[SubagentInfo]", job: Callable[[], Any]) -> Any:
+    """:func:`queue_record_write` for a *job* that writes the record of several runs.
+
+    A wave's delivery settle writes every held member's ``delivered`` tombstone
+    in one worker. It starts once the earlier record write of EACH run in *infos*
+    has landed, and becomes the newest write of each. With no run it just runs.
+    """
     import asyncio
 
-    earlier = info._record_writer
+    runs = list(infos)
+    earlier = {
+        writer
+        for writer in (run._record_writer for run in runs)
+        if writer is not None and not writer.done()
+    }
 
     async def _in_order() -> Any:
-        if earlier is not None and not earlier.done():
-            # ``asyncio.wait`` neither cancels its member nor raises its error.
-            await asyncio.wait({earlier})
+        if earlier:
+            # ``asyncio.wait`` neither cancels its members nor raises their errors.
+            await asyncio.wait(earlier)
         return await asyncio.to_thread(job)
 
     writer = asyncio.ensure_future(_in_order())
-    info._record_writer = writer
+    for run in runs:
+        run._record_writer = writer
     return writer
 
 

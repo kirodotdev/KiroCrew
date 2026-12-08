@@ -26,6 +26,7 @@ if TYPE_CHECKING:
         Any,
         Callable,
         ClaudeCodeProvider,
+        Iterable,
         LLMProvider,
         ResolvedAwsProfile,
         SubagentInfo,
@@ -234,6 +235,17 @@ async def _write_tombstone_off_loop(
 
 async def _tombstone_landed(self: SubagentManager, info: SubagentInfo, writer: Any) -> None:
     await self._run_events._tombstone_landed_impl(info, writer)
+
+
+async def _write_record_in_order(
+    self: SubagentManager,
+    infos: "Iterable[SubagentInfo]",
+    write: "Callable[..., Any]",
+    /,
+    *args: Any,
+    **fields: Any,
+) -> Any:
+    return await self._run_events._write_record_in_order_impl(infos, write, *args, **fields)
 
 
 async def _await_record_writer(self: SubagentManager, info: SubagentInfo) -> None:

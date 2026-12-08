@@ -16,6 +16,7 @@ What holds with the writes off the loop, and is pinned here:
 - an ending waits for its tombstone, through a cancel too, and the terminal report
   waits for a tombstone a reap queued;
 - a tombstone that lands after the shutdown abandoned its report clears itself;
+- a delivery's tombstone lands after an ending's that is still being written;
 - every ending site in a coroutine waits for the write it queued.
 """
 
@@ -467,6 +468,100 @@ async def test_a_report_cancelled_while_it_waits_for_the_tombstone_ends_cancelle
         with pytest.raises(asyncio.CancelledError):
             await report
     assert delivered == []
+
+
+@pytest.mark.asyncio
+async def test_a_delivered_tombstone_lands_after_an_ending_tombstone_still_being_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ending's write outlasts the report's bounded wait; delivery still lands last.
+
+    The run's error tombstone is held on its worker thread, so the teardown found
+    none and flagged the process it could not end (``_leaked_process``). The parent
+    takes the completion and the report writes ``delivered`` with ``leaked_process``.
+    That write goes through the run's writer queue: written straight to a thread it
+    would land first, and the ending's tombstone would then replace it, so the next
+    start's ``list_leaked_processes`` would miss the surviving process.
+    """
+    monkeypatch.setattr(sa, "_STATE_DRAIN_TIMEOUT", 0)
+    delivered = asyncio.Event()
+
+    async def _on_done(_info: SubagentInfo) -> None:
+        delivered.set()
+
+    mgr = SubagentManager(
+        sessions=MagicMock(), ctx_builder=None, on_done=_on_done  # type: ignore[arg-type]
+    )
+    info = SubagentInfo(id="leaked", task="t")
+    await asyncio.to_thread(sa.create_agent_folder, "leaked", task="t")
+    info.done = True
+    info._leaked_process = True
+    held = _HeldWrite("tombstone", [])
+    real_write = sa.write_tombstone
+
+    def _held_then_real(agent_id: str, **fields: object) -> None:
+        held()
+        real_write(agent_id, **fields)  # type: ignore[arg-type]
+
+    with patch.object(sa, "write_tombstone", _held_then_real):
+        ending = mgr._write_tombstone(info, "error")
+        report = asyncio.ensure_future(
+            mgr._report_terminal(
+                info,
+                source="test",
+                injection_timeout_reason="r",  # flake-ok: a reason text, not a duration
+                mark_delivered_on_success=True,
+            )
+        )
+        await await_until(delivered, what="the parent taking the completion")
+        await _serve_one_request()
+        # The delivery's tombstone is queued behind the ending's: nothing on disk yet.
+        assert await asyncio.to_thread(read_tombstone, "leaked") is None
+        held.release.set()
+        await await_until(ending, what="the ending's tombstone")
+        await await_until(report, what="the terminal report")
+    tombstone = await asyncio.to_thread(read_tombstone, "leaked")
+    assert tombstone is not None
+    assert tombstone["cause"] == "delivered"
+    assert tombstone["leaked_process"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_wave_settle_lands_after_each_members_ending_tombstone() -> None:
+    """One worker settles the batch, behind the record write of every live member."""
+    mgr = _manager()
+    slow = SubagentInfo(id="slowmember", task="t")
+    quick = SubagentInfo(id="quickmember", task="t")
+    log: list[str] = []
+    held = _HeldWrite("ending", log)
+    with patch.object(sa, "write_tombstone", held), patch.object(sa, "read_state", lambda _i: {}):
+        mgr._write_tombstone(slow, "error")
+        settle = asyncio.ensure_future(
+            mgr._write_record_in_order((slow, quick), lambda: log.append("settle"))
+        )
+        await async_wait_until(held.entered.is_set)
+        await _serve_one_request()
+        assert log == ["ending:start"]
+        held.release.set()
+        await await_until(settle, what="the wave settle")
+    assert log == ["ending:start", "ending:landed", "settle"]
+    assert slow._record_writer is quick._record_writer
+
+
+@pytest.mark.asyncio
+async def test_a_delivery_write_whose_awaiter_is_cancelled_still_lands() -> None:
+    mgr = _manager()
+    info = SubagentInfo(id="detached", task="t")
+    log: list[str] = []
+    held = _HeldWrite("delivered", log)
+    waiter = asyncio.ensure_future(mgr._write_record_in_order((info,), held))
+    await async_wait_until(held.entered.is_set)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    held.release.set()
+    await await_until(info._record_writer, what="the detached delivery write")
+    assert log == ["delivered:start", "delivered:landed"]
 
 
 # -- every ending site waits ---------------------------------------------------

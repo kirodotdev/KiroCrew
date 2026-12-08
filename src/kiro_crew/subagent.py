@@ -438,6 +438,7 @@ from kiro_crew.subagent_parts.run_record import (  # noqa: F401
     _DoneFlag,
     idle_since_activity,
     queue_record_write,
+    queue_records_write,
     seed_run_folder,
     wait_done,
 )

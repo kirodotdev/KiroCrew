@@ -856,6 +856,10 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
         "async method",
         "(self, info: 'SubagentInfo', text: 'str | None', *, hold_conversation: 'bool' = False) -> 'bool'",
     ),
+    "_write_record_in_order": (
+        "async method",
+        "(self, infos: \"'Iterable[SubagentInfo]'\", write: \"'Callable[..., Any]'\", /, *args: 'Any', **fields: 'Any') -> 'Any'",
+    ),
     "_write_state_off_loop": (
         "async method",
         "(self, info: 'SubagentInfo', what: 'str', **fields: 'object') -> 'bool'",

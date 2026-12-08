@@ -252,6 +252,7 @@ class RunEventCoordinator(ManagerComponent):
     _hold_for_detached_writer_impl = _run_records._hold_for_detached_writer_impl
     _write_tombstone_off_loop_impl = _run_records._write_tombstone_off_loop_impl
     _tombstone_landed_impl = _run_records._tombstone_landed_impl
+    _write_record_in_order_impl = _run_records._write_record_in_order_impl
     _await_record_writer_impl = _run_records._await_record_writer_impl
     _await_spawn_record_impl = _run_records._await_spawn_record_impl
     _cap_unclaimed_result_impl = _run_records._cap_unclaimed_result_impl

@@ -132,6 +132,11 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
         "(self, info: 'SubagentInfo', writer: 'Any') -> 'None'",
         "run_records",
     ),
+    "_write_record_in_order_impl": (
+        "coroutine",
+        "(self, infos: \"'Iterable[SubagentInfo]'\", write: \"'Callable[..., Any]'\", /, *args: 'Any', **fields: 'Any') -> 'Any'",
+        "run_records",
+    ),
     "_await_record_writer_impl": (
         "coroutine",
         "(self, info: 'SubagentInfo') -> 'None'",

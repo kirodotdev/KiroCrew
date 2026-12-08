@@ -1028,6 +1028,7 @@ class SubagentManager:
     _hold_for_detached_writer = _run_surface._hold_for_detached_writer
     _write_tombstone_off_loop = _run_surface._write_tombstone_off_loop
     _tombstone_landed = _run_surface._tombstone_landed
+    _write_record_in_order = _run_surface._write_record_in_order
     _await_record_writer = _run_surface._await_record_writer
     _await_spawn_record = _run_surface._await_spawn_record
     _cap_unclaimed_result = _run_surface._cap_unclaimed_result
