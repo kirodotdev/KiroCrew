@@ -58,6 +58,22 @@ describe('topVisibleSourceLine', () => {
     expect(topVisibleSourceLine(root, viewport)).toBe(14)
   })
 
+  it('takes the next item when the edge falls in the gap between two list items', () => {
+    const { viewport, root, group } = preview(100)
+    const list = block(group, 'ul', '1:1-30:5', 0, 400)
+    block(list, 'li', '1:1-1:8', 0, 40)
+    block(list, 'li', '14:1-14:8', 50, 45)
+    block(list, 'li', '18:1-18:8', 106, 40)
+    expect(topVisibleSourceLine(root, viewport)).toBe(18)
+  })
+
+  it('keeps a crossing block when the next block below sits inside it but is no list', () => {
+    const { viewport, root, group } = preview(100)
+    const quote = block(group, 'blockquote', '5:1-12:5', 80, 200)
+    block(quote, 'p', '7:1-7:8', 130, 40)
+    expect(topVisibleSourceLine(root, viewport)).toBe(5)
+  })
+
   it('shifts by the block group start, as the editor counts lines', () => {
     const { viewport, root, group } = preview(100, 41)
     block(group, 'p', '2:1-2:10', 90, 40)

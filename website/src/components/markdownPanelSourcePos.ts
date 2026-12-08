@@ -278,14 +278,21 @@ export function selectedMarkdownSource(root: HTMLElement, content: string, saved
 export function topVisibleSourceLine(root: HTMLElement, viewport: HTMLElement): number | undefined {
   const top = viewport.getBoundingClientRect().top
   let crossing: number | undefined
-  let below: number | undefined
+  let crossingEl: Element | undefined
   for (const el of root.querySelectorAll('[data-sourcepos], [data-source-lines]')) {
     const rect = el.getBoundingClientRect()
     if (rect.height === 0 && rect.width === 0) continue
     const lines = el.hasAttribute('data-source-lines') ? fenceLines(el) : sourceLines(el, root)
     if (!lines) continue
-    if (rect.top <= top && rect.bottom > top) crossing = lines[0]
-    else if (rect.top > top) { below = lines[0]; break }
+    if (rect.top <= top && rect.bottom > top) {
+      crossing = lines[0]
+      crossingEl = el
+    } else if (rect.top > top) {
+      // The edge sits in the gap between two items of a list no item crosses: the
+      // next item is where the reader is, not the list's first line.
+      if (crossingEl && /^(UL|OL)$/.test(crossingEl.tagName) && crossingEl.contains(el)) return lines[0]
+      return crossing ?? lines[0]
+    }
   }
-  return crossing ?? below
+  return crossing
 }
