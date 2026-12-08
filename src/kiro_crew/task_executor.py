@@ -512,6 +512,7 @@ async def execute_single_task(
     )
     run.last_task_time = _time.time()
 
+    review_unverified = False
     if success:
         committed = commit_failed = False
         if run.branch_name:
@@ -533,6 +534,7 @@ async def execute_single_task(
             # push or CR the step made and pass without a review.
             task.status = TaskStatus.FAILED
             success = False
+            review_unverified = True
             await on_notify(
                 f"Error: Task {task.index}/{len(run.tasks)} failed",
                 f"{task.title}\n{task.error}",
@@ -565,17 +567,19 @@ async def execute_single_task(
                 except Exception:
                     pass
 
-        if success:
-            task.status = TaskStatus.PASSED
-            log_task_fn(history_key, run, task)
-            result_preview = (task.result or "")[:500]
-            await on_notify(
-                f"Done: Task {task.index}/{len(run.tasks)}",
-                f"{task.title}\n\n{result_preview}" if result_preview else task.title,
-                run=run,
-            )
-    elif task.status != TaskStatus.PENDING:
-        # PENDING: an [OPTIONS:] ask paused the run (_pause_on_options); nothing failed.
+    if success:
+        task.status = TaskStatus.PASSED
+        log_task_fn(history_key, run, task)
+        result_preview = (task.result or "")[:500]
+        await on_notify(
+            f"Done: Task {task.index}/{len(run.tasks)}",
+            f"{task.title}\n\n{result_preview}" if result_preview else task.title,
+            run=run,
+        )
+    elif task.status != TaskStatus.PENDING and not review_unverified:
+        # A first run or a review's re-run that failed. PENDING: an [OPTIONS:] ask
+        # paused the run (_pause_on_options); nothing failed. An unverified review
+        # sent its own notice above and teaches no lesson.
         await on_notify(
             f"Error: Task {task.index}/{len(run.tasks)} failed",
             f"{task.title}\n{task.error}",
