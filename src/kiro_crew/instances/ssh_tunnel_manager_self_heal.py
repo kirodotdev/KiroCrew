@@ -31,7 +31,7 @@ from kiro_crew.instances.constants import (
 )
 from kiro_crew.instances.registry import Instance, is_headless_provisioner
 from kiro_crew.instances.ssh_tunnel_manager_child import TunnelState, _SshTunnel
-from kiro_crew.instances.ssh_tunnel_manager_transport import _Mint, _TransportParams
+from kiro_crew.instances.ssh_tunnel_manager_transport import _Mint, _ssm_resolver, _TransportParams
 from kiro_crew.instances.token_mint import TokenMintError
 from kiro_crew.instances.validation import (
     SshValidationError,
@@ -60,7 +60,9 @@ _RECOVER_BACKOFF_BASE_SECS = 1.0
 _GIVE_UP_RETRY_SECS = 300.0
 
 # Wall-clock bound on one outage. Once a tunnel has been failing to come back for
-# this long, self-heal stops and the tunnel stays in ERROR for the operator.
+# this long, self-heal stops and the tunnel stays in ERROR for the operator. A crew
+# reached through an asg:/param: resolver is the exception: the instance it names can
+# still change, so it opens a fresh window and retries every _GIVE_UP_RETRY_SECS.
 _RECOVER_WINDOW_SECS = 3600.0
 
 
@@ -536,19 +538,43 @@ async def _recover_tiers(self: SshTunnelManager, instance_id: str) -> None:
         now = time.monotonic()
         since = self._recover_since.setdefault(instance_id, now)
         if now - since > _RECOVER_WINDOW_SECS:
-            logger.error(
-                "Giving up self-heal for %s: still down %.0f minutes after the first failure",
-                instance_id,
-                (now - since) / 60,
-            )
+            # A resolver target (asg:/param:) can still come to name another
+            # instance, and a replacement whose handover outlasts the window ends
+            # exactly that way: the pointer flips after self-heal stopped looking.
+            # Such a crew opens a fresh window and keeps the slow give-up retry
+            # while the operator wants it connected; a fixed target stops here.
+            keeps_trying = _ssm_resolver(inst) is not None
+            if keeps_trying:
+                logger.error(
+                    "Self-heal for %s still down %.0f minutes after the first failure; "
+                    "its SSM target is looked up again every %.0fs",
+                    instance_id,
+                    (now - since) / 60,
+                    _GIVE_UP_RETRY_SECS,
+                )
+            else:
+                logger.error(
+                    "Giving up self-heal for %s: still down %.0f minutes after the first failure",
+                    instance_id,
+                    (now - since) / 60,
+                )
             if current is not None:
-                current.status.error = (
-                    f"gave up reconnecting after {_RECOVER_WINDOW_SECS / 3600:g}h"
-                    + (f": {current.status.error}" if current.status.error else "")
+                lead = (
+                    f"still down after {_RECOVER_WINDOW_SECS / 3600:g}h; retrying every "
+                    f"{_GIVE_UP_RETRY_SECS / 60:g} min"
+                    if keeps_trying
+                    else f"gave up reconnecting after {_RECOVER_WINDOW_SECS / 3600:g}h"
+                )
+                current.status.error = lead + (
+                    f": {current.status.error}" if current.status.error else ""
                 )
             self._recover_attempts.pop(instance_id, None)
-            self._recover_since.pop(instance_id, None)
             self._schedule_diagnosis(instance_id)
+            if keeps_trying:
+                self._recover_since[instance_id] = now
+                self._retry_recovery(instance_id, _GIVE_UP_RETRY_SECS)
+            else:
+                self._recover_since.pop(instance_id, None)
             return
         attempts = self._recover_attempts.get(instance_id, 0) + 1
         self._recover_attempts[instance_id] = attempts

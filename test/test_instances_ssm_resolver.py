@@ -450,6 +450,45 @@ class TestResolverForward:
         await mgr.shutdown()
 
     @pytest.mark.asyncio
+    async def test_a_handover_that_outlasts_the_outage_window_is_still_picked_up(
+        self, tmp_path, monkeypatch
+    ):
+        """The resolver keeps naming the drained instance past the outage window and
+        only then names its successor. Self-heal does not give up: it opens a fresh
+        window and arms the slow retry, and the attempt after the flip mints on the
+        successor and rebuilds there, with no Connect from the operator."""
+        import time
+
+        from kiro_crew.instances import ssh_tunnel_manager_self_heal as heal
+        from kiro_crew.instances.ssh_tunnel_manager import TunnelState
+
+        answers, dialled, minted = [_ID_A], [], []
+        _reg, mgr = _manager(tmp_path, monkeypatch, answers, dialled, minted)
+        await mgr.connect("asg-crew")
+        retries, diagnosed = [], []
+        mgr._retry_recovery = lambda iid, delay: retries.append((iid, delay))
+        monkeypatch.setattr(mgr, "_schedule_diagnosis", lambda iid: diagnosed.append(iid))
+        mgr._tunnels["asg-crew"].status.state = TunnelState.ERROR
+        mgr._recover_since["asg-crew"] = time.monotonic() - heal._RECOVER_WINDOW_SECS - 1
+
+        await mgr._recover("asg-crew")
+
+        assert retries == [("asg-crew", heal._GIVE_UP_RETRY_SECS)]
+        assert diagnosed == ["asg-crew"]
+        assert time.monotonic() - mgr._recover_since["asg-crew"] < heal._RECOVER_WINDOW_SECS
+        assert mgr.status("asg-crew").error.startswith("still down after 1h; retrying every 5 min")
+        assert dialled == [_ID_A]
+
+        # The pointer flips: the slow retry reaches the successor.
+        answers[0] = _ID_B
+        await mgr._recover("asg-crew")
+        assert dialled[-1] == _ID_B
+        assert minted[-1] == _ID_B
+        assert mgr.status("asg-crew").state == TunnelState.CONNECTED
+        assert mgr.get_token("asg-crew") == f"TOK-{_ID_B}"
+        await mgr.shutdown()
+
+    @pytest.mark.asyncio
     async def test_a_refresh_racing_the_move_leaves_no_old_credential_on_the_new_forward(
         self, tmp_path, monkeypatch
     ):
