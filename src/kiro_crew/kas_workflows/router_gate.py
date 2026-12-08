@@ -332,11 +332,11 @@ def _note_first_sight(self: KasWorkflowRouter, workflow_id: str) -> None:
     """Keep the origin of a run the mirror did not hold before its notification just read.
 
     A run the chat's model starts shows first this way, while the turn that
-    started it still runs: Kiro Agent sends its ``run_start`` as the run starts,
-    inside the model's ``run_workflow`` call, so before that turn's prompt
-    answers. The chat's turn reader says whether channel content reached that
-    turn; a run the mirror would not hold, one whose chat is not known, a chat
-    with no reader, or a reader that raises, counts as channel content's.
+    started it still runs: Kiro Agent sends its ``run_start`` once the model's
+    ``run_workflow`` call has completed, before that turn's ``turn_end`` and its
+    prompt's answer. The chat's turn reader says whether channel content reached
+    that turn; a run the mirror would not hold, one whose chat is not known, a
+    chat with no reader, or a reader that raises, counts as channel content's.
     """
     slot_key = self.slot_of(workflow_id) if workflow_id in self.mirror else None
     reader = self._slot_turn_channel.get(slot_key) if slot_key else None
