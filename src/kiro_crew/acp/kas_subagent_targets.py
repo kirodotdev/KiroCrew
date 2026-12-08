@@ -989,6 +989,8 @@ def _project_target(
         engine_features=engine_features,
         forward_ssh_auth_sock=forward_ssh_auth_sock,
         scope_muted=scope_muted,
+        # Its calls run in the session's folder, whose .kiro/hooks files gate them.
+        hook_checkout=str(settings_dir) if project_hooks and settings_dir else None,
     )
     if not for_default_mount and _gate_only_limits(entry):
         # The launch files this projection wrote belong to no registered entry.

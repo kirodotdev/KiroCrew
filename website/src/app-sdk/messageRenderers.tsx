@@ -37,7 +37,7 @@ import SubagentCompletionCard from '../pages/chat/SubagentCompletionCard'
 import NudgeCard from '../pages/chat/NudgeCard'
 import ElicitationCard from '../pages/chat/ElicitationCard'
 import NoticeCard from '../pages/chat/NoticeCard'
-import { isProjectHooksNotice } from '../pages/chat/projectHooksNoticeMatch'
+import { isNewestProjectHooksRow, isProjectHooksNotice } from '../pages/chat/projectHooksNoticeMatch'
 import SpecHooksRunNowhereNotice, {
   ProjectHookFilesNotice,
   isProjectHookFilesNotice,
@@ -936,7 +936,7 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     match: isProjectHooksNotice,
     render: (m, ctx) => ctx.row(
       <Suspense fallback={null}>
-        <ProjectHooksNotice message={m} askAgent={ctx.handOff !== false} />
+        <ProjectHooksNotice message={m} askAgent={ctx.handOff !== false} live={isNewestProjectHooksRow(m, ctx.messages)} />
       </Suspense>,
     ),
   },
