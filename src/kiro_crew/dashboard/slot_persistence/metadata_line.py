@@ -23,7 +23,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from itertools import chain
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.slot_buffers import (
@@ -50,6 +50,8 @@ from kiro_crew.history import (
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from kiro_crew.dashboard.state import _ChatSlot
     from kiro_crew.dashboard.transcript_binding import TranscriptBinding
     from kiro_crew.history import ConversationLog
@@ -809,6 +811,44 @@ def autocompact_fold(
         return committed
     live = slot._binding  # read before the key, so a rebind between them reads as moved
     return ((live if slot_history_key(slot) == history_key else routed).autocompact_pct,)
+
+
+def consolidated_rows_kept(path: Path, stored: Any, payload: str, disk_older: int) -> int | None:
+    """The ``last_consolidated`` a rewrite writing *payload* over *path* saves, or None to keep it.
+
+    The marker counts the leading message rows a consolidation turn has read. A
+    rewrite that replaces one of them, or leaves fewer, must not keep it, or the
+    rows from there on read as already consolidated. So it is clamped to the
+    first message row where *payload* differs from the file, rows compared as
+    ``_diff_dropped_message_lines`` compares them. A marker inside the first
+    *disk_older* rows, the prefix a save never rewrites, is kept unread. The
+    marker is read as the consolidator reads it, and an unreadable file saves 0.
+    """
+    try:
+        marker = int(stored or 0)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if marker <= disk_older:
+        return None
+    # Function scope: an owner imports only what the facade imports.
+    from kiro_crew.history_projection import _split_transcript_bytes
+    from kiro_crew.transcript_count import message_row
+
+    try:
+        old_lines = _split_transcript_bytes(path.read_bytes())
+    except (OSError, UnicodeDecodeError):
+        return 0
+    old_rows = (row for line in old_lines if (row := message_row(line)) is not None)
+    new_rows = (row for line in payload.splitlines() if (row := message_row(line)) is not None)
+    for kept in range(marker):
+        old, new = next(old_rows, None), next(new_rows, None)
+        if (
+            old is None
+            or new is None
+            or json.dumps(old, sort_keys=True) != json.dumps(new, sort_keys=True)
+        ):
+            return kept
+    return None
 
 
 def build_full_line(
