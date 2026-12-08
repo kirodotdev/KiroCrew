@@ -359,6 +359,8 @@ overrode) and one `mate_held_rules.held_for` call, all in
 | `unattended_turn` | only on a monitor wake | always: a governance check that cannot be evaluated refuses |
 | `held_for` | the turn's key and `agent=slot.agent` | the chat's session key with the chat's agent, then, only when a profile is bound to the step's agent, with that agent; held when either holds |
 | `_operator_confirms_call` | read by the own-child verbs rung and approve-for-me only | not read: a step has neither rung, and the gate's own confirm match only withholds grants |
+| The tool-name check (`chat_utils._validate_tool_name`) | on the gate's path before a person is asked, on every approving rung and on a person's allow | the same function in the input screen (`policy.step_input_denial`), at admission and before the mode sweep's or a person's allow |
+| The PreToolUse hooks | the chat agent's spec hooks, the Hooks page's hooks and the user's `~/.kiro/hooks` files, once | the step agent's spec hooks and, when the step runs another agent, the chat agent's in the same fire; the shared hooks once (step 6) |
 
 The gate judges first with the chat's agent and app, exactly as its turn passes
 them, so a step gets the verdict its chat's own call gets. If that allows and a
@@ -395,6 +397,22 @@ bound (1,024 chats) before the request or a held one's re-check was judged.
 `test/test_kas_workflows_step_identity.py` fails when a call in this table passes a
 keyword the table has no row for, or a positional argument past the title or the
 event, and when a row leaves the table.
+
+#### What else decides a step's approval
+
+Beyond the gate, these inputs decide whether a chat turn's call is approved with no
+person, and what the router does with each for a step:
+
+| Input | Chat turn | Step |
+|---|---|---|
+| The mode-change sweep | approves held calls only when the mode is set to Trust or YOLO, for the chats that change reaches (`slot_approval._sweep_pending_approvals`) | approves the held steps of the same chats that now read Trust (`recheck_pending`); every change judges held steps again and rejects one a rule now refuses |
+| A redacted tool input (`tool_input_redacted`) | no trusted-pattern grant | no "Always" grant: `_step_grant_key` answers none |
+| `shell_loads_no_profile` | read by the name-grant check's Windows profile branch | never set on a step's event, so the check takes the stricter answer |
+| A Dashboard card's turn | no rung approves | a run started in such a turn has its steps approved under the chat's mode |
+| The batch write guard in `approve_tool` | refuses a write batched with an unfinished read (`batch_guard.screen_approval`) | not run: the router writes a step's answer itself |
+| The approval record `approve_tool` writes (`ApprovalMint`) | written on the chat's approval | not written, so the AWS access tool, `@kirocrew-secrets/call_api_with_secret` and a Crew-owned Connection's tools refuse a step's allowed call |
+| "Always" on a plan approval | answered through `approve_tool`, which sends the allow-once id (`once_for_always`) | the option the person chose is sent unchanged, so Kiro Agent keeps an "Always allow" rule on the step session until the step ends |
+| A person's answer | the chat's approve route | `workflow.kas.approve` and `workflow.kas.question` (`handlers/kas_workflows.py`), refused by `_refusal` while `agent.kas_workflows` is off; an allow meets every admission check again |
 
 ### Questions
 
