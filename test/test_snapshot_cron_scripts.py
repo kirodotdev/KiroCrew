@@ -84,6 +84,13 @@ def test_a_restored_script_job_finds_its_file(tmp_path, monkeypatch):
     assert Path(file_path) == (dst / "crons" / "digest.py") and func == "run"
 
 
+def _live_store(home: Path) -> Path:
+    """The live cron store's file, made ready to write."""
+    store = home / "cron-store" / "crons.json"
+    store.parent.mkdir(parents=True, exist_ok=True)
+    return store
+
+
 def _jobs(home: Path) -> dict[str, bool]:
     """Each job's name and whether it is enabled, read from the store a restart loads."""
     from kiro_crew.cron import CronService
@@ -204,7 +211,7 @@ def test_an_unreadable_cron_store_the_restore_keeps_refuses_it_before_any_script
 ):
     bundle = _snapshot_of_source(tmp_path, monkeypatch)
     dst = _home(tmp_path, monkeypatch, "broken-store")
-    (dst / "crons.json").write_text("{not json", encoding="utf-8")
+    _live_store(dst).write_text("{not json", encoding="utf-8")
     capsys.readouterr()
 
     assert _restore(bundle, "replace") != 0  # cron-scripts only: the live store stays
@@ -217,14 +224,14 @@ def test_a_replace_of_an_unreadable_cron_store_restores_the_bundles(tmp_path, mo
     """Nothing of the live store survives a replace, so it has no jobs left to pause."""
     bundle = _snapshot_of_source(tmp_path, monkeypatch)
     dst = _home(tmp_path, monkeypatch, "broken-store")
-    (dst / "crons.json").write_text("{not json", encoding="utf-8")
+    _live_store(dst).write_text("{not json", encoding="utf-8")
 
     rc = snap.restore_main([str(bundle), "--mode", "replace", "--force", *unpinnable_argv()])
 
     assert rc == 0
     assert (dst / "crons" / "digest.py").read_text(encoding="utf-8") == SCRIPT
     # The bundle's store, from _setup_fake_kirocrew (read raw: its stub job has no schedule).
-    restored = json.loads((dst / "crons.json").read_text(encoding="utf-8"))
+    restored = json.loads(_live_store(dst).read_text(encoding="utf-8"))
     assert [j["name"] for j in restored["jobs"]] == ["test-job"]
 
 
@@ -238,7 +245,7 @@ def test_a_replace_of_the_cron_store_reports_no_live_job_as_paused(tmp_path, mon
 
     assert rc == 0
     assert (dst / "crons" / "digest.py").read_text(encoding="utf-8") == SCRIPT
-    restored = json.loads((dst / "crons.json").read_text(encoding="utf-8"))
+    restored = json.loads(_live_store(dst).read_text(encoding="utf-8"))
     assert [j["name"] for j in restored["jobs"]] == ["test-job"]
     out = capsys.readouterr().out
     assert "PAUSED: these cron jobs run" not in out, out
