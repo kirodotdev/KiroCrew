@@ -1128,8 +1128,21 @@ async def broadcast_to_targets(
     targets: "list[str] | None" = None,
     all_created: bool = False,
     caller_fenced: bool | None = None,
+    before_delivery: "Callable[[str], Awaitable[Any]] | None" = None,
+    after_delivery: "Callable[[Any, dict[str, Any]], Awaitable[object]] | None" = None,
 ) -> dict[str, Any]:
     """Deliver *message* to several sessions at once, one at a time.
+
+    *before_delivery* and *after_delivery* are the route's per-target bookkeeping,
+    the same a ``session_send`` route runs around its one delivery (the work-ledger
+    hand-back): the first is awaited with the target name right before that
+    target's delivery, and the second with its answer and the delivered reply after
+    a delivery that succeeded. Neither can fail a delivery or change its row, and
+    neither can carry the fan-out past ``BROADCAST_DELIVERY_BUDGET_SECS``: the read
+    gets the budget left minus one allowance, so the delivery after it still has
+    its own, and the stamp gets the budget left. Either one that runs out is
+    skipped. The stamp is shielded, so a ledger write already under way finishes
+    on its own instead of being cancelled half-committed.
 
     Two modes, and they are the whole point of the verb being separate from a loop
     of :func:`send_to_target` calls the model writes itself: ``queue`` lets every
@@ -1330,6 +1343,19 @@ async def broadcast_to_targets(
         except SessionControlError:
             timeout_slot = None
         delivery_progress = _DeliveryProgress()
+        bookkeeping: Any = None
+        read_bound = (
+            BROADCAST_DELIVERY_BUDGET_SECS
+            - (time.monotonic() - started_at)
+            - BROADCAST_TARGET_ALLOWANCE_SECS
+        )
+        if before_delivery is not None and read_bound > 0:
+            try:
+                bookkeeping = await asyncio.wait_for(before_delivery(name), timeout=read_bound)
+            except Exception:  # noqa: BLE001 - bookkeeping never fails a delivery
+                logger.warning(
+                    "session_broadcast: pre-delivery read for %s failed", name, exc_info=True
+                )
         try:
             # Each delivery gets its OWN bound. Without one a single unresponsive
             # target starves every target behind it: the steer arm suspends on
@@ -1480,6 +1506,17 @@ async def broadcast_to_targets(
                 ),
             }
         )
+        stamp_bound = BROADCAST_DELIVERY_BUDGET_SECS - (time.monotonic() - started_at)
+        if after_delivery is not None and bookkeeping is not None and stamp_bound > 0:
+            stamp = asyncio.ensure_future(after_delivery(bookkeeping, sent))
+            state._background_tasks.add(stamp)
+            stamp.add_done_callback(state._background_tasks.discard)
+            try:
+                await asyncio.wait_for(asyncio.shield(stamp), timeout=stamp_bound)
+            except Exception:  # noqa: BLE001 - the delivery already happened
+                logger.warning(
+                    "session_broadcast: post-delivery stamp for %s failed", name, exc_info=True
+                )
 
     delivered = sum(1 for row in results if row.get("ok"))
     _audit(

@@ -1236,14 +1236,31 @@ async def _broadcast(request: web.Request) -> web.Response:
             all_created = False
         if not isinstance(all_created, bool):
             raise sc.SessionControlError("all must be a boolean", code="invalid_field_type")
+        caller_session_key = _read_session_key(request)
+
+        # The work-ledger hand-back each `session_send` makes (see `_send`), per
+        # target: read before that target's delivery, stamped after it landed.
+        async def _read_handback(target: str) -> Any:
+            return await work_ledger_routes.read_send_handback(caller_session_key, target)
+
+        async def _stamp_handback(handback: Any, sent: dict[str, Any]) -> object:
+            return await work_ledger_routes.stamp_send_handback(
+                state,
+                handback,
+                delivered_to=str(sent.get("target") or ""),
+                message=message,
+            )
+
         result = await sc.broadcast_to_targets(
             state,
-            caller_session_key=_read_session_key(request),
+            caller_session_key=caller_session_key,
             message=message,
             mode=mode,
             targets=targets,
             all_created=all_created,
             caller_fenced=_carried_fence(request),
+            before_delivery=_read_handback,
+            after_delivery=_stamp_handback,
         )
     except sc.SessionControlError as exc:
         return _refusal(exc)
