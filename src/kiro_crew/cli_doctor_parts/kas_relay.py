@@ -124,6 +124,21 @@ def _kas_selectable() -> bool:
         return False
 
 
+def _kiro_pick_targets_kas() -> bool:
+    """Whether the floor's target for a promoted Kiro CLI pick is KAS.
+
+    ``agent_sdk.backends.kiro_cli_pick_backend`` moves the pick onto
+    ``KIRO_SELECTION_BACKEND``, not onto KAS by name, so where that target is the
+    Kiro CLI id every session keeps the v2 launch even with both verdicts passing.
+    """
+    try:
+        from kiro_crew.agent_sdk import backends
+
+        return backends.KIRO_SELECTION_BACKEND == ACP_BACKEND_KAS
+    except Exception:  # noqa: BLE001 - an unreadable target reads as v2
+        return False
+
+
 def _report_kas_bundle(issues: list[str], *, automatic: bool = False) -> None:
     """The bundle route: Crew's own installed engine, no kiro-cli row at all.
 
@@ -438,7 +453,7 @@ def _report_kas_backend(issues: list[str]) -> None:
         help_text = _kas_relay_help(binary)
         known = help_text is not None
         gap = kas_engine_gap(help_text) if help_text is not None else None
-    if not pick or offers_kas is True:
+    if not pick or (offers_kas is True and _kas_selectable() and _kiro_pick_targets_kas()):
         _report_kas_spec_permissions(issues)
         _report_kas_tool_vocabulary(issues)
     if not known:
@@ -468,6 +483,11 @@ def _report_kas_backend(issues: list[str]) -> None:
         # The floor moves a pick onto KAS only while KAS is selectable here.
         print(
             f"  engine:      ⚠️  {KAS_RELAY_ENGINE} supported, but KAS is not available here;"
+            " your Kiro CLI selection stays on kiro-cli's v2 engine"
+        )
+    elif gap is None and pick and not _kiro_pick_targets_kas():
+        print(
+            f"  engine:      ⚠️  {KAS_RELAY_ENGINE} supported;"
             " your Kiro CLI selection stays on kiro-cli's v2 engine"
         )
     elif gap is None and pick:

@@ -129,6 +129,7 @@ from kiro_crew.cli_doctor_parts.kas_relay import (
     _kas_relay_help,
     _kas_selectable,
     _kiro_cli_selected,
+    _kiro_pick_targets_kas,
     _kiro_pick_verdict,
     _report_bundle_kiro_cli_refusal,
     _report_kas_backend,

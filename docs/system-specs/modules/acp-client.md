@@ -7055,7 +7055,11 @@ Kiro CLI launch the policy already allows) or cost one refused start, which
 records the truth again. `kirocrew doctor`'s engine row reads the floor's own
 verdicts for a stored Kiro CLI pick; otherwise it reads the verdict for the binary
 its help row read, starting the engine only when none is recorded. Either way it
-prints the refusal as the engine gap.
+prints the refusal as the engine gap. A pick says it runs on KAS, and gets the
+KAS-only permission and tool-name rows, only while KAS is selectable and
+`KIRO_SELECTION_BACKEND` is KAS (`kas_relay._kiro_pick_targets_kas`), the same
+target `kiro_cli_pick_backend` moves it onto; otherwise it names kiro-cli's v2
+engine.
 The decision is per spawn, so a later kiro-cli install or sign-in moves the next
 process back. It is never silent: `kas_route.note_spawn_route` logs each change
 of route (WARNING when automatic) and keeps the last spawn's route in a process
