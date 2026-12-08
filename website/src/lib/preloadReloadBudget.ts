@@ -118,7 +118,13 @@ export function watchChunkLoaded(url: string, onLoaded: () => void): void {
   } catch { /* no Resource Timing: the cap stays, as before */ }
 }
 
-/** The entry script this page runs (the same lookup as staleShellHeal.ts). */
+/** Whether *error* is a lazy chunk that failed to load (Chromium, Firefox, WebKit wording). */
+export function isFailedChunkError(error: unknown): boolean {
+  const message = error && typeof error === 'object' && 'message' in error ? (error as { message?: unknown }).message : undefined
+  return typeof message === 'string' && /dynamically imported module|Importing a module script failed|Unable to preload CSS/.test(message)
+}
+
+/** The entry script this page runs (staleShellHeal.ts compares it with the served one). */
 export function runningEntryScript(doc: Document = document): string | null {
   return doc.querySelector<HTMLScriptElement>('script[type="module"][src*="/assets/"]')?.src ?? null
 }

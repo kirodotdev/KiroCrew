@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { render, screen, fireEvent } from '@testing-library/react'
 import ErrorBoundary from './ErrorBoundary'
 import { recordEvent } from '../rum'
@@ -147,10 +148,12 @@ describe('ErrorBoundary', () => {
     expect(screen.getByText('zzq-recovered')).toBeInTheDocument()
   })
 
-  it('the route fallback offers Reload page, which a failed lazy chunk needs', () => {
-    // A rejected lazy import stays rejected in this page, so Try Again shows the
-    // same error; only a new page fetches the chunk again.
-    render(<ErrorBoundary><Boom shouldThrow /></ErrorBoundary>)
+  it('the route fallback offers Reload page instead of Try Again for a failed lazy chunk', () => {
+    // A rejected lazy import stays rejected in this page, so Try Again would show
+    // the same error; only a new page fetches the chunk again.
+    function ChunkBoom(): ReactNode { throw new Error('Failed to fetch dynamically imported module: http://x/assets/P-1.js') }
+    render(<ErrorBoundary><ChunkBoom /></ErrorBoundary>)
+    expect(screen.queryByRole('button', { name: 'Try Again' })).not.toBeInTheDocument()
     const reload = vi.fn()
     const original = window.location
     Object.defineProperty(window, 'location', { value: { ...original, reload }, writable: true, configurable: true })
@@ -160,6 +163,19 @@ describe('ErrorBoundary', () => {
     } finally {
       Object.defineProperty(window, 'location', { value: original, writable: true, configurable: true })
     }
+  })
+
+  it('the route fallback keeps Try Again, and no Reload page, for any other error', () => {
+    render(<ErrorBoundary><Boom shouldThrow /></ErrorBoundary>)
+    expect(screen.getByRole('button', { name: 'Try Again' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reload page' })).not.toBeInTheDocument()
+  })
+
+  it('retryOnly keeps Try Again for a failed lazy chunk: a reload would drop the draft', () => {
+    function ChunkBoom(): ReactNode { throw new Error('Importing a module script failed.') }
+    render(<ErrorBoundary retryOnly><ChunkBoom /></ErrorBoundary>)
+    expect(screen.getByRole('button', { name: 'Try Again' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reload page' })).not.toBeInTheDocument()
   })
 
   it('falls back to the error name when the message is empty', () => {
@@ -180,8 +196,6 @@ describe('ErrorBoundary', () => {
       <ErrorBoundary retryOnly><Boom shouldThrow /></ErrorBoundary>,
     )
     expect(screen.queryByRole('button', { name: 'Ask the agent' })).not.toBeInTheDocument()
-    // A reload would discard the draft as well.
-    expect(screen.queryByRole('button', { name: 'Reload page' })).not.toBeInTheDocument()
     rerender(<ErrorBoundary retryOnly><Boom shouldThrow={false} /></ErrorBoundary>)
     fireEvent.click(screen.getByRole('button', { name: 'Try Again' }))
     expect(screen.getByText('zzq-recovered')).toBeInTheDocument()
