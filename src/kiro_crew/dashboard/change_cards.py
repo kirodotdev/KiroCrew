@@ -994,6 +994,9 @@ class CardStore:
         if inflight.get("op") == catalog.OP_APPLY and inflight.get("step") == 0:
             if rec["status"] == STATUS_APPLYING and not rec["evidence"]:
                 rec["status"] = STATUS_PENDING
+        if inflight.get("step") == 0 and rec["status"] != STATUS_APPLYING:
+            # Nothing ran: no step is under way, so none is shown as running.
+            rec["progress"] = None
         self._dirty()
 
     def step_evidence(self, rec: dict[str, Any], op: str) -> list[dict[str, Any]]:
