@@ -5,7 +5,7 @@
  * reads a page more, up to the slot-detail handler's ceiling.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
@@ -180,6 +180,25 @@ describe('CrewChatWindow loads earlier messages of a long peer session', () => {
     renderWindow()
     expect(await screen.findByText(firstRowOfWindow(EMBED_PAGE_LIMIT), undefined, PEER_ROW_WAIT)).toBeInTheDocument()
     expect(screen.queryByTestId('load-earlier-messages')).toBeNull()
+  })
+
+  it('keeps an open Edit & Resend draft when earlier rows land above it', async () => {
+    // The wider window holds the first one's rows at its tail, as a real peer
+    // answers: every loaded row moves down by the rows that land above it.
+    mocks.crewPeerGet.mockImplementation((_id: string, path: string) => {
+      if (path === 'api/chat/slots?crew=all') return Promise.resolve([{ key: 'k1', title: 'Long peer chat', running: false, interrupted: false }])
+      const shown = Number(new URLSearchParams(path.split('?')[1]).get('limit')) === EMBED_PAGE_LIMIT ? 10 : 20
+      return Promise.resolve({ running: false, messages: Array.from({ length: shown }, (_, i) => row(TOTAL - shown + i)), has_more: true })
+    })
+    renderWindow()
+    const bar = await screen.findByTestId('load-earlier-messages', undefined, PEER_ROW_WAIT)
+    const bubble = screen.getByText(`row ${TOTAL - 4}`).closest('[data-chat-scope]') as HTMLElement
+    fireEvent.click(within(bubble).getByRole('button', { name: i18nT('pages.chat.userMessage.edit_resend') }))
+    const editor = within(bubble).getByRole('textbox', { name: i18nT('pages.chat.userMessage.edit_message') })
+    fireEvent.change(editor, { target: { value: 'my unsent rewrite' } })
+    fireEvent.click(bar)
+    await screen.findByText(`row ${TOTAL - 20}`, undefined, PEER_ROW_WAIT)
+    expect(screen.getByDisplayValue('my unsent rewrite')).toBe(editor)
   })
 
   it('keeps the wider window when the peer pushes a new row', async () => {

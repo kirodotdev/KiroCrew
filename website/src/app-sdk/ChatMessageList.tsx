@@ -21,6 +21,8 @@ import VirtualTranscript, {
   type VirtualTranscriptHandle,
 } from '../chat-core/transcript/VirtualTranscript'
 import { createTranscriptVersioner } from '../chat-core/transcript/transcriptVersion'
+import { uniqueRowKeys } from '../chat-core/transcript/rowKeys'
+import { useStableMessageKey } from '../chat-core/transcript/useStableMessageKey'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import CollapsibleToolGroup from '../pages/chat/CollapsibleToolGroup'
 import TurnBlock from '../pages/chat/TurnBlock'
@@ -221,10 +223,6 @@ export type { TranscriptEarlierPaging, VirtualTranscriptHandle }
 
 // ── Stable helpers (outside component) ──
 
-function msgKey(m: ChatMessage, i: number): string {
-  return (m.ts || '') + '-' + i + '-' + m.role
-}
-
 /** One virtualized row's content. memo(): a settled row gets the SAME `item`
  *  object back from the reconcile and the same `renderItem` while nothing it
  *  draws from has moved, so a streaming flush or a keystroke in the host's
@@ -394,8 +392,25 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
   // The row the host's JumpRevealContext names wears the landing ring, and
   // the words of the sent `>` quote that jumped there.
   const { ts: revealTs, mid: revealMid, quoted: revealQuoted } = useJumpReveal()
+
+  // React keys from each message's own identity, never its position: loading
+  // earlier history prepends rows and renumbers every index, and a positional
+  // key remounts each row, an open Edit & Resend editor and its unsent draft
+  // with it. Keyed on `versioned`, so a streaming flush keeps the same keys.
+  // A server-built streaming row carries no ts or clientTs, and a refetch hands
+  // it back as a new object, so a minted id would remount it on every flush.
+  // Only the tail streams: it holds one fixed key until it settles.
+  const messageIdentity = useStableMessageKey()
+  const stableKey = useCallback((m: ChatMessage) => (
+    m.role === 'streaming' && !m.ts && !m.meta?.clientTs ? 'streaming-tail' : messageIdentity(m)
+  ), [messageIdentity])
+  const messageKeys = useMemo(
+    () => uniqueRowKeys(versioned.messages.map((msg, idx): DisplayItem => ({ kind: 'single', msg, idx })), stableKey),
+    [versioned, stableKey],
+  )
+  const rowKeys = useMemo(() => uniqueRowKeys(displayItems, stableKey), [displayItems, stableKey])
   const renderMessage = useCallback((m: ChatMessage, i: number) => {
-    const key = msgKey(m, i)
+    const key = messageKeys[i] ?? `msg-${i}`
     const ring = isJumpTarget(m, revealTs, revealMid) ? ' animate-msg-highlight rounded-lg' : ''
     // What TurnBlock scrolls to once its step fold opens onto this row.
     const jumpTarget = ring ? m.ts : undefined
@@ -457,7 +472,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
     return searchRows && node != null
       ? <MessageSearchScope key={key} messageIdx={i}>{node}</MessageSearchScope>
       : node
-  }, [versioned, queued, running, contentWidth, onFileOpen, onFolderOpen, onArtifactOpen, onQuote, onAsk, onQuoteMessage, onForkMessage, onJumpToQuote, onJumpToQuotedText, revealTs, revealMid, revealQuoted, threads, renderTool, autoDeniedIds, hideCardOwnedOAuth, handOff, toolDetails, activeRenderers, unreadRun, searchRows])
+  }, [versioned, queued, running, contentWidth, onFileOpen, onFolderOpen, onArtifactOpen, onQuote, onAsk, onQuoteMessage, onForkMessage, onJumpToQuote, onJumpToQuotedText, revealTs, revealMid, revealQuoted, threads, renderTool, autoDeniedIds, hideCardOwnedOAuth, handOff, toolDetails, activeRenderers, unreadRun, searchRows, messageKeys])
 
 
   // Render a TurnItem (single or group)
@@ -510,7 +525,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
     const batchMetas = unresolvedPerms.map(m => m.meta ?? {})
 
     return (
-      <div key={'grp-' + item.startIdx} className="px-4 mx-auto w-full py-0" style={{ maxWidth: `var(--mc-content-width, ${contentWidth})` }} data-chat-scope="">
+      <div key={'grp-' + (messageKeys[item.startIdx] ?? item.startIdx)} className="px-4 mx-auto w-full py-0" style={{ maxWidth: `var(--mc-content-width, ${contentWidth})` }} data-chat-scope="">
         <CollapsibleToolGroup
           count={nonPerm.length}
           // This host groups only reasoning rows and permissions, so the rows it
@@ -534,14 +549,15 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
         </CollapsibleToolGroup>
       </div>
     )
-  }, [renderMessage, running, versioned, contentWidth, onApprove, onApproveBatch, canTrust, handOff])
+  }, [renderMessage, running, versioned, contentWidth, onApprove, onApproveBatch, canTrust, handOff, messageKeys])
 
   // Render a DisplayItem (single, group, or turn)
   const renderDisplayItem = useCallback((item: DisplayItem, i: number) => {
+    const key = rowKeys[i]
     const node = item.kind === 'turn'
-      ? <TurnBlock key={'turn-' + i} turn={item} renderItem={renderItem} collapseAll={collapseAllSteps} />
+      ? <TurnBlock key={key} turn={item} renderItem={renderItem} collapseAll={collapseAllSteps} />
       : renderItem(item, i)
-    if (!indexRows) return node
+    if (!indexRows) return <React.Fragment key={key}>{node}</React.Fragment>
     const hidden = hiddenRow != null && (hiddenRow.ts != null
       ? (item.kind === 'single' && item.msg.ts === hiddenRow.ts)
       : hiddenRow.index === i)
@@ -552,11 +568,11 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
     // the message's action strip beneath the card standing in for its bubble —
     // only while the value is `folding`, i.e. while that strip is still uncovered.
     return (
-      <div key={'row-' + i} data-display-index={i} data-image-turn="" data-pinned-standin={hidden ? (hiddenRow?.stripUncovered ? 'folding' : '') : undefined} style={hidden ? { visibility: 'hidden' } : undefined}>
+      <div key={key} data-display-index={i} data-image-turn="" data-pinned-standin={hidden ? (hiddenRow?.stripUncovered ? 'folding' : '') : undefined} style={hidden ? { visibility: 'hidden' } : undefined}>
         {node}
       </div>
     )
-  }, [renderItem, indexRows, hiddenRow, collapseAllSteps])
+  }, [renderItem, indexRows, hiddenRow, collapseAllSteps, rowKeys])
 
   // Layout effect, not passive: see `onDisplayItems`.
   useLayoutEffect(() => { onDisplayItems?.(displayItems) }, [displayItems, onDisplayItems])

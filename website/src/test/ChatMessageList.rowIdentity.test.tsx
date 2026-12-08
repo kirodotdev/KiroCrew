@@ -52,6 +52,18 @@ describe('ChatMessageList row identity across streaming flushes', () => {
     expect(rendersOf('a1')).toBe(settledBefore)
   })
 
+  it.each([
+    ['indexed', { onDisplayItems: () => {} }],
+    ['unindexed', {}],
+  ])('keeps the %s unvirtualized streaming row mounted when a refetch rebuilds it', (_name, props) => {
+    // A refetch hands back a new object for a server-built streaming row,
+    // which carries no ts or clientTs to key it by.
+    const view = render(<ChatMessageList messages={[q1, msg('streaming', 'part', '')]} running {...props} />)
+    const node = view.getByText('part')
+    view.rerender(<ChatMessageList messages={[q1, msg('streaming', 'part more', '')]} running {...props} />)
+    expect(view.getByText('part more')).toBe(node)
+  })
+
   it('still updates a settled row when a row is appended below it', () => {
     const view = render(<ChatMessageList messages={[q1, a1]} running transcript={transcript} />)
     // Nothing follows a1 yet and the turn is running, so no footer.
