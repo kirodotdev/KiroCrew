@@ -21481,7 +21481,9 @@
       "model_deferred": "{{model}} assume a partir da sua próxima mensagem. Esta resposta termina com o modelo com que começou.",
       "member_needs_new_chat": "{{name}} tem memória própria, por isso só pode iniciar um novo chat. Este chat mantém o agente atual.",
       "open_session": "Abrir sessão",
-      "new_chat_with": "Novo chat com {{name}}"
+      "new_chat_with": "Novo chat com {{name}}",
+      "session_closed": "Sessão fechada.",
+      "undo_close": "Desfazer"
     },
     "channelOrigin": {
       "direct_message": "Mensagem direta"

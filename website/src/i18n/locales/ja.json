@@ -20479,7 +20479,9 @@
       "model_deferred": "{{model}} は次のメッセージから引き継ぎます。この返答は開始時のモデルのまま完了します。",
       "member_needs_new_chat": "{{name}} には専用のメモリがあるため、新しいチャットでのみ使用できます。このチャットのエージェントは変更されません。",
       "open_session": "セッションを開く",
-      "new_chat_with": "{{name}} と新しいチャット"
+      "new_chat_with": "{{name}} と新しいチャット",
+      "session_closed": "セッションを閉じました。",
+      "undo_close": "元に戻す"
     },
     "channelOrigin": {
       "direct_message": "ダイレクトメッセージ"

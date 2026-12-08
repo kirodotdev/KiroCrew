@@ -123,6 +123,17 @@ export function takeRecentlyClosedSession(isOpen: IsClosedSessionOpen): ClosedSe
 }
 
 /**
+ * Take one specific entry off the stack, for an Undo that names the close it
+ * reverses. `null` when that entry is gone (its close was refused, or ⌘⇧T
+ * already reopened it) or when the session is open again, which also drops it.
+ */
+export function takeClosedSession(ref: ClosedSessionRef, isOpen: IsClosedSessionOpen): ClosedSessionRef | null {
+  if (!closed.includes(ref)) return null
+  closed = closed.filter(r => r !== ref)
+  return isOpen(ref) ? null : ref
+}
+
+/**
  * Whether a press would reopen anything, without consuming the entry -- so
  * the caller can skip the leave-guard ask when there is nothing to reopen.
  */
