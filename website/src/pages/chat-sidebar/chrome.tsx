@@ -57,11 +57,10 @@ export function createTabModeForClick(e: React.MouseEvent): 'foreground' | 'back
  *  filter. The plain form (no caption) renders `aria-hidden` because it is purely
  *  decorative; the captioned form omits it so the text is reachable.
  *
- *  The plain form is one line. It is two (`closesBand`) only where it closes a
- *  band the caption labelled; a doubled line with no caption above it reads as
- *  a frame around nothing. Both forms take 12px, so swapping one for the
- *  other moves no row. */
-export function PinnedSessionDivider({ caption, closesBand }: { caption?: string; closesBand?: boolean } = {}) {
+ *  The plain form is a doubled `border-strong` line at full opacity, so it
+ *  reads apart from the single `border` line between ordinary rows. It takes
+ *  12px: a 4px band inside `my-1`. */
+export function PinnedSessionDivider({ caption }: { caption?: string } = {}) {
   if (caption) {
     return (
       <div
@@ -80,10 +79,7 @@ export function PinnedSessionDivider({ caption, closesBand }: { caption?: string
       data-testid="pinned-session-divider"
       data-pinned-divider=""
       aria-hidden="true"
-      data-closes-band={closesBand ? '' : undefined}
-      className={closesBand
-        ? 'mx-3 my-1 h-[4px] shrink-0 border-y border-border-strong opacity-70'
-        : 'mx-3 mt-1.5 mb-[5px] h-px shrink-0 bg-border-strong opacity-70'}
+      className="mx-3 my-1 h-[4px] shrink-0 border-y border-border-strong"
     />
   )
 }

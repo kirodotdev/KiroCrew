@@ -243,7 +243,7 @@ describe('chat sidebar: pause and resume status filters', () => {
     expect(menuRow('Pinned')).toHaveTextContent(/· paused$/)
   })
 
-  it('the line under the pinned band is doubled only while the "Pinned · always shown" caption labels the band', async () => {
+  it('the line under the pinned band looks the same with or without the "Pinned · always shown" caption', async () => {
     const slots = [
       { key: 'pr', title: 'pinned running', running: true, messages: 2, last_turn_ts: FRESH, pinned: true },
       { key: 'r', title: 'plain running', running: true, messages: 2, last_turn_ts: FRESH },
@@ -254,11 +254,12 @@ describe('chat sidebar: pause and resume status filters', () => {
     await utils.findByText('Pinned · always shown')
     const closing = () => utils.getAllByTestId('pinned-session-divider').filter(el => !el.textContent)
     expect(closing()).toHaveLength(1)
-    expect(closing()[0]).toHaveAttribute('data-closes-band')
+    const captionedClass = closing()[0].className
+    expect(captionedClass).toContain('border-y')
     fireEvent.click(chipToggle(utils, 'pinned'))
     await waitFor(() => expect(utils.queryByText('Pinned · always shown')).toBeNull())
     expect(closing()).toHaveLength(1)
-    expect(closing()[0]).not.toHaveAttribute('data-closes-band')
+    expect(closing()[0].className).toBe(captionedClass)
   })
 
   it('a MIXED "1" / "2" load keeps each filter as stored: the paused one lifted, the other narrowing', async () => {

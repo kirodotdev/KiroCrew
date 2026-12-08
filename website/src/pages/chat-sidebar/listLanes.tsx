@@ -144,7 +144,7 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
           const crewWorkers = crewHold ? crewHold.rows : null
           return (
             <Fragment key={sessionRowIdentity(s)}>
-              {startsAutomaticSection(freshRoot, i) && <PinnedSessionDivider closesBand={!!pinnedBandCaption} />}
+              {startsAutomaticSection(freshRoot, i) && <PinnedSessionDivider />}
               {kindHeader && <KindSectionHeader kind={kindHeader} />}
               {renderSessionRow(s, 0, crewWorkers ? null : dividerNext, treeRootScope, treeRootScope, treeRootContainer, undefined, undefined, crew)}
               {crewWorkers && (
@@ -157,7 +157,7 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
         })}
         {!searchRanked && staleExpanded.has('root')
           && staleRoot.length > 0 && freshRoot.length > 0
-          && sidebarRows.isPinned(freshRoot[freshRoot.length - 1]) && <PinnedSessionDivider closesBand={!!pinnedBandCaption} />}
+          && sidebarRows.isPinned(freshRoot[freshRoot.length - 1]) && <PinnedSessionDivider />}
         {renderStaleSection('root', staleRoot, 0)}
       </>
     )
@@ -468,7 +468,7 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                     && !startsAutomaticSection(flatOrdered, i + 1) && !flatHeaders[i + 1] ? next : null
                   return (
                     <Fragment key={sessionRowIdentity(s)}>
-                      {startsAutomaticSection(flatOrdered, i) && <PinnedSessionDivider closesBand={!!pinnedBandCaption} />}
+                      {startsAutomaticSection(flatOrdered, i) && <PinnedSessionDivider />}
                       {kindHeader && <KindSectionHeader kind={kindHeader} />}
                       {showHeader && (
                         <div data-date-header data-testid="date-segment-header" className="px-3 pt-3 pb-1 text-[11px] font-semibold text-muted uppercase tracking-[.06em] select-none first:pt-1">{seg}</div>
