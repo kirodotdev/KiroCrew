@@ -191,7 +191,7 @@ def app_connection_calls(app: str) -> frozenset[str]:
 
 def _drop_connection_entries(name: str, slug: str) -> bool:
     """Take every approved ``<slug>/...`` entry out of *name*'s set; whether one was there."""
-    from kiro_crew.apps.manager_records import (  # noqa: PLC0415
+    from kiro_crew.apps.manager import (  # noqa: PLC0415
         _read_approved_grants,
         _write_approved_grants,
         hold_app_record_lock,
@@ -212,25 +212,38 @@ def _drop_connection_entries(name: str, slug: str) -> bool:
     return bool(drop())
 
 
+class ApprovalWithdrawalFailed(Exception):
+    """Some apps' approvals of a Connection could not be withdrawn; ``apps`` names them."""
+
+    def __init__(self, apps: list[str]) -> None:
+        super().__init__(f"could not withdraw the Connection approvals of {len(apps)} app(s)")
+        self.apps = apps
+
+
 def revoke_connection(slug: str) -> list[str]:
     """Withdraw every app's approval of *slug*'s tools: a Disconnect ends them. Blocking.
 
     The names of the apps that held one. A later Connect does not bring them back:
-    the app's entries wait for the owner on its page again. An app whose set cannot
-    be rewritten is logged and skipped; its calls still fail while Crew holds no
-    sign-in for *slug*.
+    the app's entries wait for the owner on its page again. Every app is tried; when
+    any app's set cannot be rewritten, :class:`ApprovalWithdrawalFailed` names those
+    apps after the rest are withdrawn, and the Disconnect that called this refuses to
+    go on, so no approval outlives the sign-in it was given against.
     """
     if not is_connection_slug(slug):
         return []
-    from kiro_crew.apps.manager_records import _recorded_app_names, apps_dir  # noqa: PLC0415
+    from kiro_crew.apps.manager import _recorded_app_names, apps_dir  # noqa: PLC0415
 
     revoked: list[str] = []
+    failed: list[str] = []
     for name in _recorded_app_names(apps_dir()):
         try:
             if _drop_connection_entries(name, slug):
                 revoked.append(name)
         except (OSError, ValueError):
             logger.warning("could not withdraw an app's Connection approvals", exc_info=True)
+            failed.append(name)
+    if failed:
+        raise ApprovalWithdrawalFailed(failed)
     return revoked
 
 
@@ -254,6 +267,7 @@ def connection_calls_grant_row(name: str, manifest: Any) -> dict[str, Any]:
 
 
 __all__ = [
+    "ApprovalWithdrawalFailed",
     "GRANT_FAMILY",
     "MAX_CONNECTIONS",
     "MAX_TOOLS_PER_CONNECTION",

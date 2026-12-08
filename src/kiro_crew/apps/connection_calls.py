@@ -370,7 +370,7 @@ class _Session:
                 f"The Connection request could not be built ({type(exc).__name__}).",
             ) from None
 
-    async def open(self) -> None:
+    async def start(self) -> None:
         from kiro_crew.mcp_discovery import (  # noqa: PLC0415
             MCP_CLIENT_PROTOCOL_VERSION,
             downgrade_protocol_version,
@@ -515,7 +515,7 @@ async def _session_call(
 
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None)) as http:
         session = _Session(http, url, token)
-        await session.open()
+        await session.start()
         cached = _tools_cache.get(slug)
         if cached is not None and time.monotonic() - cached[0] < TOOLS_CACHE_S:
             tools = cached[1]
@@ -527,7 +527,8 @@ async def _session_call(
                 404, "connection_tool_missing", "The Connection's server offers no such tool."
             )
         try:
-            validate_mcp_tool_arguments(arguments, tools[tool])
+            # Off the loop: a schema ``pattern`` is matched in a bounded subprocess.
+            await asyncio.to_thread(validate_mcp_tool_arguments, arguments, tools[tool])
         except ValidationError as exc:
             raise ConnectionCallError(
                 400, "connection_invalid_arguments", f"The arguments do not fit the tool: {exc}"

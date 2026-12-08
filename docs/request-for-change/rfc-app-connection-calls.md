@@ -6,7 +6,7 @@ created: 2026-11-25
 last-audited: 2026-12-07
 audited-at: 061182cc6c
 doc-pr: 47197
-implementation-prs: []
+implementation-prs: [49006]
 tracking-issues: [26266]
 supersedes: []
 superseded-by: []

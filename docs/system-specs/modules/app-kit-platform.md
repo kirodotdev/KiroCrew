@@ -16474,10 +16474,12 @@ page (`connection_call_routes.connection_call_consent_refusal`, called from
 owner's sign-in. The page reads `connectionCallsGrant` on the app row
 (`connection-calls` card, `staged-connection-calls` list). Turning the app off,
 uninstalling it or an update that drops the tool stops the next call. A Disconnect
-(`api_connections_disconnect`) calls `connection_call_grants.revoke_connection(slug)`,
+(`api_connections_disconnect`) first calls `connection_call_grants.revoke_connection(slug)`,
 which takes every app's `<slug>/...` entries out of its approved set, so a later Connect
-asks the owner again. Phase 1 has no control to withdraw one tool alone:
-`connection_call_grants.app_connection_calls(app)` is the one reader, read fresh per call,
+asks the owner again. It tries every app and raises `ApprovalWithdrawalFailed` naming the
+apps whose set could not be rewritten; any failure there refuses the Disconnect with 502
+`app_approvals_not_withdrawn` before anything is removed. Phase 1 has no control to
+withdraw one tool alone: `connection_call_grants.app_connection_calls(app)` is the one reader, read fresh per call,
 empty unless the app is enabled, `third_party_ceiling_closed` admits it and the live
 manifest still declares the entry.
 

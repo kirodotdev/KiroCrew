@@ -237,6 +237,45 @@ def test_a_disconnect_withdraws_only_that_connections_entries(tmp_path: Path) ->
 
 
 @pytest.mark.usefixtures("home")
+def test_a_withdrawal_that_fails_for_one_app_raises_after_withdrawing_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.apps import manager_records
+
+    read, other = f"{SLUG}/{TOOL}", "other-board"
+    _install(tmp_path, [TOOL])
+    source = _source(tmp_path / "other", [TOOL])
+    manifest = json.loads((source / APP_MANIFEST_FILENAME).read_text(encoding="utf-8"))
+    manifest["name"] = other
+    renamed = source.parent / other
+    source.rename(renamed)
+    (renamed / APP_MANIFEST_FILENAME).write_text(json.dumps(manifest), encoding="utf-8")
+    assert install_app(renamed).ok
+    meta = _read_installed(other)
+    assert meta is not None
+    meta.enabled = True
+    _write_installed(other, meta)
+    for name in (APP, other):
+        assert enable_app(name, grants_consent={"connectionCalls": [read]}).ok
+        assert grants.app_connection_calls(name) == {read}
+
+    real_write = manager_records._write_approved_grants
+
+    def write(name: str, value: Any) -> None:
+        if name == APP:
+            raise OSError("disk full")
+        real_write(name, value)
+
+    monkeypatch.setattr(manager_records, "_write_approved_grants", write)
+    with pytest.raises(grants.ApprovalWithdrawalFailed) as err:
+        grants.revoke_connection(SLUG)
+    assert err.value.apps == [APP]
+    # The other app's approval went even though this one's could not.
+    assert grants.app_connection_calls(other) == frozenset()
+    assert grants.app_connection_calls(APP) == {read}
+
+
+@pytest.mark.usefixtures("home")
 def test_an_uninstall_and_reinstall_approves_nothing(tmp_path: Path) -> None:
     from kiro_crew.apps.manager import uninstall_app
 
@@ -516,6 +555,26 @@ async def test_a_tool_the_server_does_not_offer_or_bad_arguments_are_not_called(
         await _call()
     assert (err.value.status, err.value.code) == (404, "connection_tool_missing")
     assert "tools/call" not in fake.methods()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_the_arguments_are_checked_off_the_event_loop(
+    mcp: tuple[FakeMcp, FakeSeams], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A schema ``pattern`` is matched in a subprocess, which must not block the loop."""
+    import threading
+
+    from kiro_crew import validation
+
+    threads: list[int] = []
+
+    def record(arguments: Any, schema: Any) -> None:
+        threads.append(threading.get_ident())
+
+    monkeypatch.setattr(validation, "validate_mcp_tool_arguments", record)
+    assert await _call() == RESULT
+    assert threads and threads[0] != threading.get_ident()
 
 
 @pytest.mark.asyncio

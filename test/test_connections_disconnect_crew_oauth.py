@@ -138,6 +138,52 @@ async def test_disconnect_withdraws_every_apps_approval_of_the_connection(
     assert withdrawn == [_SLUG]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["withdrawal", "unexpected"])
+async def test_approvals_that_cannot_be_withdrawn_refuse_the_disconnect(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Approvals go first: when they cannot be withdrawn, nothing is disconnected."""
+    from kiro_crew.apps import connection_call_grants
+    from kiro_crew.connections import crew_oauth
+
+    purged: list[str] = []
+    revoked: list[str] = []
+    _wire(
+        monkeypatch,
+        removed=[],
+        surviving=[],
+        inventory=[_entry(_SLUG, _provider_url())],
+        purged=purged,
+        revoked=revoked,
+    )
+    called: list[str] = []
+
+    async def _disconnect(slug: str) -> dict:
+        called.append(slug)
+        return {"removed": True, "revoked": True}
+
+    def _revoke_fails(slug: str) -> list[str]:
+        if failure == "withdrawal":
+            raise connection_call_grants.ApprovalWithdrawalFailed(["jira-board"])
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(crew_oauth, "manages", lambda _slug: True)
+    monkeypatch.setattr(crew_oauth, "disconnect", _disconnect)
+    monkeypatch.setattr(connection_call_grants, "revoke_connection", _revoke_fails)
+    client = await _client()
+    try:
+        resp = await client.post("/api/connections/disconnect", json={"slug": _SLUG})
+        body = await resp.json()
+    finally:
+        await client.close()
+
+    assert resp.status == 502
+    assert body["code"] == "app_approvals_not_withdrawn"
+    assert called == [], "the Crew-held sign-in was removed anyway"
+    assert purged == [] and revoked == [], "the entry or the native grant was removed anyway"
+
+
 class _UnreadableVault:
     def __init__(self, *_a: object) -> None:
         pass

@@ -89,6 +89,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("PUT", "/api/apps/{name}/owner-ceilings/{file}"): RouteAccess(
         "apps.owner_ceilings.write", UNSTABLE
     ),
+    # The app's own token or the host owner's dashboard session; 403 for an internal
+    # caller and a Shared Crew teammate (apps/connection_call_routes.py,
+    # apps/app_call_callers.py). Spends the Connection sign-in Crew holds.
+    ("POST", "/api/apps/{name}/connections/{slug}/call"): RouteAccess(
+        "apps.connection_calls.call", UNSTABLE
+    ),
     # The app's own token only, and only an artifact that token's app created
     # (apps/own_artifacts_routes.py).
     ("DELETE", "/api/apps/{name}/artifacts/{slug}"): RouteAccess(
