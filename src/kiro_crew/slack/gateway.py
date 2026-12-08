@@ -148,7 +148,7 @@ from kiro_crew.constants import (
     UNVERIFIED_MODEL_NOTE,
 )
 from kiro_crew.context import ContextBuilder, session_store_for_turn
-from kiro_crew.context_management import summarize_result
+from kiro_crew.context_management import kept_answer, summarize_result
 from kiro_crew.cron import (
     _AUTO_PAUSE_THRESHOLD,
     _SUBPROC_CLEANUP_ALLOWANCE_SECS,
