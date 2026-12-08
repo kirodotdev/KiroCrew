@@ -56,16 +56,4 @@ describe('McpTab — off count on the collapsed tool list', () => {
     renderTab()
     expect(await toolsToggle()).toHaveTextContent('(1 off)')
   })
-
-  it('counts the listed tools a glob entry turns off', async () => {
-    mockApi.mcpServers.mockResolvedValue([{ ...SERVER, disabledTools: ['read_*'] }])
-    renderTab()
-    expect(await toolsToggle()).toHaveTextContent('(1 off)')
-  })
-
-  it('still renders the row when disabledTools is not a list', async () => {
-    mockApi.mcpServers.mockResolvedValue([{ ...SERVER, disabledTools: true }])
-    renderTab()
-    expect(await toolsToggle()).not.toHaveTextContent('off)')
-  })
 })
