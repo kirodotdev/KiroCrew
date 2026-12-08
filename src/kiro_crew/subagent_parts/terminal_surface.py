@@ -416,7 +416,9 @@ def _write_tombstone(
     ``leaked_process`` records that the kill left the run's process
     standing. The tombstone still ends the run (orphan reconciliation will
     not report it again); the flag is what the next start reads to end the
-    survivor without a second notice (``list_leaked_processes``).
+    survivor without a second notice (``list_leaked_processes``). A run whose
+    teardown could not confirm its process stopped carries it whichever arm
+    writes (``SubagentInfo.process_stop_unconfirmed``).
 
     The record's fields are read HERE, on the caller's thread, so the
     tombstone carries the run as it stood when its ending was recorded. The
@@ -430,6 +432,7 @@ def _write_tombstone(
     """
     if info.memory_mode != "persistent":
         return None
+    leaked_process = leaked_process or info.process_stop_unconfirmed
     # Finalize the run's elapsed time ONCE, here, before any abnormal-exit
     # tombstone is written. Every abnormal arm (timeout, cancel, reap,
     # error) writes the tombstone before ``_run``'s finally / the reaper

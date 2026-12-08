@@ -83,6 +83,8 @@ class CancellationCoordinator(ManagerComponent):
         recovery_key = f"{info.id}:recovery"
 
         async def _resume() -> None:
+            from kiro_crew.subagent_manager import recovery_reasons
+
             try:
                 # Explicit handshake: wait for the original task's finally
                 # (session release/reset, slot decrement, task-registry pop)
@@ -100,6 +102,7 @@ class CancellationCoordinator(ManagerComponent):
                 if info.done or info._reap_started or info.reaped or self._manager._shutting_down:
                     info._recovering = False
                     return
+                await recovery_reasons.refuse_beside_unended_kill(info)
                 if reason in ("context_overflow", "backend_failover"):
                     # Reset preserves a dedicated session's durable pointer so
                     # an ordinary keep run can resume it. This session was
@@ -238,9 +241,7 @@ class CancellationCoordinator(ManagerComponent):
                     # arm with it so a sibling cannot read this member as
                     # done-but-unarmed. The report's own arm is a backstop.
                     self._manager.arm_report_in_flight(info)
-                    from kiro_crew.subagent_manager.recovery_reasons import recovery_failed
-
-                    info.error, tombstone_cause = recovery_failed(reason, info)
+                    info.error, tombstone_cause = recovery_reasons.recovery_failed(reason, info)
                     info.elapsed = time.time() - info.started
                     Stats().inc_subagent_failed()
                     # The shutdown's cancel under a tab is left to the next start; a give-up is not.
