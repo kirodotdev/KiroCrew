@@ -14211,6 +14211,7 @@
         "tools_count_other": "{{n}} 个工具"
       },
       "memoryGraphTab": {
+        "updated_ago": "更新于{{ago}}",
         "loading_graph_data": "正在加载图谱数据…",
         "memory_graph": "记忆图谱",
         "no_memory_data_to_visualize_add_preferences_proj": "没有可视化的记忆数据。请先添加偏好设置、项目或经验。",
