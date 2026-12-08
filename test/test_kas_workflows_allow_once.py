@@ -118,7 +118,7 @@ async def _site_grant_use(router, rt, sink, params, mode):
 async def _site_mode_sweep(router, rt, sink, params, mode):
     await _ask(router, rt, sink, 1, params)
     mode[0] = "trust"
-    await router.recheck_pending()
+    await router.recheck_pending({"chat-1"})
     await _answer_if_held(router, 1, "always")
 
 

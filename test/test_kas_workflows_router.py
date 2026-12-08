@@ -555,14 +555,14 @@ async def test_a_held_step_follows_its_chat_switching_to_trust(tmp_path):
     )
     sink.on_step_request(40, "step-1", PERM, _perm("npm test"))
     await async_wait_until(lambda: router.approvals())
-    assert await router.recheck_pending() == 0, "still Normal: nothing changes"
+    assert await router.recheck_pending({"chat-1"}) == 0, "still Normal: nothing changes"
     assert chat_rt.responses == [] and audited == []
     mode[0] = "trust"
-    assert await router.recheck_pending() == 1
+    assert await router.recheck_pending({"chat-1"}) == 1
     assert chat_rt.responses == [(40, ALLOW_ONCE)]
     assert router.approvals() == []
     assert [e["metadata"]["reason"] for e in audited] == ["trust"]
-    assert await router.recheck_pending() == 0
+    assert await router.recheck_pending({"chat-1"}) == 0
 
 
 @pytest.mark.asyncio
@@ -615,7 +615,7 @@ async def test_a_plan_handoff_always_asks_even_in_trust(tmp_path, perm):
     assert approval["isPlan"] is True
     assert approval["planText"] == PLAN_TEXT
     # A mode change never releases it either.
-    assert await router.recheck_pending() == 0
+    assert await router.recheck_pending({"chat-1"}) == 0
     assert chat_rt.responses == []
     await router.answer(approval["key"], "yes")
     assert chat_rt.responses == [(50, ALLOW_ONCE)]

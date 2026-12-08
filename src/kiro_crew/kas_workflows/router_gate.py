@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Collection, Mapping
 
 from kiro_crew.kas_workflows import router_answers as _r_answers
 from kiro_crew.kas_workflows import router_base, wire
@@ -423,14 +423,17 @@ def _retained_event(event: Any) -> Any:
     return kept
 
 
-async def recheck_pending(self: KasWorkflowRouter) -> int:
-    """Re-decide held approvals under their chats' CURRENT approval mode.
+async def recheck_pending(self: KasWorkflowRouter, approving: Collection[str] = ()) -> int:
+    """Judge held approvals again after a chat's approval mode changed.
 
-    A step that asked while its chat was in Normal waits for a person. If
-    the person then switches the chat to Trust, that held step must follow
-    the switch like every later step does, not keep waiting. Called when a
-    chat's approval mode changes (the dashboard's mode route and approval
-    card), so the change lands at once. Returns how many were answered here.
+    Called on every change (the dashboard's mode route and a press on one of the
+    chat's own permission requests). Every held tool approval whose chat's mode
+    changed since it was last judged meets every admission check again, and a
+    refusal rejects it. *approving* names the chats (slot keys) whose own held
+    calls the change approved (``slot_approval._sweep_pending_approvals``, the mode
+    set to Trust or YOLO): a held step of one of those chats that now reads Trust
+    is approved too, whether or not its mode changed. A change to Trust reads, and
+    a press on one request, approve no held step. Returns how many were answered here.
     """
     answered = 0
     for stale in [k for k in self._decided_under if k not in self._pending]:
@@ -441,9 +444,10 @@ async def recheck_pending(self: KasWorkflowRouter) -> int:
             continue
         if approval.gate_held or key in self._answering:
             continue  # a held rule covers it, or a person is answering it
+        approve = (self.slot_of(approval.workflow_id) or "") in approving
         mode = self._current_mode(approval.workflow_id)
-        if mode == self._decided_under.get(key):
-            continue  # nothing changed since this one was last decided
+        if not approve and mode == self._decided_under.get(key):
+            continue  # nothing changed since this one was last judged
         self._decided_under[key] = mode
         refusal, held = await self._recheck_refusal(approval)
         if self._pending.get(key) is not approval or key in self._answering:
@@ -466,6 +470,8 @@ async def recheck_pending(self: KasWorkflowRouter) -> int:
                 approval.raw_command,
             )
             continue
+        if not approve or mode != router_base.MODE_TRUST:
+            continue  # held: only a change that approved its chat's held calls approves it
         self._pending.pop(key, None)
         self._sweeping[key] = approval
         ok = False

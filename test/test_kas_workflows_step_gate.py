@@ -155,7 +155,7 @@ async def test_no_allow_path_answers_a_step_the_tool_gate_stops(monkeypatch, kin
         rules.on = True
         if site == "mode-sweep":
             mode[0] = "trust"
-            await router.recheck_pending()
+            await router.recheck_pending({"chat-1"})
         else:
             try:
                 await router.answer(router.approvals()[0]["key"], "yes")
@@ -209,7 +209,7 @@ async def test_the_sweep_runs_every_admission_screen_again(screen):
     await async_wait_until(lambda: router.approvals())
     refuse[0] = True  # the operator added a rule while it waited
     mode[0] = "trust"
-    assert await router.recheck_pending() == 0
+    assert await router.recheck_pending({"chat-1"}) == 0
     assert _sent(rt) == ["no"] and router.approvals() == []
 
 
@@ -530,7 +530,7 @@ async def test_the_sweep_does_not_fire_the_pretooluse_hooks_again(monkeypatch):
     sink.on_step_request(1, "s0", PERM, _shell())
     await async_wait_until(lambda: router.approvals())
     mode[0] = "trust"
-    assert await router.recheck_pending() == 1
+    assert await router.recheck_pending({"chat-1"}) == 1
     assert len(fired) == 1, "fired once, at admission"
 
 
@@ -764,7 +764,7 @@ async def test_the_sweep_leaves_a_step_a_person_is_answering():
     answering = asyncio.ensure_future(router.answer(router.approvals()[0]["key"], "no"))
     await async_wait_until(lambda: "rejected" in audits)
     mode[0] = "trust"
-    assert await router.recheck_pending() == 0, "the sweep leaves it to the person"
+    assert await router.recheck_pending({"chat-1"}) == 0, "the sweep leaves it to the person"
     gate.set()
     await answering
     assert _sent(rt) == ["no"], "the person's reject stands"
@@ -830,7 +830,7 @@ async def test_a_sweep_already_judging_a_step_leaves_it_to_a_persons_reject():
     key = router.approvals()[0]["key"]
     blocking[0] = True
     mode[0] = "trust"
-    sweep = asyncio.ensure_future(router.recheck_pending())
+    sweep = asyncio.ensure_future(router.recheck_pending({"chat-1"}))
     await async_wait_until(in_sweep.is_set)
     # The person rejects while the sweep is mid-judgement; the reject is still
     # being logged when the sweep resumes.
@@ -994,7 +994,7 @@ async def test_the_sweep_never_restores_a_card_its_session_withdrew():
     sink.on_step_request(1, "s0", PERM, _shell())
     await async_wait_until(lambda: router.approvals())
     mode[0] = "trust"
-    sweep = asyncio.ensure_future(router.recheck_pending())
+    sweep = asyncio.ensure_future(router.recheck_pending({"chat-1"}))
     await async_wait_until(logging.is_set)
     await stop_step(router, "s0")  # the step's turn was stopped meanwhile
     release.set()
@@ -1036,7 +1036,7 @@ async def test_every_audit_of_a_step_redacts_its_title_and_node_before_their_cap
     if site == "mode-sweep":
         await async_wait_until(lambda: router.approvals())
         mode[0] = "trust"
-        await router.recheck_pending()
+        await router.recheck_pending({"chat-1"})
     if site == "person-answer":
         await async_wait_until(lambda: router.approvals())
         await router.answer(router.approvals()[0]["key"], "yes")
@@ -1225,7 +1225,7 @@ async def test_a_stop_during_the_sweeps_audit_answers_once():
     mode[0] = "trust"
     import asyncio
 
-    sweep = asyncio.ensure_future(router.recheck_pending())
+    sweep = asyncio.ensure_future(router.recheck_pending({"chat-1"}))
     await async_wait_until(logging.is_set)
     await stop_step(router, "s0")
     release.set()

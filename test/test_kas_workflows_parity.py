@@ -467,7 +467,7 @@ async def _held_question(router: KasWorkflowRouter, mode: str = "trust"):
 async def test_a_question_waits_for_a_person_even_under_trust():
     router = make_router(audit=lambda **_k: None)
     rt = await _held_question(router, mode="trust")
-    await router.recheck_pending()
+    await router.recheck_pending({"chat-1"})
     assert rt.responses == [], "Trust never picks an answer"
     assert router.approvals() == []
     (held,) = router.questions()

@@ -126,7 +126,7 @@ async def test_no_allow_path_answers_a_screened_step(site):
     assert router.approvals() == [], "nothing is held for a person to allow"
     if site == "mode-sweep":
         mode[0] = "trust"
-        await router.recheck_pending()
+        await router.recheck_pending({"chat-1"})
     assert _sent(rt) == ["no"]
 
 

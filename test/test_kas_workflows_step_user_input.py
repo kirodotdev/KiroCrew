@@ -46,7 +46,7 @@ async def _held(router, params=_RICH):
 async def test_a_user_input_step_question_is_held_with_its_rich_options():
     router = make_router(audit=lambda **_k: None)
     rt = await _held(router)
-    await router.recheck_pending()
+    await router.recheck_pending({"chat-1"})
     assert rt.responses == [], "no mode answers a question"
     (held,) = router.questions()
     (item,) = held["questions"]

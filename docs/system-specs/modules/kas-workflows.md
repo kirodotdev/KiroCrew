@@ -282,9 +282,14 @@ allow-once and recorded as the step grant above, so no rule persists in KAS that
 would skip Kiro Crew's screen. On a plan the option the person chose is sent to KAS
 unchanged and with no `_meta.kiro.consent` scope, so KAS saves an "Always allow"
 as a session rule on the step session, which ends with the step. When a chat's mode
-changes, `recheck_pending` decides the held tool approvals again under the new mode;
-plans, unreadable commands, requests a held rule covers and requests a person is
-answering are left alone.
+changes, `recheck_pending` judges its held tool approvals again, and one a rule now
+refuses is rejected. It approves a held step only where the change approves the
+chat's own held calls: the mode set to Trust or YOLO (`apply_approval_mode`'s sweep,
+for the chats that sweep reaches), with the step's chat now reading Trust. A change
+to Trust reads, and a Trust, Trust reads or YOLO press on one of the chat's
+permission requests, answer that one request and leave a held step waiting, as they
+leave the chat's own. Plans, unreadable commands, requests a held rule covers and
+requests a person is answering are left alone.
 
 `router_answers` keeps one claim per request from the moment the reader reads it.
 Every answer is written through that claim with a check that runs under the
@@ -743,10 +748,11 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   inside the wait moves the one pass to the same delay after it. A teardown the gateway chose, an idle expiry
   included, sends nothing, nor does anything while the gateway stops or with the
   switch off.
-- A chat's approval-mode change (`POST /api/chat/mode`, and the approval card's
-  Trust, Trust reads and YOLO presses) re-decides the held step approvals under the
-  new mode (`recheck_pending`, through `kas_workflow_triggers.recheck_step_approvals`)
-  before the route answers.
+- A chat's approval-mode change (`POST /api/chat/mode`, and the Trust, Trust reads
+  and YOLO presses on a chat's permission request) judges the held step approvals
+  again (`recheck_pending`, through `kas_workflow_triggers.recheck_step_approvals`)
+  before the route answers; the mode route names the chats its sweep approved, and
+  only their held steps can be approved.
 - At startup the dashboard starts `start_kas_boot_recovery` once per process.
   `recover_runs_on_boot` reads the gate, waits `OWNER_ABANDON_SECS` plus
   `BOOT_RECOVERY_SLACK_SECS`, reads the gate again, and calls `recover_on_boot` with
