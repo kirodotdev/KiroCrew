@@ -1246,7 +1246,12 @@ def test_consent_card_reads_the_harness_tier(store, tmp_path):
 
     repo = _opencode_repo(tmp_path / "repo")
     key = consent.folder_key(str(repo))
-    assert handler._folder_state(key, "harness") == {"state": "unset", "enabled": False}
+    assert handler._folder_state(key, "harness") == {
+        "state": "unset",
+        "enabled": False,
+        "blocked": False,
+        "record_blocked": False,
+    }
     consent.set_choice(str(repo), True)
     assert handler._folder_state(key, "harness")["enabled"] is True
     # The KAS default tier does not answer for the harness config.

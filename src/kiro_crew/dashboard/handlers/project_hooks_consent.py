@@ -118,7 +118,7 @@ def _folder_state(folder: str, tier: str = "kas", backend: str | None = None) ->
         else:
             # KAS tier: the one gate read the notice row and the tool gate share, which
             # carries the turned-on-but-hook-unreadable (blocked) and record-unreadable
-            # states (#46918).
+            # states.
             gate = project_hooks_consent.folder_gate_state(folder)
             if gate is None:
                 return None
