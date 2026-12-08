@@ -382,10 +382,11 @@ through `themeSound.ts:publishThemeSoundTriggers()`, and both listeners of
 `MC_NOTIFICATION_EVENT` resolve the same event through
 `useNotificationSound.ts:themeTriggerForNotification()`, so exactly one of them
 plays it. The resolution order is: a category the user set in Settings keeps its
-own sound (the pack stays silent for it); else the pack's `category:<kind>`
-trigger; else its `notification` trigger; else the built-in tone. The `all`
-fallback is not treated as a user choice, because a stored value cannot be told
-apart from the default. The allowed `category:<name>` triggers are the
+own sound (the pack stays silent for it); else, when the **All** row is `none`,
+nothing plays, as for the built-in tone; else the pack's `category:<kind>`
+trigger; else its `notification` trigger; else the built-in tone. Any other
+`all` value is not treated as a user choice, because a stored `chime` cannot be
+told apart from the default. The allowed `category:<name>` triggers are the
 `SOUND_CATEGORIES` minus `all` (`theme_validate._THEME_AUDIO_NOTIFICATION_CATEGORIES`),
 each capped at `notification`'s 2 seconds. `themeNotificationSound.test.ts`,
 `ThemeExperienceLayer.test.tsx` and `test_theme_install_declarations.py` pin the
