@@ -11,7 +11,11 @@ successful swap is observable before it is recorded.
 On the ACP provider that seam is `AcpProvider.set_model`, so every fallback swap
 and every primary restore re-applies the slot's reasoning effort to the newly
 selected model (`reapply_live_effort`); an effort re-apply that fails is logged as a
-warning and does not fail the model change.
+warning and does not fail the model change. A cancel (a Stop, a bounded wait) that
+lands after the switch waits up to 30 seconds for that effort write before it goes
+on, and cancels a write still running then. Without the wait, the next restore probe
+would see the session on the primary and clear its record without switching, so
+nothing would write the primary's effort.
 
 A harness that takes its model at launch (`ACP_BACKENDS_MODEL_AT_LAUNCH`, Strands)
 has the same seam: its `set_model` relaunches the process on the candidate and
