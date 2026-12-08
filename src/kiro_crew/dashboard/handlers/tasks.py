@@ -888,7 +888,10 @@ def _summary_sync(store: Any, snapshot: Any, monitor: Any) -> dict[str, Any]:
             "queued": queued_total,
             "waiting": len(waiting_rows),
             "recovering": recovering_total,
-            "running": int(by_state.get(taskq_model.RUNNING, 0)),
+            # Every row whose runtime executes. A sub-agent stays ``starting``
+            # until its own turn's first stream event and holds its slot all
+            # that time; the card labels that state "running" too.
+            "running": sum(by_state.get(s, 0) for s in taskq_model.EXECUTING),
             "total": sum(by_state.values()),
         },
         "oldest_wait_secs": oldest,

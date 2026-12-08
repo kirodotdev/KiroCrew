@@ -5200,7 +5200,10 @@ lists are the owner's runs. The routes:
   ladder[…]}, stalled, counts, stall_after_secs}`. `depth.queued` sums
   `session_health.TASK_QUEUED_STATES` (`queued + admitted + retry_wait +
   waiting_infra`) — the constant itself, shared with `/api/sessions/health`'s
-  `queued.count`, never a second list here. `depth` is a set of VIEWS over the
+  `queued.count`, never a second list here. `depth.running` sums
+  `taskq.model.EXECUTING` (`starting + running`): a sub-agent row stays
+  `starting` until its own turn's first stream event and holds its lane slot
+  all that time. `depth` is a set of VIEWS over the
   rows, not a partition of them: `retry_wait` counts under both `queued` (it
   waits for capacity) and `recovering` (it is being retried).
   **Every `depth` number is counted off the one uncapped `count_by_state()`**,
