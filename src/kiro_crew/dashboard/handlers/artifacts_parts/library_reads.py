@@ -45,6 +45,7 @@ from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     _run_off_loop,
     logger,
 )
+from kiro_crew.dashboard.state import _normalize_slot_key
 from kiro_crew.executors import discovery_executor
 
 
@@ -371,6 +372,17 @@ async def api_artifacts_list(request: web.Request) -> web.Response:
         touched_by_any = await _chat_folder_session_names(
             request.app.get("state"), request.query.get("chat_folder") or ""
         )
+    elif touched_by:
+        # A tab whose turns run on a linked session (a cron job's ``cron-<id>``
+        # tab runs on ``cron:<id>``) is also that session: it is the key an
+        # artifact its turns saved records as its origin. Only an open tab has
+        # a slot to read the link from.
+        state = request.app.get("state")
+        slot = state.get_slot(_normalize_slot_key(touched_by)) if state is not None else None
+        linked = getattr(slot, "linked_session_key", "")
+        if isinstance(linked, str) and linked and linked != touched_by:
+            touched_by_any = {touched_by, linked}
+            touched_by = None
     try:
         store = get_default_store()
         # The listing reads one meta.json per artifact through the store's

@@ -1392,6 +1392,13 @@ companion-chat flow names a slot `Artifact: <name>` and names run to
 at the true end of input (`\Z`), so a key carrying a trailing newline is a miss,
 not the key it resembles.
 
+The tab's "This session" section reads `?touched_by=<slot>`: what the session
+created or left an event on (read, iterated). An open slot whose turns run on a
+linked session (a scheduled job's `cron-<id>` tab runs on `cron:<id>`, which is
+the origin its saves record) scopes to both keys through `touched_by_any`, so the
+job's artifacts list in its own tab. A closed tab has no slot to read the link
+from and scopes to its name alone.
+
 Like `?folder=`, absent means "don't scope" while present-but-empty means "only
 unattributed" — the handler reads the raw key to keep the two distinct. `?pinned=`
 is tri-state for the same reason: an unrecognized value does not scope rather than
