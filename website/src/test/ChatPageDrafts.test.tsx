@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import type { ReactNode } from 'react'
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import type { RootState } from '../store'
@@ -124,9 +124,23 @@ async function renderPage(store: ReturnType<typeof makeStore>, mode?: string) {
   return result!
 }
 
+// ChatPage lazy-loads these parts. A chunk's first load is a transform that can outlast
+// the test that asked for it, and its late resolve is an update outside act in whichever
+// test is running then. Loaded once here, a part resolves within a few ticks, and each
+// render settles them inside act with this same call.
+const loadLazyParts = () => Promise.all([
+  import('../pages/chat/page/UnrestoredTabsNotice'),
+  import('../components/SessionEnvironmentChip'),
+  import('../components/SessionAutomationPopover'),
+  import('../pages/chat/TurnClock'),
+  import('../pages/chat/ThinkingTip'),
+])
+beforeAll(async () => { await loadLazyParts() })
+
 async function renderAndWaitForInput(store: ReturnType<typeof makeStore>, mode?: string) {
   const result = await renderPage(store, mode)
   await waitFor(() => expect(screen.getByLabelText('Message input')).toBeTruthy())
+  await act(async () => { await loadLazyParts() })
   return result
 }
 
@@ -199,7 +213,6 @@ describe('ChatPage error handoff', { timeout: 15_000 }, () => {
 
     await renderAndWaitForInput(store)
 
-    const { api } = await import('../api/client')
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe('new-slot'))
     expect(api.createChatSlot).toHaveBeenCalledTimes(1)
     await waitFor(() => {
@@ -221,7 +234,6 @@ describe('ChatPage error handoff', { timeout: 15_000 }, () => {
 
     act(() => { sendErrorToChat(prompt) })
 
-    const { api } = await import('../api/client')
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe('new-slot'))
     expect(api.createChatSlot).toHaveBeenCalledTimes(1)
     await waitFor(() => {
@@ -237,7 +249,6 @@ describe('ChatPage error handoff', { timeout: 15_000 }, () => {
     const prompt = 'Diagnose the persistent session creation failure'
     const store = makeStore('slot-a', [{ key: 'slot-a' }])
     await renderAndWaitForInput(store)
-    const { api } = await import('../api/client')
     vi.mocked(api.createChatSlot).mockRejectedValueOnce(new Error('gateway unavailable'))
 
     act(() => { sendErrorToChat(prompt) })
@@ -259,7 +270,6 @@ describe('ChatPage error handoff', { timeout: 15_000 }, () => {
   it('re-stages the full FIFO when keyed prefill persistence fails', async () => {
     const store = makeStore('slot-a', [{ key: 'slot-a' }])
     await renderAndWaitForInput(store)
-    const { api } = await import('../api/client')
     vi.mocked(api.createChatSlot).mockResolvedValueOnce({
       key: 'unseeded-slot', title: 'unseeded-slot', messages: 0, running: false,
     })
@@ -288,7 +298,6 @@ describe('ChatPage error handoff', { timeout: 15_000 }, () => {
   it('opens rapid handoffs sequentially and keeps each prompt with its fresh slot', async () => {
     const store = makeStore('slot-a', [{ key: 'slot-a' }])
     await renderAndWaitForInput(store)
-    const { api } = await import('../api/client')
     vi.mocked(api.createChatSlot)
       .mockResolvedValueOnce({ key: 'error-one', title: 'error-one', messages: 0, running: false })
       .mockResolvedValueOnce({ key: 'error-two', title: 'error-two', messages: 0, running: false })
@@ -320,7 +329,6 @@ describe('ChatPage error handoff', { timeout: 15_000 }, () => {
   it('does not overwrite edits typed while the fresh slot detail is loading', async () => {
     const store = makeStore('slot-a', [{ key: 'slot-a' }])
     await renderAndWaitForInput(store)
-    const { api } = await import('../api/client')
     let resolveDetail!: (detail: Awaited<ReturnType<typeof api.chatSlotDetail>>) => void
     const pendingDetail = new Promise<Awaited<ReturnType<typeof api.chatSlotDetail>>>(resolve => {
       resolveDetail = resolve
@@ -352,7 +360,6 @@ describe('ChatPage error handoff', { timeout: 15_000 }, () => {
   it('re-stages the full FIFO after the first create failure and stops processing', async () => {
     const store = makeStore('slot-a', [{ key: 'slot-a' }])
     await renderAndWaitForInput(store)
-    const { api } = await import('../api/client')
     let rejectFirst!: (reason?: unknown) => void
     const firstCreate = new Promise<Awaited<ReturnType<typeof api.createChatSlot>>>((_, reject) => {
       rejectFirst = reject
@@ -381,7 +388,6 @@ describe('ChatPage error handoff', { timeout: 15_000 }, () => {
   it('prevents an unmounted processor from clearing a remounted FIFO or stealing focus', async () => {
     const store = makeStore('slot-a', [{ key: 'slot-a' }])
     const firstPage = await renderAndWaitForInput(store)
-    const { api } = await import('../api/client')
     let resolveAbandoned!: (slot: Awaited<ReturnType<typeof api.createChatSlot>>) => void
     const abandonedCreate = new Promise<Awaited<ReturnType<typeof api.createChatSlot>>>(resolve => {
       resolveAbandoned = resolve
@@ -453,7 +459,6 @@ describe('ChatPage error handoff', { timeout: 15_000 }, () => {
 
     await renderAndWaitForInput(store)
 
-    const { api } = await import('../api/client')
     expect(api.createChatSlot).not.toHaveBeenCalled()
     // Claimed into ChatPage's local FIFO: it is no longer aging in storage.
     expect(consumeChatHandoff()).toBeNull()
@@ -898,7 +903,6 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
     // user starts an upload in slot-a, switches to slot-b before the promise
     // resolves, and the uploaded file must land in slot-a's persisted draft —
     // not silently appear in slot-b's live state.
-    const { api } = await import('../api/client')
     let resolveUpload!: (v: { paths: string[] }) => void
     const deferred = new Promise<{ paths: string[] }>(r => { resolveUpload = r })
     vi.mocked(api.uploadFiles).mockReturnValueOnce(deferred)
@@ -944,7 +948,6 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
     // `[ Paste #N · M lines ]` chip backed by an in-memory PasteBlock. Switching
     // slots used to clear the blocks while the token text was restored from the
     // text draft, so the chip went dead and the literal token was sent.
-    const { api } = await import('../api/client')
     vi.mocked(api.sendChat).mockClear()
 
     const store = makeStore('slot-a', [{ key: 'slot-a' }, { key: 'slot-b' }])
@@ -981,7 +984,6 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
   it('restores paste blocks to the active slot on connection error', async () => {
     // The restore path puts the token text back in the input; the
     // backing blocks must come back too, or the restored draft shows a dead token.
-    const { api } = await import('../api/client')
     vi.mocked(api.sendChat).mockRejectedValueOnce(new Error('Network error'))
 
     const store = makeStore('slot-a', [{ key: 'slot-a' }])
@@ -1012,7 +1014,6 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
     // restores into one commit. Each must carry against the blocks and text the
     // previous one installed, or the second drops the first's block while its
     // token stays in the text (the ChatPane pasteSidecar scene, on ChatPage).
-    const { api } = await import('../api/client')
     const settle: Array<(v: unknown) => void> = []
     const pending = () => new Promise(resolve => { settle.push(resolve) }) as unknown as Promise<Response>
     vi.mocked(api.sendChat).mockImplementationOnce(pending).mockImplementationOnce(pending)
@@ -1071,7 +1072,6 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
     // hangs. User switches to slot-b and types. When the slow create finally
     // resolves it must NOT hijack the view and drag slot-b's text into the new
     // chat. The text stays in slot-b, and the new chat opens empty.
-    const { api } = await import('../api/client')
     let resolveCreate!: (v: { key: string; title: string; messages: number; running: boolean }) => void
     const deferred = new Promise<{ key: string; title: string; messages: number; running: boolean }>(r => { resolveCreate = r })
     vi.mocked(api.createChatSlot).mockReturnValueOnce(deferred as ReturnType<typeof api.createChatSlot>)
@@ -1136,7 +1136,6 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
 
   it('restores draft to localStorage on connection error', async () => {
     // Override sendChat to simulate network failure for this test only
-    const { api } = await import('../api/client')
     vi.mocked(api.sendChat).mockRejectedValueOnce(new Error('Network error'))
 
     const store = makeStore('slot-a', [{ key: 'slot-a' }])
@@ -1160,7 +1159,6 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
     // references, rather than the link-appended text. That puts the composer back
     // in its exact pre-send state, and is what keeps the retry from appending
     // each link a second time (see sessionRefs.test.ts for the duplication half).
-    const { api } = await import('../api/client')
     vi.mocked(api.sendChat).mockRejectedValueOnce(new Error('Network error'))
 
     const store = makeStore('slot-a', [{ key: 'slot-a' }])
@@ -1191,7 +1189,6 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
     // the user's message while a rejected response threw it away. `sendChat`
     // RESOLVES here with a non-ok body — it does not reject — which is why this
     // path needs its own test rather than being covered by the one above.
-    const { api } = await import('../api/client')
     vi.mocked(api.sendChat).mockResolvedValueOnce({
       json: async () => ({ ok: false, error: 'forbidden' }),
     } as unknown as Response)
@@ -1218,7 +1215,6 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
     // The send is in flight for up to 10s and the user can type a fresh message.
     // Recovery must MERGE, not overwrite — otherwise it loses newer work to
     // recover older. The failed payload is appended after the newer text.
-    const { api } = await import('../api/client')
     let rejectSend: (e: Error) => void = () => {}
     vi.mocked(api.sendChat).mockImplementationOnce(
       () => new Promise((_res, rej) => { rejectSend = rej }) as unknown as Promise<Response>,
