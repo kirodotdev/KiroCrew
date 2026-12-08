@@ -1086,16 +1086,25 @@ async def _consolidate(
                 )
             except _kinds.KindLabelUnavailable as exc:
                 # Writing unlabelled items would store every status as a fact.
-                self._logger.warning("Consolidation for %s wrote nothing: %s", key, exc)
-                if not include_history:
-                    return _CONSOLIDATION_EMPTY
-                if unsent:
-                    # Nothing was billed: back off as the main call does, uncharged.
-                    await self._note_environment_failure(key, str(unsent[0]))
+                if include_history and not unsent and self._next_charge_abandons(key, attempted):
+                    # That charge would abandon the span and every other item with it.
+                    self._logger.warning(
+                        "Consolidation for %s writes the span without its routed items: %s",
+                        key,
+                        exc,
+                    )
+                    result = _kinds.without_routed(result)
+                else:
+                    self._logger.warning("Consolidation for %s wrote nothing: %s", key, exc)
+                    if not include_history:
+                        return _CONSOLIDATION_EMPTY
+                    if unsent:
+                        # Nothing was billed: back off as the main call does, uncharged.
+                        await self._note_environment_failure(key, str(unsent[0]))
+                        return None
+                    if not await self._note_failed_attempt(key, attempted, str(exc), lease):
+                        return _CONSOLIDATION_REFUSED
                     return None
-                if not await self._note_failed_attempt(key, attempted, str(exc), lease):
-                    return _CONSOLIDATION_REFUSED
-                return None
 
         # The lesson quotes: under the tier policy's enforce the answer's quotes are
         # checked and scored here, before the write-boundary check below, as the
