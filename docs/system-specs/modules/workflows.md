@@ -2165,7 +2165,9 @@ runtime value is never guessed at: `if` / `for` / `while` / `try` (and `try` wit
 conditional expression, a comprehension, `ctx.parallel` over anything but a literal
 list or tuple, `ctx.pipeline`, `ctx.workflow`, a `ctx.phase` whose title is not a
 literal (the title is read positionally or as `title=`, as the runner accepts both), and
-a call into a helper the script defines each contribute exactly one `unknown` node
+a call into a helper the script defines (inside `workflow(ctx)`, or at module level
+and either handed the context or reading the injected global `ctx`, directly or
+through another such helper) each contribute exactly one `unknown` node
 naming the construct, and every node found inside such a region is `certain: false`.
 `MAX_PLAN_PHASES` / `MAX_PLAN_NODES` bound the output and set `truncated`.
 
