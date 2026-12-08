@@ -224,6 +224,12 @@ def test_a_refusal_main_makes_through_the_long_read_is_kept(cmd: str) -> None:
 # and a verb word follows, which is all the rule can see: it does not know where the
 # verb word or the reference sits. Pinned refused so a change that flips one is visible.
 _KNOWN_OVER_REFUSALS = [
+    # raised by CI's security scope candidates on an earlier head
+    f'N=$(grep -c "can{_Q}t" ~/.{_N}/logs/gateway.log); echo "errors: $N"; '
+    f"grep -n {_V} ~/.{_N}/logs/gateway.log | tail -5",
+    f'X=$(echo "it{_Q}s up"); echo $X; {_N} status; grep {_V} README.md',
+    f'for f in ~/.{_N}/logs/*.log; do C=$(grep -c "won{_Q}t" "$f"); echo "$f $C"; done; '
+    f"grep -l {_V} ~/.{_N}/logs/*.log",
     f'T=$(: "{_Q}"; echo {_V}); echo $T; {_N} status',
     f'T=$(echo "it{_Q}s ok"); echo "see dashboard {_V} docs"; {_N} chat -m "$T"',
     f'T=$(git log --format="%an{_Q}s"); git grep {_V}; {_N} chat -m "$T"',
@@ -316,6 +322,7 @@ _QUOTE_BEFORE_THE_SUBSTITUTION = [
 # assignment sits in a quoted payload (read as its own frame), or another
 # assignment of the name is not followed by the product. Main's verdict stands.
 _NO_EVIDENCE_STAYS_ALLOWED = [
+    f'STAMP=$(date +%F)-$({_N} --version); echo "$STAMP"; grep -n {_V} CHANGELOG.md',
     f'LOG=/tmp/$(date +%s)-$(whoami)-{_N}.log; grep -c {_V} "$LOG"',
     f'OUT=$(date +%F)-$(hostname)-{_N}; grep {_V} "$OUT.log"',
     f'LOG=/tmp/`date +%s`-{_N}.log; grep -c {_V} "$LOG"',
