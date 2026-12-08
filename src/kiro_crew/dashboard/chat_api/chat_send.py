@@ -1072,6 +1072,14 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             from kiro_crew.shared_crew.attribution import author_meta as _steer_author_meta
             from kiro_crew.shared_crew.identity import actor_of as _steer_actor_of
 
+            # The person typed into the session: the same AutoNudge hook the
+            # immediate send and the responsive steer call, so a loop held for an
+            # unanswered approval resumes. A steer starts no turn, so the turn-start
+            # release never sees it. Called before the RPC because the turn can end
+            # while it is suspended, and that end's re-arm must come after this
+            # hook's timer cancel. A refused steer is queued or answered, and the
+            # running turn's end re-arms the loop.
+            responsive_chat.notify_user_input(request, slot, person=_person_send)
             outcome = await steer_into_running_turn(
                 state,
                 slot,
