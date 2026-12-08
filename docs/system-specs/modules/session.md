@@ -5246,6 +5246,11 @@ turn's assistant rows as already shown), and inspect the existing
 operation before continuing anything with an unknown result. A bounded,
 redacted transcript reference restores the interrupted opener and observed
 output, with each tool step marked `finished` (its output attached) or `unfinished`.
+When the turn holds more than the bound (`RECOVERY_CHARS` characters across every
+field, `RECOVERY_ROWS` rows), the reference keeps the opener and then the newest
+rows, in order, so the step the pause cut stays in it and a long turn's earliest
+steps are the ones left out. An opener too long to leave room is cut to half the
+bound.
 Kiro-cli stops a running tool when the turn is cancelled and records it as
 interrupted; no late result arrives. The principles frame the pause as the gateway's
 own scheduling rather than the person's act, let a read-only step run again and ask

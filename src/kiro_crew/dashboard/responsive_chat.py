@@ -47,6 +47,7 @@ STEER_GRACE_SECONDS = 3.0
 # The grace timer's clock; tests replace it with a gate they release.
 _grace_sleep = asyncio.sleep
 RECOVERY_CHARS = 16000
+RECOVERY_ROWS = 32
 RESPONSIVE_KEY = "_responsive_human"
 # Row meta naming the queue entry whose send wrote the row. It survives a
 # restart with the transcript, so a drained restored entry reuses that row
@@ -470,20 +471,39 @@ def _recovery_rows(slot: Any) -> list[dict[str, str]]:
             (i for i, row in enumerate(rows) if (row.get("meta") or {}).get("mid") == mid),
             start,
         )
-    result = []
-    remaining = RECOVERY_CHARS
-    for row in rows[start:]:
-        if row.get("role") not in ("user", "assistant", "subagent", "inject", "nudge", "tool"):
-            continue
-        if row["role"] == "tool":
-            entry = _tool_reference(row, remaining)
-        else:
-            entry = {"role": row["role"], "content": str(row.get("content") or "")[:remaining]}
-        result.append(entry)
-        remaining -= sum(len(value) for value in entry.values())
-        if remaining <= 0 or len(result) >= 32:
+    kept = [
+        row
+        for row in rows[start:]
+        if row.get("role") in ("user", "assistant", "subagent", "inject", "nudge", "tool")
+    ]
+    if not kept:
+        return []
+    # The opener, then the newest rows the bound holds: the step the pause cut
+    # is the newest row, so a long turn's early steps give way, not that one.
+    # The opener's share is held back for it, at most half the bound, so a
+    # long opener cannot push the newest row out either.
+    opener_share = min(_entry_size(_reference_entry(kept[0], RECOVERY_CHARS)), RECOVERY_CHARS // 2)
+    remaining = RECOVERY_CHARS - opener_share
+    newest: list[dict[str, str]] = []
+    for row in reversed(kept[1:]):
+        if remaining <= 0 or len(newest) >= RECOVERY_ROWS - 1:
             break
-    return result
+        entry = _reference_entry(row, remaining)
+        newest.append(entry)
+        remaining -= _entry_size(entry)
+    used = sum(_entry_size(entry) for entry in newest)
+    opener_entry = _reference_entry(kept[0], max(RECOVERY_CHARS - used, opener_share))
+    return [opener_entry] + newest[::-1]
+
+
+def _entry_size(entry: dict[str, str]) -> int:
+    return sum(len(value) for value in entry.values())
+
+
+def _reference_entry(row: dict, remaining: int) -> dict[str, str]:
+    if row["role"] == "tool":
+        return _tool_reference(row, remaining)
+    return {"role": row["role"], "content": str(row.get("content") or "")[:remaining]}
 
 
 TOOL_INPUT_CHARS = 600
@@ -498,13 +518,15 @@ def _tool_reference(row: dict, remaining: int) -> dict[str, str]:
     """
     meta = row.get("meta") or {}
     entry = {"role": "tool", "content": str(row.get("content") or "")[:remaining]}
+    remaining -= len(entry["content"])
     tool_input = str(meta.get("input") or "")
     if tool_input:
-        entry["input"] = tool_input[: min(TOOL_INPUT_CHARS, remaining)]
+        entry["input"] = tool_input[: max(0, min(TOOL_INPUT_CHARS, remaining))]
+        remaining -= len(entry["input"])
     output = meta.get("output")
     if output:
         entry["status"] = "finished"
-        entry["output"] = str(output)[: min(TOOL_OUTPUT_CHARS, remaining)]
+        entry["output"] = str(output)[: max(0, min(TOOL_OUTPUT_CHARS, remaining))]
     else:
         entry["status"] = "unfinished"
     return entry
