@@ -29,6 +29,13 @@ from __future__ import annotations
 #: turn by this sentence and keeps a pinned copy of it.
 NAMING_PROMPT_OPENING = "You are a session naming agent."
 
+#: Punctuation an LLM wraps a title in, or ends it with, trimmed by every
+#: session-title cleaner. The full-width and CJK quote forms matter because
+#: titles are generated in the UI language: a zh/ja reply wraps in 「」 or “”
+#: and ends with 。, none of which an ASCII-only strip removes, so those titles
+#: would be stored still quoted and a quoted SKIP would not read as the verdict.
+TITLE_WRAP_CHARS = "\"'“”‘’「」『』《》.。．"
+
 #: Ceiling on whitespace-separated words for a 3-6 word title. Anything
 #: materially longer is the model answering instead of naming, so the ceiling
 #: sits above any plausible real title and below a sentence.

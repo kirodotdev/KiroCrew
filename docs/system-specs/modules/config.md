@@ -5268,6 +5268,8 @@ Two consequences fall out of naming in a non-latin script:
 
 `_clean_title` strips the full-width and CJK quote/period forms (`「」`, `“”`,
 `。`) alongside the ASCII ones, since that is what a zh/ja reply wraps a name in.
+The set is `label_guard.TITLE_WRAP_CHARS`, which
+`messaging/auto_title.clean_title` strips too.
 It also keeps the reply's first line only -- the rule
 `messaging/auto_title.clean_title` states as "Keeps the first line only" -- so a
 `SKIP` verdict followed by a reason collapses back to the bare control word.

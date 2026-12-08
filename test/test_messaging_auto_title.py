@@ -969,6 +969,39 @@ class TestTurn:
         assert auto_title.is_titled(_KEY) is False
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("reply", "expected"),
+        [("「デプロイ手順の確認」", "デプロイ手順の確認"), ("“SKIP”", None)],
+    )
+    async def test_a_quoted_reply_is_unwrapped_before_it_names_the_channel(
+        self, audits, reply, expected
+    ):
+        """A wrapped title is stored and sent to the channel without its quotes,
+        and a quoted SKIP is still the verdict: nothing is stored and the claim
+        is released. Mutation: strip only the ASCII quotes -- red on both."""
+        auto_title.try_claim(_KEY)
+        log = _Log()
+        renamed: list[str] = []
+        title = await _call(
+            _Sessions(_title_provider(reply)),
+            log,
+            _KEY,
+            "hi",
+            "hello",
+            source="telegram",
+            set_channel_title=lambda t: _append(renamed, t),
+        )
+        if expected is None:
+            assert title == ""
+            assert "title" not in log.meta
+            assert renamed == []
+            assert auto_title.is_titled(_KEY) is False
+        else:
+            assert title == expected
+            assert log.meta["title"] == expected
+            assert renamed == [expected]
+
+    @pytest.mark.asyncio
     async def test_a_stream_failure_releases_the_claim(self, audits):
         """Mutation: drop the ``release_claim`` in the outer ``except`` — red."""
         auto_title.try_claim(_KEY)
@@ -1305,6 +1338,28 @@ class TestCleaning:
         """A CRLF reply stored ``Fix login bug"\\r``: the closing quote stayed
         because the ``\\r`` after it was not in the strip set. Mutation: drop
         ``\\r`` from the strip set -- red."""
+        assert auto_title.clean_title(raw) == expected
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("“Fix login bug”", "Fix login bug"),
+            ("‘Fix login bug’", "Fix login bug"),
+            ("「デプロイ手順の確認」", "デプロイ手順の確認"),
+            ("『デプロイ手順の確認』", "デプロイ手順の確認"),
+            ("《部署网关》", "部署网关"),
+            ("“修复登录错误”", "修复登录错误"),
+            ("部署网关。", "部署网关"),
+            ("部署网关．", "部署网关"),
+            ("“SKIP”", ""),
+            ("「SKIP」", ""),
+        ],
+    )
+    def test_curly_and_cjk_quotes_are_trimmed_like_the_ascii_ones(self, raw, expected):
+        """A title generated in Chinese or Japanese arrives wrapped in 「」 or “”
+        and ends with 。; the dashboard title trims the same set. Mutation: strip
+        only the ASCII quotes and period -- red, and a quoted SKIP becomes the
+        conversation's name."""
         assert auto_title.clean_title(raw) == expected
 
     @pytest.mark.parametrize(

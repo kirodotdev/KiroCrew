@@ -76,6 +76,7 @@ from kiro_crew.context_assembly.markers import neutralize_untrusted_text
 from kiro_crew.label_guard import (
     NAMING_PROMPT_OPENING,
     TITLE_MAX_WORDS,
+    TITLE_WRAP_CHARS,
     ends_like_sentence,
     is_verdict_reply,
     looks_like_prose,
@@ -304,7 +305,7 @@ def clean_title(raw: str) -> str:
     passed, so a refusal stored here renames a conversation other people see.
     """
     first_line = raw.lstrip().split("\n")[0]
-    title = first_line.strip("\"'. \t\r")
+    title = first_line.strip(TITLE_WRAP_CHARS + " \t\r")
     title = title.replace("<", "").replace(">", "")
     if not title or is_verdict_reply(title, (TITLE_SKIP_VERDICT,)):
         return ""
