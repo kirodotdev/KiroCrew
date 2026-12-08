@@ -9,6 +9,7 @@ import { mergeIntoDraft, mergeReplyIntoDraft, chatPageShouldConsumeHandoff, setD
 import { focusComposer } from '../composerFocus'
 import { deliverCrewWindowTranscript } from '../crew-window/crewWindowStore'
 import { hasUrlToken } from '../../../lib/urlToken'
+import { registerModuleStateReset } from '../../../lib/moduleStateReset'
 
 /** Draft facts ChatPage renders from; each re-renders the page only when it flips. */
 const isNonBlank = (text: string) => text.trim() !== ''
@@ -110,6 +111,7 @@ export function __resetColdPrefillForTests(): void {
   coldPrefillHeld.draft = null
   coldPrefillHeld.sendSlot = null
 }
+registerModuleStateReset(__resetColdPrefillForTests)
 
 /**
  * The state every outside-the-keyboard intake writes into: the prefill hint and its
