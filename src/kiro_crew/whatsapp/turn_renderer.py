@@ -62,7 +62,12 @@ from kiro_crew.messaging.approval import (
 )
 from kiro_crew.messaging.display_safety import joins_to_a_credential
 from kiro_crew.messaging.markup import open_thinking_start, strip_thinking_tags
-from kiro_crew.messaging.outbound_files import Rejection, hide_local_refs, open_ref_start
+from kiro_crew.messaging.outbound_files import (
+    Rejection,
+    hide_complete_local_refs,
+    hide_local_refs,
+    open_ref_start,
+)
 from kiro_crew.messaging.renderer import (
     Renderer,
     count_redaction_tags,
@@ -482,7 +487,12 @@ class WhatsAppRenderer(Renderer):
         await self._show(repaired if repaired is not None else tail)
 
     async def _rendered_chunks(
-        self, *, live: bool = False, start: int | None = None, end: int | None = None
+        self,
+        *,
+        live: bool = False,
+        final: bool = False,
+        start: int | None = None,
+        end: int | None = None,
     ) -> list[str]:
         """The live segment's text as the chunks that would actually be delivered.
 
@@ -496,7 +506,8 @@ class WhatsAppRenderer(Renderer):
         ``![chart](/tmp/chart.png)`` markup the final send replaces with the
         picture, and it cannot afford extraction's filesystem work per frame. It
         covers a half-arrived reference too, so a path cannot surface for one frame
-        while its closing paren is still streaming.
+        while its closing paren is still streaming. *final* is the finished
+        reply's pass, which cuts complete references only.
 
         **The protocol suffix is detached, and that is what keeps this
         MONOTONIC.** ``_strip_options`` only removes a COMPLETE trailer, so a
@@ -516,7 +527,12 @@ class WhatsAppRenderer(Renderer):
         if live:
             text = strip_control_comments(text, hide_partial=True)
         visible, _protocol_suffix = split_trailing_protocol_suffix(text)
-        body = await asyncio.to_thread(hide_local_refs, visible)
+        # The FINAL pass cuts complete references only: the reply has stopped
+        # growing, so an opener that never closed is prose or malformed markup
+        # (``Great news![1] ...``), not a reference still arriving, and hiding it
+        # would drop everything after it from the delivered reply.
+        hide = hide_complete_local_refs if final else hide_local_refs
+        body = await asyncio.to_thread(hide, visible)
         if not body:
             return []
         return await render_chunks_off_loop(body, self.capabilities.max_message_chars, stable=True)
@@ -775,7 +791,7 @@ class WhatsAppRenderer(Renderer):
         # Only the live segment is left to deliver: a part sealed at a fold is
         # already on screen, so an empty last segment sends nothing more.
         await self._seal_before_fold(final=True)
-        chunks = await self._rendered_chunks()
+        chunks = await self._rendered_chunks(final=True)
         if not chunks and not self._sealed_segments:
             chunks = await render_chunks_off_loop(
                 display_safe_text(body), self.capabilities.max_message_chars, stable=True

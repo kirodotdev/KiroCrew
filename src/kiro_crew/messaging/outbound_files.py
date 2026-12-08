@@ -1379,6 +1379,21 @@ def hide_local_refs(text: str) -> str:
     return _apply_cuts(text, spans)
 
 
+def hide_complete_local_refs(text: str) -> str:
+    """*text* with every COMPLETE image reference cut out, reading no files.
+
+    :func:`hide_local_refs` for a text that will not grow: a channel whose final
+    send is the hidden form rather than extraction's rewrite. An opener that never
+    closes there is not a reference still arriving but prose (``Great news![1] ...``)
+    or malformed markup, which extraction leaves as written; cutting it would drop
+    the rest of the reply with nothing on screen to say so.
+    """
+    refs = iter_local_refs(text)
+    if not refs:
+        return text
+    return _apply_cuts(text, [(ref.start, ref.end) for ref in refs])
+
+
 #: Extension per sniffed mime. Keyed on the SNIFF, never on the path's own
 #: suffix: a shell script named ``.png`` is refused by extraction, and deriving
 #: the sent name from the same answer keeps the two from disagreeing about one

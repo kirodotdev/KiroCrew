@@ -37,6 +37,7 @@ _READERS = {
     "messaging/outbound_files.py::protected_ref_spans": "returns the spans in order for the readers above",
     "messaging/outbound_files.py::extract_local_refs": "cuts through _apply_cuts, which joins overlapping cuts",
     "messaging/outbound_files.py::hide_local_refs": "cuts through _apply_cuts, which joins overlapping cuts",
+    "messaging/outbound_files.py::hide_complete_local_refs": "cuts through _apply_cuts, which joins overlapping cuts",
 }
 
 
