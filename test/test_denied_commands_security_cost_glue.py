@@ -307,8 +307,6 @@ class TestNaiveTwinCap:
     @pytest.mark.parametrize(
         "command",
         [
-            "mkdir -p d && cat > d/setup.sh <<'EOF'\n" + _SETUP + "\nEOF",
-            "mkdir -p d && tee d/app.min.js >/dev/null <<'EOF'\n" + _MINIFIED + "\nEOF",
             "cd /w;"
             + "".join(f"V{i}={i};" for i in range(17))
             + "make S=$(date +%F) "
@@ -316,10 +314,10 @@ class TestNaiveTwinCap:
         ],
     )
     def test_known_over_refusal_many_glued_assignments_the_reach_check_would_read(self, command):
-        # Beside another command main reads a here-document body as commands, so the reach
-        # check must read it too; past 16 glued assignments with a ``$( )`` on the line that
-        # read is not made and the command is refused, where main allows it. Known and safe
-        # side; the split spelling (one command per call) is allowed.
+        # Past 16 glued assignments with a ``$( )`` on the line the reach check's read is
+        # not made and the command is refused, where main allows it. Known and safe side; the
+        # split spelling (one command per call) is allowed. A file here-document body is not
+        # counted: see ``test_denied_commands_security_class_fixes.py``.
         assert len(command) > 1000
         assert is_denied(command) is not None
 

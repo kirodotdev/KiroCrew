@@ -21,7 +21,8 @@ decides an allow.
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, TypeVar, cast
 
@@ -114,6 +115,24 @@ def substitution_budget(key: Hashable) -> Callable[[int], bool]:
         return bool(state["spent"] <= SUBSTITUTION_BUDGET_CHARS)
 
     return charge
+
+
+@contextmanager
+def own_substitution_budget() -> Iterator[None]:
+    """Give one read of the current gate call a budget of its own: a second read of a
+    respelled text is charged from zero, not on top of the first read's spend, and the
+    first read's state is back when it ends. Each read stays bounded by the same budget."""
+    views = _CALL_VIEWS.get()
+    if views is None:
+        yield
+        return
+    saved = views.pop(_BUDGET, None)
+    try:
+        yield
+    finally:
+        views.pop(_BUDGET, None)
+        if saved is not None:
+            views[_BUDGET] = saved
 
 
 def substitution_budget_spent() -> bool:

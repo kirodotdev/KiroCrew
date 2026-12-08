@@ -1,4 +1,4 @@
-+1946
++2091
 A control operator glued before an assignment (true;T=token; kirocrew $T) hid the
 assignment from the credential-mint resolver, because shlex keeps it in one token
 that does not begin with an assignment, so the glued line was allowed while its
@@ -74,3 +74,4 @@ substitution to the blanket refuse. A `echo eval '<glued mint>' # don't run` pri
 apostrophe comment stays over-refused (a known gap), because the comment's apostrophe leaves the
 quote-walk unable to place quotes and the naive twin main itself refuses is read; clearing it
 needs a comment- and quote-accurate parser.
+A quoted-delimiter here-document that a bare cat or tee writes to a plain file is data: its body leaves the assignment-work count (computed values keep counting), and a ;; ending a case arm stays whole and glued to the pattern after it.

@@ -122,6 +122,17 @@ def _spaced(text: str) -> str:
         # ``>``. Spaced, a feature-branch push with ``&>push.log`` was read as a bare push.
         if step.char == "&" and nxt is not None and nxt.active and nxt.char == ">":
             continue
+        # ``;;``, ``;&`` and ``;;&`` end a ``case`` arm and what follows it is the next PATTERN, never an
+        # assignment: outside a ``case`` it is a syntax error and nothing after it runs. So
+        # it stays whole and glued to that pattern. Spaced, ``;;ACTION=token)`` read as an
+        # assignment the shell never makes, and a later ``$ACTION`` use was refused as a mint.
+        if step.char == ";" and nxt is not None and nxt.active and (nxt.char in ";&|"):
+            continue
+        if step.char == "&" and nxt is not None and nxt.active and nxt.char == "|":
+            continue  # zsh ``&|`` (disowned background) stays whole
+        prev = steps[idx - 1] if idx else None
+        if step.char in ";&|" and prev is not None and prev.active and prev.char == ";":
+            continue
         # A space only when the separator is glued to what follows. A literal space or tab is
         # already there, so none is added -- this replaces the old trailing ``.replace`` calls,
         # which collapsed ``;  ``/``&  ``/``|  `` ANYWHERE and so rewrote the same run inside a
@@ -1087,7 +1098,28 @@ def _naively_spaced(text: str) -> str:
     """*text* with a space after every ``;``, ``&`` or ``|`` glued to the next character,
     quoted or not: the spaced twin read when the quote walk cannot place the separators. The
     ``&>`` and ``&>>`` redirection operators are kept whole."""
-    return re.sub(r"([;|]|&(?!>))(?=[^\s;&|])", r"\1 ", text)
+    # shortcut: quote-blind like the rest of this twin; escape parity is read only to decide
+    # whether a ``;`` that leads a case-arm terminator is active.
+    out = []
+    escaped = False
+    after_active_semicolon = False
+    for i, ch in enumerate(text):
+        out.append(ch)
+        active = not escaped
+        escaped = ch == "\\" and not escaped
+        if ch not in ";&|":
+            after_active_semicolon = False
+            continue
+        # A ``;``, ``&`` or ``|`` an active ``;`` leads ends a case arm (``;;``, ``;&``,
+        # ``;;&``, ``;|``): kept whole and glued to the pattern after it (``\\;;`` is ``\``
+        # then ``;;``; ``\;;`` is a literal ``;`` then a separator, which is spaced).
+        joined = after_active_semicolon
+        after_active_semicolon = ch == ";" and (active or joined)
+        nxt = text[i + 1] if i + 1 < len(text) else ""
+        if joined or (ch == "&" and nxt == ">") or not nxt or nxt.isspace() or nxt in ";&|":
+            continue
+        out.append(" ")
+    return "".join(out)
 
 
 # Cheap, quote-blind prefilter: a run of ``;``/``&``/``|`` IMMEDIATELY followed by a
@@ -1185,15 +1217,103 @@ def _active_assignment_starts_over(text: str, limit: int) -> bool:
     return False
 
 
+#: A redirect target or ``tee`` operand that is a plain file path: no expansion, quote, group or
+#: process substitution, and not a device or ``/proc`` path that could hand the text back to a
+#: reader (``/dev/stdout``, ``/dev/fd/3``). ``/dev/null`` is the one device allowed.
+_PLAIN_FILE_TARGET_RE = re.compile(r"(?!/dev/|/proc/)[A-Za-z0-9_./+@%:,~-]+\Z|/dev/null\Z")
+_FILE_WRITE_REDIRECTS = frozenset({">", ">>"})
+
+
+def _file_heredoc_body_spans(text: str) -> "list[tuple[int, int]]":
+    """Body spans of each QUOTED-delimiter here-document that a bare ``cat`` or ``tee`` writes
+    to a plain file: text the shell expands nothing in and hands to no reader. ``cat`` must
+    redirect its output to a plain file; ``tee`` must name a plain file and redirect its own
+    output, which otherwise carries the body on. A command that pipes on, sits in a group or
+    substitution the reader split at, uses any other redirect, or whose tag the reader and
+    the shell may read differently keeps its body (fails closed)."""
+    from .shell_commands import read_commands
+
+    if "<<" not in text or _resolver()("argv_floor")._any_decorated_heredoc_tag(text):
+        return []
+    spans: "list[tuple[int, int]]" = []
+    for cmd in read_commands(text, heredocs=True):
+        argv = [word.raw for word in cmd.argv]
+        if not cmd.heredocs or not argv or argv[0] not in ("cat", "tee"):
+            continue
+        if cmd.separator[:1] in ("|", "(", ")"):
+            continue
+        writes = []
+        plain = True
+        for redirect in cmd.redirects:
+            op = redirect[0].raw
+            target = redirect[-1].raw if redirect[-1] is not None else ""
+            if redirect[-1] is None:  # glued: ``>file`` arrives as one word
+                glued = re.match(r">>?", op)
+                if glued:
+                    op, target = glued[0], op[glued.end() :]
+            if op.startswith("<<") and not op.startswith("<<<"):
+                continue  # the here-document opener itself, tag included
+            if op not in _FILE_WRITE_REDIRECTS or not _PLAIN_FILE_TARGET_RE.match(target):
+                plain = False
+                break
+            writes.append(target)
+        if not plain or not writes:
+            continue
+        if argv[0] == "cat":
+            if any(arg != "-" for arg in argv[1:]):
+                continue
+        else:
+            files = [arg for arg in argv[1:] if arg not in ("-a", "--append", "-i")]
+            if not files or not all(_PLAIN_FILE_TARGET_RE.match(arg) for arg in files):
+                continue
+        spans.extend(
+            (doc.start, doc.end)
+            for doc in cmd.heredocs
+            if doc.quoted and not getattr(doc, "arith_held", False) and doc.end > doc.start
+        )
+    return spans
+
+
 def _over_cap_assignment_work_exceeded(text: str) -> bool:
     """Whether main's mint-floor read of this over-cap command would exceed its work bound.
-    Counted on the text the reach check reads (:func:`_mint_floor_data_view`)."""
+    Counted on the text the reach check reads (:func:`_mint_floor_data_view`), less the body
+    of each quoted-delimiter here-document a bare ``cat``/``tee`` writes to a plain file
+    (:func:`_file_heredoc_body_spans`): that body is data, so a literal ``;x=1`` in it is no
+    assignment for the resolver to work through. The reach check still reads the body, and
+    its cost there is the COMPUTED values (``X=$(...)``), so those keep counting toward the
+    bound: a body of several hundred computed assignments is refused as before. The body
+    adjustment only ever lowers the count: a command the unadjusted count leaves under the
+    bound stays under it."""
     counted = _mint_floor_data_view(text)
+    if not _assignment_work_over(counted, _OVER_CAP_GLUED_ASSIGN_MAX):
+        return False
+    spans = _file_heredoc_body_spans(counted)
+    computed = sum(_computed_value_work(counted[a:b]) for a, b in spans)
+    counted = _blank_spans(counted, spans)
+    limit = _OVER_CAP_GLUED_ASSIGN_MAX - computed
+    return limit < 0 or _assignment_work_over(counted, limit)
+
+
+def _assignment_work_over(counted: str, limit: int) -> bool:
     return (
         ("$(" in counted or "`" in counted)
-        and len(_GLUED_ASSIGN_PREFILTER.findall(counted)) > _OVER_CAP_GLUED_ASSIGN_MAX
-        and _active_assignment_starts_over(counted, _OVER_CAP_GLUED_ASSIGN_MAX)
+        and len(_GLUED_ASSIGN_PREFILTER.findall(counted)) > limit
+        and _active_assignment_starts_over(counted, limit)
     )
+
+
+def _computed_value_work(body: str) -> int:
+    """An upper bound on the computed values in *body*: every ``$(`` or backtick that follows
+    an ``=`` on its line, after every ``\\<newline>`` is joined. Shape-blind on purpose, so a
+    quoted, escaped or continued value counts too (``a="x $(date)"``, ``a=b\\ $(date)``); a
+    substitution before the line's first ``=`` (``$(document).ready(...;x=1;)``) does not."""
+    work = 0
+    for line in body.replace("\\\n", "").split("\n"):
+        eq = line.find("=")
+        if eq != -1:
+            tail = line[eq + 1 :]
+            work += tail.count("$(") + tail.count("`")
+    return work
 
 
 def _could_shadow_benign_command(command: str) -> bool:

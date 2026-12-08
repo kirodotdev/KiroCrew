@@ -1851,18 +1851,11 @@ class TestGluedValueReadsOnlyItsOwnValue:
         assert verdict is not None and "credential-exfil-kirocrew-token" in verdict, command
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        # KNOWN OVER-REFUSAL: a ``;;`` before a case pattern reads as a same-shell separator
-        # and ``ACTION=token)`` as an assignment. Excluding a case arm needs case-keyword
-        # parsing the scope walk does not do, so the unbalanced ``)`` fails closed (refuses).
-        "ACTION=chat; case x in y) :;;ACTION=token) :;; esac; kirocrew $ACTION -m hello",
-    ],
-)
-def test_known_over_refusals_on_the_glued_frame(command: str) -> None:
-    verdict = security.is_denied(command)
-    assert verdict is not None and "credential-exfil-kirocrew-token" in verdict, command
+def test_a_token_shaped_case_pattern_after_a_double_semicolon_is_allowed() -> None:
+    # ``;;`` ends a case arm, so what follows it is the next pattern, never an assignment: the
+    # twins keep ``;;`` whole and glued to it, and the later ``$ACTION`` is the value set first.
+    command = "ACTION=chat; case x in y) :;;ACTION=token) :;; esac; kirocrew $ACTION -m hello"
+    assert security.is_denied(command) is None, command
 
 
 @pytest.mark.parametrize(

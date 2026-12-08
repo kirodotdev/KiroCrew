@@ -37,7 +37,12 @@ from kiro_crew.executors import maintenance_executor
 from kiro_crew.security import _submodule, logger
 from kiro_crew.sel import SecurityEvent, SecurityEventLog
 
-from .call_views import _SUBSTITUTION_NOTE, _SUBSTITUTION_REFUSAL, substitution_budget_spent
+from .call_views import (
+    _SUBSTITUTION_NOTE,
+    _SUBSTITUTION_REFUSAL,
+    own_substitution_budget,
+    substitution_budget_spent,
+)
 from .deny_gate_narrowing import (
     _deny_exception_mechanism_for,
     _file_body_narrows,
@@ -1779,14 +1784,15 @@ def _judge_with_twins(
     for twin in twins:
         if held is not None:
             held.append(("mark", ()))
-        verdict = _is_denied_once(
-            twin,
-            extra_patterns,
-            denied_regexes=denied_regexes,
-            reason_notes=reason_notes,
-            waived=waived,
-            waiver=waiver,
-        )
+        with own_substitution_budget():  # each read is bounded on its own spend (Opus 5.5)
+            verdict = _is_denied_once(
+                twin,
+                extra_patterns,
+                denied_regexes=denied_regexes,
+                reason_notes=reason_notes,
+                waived=waived,
+                waiver=waiver,
+            )
         if verdict is not None:
             if mint_is_child_scoped and "credential-exfil-kirocrew-token" in verdict:
                 continue  # a child-scoped binding: main's scope-blind mint refusal, not ours
