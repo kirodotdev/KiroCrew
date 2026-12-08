@@ -812,10 +812,9 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
         for path in shown:
             _audit(path, None, exc.code)
         return _ops.refusal(exc.code, exc.error)
-    held_to = ctx.upload_grant_host or ctx.upload_trusted_host
-    if held_to:
+    if ctx.upload_grant_host:
         # Staging takes a while; a chooser or a drop acts on whatever page is there.
-        moved = await browser_host_trust.recheck(held_to, "upload", args, ctx.helper)
+        moved = await browser_host_trust.recheck(ctx.upload_grant_host, "upload", args, ctx.helper)
         if moved is not None:
             await asyncio.to_thread(_drop_staged, staged.folder)
             _audit_all(staged, str(moved.get("code")))

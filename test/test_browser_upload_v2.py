@@ -762,22 +762,6 @@ def test_with_no_card_the_tab_is_read_again_right_before_the_files_go(
     assert not any(p.is_file() for p in (fake.tmp / "uploads").rglob("*"))
 
 
-def test_a_site_trusted_on_the_card_is_read_again_right_before_the_files_go(
-    fake: FakeBrowser, audits: list, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
-    # The tab redirected while the card's listed files were staged.
-    fake.helpers["current_tab"] = {"url": "https://elsewhere.test/"}
-    ctx = dataclasses.replace(
-        fake.ctx(), upload_dir=fake.tmp / "uploads", upload_trusted_host="example.com"
-    )
-    args = {"ref": "e4", "path": str(_tree(tmp_path) / "a.png"), "via": "drop"}
-    out = asyncio.run(ops.run_op("upload", args, ctx))
-    assert out["code"] == "trust_scope_changed" and _calls(fake, "drop_files") == []
-    assert not any(p.is_file() for p in (fake.tmp / "uploads").rglob("*"))
-
-
 def test_a_drop_zone_with_no_ref_takes_the_point(
     fake: FakeBrowser, audits: list, tmp_path: Path
 ) -> None:
