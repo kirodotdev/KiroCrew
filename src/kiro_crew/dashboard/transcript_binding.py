@@ -45,6 +45,7 @@ AGENT_UNIT = ("agent", "agent_kind", "crew_mode_agent", "workspace", "memory_sto
 MODEL_UNIT = (
     "model",
     "jev_route",
+    "jev_range",
     "reasoning_effort",
     "effort_overlay_clear",
     "model_pick_gen",
@@ -75,6 +76,7 @@ class TranscriptBinding:
         "memory_store",
         "model",
         "jev_route",
+        "jev_range",
         "reasoning_effort",
         "effort_overlay_clear",
         "model_pick_gen",
@@ -145,6 +147,9 @@ class TranscriptBinding:
         # (``chat_turn.effort_overlay_mark``).
         self.model = ""
         self.jev_route = False
+        # The owner's bounds on what that routing may pick, shared with ``jev_route``
+        # so an alias tab cannot route without the cap; empty fields mean unbounded.
+        self.jev_range = {"models": [], "effort_min": "", "effort_max": ""}
         self.reasoning_effort = ""
         self.effort_overlay_clear = False
         # Bumped only by explicit set-model surfaces, never by the provider backfill,

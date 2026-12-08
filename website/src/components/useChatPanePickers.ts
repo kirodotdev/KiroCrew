@@ -14,7 +14,8 @@ import { useAnchoredTriggerRect } from '../hooks/useAnchoredTriggerRect'
 import { useAvailableModelsQuery } from '../hooks/useAvailableModels'
 import { effortToCarry, filterInteractiveModels, legacyCodexEffort, modelWithoutEffort, shouldSeparateModelEffort, switchGroupedModel, useModelPickerConfigured, useModelPickerHiddenModelsQuery } from '../hooks/useInteractiveModels'
 import { effortInForce, effortOffOnAuto, modelSupportsEffort, selectionCapabilitiesFailed } from '../lib/effort'
-import { JEV_ROUTE_MODEL, jevRouteOffered, withJevRoute } from '../lib/jevRoute'
+import { JEV_ROUTE_MODEL, jevRouteOffered, jevRouteShownModel, withJevRoute } from '../lib/jevRoute'
+import { useJevRange } from './useJevRange'
 import { useListboxKeyboard } from '../hooks/useListboxKeyboard'
 import { useDefaultEffort } from '../hooks/useDefaultEffort'
 import { useImeGuard } from '../hooks/useImeGuard'
@@ -193,6 +194,7 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
     selectionCapabilitiesFailed(selectionCapabilitiesQ),
     shownModel,
   )
+  const jevRange = useJevRange(paneSlot ? slotKey : null, modelDD.filtered, jevRouteShownModel(shownModel, paneSlot), modelDD.filter)
   const defaultEffort = useDefaultEffort(provider.capabilities.reasoningEffort)
   // What runs, when the model does not offer the slot's level (see ChatPage).
   const ownEffort = paneSlot?.reasoning_effort || legacyCodexEffort(
@@ -230,7 +232,7 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
     installedAgents, displayAgents, agentChoices, defaultAgent, paneAgentName, queryClient, navigate, defaultAgentFailed, toggleDefaultAgent, agentDD, templatesOnly,
     selectionCapabilitiesQ, ownModelsQuery, ownModelsFailed, codexPairModels, hiddenModelsQ, modelPickerConfigured, jevRouteOn, modelDD,
     attachModelList, modelListEdges, agentBtnRect, anchorAgentBtn, modelBtnRect, anchorModelBtn, shownModel,
-    effortSupported, effortLevelsOverride, effortAutoNote, defaultEffort, effectiveEffort, effortNotOffered, chipDefault, modelMarker, kiroCliSignedOut, paneRunsHere, activeSlotRunsHere,
+    effortSupported, effortLevelsOverride, effortAutoNote, defaultEffort, effectiveEffort, effortNotOffered, chipDefault, modelMarker, jevRange, kiroCliSignedOut, paneRunsHere, activeSlotRunsHere,
     projectLocked, projectPickerOpen, setProjectPickerOpen, projectBtnRect, anchorProjectBtn,
   }
 }

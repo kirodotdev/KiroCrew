@@ -205,6 +205,7 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     "workspace": ("property", False, False, "(self) -> 'str'"),
     "model": ("property", False, False, "(self) -> 'str'"),
     "jev_route": ("property", False, False, "(self) -> 'bool'"),
+    "jev_range": ("property", False, False, "(self) -> 'dict[str, Any]'"),
     "_effort_overlay_clear": ("property", False, False, "(self) -> 'bool'"),
     "_model_pick_gen": ("property", False, False, "(self) -> 'int'"),
     "_effort_pick_gen": ("property", False, False, "(self) -> 'int'"),

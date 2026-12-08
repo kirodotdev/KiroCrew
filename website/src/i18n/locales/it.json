@@ -4862,7 +4862,9 @@
       "credit_multiplier_baseline": "{{value}}, il costo in crediti di riferimento",
       "loading_models": "Caricamento dei modelli…",
       "no_matches": "Nessuna corrispondenza",
-      "auto_jev": "Auto (modello decisionale)"
+      "auto_jev": "Auto (modello decisionale)",
+      "jev_may_use": "Il modello decisionale può usare {{model}}",
+      "jev_may_use_label": "Il modello decisionale può usare"
     },
     "modelEffortDropdown": {
       "manage_in_settings": "Gestisci nelle impostazioni",
@@ -4875,7 +4877,13 @@
       "pin_model_unavailable": "<model/> non è offerto al momento",
       "set_default_for_agent": "Fissa <model/> sull'agente <agent/> (sostituisce il predefinito globale)",
       "set_default_for_new_sessions": "Predefinito globale per le nuove sessioni…",
-      "type_to_filter": "Digita per filtrare…"
+      "type_to_filter": "Digita per filtrare…",
+      "jev_lowest_effort": "Impegno minimo per il modello decisionale",
+      "jev_highest_effort": "Impegno massimo per il modello decisionale",
+      "jev_range_save_failed": "Impossibile salvare l'intervallo del modello decisionale",
+      "jev_your_level": "Il tuo livello",
+      "jev_lowest_mine": "Usa il mio livello come minimo",
+      "jev_highest_mine": "Usa il mio livello come massimo"
     },
     "monacoCodeBlock": {
       "copied": "Copiato!",
@@ -11322,6 +11330,7 @@
         "model_baseline_label": "Modello senza routing",
         "model_chosen_label": "Modello usato",
         "model_default": "Modello predefinito",
+        "model_effort": "impegno {{effort}} (il tuo: {{baseline}})",
         "model_latency": "{{ms}} ms",
         "model_not_applied": "non applicato – eseguito su {{model}}",
         "model_tier": "Modello decisionale: {{tier}}",
