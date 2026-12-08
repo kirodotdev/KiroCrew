@@ -8989,6 +8989,8 @@
       "sync_app_from_its_source_directory": "Sincronizza l'app dalla sua directory di origine",
       "trust_repository_and_update": "Autorizza il repository e aggiorna",
       "local_only_refusal": "«{{app}}» è stata installata da una cartella di questo computer. Una versione più recente è pubblicata su {{repository}}. Per aggiornarla, autorizza quel repository. L’aggiornamento sostituisce la copia nella cartella e mantiene i dati dell’app.",
+      "git_missing_refusal": "Per installare o aggiornare «{{app}}» serve git, che non è installato sulla macchina su cui gira {{productName}}. Scarica e installa git, poi riprova.",
+      "download_git": "Scarica git",
       "tags": "Tag",
       "this_app_requires_macos_and_needs_to_be_installe": "Questa app richiede macOS e deve essere installata sulla tua macchina locale.\n                  Esegui questo nel terminale del Mac:",
       "this_will_remove_the_app_and_all_its_registered": "Questa operazione rimuoverà l'app e tutte le sue risorse registrate.",

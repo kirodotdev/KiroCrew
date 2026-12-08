@@ -364,6 +364,7 @@ async def _update_from_registry(
                 "name": name,
                 "code": git_refusal["code"],
                 "error": git_refusal["error"],
+                "downloadUrl": git_refusal["downloadUrl"],
             }
 
         # The local-to-repository trust switch is checked and written BEFORE the

@@ -10634,10 +10634,19 @@ not adopt. A host without git adopts from the verified pin archive, but every la
 registry fetch needs git, so it can neither update the adopted app nor reinstall it
 after an uninstall (N-1 brought an uninstalled built-in back; N keeps the name
 released, so only a registry install brings it back). Both refuse with
-`git_unavailable` and a sentence that says to install git, before anything
-changes: the install before its trust gate, the update before it stops the
-backend, so the app keeps running. Pin-follow is deferred to the first release
-that bumps a pin.
+`git_unavailable`, a sentence that says to install git and git's download page
+for the gateway host's OS (`downloadUrl`), before anything changes: the install
+before its trust gate, the update before it stops the backend, so the app keeps
+running. The App Store detail page shows that refusal as its own notice
+(`GitMissingNotice`, wired by `AppDetailPageGitMissingNotice`), with the download
+link and a Retry that runs the same install or update again. On Windows the
+gateway's `PATH` predates a git installed after it started, so `git_on_path` also
+asks `trusted_git_bin` (Git for Windows' fixed install folders) and puts a hit at
+the front of the process `PATH`, which is what lets that Retry, and the git spawns
+after it, find it. That `PATH` change is deliberate and process-wide: every child
+the gateway spawns afterwards inherits it. A git outside those folders (a per-user
+install, or one on another drive) is found only once the gateway restarts with
+the new `PATH`. Pin-follow is deferred to the first release that bumps a pin.
 
 **An adopted former built-in renders its own bundle at its legacy route.** When the
 gateway's `/api/apps` row carries `adoption.state === 'adopted'` with a `legacyNav`

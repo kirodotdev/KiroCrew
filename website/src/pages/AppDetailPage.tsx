@@ -55,6 +55,7 @@ import { messageActionGrantLabel } from '../messageActions/messageActionRegistry
 import AppDetailAdoptionNotice from './AppDetailAdoptionNotice'
 import AppDetailContent, { AppDetailInstallLog, useAppDetailContentState } from './AppDetailContent'
 import AppDetailPageLocalOnlyNotice from './AppDetailPageLocalOnlyNotice'
+import { useGitMissingRefusal } from './AppDetailPageGitMissingNotice'
 import AppDetailPageMcpServers from './AppDetailPageMcpServers'
 import { openLocalSourceSwitch } from './appDetailPageLocalSwitch'
 import { StagedBotScopes } from './AppDetailBotGrants'
@@ -155,6 +156,7 @@ export default function AppDetailPage() {
   const installFailureRef = useRef<{ message: string; code: string }>({ message: '', code: '' })
   /** An `app_trust_local_only` refusal's repository, offered while its message is the error. */
   const [localSwitch, setLocalSwitch] = useState<{ message: string; repository: string } | null>(null)
+  const gitMissing = useGitMissingRefusal()
   const [clientInstall, setClientInstall] = useState<{ shell?: string; postInstall?: string } | null>(null)
   const [copied, setCopied] = useState(false)
   const [serverHostname, setServerHostname] = useState('')
@@ -603,6 +605,7 @@ export default function AppDetailPage() {
       } else {
         const message = result.error || i18nT('pages.appDetailPage.install_failed')
         reportInstallFailure(message, 'system', result.code || '')
+        if (gitMissing.capture(result)) setShowInstallLog(false) // Refused before any fetch: nothing to read.
         const repository = localOnlyTrustRepository(result)
         if (repository) {
           // Refused before the clone: the log is empty and the banner's button is the way on.
@@ -841,6 +844,7 @@ export default function AppDetailPage() {
         await load()
         setError(e instanceof Error ? e.message : i18nT('pages.appDetailPage.failed_to', { action }))
       } else {
+        if (action === 'update') gitMissing.captureError(e)
         setError(e instanceof Error ? e.message : i18nT('pages.appDetailPage.failed_to', { action }))
       }
     } finally {
@@ -1302,7 +1306,8 @@ export default function AppDetailPage() {
           // The refusal's error notice keeps the trust-and-update path in its footer.
           <AppDetailPageLocalOnlyNotice name={appDisplayName(app)} repository={localOnlyRepo}
             report={errorReport} busy={actionBusy} onTrust={openLocalSwitch} onDismiss={clearError} />
-        ) : (
+        ) : gitMissing.notice(errorReport, { name: appDisplayName(app), busy: actionBusy,
+          onRetry: (op) => { void (op === 'update' ? handleAction('update') : handleInstall()) }, onDismiss: clearError }) || (
           <ErrorNotice
             message={memberThreadsRefused ? i18nT('pages.appDetailPage.session_approval_member_threads_refused') : error}
             report={memberThreadsRefused ? errorReport : undefined}
