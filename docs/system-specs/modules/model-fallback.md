@@ -171,7 +171,11 @@ value. A changed generation makes the fallback record stale, so restore cannot
 override an explicit user choice. When automatic provider backfill changes
 `slot.model` without changing the generation, the restore hook reinstates the
 activation snapshot before clearing fallback state. This prevents an automatic
-fallback selection from becoming a persistent user pin.
+fallback selection from becoming a persistent user pin. The first turn that sends
+a prompt after a model-access swap skips the probe (`_model_access_swap_unserved`):
+it is that swap's own replay, and restoring there would send it back to the model
+that just refused the account. A cancelled replay drops the skip, so the next
+genuine turn probes as usual.
 
 `TestRunChatModelFallback` in `test/test_dashboard_chat.py` and
 `TestSlotProbeWrapsSharedRestoreBody` in `test/test_dashboard_chat_model_pick.py`,
