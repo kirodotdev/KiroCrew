@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
 import type { ReactNode } from 'react'
 import { render, screen, fireEvent, act, waitFor, createEvent } from '@testing-library/react'
 import type { RootState } from '../store'
@@ -10,6 +10,7 @@ import { ThemeProvider } from '../hooks/useTheme'
 import chatReducer, { openActivityPanel } from '../store/chatSlice'
 import dashboardReducer, { updateSlot } from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
+import { DRAFTS_KEY } from '../utils/chatDrafts'
 
 vi.mock('react-virtuoso', () => ({
   Virtuoso: ({ data, itemContent }: { data?: unknown[]; itemContent: (index: number, item: unknown) => ReactNode }) => (
@@ -30,6 +31,9 @@ vi.mock('../api/client', () => ({
     spawnList: vi.fn().mockResolvedValue({ agents: [] }),
     uploadFiles: vi.fn().mockResolvedValue({ paths: [] }),
     screenshot: vi.fn().mockResolvedValue({ path: null }),
+    // The composer's environment chip reads this; without an answer its query throws and
+    // retries every 250 ms, and each retry lands in whatever test is running then.
+    chatSlotEnvironment: vi.fn().mockResolvedValue({ profile: null, profiles: [] }),
     createChatSlot: vi.fn().mockResolvedValue({ key: 'new-slot', title: 'new-slot', messages: 0, running: false }),
     setSlotColor: vi.fn().mockResolvedValue({ ok: true }),
     setSlotFolder: vi.fn().mockResolvedValue({ ok: true }),
@@ -107,6 +111,19 @@ function makeStore(
   })
 }
 
+// ChatPage lazy-loads these parts. A chunk's first load is a transform that can outlast
+// the test that asked for it, and its late resolve is an update outside act in whichever
+// test is running then. Loaded once here, a part resolves within a few ticks, and each
+// render settles them inside act with this same call.
+const loadLazyParts = () => Promise.all([
+  import('../pages/chat/page/UnrestoredTabsNotice'),
+  import('../components/SessionEnvironmentChip'),
+  import('../components/SessionAutomationPopover'),
+  import('../pages/chat/TurnClock'),
+  import('../pages/chat/ThinkingTip'),
+])
+beforeAll(async () => { await loadLazyParts() })
+
 async function renderPage(store: ReturnType<typeof makeStore>) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   let result!: ReturnType<typeof render>
@@ -122,6 +139,7 @@ async function renderPage(store: ReturnType<typeof makeStore>) {
     )
   })
   await waitFor(() => expect(screen.getByLabelText('Message input')).toBeTruthy())
+  await act(async () => { await loadLazyParts() })
   return result
 }
 
@@ -229,8 +247,9 @@ describe('ChatPage file chip remove + undo', { timeout: 15_000 }, () => {
     await send(ta)
     await waitFor(() => expect(ta.value).toBe(''))
 
+    // The chip reconciliation runs in the draft commit, inside fireEvent's act,
+    // so a revived chip would already be on screen here.
     fireEvent.change(ta, { target: { value: 'see @src/main.ts ' } })
-    await new Promise(r => setTimeout(r, 50))
     expect(screen.queryByLabelText('Remove')).not.toBeInTheDocument()
   })
 
@@ -312,7 +331,9 @@ describe('ChatPage file chip remove + undo', { timeout: 15_000 }, () => {
     const ta = screen.getByLabelText('Message input') as HTMLTextAreaElement
     fireEvent.change(ta, { target: { value: 'see @report, and @report here' } })
     await waitFor(() => expect(screen.getAllByLabelText('Remove')).toHaveLength(2))
-    await new Promise(r => setTimeout(r, 600))
+    // The page saves every draft store in one debounced write after the last edit;
+    // the reload below reads them back, so wait for that write to land.
+    await waitFor(() => expect(localStorage.getItem(DRAFTS_KEY) ?? '').toContain('see @report, and @report here'))
     view.unmount()
     await renderPage(store)
     const fresh = screen.getByLabelText('Message input') as HTMLTextAreaElement
@@ -688,9 +709,12 @@ describe('ChatPage file chip remove + undo', { timeout: 15_000 }, () => {
   // helper for beforeinput, so dispatch the native event directly.
   function seamEdit(ta: HTMLTextAreaElement, selStart: number, selEnd: number, inputType: string, data: string | null) {
     ta.setSelectionRange(selStart, selEnd)
-    ta.dispatchEvent(new (window as unknown as { InputEvent: typeof InputEvent }).InputEvent('beforeinput', {
-      bubbles: true, cancelable: true, inputType, data: data ?? undefined,
-    }))
+    // Inside act: the listener sets the composer's value, and a raw dispatch renders it unwrapped.
+    act(() => {
+      ta.dispatchEvent(new (window as unknown as { InputEvent: typeof InputEvent }).InputEvent('beforeinput', {
+        bubbles: true, cancelable: true, inputType, data: data ?? undefined,
+      }))
+    })
   }
 
   // Type-over: select the mention's tail and type `x` over it. The seam expands
@@ -944,14 +968,15 @@ describe('ChatPage file chip remove + undo', { timeout: 15_000 }, () => {
     await waitFor(() => expect(ta.value).toBe('@src/main.ts @src/main.ts'))
     await screen.findByLabelText('Remove')
     // Select from strictly inside the FIRST mention to the end of the SECOND and
-    // paste `main.ts @src/main.ts` back -> the net text is unchanged, but the
-    // first mention was cut, so the seam expands [5, end) to [0, end) and
-    // replaces with the pasted data, rebuilding both occurrences intact.
+    // paste `main.ts @src/main.ts` over it. The selection cuts into the first
+    // mention, so the seam expands [5, end) to [0, end) and puts the pasted data
+    // there verbatim: the cut mention goes whole, no `@src/` fragment rejoins
+    // the paste, and the pasted occurrence is intact, so the chip stays staged.
     const selStart = '@src/'.length
     const selEnd = '@src/main.ts @src/main.ts'.length
     seamEdit(ta, selStart, selEnd, 'insertFromPaste', 'main.ts @src/main.ts')
 
-    await waitFor(() => expect(ta.value).toBe('@src/main.ts @src/main.ts'))
+    await waitFor(() => expect(ta.value).toBe('main.ts @src/main.ts'))
     expect(screen.getByLabelText('Remove')).toBeInTheDocument()
   })
 
