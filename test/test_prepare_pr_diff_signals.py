@@ -429,6 +429,31 @@ def test_every_read_of_the_base_names_the_remote_ref_in_full(
     assert any(argv[1:2] == ["merge-base"] for argv in reads)
 
 
+def test_branch_title_is_the_subject_of_a_signed_commit_under_show_signature(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under ``log.showSignature`` git prints a signed commit's verification lines
+    before its ``--pretty=oneline`` line, where the subject is read."""
+    ssh_keygen = shutil.which("ssh-keygen")
+    if ssh_keygen is None:
+        pytest.skip("ssh-keygen is not installed, so no commit can be signed")
+    key = tmp_path / "signing-key"
+    subprocess.run(
+        [ssh_keygen, "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
+        check=True,
+        capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,  # flake-ok: backstop for a hung binary
+    )
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "config", "gpg.format", "ssh")
+    _git(repo, "config", "user.signingkey", str(key))
+    _git(repo, "commit", "-q", "-S", "--allow-empty", "-m", "fix: the subject")
+    _git(repo, "config", "log.showSignature", "true")
+    monkeypatch.chdir(repo)
+
+    assert ds.branch_title("main") == "fix: the subject"
+
+
 def _body(repo: Path) -> Path:
     return repo / ".git" / ds.BODY_FILENAME
 
