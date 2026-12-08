@@ -2021,7 +2021,10 @@ truncated, gives both sizes and names the `result` field of
 `workflow_result('<run_id>')` as the complete value. A cut JSON document is not JSON,
 so a preview is never labelled `json`. A result `json.dumps` cannot serialize is shown
 as its `str()` form, in a `text` block too. The message also lists the files the
-result names under `Artifacts`: an absolute POSIX path with a file extension, and on a
+result names under `Artifacts`: an absolute POSIX path with a file extension (one
+right after `~`, `}` or `)`, such as `~/r.md`, `${HOME}/r.md` or `$(pwd)/r.md`, is
+relative to a home or a variable and is not listed as the root path `/r.md`, nor from
+a later folder on, so `~/C++/n/r.md` is not `/n/r.md`), and on a
 Windows gateway also a drive-letter path (`C:\dir\file.ext` or `C:/dir/file.ext`)
 whose folder names may hold a space between words, parentheses, `~` or a dot
 (`v1.2.3`, `Node.js Projects`), though not end in one. The path takes as many
