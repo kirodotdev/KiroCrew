@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import threading
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from chat_runner_coverage_helpers import _async_iter, _complete, _drive, _runner_state, _slot
@@ -645,3 +645,214 @@ async def test_the_work_a_message_interrupted_is_told_by_the_prompt_after_an_obs
     (prompt,) = sent
     assert "The work you were doing before this message" in prompt
     assert "Reading the failing test's log." in prompt
+
+
+# ── The agentSpawn output of a session whose first claim is an observe turn ──
+#
+# A run the launch route starts as the first thing in a chat runs on a session no
+# turn has claimed, so the run-end observe turn is that session's first claim. It
+# runs the session's agentSpawn hooks, and their kept output is sent with the
+# chat's next prompt, once. These turns run on a real session record.
+
+_SPAWN_BLOCK = "[Hook context]\nSPAWN-CONTEXT\n[End hook context]"
+
+#: The session manager's members a turn reads and writes the session's debts through.
+_SESSION_DEBTS = (
+    "get_or_create",
+    "release",
+    "provider_switch_replay_pending",
+    "mark_provider_switch_replay",
+    "provider_switch_replay_delivered",
+    "note_provider_switch_replay_delivered",
+    "commit_provider_switch_replay_sid",
+    "mark_needs_reinjection",
+    "consume_needs_reinjection",
+    "first_turn_history_owed_pending",
+    "mark_first_turn_history_owed",
+    "consume_first_turn_history_owed",
+    "remember_agent_spawn_context",
+    "agent_spawn_context",
+    "mark_agent_spawn_context_owed",
+    "agent_spawn_context_owed_pending",
+    "consume_agent_spawn_context_owed",
+)
+
+
+class _SpawningChat:
+    """A Kiro Agent chat whose agentSpawn hook prints ``SPAWN-CONTEXT``.
+
+    Its turns claim a real session record (``first_turn``) through a real
+    ``SessionManager``; ``fired`` lists the hook events the turns fired and ``sent``
+    the prompts they sent. ``stop_next`` makes the next prompt end cancelled, so
+    the provider does not keep it.
+    """
+
+    def __init__(self, tmp_path, router, first_turn) -> None:
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+        from kiro_crew.agent_sdk.capabilities import capabilities_for
+
+        builder = MagicMock()
+        builder.build_message.side_effect = lambda text, *_a, **_kw: (text, None)
+        self.state, self.client = _runner_state(tmp_path, context_builder=builder)
+        _kas_client(self.client)
+        self.client.client.runtime = driven(router, dict(_ENDED))
+        self.client.capabilities = capabilities_for(ACP_BACKEND_KAS)
+        self.client.kas_projected_agent = ""
+        self.client.memory_mode = "persistent"
+        self.client.is_process_alive = MagicMock(return_value=True)
+        self.slot = _slot()
+        self.router = router
+        self.fired: list[str] = []
+        self.sent: list[str] = []
+        self.stop_next = False
+        self.restart(first_turn)
+
+        async def _fire(event, *_a, **_kw):
+            self.fired.append(event)
+            if event == "AgentSpawn":
+                return [SimpleNamespace(exit_code=0, stdout="SPAWN-CONTEXT", hook_name="h")]
+            return []
+
+        self.state._hook_store = MagicMock(fire=AsyncMock(side_effect=_fire))
+
+        def _observe(*_a, **_kw):
+            return _async_iter(
+                [LLMEvent(kind=EVENT_TEXT_CHUNK, text="The run found three issues."), _complete()]
+            )
+
+        def _stream(prompt, *_a, **_kw):
+            self.sent.append(str(prompt))
+            if self.stop_next:
+                self.stop_next = False
+                return _async_iter([_complete(stop_reason="cancelled")])
+            return _async_iter([LLMEvent(kind=EVENT_TEXT_CHUNK, text="Fix it."), _complete()])
+
+        self.client.stream_observe = MagicMock(side_effect=_observe)
+        self.client.stream = MagicMock(side_effect=_stream)
+        self.client.stream_command = MagicMock(side_effect=_stream)
+
+    def restart(self, first_turn) -> None:
+        """Give the chat a new session record, on a new session manager, as a restart does."""
+        from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.session import SessionManager
+
+        self.manager = SessionManager(KiroCrewConfig())
+        for name in _SESSION_DEBTS:
+            setattr(self.state.sessions, name, getattr(self.manager, name))
+        self.replace(first_turn)
+
+    def replace(self, first_turn) -> None:
+        """Register a new session record under the chat's key, as a session reset does."""
+        from kiro_crew.dashboard.chat_utils import effective_session_key
+        from kiro_crew.session import _Session
+
+        key = effective_session_key(self.slot)
+        self.manager._sessions[key] = _Session(provider=self.client, first_turn=first_turn)
+
+    async def observe(self) -> None:
+        """A run's end observe turn."""
+        await _drive(
+            self.state,
+            self.slot,
+            self.router.prepare_observe(self.slot.key, "investigate", "completed", "acp-parent"),
+        )
+
+    async def ask(self, text: str = "what should we fix first?") -> None:
+        """The person's message."""
+        await _drive(self.state, self.slot, text)
+
+    def spawn_blocks(self) -> list[int]:
+        """How many times each sent prompt carries the agentSpawn output."""
+        return [prompt.count(_SPAWN_BLOCK) for prompt in self.sent]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resumed", [False, True], ids=["fresh", "resumed"])
+async def test_a_first_observe_turns_agent_spawn_output_goes_with_the_next_prompt(
+    tmp_path, router, resumed
+):
+    from kiro_crew.session import FirstTurnState
+
+    # Given: a chat session no turn has claimed, whose process drives a run under it
+    chat = _SpawningChat(
+        tmp_path, router, FirstTurnState.RESUMED if resumed else FirstTurnState.FRESH
+    )
+
+    # When: the run's end observe turn is its first claim, then the person sends two messages
+    await chat.observe()
+    await chat.ask()
+    await chat.ask("and then?")
+
+    # Then: the hooks ran once, on the observe turn, and only the first prompt carries their output
+    assert chat.fired.count("AgentSpawn") == 1
+    assert chat.spawn_blocks() == [1, 0]
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_the_provider_did_not_keep_leaves_the_agent_spawn_output_owed(
+    tmp_path, router
+):
+    from kiro_crew.session import FirstTurnState
+
+    # Given: a fresh session whose first claim was a run's end observe turn
+    chat = _SpawningChat(tmp_path, router, FirstTurnState.FRESH)
+    await chat.observe()
+
+    # When: the person's next message is stopped before the provider keeps it, then
+    # the person sends two more
+    chat.stop_next = True
+    await chat.ask()
+    await chat.ask("try again")
+    await chat.ask("and then?")
+
+    # Then: the stopped prompt and the one after it carry the output, and the hooks ran once
+    assert chat.fired.count("AgentSpawn") == 1
+    assert chat.spawn_blocks() == [1, 1, 0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("observed", [False, True], ids=["messages-only", "observe-between"])
+async def test_a_chat_whose_first_claim_is_a_message_sends_the_output_with_it_only(
+    tmp_path, router, observed
+):
+    from kiro_crew.session import FirstTurnState
+
+    # Given: a fresh session whose first claim is the person's message
+    chat = _SpawningChat(tmp_path, router, FirstTurnState.FRESH)
+
+    # When: the person sends two messages, with or without a run's end observe turn between
+    await chat.ask()
+    if observed:
+        await chat.observe()
+    await chat.ask("and then?")
+
+    # Then: the hooks ran once, on the first message, and only its prompt carries their output
+    assert chat.fired.count("AgentSpawn") == 1
+    assert chat.spawn_blocks() == [1, 0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["reset", "restart"])
+async def test_a_later_session_of_the_chat_owes_nothing_from_an_earlier_one(
+    tmp_path, router, change
+):
+    from kiro_crew.session import FirstTurnState
+
+    # Given: a fresh session whose first claim was a run's end observe turn, owing
+    # its agentSpawn output to the next prompt
+    chat = _SpawningChat(tmp_path, router, FirstTurnState.FRESH)
+    await chat.observe()
+
+    # When: the chat's session is reset, or the gateway restarts and the session is
+    # resumed, and then the person sends two messages
+    if change == "reset":
+        chat.replace(FirstTurnState.FRESH)
+    else:
+        chat.restart(FirstTurnState.RESUMED)
+    await chat.ask()
+    await chat.ask("and then?")
+
+    # Then: the later session's first prompt runs the hooks again and carries their
+    # output once, and its next prompt carries none
+    assert chat.fired.count("AgentSpawn") == 2
+    assert chat.spawn_blocks() == [1, 0]

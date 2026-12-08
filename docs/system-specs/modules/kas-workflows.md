@@ -195,7 +195,13 @@ Every run has a visible parent, the chat it belongs to:
   afresh: the launch route starts a run on a chat's session without its first claim, so
   the observe turn reads that session, and as a turn that sends no prompt it leaves
   the session-start context (the history replay, the member's reinjection) to the
-  chat's next turn. Every observe turn leaves that turn what a turn tells the model
+  chat's next turn. It runs the session's agentSpawn hooks, as a first claim does,
+  and the chat's next prompt sends their kept output once: on a fresh session by
+  the session's `agent_spawn_context_owed` mark, which stays set until the provider
+  keeps a prompt that sent it, and on a resumed one by the reinjection its claim
+  sets. A reconnect marker, or an observe turn refused on a new session, ends before
+  the hooks would run, as a refused slash command does, so that session runs none.
+  Every observe turn leaves that turn what a turn tells the model
   once, too: how a change card ended, an Undo of a Bot's change to itself, the
   memories sent into a Bot, and the work a person's message interrupted.
 - **Rows in the chat.** Each run end and each step note to the parent writes one
