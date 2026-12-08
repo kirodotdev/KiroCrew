@@ -33,7 +33,11 @@ logger = logging.getLogger(__name__)
 
 
 def default_token_store() -> TokenStore:
-    """The gateway's own vault: one machine-global store under the data home."""
+    """The gateway's own vault: one machine-global store under the data home.
+
+    The ``system`` account. Every session runs on it; a named account's store
+    (``TokenStore(data_home, account=<id>)``) is never reached through this.
+    """
     return TokenStore(data_home())
 
 
@@ -280,8 +284,11 @@ def vault_identity_claims() -> tuple[str, dict[str, str]]:
     return _identity_digest(token, signin_generation), claims
 
 
-def describe_vault_identity() -> str | None:
+def describe_vault_identity(store: TokenStore | None = None) -> str | None:
     """One token-free line about the stored identity, for ``kirocrew doctor``.
+
+    *store* is the vault to describe, the ``system`` one (:func:`default_token_store`)
+    when omitted; ``kirocrew kas whoami --account`` passes a named account's.
 
     Names the identity kind and provider, whether the access token is inside the
     engine's refresh margin, and whether a refresh token is present -- the two
@@ -293,9 +300,9 @@ def describe_vault_identity() -> str | None:
     and nothing else doctor prints says why that spawn will fail.
     """
     try:
-        store = default_token_store()
-        token = store.resolve()
-        if token is None and store.holds_no_identity():
+        vault = store if store is not None else default_token_store()
+        token = vault.resolve()
+        if token is None and vault.holds_no_identity():
             return None
     except Exception:  # noqa: BLE001 - diagnostics never raise
         token = None
@@ -312,7 +319,7 @@ def describe_vault_identity() -> str | None:
         # SSO-OIDC refuses a refresh past this date with a bare invalid_client.
         lapsed_on = datetime.fromtimestamp(lapse, timezone.utc).date().isoformat()
         renew += f", client registration expired on {lapsed_on}"
-    rejected = store.refresh_rejected(token.identity)
+    rejected = vault.refresh_rejected(token.identity)
     if rejected is not None:
         # The issuer refused the refresh: the entry looks renewable but is not.
         # Say so (the dashboard card says the same), and name the remedy -- the

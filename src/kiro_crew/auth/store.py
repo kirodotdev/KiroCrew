@@ -33,6 +33,7 @@ from pathlib import Path
 from cryptography.exceptions import InvalidTag
 
 from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.config.kas_accounts_field import SYSTEM_ACCOUNT, check_account
 from kiro_crew.platform_compat import (
     acquire_lock,
     is_link_or_junction,
@@ -53,6 +54,10 @@ _PRIORITY = ("external_idp", "builder_id", "identity_center", "social")
 #: The identity kinds the store accepts, for callers that validate a caller-supplied
 #: kind before handing it to the store (the same tuple, public name).
 KNOWN_IDENTITIES: tuple[str, ...] = _PRIORITY
+
+#: The directory under ``kas`` that holds one directory per named account. Apart
+#: from ``kas/mcp-grants`` (``mcp_grant_kas.GRANT_STORE_PARTS``).
+ACCOUNTS_DIR = "accounts"
 
 #: Refresh refusals this process saw: (vault dir, slot) -> digest of the refused
 #: refresh token. Kept apart from the marker file so a write that fails still
@@ -222,22 +227,56 @@ class TokenStore:
     per-entry AAD) is the vault's.
     """
 
-    def __init__(self, data_home: str | os.PathLike[str]) -> None:
-        self._kas_dir = Path(data_home) / "kas"
+    def __init__(self, data_home: str | os.PathLike[str], *, account: str = SYSTEM_ACCOUNT) -> None:
+        """The store of *account*: ``system`` (``<data_home>/kas``, the default) or a
+        named one (``<data_home>/kas/accounts/<id>``).
+
+        The id is checked HERE, not only by the CLI and the routes that pass it, because
+        it becomes a path component: ``ValueError`` for anything but ``system`` or
+        ``[a-z0-9-]{1,32}``. A named store never reads or writes the ``system`` vault.
+        """
+        self.account = check_account(account)
+        kas = Path(data_home) / "kas"
+        if self.account == SYSTEM_ACCOUNT:
+            self._levels: tuple[Path, ...] = (kas,)
+        else:
+            self._levels = (kas, kas / ACCOUNTS_DIR, kas / ACCOUNTS_DIR / self.account)
+        self._kas_dir = self._levels[-1]
         self._vault = SecretVault(self._kas_dir)
 
     def _assert_unlinked(self) -> None:
-        """Refuse to operate through a linked ``kas`` or ``kas/.vault`` directory.
+        """Refuse to operate through a linked directory on the way to the vault.
 
         The agent is denied writes INSIDE ``kas`` (keystone leaf), but before the
         directory first exists a link could be planted AT ``kas`` (or ``.vault``)
         pointing somewhere agent-readable — the vault would then write its key
         file and ciphertext through the link, making the bearer tokens
-        decryptable. A cheap lstat at every entry point closes that.
+        decryptable. A cheap lstat at every entry point closes that. A named
+        account's store checks every level: ``kas``, ``kas/accounts``,
+        ``kas/accounts/<id>`` and its ``.vault``.
         """
-        for p in (self._kas_dir, self._kas_dir / ".vault"):
+        for p in (*self._levels, self._kas_dir / ".vault"):
             if is_link_or_junction(p):
                 raise TokenStoreError(f"refusing linked token-store directory: {p}")
+
+    def vault_dir(self) -> Path:
+        """The ``.vault`` directory holding this store's key file and ciphertext.
+
+        Checks every level first (:class:`TokenStoreError` for a link), so a caller
+        that deletes the directory acts on the path as it stands right then.
+        """
+        self._assert_unlinked()
+        return self._kas_dir / ".vault"
+
+    def _make_dirs(self) -> None:
+        """Create every level owner-only, one at a time.
+
+        One ``mkdir(parents=True)`` would leave the intermediate levels on the umask
+        (or the default DACL), so each goes through ``make_owner_only_dir``. For the
+        ``system`` store this is the one ``kas`` directory, as before.
+        """
+        for level in self._levels:
+            make_owner_only_dir(level)
 
     @staticmethod
     def _entry(identity: str) -> str:
@@ -253,7 +292,7 @@ class TokenStore:
         """
         self._entry(identity)
         self._assert_unlinked()
-        make_owner_only_dir(self._kas_dir)
+        self._make_dirs()
         return self._kas_dir / f"refresh-{identity}.lock"
 
     def signout_lock_path(self) -> Path:
@@ -266,7 +305,7 @@ class TokenStore:
         sign-out lock, then an identity's refresh lock, never the reverse.
         """
         self._assert_unlinked()
-        make_owner_only_dir(self._kas_dir)
+        self._make_dirs()
         return self._kas_dir / "signout.lock"
 
     def with_signout_lock(self, action: Callable[[], None]) -> None:
@@ -550,7 +589,7 @@ class TokenStore:
         try:
             path = self._refresh_rejected_path(identity)  # ValueError for an unknown kind
             self._assert_unlinked()
-            make_owner_only_dir(self._kas_dir)
+            self._make_dirs()
             path.write_text(datetime.now(timezone.utc).isoformat(), encoding="utf-8")
         except (OSError, TokenStoreError, ValueError):
             logger.debug("could not record refresh-rejected marker for %s", identity, exc_info=True)
@@ -636,7 +675,7 @@ class TokenStore:
         """
         try:
             self._assert_unlinked()
-            make_owner_only_dir(self._kas_dir)
+            self._make_dirs()
             self._signout_generation_path().write_text(secrets.token_hex(16), encoding="utf-8")
         except OSError as err:
             raise TokenStoreError("could not record the sign-out generation") from err
@@ -678,7 +717,7 @@ class TokenStore:
         """
         try:
             self._assert_unlinked()
-            make_owner_only_dir(self._kas_dir)
+            self._make_dirs()
             self._signin_generation_path().write_text(secrets.token_hex(16), encoding="utf-8")
         except OSError as err:
             raise TokenStoreError("could not record the sign-in generation") from err

@@ -767,6 +767,10 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # into an argv. Same classification as ``cli_doctor.py::_doctor``.
         "cli_kas_login.py::_login",
         "cli_kas_login.py::_logout",
+        # The same ``asyncio.run`` over ``KasLoginService`` for a named account
+        # (``--account <id>``): its own vault, the same operator-typed inputs.
+        "cli_kas_login.py::_login_named",
+        "cli_kas_login.py::_logout_named",
         "cli_doctor.py::_doctor",
         # NOT a subprocess spawn: the AST heuristic matches ``asyncio.run`` (attr
         # ``run`` on base ``asyncio``) driving the async Discord

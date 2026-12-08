@@ -23,6 +23,7 @@ from kiro_crew.config.sections_agent_fields import (
     _YOLO_DURATION_SECS,
     DEFAULT_CWD_ALLOWED_ROOTS,
     JAIL_MODE_AUTO,
+    KAS_ACCOUNTS_HELP,
     KAS_AUTH_CALLBACK,
     KAS_AUTH_MODES,
     KAS_BUNDLE_DEFAULT_URL,
@@ -484,6 +485,10 @@ class AgentConfig:
             KAS_MACHINE_HELP["kas_machine_env_drop"],
             restart=True,
         ),
+    )
+    # Plain JSON data like acp_failover, read only through ``kiro_crew.kas_accounts``.
+    kas_accounts: dict = field(
+        default_factory=dict, metadata=_meta("KAS: named Kiro sign-ins", KAS_ACCOUNTS_HELP)
     )
     native_skill_projection: bool = field(
         default=True,

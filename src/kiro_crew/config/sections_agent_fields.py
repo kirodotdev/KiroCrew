@@ -55,6 +55,20 @@ KAS_REFUSE_PLAIN_HTTP_MCP_HEADERS_HELP = (
     "Only a JSON true turns it on. Read when a session starts."
 )
 
+#: ``agent.kas_accounts`` help text; its rules live in ``config.kas_accounts_field``.
+KAS_ACCOUNTS_HELP = (
+    "Named Kiro sign-ins held beside the default one, for the 'kas' backend. An "
+    "object with 'labels': account id -> display label, for example "
+    '{"labels": {"acme": "Acme (client)"}}. An id is 1-32 of a-z, 0-9 and -, and '
+    "'system' is reserved for the default sign-in; at most 16 accounts. Each "
+    "account has its own sign-in (kirocrew kas login --account <id>), signed in and "
+    "out on its own. Every chat "
+    "still runs on the default sign-in. Not offered in machine mode, on a "
+    "workload-identity host, in a pod borrowing its host's sign-in or on the LTS "
+    "build. Absent means none. Manage it with kirocrew kas "
+    "accounts and kirocrew kas login --account <id> --label <text>."
+)
+
 #: ``agent.kas_fail_closed_web_fetch_blocked`` help text, kept here for the same
 #: line budget.
 KAS_FAIL_CLOSED_WEB_FETCH_BLOCKED_HELP = (

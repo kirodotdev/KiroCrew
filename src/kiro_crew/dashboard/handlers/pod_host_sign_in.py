@@ -186,7 +186,8 @@ async def api_pod_host_sign_in_token(request: web.Request) -> web.Response:
     if refusal is not None:
         return refusal
     # A sign-in on an edition's own start URL is not one a local agent may run on
-    # (``KasHarness.resolve_spawn``), so a pod's engine is not lent it either.
+    # (``KasHarness.resolve_spawn``), so a pod's engine is not lent it either. The
+    # host lends its ``system`` sign-in only; a named account is never lent.
     if await asyncio.to_thread(stored_sign_in_registered):
         return _refuse("token", name, 403, "host_sign_in_not_lendable", LOCAL_AGENT_UNAVAILABLE)
     try:

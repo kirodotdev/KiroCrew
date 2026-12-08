@@ -803,6 +803,35 @@ Priority when multiple credentials exist (`store._PRIORITY`, mirroring kiro-cli
 `auth/mod.rs`): **External IdP > Builder ID > Identity Center > Social**, then
 `KIRO_API_KEY` env as final fallback.
 
+### Named sign-ins (RFC `rfc-kas-named-sign-ins.md`, Phase 1a)
+
+Besides the gateway's own vault (account `system`), the owner can hold named Kiro
+sign-ins. An account exists while `agent.kas_accounts.labels` gives it a label
+(`kiro_crew/kas_accounts.py` is the one reader and writer of that key). Its id is
+`[a-z0-9-]{1,32}` and not a Windows device name, `system` is reserved, at most 16
+accounts are kept (`MAX_NAMED_ACCOUNTS`), and `TokenStore(data_home, account=<id>)`
+checks it before the id becomes a path. Its vault is `kas/accounts/<id>/.vault`,
+with its own key file, markers and locks; `_assert_unlinked` refuses a link at
+`kas`, `kas/accounts`, `kas/accounts/<id>` and `.vault`, and each level is created
+owner-only. The `kas` masks cover it, so no mask changes.
+
+`kirocrew kas login|whoami|logout --account <id>` (`--label` adds an account) and
+`kirocrew kas accounts list|remove <id>` act on one account. The `/api/kas-login/*`
+routes take no account and act on `system` only; the route `account` field comes
+with the Settings UI, its first caller. A named sign-out retires no process and ends
+no relay Crew. Removal empties the vault and bumps its sign-out marker under the
+account's sign-out lock, deletes `.vault`, then drops the label; a sign-in save
+rechecks the label under that lock (`KasLoginService(still_exists=...)`). The sign-in
+refresher renews the `system` vault only: a named sign-in keeps its refresh token and
+is renewed when a session first reads it (Phase 2). Named accounts are refused in
+machine mode (which a managed box runs in), on a workload-identity host, in a pod
+borrowing its host's sign-in, on the LTS build and on an edition start URL (compared
+in canonical form). A gateway that only provisions managed boxes (`lane_enabled`) is
+not refused. A remote crew box has no marker a gateway can read; its sign-in scripts
+never pass an account, so that path stays on `system`, and a named sign-in typed
+directly on a remote box is not detected in v1. Every session still runs on `system`:
+no spawn, callback, fingerprint, refresh or sweep reads a named vault yet (Phase 2).
+
 ## Module shape
 
 New subsystem `src/kiro_crew/auth/` (implemented):

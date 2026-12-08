@@ -163,6 +163,7 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     JAIL_MODE_AUTO,
     JAIL_MODE_OFF,
     JAIL_MODE_ON,
+    KAS_ACCOUNTS_HELP,
     KAS_AUTH_CALLBACK,
     KAS_AUTH_MACHINE,
     KAS_AUTH_MODES,
