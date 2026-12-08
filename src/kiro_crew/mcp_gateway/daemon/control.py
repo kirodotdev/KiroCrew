@@ -19,7 +19,7 @@ from kiro_crew import platform_compat
 from kiro_crew.code_fingerprint import code_fingerprint
 from kiro_crew.env import pinned_gateway_spec_path
 from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
-from kiro_crew.mcp_gateway import folder_scope, socketsec
+from kiro_crew.mcp_gateway import control_proof, folder_scope, socketsec
 from kiro_crew.mcp_gateway.admission import Admission
 from kiro_crew.mcp_gateway.daemon import identity as _identity
 from kiro_crew.mcp_gateway.daemon import logger
@@ -591,7 +591,10 @@ async def _owner_sender_refusal(writer: asyncio.StreamWriter) -> tuple[Optional[
 
 
 async def _control_sender_refusal(
-    writer: asyncio.StreamWriter, *, allow_orphaned: bool = False
+    writer: asyncio.StreamWriter,
+    *,
+    allow_orphaned: bool = False,
+    proof_frame: Optional[dict[str, Any]] = None,
 ) -> tuple[Optional[int], str]:
     """``(peer pid, why this sender may not send a state-changing frame)``; ``""`` when it may.
 
@@ -607,13 +610,23 @@ async def _control_sender_refusal(
     *allow_orphaned* (``stand-down``): a daemon whose recorded owner has exited
     is already scheduled to stop itself (the owner sweeper), and the
     replacement that asks it to yield is a new process, not the owner.
+
+    *proof_frame* (``claim`` and ``abort``): a sender that is not the owner is
+    still accepted when the frame carries a valid ``control_proof``, which only
+    a process outside every agent sandbox can make (a local ``kirocrew chat``,
+    ``run`` or ``eval``). See :mod:`kiro_crew.mcp_gateway.control_proof`.
     """
     owner = facade._OWNER_PID
     if owner <= 0 or not socketsec.PEER_IDENTITY_SUPPORTED:
         return socketsec.get_peer_pid(writer), ""
     if allow_orphaned and not facade._pid_exists(owner):
         return socketsec.get_peer_pid(writer), ""
-    return await _owner_sender_refusal(writer)
+    peer_pid, refusal = await _owner_sender_refusal(writer)
+    if refusal and proof_frame is not None:
+        if await asyncio.to_thread(control_proof.verify, proof_frame):
+            return peer_pid, ""
+        refusal += ", and the frame carries no valid sender proof"
+    return peer_pid, refusal
 
 
 async def _apply_agent_binding(
@@ -914,11 +927,17 @@ async def _serve_control_frame(
     # caller identity of every live stub connection under that PID. This is
     # the event-driven replacement for the stub-side recaller poll, whose
     # bounded budget stranded pool runtimes claimed later than the budget.
-    # Trust basis: the unix socket is uid-gated 0700 — the same gate that
-    # authenticates Register — so a claim may REPLACE a stale identity
-    # (fixes warm-pool re-claim staleness). Validation + auditing live in
-    # ``_apply_claim``.
+    # Trust basis: the owning gateway, or a sender proving it runs outside
+    # every agent sandbox (``_control_sender_refusal``), so a claim may REPLACE
+    # a stale identity (fixes warm-pool re-claim staleness). Validation +
+    # auditing live in ``_apply_claim``.
     if register.get("type") == "claim":
+        peer_pid, refusal = await _control_sender_refusal(writer, proof_frame=register)
+        if refusal:
+            logger.warning("gatewayd: claim refused: %s", refusal)
+            _audit_caller_claimed("", "", f"peer:{peer_pid}", "denied", refusal)
+            await _write_json_line(writer, {"type": "claim-rejected", "reason": refusal})
+            return True
         folder_trusted = False
         if register.get("work_dir"):
             _peer, refusal = await _owner_sender_refusal(writer)
@@ -943,8 +962,14 @@ async def _serve_control_frame(
     # gateway process): "cancel all in-flight tool calls for runtime PIDs X"
     # — sends MCP notifications/cancelled to each backend. Backend recycle
     # happens on the subsequent stub disconnect path, not here. Trust basis:
-    # same uid-gated 0700 socket as Register/Claim.
+    # the same sender check as Claim.
     if register.get("type") == "abort":
+        _peer, refusal = await _control_sender_refusal(writer, proof_frame=register)
+        if refusal:
+            logger.warning("gatewayd: abort refused: %s", refusal)
+            facade._audit_abort_applied([], refusal, "denied")
+            await _write_json_line(writer, {"type": "abort-rejected", "reason": refusal})
+            return True
         await _write_json_line(writer, await _apply_abort(register, pool))
         return True
 
