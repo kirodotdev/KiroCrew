@@ -32,6 +32,7 @@
  * and a narrow entry must precede the broader one it refines.
  */
 import type React from 'react'
+import { Fragment } from 'react'
 import ElicitationCard from './ElicitationCard'
 import ThinkingBlock from './ThinkingBlock'
 import ToolCallLine from './ToolCallLine'
@@ -589,12 +590,18 @@ export function createTranscriptRenderers(
       // machinery rows, drawn as one quiet notice instead of a user bubble. An
       // observe row draws nothing: the run-end or step-note row written before
       // it (`kas_event_marker`) is that turn's line.
+      // It is a `user` row, so a crewmate's chat draws its time line as the
+      // `user` entry below does. That line's look-back counts every `user` row
+      // as one that drew it, so there an observe row still draws its line,
+      // alone, and the reply after it reads in its group.
       id: 'kas_turn_marker',
       roles: ['user'],
       match: m => parseKasTurnMarker(m) !== null,
       render: (m, ctx) => {
         const marker = parseKasTurnMarker(m)
-        return marker && marker.kind !== 'observe' ? ctx.row(<KasTurnMarkerRow key={ctx.key} marker={marker} />, true) : null
+        if (!marker) return null
+        if (marker.kind === 'observe') return crewmate ? withTimeBreak(m, ctx, <Fragment key={ctx.key} />) : null
+        return (crewmate ? withTimeBreak : keepNode)(m, ctx, ctx.row(<KasTurnMarkerRow key={ctx.key} marker={marker} />, true))
       },
     },
     {

@@ -1,22 +1,35 @@
+import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 
 import { api, type KasRecipe } from '../../../api/client'
 import { waitForMenuFocusRestore } from '../../../test/focusRestore'
 import { renderWithProviders } from '../../../test/helpers'
-import { KasLaunchForm } from './KasLaunchForm'
+import { KasLaunchForm, KasProjectDirInput } from './KasLaunchForm'
 
 const recipe = { name: 'R', source: '/p/r.workflow.json', inputs: [], validationError: null, launchable: true } as KasRecipe
 
-/** Render the form for a recipe with no inputs, with a model list, the Workflows folder and a launch the gateway accepts. */
-function renderAcceptedLaunch() {
+/** Render `ui` (the form for a recipe with no inputs), with a model list, the Workflows folder and a launch the gateway accepts. */
+function renderAcceptedLaunch(ui = <KasLaunchForm recipe={recipe} project="/p" idPrefix="t" />) {
   vi.spyOn(api, 'models').mockResolvedValue([{ model_name: 'auto' }, { model_name: 'model-b' }])
   vi.spyOn(api, 'chatFolders').mockResolvedValue([{ id: 'f-wf', name: 'Workflows' }])
   vi.spyOn(api, 'createChatSlot').mockResolvedValue({ key: 'chat-new' } as never)
   vi.spyOn(api, 'chatSlotProject').mockResolvedValue({} as never)
   const launch = vi.spyOn(api, 'kasLaunchRun').mockResolvedValue({ slot: 'chat-new', workflowId: 'wf-9' })
-  renderWithProviders(<KasLaunchForm recipe={recipe} project="/p" idPrefix="t" />)
+  renderWithProviders(ui)
   return launch
+}
+
+/** The Project field above the form, wired as the workflows panel wires them. */
+function WithProjectField() {
+  const [draft, setDraft] = useState('')
+  const [project, setProject] = useState('')
+  return (
+    <>
+      <KasProjectDirInput id="t-dir" value={draft} onChange={setDraft} onCommit={setProject} />
+      <KasLaunchForm recipe={recipe} project={project} idPrefix="t" />
+    </>
+  )
 }
 
 async function pick(select: string, option: string) {
@@ -41,13 +54,21 @@ describe('KasLaunchForm: launch options', () => {
     )
   })
 
-  it('says the run started and offers its chat', async () => {
-    // Given: the launch form
-    renderAcceptedLaunch()
-    // When: the person runs the recipe
-    fireEvent.click(screen.getByRole('button', { name: 'Run' }))
-    // Then: the form says the run started in a new chat and offers Open chat
-    expect(await screen.findByRole('status')).toHaveTextContent('Started in a new chat.')
-    expect(screen.getByRole('button', { name: 'Open chat' })).toBeInTheDocument()
+  it('runs in the folder typed under Project once Enter or leaving the field commits it', async () => {
+    // Given: an empty Project field above the launch form
+    renderAcceptedLaunch(<WithProjectField />)
+    const field = screen.getByLabelText('Project')
+    const run = screen.getByRole('button', { name: 'Run' })
+    // When: the person types a folder and presses Enter (Run stays off until then)
+    fireEvent.change(field, { target: { value: '/work/a' } })
+    expect(run).toBeDisabled()
+    fireEvent.keyDown(field, { key: 'Enter' })
+    expect(run).toBeEnabled()
+    // When: they type another folder, leave the field and run
+    fireEvent.change(field, { target: { value: ' /work/b ' } })
+    fireEvent.blur(field)
+    fireEvent.click(run)
+    // Then: the run's chat is set to the folder committed last, trimmed
+    await waitFor(() => expect(api.chatSlotProject).toHaveBeenCalledWith('chat-new', '/work/b'))
   })
 })
