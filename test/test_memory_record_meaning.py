@@ -160,7 +160,7 @@ def test_graph_search_reads_light_summaries_and_keeps_list_kind_and_box(
             {**filters, memory_record_facets.BOX_IDS: boxed} if "box" in filters else filters
         ),
     )
-    box = {"box": "-1e9,-1e9,1e9,1e9", "box_layout": "L1"}
+    box = {"box": [[0, -1e9, -1e9, 1e9, 1e9]], "box_layout": "L1"}
     queries = [
         {"q": "worktree"},
         {"q": "worktree", "kind": "episode"},

@@ -115,7 +115,9 @@ describe('one frame of a zoom', () => {
   it('inks from every topic of the overview, so a pan that changes the topics in view leaves the ink alone', async () => {
     // Three topics at the store's edges; the left one has more memories for its round than the others.
     const TOPICS = [{ id: 0, x: -50, y: 0, r: Math.sqrt(0.03), count: 3, label: 'a' }, { id: 1, x: 50, y: 0, r: Math.sqrt(0.03), count: 1, label: 'b' }, { id: 2, x: 0, y: 40, r: Math.sqrt(0.03), count: 1, label: 'c' }]
-    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: [...NODES, node('dd', 'fact', 0, -40)], cursor: null } as never)
+    // Each dot on its own topic's centre (dd in none), so no disc reaches past its round.
+    const dots = [...NODES, node('dd', 'fact', 0, -40)].map((n, i) => ({ ...n, cluster: [0, 1, 2, 9][i] }))
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: dots, cursor: null } as never)
     const { g, frame, press, canvas } = await open(3, 60, 4, TOPICS)
     for (let n = 0; n < 4; n++) { press('Zoom in'); for (let i = 0; i < 20; i++) await frame() }
     const ink = inkOf(g), k = g.view.k
