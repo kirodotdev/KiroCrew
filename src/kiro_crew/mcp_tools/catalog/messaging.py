@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from kiro_crew.constants import CHANNEL_OWNER_DM_NAMESPACES
+from kiro_crew.validation_parts.input_bounds import MAX_MEDIUM_STRING
 
 #: ``session`` values that name a chat channel rather than a delivery mode. Each
 #: one delivers a DM to that channel's own configured owner: the gateway resolves
@@ -107,7 +108,15 @@ def schemas() -> list[dict[str, Any]]:
                 "properties": {
                     "text": {
                         "type": "string",
-                        "description": "Message text. Also used as fallback when blocks are provided.",
+                        # SEND_MESSAGE_SCHEMA refuses a longer text outright, so the
+                        # model is told the bound before it writes the message.
+                        "maxLength": MAX_MEDIUM_STRING,
+                        "description": (
+                            "Message text. Also used as fallback when blocks are "
+                            f"provided. HARD LIMIT: {MAX_MEDIUM_STRING} characters; "
+                            "longer text is REJECTED, so send a long report with "
+                            "file_send and a short note here."
+                        ),
                     },
                     "title": {
                         "type": "string",
