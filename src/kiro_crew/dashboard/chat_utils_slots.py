@@ -296,6 +296,25 @@ def slot_transcript_key(slot_key: str) -> str:
     return _history_key_for(slot_key)
 
 
+def _cron_run_tab_key(slot_key: str) -> tuple[str, ...]:
+    """The ``cron:<job>:<run>`` session a per-run cron tab ``cron-<job>-<run>`` shows.
+
+    ``session_surface.cron_tab_name`` mints that name for a ``new_chat_per_run``
+    run's tab, which :func:`slot_transcript_key` does not map back: it knows only
+    the job's own ``cron-<job>`` tab. Matched on a minted job id, as that function
+    matches it, so a client-chosen ``cron-foo-bar`` name is never diverted. Empty
+    for any other name. :func:`usage_transcript_keys` maps the same name for any
+    job part; the session probe answers a chat link with the row it finds, so it
+    keeps this stricter match.
+    """
+    if not slot_key.startswith(_CRON_SLOT_PREFIX):
+        return ()
+    job, sep, run = slot_key[len(_CRON_SLOT_PREFIX) :].partition("-")
+    if sep and run and _cron_job_id(_CRON_SLOT_PREFIX + job) is not None:
+        return (f"cron:{job}:{run}",)
+    return ()
+
+
 def usage_transcript_keys(key: str) -> tuple[str, ...]:
     """The transcripts a usage-row session key's conversation may be stored under.
 

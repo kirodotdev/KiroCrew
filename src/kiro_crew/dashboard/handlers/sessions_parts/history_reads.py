@@ -802,9 +802,9 @@ def _session_meta_row(log: ConversationLog, request_app: str, key: str) -> dict 
     them. Blocking file IO; call it off the event loop. A lock timeout raises
     ``HistoryLockTimeout``.
     """
-    from kiro_crew.dashboard.chat_utils import slot_transcript_key
+    from kiro_crew.dashboard.chat_utils import _cron_run_tab_key, slot_transcript_key
 
-    for candidate in dict.fromkeys((key, slot_transcript_key(key))):
+    for candidate in dict.fromkeys((key, slot_transcript_key(key), *_cron_run_tab_key(key))):
         if not log.has_log(candidate):
             continue
         if not request_app:

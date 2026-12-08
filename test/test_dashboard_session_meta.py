@@ -3,7 +3,7 @@
 Pinned here:
 
 * a session on disk answers its list row, found by its transcript stem or by the
-  slot key a chat link carries;
+  slot key a chat link carries, a cron job's tab and a per-run cron tab included;
 * a key with no transcript is a 404, never an empty 200 (``GET
   /api/sessions/{key}`` answers ``[]`` for both, which is why a link could not
   use it to tell them apart);
@@ -125,6 +125,41 @@ async def test_closed_session_answers_its_row_by_slot_key_or_stem(state, asked):
     assert body == {"key": "dashboard_chat-7-1784661951", "title": "Earlier work"}
 
 
+_CRON_JOB = "abcdef12"
+_CRON_RUN = "0123abcd"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("asked", "stem", "title"),
+    [
+        (f"cron-{_CRON_JOB}-{_CRON_RUN}", f"cron_{_CRON_JOB}_{_CRON_RUN}", "One run's tab"),
+        (f"cron_{_CRON_JOB}_{_CRON_RUN}", f"cron_{_CRON_JOB}_{_CRON_RUN}", "One run's tab"),
+        (f"cron-{_CRON_JOB}", f"cron_{_CRON_JOB}", "The job's tab"),
+    ],
+)
+async def test_closed_cron_tab_answers_its_row_by_tab_name_or_stem(state, asked, stem, title):
+    # A ``new_chat_per_run`` run's tab is ``cron-<job>-<run>``, linked to
+    # ``cron:<job>:<run>``; the job's own tab is ``cron-<job>``.
+    await _transcript(state, f"cron:{_CRON_JOB}", "The job's tab")
+    await _transcript(state, f"cron:{_CRON_JOB}:{_CRON_RUN}", "One run's tab")
+    async with _serve(state) as client:
+        resp = await client.get(f"/api/sessions/{asked}/meta", params=_q())
+        assert resp.status == 200
+        body = await resp.json()
+    assert body == {"key": stem, "title": title}
+
+
+@pytest.mark.asyncio
+async def test_a_tab_named_like_a_cron_run_is_not_diverted(state):
+    # A client-chosen tab name whose job part is no minted job id names only its
+    # own ``dashboard:`` transcript, never a cron session's.
+    await _transcript(state, "cron:nightly:run", "Not this one")
+    async with _serve(state) as client:
+        resp = await client.get("/api/sessions/cron-nightly-run/meta", params=_q())
+        assert (resp.status, await resp.json()) == (404, _NOT_FOUND)
+
+
 @pytest.mark.asyncio
 async def test_missing_key_is_404_not_an_empty_answer(state):
     async with _serve(state) as client:
@@ -160,6 +195,15 @@ async def test_app_cannot_probe_a_transcript_it_does_not_own(state, owner):
     await _transcript(state, "dashboard:chat-7-1784661951", "Not yours", owner)
     async with _serve(state) as client:
         resp = await client.get("/api/sessions/chat-7-1784661951/meta", params=_q(_APP))
+        assert (resp.status, await resp.json()) == (404, _NOT_FOUND)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", ["", _OTHER])
+async def test_app_cannot_probe_a_cron_run_transcript_it_does_not_own(state, owner):
+    await _transcript(state, f"cron:{_CRON_JOB}:{_CRON_RUN}", "Not yours", owner)
+    async with _serve(state) as client:
+        resp = await client.get(f"/api/sessions/cron-{_CRON_JOB}-{_CRON_RUN}/meta", params=_q(_APP))
         assert (resp.status, await resp.json()) == (404, _NOT_FOUND)
 
 

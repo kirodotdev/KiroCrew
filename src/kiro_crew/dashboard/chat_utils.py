@@ -839,6 +839,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ReplacementTightening,
         _apply_incognito_prefix,
         _cron_job_id,
+        _cron_run_tab_key,
         _history_key_for,
         _installed_theme_persona,
         _maybe_consolidate,
