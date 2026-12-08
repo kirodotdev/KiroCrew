@@ -60,7 +60,7 @@ from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.loader import config_dir
 from kiro_crew.owner_only_files import mkdirs_owner_only
-from kiro_crew.work_root import _activity_time
+from kiro_crew.work_root import _tree_newest_mtime
 
 logger = logging.getLogger(__name__)
 
@@ -376,46 +376,6 @@ def sweep_backend_tmp(path: Path) -> None:
         # directory (e.g. a planted symlink) -- never followed, never removed.
         return
     shutil.rmtree(path, ignore_errors=True)
-
-
-def _tree_newest_mtime(root: Path, fallback: float) -> float:
-    """The newest mtime anywhere in *root*'s tree (lstat, symlinks never followed).
-
-    A live process writing through an already-open file descriptor never
-    touches the top DIRECTORY's mtime, but every write refreshes the FILE's
-    own mtime -- so tree-newest is the faithful idle signal on every
-    platform, and the only one available on Windows (no process groups).
-    Fail-safe: an unreadable entry returns *fallback* (reads as active, the
-    sweep keeps the dir). *fallback* is the sweep's clock, and each entry is
-    read through :func:`~kiro_crew.work_root._activity_time` against it.
-
-    Deliberately UNCAPPED: an entry cap that bails to *fallback* turns every
-    tree larger than the cap into a permanently active-looking one, so a dead
-    backend that wrote enough entries could never be reclaimed and repeated
-    runs would exhaust storage -- the exact defect this module exists to fix.
-    The walk runs off the event loop (``asyncio.to_thread`` / daemon thread)
-    on an hourly cadence, and its size is bounded by what one backend wrote
-    into its OWN temp dir, so a full metadata walk is the right trade.
-
-    A Windows junction is not descended either: ``lstat`` reports it as a plain
-    directory, and a dangling one makes ``scandir`` raise, which would read the
-    whole tree as active for good. Its own mtime still counts.
-    """
-    newest = 0.0
-    try:
-        newest = _activity_time(os.lstat(root), fallback, root)
-        stack = [root]
-        while stack:
-            current = stack.pop()
-            for entry in os.scandir(current):
-                info = os.lstat(entry.path)
-                newest = max(newest, _activity_time(info, fallback, entry.path))
-                # lstat: symlinks never descend, nor do Windows junctions.
-                if stat.S_ISDIR(info.st_mode) and not platform_compat.lstat_is_name_surrogate(info):
-                    stack.append(Path(entry.path))
-    except OSError:
-        return fallback
-    return newest
 
 
 def sweep_all_backend_tmp() -> int:
