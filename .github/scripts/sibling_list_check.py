@@ -16,7 +16,8 @@ or, when the defect has no second site:
     Siblings: none -- <why, 8+ characters>
 
 Forms accepted on any line: one list marker (`-`, `*`, `+`, `1.`, `1)`); the path, with
-an optional `:<line>` or `:<start>-<end>`, in one pair of backticks or none; `--`, an
+an optional `:<line>` or `:<start>-<end>`, in one pair of backticks or none (a path that
+holds a space needs the backticks); `--`, an
 em dash or an en dash as the separator; a trailing period after `changed here`,
 `tracked in #<n>` or `none`; tabs; CRLF line ends. A quoted (`>`) line is prose.
 
@@ -93,10 +94,11 @@ NONE_RE = re.compile(
 )
 SIBLING_PREFIX_RE = re.compile(r"Siblings?[ \t]*:", re.IGNORECASE)
 SIBLING_RE = re.compile(
-    rf"Sibling[ \t]*:[ \t]*(?P<token>\S+)[ \t]+{DASH}[ \t]+(?P<rest>\S.*)$", re.IGNORECASE
+    rf"Sibling[ \t]*:[ \t]*(?P<token>`[^`]+`|\S+)[ \t]+{DASH}[ \t]+(?P<rest>\S.*)$", re.IGNORECASE
 )
-# <path>[:<line>|:<start>-<end>]; the whole token may sit in ONE pair of backticks.
-PATH_RE = re.compile(r"(?P<path>[^\s:`]+)(?::(?P<line>\d+(?:-\d+)?))?$")
+# <path>[:<line>|:<start>-<end>]; the whole token may sit in ONE pair of backticks, and
+# only a backticked path can hold a space, never at either end.
+PATH_RE = re.compile(r"(?P<path>[^\s:`](?:[^\t\n:`]*[^\s:`])?)(?::(?P<line>\d+(?:-\d+)?))?$")
 CHANGED_RE = re.compile(r"changed here\.?$", re.IGNORECASE)
 TRACKED_RE = re.compile(r"tracked in #\d+\.?$", re.IGNORECASE)
 NOT_AFFECTED_RE = re.compile(rf"not affected[ \t]+{DASH}[ \t]+(?P<why>\S.*)$", re.IGNORECASE)
