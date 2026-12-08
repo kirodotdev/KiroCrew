@@ -818,6 +818,9 @@ _FOLDS: Final[dict[str, _Fold]] = {
         affects=frozenset({WORK_ENTRY_TYPE}),
         copy_state=_worktree_copy,
         count_rows=_worktree_rows,
+        # +1: a full ``owner`` map drops its oldest uncited id instead of refusing the
+        # new one, so a savepoint folded under the refusing step holds the wrong ids.
+        state_version=_FOLD_STATE_VERSION_BASE + 1,
         mode="lazy",
         lazy_reason=(
             "a tree joins the logs of many slots, so its value is stale when ANY "

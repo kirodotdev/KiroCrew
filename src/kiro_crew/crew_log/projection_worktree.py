@@ -41,6 +41,9 @@ WORKTREE_BOARD_LIMIT: Final[int] = 200
 #: The limit is twenty times that, as headroom for the ids that arrive before the
 #: citation they will answer: an item's creation and the board hanging under it are
 #: recorded in different logs, so the fold cannot know which ids matter while it reads.
+#: Full, the map makes room by dropping its oldest id no retained board cites
+#: (:func:`_worktree_forget_uncited`): lifetime creates are unbounded, so keeping the
+#: first ids would leave every board dispatched later without a parent.
 WORKTREE_OWNER_LIMIT: Final[int] = 4_000
 
 #: Characters of a board's goal kept as its label. CHARACTERS, not bytes -- the unit
@@ -179,11 +182,36 @@ def _worktree_step(state: dict[str, Any], entry: Entry) -> None:
         # of one id is what the ``work`` fold omits too.
         state["omitted"] += 1
         return
-    if len(state["owner"]) >= WORKTREE_OWNER_LIMIT:
+    if len(state["owner"]) >= WORKTREE_OWNER_LIMIT and not _worktree_forget_uncited(state):
         state["omitted"] += 1
         return
     state["owner"][item_id] = slot
     row["items"] += 1
+
+
+def _worktree_forget_uncited(state: dict[str, Any]) -> bool:
+    """Make room in a full ``owner`` map by dropping its OLDEST id no board cites.
+
+    The map fills with every create the root's record holds over the tree's whole life,
+    so refusing the new id once it is full would leave every board dispatched from then
+    on unplaced. An id a retained board cites is the one row the map is kept for, so it
+    stays. The oldest uncited id is the one least likely to be cited later: a board's
+    citation reaches the root's log when that board starts, soon after its item's
+    create. The dropped row is counted in ``omitted`` like any other. ``False`` when
+    every row is cited, which :data:`WORKTREE_OWNER_LIMIT`'s headroom rules out.
+
+    shortcut: an uncited id survives at least the limit less the board limit of later
+    creates, so a board citing an item older than that reads as unresolved, and an
+    evicted id created again is stored and counted again. Keep a bounded set of evicted
+    ids if either shows up in a real tree.
+    """
+    cited = {row["parent_item"] for row in state["boards"].values() if row["parent_item"]}
+    for item_id in state["owner"]:
+        if item_id not in cited:
+            del state["owner"][item_id]
+            state["omitted"] += 1
+            return True
+    return False
 
 
 def _worktree_rows(state: Mapping[str, Any]) -> int:

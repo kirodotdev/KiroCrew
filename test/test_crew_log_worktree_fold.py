@@ -832,10 +832,54 @@ def test_the_board_limit_bounds_the_tree_and_counts_the_rest() -> None:
 
 
 def test_the_owner_limit_bounds_the_item_map_and_counts_the_rest() -> None:
+    """Full, the map drops its OLDEST ids and keeps the newest, counting each drop."""
     over = projection.WORKTREE_OWNER_LIMIT + 3
     state = _state(_owner_rows(over))
     assert len(state["owner"]) == projection.WORKTREE_OWNER_LIMIT
     assert state["omitted"] == 3
+    assert f"it-{0:08x}" not in state["owner"]
+    assert f"it-{over - 1:08x}" in state["owner"]
+
+
+def _long_history(creates: int) -> list[Entry]:
+    """A root that hung MID under its FIRST item and then created *creates* items in
+    all over its life, as a conductor that has run for months does: lifetime creates are
+    unbounded, only the open ones are capped."""
+    entries = [_work(ROOT, "goal", goal="root")]
+    entries += _hang(MID, "it-first", ROOT)
+    entries += [
+        _work(ROOT, "create", item_id=f"it-{index:08x}", title="an item")
+        for index in range(1, creates)
+    ]
+    return entries
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        projection.WORKTREE_OWNER_LIMIT - 1,
+        projection.WORKTREE_OWNER_LIMIT,
+        projection.WORKTREE_OWNER_LIMIT + projection.WORKTREE_OWNER_LIMIT // 2,
+    ],
+)
+def test_a_board_dispatched_after_a_long_history_hangs_under_its_item(earlier: int) -> None:
+    """A full map that refused every new id would draw each board dispatched from then
+    on as a root whose parent is missing, and freeze every board's own-items count."""
+    entries = _long_history(earlier) + _hang(LEAF, "it-today", ROOT)
+
+    tree = _fold(entries)
+
+    assert _row(tree, LEAF)["parent"] == ROOT, tree["roots"]
+    assert tree["unresolved"] == 0
+    # The early edge is still followed: a cited id is never the one let go.
+    assert _row(tree, MID)["parent"] == ROOT
+    assert _row(tree, ROOT)["items"] == earlier + 1
+
+
+def test_a_cited_id_outlives_the_ids_created_after_it() -> None:
+    state = _state(_long_history(projection.WORKTREE_OWNER_LIMIT * 2))
+    assert len(state["owner"]) == projection.WORKTREE_OWNER_LIMIT
+    assert state["owner"]["it-first"] == ROOT
 
 
 def test_the_owner_limit_is_headroom_over_what_can_ever_be_read() -> None:
@@ -871,13 +915,15 @@ def test_only_the_work_entry_type_moves_the_fold() -> None:
     assert fold.touched_by_type(WORK_ENTRY_TYPE)
 
 
-def test_the_fold_stands_at_the_base_state_version() -> None:
-    """A NEW fold, so no savepoint is retired: nothing an existing fold stores changed.
+def test_the_fold_retires_savepoints_of_the_refusing_owner_map() -> None:
+    """One step past the base: a full ``owner`` map now drops its oldest uncited id
+    instead of refusing the new one, so a savepoint folded under the refusing step holds
+    the first ids and would keep every later board unplaced for the life of the unit.
 
-    Pinned because the number is what a savepoint file carries, and a new fold silently
-    inheriting a bumped sibling's version would resume onto the wrong logic.
+    Pinned because the number is what a savepoint file carries, and a fold silently
+    inheriting a sibling's version would resume onto the wrong logic.
     """
-    assert projection._FOLDS[FOLD].state_version == projection._FOLD_STATE_VERSION_BASE
+    assert projection._FOLDS[FOLD].state_version == projection._FOLD_STATE_VERSION_BASE + 1
 
 
 def test_the_state_survives_a_json_round_trip() -> None:
