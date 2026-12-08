@@ -2042,7 +2042,11 @@ operator-written list of exact loopback origins (`localhost`, `127.0.0.1` or
 `[::1]` plus a required port, e.g. `localhost:5173`). The config coercer drops
 every other shape; the tool admits a `navigate` whose own `host:port` equals an
 entry byte for byte, after the same refusals and with userinfo refused outright;
-the gateway's own API port is refused even when listed. The list is read fresh
+the gateway's own API port is refused even when listed, and an unreadable gateway
+port refuses every local target. Those two refusals return their own text
+(`url_gate.local_refusal_reason`), which says why and does not suggest listing
+the origin, since listing it cannot help; every other refusal returns the
+generic text that points at the setting. The list is read fresh
 per call and fails closed to empty. The agent cannot extend it: `config.json` is
 read-only inside the sandbox and `PUT /api/dashboard/config` does not accept the
 key. Link and history landings are checked again before a page read, input or
