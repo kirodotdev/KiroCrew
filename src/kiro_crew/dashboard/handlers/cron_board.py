@@ -24,6 +24,7 @@ from aiohttp import web
 from kiro_crew.dashboard.handlers.cron_shared import (
     _app_caller,
     _audit_app_cron,
+    _cron_unreadable_response,
     _invalid_path_id_response,
     _redacted_grant_map,
     _refuse_foreign_app_job,
@@ -92,6 +93,7 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     # module import order entirely.
     from kiro_crew.apps.cron_sdk import app_owner_name
     from kiro_crew.cron import (  # noqa: F811
+        CronStoreUnreadable,
         _job_tz,
         compute_next_run_ts,
         default_timezone_name,
@@ -128,6 +130,13 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
     # loop with the store read/hash. The hot per-connection status push and the
     # other mutation handlers keep using the cache-only list_jobs().
     jobs = await state.crons.list_jobs_async(include_disabled=True)
+    # An unreadable store loads as an empty list; answer the write routes'
+    # refusal so the page says so instead of showing no jobs. A missing
+    # file is not unreadable and still lists as empty.
+    try:
+        state.crons.raise_if_store_unreadable()
+    except CronStoreUnreadable as exc:
+        return _cron_unreadable_response(exc)
     # An app token reaches this list route, but like every per-job cron route
     # it sees only the jobs it created, judged by the same host-written
     # ``created_by`` ``app:<name>`` stamp ``_refuse_foreign_app_job`` reads.
