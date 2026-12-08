@@ -59,6 +59,7 @@ from skill_script_helpers import load_skill_script
 
 from kiro_crew.agent_sdk.host_auth import home_override_env_vars
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "deny_diff.py"
@@ -124,7 +125,14 @@ def _scratch_repo(tmp_path: Path) -> Path:
         ["add", "src"],
         [*identity, "commit", "-q", "-m", "seed"],
     ):
-        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, **UTF8_TEXT)
+        subprocess.run(
+            ["git", *args],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
     return repo
 
 
