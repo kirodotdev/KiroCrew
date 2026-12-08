@@ -7,8 +7,8 @@ and whether it is live. That reading is pure filesystem work with no channel in
 it, so it lives here and each surface owns only its own rendering.
 
 Dependency direction stays one-way: this module imports ``config.paths``,
-``history`` and ``security``, and nothing from ``kiro_crew.slack`` /
-``kiro_crew.dashboard``.
+``cron_service.identity``, ``history`` and ``security``, and nothing from
+``kiro_crew.slack`` / ``kiro_crew.dashboard``.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kiro_crew.config.paths import data_home
+from kiro_crew.cron_service.identity import is_stateless_cron_run_key
 from kiro_crew.history import transcript_sort_key, transcript_stem
 from kiro_crew.mrkdwn_title import (
     is_slack_session_key,
@@ -137,6 +138,27 @@ def _rank_by_human_activity(jsonl: Path, mtime: float) -> float:
         # its precision, not its place in the list.
         return mtime
     return seconds
+
+
+def _is_finished_cron_run(jsonl: Path, key: str) -> bool:
+    """True when *jsonl* is one fire of a stateless cron job that opened no chat tab.
+
+    Such a job writes a transcript per fire (``cron_<job>_<run>``) and the residue
+    prune keeps each job's newest 20 of them, so ranked by mtime they take every
+    slot of the list from the conversations it exists to show. Session search
+    leaves them out for the same reason (``history_search._searchable``), with the
+    same exception: a ``new_chat_per_run`` run that opened its own tab is tagged
+    ``cron_run="tab"`` and is a conversation. Costs one line, and only for a key
+    of that shape.
+    """
+    if not is_stateless_cron_run_key(key):
+        return False
+    try:
+        with jsonl.open(encoding="utf-8") as fh:
+            head = json.loads(fh.readline().strip() or "null")
+    except (OSError, UnicodeError, ValueError):
+        return True
+    return not (isinstance(head, dict) and head.get("cron_run") == "tab")
 
 
 # ---------------------------------------------------------------------------
@@ -304,16 +326,17 @@ def _collect_recent_sessions(
     the directory, by one open and one short read per file, which is what a
     content-based rank costs and what ``stat`` cannot answer.
 
-    Three things are skipped: an empty file, an unreadable one, and a
-    dismissed row. Skipping keeps going down the rank order rather than ending
-    the scan, so the result still holds *limit* rows whenever enough usable
-    transcripts exist. The first two are corrupt-file cases; a dismissal is an
-    ORDINARY state, so with the *n* highest-ranked rows dismissed, *n*
-    transcripts are read and discarded before the first row is kept. That cost
-    is accepted rather than avoided, because the flag lives on the metadata
-    line and cannot be read from ``stat``, and because the alternative --
-    letting a dismissed row hold its slot -- is the bug this exists to fix. It
-    is bounded by the directory and cheap to bound further:
+    A stateless cron job's per-run transcript never becomes a candidate (see
+    :func:`_is_finished_cron_run`). Three things are skipped: an empty file, an
+    unreadable one, and a dismissed row. Skipping keeps going down the rank
+    order rather than ending the scan, so the result still holds *limit* rows
+    whenever enough usable transcripts exist. The first two are corrupt-file
+    cases; a dismissal is an ORDINARY state, so with the *n* highest-ranked rows
+    dismissed, *n* transcripts are read and discarded before the first row is
+    kept. That cost is accepted rather than avoided, because the flag lives on
+    the metadata line and cannot be read from ``stat``, and because the
+    alternative -- letting a dismissed row hold its slot -- is the bug this
+    exists to fix. It is bounded by the directory and cheap to bound further:
     ``with_messages=False`` reads only line 0, which is where the flag is.
 
     This function performs synchronous filesystem I/O (directory scan plus
@@ -369,6 +392,8 @@ def _collect_recent_sessions(
 
         row_kind = _classify_session_key(key)
         if kinds_set is not None and row_kind not in kinds_set:
+            continue
+        if _is_finished_cron_run(jsonl, key):
             continue
 
         try:
