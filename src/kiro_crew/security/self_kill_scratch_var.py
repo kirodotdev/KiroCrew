@@ -188,3 +188,11 @@ def substitute_scratch_reads(lower: str, raw_text: "str | None") -> "str | None"
     if path is None or not _only_scratch_path_reads(raw_text):
         return None
     return _SCRATCH_READ_RE.sub(lambda _match: path, raw_text)
+
+
+def whole_span(hit: "tuple[int, int] | None", width: int) -> "tuple[int, int] | None":
+    """The verdict on the substituted command, placed on the original: whole or none.
+
+    The substituted text has other offsets, so a refusal reports the whole command.
+    """
+    return None if hit is None else (0, width)

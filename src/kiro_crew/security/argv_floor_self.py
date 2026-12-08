@@ -37,6 +37,7 @@ from .inline_payload import (
     _decoded_b64_literal_sources,
     _has_self_importing_inline_program,
 )
+from .self_kill_scratch_var import substitute_scratch_reads, whole_span
 from .self_kill_windows import _windows_self_kill
 from .shell_normalizer import (
     _PYTHON_INLINE_PROGRAM_FLAGS,
@@ -1084,16 +1085,8 @@ def _self_kill_span(text_lower: str, *, raw_text: "str | None" = None) -> "tuple
     substitution that resolves the name (``kill $(pgrep -f kirocrew)``, a pidfile,
     backticks) -- a ``kill <pid>`` that merely mentions a product path is not one.
     """
-    # ``$KIROCREW_SCRATCH`` read as a variable is the session's own scratch folder, not
-    # the product's name: judge the command with the real path in (see the module). Loaded
-    # only for such a command, so an import that never meets one does not pay for it.
-    if raw_text is not None and "KIROCREW_SCRATCH" in raw_text:
-        from .self_kill_scratch_var import substitute_scratch_reads
-
-        substituted = substitute_scratch_reads(text_lower, raw_text)
-        if substituted is not None:
-            hit = _self_kill_span(substituted.lower(), raw_text=substituted)
-            return None if hit is None else (0, len(text_lower))
+    if (sub := substitute_scratch_reads(text_lower, raw_text)) is not None:
+        return whole_span(_self_kill_span(sub.lower(), raw_text=sub), len(text_lower))
     # Perf short-circuit: both loops below re-run the payload descent.
     # A kill can only target the product if the gate's necessary condition
     # holds, so a miss skips both descents.
