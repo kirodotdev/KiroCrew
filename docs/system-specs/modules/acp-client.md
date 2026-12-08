@@ -4049,6 +4049,13 @@ spec the same way kiro-cli v2 does where the wire allows it:
   or an `excludedTools` entry names a built-in), the engine's bundled agents
   whose own tool list reaches further (`ENGINE_WIDE_AGENTS`:
   `general-task-execution`, `custom-agent-creator`) are denied the same way.
+  The entry can start a sub-agent by the generic tool (`mounts_subagent_tool`)
+  or only by per-agent `subagent/<name>` entries, which kiro-cli v3 lists
+  instead of it and KAS files under `subagent_<name>` (`_lists_per_agent_tool`);
+  a narrowed entry of either shape gets the deny. Without the generic tool, a
+  wide agent whose per-agent tool the file itself mounts
+  (`_mounts_per_agent_tool`) stays reachable, as a name it gives
+  `availableAgents` does.
   The notice names one of them only when the spec's `tools` name it as
   `subagent/<name>`: KAS runs a sub-agent inside
   its parent's permission rules but with its own tool list. A parent that sets `availableAgents`, or mounts
