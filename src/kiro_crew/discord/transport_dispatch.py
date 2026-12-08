@@ -1100,6 +1100,10 @@ class DiscordDispatcher:
                     before=_pick_before,
                 )
         finally:
+            if monitor_completion is None:
+                # The turn's end is activity too: idle is measured from the last
+                # exchange, not from when a long turn started.
+                self._conv.record_turn_end(scope_id, time.time())
             # Identity-checked: a later turn on this key may have published its own.
             if built and self._active_renderers.get(session_key) is built[0]:
                 self._active_renderers.pop(session_key)

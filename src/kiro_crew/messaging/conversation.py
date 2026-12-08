@@ -66,6 +66,8 @@ class _ConvEntry:
     gen: int = 0
     awaiting_compact: bool = False
     last_active: float = 0.0
+    #: When the conversation's last turn ended (:meth:`ConversationState.record_turn_end`).
+    turn_ended: float = 0.0
     bucket: Hashable = None
 
 
@@ -137,9 +139,14 @@ class ConversationState(Generic[K]):
     ) -> bool:
         """Advance the generation on an idle/daily boundary, then record activity."""
         s = self._get(key)
+        # Idle is measured from the last exchange: a turn that ended after the
+        # message that started it is activity too. The daily boundary still reads
+        # the last message, so "the next DM after the reset hour" is unchanged.
         rotate = should_rotate_generation(
-            s.last_active, now, idle_minutes=idle_minutes, daily_reset_hour=daily_reset_hour
-        )
+            max(s.last_active, s.turn_ended) if s.last_active > 0 else 0.0,
+            now,
+            idle_minutes=idle_minutes,
+        ) or should_rotate_generation(s.last_active, now, daily_reset_hour=daily_reset_hour)
         if rotate:
             self._pins.pop(key, None)
             s = self._get(key)
@@ -147,6 +154,16 @@ class ConversationState(Generic[K]):
             s.awaiting_compact = False
         s.last_active = now
         return rotate
+
+    def record_turn_end(self, key: K, now: float) -> None:
+        """Record that *key*'s turn ended at *now*, for the idle measure only.
+
+        :meth:`maybe_rotate` stamps ``last_active`` when a turn STARTS, so without
+        this a turn that outlasts ``idle_minutes`` leaves the conversation looking
+        idle the moment it answers.
+        """
+        s = self._get(key)
+        s.turn_ended = max(s.turn_ended, now)
 
     def current_gen(self, key: K) -> int:
         return self._get(key).gen
