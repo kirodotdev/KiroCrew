@@ -7654,7 +7654,9 @@ the harness picks the shell there (kiro-cli runs PowerShell, Claude Code's Bash
 tool runs bash). When the two readings mask different characters, as in
 `echo "a\" ; calc ; echo \"b"` (one command to bash, three to PowerShell), the
 command gets no segments, so no grant covers it and it asks
-(`split_command_segments`).
+(`split_command_segments`). A command holding a carriage return that does not
+start a CRLF line ending gets no segments either: PowerShell ends a statement
+there, and bash reads it as part of a word.
 
 **Child-fidelity split: identity vs arguments.** A backend-subagent permission
 event whose structured params never reached the tool_call cache is low-fidelity
