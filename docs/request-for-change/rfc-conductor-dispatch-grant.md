@@ -72,7 +72,7 @@ Owners work around this today with file queues and "keeper" workers that wake a 
 - Only a card confirmation in a host-owner-authenticated session makes a grant. A teammate, a tab, a key or a creator chain is never enough.
 - The grant is narrow, time-limited, visible, revocable and audited, and its scope is checked on every use.
 - (Phase 2) A grantee can pass a grant to a child conductor that is never wider than its own.
-- (Phase 3) A remote crew honors a passed grant only if its own owner opted in, only inside that owner's ceiling, once per presentation, and only while the hub keeps renewing it.
+- (Phase 3) A remote crew honors a passed grant only if its own owner opted in, only inside that owner's ceiling, once per generation, and only while the hub keeps renewing it.
 - With no grant in force, every decision is the one main makes today.
 - Generic: nothing assumes a particular number of crews, hosts or conductors.
 
@@ -234,7 +234,7 @@ So a passed grant cannot be a credential the peer verifies against the hub, and 
 When a grantee whose `child_ceiling.local` is non-empty creates a remote lane conductor with `session_create(crew=, work_item=, grant={…})`:
 
 1. The hub mints the child grant by §5 and draws its budget. The child's remote half is `local` (a subset of `dispatch`: start local sessions with `work_dispatch` or `session_create` without `crew=`; and `patrol`: arm its own patrol with `monitor_start`) plus `max_sessions` and `expires_at`. There is no `crew` right: a remote lane never gets `crew=` to a third machine.
-2. The hub adds `grant` to the create's `work_item`: `{grant_id, generation, nonce, hub_boot, peer_boot, item_id, local, max_sessions, expires_at}`. `nonce` is fresh random per presentation. `hub_boot` is the hub's boot id. `peer_boot` is the peer's boot id, read from the peer's status reply (a new field on `GET /api/status`).
+2. The hub adds `grant` to the create's `work_item`: `{grant_id, generation, nonce, challenge, `hub_boot`, `peer_boot`, `item_id`, `local`, `max_sessions`, `expires_at`}`. `nonce` is fresh random per presentation. `challenge` is the peer's latest renewal challenge (§6.4), read from the peer's status reply with `peer_boot`. `hub_boot` is the hub's boot id. `peer_boot` is the peer's boot id, read from the peer's status reply (a new field on `GET /api/status`, beside a fresh `challenge`).
 3. The hub keeps the parent's right to manage the lane (§5, "two rights"). That half needs nothing from the peer.
 
 #### 6.3 What the remote crew verifies
@@ -244,9 +244,10 @@ The peer accepts `grant` only when all of these hold, and otherwise creates the 
 1. The peer's `work_ledger.remote_dispatch` switch is on (`_preview_on`, `remote_work_item.py`).
 2. The peer owner has opted in: a new peer setting `work_ledger.hub_grants`, default off, read on every request. It holds the peer owner's ceiling: which `local` rights are allowed, a `max_sessions` ceiling, a `max_ttl`, and a `lease` (default 10 min, at most 30 min). Being a config value, only the owner can write it (agents cannot write `config.json`).
 3. The request passed the owner gate (`remote_work_item.py`), as every work-item create already must.
-4. **Single use.** `peer_boot` equals the peer's current boot id, so a grant made before a peer restart is refused `grant_stale_boot`. `(grant_id, generation, nonce)` has not been seen before: the peer keeps an in-memory set of consumed presentations and of revoked `(grant_id, generation)` pairs until their `expires_at`, and a repeat is refused `grant_replayed`, whether it arrives as a retry, a stranded-copy rebind or a second item. `item_id` equals the item being bound, so a presentation cannot be moved to another item.
-5. Every field is within the ceiling; `expires_at` is capped at `now + max_ttl`.
-6. The create is born bound: the grant attaches to the new slot, its instance token and its mailbox item in the same bind (`bind_work_item`, `remote_work_item.py`), and the presentation is consumed in that bind. A create that fails after the check consumes the nonce anyway; the hub sends a fresh presentation, which the duplicate rules above still bound.
+4. **Single use, one bind per generation.** `peer_boot` equals the peer's current boot id, so a grant made before a peer restart is refused `grant_stale_boot`. `(grant_id, generation, nonce)` has not been seen before: the peer keeps an in-memory set of consumed presentations, of bound generations and of revoked `(grant_id, generation)` pairs until their `expires_at`, and a repeat presentation is refused `grant_replayed`, whether it arrives as a retry, a stranded-copy rebind or a second item. `item_id` equals the item being bound, so a presentation cannot be moved to another item. `challenge` passes the freshness check of §6.4; a stale one is refused `grant_challenge_stale`.
+5. **The generation is not yet bound.** Once a presentation of `(grant_id, generation)` has bound a slot on this peer boot, every later presentation of that generation is refused `grant_generation_bound`, even with a fresh nonce, even when the bound slot, its instance or its item copy is gone. A replayed presentation of the bind that succeeded (same nonce, same item, same live slot instance) returns the original result and arms nothing new. A revoked generation stays refused for its life. So a lost success reply never lets a second slot arm: a hub that cannot tell whether its create bound revokes that generation and mints a new one (§6.4, "Revoke") before it presents again.
+6. Every field is within the ceiling; `expires_at` is capped at `now + max_ttl`.
+7. The create is born bound: the grant attaches to the new slot, its instance token and its mailbox item in the same bind (`bind_work_item`, `remote_work_item.py`), and the presentation is consumed and the generation marked bound in that bind, under one lock, so two concurrent presentations of one generation bind at most one slot. A create that fails after the check consumes the nonce anyway. If it failed before the bind, the generation is still unbound and the hub may send a fresh presentation of it; if the hub cannot tell, it mints a new generation (rule 5).
 
 A peer older than this change refuses `grant` as an unknown `work_item` field, as it does `trust`; the hub sends the create once more without it, and the lane runs as today.
 
@@ -255,10 +256,10 @@ A peer older than this change refuses `grant` as an unknown `work_item` field, a
 A passed grant is a **lease**. The peer admits a use of it only while all of these hold, checked at each use:
 
 - `now ≤ expires_at` (peer clock, capped by `max_ttl`);
-- `now − last_renewed ≤ lease`;
+- `mono_now ≤ lease_deadline` (peer monotonic clock, below);
 - `generation` is not revoked, and `hub_boot` equals the latest hub boot id the peer has seen for that link.
 
-**Renewal.** Each hub pull of the lane's item (the existing reconcile, `remote_ingest.py`, which already reconciles `trust_active`) carries `{hub_boot, live: [(grant_id, generation), …]}` for grants still live on the hub. The peer renews each listed grant and drops any of that hub's grants not listed. The peer's reply carries `grants_active` for the item, so the hub sees what the peer still honors.
+**Renewal.** The deadline comes from the peer's own clock, so a late delivery cannot move it. The peer issues renewal challenges: each status reply and each pull reply carries a fresh random `challenge`, which the peer records with its monotonic issue time `issued`. The peer keeps only its latest challenge per hub link, plus the one before it, so a pull in flight is not lost. Each hub pull of the lane's item (the existing reconcile, `remote_ingest.py`, which already reconciles `trust_active`) carries `{hub_boot, challenge, live: [(grant_id, generation), …]}` for grants still live on the hub, echoing the newest challenge the hub holds. The peer renews each listed grant only when the echoed challenge is one it still keeps and `mono_now ≤ issued + lease`; it then sets `lease_deadline = max(lease_deadline, issued + lease)`, so the new deadline is measured from when the peer issued the challenge, never from when the pull arrived. A pull with an unknown or older challenge renews nothing, and the peer still drops any of that hub's grants not listed. The initial bind (§6.3) uses the same rule: the create echoes a challenge from the status reply, and the first `lease_deadline` is that challenge's `issued + lease`. A grant past its `lease_deadline` has lapsed for good: a later renewal does not revive it, and the hub must revoke that generation and mint a new one. The peer's reply carries `grants_active` for the item, so the hub sees what the peer still honors.
 
 **Either side restarting drops the grant.**
 
@@ -267,9 +268,9 @@ A passed grant is a **lease**. The peer admits a use of it only while all of the
 
 **Revoke.** On revoke, on expiry or revoke of an ancestor, and on the item's close, the hub pushes `PATCH …/work-item` with `grant: false` (the route that already takes `trust: false`, `api_chat_slot_work_item_patch`, `remote_work_item.py`). Like `trust`, the PATCH takes only `false`; a grant is armed at create and never later. The peer raises the revoked `(grant_id, generation)` into its revoked set. If the push does not land, the next renewal omits the grant, and the lease lapses at the latest one `lease` window later.
 
-**Bounded lag.** A revoked or orphaned grant stops admitting new uses on the peer within `lease` of the revoke (default 10 min, at most 30 min) even if the hub never reaches the peer again. Both owners see that window: the hub card and grant list show "stops on the peer within `lease` of revoke", and the peer's received-grants list shows the same.
+**Bounded lag, a hard bound.** A revoked or orphaned grant stops admitting new uses on the peer at most `lease` seconds after the revoke: 600 s by default, 1,800 s at most. This holds even if the revoke push is lost, a renewal is delayed, and the hub never reaches the peer again. Why: after revoke the hub lists the grant in no pull. Every pull that does list it left the hub before the revoke, and it echoes a challenge the peer issued before the hub received it, so before the revoke. That pull sets `lease_deadline` to at most `issued + lease`, which is earlier than revoke + `lease`, however late it arrives. The peer enforces the bound with its monotonic clock (`time.monotonic`), so wall-clock steps and hub-to-peer clock skew do not move it; challenges and deadlines live in memory and die with `peer_boot`. Both owners see that window: the hub card and grant list show "stops on the peer within `lease` of revoke", and the peer's received-grants list shows the same.
 
-**Budget after a hub restart.** A restarted hub does not reuse the old tree's budget for a peer while the peer still reports `grants_active` for it: those sessions count as drawn until the peer reports zero or the lease window has passed since the restart.
+**Budget after a revoke or a hub restart.** The hub does not reuse a revoked grant's sessions, or after a restart the old tree's budget, for a peer until `lease` seconds have passed since the revoke or the restart, or the peer reports zero `grants_active` for them on a pull it answered after that moment. By the hard bound above, no admission under the old grant overlaps the reuse.
 
 **Admissions versus a patrol already armed.** Lapse, revoke and restart block new admissions at once on the peer. A patrol armed under the grant checks the lease at each tick and is stopped at the first tick after lapse; a turn already running finishes, and its tool calls stay under the peer's normal approval policy.
 
@@ -288,7 +289,7 @@ Peer arm 7 (a bound worker cannot use `crew=`) is unchanged. So "one level deep 
 
 #### 6.6 Audit on the peer
 
-The peer writes one SEL record, with the grant fields of §4 plus `hub_boot` and the hub link's label (open question 5), for each accept, refusal (with its code: `grant_refused`, `grant_stale_boot`, `grant_replayed`, ceiling), use, renewal, lapse, revoke and drop on hub restart. A use whose audit record cannot be written is refused, as on the hub. The peer owner sees this log in the received-grants list.
+The peer writes one SEL record, with the grant fields of §4 plus `hub_boot` and the hub link's label (open question 5), for each accept, refusal (with its code: `grant_refused`, `grant_stale_boot`, `grant_replayed`, `grant_generation_bound`, `grant_challenge_stale`, ceiling), use, renewal, lapse, revoke and drop on hub restart. A use whose audit record cannot be written is refused, as on the hub. The peer owner sees this log in the received-grants list.
 
 **Tests for Phase 3.**
 
@@ -297,6 +298,10 @@ The peer writes one SEL record, with the grant fields of §4 plus `hub_boot` and
 - A presentation made before a peer restart is refused `grant_stale_boot`.
 - After a hub restart, the first call from the new boot drops every grant of the old boot; with no call, they lapse within `lease`.
 - A revoked `(grant_id, generation)` presented again is refused; a lost revoke push still ends the grant within `lease`.
+- After a presentation of a generation binds, a fresh presentation of that generation (new nonce) is refused `grant_generation_bound`, also after the bound slot is gone and its item copy is freed as stranded; the same presentation replayed returns the first result and arms nothing. Two concurrent presentations of one generation bind at most one slot. A new generation from the hub binds.
+- A renewal sent before revoke and delivered after it, with the revoke push lost: the grant still admits nothing once `lease` seconds have passed since the revoke, and the hub's reuse of its budget does not overlap any admission.
+- A renewal or a create echoing a challenge older than `lease`, or one the peer no longer keeps, renews nothing or is refused `grant_challenge_stale`; a grant past its `lease_deadline` is not revived by a later renewal.
+- A step of the peer's wall clock does not move `lease_deadline`.
 - A patrol armed under a grant stops at the first tick after lapse.
 - A peer with `work_ledger.hub_grants` off creates the lane without the grant and replies `grant_refused`; the lane runs exactly as today.
 - A peer accepts a grant only within its ceiling, and caps `expires_at` at `max_ttl`.
@@ -344,7 +349,7 @@ Exit criteria: the tests listed under §5, plus:
 
 ### Phase 3: remote pass-through
 
-`grant` in `WORK_ITEM_KEYS`, the peer boot id on `GET /api/status`, the peer setting `work_ledger.hub_grants` with its lease, single-use presentation, renewal on pull, `grant: false` on the PATCH, the peer audit and received-grants list.
+`grant` in `WORK_ITEM_KEYS`, the peer boot id on `GET /api/status`, the peer setting `work_ledger.hub_grants` with its lease, single-use presentation, one bind per generation, challenge-based renewal on pull, `grant: false` on the PATCH, the peer audit and received-grants list.
 
 Exit criteria: the tests listed under §6.6.
 
@@ -373,8 +378,8 @@ The base rule is "a `crew=` call is the owner's own act, on a turn the owner sen
 | **Widening through sub-grants.** | The child is the intersection of the parent's `child_ceiling`, the parent's own scope and the request, under the store lock; the budget is shared; a snapshot cannot delegate; revoke cascades. Every right a descendant can hold was on the root card. |
 | **A non-owner `user` claim.** | Arm 6 still refuses; a grant never admits it. |
 | **A compromised hub.** | It already holds the peer owner's link and can do anything over the owner-only proxy; a grant adds nothing there. What a grant adds on the peer, agent-origin turns acting alone, is bounded by the peer owner's opt-in and ceiling, one slot, single use, a lease, and the peer's own approval policy and deny rules. |
-| **Replay of a passed grant.** A retry, a stranded-copy rebind or a copied body. | Single-use `(grant_id, generation, nonce)`, bound to one item and the peer's boot; consumed and revoked sets in memory. |
-| **A stale grant on a peer after revoke or hub restart.** | Revoke is pushed, and renewal is checked at every use: an unrenewed grant stops within `lease` (at most 30 min). A new hub boot drops the old boot's grants. |
+| **Replay of a passed grant.** A retry, a stranded-copy rebind or a copied body. | Single-use `(grant_id, generation, nonce)`, one bind per `(grant_id, generation)` per peer boot, bound to one item and the peer's boot; consumed, bound and revoked sets in memory. |
+| **A stale grant on a peer after revoke or hub restart.** | Revoke is pushed, and the lease deadline is checked at every use: it is set from a peer-issued challenge, so no late renewal moves it, and the grant stops within `lease` seconds of revoke (at most 1,800 s). A new hub boot drops the old boot's grants. |
 | **Consent fatigue.** A conductor proposes cards until the owner confirms one. | Cards need an owner-sent turn; one pending card per grantee; a refused card cannot be proposed again for that grantee for 10 minutes; the card states the scope plainly and lets the owner narrow it. |
 
 ### Blast radius
