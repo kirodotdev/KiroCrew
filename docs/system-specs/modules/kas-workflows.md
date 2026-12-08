@@ -191,7 +191,14 @@ Every run has a visible parent, the chat it belongs to:
   `turn_start`, or with a synthetic `end_turn` when neither a `turn_start` nor a
   permission request arrives within 20 s. `observe_from_turn` refuses a token that
   is spent, foreign or expired, and a chat whose claimed session is not the one KAS
-  woke or was started afresh for this turn. A first claim of a session whose process
+  woke or was started afresh for this turn. The observe turn inherits the origin
+  the router kept for its run (step 8 of "A step's request"): the token carries it
+  (`prepare_observe`'s `from_channel`, `observe_from_channel`, read before the token
+  is spent), and for a run channel content started the turn is narrowed as a
+  channel steer narrows a turn (`_turn_channel_narrowed`), so neither its own calls
+  nor the steps of a run its model starts take the `gateway --approval yolo` grant.
+  A run a dashboard turn or the launch route started leaves the turn as it was. A
+  first claim of a session whose process
   drives a run under it (`KasWorkflowRouter.drives_a_run_under`) is not started
   afresh: the launch route starts a run on a chat's session without its first claim, so
   the observe turn reads that session, and as a turn that sends no prompt it leaves
@@ -280,7 +287,9 @@ The router answers a claimed step request in this order:
    (`router_gate._note_first_sight`). A run the launch route started is the
    dashboard's; a run with no record (one read first from Kiro Agent: a reattach,
    boot recovery, a list) and one first seen while no turn runs count as channel
-   content's, so its steps keep asking under that grant. An auto-approval
+   content's, so its steps keep asking under that grant. The turn that reads a
+   run's end inherits the run's origin ("Observe", above), so a run its model
+   starts there is recorded as the ended run was. An auto-approval
    selects the request's allow-once option only, passes the name-grant check every
    auto-approve tier runs, and is written to the security event log first; a write
    that fails holds the request instead.

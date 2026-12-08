@@ -4725,6 +4725,8 @@ and so does a Kiro Workflows step of a run such a turn started, for the run's wh
 life, and of a run the gateway holds no record of starting, such as one recovered after
 a restart (`chat_turn/kas_step_mode._kas_step_mode_reader`, the router's record of each
 run's origin, [kas-workflows.md](kas-workflows.md)),
+and so does the turn that reads the end of a run channel content started, which
+inherits the run's origin, with the steps of a run its model starts,
 and so do dashboard channel agents.
 Those keep asking exactly as without the flag. Other channels already auto-approve
 under the flag itself. That policy, and picking another mode in the dashboard,

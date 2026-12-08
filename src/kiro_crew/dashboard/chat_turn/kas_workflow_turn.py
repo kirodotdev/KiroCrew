@@ -69,6 +69,9 @@ async def _turn_kas_workflows(
         state.push_slots_update()
         return _Flow.END
     if turn._kas_observe:
+        # The turn that reads a run's end inherits the run's origin; read before
+        # the token is spent.
+        _run_from_channel = get_kas_workflow_router().observe_from_channel(message)
         _observe_refusal = observe_kas_workflow_from_turn(
             slot.key, message, client, is_new=is_new and not observes_run_parent
         )
@@ -76,6 +79,11 @@ async def _turn_kas_workflows(
             slot.append("assistant", _observe_refusal, "msg msg-a")
             state.push_slots_update()
             return _Flow.END
+        if _run_from_channel:
+            # Narrowed as a channel steer narrows the turn it reaches
+            # (``chat_delivery``): the turn's own calls and a run its model starts
+            # keep the ``--approval yolo`` grant away, as the run's steps do.
+            slot._turn_channel_narrowed = True
     # An ordinary turn on a chat whose workflow run lost its Kiro Agent process
     # (a restart) re-attaches the run in the background; a no-op otherwise.
     # With the switch off an interrupted run stays parked, as the routes refuse

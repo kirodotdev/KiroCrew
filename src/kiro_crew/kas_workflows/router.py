@@ -286,8 +286,8 @@ class KasWorkflowRouter:
         self._inspecting: set[str] = set()
         self._inspected: set[str] = set()
         #: Observe turns issued and not yet taken:
-        #: ``{token: (slot_key, createdAt, parentSessionId)}``.
-        self._observes: dict[str, tuple[str, float, str]] = {}
+        #: ``{token: (slot_key, createdAt, parentSessionId, runFromChannel)}``.
+        self._observes: dict[str, tuple[str, float, str, bool]] = {}
         #: Runs whose end already scheduled an observe turn (insertion-ordered).
         self._observed_runs: dict[str, None] = {}
         self._turn_starter: TurnStarter | None = None
@@ -1355,17 +1355,28 @@ class KasWorkflowRouter:
         for token in [t for t, held in self._observes.items() if held[1] < cutoff]:
             self._observes.pop(token, None)
 
-    def prepare_observe(self, slot_key: str, name: str, status: str, parent_session_id: str) -> str:
+    def prepare_observe(
+        self,
+        slot_key: str,
+        name: str,
+        status: str,
+        parent_session_id: str,
+        *,
+        from_channel: bool = True,
+    ) -> str:
         """A single-use observe message for *slot_key*'s next turn.
 
         *parent_session_id* is the session KAS wakes; the turn reads it only if
         the chat's claimed session is still that one (:func:`observe_from_turn`).
+        *from_channel* is whether channel content started the run the turn reads
+        (its kept origin, :func:`router_gate._from_channel`), which the turn
+        inherits (:meth:`observe_from_channel`).
         """
         self._expire_observes()
         while len(self._observes) >= MAX_PENDING_OBSERVES:
             self._observes.pop(next(iter(self._observes)))
         token = secrets.token_hex(16)
-        self._observes[token] = (slot_key, self._clock(), parent_session_id)
+        self._observes[token] = (slot_key, self._clock(), parent_session_id, from_channel)
         # The row the chat shows for this turn. Characters the chat would expand
         # (``$skill``, ``@prompt``) or that end the code span are dropped.
         label = re.sub(r"[`$@\n\r]", "", _redact(name)).strip()[:200] or "workflow"
@@ -1377,6 +1388,17 @@ class KasWorkflowRouter:
         """The token of an observe message, or None for any other message."""
         match = _OBSERVE_RE.fullmatch(message or "")
         return match.group(1) if match else None
+
+    def observe_from_channel(self, message: str) -> bool:
+        """Whether channel content started the run whose end observe *message* reads.
+
+        Read by the observe turn before it spends the token (:func:`observe_from_turn`):
+        the turn inherits the run's origin, so a channel-started run's end, and a
+        run its model starts, keep the ``--approval yolo`` grant away as the run's
+        own steps do. True for a message this router holds no observe for.
+        """
+        held = self._observes.get(self.observe_token(message) or "")
+        return held is None or held[3] is not False
 
     def take_observe(self, slot_key: str, token: str) -> str | None:
         """Consume *token* and return the session it watches, only for *slot_key*."""
@@ -1469,7 +1491,9 @@ class KasWorkflowRouter:
             return False
         row = self.mirror.row(workflow_id) or {}
         name = wire.as_str(final.get("workflowName")) or str(row.get("name") or workflow_id)
-        message = self.prepare_observe(slot_key, name, verb, parent)
+        message = self.prepare_observe(
+            slot_key, name, verb, parent, from_channel=_r_gate._from_channel(self, workflow_id)
+        )
         token = self.observe_token(message)
         try:
             asyncio.get_running_loop().call_soon(
