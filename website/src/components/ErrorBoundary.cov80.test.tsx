@@ -147,6 +147,21 @@ describe('ErrorBoundary', () => {
     expect(screen.getByText('zzq-recovered')).toBeInTheDocument()
   })
 
+  it('the route fallback offers Reload page, which a failed lazy chunk needs', () => {
+    // A rejected lazy import stays rejected in this page, so Try Again shows the
+    // same error; only a new page fetches the chunk again.
+    render(<ErrorBoundary><Boom shouldThrow /></ErrorBoundary>)
+    const reload = vi.fn()
+    const original = window.location
+    Object.defineProperty(window, 'location', { value: { ...original, reload }, writable: true, configurable: true })
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Reload page' }))
+      expect(reload).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(window, 'location', { value: original, writable: true, configurable: true })
+    }
+  })
+
   it('falls back to the error name when the message is empty', () => {
     function Nameless() {
       const e = new Error('')
@@ -165,6 +180,8 @@ describe('ErrorBoundary', () => {
       <ErrorBoundary retryOnly><Boom shouldThrow /></ErrorBoundary>,
     )
     expect(screen.queryByRole('button', { name: 'Ask the agent' })).not.toBeInTheDocument()
+    // A reload would discard the draft as well.
+    expect(screen.queryByRole('button', { name: 'Reload page' })).not.toBeInTheDocument()
     rerender(<ErrorBoundary retryOnly><Boom shouldThrow={false} /></ErrorBoundary>)
     fireEvent.click(screen.getByRole('button', { name: 'Try Again' }))
     expect(screen.getByText('zzq-recovered')).toBeInTheDocument()

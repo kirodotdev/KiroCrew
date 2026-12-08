@@ -150,6 +150,14 @@ export default class ErrorBoundary extends Component<Props, State> {
           )}
           <button className="px-4 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer bg-transparent text-muted border border-border hover:text-text hover:border-text-strong transition-colors"
             onClick={() => this.setState({ error: null })}>{i18nT('components.errorBoundary.try_again')}</button>
+          {/* A lazy chunk that failed stays failed in this page's module map, so
+              Try Again renders the same error; a new page fetches it again.
+              Suppressed under retryOnly, which keeps a surrounding editor's
+              unsaved state. */}
+          {!this.props.retryOnly && (
+            <button className="px-4 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer bg-transparent text-muted border border-border hover:text-text hover:border-text-strong transition-colors"
+              onClick={() => window.location.reload()}>{i18nT('components.errorBoundary.reload_page')}</button>
+          )}
         </div>
       </div>
     )
