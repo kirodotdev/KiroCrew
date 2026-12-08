@@ -85,6 +85,13 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
   `--filter foo/*` and `--filter=foo/*` do not name a folder. Explicit relative
   roots and folder placeholders still win. Values with whitespace, positional
   arguments, other flags' values and all env values keep the usual path rule.
+  One shell script is read as the launch it runs: `sh` or `dash` with exactly
+  `-c` and a script that is `exec` and one path starting `/`, `~/`, `$HOME/` or
+  `${HOME}/`, either the whole rest in double quotes (no `~/`, no space inside the
+  quotes) or unquoted and followed by plain words, using only letters, digits,
+  spaces and `. _ / + - =`, with no `HOME`, `ENV` or `BASH_ENV` in the server's env.
+  Each word keeps the path rule. Any other script, and `bash` or `zsh` (which can
+  read startup files), keep the usual rule.
   An answer of
   `uses_cwd`, or a roots request, still keeps it per chat, and one that names the
   folder is asked as before. So the question is asked only where Kiro Crew's own
@@ -553,7 +560,12 @@ review dialog or folder question for such a server.
   (`auto_share.refresh_agent_specs`), since nothing else rebuilds them from such an
   edit on every platform. When the declared stdio launches change (a server added, removed, or
   its command, args or env edited by hand), it re-runs the pass and applies it
-  through `_apply_mcp_stub`. It forces a broker restart (`launch_approved=True`,
+  through `_apply_mcp_stub`. A new value of a per-launch env nonce
+  (`agent_spec_format.volatile_env_keys()`) is not such an edit: the launch
+  digest the watch compares (`folder_use._launch_digest`) leaves that value out,
+  as the MCP source-file digest does, so a launcher that re-stamps it into the
+  agent specs on every launch changes no launch. The key itself and every other
+  env value still count. It forces a broker restart (`launch_approved=True`,
   which also resets open chats so they pick the change up) only when the pass
   changed the shared set or the launch of a server the broker routes moved
   (`auto_share.changed_launch_names`); an edit to a per-chat server, or sharing

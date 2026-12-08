@@ -1108,7 +1108,8 @@ hand remains their own action on their own machine — the same disclosed bounda
 the owner path has always had.
 
 Two supporting invariants keep every interleaving honest. Every durable provenance
-mutation reports whether the sidecar agrees, and the client changes its mirrored
+mutation reports whether the sidecar agrees (a sidecar that is there but cannot be
+read fails the mutation, never merged as empty), and the client changes its mirrored
 session flag only after that result succeeds — with one deliberate asymmetry: when
 a user has replaced Crew's seed, authorship (the half `_permission_surface_governed`
 reads) drops the moment the bytes are observed foreign, whether or not the durable

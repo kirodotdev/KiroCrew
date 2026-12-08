@@ -757,7 +757,10 @@ fenced ` ```json ` block, and JSON wrapped in prose. Prose recovery delegates to
 the shared `llm_helpers._extract_json_of_type` scanner (stdlib `raw_decode` over
 successive `{` / `[` offsets), so a stray brace or bracket in the prose does not
 corrupt recovery, and a prose-wrapped array still yields the outer array, not an
-inner object. `coerce_and_validate` derives a prefer predicate from the schema's
+inner object. When the text up to the first later fence is not JSON, a fenced
+reply whose fence body opens with one JSON value followed only by the closing
+fence parses to that value, so a string field holding its own code block is not
+cut. `coerce_and_validate` derives a prefer predicate from the schema's
 container `type`, so an object schema selects the object even when stray prose
 parses as an array first (and vice versa); two *different* candidates of the
 preferred shape refuse the guess and count as a parse failure, feeding the retry
@@ -1579,7 +1582,9 @@ Host-driven runs carry `driver`, `source_format`, `task_id`, `capabilities`, and
 saved-definition provenance in every compact and full snapshot. `paused` is an
 active, durable workflow status. A restored paused host run, or a host run
 demoted to failed after interruption, rebuilds its event stream at the next
-sequence number and reopens the same identity when TaskRunner resumes it. Reopening a
+sequence number and reopens the same identity when TaskRunner resumes it. One that
+ends without resuming (a plan cancelled while it waits for approval) rebuilds it the
+same way for its terminal event. Reopening a
 terminal host run first removes its trailing terminal event, so the retried attempt
 still has one terminal event at the end of a contiguous journal. Host drivers keep
 their own completion/reporting path by setting `completion_injection=false`.
@@ -1686,8 +1691,10 @@ never spawns `kiro-cli` in tests. Two production adapters:
   naming the stop, so that step resolves to `None` with its stop on the
   `agent_finished` error and the run is not marked interrupted; `end_turn` and an
   absent reason keep their text. Every executor path (cold, pooled worker, unpooled
-  overflow) writes the turn's usage row before either raise, so a cut-off turn's
-  spend is still recorded. Otherwise the output passes
+  overflow) writes the turn's usage row (`step_usage_row`) before either raise, and
+  when the turn itself raises an `Exception` (a prompt the backend never finished, the
+  pool's per-task bound), so a cut-off turn's spend is still recorded; a run cancel
+  writes none. Otherwise the output passes
   through `redact_credentials` and `redact_exfiltration_urls` before it can reach a
   run record, history, or parent chat. A per-turn usage row is persisted with
   `surface="workflow"` on a best-effort basis, with deliberately **narrow** guards:
@@ -2021,7 +2028,10 @@ truncated, gives both sizes and names the `result` field of
 `workflow_result('<run_id>')` as the complete value. A cut JSON document is not JSON,
 so a preview is never labelled `json`. A result `json.dumps` cannot serialize is shown
 as its `str()` form, in a `text` block too. The message also lists the files the
-result names under `Artifacts`: an absolute POSIX path with a file extension, and on a
+result names under `Artifacts`: an absolute POSIX path with a file extension (one
+right after `~`, `}` or `)`, such as `~/r.md`, `${HOME}/r.md` or `$(pwd)/r.md`, is
+relative to a home or a variable and is not listed as the root path `/r.md`, nor from
+a later folder on, so `~/C++/n/r.md` is not `/n/r.md`), and on a
 Windows gateway also a drive-letter path (`C:\dir\file.ext` or `C:/dir/file.ext`)
 whose folder names may hold a space between words, parentheses, `~` or a dot
 (`v1.2.3`, `Node.js Projects`), though not end in one. The path takes as many
@@ -2077,7 +2087,9 @@ under `redaction_switch.always_scan()`, whatever the owner's redaction setting: 
 started from the chat turn streams inside its seam, and a teammate reads the
 transcript. A tool's output is not kept.
 Every attempt the stream carries stays, in order (a `schema=` re-ask, a transient
-retry, a dependency re-run). Memory only, in one table keyed by (run id, call id): a
+retry, a dependency re-run), and the first reply or reasoning chunk after an attempt
+ends (`close()`) opens an entry of its own, so a re-ask's reply never reads as the
+end of the rejected one. Memory only, in one table keyed by (run id, call id): a
 transcript joins at its first entry, so a call still queued for a slot holds no room;
 the table keeps `MAX_STEPS` (100) across all runs, each to its latest
 `MAX_CHARS` (50,000, a sub-agent's `STREAMING_TEXT_MAX_CHARS`; each entry counts one
@@ -2153,7 +2165,9 @@ runtime value is never guessed at: `if` / `for` / `while` / `try` (and `try` wit
 conditional expression, a comprehension, `ctx.parallel` over anything but a literal
 list or tuple, `ctx.pipeline`, `ctx.workflow`, a `ctx.phase` whose title is not a
 literal (the title is read positionally or as `title=`, as the runner accepts both), and
-a call into a helper the script defines each contribute exactly one `unknown` node
+a call into a helper the script defines (inside `workflow(ctx)`, or at module level
+and either handed the context or reading the injected global `ctx`, directly or
+through another such helper) each contribute exactly one `unknown` node
 naming the construct, and every node found inside such a region is `certain: false`.
 `MAX_PLAN_PHASES` / `MAX_PLAN_NODES` bound the output and set `truncated`.
 

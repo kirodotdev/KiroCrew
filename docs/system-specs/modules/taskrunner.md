@@ -911,8 +911,8 @@ loop): a traversal, a missing file or a UNC/laundered link answers
 `400 invalid_spec_path`, and a sensitive credential path answers `403 access_denied`.
 
 Starting is refused while Task Runner is turned off (`taskrunner.enabled`,
-Settings > Display > View): `POST /api/taskrunner` answers 409 `app_disabled`
-("Task Runner is turned off. Turn it on in Settings > Display > View to start
+Settings > Display > Sidebar): `POST /api/taskrunner` answers 409 `app_disabled`
+("Task Runner is turned off. Turn it on in Settings > Display > Sidebar to start
 tasks.") before any inline spec is written. The code is still `app_disabled`, the
 answer these starts gave while Task Runner was the built-in app `projects`, whose
 record's off state the boot cleanup carried into the setting
@@ -1032,8 +1032,9 @@ never runs for it, and this covers the review-rejected retry too: the step retur
 and its choices) plus "Edit this step with your answer, then Resume.", which the Task
 Runner page shows on the step; a `running` run turns `paused` with the question in
 `run.error` (`kirocrew run` prints it and exits 1); and a `Task N needs input` notice
-names the question. No failure notice or lesson follows, and the
-workflow service is told the step failed, as for a denied approval. `_try_replan` plans
+names the question. No failure notice or lesson follows, and, as for a denied approval,
+the workflow run gets no finish for the step: Resume runs it again under the same agent
+id, so it reads as a step a pause cut (`workflows.md`). `_try_replan` plans
 nothing for a `paused` run (a denied approval's pause included), so the steps after it
 never start, and a sibling still queued behind `taskrunner.max_parallel_steps`, or still
 waiting for its runner-lane slot, does not start once the run has left `running`
@@ -1129,7 +1130,7 @@ Notifications with a run are prefixed with `[run.name]`, falling back to the spe
 | Task error | Error: Task error | Exception message |
 | Stall warning | Warning: Task may be stalled | Minutes since last activity |
 | Session reset | Watchdog: cancelling stalled task | Minutes + resetting |
-| Process died | Error: Task N: process died | Recovery count |
+| Process died | Error: Task N: process died | Recovery count; for the death that fails the step, the give-up reason |
 | Resumed after a restart | Resumed after a gateway restart | The run continues from its checkpoint |
 | Lesson learned | Lesson learned | Rule text |
 | Replan started | Re-planning (attempt N/2) | Failed step title + error |
@@ -1209,6 +1210,7 @@ A task rooted in an existing git repository runs on an isolated branch via
 `git_coord.py`; a non-git folder runs in place without initializing a repository:
 
 - **Existing repo**: `git worktree add` creates an isolated working directory; the user's checkout stays untouched.
+- **Long paths on Windows**: the run's git runner (`git_coord._git`: worktree add and remove, a step's add, commit and reset) passes `-c core.longpaths=true`, so a worktree holding a tracked path past 260 characters is added, committed in and removed whatever the user's git config says.
 - **Non-git folder**: `git_enabled` becomes false; no repository, branch, commit, revert, or git-diff review is created.
 - **Per-step commits (git runs)**: `git add -A && git commit` after each passed step.
 - **Revert on failure (git runs)**: `git reset --hard HEAD~1` when review fails, before retry.
@@ -1463,7 +1465,7 @@ Only fires when there is truly ZERO activity for the stall period.
   - Returns `{"steps": [...]}` (or `{"tasks": [...]}`) or a bare JSON array of steps
 - Self-review: `taskrunner:{task_id}:review` (separate session, reset in finally) (owned by `task_executor.py`)
 - Context compaction between steps routes through `SessionManager.compact_if_needed(key)`, preserving the gateway's deduplication, cooldown, turn-semaphore exclusion, and skills reinjection. A `"busy"` decline is retried later with no direct `provider.compact()` fallback. Its shared post-check uses the attempt's immediate effect verdict (`_POST_COMPACT_RESET_PCT`) and awaits a reset before the next step cold-starts; deferred readings only damp later growth, while the mid-stream overflow guard covers the interim.
-- The mid-stream overflow handler compacts in place and resets the session if that does not complete. On a backend `messaging.commands.compact_unsupported_backend(client)` names, it skips the `/compact` call and its wait and resets the session straight away, since the wait could only time out.
+- The mid-stream overflow handler compacts in place and resets the session if that does not complete. On a backend `messaging.commands.compact_unsupported_backend(client)` names, it skips the `/compact` call and its wait and resets the session straight away, since the wait could only time out. The `/compact` prompt turn is bounded by `messaging.commands.start_compaction` (`COMPACT_PROMPT_TIMEOUT_SECS`), as on the chat channels; a turn that outlives it resets the session like a failed compaction.
 
 Every step gets `is_new=True` on its first message, which triggers full `ContextBuilder` injection: user preferences, active projects, recent history, semantic memory, lessons, episodic memory queried by the step prompt, and triggered skills. The budget matches a normal chat session.
 
@@ -1515,7 +1517,8 @@ task entry carries its `resume_hint` (see Step Prompt Context) and its declared
 `status_file` (see Declared step status), restored on load so they survive a
 gateway restart; the `/api/taskrunner` status payload does not expose them. Each
 task entry also carries its `verification` verdict (see Test verification), which
-the status payload does return. There is
+the status payload does return, and its `created_at`, `started_at` and
+`finished_at` step times (a row written before them loads as never stamped). There is
 no private sidecar, hidden directory or separate public projection. Incognito and
 Temporary runs are omitted according to their captured mode; cron runs are also
 excluded from this registry. Restored records reuse their captured identity,

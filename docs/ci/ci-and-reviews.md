@@ -1139,7 +1139,7 @@ A listed triple passes; an unlisted one fails.
 | `table-row-merge` | Two index rows glued onto one physical line. Both links resolve, so every link-graph check stays green while the table renders one row short and a file loses its entry |
 | `code-coupled-completeness` | A packaged doc named in a string literal under `website/src` and absent from `CODE_COUPLED_DOCS`. An unrecorded coupling can be renamed apart silently |
 | `dead-identifier` | A backticked identifier absent from every first-party code tree. **Report-only** unless `--strict-identifiers`, because the class mixes real rot with names the repo cannot adjudicate |
-| `anchor-exists` | A link written under `docs/` whose `#fragment` names no anchor in its markdown target: no heading slugs to it (GitHub's rule, repeats numbered `-1`, `-2`) and no tag carries it as an `id` or `name`. The file resolves, so the broken-link check stays green while the reader lands at the top of the page. Point the link at the heading's real slug, or put an `<a id>` where it should land |
+| `anchor-exists` | A link in any scanned doc or entry point (`AGENTS.md`, `website/AGENTS.md`, `CONTRIBUTING.md`, ...) whose `#fragment` names no anchor in its markdown target: no heading slugs to it (GitHub's rule, repeats numbered `-1`, `-2`) and no tag carries it as an `id` or `name`. The file resolves, so the broken-link check stays green while the reader lands at the top of the page. Point the link at the heading's real slug, or put an `<a id>` where it should land |
 
 Three checks skip a doc whose genre names things that do not exist yet
 (`docs/request-for-change/`, which carries the plans, and `docs/task-specs/`):
@@ -4013,7 +4013,8 @@ run came from a `code-review.yml` that still hears `edited`, so it counts.
   tuple, and a bare `bool()` on an operator-editable boolean opt-out field
   (`bool("false")` is truthy, which would silently disable every protection).
   Advisory warnings, which never fail: unsanitized `dangerouslySetInnerHTML`,
-  hardcoded Tailwind colors, new CSS `@keyframes`, sub-10px text.
+  hardcoded Tailwind colors, sub-10px text. A new CSS `@keyframes` fails the
+  website suite instead (`website/src/test/cssKeyframesRatchet.test.ts`).
 - **`inclusive-language`** runs a SHA-pinned `woke` (`WOKE_VERSION`, fetched through `get-woke`) over added lines only, read by `.github/scripts/added-text-lines.sh` (a file marked `-diff` or `binary` in `.gitattributes` is still read; only a file whose content is binary is left out), failing on `(error)` severity findings; grepping the terms in `.woke.yml` is NOT equivalent to the gate, and an intentional term is exempted with `# wokeignore:rule=<term>` **on the offending line itself** — `woke` matches per line, so a marker on its own line exempts nothing and leaves the gate red (see the markers beside `master_fd` in `dashboard/handlers/terminal.py`). <!-- wokeignore:rule=master --> Legacy violations are burned down separately; this stops
   new ones.
 - **`sast`** runs a pinned Semgrep (`semgrep==1.78.0`, installed with pip on the

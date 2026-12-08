@@ -823,8 +823,10 @@ class GitHubRepoProvider:
             return None
         if raw is None:
             return None
+        # utf-8-sig as the skills loader reads every SKILL.md: a leading byte-order
+        # mark would sit before the ``---`` fence and hide the frontmatter.
         try:
-            return raw.decode("utf-8")
+            return raw.decode("utf-8-sig")
         except UnicodeDecodeError:
             return None
 

@@ -276,7 +276,10 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "with a longer reach than an egress response, not a lesser one. Every "
         "body passes the shared credential chain (inside URLs too) in the "
         "emitter rather than at its call sites, so a new call site cannot forget, "
-        "and a redaction that fails writes the empty string instead of the input.",
+        "and a redaction that fails writes the empty string instead of the input. "
+        "An app's own entries (`apps/chat_slot_crew_log.py`) pass the same chain over "
+        "every key and value of their `data`, through `_safe_work_value`, before "
+        "they are sized and queued.",
     ),
     (
         "Live browser metadata broadcasts",
@@ -1001,6 +1004,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "is the concatenation of those deltas, including on failure. Held text is "
         "redacted at the turn's end; oversized sensitive runs are replaced and their "
         "continuations discarded. Approved links' token values are redacted too.",
+    ),
+    (
+        "Crew API chat list",
+        "dashboard/crew_api_chat_rows.py",
+        "The title of each chat served by GET /v1/crew/chats, to the owner and to an app "
+        "that holds chats:list. It passes the exfiltration-URL scanner, then the "
+        "credential scanner, and is then cut to its length cap; a grant with titles off "
+        "gets null. Every other field of a row is an id, a time, a model name or a fixed "
+        "value, never text written in the chat.",
     ),
     (
         "A conductor mode root's worker list and timeline",

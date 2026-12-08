@@ -1149,6 +1149,10 @@ def list_catalog_rows() -> list[dict[str, Any]]:
             row["description"] = summary
         if version := _curated_str(entry.get("version")):
             row["version"] = version
+        # Published beside ``version`` from the same app.json, so the listing can
+        # tell an update this Kiro Crew is too old to install.
+        if min_version := _curated_str(entry.get("minKiroCrewVersion")):
+            row["minKiroCrewVersion"] = min_version
         if tags := _curated_tags(entry.get("tags")):
             row["tags"] = tags
         if manifest := _disclosed_permissions_manifest(entry):

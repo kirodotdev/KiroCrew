@@ -828,6 +828,23 @@ def _fold_windows_alias(path: str) -> str:
     return _WIN_DEFAULT_STREAM_RE.sub("", folded)
 
 
+def _fold_same_file_alias(path: str) -> str:
+    """:func:`_fold_windows_alias` of *path* when Win32 opens that plain spelling as the
+    same file, else *path* as written (a verbatim-only name, a ``.``/``..``, a volume)."""
+    from kiro_crew.platform_compat_links import names_a_verbatim_only_file
+
+    folded = _fold_windows_alias(path)
+    plain = os.path.normcase(folded)
+    if folded != path and (
+        os.path.normcase(os.path.abspath(folded)) != plain
+        or (path.startswith(("\\\\?\\", "\\??")) and "/" in path)  # verbatim "/", or rooted \??/
+        or plain.endswith(":\\")  # the volume, not the folder
+        or names_a_verbatim_only_file("\\\\?\\" + folded)
+    ):
+        return path
+    return folded
+
+
 def _trim_windows_name_ends(path: str) -> str:
     """Drop each name's trailing dots and spaces (more than Win32 does), then fold; else as is."""
     if not _ON_WINDOWS:

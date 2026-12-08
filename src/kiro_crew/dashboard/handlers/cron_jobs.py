@@ -33,6 +33,7 @@ from kiro_crew.cron_service.model import (
     validate_alert_after_failures,
     validate_auto_pause_after_failures,
 )
+from kiro_crew.cron_service.removed_runs import end_removed_runs
 from kiro_crew.dashboard.cron_inject import (
     chat_folder_exists,
     chat_folder_move_refuses_store,
@@ -450,6 +451,10 @@ async def api_cron_tools(request: web.Request) -> web.Response:
             },
             status=503,
         )
+    # The tool removes through its own CronService, which holds none of this
+    # gateway's runs, so the runs of the jobs it reports removed end here.
+    if crons is not None:
+        await end_removed_runs(crons, request.get(mcp_cron.REMOVED_JOB_IDS, ()))
     state.push_refresh("crons")
     return web.json_response({"result": result})
 
@@ -1176,13 +1181,7 @@ async def api_cron_delete(request: web.Request) -> web.Response:
     if ok:
         # The row takes its Cancel run button with it, so a run still in flight is
         # ended here as Cancel run ends it, rather than running on to its timeout.
-        if state.crons.is_running(job_id):
-            try:
-                await state.crons.cancel(job_id)
-            except Exception:
-                logger.warning(
-                    "Could not stop the run of deleted cron job %s", job_id, exc_info=True
-                )
+        await end_removed_runs(state.crons, [job_id])
         state.push_refresh("crons")
     return web.json_response({"ok": ok})
 
@@ -1259,15 +1258,7 @@ async def api_cron_batch_delete(request: web.Request) -> web.Response:
         deleted = []
     if deleted:
         # As in api_cron_delete: a deleted job's run in flight ends with it.
-        for job_id in deleted:
-            if not state.crons.is_running(job_id):
-                continue
-            try:
-                await state.crons.cancel(job_id)
-            except Exception:
-                logger.warning(
-                    "Could not stop the run of deleted cron job %s", job_id, exc_info=True
-                )
+        await end_removed_runs(state.crons, deleted)
         state.push_refresh("crons")
     # ok reflects whether anything was actually deleted — consistent with the
     # single-delete endpoint (ok:false when the job didn't exist) and the audit

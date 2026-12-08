@@ -1267,9 +1267,12 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # The lesson tiers record WHICH rows they kept the same way, for the
         # injection receipt _turn_dispatch_gates writes beside it.
         # The memories the build used are kept only for a session that may keep them.
+        # An incognito session writes no receipt, so its build stamps the store.
         with (
             context_omissions.collect() as _ctx_omitted,
-            injection_receipts.collect() as _ctx_receipts,
+            injection_receipts.collect(
+                recorded=injection_receipts.records_session(getattr(slot, "memory_mode", ""))
+            ) as _ctx_receipts,
             memory_usage.collect() as _ctx_uses,
         ):
             full_message, _ = await run_in_embed_pool(

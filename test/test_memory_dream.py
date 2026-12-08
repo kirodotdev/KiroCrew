@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
+import stat
 import struct
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -143,18 +145,42 @@ def test_the_flag_defaults_off_and_unknown_reads_off(raw, want) -> None:
 # off
 
 
-def test_off_reads_nothing_and_schedules_nothing(monkeypatch) -> None:
+def test_off_reads_nothing_and_schedules_nothing(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(md, "configured_mode", lambda: "off")
 
     def boom(*_a, **_k):
         raise AssertionError("off must not read anything")
 
-    monkeypatch.setattr(md, "_data_home", boom)
+    # The only data-home touch while off is removing the observation stamp.
+    monkeypatch.setattr(md, "_data_home", lambda: tmp_path)
+    (tmp_path / md.OBSERVING_FILE).write_text("2026-01-01T00:00:00+00:00", encoding="utf-8")
+    md.request_manual_run(tmp_path)
     monkeypatch.setattr(md, "open_stores", boom)
     monkeypatch.setattr(md, "person_turn_running", lambda _o: False)
     orchestrator = SimpleNamespace()
     assert asyncio.run(md.gateway_visit(orchestrator)) == 0
     assert not hasattr(orchestrator, "_dream_checked_at")
+    assert not (tmp_path / md.OBSERVING_FILE).exists()
+    assert (tmp_path / md.REQUEST_FILE).exists()
+
+
+def test_propose_stamps_the_observation_start_once(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(md, "configured_mode", lambda: "propose")
+    monkeypatch.setattr(md, "_data_home", lambda: tmp_path)
+    monkeypatch.setattr(md._dedup, "automatic_writes_off", lambda: True)
+    monkeypatch.setattr(md._kind_log, "_utcnow", lambda: _T0)
+    stamp = tmp_path / md.OBSERVING_FILE
+    assert md._visit_wanted(SimpleNamespace()) is None
+    assert stamp.read_text(encoding="utf-8") == _T0.isoformat()
+    if os.name != "nt":
+        assert stat.S_IMODE(stamp.stat().st_mode) == 0o600
+    older = (_T0 - timedelta(days=40)).isoformat()
+    stamp.write_text(older, encoding="utf-8")
+    md._visit_wanted(SimpleNamespace())
+    assert stamp.read_text(encoding="utf-8") == older
+    stamp.write_text("garbage", encoding="utf-8")
+    md._visit_wanted(SimpleNamespace())
+    assert stamp.read_text(encoding="utf-8") == _T0.isoformat()
 
 
 # trigger

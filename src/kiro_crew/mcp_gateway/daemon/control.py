@@ -27,6 +27,7 @@ from kiro_crew.mcp_gateway.daemon.audit import (
     _audit_agent_binding,
     _audit_caller_claimed,
     _audit_owner_port,
+    _audit_spawn_capacity_refused,
     _audit_stand_down,
 )
 from kiro_crew.mcp_gateway.daemon.identity import (
@@ -589,6 +590,32 @@ async def _owner_sender_refusal(writer: asyncio.StreamWriter) -> tuple[Optional[
     return peer_pid, ""
 
 
+async def _control_sender_refusal(
+    writer: asyncio.StreamWriter, *, allow_orphaned: bool = False
+) -> tuple[Optional[int], str]:
+    """``(peer pid, why this sender may not send a state-changing frame)``; ``""`` when it may.
+
+    The owner rule (:func:`_owner_sender_refusal`) for ``set-spawn-capacity``
+    and ``stand-down``, which only the owning gateway (or its exec successor)
+    sends. Where no sender can ever be attested the rule cannot be applied, and
+    the frame falls back to the same-uid socket gate it always had: a daemon
+    started without ``--owner-pid`` (an operator-run or older daemon, which
+    every gateway-spawned daemon is not), and a platform with no peer-pid
+    mechanism (``socketsec.PEER_IDENTITY_SUPPORTED`` is False). A pid that
+    cannot be read on a platform that has the mechanism is refused.
+
+    *allow_orphaned* (``stand-down``): a daemon whose recorded owner has exited
+    is already scheduled to stop itself (the owner sweeper), and the
+    replacement that asks it to yield is a new process, not the owner.
+    """
+    owner = facade._OWNER_PID
+    if owner <= 0 or not socketsec.PEER_IDENTITY_SUPPORTED:
+        return socketsec.get_peer_pid(writer), ""
+    if allow_orphaned and not facade._pid_exists(owner):
+        return socketsec.get_peer_pid(writer), ""
+    return await _owner_sender_refusal(writer)
+
+
 async def _apply_agent_binding(
     frame: dict[str, Any], writer: asyncio.StreamWriter
 ) -> dict[str, Any]:
@@ -942,6 +969,12 @@ async def _serve_control_frame(
         return True
 
     if register.get("type") == "set-spawn-capacity":
+        peer_pid, refusal = await _control_sender_refusal(writer)
+        if refusal:
+            logger.warning("gatewayd: set-spawn-capacity refused: %s", refusal)
+            _audit_spawn_capacity_refused(peer_pid, refusal)
+            await _write_json_line(writer, {"type": "spawn-capacity-rejected", "reason": refusal})
+            return True
         await _write_json_line(writer, _apply_set_spawn_capacity(register, admission))
         return True
 
@@ -958,10 +991,16 @@ async def _serve_control_frame(
     # gateway): "your baked target map cannot resolve what my config needs --
     # yield the socket". The only frame that ends the daemon, and the mechanism
     # that turns _adoption_drift's warning into an actual repair. Trust
-    # basis: same uid-gated owner-only socket as Register/Claim/Abort.
-    # Validation, the already-covers refusal and auditing live in
+    # basis: the owner check (``_control_sender_refusal``), not the socket
+    # gate alone. Validation, the already-covers refusal and auditing live in
     # ``_apply_stand_down``.
     if register.get("type") == "stand-down":
+        _peer, refusal = await _control_sender_refusal(writer, allow_orphaned=True)
+        if refusal:
+            logger.warning("gatewayd: stand-down refused: %s", refusal)
+            _audit_stand_down(refusal, "denied")
+            await _write_json_line(writer, {"type": "stand-down-rejected", "reason": refusal})
+            return True
         await _write_json_line(writer, _apply_stand_down(register, stop_event))
         return True
 

@@ -203,8 +203,8 @@ without the watch must be fixed with
     "patrol_bounds": """Pass no
 `interval_secs`, no `max_cycles` and no `max_runtime_secs`: a
 `watch="work-ledger"` loop runs every 300 seconds with no
-cycle cap, and its one bound is the gateway's 7-day runaway backstop, so it runs
-until you stop it. """,
+cycle cap, and its one bound is the gateway's runaway backstop, which ends it
+only after 7 days with no ledger activity, so it runs until you stop it. """,
     "patrol_final_report": """When every ledger item is terminal and nothing is queued, the run is over:
 in the turn that closes the last item, send the user ONE final report (what
 landed, what is left, and the links) and call nothing after it. Once that turn

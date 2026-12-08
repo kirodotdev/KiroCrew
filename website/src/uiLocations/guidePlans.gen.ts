@@ -3,7 +3,7 @@
 import type { UiGuidePlan } from './types'
 
 /** The `build_digest` of the packaged index this bundle was built with (see `guideBuildDigest`). */
-export const GUIDE_BUILD_DIGEST = "sha256:f465169d9cdcb86dc0718efc2fe6511c5817c1a6d37ed94f6f78045244542716"
+export const GUIDE_BUILD_DIGEST = "sha256:6e535763f73192084c6009753cd6a3965bd73ec286a79d40308c01d3012c3b73"
 
 /** Curated location ids: the only ids a live observation may name. */
 export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
@@ -825,7 +825,7 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
     "placements": [
       {
         "id": "any",
-        "route": "/settings/imports",
+        "route": "/settings/general",
         "steps": [
           {
             "id": "any:backup.export",
@@ -842,7 +842,7 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
     "placements": [
       {
         "id": "any",
-        "route": "/settings/imports",
+        "route": "/settings/general",
         "steps": [
           {
             "id": "any:backup.import-file",

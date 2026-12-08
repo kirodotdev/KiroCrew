@@ -1420,7 +1420,7 @@ async def _consolidate(
 
             def _record_origin() -> None:
                 with self._publication_hold_checked(key, commit_state) as publication:
-                    if record_origin_gate(origin_store, origin, session_key=key):
+                    if record_origin_gate(origin_store, origin):
                         publication.mark_committed()
 
             await _run_in_memory_background_pool(_record_origin)

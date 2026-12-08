@@ -18,7 +18,7 @@ export const UI_CONDITIONS = {
   no_active_session: 'no session is open in the chat pane',
   no_schedules: 'no scheduled job exists yet',
   has_schedules: 'at least one scheduled job exists',
-  search_bar_unclaimed: 'the Command Bar is off (Settings → Display → View); while it is on, the top-bar search opens the Command Bar launcher instead',
+  search_bar_unclaimed: 'the Command Bar is off (Settings → General → Controls); while it is on, the top-bar search opens the Command Bar launcher instead',
   session_open: 'a session is open in the chat pane',
   no_response_running: 'the open session is not answering right now (the control is disabled while a response runs)',
   empty_session: 'the open session has no messages yet',
@@ -34,7 +34,7 @@ export const UI_CONDITIONS = {
   // Shell and notifications
   terminal_enabled: 'the terminal is turned on in Settings',
   not_macos: 'the dashboard is open on Windows or Linux, not on a Mac (where Cmd+C and Cmd+V already copy and paste)',
-  topbar_search_shown: 'the Show search in the top bar setting is on (Settings → Display → View)',
+  topbar_search_shown: 'the Show search in the top bar setting is on (Settings → General → Controls)',
   phone_connect_available: 'pairing a phone is available on this machine',
   has_notifications: 'at least one notification is listed',
   has_unread_notifications: 'at least one notification is unread',
@@ -253,7 +253,7 @@ export type UiSelectionId = keyof typeof UI_SELECTION_SCOPES
 export const PREVIEW_GATE_PREFIX = 'preview_flag:'
 export const UI_GATES = {
   terminal_enabled: { setting: null },
-  topbar_search_shown: { setting: 'display.show-search-in-the-top-bar' },
+  topbar_search_shown: { setting: 'general.show-search-in-the-top-bar' },
 } as const satisfies Partial<Record<UiConditionId, { setting: string | null }>>
 
 export type UiGateId = keyof typeof UI_GATES
