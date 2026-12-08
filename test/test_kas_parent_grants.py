@@ -1551,9 +1551,9 @@ async def test_another_harness_keeps_its_pool_decision_with_the_preview_on(
 ):
     from test_kas_parent_limits import _pool_decision
 
-    from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
+    from kiro_crew.acp_backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
 
     sessions["dashboard:p"] = "broad"
     kas_parent_limits.note_parent("subagent:c1", "dashboard:p")
-    assert await _pool_decision("subagent:c1", "plain", ACP_BACKEND_CLAUDE) == ["miss_empty"]
+    assert await _pool_decision("subagent:c1", "plain", ACP_BACKEND_CODEX) == ["miss_empty"]
     assert await _pool_decision("subagent:c1", "plain", ACP_BACKEND_KAS) == ["bypass_parent_denies"]
