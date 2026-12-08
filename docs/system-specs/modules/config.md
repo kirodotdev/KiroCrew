@@ -5438,6 +5438,11 @@ Returns the effective config for a channel:
 2. DM channel (`D`-prefix) → `ChannelConfig(activation=slack_dm_activation)`
 3. Group/public channel (`C`/`G`-prefix) → `ChannelConfig(activation="mention")`
 
+### `KiroCrewConfig.slack_show_thinking(channel_id: str) -> bool`
+Whether a turn in *channel_id* posts the model's thinking: the channel's
+`ChannelConfig.show_thinking` when it is `True` or `False`, else `slack.show_thinking`.
+`ChannelConfig.from_dict` reads a value that is not a boolean as unset (`None`).
+
 ## Environment Variables
 
 | Variable | Purpose | Default |

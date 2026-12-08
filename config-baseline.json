@@ -14406,6 +14406,21 @@
       "defaultValue": ""
     },
     {
+      "path": "slack_channels.*.show_thinking",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Show Thinking",
+      "help": "Post the model's thinking as a thread reply in this channel. true or false wins over slack.show_thinking here; unset follows it.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null,
+      "nullable": true
+    },
+    {
       "path": "slack_dm_activation",
       "kind": "core",
       "type": "string",
