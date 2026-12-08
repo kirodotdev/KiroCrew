@@ -14648,6 +14648,20 @@
       "defaultValue": ""
     },
     {
+      "path": "agents.*.worker_environment",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Worker Session Environment",
+      "help": "Session environment profile id the sessions this bot dispatches through session_create run on. Empty (the default) runs them on this machine. Only a Coder, Sprites or boxd profile, and only for a worker on the KAS harness the bot's workers run on. A profile that is gone, session environments turned off, or a worker on another harness refuses the create (environment_unavailable) rather than running the worker on this machine. The bot's own chat is never moved by this setting.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
+    },
+    {
       "path": "agents.*.max_workers",
       "kind": "core",
       "type": "integer",

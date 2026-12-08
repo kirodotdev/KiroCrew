@@ -20,7 +20,6 @@ from kiro_crew.config.loader import (
 )
 from kiro_crew.config.sections import (
     AutocompactPctError,
-    KiroCrewAgentConfig,
     coerce_effort,
     parse_autocompact_pct,
     worker_session_defaults,
@@ -60,6 +59,12 @@ from kiro_crew.dashboard.session_control_parts.code_channel_exemption import (
 from kiro_crew.dashboard.session_control_parts.crew_filing import (
     _crew_filing_answer,
     _in_turned_on_crew_tree,
+)
+from kiro_crew.dashboard.session_control_parts.session_create_dispatcher import (  # noqa: F401
+    _bind_child_environment,
+    _dispatching_crewmate,
+    _forget_child_environment,
+    _refuse_unusable_worker_environment,
 )
 from kiro_crew.dashboard.session_control_parts.session_create_folder import (
     folder_project_for_create,
@@ -693,8 +698,13 @@ async def create_session(
     model_from_worker_pin = False
     effort_is_crewmates_own = False
     child_is_crewmate = bool(agent.strip()) and bindings.selection_kind == "member"
-    if (not model.strip() or not reasoning_effort) and not child_is_crewmate:
-        crewmate = _dispatching_crewmate(cfg, caller_execution, caller_conducts)
+    # The crewmate doing the dispatch, read off the config snapshot. None for a
+    # child that is itself a crewmate (see above) and for a caller that is none.
+    dispatcher = (
+        None if child_is_crewmate else _dispatching_crewmate(cfg, caller_execution, caller_conducts)
+    )
+    if not model.strip() or not reasoning_effort:
+        crewmate = dispatcher
         if crewmate is not None:
             worker_model, worker_effort = worker_session_defaults(crewmate)
             explicit_worker_effort = coerce_effort(crewmate.worker_reasoning_effort)
@@ -776,6 +786,9 @@ async def create_session(
             inherited_fields.remove("reasoning_effort")
             reasoning_effort = ""
     effort_name = reasoning_effort or ""
+    # A Bot's worker its `worker_environment` cannot take, refused before the dry
+    # run (the bind itself runs inside the birth record's retraction guard).
+    await _refuse_unusable_worker_environment(cfg, dispatcher, child_backend)
 
     # The child's own compaction threshold, checked here for the reason the model
     # is: the HTTP route reaches this without the MCP schema. The finite and range
@@ -1494,8 +1507,14 @@ async def create_session(
             from kiro_crew.dashboard.chat_handlers import _autocompact_txn_lock
 
             pct_lock = _autocompact_txn_lock(session_key)
+        worker_environment = ""
         async with pct_lock:
             try:
+                # Inside the retraction guard, so a child whose environment cannot
+                # be bound is never published: it would run on this machine.
+                worker_environment = await _bind_child_environment(
+                    state, slot, cfg, dispatcher, child_backend
+                )
                 await drained_to_thread(
                     _persist_birth,
                     {
@@ -1592,6 +1611,7 @@ async def create_session(
                     and state._slots.get(slot.key) is slot
                 ):
                     state._slots.pop(slot.key, None)
+                    await _forget_child_environment(slot, worker_environment)
                 if birth_persisted and pct_override is not None:
                     _seed_live_pct()
                 state.push_slots_update()
@@ -1640,7 +1660,10 @@ async def create_session(
     # import is what binds the eager-spawn module's names (``chat_turn.compose``).
     from kiro_crew.dashboard.chat_runner import schedule_eager_spawn
 
-    schedule_eager_spawn(state, slot)
+    # A child bound to a session environment above is not prewarmed: a local
+    # spawn would run on the wrong machine; the remote start waits for a message.
+    if not worker_environment:
+        schedule_eager_spawn(state, slot)
     lineage_recorded = await _record_spawn(caller_key, slot)
     _audit(
         caller_session_key=caller_key,
@@ -1661,6 +1684,9 @@ async def create_session(
             # The profile model the picker guard refused and the create dropped
             # (the child started on the default instead). "" when none was.
             "inherited_model_dropped": redact(inherited_model_dropped),
+            # The session environment the child was bound to from its Bot's
+            # `worker_environment`. "" when it runs on this machine.
+            "worker_environment": redact(worker_environment),
             # What the child was BORN with, so an auto-approved tool call in it is
             # traceable to the creator's grant rather than appearing unexplained.
             # Always present: "false" is the record that the grant did not transfer.
@@ -1702,58 +1728,6 @@ async def create_session(
         ),
         **({"guidance": CONDUCTOR_GUIDANCE} if via_code_channel else {}),
     }
-
-
-def _dispatching_crewmate(
-    cfg: KiroCrewConfig, caller_execution: ExecutionContext | None, kit: bool = False
-) -> KiroCrewAgentConfig | None:
-    """The ``config.agents`` record of the crewmate the caller runs as, or ``None``.
-
-    Read from the caller's protected execution record alone: a ``member``
-    selection names the crewmate by its persisted id (which survives a rename)
-    or, for a member that never got one, by its selection name AND its own
-    template. A caller whose record is a TEMPLATE is not a crewmate -- a worker
-    a crewmate dispatched keeps that crewmate's store but runs as the template,
-    and its own children must not re-inherit a profile it does not carry; the
-    id-less member's worker keeps ``member`` as its selection, so there the
-    template is what tells it apart. The one template caller that IS answered as
-    its crewmate is the Bot's own worker holding the conducting kit (*kit*,
-    ``mate_worker_conducts.holds_conducting_kit``: thread-born, and its running
-    handle took the session-control mount at start), so until its next start its
-    children are the Bot's own workers as the thread's are. A caller with no
-    record is no crewmate: its slot's agent name is metadata a later write can
-    change, not an attested identity.
-
-    Read-only: a lookup miss is ``None``, never a refusal, because inheriting a
-    model is a convenience and a missing record simply leaves the default.
-    """
-    from kiro_crew.mate_worker import is_own_worker_execution
-
-    if caller_execution is not None:
-        if caller_execution.selection_kind != "member" and not (
-            kit and is_own_worker_execution(caller_execution)
-        ):
-            return None
-        if caller_execution.member_id is not None:
-            try:
-                return member_config_for_id(cfg, caller_execution.member_id)[1]
-            except Exception:  # noqa: BLE001 - a missing or ambiguous id is "no crewmate"
-                return None
-        record = cfg.agents.get(caller_execution.selection_name)
-        # An id-less member's template worker keeps the member's selection
-        # (the record cannot say "this member, under that template"), so the
-        # template is the only thing that tells the worker from the crewmate:
-        # a record running under another template is such a worker. Read through
-        # the chat rule, so a record naming the crewmate's own file is the
-        # conductor it chats on.
-        from kiro_crew.mate_worker import member_chat_template
-
-        if record is None or member_chat_template(
-            caller_execution.template_id
-        ) != member_template_id(record):
-            return None
-        return record
-    return None
 
 
 def _inherited_project_dir(raw: str, workspace: str) -> str:
