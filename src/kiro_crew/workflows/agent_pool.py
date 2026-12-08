@@ -137,7 +137,7 @@ async def _run_step(
         approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
         max_turns=_MAX_TURNS_PER_STEP,
         on_complete=watch.on_complete,
-        on_event=step_on_event(key, refusals, opts, provider),
+        on_event=watch.observe(step_on_event(key, refusals, opts, provider)),
         spec_hooks=SessionSpecGate(provider, key),
         **step_gate_app_kwargs(app),
     )
