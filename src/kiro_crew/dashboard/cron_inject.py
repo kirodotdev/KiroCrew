@@ -62,6 +62,9 @@ logger = logging.getLogger(__name__)
 #: its display floor hides before them.
 CronTabRows = tuple[list[dict[str, Any]], tuple[int, int]]
 
+#: How many of the newest transcript rows a tab minted again is hydrated with.
+CRON_TAB_HYDRATE_ROWS = 50
+
 
 def context_meter_reading(client: object) -> dict[str, Any] | None:
     """Best-effort context-meter reading from a live provider, or ``None``.
@@ -929,6 +932,10 @@ def inject_cron_result_to_dashboard(
     # name alone: this runs on the event loop, so it touches no file.
     sessions_dir = getattr(state.conversation_log, "_dir", None)
     durable_stem = transcript_stem(session_key or f"cron:{job.id}")
+    # The transcript rows the caller read. A tab minted from them holds only the
+    # newest ``CRON_TAB_HYDRATE_ROWS``, so a row already written can be missing
+    # from ``slot.messages``.
+    read_rows = history[0] if isinstance(history, tuple) else (history or [])
 
     def _shown(msg: dict[str, Any], role: str, content: str) -> bool:
         """Whether *msg* already is the row *role*/*content*.
@@ -957,7 +964,7 @@ def inject_cron_result_to_dashboard(
         ``meta`` rides the append itself, so the live broadcast carries it too,
         and the durable copy, so a restart before the slot save keeps it.
         """
-        if any(_shown(msg, role, content) for msg in slot.messages):
+        if any(_shown(msg, role, content) for msg in (*slot.messages, *read_rows)):
             return
         # The durable copy must carry the SAME ``meta.mid`` the window copy is
         # minted (read off the append's return via ``row_mid``): an id-less
@@ -1533,7 +1540,7 @@ def _cron_line_unread(slot: Any) -> bool:
 def hydrate_slot_from_history(
     slot: Any, messages: list[dict[str, Any]], hidden: tuple[int, int] = (0, 0)
 ) -> None:
-    """Load last 50 messages from pre-loaded history into a new slot.
+    """Load the newest ``CRON_TAB_HYDRATE_ROWS`` pre-loaded rows into a new slot.
 
     *hidden* is :data:`CronTabRows`'s count of the on-disk rows before *messages*
     that a display floor hides: the slot's frozen prefix, so a save keeps them.
@@ -1548,7 +1555,7 @@ def hydrate_slot_from_history(
     """
     if hidden[0]:
         slot._disk_older_count, slot._disk_older_durable_count = hidden
-    for msg in messages[-50:]:
+    for msg in messages[-CRON_TAB_HYDRATE_ROWS:]:
         role = msg.get("role", "assistant")
         content = msg.get("content", "")
         if not content:
