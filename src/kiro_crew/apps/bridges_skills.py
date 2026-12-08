@@ -223,6 +223,18 @@ def _deregister_skills(app_name: str) -> int:
                 # the target it points at.
                 if platform_compat.is_link_or_junction(flat_link) and flat_link.resolve() == target:
                     platform_compat.unlink_link_or_junction(flat_link)
+                    # Another app that declares the same skill name keeps the flat link.
+                    for other in sorted(skills_root.iterdir()):
+                        sibling = other / item.name
+                        if (
+                            other != app_skills_dir
+                            and not platform_compat.is_link_or_junction(other)
+                            and platform_compat.is_link_or_junction(sibling)
+                        ):
+                            platform_compat.symlink_or_junction(
+                                str(sibling.resolve()), str(flat_link)
+                            )
+                            break
                 platform_compat.unlink_link_or_junction(item)
         # Only prune the directory if registration is all that was ever in it.
         # Any surviving real file means this path belongs to something else.
