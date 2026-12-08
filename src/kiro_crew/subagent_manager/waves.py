@@ -219,6 +219,10 @@ class WaveDigestCoordinator(ManagerComponent):
         self._manager._batch_owner.pop(batch_id, None)
         self._manager._batch_progress_ts.pop(batch_id, None)
         self._manager._reports_in_flight.pop(batch_id, None)
+        dismissed = self._manager._dismissed_digest_holds
+        for agent_id, info in list(dismissed.items()):
+            if info.batch_id == batch_id:
+                dismissed.pop(agent_id, None)
 
     def record_lost_submission_impl(
         self,
@@ -493,7 +497,14 @@ class WaveDigestCoordinator(ManagerComponent):
         oldest: dict[str, float] = {}
         parents: dict[str, str] = {}
         totals: dict[str, int] = {}
-        for info in list(self._manager._agents.values()):
+        # A member dismissed from the panel while held is gone from ``_agents`` but
+        # its hold still counts. Each entry leaves once its chunk fired or it was
+        # teardown-cancelled (finalize_batch drops the rest).
+        dismissed = self._manager._dismissed_digest_holds
+        for agent_id, info in list(dismissed.items()):
+            if info._digest_held_at <= 0.0 or agent_id in self._manager._teardown_cancelled_ids:
+                dismissed.pop(agent_id, None)
+        for info in [*self._manager._agents.values(), *dismissed.values()]:
             _bid = info.batch_id
             if not _bid or info._digest_held_at <= 0.0:
                 continue

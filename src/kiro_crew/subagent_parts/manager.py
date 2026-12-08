@@ -510,6 +510,11 @@ class SubagentManager:
         # lose its hold to that. Armed at the done-flip, disarmed when the report
         # lands or ends without reaching the consumer. Pruned by finalize_batch.
         self._reports_in_flight: dict[str, set[str]] = {}
+        # agent id -> a wave member dismissed from the panel (DELETE /api/spawn)
+        # while its result was still held for the wave digest. The pop takes it out
+        # of ``_agents``, which the hold-deadline sweep reads, so it is kept here
+        # until its chunk fires, it is teardown-cancelled, or finalize_batch runs.
+        self._dismissed_digest_holds: dict[str, SubagentInfo] = {}
         self._reaper_task: asyncio.Task | None = None  # type: ignore[type-arg]
         # Every ``_force_reap`` running OUTSIDE the reaper task (a dashboard Stop or
         # a parent-end cancel). ``cancel_all`` cancels these too, so a reap stuck in
