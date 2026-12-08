@@ -68,4 +68,19 @@ describe('sent attachment card', () => {
     expect(container.querySelector('svg.lucide-paperclip')).toBeNull()
     for (const card of cards) expect(card.querySelector('[data-testid="attach-tile-label"]')).not.toBeNull()
   })
+
+  it('draws the cards above the text, where the composer tray sits', () => {
+    const { container } = render(<>{renderUserContent({ content: 'are these the two', meta: { files: ['/home/u/talk.md'] }, onFileOpen: () => {} })}</>)
+    const card = cardsIn(container)[0]
+    const text = screen.getByText('are these the two')
+    expect(card.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('keeps the cards above the text in a message with a paste chip', () => {
+    const block = { id: 'p1', seq: 1, lines: 2, content: 'one\ntwo' }
+    const { container } = render(<>{renderUserContent({ content: 'before [ Paste #1 · 2 lines ] after', meta: { files: ['/home/u/talk.md'], pastes: [block] }, onFileOpen: () => {} })}</>)
+    const card = cardsIn(container)[0]
+    const text = screen.getByText('before', { exact: false })
+    expect(card.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
 })

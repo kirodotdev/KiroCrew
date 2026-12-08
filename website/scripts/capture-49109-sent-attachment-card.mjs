@@ -69,6 +69,9 @@ try {
     const clips = await bubble.locator('svg.lucide-paperclip').count()
     const text = await bubble.innerText()
     const dialogs = await page.getByRole('dialog').count()
+    const cardY = (await bubble.locator(NAME === 'before' ? 'svg.lucide-paperclip' : '[data-sent-attach-card]').first().boundingBox()).y
+    const textY = (await bubble.getByText('Are these the two files?').boundingBox()).y
+    check(`[${theme}/${NAME}] files ${cardY < textY ? 'above' : 'below'} the text`, NAME === 'before' ? cardY > textY : cardY < textY)
     check(`[${theme}/${NAME}] paperclips: ${clips}`, NAME === 'before' ? clips === 2 : clips === 0)
     check(`[${theme}/${NAME}] type labels shown`, NAME === 'before' || (/\bMD\b/.test(text) && /\bPPTX\b/.test(text)))
     check(`[${theme}/${NAME}] no dialog over the page: ${dialogs}`, dialogs === 0)

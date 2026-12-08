@@ -270,8 +270,9 @@ function renderUserContentInner(opts: UserContentRenderOpts) {
     // Labelled against the whole list, as the segments' chips are, so a card
     // and a chip of one message never read the same.
     const labels = buildFileLabels(orderedFiles)
-    out.push(
-      <div key="msg-cards" className="flex flex-wrap gap-2 mt-1">
+    // Right after the leading images and before the text, as in the tray.
+    out.splice(images ? 1 : 0, 0,
+      <div key="msg-cards" className={CARD_ROW}>
         {unreferenced.map((p, i) => (
           <FileAttachmentCard key={`msg-c${i}`} fullPath={p} label={labels.get(p) || p} onFileOpen={onFileOpen} />
         ))}
@@ -449,6 +450,9 @@ function FileMentionChip({ label, fullPath, onOpen }: { label: string; fullPath:
   )
 }
 
+/** The row of file cards, drawn above the message text like the composer tray. */
+const CARD_ROW = 'flex flex-wrap gap-2 my-1 first:mt-0 last:mb-0'
+
 /** Block card for a single user-attached (non-image) file. Clickable to open
  *  the file in the host's viewer; without a handler it is an inert card (see
  *  FileMentionChip for why). It draws the composer tray's file tile face
@@ -571,22 +575,25 @@ function renderFileSegment(opts: FileSegmentOpts) {
   ]
 
   const cards = allCardPaths.length ? (
-    <div key={`${keyBase}-cards`} className="flex flex-wrap gap-2 mt-1 first:mt-0">
+    <div key={`${keyBase}-cards`} className={CARD_ROW}>
       {allCardPaths.map((p, i) => (
         <FileAttachmentCard key={`${keyBase}-c${i}`} fullPath={p} label={labels.get(p) || p} onFileOpen={onFileOpen} />
       ))}
     </div>
   ) : null
 
-  // No inline @-mentions of either kind: caption (if any) is plain markdown,
-  // then the cards.
+  // Attachments come first, in the composer tray's place: the leading images,
+  // then the file cards, then the typed text.
+  const imageBlock = images ? <MarkdownRenderer key={`${keyBase}-images`} content={images} softBreaks compactImages /> : null
+
+  // No inline @-mentions of either kind: the text (if any) is plain markdown.
   if (!mentionMap.size && !dirKeys.length) {
-    const caption = display.trim()
-    return <>{caption ? <MarkdownRenderer key={`${keyBase}-cap`} content={caption} softBreaks compactImages linkPreviews={linkPreviews} textPreviews onArtifactOpen={onArtifactOpen} onSessionOpen={onSessionOpen} sessions={sessions} activeSession={activeSession} messageTs={messageTs} /> : null}{cards}</>
+    const text = (cards ? caption : display).trim()
+    const head = cards ? imageBlock : null
+    return <>{head}{cards}{text ? <MarkdownRenderer key={`${keyBase}-cap`} content={text} softBreaks compactImages linkPreviews={linkPreviews} textPreviews onArtifactOpen={onArtifactOpen} onSessionOpen={onSessionOpen} sessions={sessions} activeSession={activeSession} messageTs={messageTs} /> : null}</>
   }
 
   // Inline-mention path: render the split computed above.
-  const imageBlock = images ? <MarkdownRenderer key={`${keyBase}-images`} content={images} softBreaks compactImages /> : null
   const body = (
     <span key={`${keyBase}-body`} data-message-body="" style={{ whiteSpace: 'pre-wrap' }}>
       {parts.map((part, i) => {
@@ -601,5 +608,5 @@ function renderFileSegment(opts: FileSegmentOpts) {
       })}
     </span>
   )
-  return <>{imageBlock}{body}{cards}</>
+  return <>{imageBlock}{cards}{body}</>
 }
