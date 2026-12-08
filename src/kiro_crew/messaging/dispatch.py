@@ -133,7 +133,7 @@ from kiro_crew.messaging.turn_bracket import driver_turn_landed  # noqa: F401 (r
 from kiro_crew.messaging.turn_bracket import rearm_reinjection  # noqa: F401 (re-exported)
 from kiro_crew.messaging.turn_bracket import rollback_skill_bodies  # noqa: F401 (re-exported)
 from kiro_crew.messaging.turn_bracket import stop_reason_landed  # noqa: F401 (re-exported)
-from kiro_crew.messaging.turn_bracket import TurnBracket, rearm_first_turn, typed_text_span
+from kiro_crew.messaging.turn_bracket import TurnBracket, typed_text_span
 from kiro_crew.messaging.turn_ceiling import TurnCeilingExceeded
 from kiro_crew.parent_turns import settle_turn
 from kiro_crew.security import (
@@ -859,7 +859,7 @@ class ChannelTurns:
                 logger.exception("%s monitor session claim failed", channel)
                 return self._outcome(Verdict.FAILED, monitor)
             _acquired = claimed = True
-            bracket.owe_resume(is_new=is_new, resumed=resumed)
+            bracket.owe_resume(provider, is_new=is_new, resumed=resumed)
             _fence_token = _claim_token
             _turn_provider = provider
             if self._opens_crew_log(asker):
@@ -1032,7 +1032,7 @@ class ChannelTurns:
                     _acquired = True
                     # The claim consumed a one-shot resume: owe its re-sent
                     # lessons and steering before any await a Stop can cut.
-                    bracket.owe_resume(is_new=is_new, resumed=resumed)
+                    bracket.owe_resume(provider, is_new=is_new, resumed=resumed)
                     # Hold the provider this attempt obtained, for the failure
                     # handler's attribution question. Captured HERE rather than looked
                     # up when a failure is handled: the recovery paths replace a dead
@@ -1120,7 +1120,7 @@ class ChannelTurns:
                         _fence_token,
                     )
                     provider, is_new, resumed = reprojection.claimed
-                    bracket.owe_resume(is_new=is_new, resumed=resumed)
+                    bracket.owe_resume(provider, is_new=is_new, resumed=resumed)
                     _reprojected = _reprojected or reprojection.reprojected
                     if reprojection.superseded or (
                         reprojection.reprojected
@@ -1145,13 +1145,16 @@ class ChannelTurns:
                     prompt = await prepare(provider, text)
                     if session_stop_generation(sessions, session_key) != stop_gen_at_entry:
                         # A Stop while ``prepare`` awaited (a download can take a
-                        # minute) has no provider turn to cancel yet.
+                        # minute) has no provider turn to cancel yet. Nothing was
+                        # prompted, so the first turn the claim took is given back.
+                        bracket.give_back_first_turn(provider, is_new=is_new, resumed=resumed)
                         await renderer.dispatch(
                             OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED)
                         )
                         verdict = Verdict.ABANDONED
                         return self._outcome(verdict, monitor, acquired=True)
                     if not prompt:
+                        bracket.give_back_first_turn(provider, is_new=is_new, resumed=resumed)
                         verdict = Verdict.EMPTY
                         return self._outcome(verdict, monitor, acquired=True)
                 if is_new and not asker.resumed:
@@ -1376,9 +1379,7 @@ class ChannelTurns:
                     # first turn the claim took and the stopped turn the restore
                     # took. A monitor wake keeps its own handling: an abandoned
                     # wake retires its monitor.
-                    rearm_first_turn(
-                        sessions, session_key, provider, is_new=is_new, resumed=resumed
-                    )
+                    bracket.give_back_first_turn(provider, is_new=is_new, resumed=resumed)
                     bracket.rearm_cancelled_turn()
                     await renderer.dispatch(
                         OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED)
@@ -1665,7 +1666,7 @@ class ChannelTurns:
             logger.warning("%s memory unavailable: %s", channel, exc)
             verdict = Verdict.MEMORY_REFUSED
             if _acquired and isinstance(exc, EmbedAdmissionTimeout):
-                rearm_first_turn(sessions, session_key, provider, is_new=is_new, resumed=resumed)
+                bracket.give_back_first_turn(provider, is_new=is_new, resumed=resumed)
                 bracket.rearm_cancelled_turn()
             if monitor is None and not quiet:
                 try:
