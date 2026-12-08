@@ -24,7 +24,7 @@ Writes: ``_app``, ``_auto_tagged``, ``_binding``, ``_channel_runtime_origin``, `
 ``_reports_to_creator``, ``_revived_by``, ``_saved_created_by``, ``_session_notice_marks``,
 ``_session_requested_model``,
 ``_slack_channel``, ``_slack_linked``, ``_slack_thread_ts``, ``_summary_in_flight``,
-``_summary_turn_mark``, ``_tab_id``, ``_telemetry_notice_shown``, ``_title_epoch``, ``_title_in_flight``,
+``_summary_rerun_owed``, ``_summary_turn_mark``, ``_tab_id``, ``_telemetry_notice_shown``, ``_title_epoch``, ``_title_in_flight``,
 ``_title_low_signal``, ``_title_origin``, ``_title_refresh_mark``,
 ``_title_retry_pending``, ``_title_task``, ``_titled``, ``_tool_row_sessions``,
 ``_unconfirmed_creator``,
@@ -278,6 +278,9 @@ def init_session_fields(self: _ChatSlot) -> None:
     # summary pass outlives the turn that triggered it, so a fast follow-up
     # turn would otherwise start a second pass over the same transcript.
     self._summary_in_flight = False
+    # Set when a turn-end pass was skipped as in flight; the running pass then
+    # runs once more, so the turn that ended under it is not left unsummarized.
+    self._summary_rerun_owed = False
     # Serializes the slot-detail render offload (see api_chat_slot_detail):
     # rendering redacts the ENTIRE history with a regex battery, so on a
     # multi-MB session two concurrent refetches (WS reconnect + switchSlot)

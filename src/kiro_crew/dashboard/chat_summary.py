@@ -312,6 +312,12 @@ async def generate_session_summary(
     # (feature disabled, unclean stop) must cost no disk IO.
     skip = _should_summarize(cfg, slot, None, force=force)
     if skip:
+        if skip == "in_flight" and not force:
+            # A turn ended while the previous turn's pass is still out. That
+            # pass read the transcript before this turn landed, so it cannot
+            # cover it (its write is refused once the mtime moves); it runs once
+            # more when it ends instead of dropping this turn's pass.
+            slot._summary_rerun_owed = True
         logger.debug("Session summary skipped for %s: %s", key, skip)
         return False
 
@@ -323,10 +329,43 @@ async def generate_session_summary(
     # call. The signature guard makes that safe but not free -- it prevents only
     # the second write, after the tokens are already gone.
     slot._summary_in_flight = True
+    slot._summary_rerun_owed = False
     try:
-        return await _generate_locked(
-            state, slot, cfg, key, log, force=force, still_current=still_current
-        )
+        try:
+            stored = await _generate_locked(
+                state, slot, cfg, key, log, force=force, still_current=still_current
+            )
+        except Exception:
+            # Logged and survived so a pass owed meanwhile still runs below.
+            logger.warning(
+                "Session summary pass failed for %s; running any owed pass", key, exc_info=True
+            )
+            stored = False
+        while slot._summary_rerun_owed:
+            # The turn-end pass that was skipped while this one ran, with that
+            # pass's own gates: not forced, a slot-level skip still holds, and
+            # the config is read again as that pass would have read it -- also
+            # after a caller's snapshot, so an opt-out made meanwhile holds.
+            slot._summary_rerun_owed = False
+            if still_current is not None and not still_current():
+                break
+            try:
+                cfg = await asyncio.to_thread(KiroCrewConfig.load)
+                if _should_summarize(cfg, slot, None, holding_guard=True):
+                    break
+                rerun = await _generate_locked(
+                    state, slot, cfg, key, log, force=False, still_current=still_current
+                )
+            except Exception:
+                # Per pass, so a pass owed during this one still runs.
+                logger.warning(
+                    "Session summary owed pass failed for %s; running any owed pass",
+                    key,
+                    exc_info=True,
+                )
+                continue
+            stored = rerun or stored
+        return stored
     except Exception:
         # A summary is a convenience. Losing one must never surface as a failed
         # turn, and the previous cached summary stays valid.
