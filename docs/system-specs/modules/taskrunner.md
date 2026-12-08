@@ -1316,6 +1316,9 @@ Fingerprints are comparison-only; `task.error` always keeps the raw text.
    (`run.spec_content`), first 2000 characters
 6. **Current Task (N/M)** — title and description
 7. **Previous Attempt Failed** (attempt > 1 with an error) — the previous error
+   (a process death or a dependency wait re-runs the same attempt, so the re-run
+   keeps the error that attempt started with; a death adds its own line, quoting
+   only the re-run attempt's own partial output)
 8. **Resume (do not restart)** (whenever `resume_hint` is set, at any attempt) —
    the instruction to inspect current repository and session state first
 9. **Instructions** — the closing rules, git or non-git variant
