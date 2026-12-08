@@ -9409,9 +9409,9 @@
       "more_count_one": "+{{n}} de plus",
       "more_count_many": "+{{n}} de plus",
       "more_count_other": "+{{n}} de plus",
-      "authenticate_in_your_terminal": "<b>1. Authentifiez-vous auprès d'AWS</b> dans votre terminal ({{productName}} ne voit jamais vos clés). Choisissez-en une :<options/>",
-      "enter_profile_then_save_and_verify": "<b>2. Saisissez le nom du profil + la région ci-dessous</b> et cliquez sur <b>Enregistrer</b>, puis sur <b>Vérifier l'accès</b>.",
-      "confirm_gate_audit_detail": "<b>Confirmation obligatoire + audit.</b> Déployer / Retirer / Détruire nécessitent chacun une confirmation explicite (jamais approuvée automatiquement) et émettent un événement d'audit SEL. <b>Retirer</b> met un site hors ligne rapidement (URL → 404, réversible) ; <b>Détruire</b> détruit toute l'infrastructure (irréversible)."
+      "authenticate_in_your_terminal": "<b>1. Authentifie-toi auprès d'AWS</b> dans ton terminal ({{productName}} ne voit jamais tes clés). Choisis-en une :<options/>",
+      "enter_profile_then_save_and_verify": "<b>2. Saisis le nom du profil + la région ci-dessous</b> et clique sur <b>Enregistrer</b>, puis sur <b>Vérifier l'accès</b>.",
+      "confirm_gate_audit_detail": "<b>Confirmation obligatoire + audit.</b> Déployer / Retirer / Détruire nécessitent chacun une confirmation explicite (jamais approuvée automatiquement) et émettent un événement d'audit SEL. <b>Retirer</b> met un site hors ligne rapidement (URL → 404, réversible) ; <b>Détruire</b> détruit toute l'infrastructure (irréversible)."
     },
     "artifactDetailPage": {
       "published_to_provider": "Publié sur {{provider}}",
@@ -9552,9 +9552,9 @@
       "to_version": "→ v{{version}}",
       "version_change": "v{{from}} → v{{to}}",
       "forked_from_owner": "Dérivé de l'artefact de <owner/>",
-      "tip_select_text_or_comments_panel": "Astuce : sélectionnez du texte pour ancrer un commentaire, ou utilisez le panneau <strong>Commentaires</strong> pour en ajouter un.",
-      "tip_comments_panel_or_agent_chat": "Astuce : utilisez le panneau <strong>Commentaires</strong> pour commenter, ou la <strong>Discussion avec l'agent</strong> pour discuter avec l'agent.",
-      "heads_up_regenerated_by_cron": "<strong>Attention :</strong> cet artefact est régénéré par une tâche cron. Vos modifications seront conservées dans l'historique des versions, mais la prochaine exécution cron créera une version plus récente qui remplacera ce que vous enregistrez ici."
+      "tip_select_text_or_comments_panel": "Astuce : sélectionne du texte pour ancrer un commentaire, ou utilise le panneau <strong>Commentaires</strong> pour en ajouter un.",
+      "tip_comments_panel_or_agent_chat": "Astuce : utilise le panneau <strong>Commentaires</strong> pour commenter, ou la <strong>Discussion avec l'agent</strong> pour discuter avec l'agent.",
+      "heads_up_regenerated_by_cron": "<strong>Attention :</strong> cet artefact est régénéré par une tâche cron. Tes modifications seront conservées dans l'historique des versions, mais la prochaine exécution cron créera une version plus récente qui remplacera ce que tu enregistres ici."
     },
     "artifactPopoutFrame": {
       "artifact": "Artefact",
@@ -16006,7 +16006,7 @@
       "the_dag_view_will_appear_once_the_plan_is_ready": "La vue DAG apparaîtra dès que le plan sera prêt",
       "failed_to_update_task": "Échec de la mise à jour de la tâche",
       "view_label": "Vue du projet",
-      "approval_required_task_waiting": "<strong>Approbation requise :</strong> Tâche {{index}} \"<title/>\" attend votre décision"
+      "approval_required_task_waiting": "<strong>Approbation requise :</strong> Tâche {{index}} \"<title/>\" attend ta décision"
     },
     "projectsPage": {
       "agent": "Agent :",

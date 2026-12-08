@@ -60,6 +60,18 @@ function CmdRow({ text }: { text: string }) {
   )
 }
 
+/** The AWS sign-in commands, placed by the `<options/>` tag of the setup step's message.
+ *  It takes no children: `<Trans>` wraps a self-closing component that has children in a
+ *  new component type on every render, which would remount the rows and drop a copy check. */
+function AwsLoginCommands() {
+  return (
+    <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <CmdRow text="aws configure sso        # recommended — short-lived, auto-refreshing" />
+      <CmdRow text="aws configure --profile myweb   # or a long-lived named profile" />
+    </div>
+  )
+}
+
 interface ProfileEntry { name: string; region: string; account: string; verified_at: string; note: string }
 interface ProfilesResp { profiles: ProfileEntry[]; default: string; available: string[] }
 interface Site { site_id: string; bucket: string; distribution_id: string; status?: string; url?: string; profile?: string }
@@ -466,18 +478,7 @@ export default function ArtifactDeployPage() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12, fontSize: 13 }}>
             <div>
               {/* The command list is part of the message so the "pick one" lead-in never ends a catalog value. */}
-              <Trans
-                i18nKey="pages.artifactDeployPage.authenticate_in_your_terminal"
-                components={{
-                  b: <b />,
-                  options: (
-                    <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                      <CmdRow text="aws configure sso        # recommended — short-lived, auto-refreshing" />
-                      <CmdRow text="aws configure --profile myweb   # or a long-lived named profile" />
-                    </div>
-                  ),
-                }}
-              />
+              <Trans i18nKey="pages.artifactDeployPage.authenticate_in_your_terminal" components={{ b: <b />, options: <AwsLoginCommands /> }} />
               <div style={{ marginTop: 8, padding: '8px 10px', borderRadius: 6, border: '1px solid var(--warn-border, #fde68a)', background: 'var(--warn-subtle, #fffbeb)', color: 'var(--warn)', fontSize: 11.5, lineHeight: 1.5 }}>
                 <b>{i18nT('pages.artifactDeployPage.two_things_that_trip_people_up')}</b>
                 <ul style={{ margin: '4px 0 0', paddingLeft: 16 }}>
