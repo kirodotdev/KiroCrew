@@ -1082,9 +1082,13 @@ session folds advance first and drop after, because they READ the closer -- `sta
 reports the session closed -- so the closing value is one a dashboard must be handed.
 The session cell is dropped only when no entry of that unit in the batch came after the
 closer. A reader that runs on every growth of a unit and needs no revision (a root card's
-numbers) continues from the cell without storing into it (`fold_session_from_memo`): a
-store or a mint there would leave the worker's pass with nothing moved to publish. With no
-cell held it resumes from the savepoint, as any other read does, and leaves no cell.
+numbers) continues from the cell without storing into it (`fold_session_from_memo`). With no
+cell held it resumes from the savepoint, as any other read does, and leaves no cell. As the
+slot half does, the worker publishes each session fold at the cell's current revision whoever
+minted it: a fold whose revision is above the last one it published for that unit
+(`eager._unpublished_session_folds`, a bounded table dropped with the cell), so a reader that
+minted first (the panel route, a page's baseline) still has its value sent, and a fold whose
+revision did not move is not sent again.
 
 **The session memo keeps the slot memo's discipline.** A cell is continued only from a
 bundle `fold_session` itself accepts as `since=` (same file, same origin, not ahead of the

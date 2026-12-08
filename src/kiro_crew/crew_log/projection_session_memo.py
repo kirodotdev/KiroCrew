@@ -44,10 +44,12 @@ def read_projection(session_id: str, name: str) -> Projection:
 def fold_session_from_memo(session_id: str, names: "tuple[str, ...]") -> SessionProjections:
     """*names* for *session_id*, continued from this process's warm cell without changing it.
 
-    For a reader that runs on every growth of the unit and needs no revision. Storing or
-    minting here would hand the eager worker a cell already at the log's end, and the
-    worker publishes only the folds its own pass moved, so the session frame for those
-    entries would never be sent. The held bundle is only the ``since=`` of an ordinary
+    For a reader that runs on every growth of the unit and needs no revision, so it
+    stores and mints nothing and leaves the cell as the eager worker left it. The
+    worker publishes each session fold whose revision is above the last one it
+    published for the unit, whoever minted it, so a reader that does mint first
+    (:func:`read_projection`, a page's baseline) still has its value sent. The held
+    bundle is only the ``since=`` of an ordinary
     :func:`fold_session`, which reads the entries after it and writes nothing. With no
     cell held (a unit not folded yet, or one forgotten at close) the fold resumes from the
     savepoint, as any other read of the unit does, and leaves no cell behind.

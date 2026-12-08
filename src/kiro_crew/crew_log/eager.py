@@ -827,6 +827,7 @@ def _fold_batch(
             # again, so its savepoint is brought to the closer before the cell goes.
             projection.seal_session_folds(unit_id)
             projection.forget_session_folds(unit_id)
+            _forget_session_published(unit_id)
 
 
 def _slot_fold_wanted(slot: str, name: str) -> bool:
@@ -858,7 +859,11 @@ def _creator_slot(slot: str) -> str:
 
 
 def _advance_session(unit_id: str) -> None:
-    """Continue *unit_id*'s session folds, then publish each one that moved.
+    """Continue *unit_id*'s session folds, then publish each one not yet published.
+
+    A fold is published when its revision is above the last one this worker published
+    for the unit (:func:`_unpublished_session_folds`), whoever minted it: a reader that
+    continued the warm cell first leaves ``changed`` empty, and its value still goes out.
 
     The pass is TIMED and each fold it moved is counted
     (``kirocrew.crew_log.fold.apply``). One pass covers every session fold of the
@@ -883,14 +888,15 @@ def _advance_session(unit_id: str) -> None:
         # it chose, with no apply. That difference IS the failing-fold signal, and
         # it would be invisible if the start were recorded only on success.
         _close_pass(slot=False, folds=getattr(warm, "changed", ()) or (), started=started)
-    if not warm.changed:
+    due = _unpublished_session_folds(unit_id, warm)
+    if not due:
         return
     # boot-path import gate: see this module's docstring and ``_projection``.
     from kiro_crew.crew_log import bus
 
-    for name in warm.changed:
+    for name in due:
         rendered = warm.projection(name)
-        if rendered.revision <= 0:  # pragma: no cover - ``changed`` only names minted ones
+        if rendered.revision <= 0:  # pragma: no cover - ``due`` only names minted ones
             continue
         bus.publish(
             bus.FOLD_ADVANCED,
@@ -903,6 +909,46 @@ def _advance_session(unit_id: str) -> None:
                 seq=rendered.seq,
             ),
         )
+
+
+#: The newest revision this worker PUBLISHED per (home, unit), per session fold. Bounded
+#: LRU by unit. ``WarmSession.changed`` names only what THIS pass minted, and a reader
+#: (the panel route, the growth backstop, a page's baseline) continues the same warm
+#: cell and mints first whenever it lands between a commit and this pass -- so gating on
+#: ``changed`` alone left that entry's value unpublished for every live subscriber.
+#: Each entry is one small dict of ints, so the cap bounds the table at well under a MB.
+_SESSION_PUBLISHED_CAP: Final[int] = 4096
+_session_published: "OrderedDict[tuple[str, str], dict[str, int]]" = OrderedDict()
+_session_published_lock = threading.Lock()
+
+
+def _unpublished_session_folds(unit_id: str, warm: Any) -> "tuple[str, ...]":
+    """The folds of *warm* whose revision is above the last one published for *unit_id*.
+
+    Records those revisions as published, in registry order. A fold whose revision did
+    not move since its last publish is not due again. Every subscriber orders by
+    revision, so a fold re-sent at a revision it already holds (after this table
+    evicted its unit) is a no-op for it.
+    """
+    key = (str(_paths.data_home()), unit_id)
+    with _session_published_lock:
+        sent = _session_published.pop(key, {})
+        due = tuple(
+            name for name, revision in warm.revisions.items() if revision > sent.get(name, 0)
+        )
+        for name in due:
+            sent[name] = int(warm.revisions[name])
+        _session_published[key] = sent
+        while len(_session_published) > _SESSION_PUBLISHED_CAP:
+            _session_published.popitem(last=False)
+    return due
+
+
+def _forget_session_published(unit_id: str) -> None:
+    """Drop *unit_id*'s row from the published table; its warm cell was just dropped."""
+    key = (str(_paths.data_home()), unit_id)
+    with _session_published_lock:
+        _session_published.pop(key, None)
 
 
 def _outranked_by_a_closer(
@@ -1362,3 +1408,5 @@ def stop_for_tests() -> None:
         _settled = 0
         _progress.notify_all()
     reset_published_for_tests()
+    with _session_published_lock:
+        _session_published.clear()
