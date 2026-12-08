@@ -17398,7 +17398,7 @@
         "turn_time_limit_hint": "Durata massima di un turno: da 300 a 86.400 s, predefinito 14.400 s (4 h). Un turno fermato conserva il lavoro già salvato; riprendilo per continuare.",
         "failed_to_save_compaction_wait_budget": "Impossibile salvare il tempo di attesa della compattazione",
         "compaction_method": "Metodo di compattazione",
-        "compaction_method_desc": "Cosa viene eseguito alla soglia di compattazione automatica. Soft non chiama il modello e viene eseguito solo nelle chat della Dashboard; dove non può essere eseguito, viene eseguito Native. Prima di riavviare, Soft attende fino a 10 minuti i sub-agenti in esecuzione, e i nuovi messaggi attendono con lui; poi ferma quelli ancora in esecuzione.",
+        "compaction_method_desc": "Cosa viene eseguito alla soglia di compattazione automatica. Soft non chiama il modello e viene eseguito solo nelle chat della Dashboard; altrove viene eseguito Native. Prima di riavviare, Soft attende fino a 10 minuti i sub-agenti in esecuzione, trattiene i nuovi messaggi, poi ferma quelli ancora in esecuzione.",
         "compaction_method_native": "Native (predefinito) — riassumere sul posto",
         "compaction_method_soft": "Soft — ruotare la sessione, tenere i turni recenti",
         "failed_to_save_compaction_method": "Impossibile salvare il metodo di compattazione",

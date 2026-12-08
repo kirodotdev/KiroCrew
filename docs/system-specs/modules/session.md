@@ -2260,7 +2260,7 @@ against sweep completeness, and are torn down at `close_all`.
   - **Metric**: `kirocrew.context.compactions` carries `trigger` (`threshold` or `idle`), read from `compaction_triggers` by `_fire_compact_callback`.
   - **Notice**: a successful in-place idle compaction reaches the compact callback with outcome `compacted_idle` (`COMPACT_OUTCOME_COMPACTED_IDLE`), which `_fire_compact_callback` picks when the recorded trigger is `idle`. The dashboard row then reads "Compacted at N% while this chat was idle, before its prompt cache expired." A threshold compaction keeps `compacted` and "Auto-compacted at N%."
   - **Restart**: nothing is persisted. A restored session has no timer until its first turn ends, so its idle clock runs from after the restore.
-- **Crossing the threshold mid-turn** (`SessionManager.compaction_due_after_turn`, `chat_turn.recovery._notice_compaction_after_turn`): compaction still runs only after a turn ends. A dashboard turn whose reading crosses the effective threshold while it is still working gets, ONCE per turn, at the first tool-result boundary where every tool row above is done and no text segment is pending, one `kind="compaction"` row marked `meta.notice="compact_after_turn"` ("Context at N% (limit M%) — will compact after this turn", rendered by `CompactionCard` from the catalog as a calm info row with a clock glyph). With a rotation method configured (`session.compaction_method` `soft`, read once per turn at admission into `_ChatTurn._rotation_method` and narrowed after the session claim to `""` unless the coordinator would rotate this session: not a Claude backend and a key the dashboard seed writer supports, `_rotation_method_for_session`), the row also carries `meta.compaction_method` (`COMPACT_AFTER_TURN_METHOD_KEY`) naming it, and the card says the chat "will be compacted" (`after_turn_rotation`) instead of "summarized": a rotation writes no summary, and "compacted" stays true when `native` runs in its place. With `native`, a method that cannot be read, or a session that always runs `native` (a Claude backend, a cron-linked or other linked tab), the row has no such key. It is a display row only: the model is not told anything and the turn runs on unchanged. `compaction_due_after_turn` reads the gate's own side-effect-free rungs (`CompactionCoordinator._gate_rung`, which `_compaction_gate_decision` delegates to after settling a pending verdict) and changes nothing; it is False while a pending verdict waits (its settlement can arm a cooldown) and on the recycle arm (a restart, not a compaction), so Claude-Code backends, harness-managed backends at the global threshold, uncompactable backends, an unconfirmed reading, a compaction in flight and an active cooldown get no row. Slash-command turns are skipped. The threshold and the end-of-turn trigger are unchanged.
+- **Crossing the threshold mid-turn** (`SessionManager.compaction_due_after_turn`, `chat_turn.recovery._notice_compaction_after_turn`): compaction still runs only after a turn ends. A dashboard turn whose reading crosses the effective threshold while it is still working gets, ONCE per turn, at the first tool-result boundary where every tool row above is done and no text segment is pending, one `kind="compaction"` row marked `meta.notice="compact_after_turn"` ("Context at N% (limit M%) — will compact after this turn", rendered by `CompactionCard` from the catalog as a calm info row with a clock glyph). With a rotation method configured (`session.compaction_method` `soft`, read once per turn at admission into `_ChatTurn._rotation_method` and narrowed after the session claim to `""` unless the coordinator would rotate this session: its threshold compaction reaches the method ladder (`SessionManager.reaches_method_ladder`) and the dashboard seed writer supports its key, `_rotation_method_for_session`), the row also carries `meta.compaction_method` (`COMPACT_AFTER_TURN_METHOD_KEY`) naming it, and the card says the chat "will be compacted" (`after_turn_rotation`) instead of "summarized": a rotation writes no summary, and "compacted" stays true when `native` runs in its place. With `native`, a method that cannot be read, or a session that always runs `native` (a Claude backend, KAS at the global threshold, a cron-linked or other linked tab), the row has no such key. It is a display row only: the model is not told anything and the turn runs on unchanged. `compaction_due_after_turn` reads the gate's own side-effect-free rungs (`CompactionCoordinator._gate_rung`, which `_compaction_gate_decision` delegates to after settling a pending verdict) and changes nothing; it is False while a pending verdict waits (its settlement can arm a cooldown) and on the recycle arm (a restart, not a compaction), so Claude-Code backends, harness-managed backends at the global threshold, uncompactable backends, an unconfirmed reading, a compaction in flight and an active cooldown get no row. Slash-command turns are skipped. The threshold and the end-of-turn trigger are unchanged.
 - **Context compaction**: at ≥ configured threshold (`session.autocompact_pct`, default 70%, valid 5–90), compacts **in place** on a member of
   `ACP_BACKENDS_COMPACT` — kiro-cli, claude, codex, opencode, mimocode, goose, pi and copilot, plus KAS,
   whose harness-managed case is the first bullet below. They divide by WHERE
@@ -2433,8 +2433,10 @@ against sweep completeness, and are torn down at `close_all`.
   `cancelled` with no restart and posts its own notice ("ended the compaction
   at N% before it rotated the session", `_AUTO_ROTATION_CANCELLED_NOTICE`,
   which does not say "condensing"), and the permit is released only when
-  `absorb_orphaned_release` says this task still owns it; that release clears
-  `turn_owner` in the same step, as every other holding's release does. After
+  `absorb_orphaned_release` says this task still owns it and `turn_owner`
+  still names this task (a hard Stop during the successor's start has already
+  released it, and the successor's claim took the Stop's record); that release
+  clears `turn_owner` in the same step, as every other holding's release does. After
   acquiring the hold, the coordinator revalidates the session under the
   registry lock and answers `absent` before recycling when the key changed
   owners, and checks again right before the restart, after the cotenant wait:
@@ -2513,9 +2515,23 @@ against sweep completeness, and are torn down at `close_all`.
   turns at all (and a Slack thread's own fresh-session bootstrap is a model
   call, which `soft` exists to avoid). The dashboard registers the one writer
   (`DashboardSeedWriter` in `dashboard/compaction_seed.py`, from
-  `wire_session_compact_callback`); it routes the key to its open tab, then
-  answers `supports` True only when `slot_ownership.own_session_key(slot)` is
-  that exact key. This positive test admits an ordinary `dashboard:<slot>` key
+  `wire_session_compact_callback`); it finds the key's open tab by the name
+  the dashboard published for it (`session_surface.dashboard_tab_name`, which
+  names a task-review tab `task-review-<token>`), else through
+  `dashboard_slot_key`, and answers `supports` True only when
+  `slot_ownership.own_session_key(slot)` is that exact key. One function decides
+  which tab a dashboard compaction event goes to
+  (`compaction_seed.compaction_tab_key`, read by the compact callback
+  `_on_compacted` and by `_on_compacting_changed`): while
+  `session.compaction_method` names a rotation, a tab that may rotate gets its
+  notices, its context-bar reset and its compacting state under its own name,
+  so a rotation's notices land where eligibility looked. Otherwise, and for
+  every other key, the tab is the one `dashboard_slot_key` names, as before, so
+  a config that never sets the method reads the same tab for every kind of tab.
+  A compaction clears its compacting state on the slot it marked, even when the
+  method changed while it ran. The idle check (`idle_compaction_blocker`) keeps
+  `dashboard_slot_key`: an idle compaction never rotates. This positive
+  test admits an ordinary `dashboard:<slot>` key
   and the `taskrunner:<task_id>:chat:<token>` key minted for a task-review tab.
   It refuses channel keys before lookup, and refuses cron, hook, subagent,
   workflow and other externally linked keys even when `dashboard_slot_key`
@@ -2536,8 +2552,11 @@ against sweep completeness, and are torn down at `close_all`.
   `_ChatTurn._rotation_method`, set at admission when
   `session.compaction_method` is a known method other than `native` and
   narrowed after the session claim to `""` for a session the coordinator would
-  not rotate: a Claude backend (the `_is_claude_backend` predicate
-  `_compact_session` reads) or a key the dashboard seed writer does not support
+  not rotate: one whose threshold compaction never reaches the method ladder
+  (`CompactionCoordinator.reaches_method_ladder`, which reads the permanent
+  rungs of `_gate_rung` and the Claude arm of `_compact_session`: a Claude
+  backend, a `cc_managed` one, or a harness-managed backend such as KAS at the
+  global threshold) or a key the dashboard seed writer does not support
   (`compaction_seed.supports_seed`, which refuses a cron-linked or other linked
   tab)), so the carried tail never exceeds the figure the projection charges.
   The replay clips the same way while a notice a rotation posted is newer than
@@ -2615,10 +2634,11 @@ against sweep completeness, and are torn down at `close_all`.
   `orphaned_holders`) until its owed release is absorbed or the same task
   adopts the successor's permit (`adopt_turn`). Every holder that releases
   its permit directly rather than by key (the compaction and background
-  recycle paths) asks `absorb_orphaned_release` first. The two compaction
-  restarts (`_compact_in_place`, `_recycle_unmanaged`) claim their successor
-  while they hold the old permit, and that claim's `adopt_turn` takes a Stop's
-  record, so they also release only while `turn_owner` still names them. Liveness uses
+  recycle paths) asks `absorb_orphaned_release` first. The three compaction
+  restarts (`_compact_in_place`, `_recycle_unmanaged` and the rotation's
+  `rotate`) claim their successor while they hold the old permit, and that
+  claim's `adopt_turn` takes a Stop's record, so they also release only while
+  `turn_owner` still names them. Liveness uses
   `_provider_effectively_alive` (a dead Claude-Code `per_session` process
   counts as alive — it reconnects lazily on the next `stream()`).
   Consolidating this acquire→relock→revalidate dance in ONE place is

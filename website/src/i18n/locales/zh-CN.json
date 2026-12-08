@@ -16514,7 +16514,7 @@
         "turn_time_limit_hint": "单个轮次最长运行时间：300 到 86,400 秒，默认 14,400 秒（4 小时）。停止的轮次会保留已写入磁盘的工作，恢复即可继续。",
         "failed_to_save_compaction_wait_budget": "无法保存压缩等待时长",
         "compaction_method": "压缩方式",
-        "compaction_method_desc": "达到自动压缩阈值时执行的方式。Soft 不调用模型，只在仪表板聊天中运行；无法运行时改为执行 Native。重启前，Soft 最多等待 10 分钟让运行中的子代理完成，期间新消息也会一起等待；之后停止仍在运行的子代理。",
+        "compaction_method_desc": "达到自动压缩阈值时执行的方式。Soft 不调用模型，只在仪表板聊天中运行；其他情况下执行 Native。重启前，Soft 最多等待 10 分钟让运行中的子代理完成，期间暂缓新消息，之后停止仍在运行的子代理。",
         "compaction_method_native": "Native（默认）— 原地总结",
         "compaction_method_soft": "Soft — 轮换会话，保留最近轮次",
         "failed_to_save_compaction_method": "保存压缩方式失败",

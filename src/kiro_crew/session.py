@@ -716,6 +716,7 @@ class SessionManager:
     check_context_usage = _turn_context.check_context_usage
     effective_autocompact_pct = _turn_context.effective_autocompact_pct
     compaction_due_after_turn = _turn_context.compaction_due_after_turn
+    reaches_method_ladder = _turn_context.reaches_method_ladder
     agent_autocompact_default = _turn_context.agent_autocompact_default
     set_autocompact_pct = _turn_context.set_autocompact_pct
     compact_if_needed = _turn_context.compact_if_needed

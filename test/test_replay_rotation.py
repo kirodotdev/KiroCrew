@@ -237,6 +237,8 @@ class TestTheRunnerPassesTheRotationOnlyWhenConfigured:
         state, client = _runner_state(tmp_path, context_builder=context_builder)
         client.mcp_session_report = Mock(return_value=None)
         client.client = Mock(pop_pending_oauth_requests=Mock(return_value=[]))
+        # An ordinary tab on a backend the coordinator compacts by method.
+        state.sessions.reaches_method_ladder = Mock(return_value=True)
         state.sessions._sessions = {}
         # (client, is_new=True, resumed=False): a cold start with no provider
         # history, the one branch that builds the replay.
@@ -260,21 +262,30 @@ class TestTheRunnerPassesTheRotationOnlyWhenConfigured:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("session", "expected"),
-        [("tab", True), ("claude", False), ("cron_linked", False)],
+        [
+            ("tab", True),
+            ("off_the_ladder", False),
+            ("cron_linked", False),
+            ("verdict_raises", False),
+        ],
     )
     async def test_a_session_that_never_rotates_replays_as_native(
         self, tmp_path, monkeypatch, session: str, expected: bool
     ) -> None:
-        """``soft`` is configured, but the coordinator runs a Claude backend in
-        place and hands a key the seed writer refuses (a cron-linked tab) to
-        ``native``. Such a session never rotates, so its replay is main's; an
-        ordinary dashboard tab keeps the flag."""
+        """``soft`` is configured, but the coordinator never hands this session's
+        compaction to its method ladder (``reaches_method_ladder`` is False: a
+        Claude backend, KAS at the global threshold), or hands a key the seed
+        writer refuses (a cron-linked tab) to ``native``. A verdict that cannot be
+        read (the read raises) takes ``native`` too, and the turn still runs. Such a
+        session never rotates, so its replay is main's; an ordinary dashboard tab
+        keeps the flag.
+        ``TestReachesTheMethodLadder`` in test_compaction_ladder.py pins the
+        verdict per backend."""
         from dataclasses import replace
         from unittest.mock import AsyncMock, Mock
 
         from test_chat_runner_coverage import _complete, _drive, _runner_state, _set_stream, _slot
 
-        from kiro_crew import session as session_module
         from kiro_crew.config.loader import KiroCrewConfig
         from kiro_crew.dashboard import chat_runner
 
@@ -286,10 +297,9 @@ class TestTheRunnerPassesTheRotationOnlyWhenConfigured:
         client.client = Mock(pop_pending_oauth_requests=Mock(return_value=[]))
         state.sessions._sessions = {}
         state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
-        if session == "claude":
-            monkeypatch.setattr(
-                session_module, "_is_claude_backend", lambda provider: provider is client
-            )
+        state.sessions.reaches_method_ladder = Mock(return_value=session != "off_the_ladder")
+        if session == "verdict_raises":
+            state.sessions.reaches_method_ladder = Mock(side_effect=RuntimeError("no verdict"))
         slot = _slot()
         if session == "cron_linked":
             slot.linked_session_key = "cron:job-7"
@@ -306,4 +316,61 @@ class TestTheRunnerPassesTheRotationOnlyWhenConfigured:
         monkeypatch.setattr(ctx, "build_session_replay", observe)
         _set_stream(client, [_complete()])
         await _drive(state, slot, "now")
+        assert observed == [expected]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("threshold", "expected"), [(None, False), (50.0, True)])
+    async def test_kas_with_soft_and_no_session_threshold_replays_as_native(
+        self, tmp_path, monkeypatch, threshold: float | None, expected: bool
+    ) -> None:
+        """KAS (harness-managed) at the global threshold summarizes on its own: the
+        gate declines it, so ``soft`` never runs there, and its cold start must
+        carry the newest row whole as main does. The verdict is the real
+        coordinator's. A threshold chosen for the session makes Crew compact KAS
+        through the method ladder, where ``soft`` runs, so the flag comes back."""
+        from dataclasses import replace
+        from unittest.mock import AsyncMock, Mock
+
+        from test_chat_runner_coverage import _complete, _drive, _runner_state, _set_stream, _slot
+
+        from kiro_crew.acp_backends import ACP_BACKEND_KAS
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.dashboard import chat_runner
+        from kiro_crew.session import SessionManager
+
+        real = KiroCrewConfig.load()
+        pinned = replace(real, session=replace(real.session, compaction_method="soft"))
+        monkeypatch.setattr(chat_runner.KiroCrewConfig, "load", staticmethod(lambda: pinned))
+        state, client = _runner_state(tmp_path)
+        client.mcp_session_report = Mock(return_value=None)
+        client.client = Mock(pop_pending_oauth_requests=Mock(return_value=[]))
+        # KAS's capability answers, set explicitly: a bare mock attribute reads
+        # as no answer at all.
+        client.manual_compact_unsupported_backend = None
+        client.harness_managed_compaction_backend = ACP_BACKEND_KAS
+        client.compaction_unmanaged_backend = None
+        client.harness_compact_verb_advertised = True
+        state.sessions._sessions = {}
+        state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
+        mgr = SessionManager(KiroCrewConfig(), provider_factory=lambda *_a, **_kw: client)
+        state.sessions.reaches_method_ladder = mgr.reaches_method_ladder
+        slot = _slot()
+        if threshold is not None:
+            mgr.set_autocompact_pct(f"dashboard:{slot.key}", threshold)
+        state._slots[slot.key] = slot
+        slot.append("user", "earlier", meta={"mid": "older"})
+
+        observed: list[bool | None] = []
+        replay = ctx.build_session_replay
+
+        def observe(*args, **kwargs):
+            observed.append(kwargs.get("rotation_configured"))
+            return replay(*args, **kwargs)
+
+        monkeypatch.setattr(ctx, "build_session_replay", observe)
+        _set_stream(client, [_complete()])
+        try:
+            await _drive(state, slot, "now")
+        finally:
+            await mgr.close_all()
         assert observed == [expected]

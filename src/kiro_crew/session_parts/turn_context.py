@@ -119,6 +119,15 @@ def compaction_due_after_turn(self: SessionManager, key: str, provider: LLMProvi
     return self._compaction.compaction_due_after_turn(key, provider)
 
 
+def reaches_method_ladder(self: SessionManager, key: str, provider: LLMProvider) -> bool:
+    """Delegate: would a threshold compaction of *key* run ``session.compaction_method``?
+
+    Read-only, for a dashboard turn deciding after its session claim whether the
+    session can rotate. The answer reads no threshold value, so no sync is needed.
+    """
+    return self._compaction.reaches_method_ladder(key, provider)
+
+
 def agent_autocompact_default(self: SessionManager, key: str) -> tuple[str, float] | None:
     """The crew behind *key*'s live session and the threshold it declares.
 

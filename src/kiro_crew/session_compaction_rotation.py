@@ -168,10 +168,15 @@ async def rotate(
         # Release ONLY a permit this task still owns. A hard Stop during the
         # hold popped the session and handed its permit to a woken claimant;
         # a second release here would raise in that claimant's own release.
-        # The release clears the holder record in the same step, as every
-        # other holding does, so ``compaction_waits_for_turn`` never reads a
-        # task that has let the permit go.
-        if not coordinator._owner.absorb_orphaned_release(key):
+        # The Stop's record says so, or, once the successor claim in
+        # ``_restart_held`` has adopted that record, the ``turn_owner`` it
+        # cleared. The release clears the holder record in the same step, as
+        # every other holding does, so ``compaction_waits_for_turn`` never
+        # reads a task that has let the permit go.
+        if (
+            not coordinator._owner.absorb_orphaned_release(key)
+            and session.turn_owner is asyncio.current_task()
+        ):
             session.semaphore.release()
             session.turn_owner = None
 

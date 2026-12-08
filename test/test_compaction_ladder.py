@@ -22,6 +22,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
+from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.messaging.queue_drain import QUEUED_CHANNEL_KEY
 from kiro_crew.session import SessionManager
@@ -342,6 +344,51 @@ class TestRotationRestart:
             successor = mgr._sessions[KEY]
             assert successor is not session
             assert [entry[0] for entry in successor.queue] == ["ts-1"]
+
+    @pytest.mark.asyncio
+    async def test_a_hard_stop_during_the_successor_start_frees_the_old_permit_once(
+        self, cfg
+    ) -> None:
+        """A hard Stop while the rotation waits on its successor's start resets the
+        held session and releases its permit for the restart. The successor's claim
+        takes the Stop's record of that, so the rotation must not release the
+        permit again (the turn semaphore is bounded, so a double release raises)."""
+        cfg.session.compaction_method = "soft"
+        base = _provider_factory()
+        entered, opened = asyncio.Event(), asyncio.Event()
+        made: list[Any] = []
+
+        def factory(*args: Any, **kwargs: Any) -> Any:
+            provider = base(*args, **kwargs)
+            made.append(provider)
+            if len(made) == 2:  # the successor the rotation starts
+
+                async def _start(*_args: Any, **_kwargs: Any) -> None:
+                    entered.set()
+                    await opened.wait()
+
+                provider.start.side_effect = _start
+            return provider
+
+        async with _managed(cfg, factory) as mgr:
+            mgr.set_compaction_seed_writer(_Writer())
+            await mgr.get_or_create(KEY)
+            mgr.release(KEY)
+            session = mgr._sessions[KEY]
+            task = asyncio.ensure_future(mgr.compact_if_needed(KEY))
+            await await_until(entered, what="the successor's start")
+
+            assert await mgr.stop_turn(KEY, force=True) == "hard"
+            opened.set()
+            try:
+                assert await await_until(task, what="the rotation") == "recycled"
+            except ValueError as exc:
+                pytest.fail(f"the rotation released the reset session's permit again: {exc}")
+            await _drain_background(mgr)
+
+            assert not session.semaphore.locked()
+            successor = mgr._sessions[KEY]
+            assert successor is not session and not successor.semaphore.locked()
 
 
 class TestRotationIdentity:
@@ -792,3 +839,60 @@ class TestSeedWriterRegistration:
                 mgr.set_compaction_seed_writer(None)
             assert mgr._compaction.state.seed_writer is None
         assert not [r for r in caplog.records if "seed writer" in r.getMessage()]
+
+
+class TestReachesTheMethodLadder:
+    """``reaches_method_ladder`` answers what a threshold crossing then does.
+
+    A dashboard turn reports ``soft`` only for a session the coordinator would
+    rotate, so the predicate must agree with the real walk: for each backend, a
+    crossing with ``soft`` configured reaches the rotation exactly when the
+    predicate says so. KAS at the global threshold summarizes on its own, so the
+    gate declines it; a threshold chosen for the session makes Crew compact it
+    through the ladder. A Claude backend compacts in place.
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("backend", "expected"),
+        [("kiro", True), ("kas", False), ("kas_with_threshold", True), ("claude", False)],
+    )
+    async def test_it_agrees_with_a_threshold_crossing(
+        self, cfg, monkeypatch, backend: str, expected: bool
+    ) -> None:
+        cfg.session.compaction_method = "soft"
+        async with _managed(cfg, _provider_factory()) as mgr:
+            mgr.set_compaction_seed_writer(_Writer())
+            provider, _, _ = await _live_session(mgr)
+            if backend.startswith("kas"):
+                # KAS's capability answers, set explicitly: a bare mock
+                # attribute reads as no answer at all.
+                provider.harness_managed_compaction_backend = ACP_BACKEND_KAS
+                provider.compaction_unmanaged_backend = None
+                provider.compaction_self_managed = True
+                provider.harness_compact_verb_advertised = True
+            if backend == "kas_with_threshold":
+                mgr.set_autocompact_pct(KEY, 50.0)
+            if backend == "claude":
+                provider.capabilities = capabilities_for(ACP_BACKEND_CLAUDE)
+            rotate = AsyncMock(return_value="absent")
+            monkeypatch.setattr(mgr._compaction, "_rotate", rotate)
+
+            assert mgr.reaches_method_ladder(KEY, provider) is expected
+            await mgr.compact_if_needed(KEY)
+
+            assert rotate.await_count == int(expected)
+
+    @pytest.mark.asyncio
+    async def test_a_reading_that_waits_leaves_the_path_as_it_is(self, cfg) -> None:
+        """A compaction in flight or a cooldown declines one reading; the next
+        crossing still takes the ladder, so the answer stays True."""
+        cfg.session.compaction_method = "soft"
+        async with _managed(cfg, _provider_factory()) as mgr:
+            provider, _, _ = await _live_session(mgr)
+            state = mgr._compaction.state
+            state.compacting.add(KEY)
+            assert mgr.reaches_method_ladder(KEY, provider) is True
+            state.compacting.discard(KEY)
+            state.cooldown_until[KEY] = 10**12
+            assert mgr.reaches_method_ladder(KEY, provider) is True

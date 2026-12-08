@@ -16956,7 +16956,7 @@
         "turn_time_limit_hint": "Höchstdauer eines Durchlaufs: 300 bis 86.400 s, Standard 14.400 s (4 h). Ein gestoppter Durchlauf behält bereits gespeicherte Arbeit; setz ihn fort, um weiterzumachen.",
         "failed_to_save_compaction_wait_budget": "Wartezeit für Verdichtung konnte nicht gespeichert werden",
         "compaction_method": "Verdichtungsmethode",
-        "compaction_method_desc": "Was beim Schwellenwert für automatische Verdichtung läuft. Soft ruft kein Modell auf und läuft nur in Dashboard-Chats; wo es nicht laufen kann, läuft Native. Vor dem Neustart wartet Soft bis zu 10 Minuten auf laufende Unteragenten, und neue Nachrichten warten mit; danach stoppt es alle, die noch laufen.",
+        "compaction_method_desc": "Was beim Schwellenwert für automatische Verdichtung läuft. Soft ruft kein Modell auf und läuft nur in Dashboard-Chats; anderswo läuft Native. Vor dem Neustart wartet Soft bis zu 10 Minuten auf laufende Unteragenten, hält neue Nachrichten zurück und stoppt danach alle, die noch laufen.",
         "compaction_method_native": "Native (Standard) – an Ort und Stelle zusammenfassen",
         "compaction_method_soft": "Soft – Sitzung rotieren, letzte Durchläufe behalten",
         "failed_to_save_compaction_method": "Verdichtungsmethode konnte nicht gespeichert werden",

@@ -876,15 +876,17 @@ class CompactionCoordinator:
     ) -> str | None:
         """The gate's declining rungs, in lifecycle order, with no state change.
 
-        The ONE ladder both questions read: :meth:`_compaction_gate_decision`
-        (which settles a pending verdict first, then asks here with ``log=True``)
-        and :meth:`compaction_due_after_turn` (which asks mid-turn with
+        The ONE ladder every question reads: :meth:`_compaction_gate_decision`
+        (which settles a pending verdict first, then asks here with ``log=True``),
+        :meth:`compaction_due_after_turn` (which asks mid-turn with
         ``log=False``, so a reading taken inside a turn writes no line the real
-        check writes again at turn end).
+        check writes again at turn end) and :meth:`reaches_method_ladder` (which
+        reads only the permanent rungs).
 
         *skip_threshold* drops only the ``below_threshold`` rung, for the idle
         trigger (``session_idle_compaction``), whose own minimum context replaces
-        it. Every other rung answers the same.
+        it, and for :meth:`reaches_method_ladder`, which asks before any reading.
+        Every other rung answers the same.
         """
         if self._deps.is_cc_managed(provider):
             return "cc_managed"
@@ -993,6 +995,27 @@ class CompactionCoordinator:
             _harness_managed_backend(provider) is None
             or self.crew_compacts_harness_managed(key, provider)
         )
+
+    def reaches_method_ladder(self, key: str, provider: LLMProvider) -> bool:
+        """Whether a threshold compaction of *key* would reach :meth:`_run_method_ladder`.
+
+        For a caller that must know before a compaction whether
+        ``session.compaction_method`` decides it (a dashboard turn reports a
+        rotation only for a session that can rotate). It reads the gate's own
+        ladder (:meth:`_gate_rung`) and changes nothing. False when a permanent
+        rung declines the session: ``cc_managed``, or ``compact_unsupported``,
+        which declines for example a harness-managed backend (KAS) at the global
+        threshold, because the harness summarizes on its own. False too when
+        :meth:`_compact_session` takes its Claude arm, which compacts in place.
+        A rung that declines one reading (``unconfirmed``, ``in_progress``,
+        ``cooldown``) delays the compaction and leaves its path as it is, so it
+        answers True.
+        """
+        key = self._owner._fold_key(key)
+        decline = self._gate_rung(key, provider, 0.0, log=False, skip_threshold=True)
+        if decline in ("cc_managed", "compact_unsupported"):
+            return False
+        return not capabilities_of(provider).keeps_session_across_compaction
 
     def _trigger_compaction(
         self, key: str, reason: str, pct: float, provider: LLMProvider

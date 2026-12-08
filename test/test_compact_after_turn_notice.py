@@ -65,6 +65,8 @@ def _state_and_slot(tmp_path: Path, events: list[AcpEvent], *, due: bool):
     state.sessions.set_approval_policy = MagicMock()
     state.sessions.check_context_usage = MagicMock()
     state.sessions.compaction_due_after_turn = MagicMock(return_value=due)
+    # An ordinary tab on a backend the coordinator compacts by method.
+    state.sessions.reaches_method_ladder = MagicMock(return_value=True)
     state.sessions.effective_autocompact_pct = MagicMock(return_value=40.0)
     state.sessions.get_slack_link = MagicMock(return_value=(None, None))
     state.sessions.record_failure = AsyncMock()
@@ -210,17 +212,17 @@ async def test_the_row_records_a_configured_rotation_method(tmp_path, monkeypatc
         assert COMPACT_AFTER_TURN_METHOD_KEY not in rows[0]["meta"]
 
 
-@pytest.mark.parametrize("session", ["claude", "cron_linked"])
+@pytest.mark.parametrize("session", ["off_the_ladder", "cron_linked"])
 @pytest.mark.asyncio
 async def test_a_session_that_never_rotates_gets_no_rotation_wording(
     tmp_path, monkeypatch, session
 ):
     """``soft`` is configured, but this session always runs ``native``: the
-    coordinator compacts a Claude backend in place and hands a key the seed
-    writer refuses (a cron-linked tab) to ``native``. The row is main's."""
+    coordinator never hands its compaction to the method ladder (a Claude
+    backend, KAS at the global threshold), or hands a key the seed writer
+    refuses (a cron-linked tab) to ``native``. The row is main's."""
     from dataclasses import replace
 
-    from kiro_crew import session as session_module
     from kiro_crew.dashboard import chat_runner
 
     real = KiroCrewConfig.load()
@@ -231,11 +233,9 @@ async def test_a_session_that_never_rotates_gets_no_rotation_wording(
         AcpEvent(kind=EVENT_TEXT_CHUNK, text="Done."),
         AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
     ]
-    state, slot, client = _state_and_slot(tmp_path, events, due=True)
-    if session == "claude":
-        monkeypatch.setattr(
-            session_module, "_is_claude_backend", lambda provider: provider is client
-        )
+    state, slot, _client = _state_and_slot(tmp_path, events, due=True)
+    if session == "off_the_ladder":
+        state.sessions.reaches_method_ladder = MagicMock(return_value=False)
     else:
         slot.linked_session_key = "cron:job-7"
 

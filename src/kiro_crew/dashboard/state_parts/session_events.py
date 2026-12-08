@@ -54,6 +54,7 @@ from kiro_crew.session_compaction_methods import (
     COMPACTION_METHOD_SOFT,
     ROTATION_NOTICE_META_KEY,
     SOFT_HISTORY_FATE,
+    configured_rotation_method,
 )
 
 if TYPE_CHECKING:
@@ -401,9 +402,16 @@ def wire_session_compact_callback(self: DashboardState) -> None:
         outcome: str = COMPACT_OUTCOME_COMPACTED,
         method: str = COMPACTION_METHOD_NATIVE,
     ) -> None:
-        from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+        # Local, like the DashboardSeedWriter import below: dashboard.state
+        # loads without compaction_seed and the autonudge it imports.
+        from kiro_crew.dashboard.compaction_seed import compaction_tab_key
 
-        slot_key = dashboard_slot_key(key)
+        # A rotation that ran keeps its tab when the method is set back to
+        # ``native`` while it runs.
+        rotation = method != COMPACTION_METHOD_NATIVE or bool(
+            configured_rotation_method(getattr(self.sessions, "_cfg", None))
+        )
+        slot_key = compaction_tab_key(self, key, rotation=rotation)
         if slot_key:
             # A channel-born session with an open tab is readable on BOTH
             # surfaces, and the user may be looking at either one, so both
@@ -500,14 +508,26 @@ def wire_session_compact_callback(self: DashboardState) -> None:
 
     self.sessions.set_compact_callback(_on_compacted)
 
+    #: The tab each running compaction marked, by session key.
+    compacting_tabs: dict[str, str] = {}
+
     def _on_compacting_changed(key: str, on: bool) -> None:
         # The slot learns the compaction is RUNNING, not only how it ended:
         # the composer shows it and the Stop button warns on it.
         # Synchronous, from the tick that committed the membership change,
         # so the broadcast that follows agrees with ``is_compacting``.
-        from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+        # Local, as in ``_on_compacted``.
+        from kiro_crew.dashboard.compaction_seed import compaction_tab_key
 
-        slot_key = dashboard_slot_key(key)
+        if not on and key in compacting_tabs:
+            # The end clears the slot the start marked, even when the method
+            # changed while this compaction ran.
+            slot_key = compacting_tabs.pop(key)
+        else:
+            rotation = bool(configured_rotation_method(getattr(self.sessions, "_cfg", None)))
+            slot_key = compaction_tab_key(self, key, rotation=rotation)
+            if on:
+                compacting_tabs[key] = slot_key
         slot = self.get_slot(slot_key) if slot_key else None
         if slot is None or slot._compacting == on:
             return

@@ -17398,7 +17398,7 @@
         "turn_time_limit_hint": "Duración máxima de un turno: de 300 a 86.400 s, por defecto 14.400 s (4 h). Un turno detenido conserva el trabajo ya guardado; reanúdalo para seguir.",
         "failed_to_save_compaction_wait_budget": "No se pudo guardar el tiempo de espera de compactación",
         "compaction_method": "Método de compactación",
-        "compaction_method_desc": "Lo que se ejecuta al alcanzar el umbral de compactación automática. Soft no llama al modelo y solo se ejecuta en chats del Panel; donde no puede ejecutarse, se ejecuta Native. Antes de reiniciar, Soft espera hasta 10 minutos a los subagentes en curso, y los mensajes nuevos esperan con él; después detiene los que sigan en curso.",
+        "compaction_method_desc": "Lo que se ejecuta al alcanzar el umbral de compactación automática. Soft no llama al modelo y solo se ejecuta en chats del Panel; en otros lugares se ejecuta Native. Antes de reiniciar, Soft espera hasta 10 minutos a los subagentes en curso, retiene los mensajes nuevos y después detiene los que sigan en curso.",
         "compaction_method_native": "Native (predeterminado): resumir en el mismo lugar",
         "compaction_method_soft": "Soft: rotar la sesión, conservar turnos recientes",
         "failed_to_save_compaction_method": "No se pudo guardar el método de compactación",
