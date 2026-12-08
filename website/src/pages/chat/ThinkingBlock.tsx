@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type WheelEvent } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { ChevronRight, Sparkles } from 'lucide-react'
+import { Check, ChevronRight, Copy, Sparkles, X } from 'lucide-react'
 import { useRowDisclosure, useRowScroll } from './rowDisclosure'
 import { ROW_PILL_BUTTON_CLASS, ROW_PILL_WRAPPER_CLASS, ROW_RAIL_CLASS } from './rowPill'
 import { useStreamIdle } from './ChatFooter'
@@ -11,6 +11,8 @@ import { followsAfterScroll, isAtTailEnd, tailPosition, type TailPosition } from
 
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
+import { copyToClipboard } from '../../utils/clipboard'
+import ErrorNotice from '../../components/ErrorNotice'
 
 /** Newest slice of the reasoning kept for the one-line live preview. Bounded so
  *  a long trace does not put tens of kB of nowrap text in the DOM on every
@@ -180,6 +182,30 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
     }
   }, [remember])
 
+  // The Copy press's outcome, shown on its icon for 1.5s like the chat's other
+  // copy buttons. It copies `content`, the whole raw trace, never `shown`: the
+  // smoothing buffer trails the stream, and a press mid-stream takes what has
+  // arrived so far.
+  const [copyOutcome, setCopyOutcome] = useState<'idle' | 'ok' | 'failed'>('idle')
+  // A refused write is also reported through ErrorNotice under the header, as
+  // the chat's message rows do: the icon flip fades after 1.5s, the notice stays
+  // until dismissed or the next press settles.
+  const [copyFailed, setCopyFailed] = useState(false)
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current) }, [])
+  const copyReasoning = () => {
+    const flash = (ok: boolean) => {
+      setCopyOutcome(ok ? 'ok' : 'failed')
+      setCopyFailed(!ok)
+      if (copyTimer.current) clearTimeout(copyTimer.current)
+      copyTimer.current = setTimeout(() => setCopyOutcome('idle'), 1500)
+    }
+    copyToClipboard(content).then(flash, () => flash(false))
+  }
+  const copyLabel = copyOutcome === 'ok' ? i18nT('pages.chat.userMessage.copied')
+    : copyOutcome === 'failed' ? i18nT('pages.chat.userMessage.copy_failed')
+      : i18nT('pages.chat.userMessage.copy')
+
   if (!content) return null
 
   const fade = 'linear-gradient(to right, transparent 0, #000 36px)'
@@ -247,7 +273,28 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
           >{tail}</span>
         )}
       </button>
+      {expanded && (
+        <button
+          type="button"
+          onClick={copyReasoning}
+          className="shrink-0 self-start mt-0.5 p-1 rounded text-muted hover:text-text transition-colors cursor-pointer bg-transparent border-none focus-ring-accent"
+          title={copyLabel}
+          aria-label={copyLabel}
+        >
+          {copyOutcome === 'ok' ? <Check size={14} className="text-ok" />
+            : copyOutcome === 'failed' ? <X size={14} className="text-danger" />
+              : <Copy size={14} />}
+        </button>
+      )}
       </div>
+      {/* No hand-off: ThinkingBlock also renders inside chat hosts (ChatEmbed, the
+          side chat) whose composer draft is unsent text a navigation would
+          discard (same ruling as the message rows). */}
+      <ErrorNotice
+        message={copyFailed ? i18nT('pages.settings.remoteCrewPanel.copy_failed') : null}
+        onDismiss={() => setCopyFailed(false)}
+        className="mt-1"
+      />
       <AnimatePresence initial={false}>
         {expanded && (
           <motion.div
