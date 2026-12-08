@@ -3066,6 +3066,7 @@
       "agent_cycle_hint_mac": "下一个代理：⌥⇧A · 上一个：⌥⇧Z",
       "compacting_context_stop_unavailable": "正在压缩上下文，完成前无法停止",
       "click_again_to_force_stop_resets_session": "再次点击强制停止（会重启会话；你的消息会保留，助手保留最近的一段摘录）",
+      "stop_generation_key": "停止生成（{{keys}}）",
       "model_inherited_default": "此会话运行在默认模型（{{name}}）上。它没有自己的模型，因此默认模型变化时它也会变化。点击可固定一个。",
       "model_set_by_agent": "此会话运行在其代理设定的模型（{{name}}）上，而非默认模型。点击可为此聊天选择一个模型。",
       "model_set_by_agent_mark": "代理",
@@ -8293,6 +8294,7 @@
       "toggle_side_terminal": "切换侧边面板终端",
       "previous_terminal": "上一个终端",
       "next_terminal": "下一个终端",
+      "stop_reply": "停止回复",
       "clear_terminal": "清空终端",
       "toggle_dictation_mute": "切换听写静音"
     },

@@ -11,7 +11,8 @@ import {
 /**
  * User-rebindable shortcuts that toggle the four dashboard panels: the left
  * navigation rail, the chat session list, the right-hand activity/side panel,
- * and the docked terminal — plus the docked terminal's tab commands.
+ * and the docked terminal — plus the docked terminal's tab commands and the
+ * key that stops the open chat's reply.
  *
  * The chord machinery (recording, matching, platform-neutral `mod`, key-cap
  * rendering) is shared verbatim with {@link ./quickSearchShortcut}; this module
@@ -37,7 +38,7 @@ export const PANEL_TOGGLE_SHORTCUTS_KEY = 'mc-panel-toggle-shortcuts'
 export const PANEL_TOGGLE_SHORTCUTS_EVENT = 'mc-panel-toggle-shortcuts-changed'
 
 export type PanelToggleId = 'left-sidebar' | 'session-panel' | 'side-panel' | 'terminal' | 'terminal-new'
-  | 'terminal-close' | 'terminal-prev' | 'terminal-next' | 'side-terminal' | 'terminal-clear'
+  | 'terminal-close' | 'terminal-prev' | 'terminal-next' | 'side-terminal' | 'stop-turn' | 'terminal-clear'
 
 /**
  * The rebindable panel commands, in display order. All but the terminal tab
@@ -50,11 +51,14 @@ export type PanelToggleId = 'left-sidebar' | 'session-panel' | 'side-panel' | 't
  * survives terminal focus). `side-terminal`
  * shows this session's terminal in the side panel, or hides the panel when that
  * terminal is already showing; hiding never closes the tab, so the shell lives.
+ * `stop-turn` stops the open main chat's running reply, the same press as its
+ * Stop button (see {@link requestStopTurn}); it sits here for the rebindable,
+ * unbound-by-default chord and is not a panel toggle.
  * `terminal-clear` is VS Code's "Terminal: Clear" (see
  * {@link TERMINAL_FOCUS_PANEL_TOGGLE_IDS}). It is last so it never shadows
  * another id bound to the same chord in the first-match walk.
  */
-export const PANEL_TOGGLE_IDS: readonly PanelToggleId[] = ['left-sidebar', 'session-panel', 'side-panel', 'terminal', 'terminal-new', 'terminal-close', 'terminal-prev', 'terminal-next', 'side-terminal', 'terminal-clear']
+export const PANEL_TOGGLE_IDS: readonly PanelToggleId[] = ['left-sidebar', 'session-panel', 'side-panel', 'terminal', 'terminal-new', 'terminal-close', 'terminal-prev', 'terminal-next', 'side-terminal', 'stop-turn', 'terminal-clear']
 
 /** The ids that act on the docked terminal — hidden wherever the terminal is disabled. */
 export const TERMINAL_PANEL_TOGGLE_IDS: ReadonlySet<PanelToggleId> = new Set<PanelToggleId>(['terminal', 'terminal-new', 'terminal-close', 'terminal-prev', 'terminal-next', 'side-terminal', 'terminal-clear'])
@@ -108,6 +112,9 @@ export const DEFAULT_PANEL_TOGGLE_BINDINGS: Record<PanelToggleId, Chord | null> 
   'terminal-prev': null,
   'terminal-next': null,
   'side-terminal': null,
+  // Unbound: the Stop button is the one default way to stop a reply
+  // (docs/decisions/2026-12-08-a-person-may-bind-a-stop-key-in-settings-shortcuts.md).
+  'stop-turn': null,
   // Unbound: ⌘K is Search Everywhere's default and Ctrl+K is the shell's kill-line.
   'terminal-clear': null,
 }
@@ -189,6 +196,7 @@ export function resolvePanelToggleBindings(overrides: PanelToggleOverrides): Rec
     'terminal-prev': resolvePanelToggleBinding('terminal-prev', overrides),
     'terminal-next': resolvePanelToggleBinding('terminal-next', overrides),
     'side-terminal': resolvePanelToggleBinding('side-terminal', overrides),
+    'stop-turn': resolvePanelToggleBinding('stop-turn', overrides),
     'terminal-clear': resolvePanelToggleBinding('terminal-clear', overrides),
   }
 }
@@ -254,3 +262,24 @@ export type TerminalTabCommand = 'close' | 'prev' | 'next'
 /** Window event, `detail` a {@link TerminalTabCommand}, answered by the docked
  *  panel's tab strip while it is showing. */
 export const TERMINAL_TAB_COMMAND_EVENT = 'mc:terminal-tab-command'
+
+/** Window event, `detail` a {@link StopTurnRequest}, answered by the open main
+ *  chat's message box while a reply runs there. */
+export const STOP_TURN_EVENT = 'mc:stop-turn'
+
+export interface StopTurnRequest {
+  /** The keydown is a held key's auto-repeat: claim it, but do not press Stop again. */
+  repeat: boolean
+}
+
+/**
+ * Ask the open main chat to stop its running reply, as a press on its Stop
+ * button would. Returns whether a chat claimed the request (it calls
+ * `preventDefault()` on the event), so the caller claims the keystroke only
+ * then: with no reply running nothing answers and the chord stays the page's.
+ */
+export function requestStopTurn(repeat: boolean): boolean {
+  if (typeof window === 'undefined') return false
+  const event = new CustomEvent<StopTurnRequest>(STOP_TURN_EVENT, { cancelable: true, detail: { repeat } })
+  return !window.dispatchEvent(event)
+}
