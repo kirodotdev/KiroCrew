@@ -245,12 +245,10 @@ async def test_shutdown_releases_warm_sessions():
     assert sessions.releases == 3
 
 
-# --------------------------------------------------------------------------- #
 # Per-call agent=/model=/cwd= overrides (parity with build_agent_fn). The
 # ephemeral path must honor ctx.agent(prompt, agent=…, model=…, cwd=…) instead
 # of collapsing every call to the pool default — otherwise a multi-specialist
 # fan-out (a primary dynamic-workflow use case) all runs as one agent/model.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -324,10 +322,8 @@ async def test_shutdown_releases_all_subpools():
     assert sessions.releases == 3  # all three warm sessions released
 
 
-# --------------------------------------------------------------------------- #
 # Per-call effort=: the step's reasoning effort reaches get_or_create, and a
 # warm worker started at one effort never serves a call that asked for another.
-# --------------------------------------------------------------------------- #
 
 
 class _EffortSessions(_FakeSessions):
@@ -866,12 +862,10 @@ async def test_end_to_end_service_pooled_cold_starts_fewer_sessions(monkeypatch)
     assert pooled.clock_ms < unpooled.clock_ms
 
 
-# --------------------------------------------------------------------------- #
 # Per-task timeout is honored (regression). WorkerPool.send threads its
 # per-task bound into worker.send_message(prompt, timeout=…); the worker MUST
 # enforce it so a wedged agent turn is terminated instead of holding a
 # concurrency permit until the far-larger run-level ceiling fires.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio

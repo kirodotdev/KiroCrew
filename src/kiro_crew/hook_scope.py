@@ -104,6 +104,10 @@ def validate_scope(scope_bot: object, scope_folder: object) -> None:
             raise ValueError("scope_folder must be an absolute path")
 
 
+class FolderMoved(ValueError):
+    """The folder a person confirmed now resolves to another path."""
+
+
 def normalize_folder(folder: str) -> str:
     """*folder* as stored: ``~`` expanded, ``..`` and symlinks resolved."""
     if not folder:
@@ -131,9 +135,13 @@ def _member_id_for(session_key: str) -> str:
         return ""
     try:
         from kiro_crew import context as ctx  # circular import: context imports hooks
+        from kiro_crew.config import load_memo
         from kiro_crew.crewmate_harness import crewmate_for_session
 
-        cfg = ctx.KiroCrewConfig.load()
+        # Every tool call asks once a scoped hook exists, so the config is not rebuilt
+        # for it while its files are unchanged (``config.load_memo``). Read-only: the
+        # object is shared across calls. The session's records are read on every call.
+        cfg = load_memo.memoized("hook_scope.config", ctx.KiroCrewConfig.load, lambda c: c)
         crew = crewmate_for_session(cfg, session_key)
         record = cfg.agents.get(crew) if crew else None
         member_id = str(getattr(record, "member_id", "") or "") if record is not None else ""

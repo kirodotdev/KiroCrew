@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -35,6 +37,8 @@ _REFRESH_INTERVAL_SECS = 30 * 60
 # welcome view's icon map.
 SUGGESTION_KINDS = ("code", "review", "ops", "tasks", "write", "research", "schedule", "general")
 _DEFAULT_KIND = "general"
+# Card texts remembered as offered: the six cards of the last four sets.
+_OFFERED_MEMORY = 6 * 4
 
 Suggestion = dict[str, str]
 
@@ -74,7 +78,7 @@ Example: [{"text": "Continue refactoring auth module", "kind": "code"}, \
 # Filled into the ``{language}`` slot when the workspace has an explicit UI
 # language. The cards sit under a heading and a refresh link rendered in the UI
 # language, so the cards are UI chrome too: they follow the configured tag, not
-# the conversation, exactly as chat titles do (``chat_title._TITLE_LANGUAGE_TEMPLATE``).
+# the conversation, exactly as chat titles do (``chat_title_prompt._TITLE_LANGUAGE_TEMPLATE``).
 # The raw BCP-47 tag is injected for the reason ``context._build_ui_language_section``
 # gives: the frontend's SUPPORTED_LANGUAGES registry is the one list of languages.
 _LANGUAGE_TEMPLATE = (
@@ -117,10 +121,67 @@ class SuggestionsCache:
     # current tag differs regenerates instead of serving the old language's
     # cards for the rest of the refresh interval.
     language: str = ""
+    # Card texts offered by recent sets, newest last. A browser keeps showing a
+    # set until its next poll, so a card sent after a refresh replaced it must
+    # still read as the model's own text. shortcut: held in memory only, so a
+    # gateway restart forgets the cards offered before it; mark card sends in the
+    # transcript if cards still return after a restart.
+    offered: deque[str] = field(default_factory=lambda: deque(maxlen=_OFFERED_MEMORY))
     # LoopBoundLock, not asyncio.Lock: the cache is stored on the
     # long-lived DashboardState, which outlives any single event loop.
     _lock: LoopBoundLock = field(default_factory=LoopBoundLock, repr=False)
     _task: asyncio.Task | None = field(default=None, repr=False)  # type: ignore[type-arg]
+
+
+# Characters of recent history a suggestions or tips prompt carries.
+RECENT_HISTORY_BUDGET = 4000
+# Characters kept of each user message and closing reply in the session lines.
+_EXCERPT_CHARS = 150
+_DAY_START = re.compile(r"\n+(?=# \d{4}-\d{2}-\d{2})")
+_ENTRY_START = re.compile(r"\n+(?=#### \d{2}:\d{2})")
+
+
+def recent_history_excerpt(history: str) -> str:
+    """``history`` cut to ``RECENT_HISTORY_BUDGET`` characters, keeping its newest entries.
+
+    ``read_recent_history`` lists the newest day first but each day's
+    ``#### HH:MM`` entries oldest first, so a plain prefix keeps the start of
+    the newest day and drops what was written last, which is where a note that
+    a task is done usually sits. Each day's entries are put newest first, so the
+    cut drops the oldest instead.
+    """
+    days: list[str] = []
+    for day in _DAY_START.split(history):
+        head, *entries = _ENTRY_START.split(day)
+        days.append("\n\n".join([head, *reversed(entries)]))
+    return "\n\n".join(days)[:RECENT_HISTORY_BUDGET]
+
+
+def _exchange_lines(messages: list[dict], offered: set[str]) -> list[str]:
+    """The last three exchanges of ``messages``: each user message and its reply.
+
+    The reply is the last assistant message before the next user message, so a
+    question the chat settled reads as settled; a user message with no reply
+    yet stands alone. A user message whose text is a card the welcome screen
+    offered is the model's own suggestion sent back, so only its reply is kept.
+    """
+    exchanges: list[tuple[str | None, str]] = []
+    for message in messages:
+        content = message.get("content")
+        if not isinstance(content, str) or not content:
+            continue
+        if message.get("role") == "user":
+            asked = None if content.strip() in offered else content[:_EXCERPT_CHARS]
+            exchanges.append((asked, ""))
+        elif message.get("role") == "assistant" and exchanges:
+            exchanges[-1] = (exchanges[-1][0], content[:_EXCERPT_CHARS])
+    lines: list[str] = []
+    for asked, reply in exchanges[-3:]:
+        if asked is not None:
+            lines.append(f"  - User: {asked}")
+        if reply:
+            lines.append(f"  - Assistant: {reply}")
+    return lines
 
 
 def _build_context(state: DashboardState) -> str:
@@ -144,13 +205,17 @@ def _build_context(state: DashboardState) -> str:
         # Recent history (last 2 days)
         recent_history = memory.read_recent_history(days=2)
         if recent_history:
-            parts.append(f"## Recent Activity\n{recent_history[:4000]}")
+            parts.append(
+                f"## Recent Activity (newest first)\n{recent_history_excerpt(recent_history)}"
+            )
     except Exception:
         logger.debug("Failed to read memory for suggestions", exc_info=True)
 
-    # Recent session titles and last messages
+    # Recent session titles and last exchanges
     try:
         if state.conversation_log:
+            # A card sent unchanged is the model's own text, not a user request.
+            offered = set(get_suggestions_cache(state).offered)
             sessions = state.conversation_log.list_sessions_indexed()
             if sessions:
                 session_parts: list[str] = []
@@ -172,13 +237,9 @@ def _build_context(state: DashboardState) -> str:
                         # under one lock and raises TranscriptWithheld (caught
                         # with everything else below: the session is skipped).
                         recent = state.conversation_log.derive_recent(key, max_messages=6)
-                        user_msgs = [
-                            m["content"][:150]
-                            for m in recent
-                            if m.get("role") == "user" and m.get("content")
-                        ][-3:]
-                        if user_msgs:
-                            line += "\n" + "\n".join(f"  - User: {msg}" for msg in user_msgs)
+                        exchange_lines = _exchange_lines(recent, offered)
+                        if exchange_lines:
+                            line += "\n" + "\n".join(exchange_lines)
                     except TranscriptWithheld:
                         # Tightened since the listing: the whole session goes,
                         # title included, exactly as the listing filter above
@@ -308,6 +369,7 @@ async def refresh_suggestions(state: DashboardState, cache: SuggestionsCache) ->
             language = await asyncio.to_thread(_ui_language)
             suggestions = await generate_suggestions(state, ui_language=language)
             cache.suggestions = suggestions
+            cache.offered.extend(s["text"].strip() for s in suggestions)
             cache.generated_at = time.time()
             cache.language = language
         except Exception as exc:

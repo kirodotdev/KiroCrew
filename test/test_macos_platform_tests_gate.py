@@ -40,6 +40,8 @@ import yaml
 from git_maintenance_helpers import git_maintenance_off_entries
 from macos_lane_helpers import verdict_script as _verdict_script
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
@@ -447,6 +449,7 @@ class TestTheOnDemandLaneCannotBecomeAGate:
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
+                timeout=FALLBACK_TIMEOUT_SECS,
             ).stdout.strip()
 
         git("init", "-q")

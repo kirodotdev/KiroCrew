@@ -129,7 +129,35 @@ class TestBoilerplateDetection:
         assert _is_boilerplate_line("Subtitles by the Amara.org community") is True
 
 
+# A looping sentence in each script whose sentence-final mark is not Latin, between
+# two real sentences, with the spacing that script puts between sentences.
+_LOOPS_ENDED_BY_A_NON_LATIN_MARK = [
+    pytest.param("हम अब शुरू करते हैं।", "धन्यवाद।", "फिर हम भेजते हैं।", " ", id="hindi-danda"),
+    pytest.param(
+        "हम अब शुरू करते हैं।", "धन्यवाद॥", "फिर हम भेजते हैं।", " ", id="hindi-double-danda"
+    ),
+    pytest.param("আমরা এখন শুরু করি।", "ধন্যবাদ।", "তারপর আমরা পাঠাই।", " ", id="bengali-danda"),
+    pytest.param("نبدأ الآن.", "ماذا؟", "ثم نشحن.", " ", id="arabic-question-mark"),
+    pytest.param(
+        "ہم ابھی شروع کرتے ہیں۔", "شکریہ۔", "پھر ہم بھیجتے ہیں۔", " ", id="urdu-full-stop"
+    ),
+    pytest.param(
+        "今から始めます。", "ありがとうございます。", "それから出荷します。", "", id="japanese"
+    ),
+    pytest.param("我们现在开始。", "谢谢！", "然后我们发布。", "", id="chinese-exclamation-mark"),
+    pytest.param("我们现在开始。", "好吗？", "然后我们发布。", "", id="chinese-question-mark"),
+    pytest.param(
+        "我们现在开始。", "真的吗！？", "然后我们发布。", "", id="chinese-run-of-two-marks"
+    ),
+]
+
+
 class TestCollapseRepeatedPhrases:
+    @pytest.mark.parametrize(("before", "loop", "after", "gap"), _LOOPS_ENDED_BY_A_NON_LATIN_MARK)
+    def test_collapses_a_long_run_ended_by_a_non_latin_mark(self, before, loop, after, gap):
+        text = gap.join([before, *[loop] * 8, after])
+        assert _collapse_repeated_phrases(text) == gap.join([before, loop, after])
+
     def test_collapses_a_long_run_to_one(self):
         text = " ".join(["Thank you."] * 12)
         assert _collapse_repeated_phrases(text) == "Thank you."
@@ -197,6 +225,30 @@ class TestFilterHallucinations:
         text = f"{run} Ship it. Transcribed by."
         assert filter_hallucinations(text) == "Okay. Ship it."
 
+    @pytest.mark.parametrize(("before", "loop", "after", "gap"), _LOOPS_ENDED_BY_A_NON_LATIN_MARK)
+    def test_a_loop_ended_by_a_non_latin_mark_is_collapsed_and_counted(
+        self, before, loop, after, gap, caplog
+    ):
+        with caplog.at_level(logging.INFO, logger="kiro_crew.stt.hallucinations"):
+            result = filter_hallucinations(gap.join([before, *[loop] * 8, after]))
+        assert result == gap.join([before, loop, after])
+        assert "collapsed 7 repeated sentence(s)" in caplog.text
+
+    def test_a_transcript_ended_by_non_latin_marks_keeps_its_own_spacing(self):
+        # These marks end a sentence with no space after them, so splitting at
+        # one must not add a space when the transcript is put back together.
+        for text in (
+            "今日は晴れ。明日は雨。",
+            "हमने इसे भेज दिया। रोलबैक बॉब का है॥ ठीक है?",
+            "هل شحنّاه؟ نعم. ہم نے بھیج دیا۔ٹھیک ہے",
+        ):
+            assert filter_hallucinations(text) == text, text
+
+    def test_boilerplate_ended_by_a_non_latin_mark_is_dropped(self):
+        assert filter_hallucinations("今日は晴れ。Subtitles by Amara.org。明日は雨。") == (
+            "今日は晴れ。明日は雨。"
+        )
+
 
 class TestFilterHallucinationsVisibility:
     """The filter is the one step that can delete words the speaker said.
@@ -236,6 +288,4 @@ class TestFilterHallucinationsVisibility:
         assert [r for r in caplog.records if r.name == "kiro_crew.stt.hallucinations"] == []
 
 
-# ---------------------------------------------------------------------------
 # Install path
-# ---------------------------------------------------------------------------

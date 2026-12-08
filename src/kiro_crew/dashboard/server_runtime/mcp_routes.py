@@ -235,6 +235,9 @@ def _register_mcp_routes(app: web.Application) -> None:
     # The ``aws_access`` tool's gateway leg: strict internal, the caller's attested
     # session only. It answers only against an approval the permission gate recorded.
     app.router.add_post("/api/aws-access", _deferred("aws_access", "api_aws_access"))
+    # The ``pinned_memory`` tool's gateway leg: strict internal, the caller's
+    # attested session only.
+    app.router.add_post("/api/pinned-memory", _deferred("pinned_memory", "api_pinned_memory"))
     # The Crew page's masked read of a conductor's work ledger (RFC Phase 4).
     # Deliberately NOT in ``_STRICT_INTERNAL_API_PATHS``: a browser is its only
     # caller, so it stays on cookie auth — the same split the agent-panel surface
@@ -486,6 +489,11 @@ def _register_mcp_routes(app: web.Application) -> None:
         ("POST", "/api/cards/agent/request-server", "api_cards_agent_request_server"),
     ):
         app.router.add_route(_method, _path, _deferred("template_server_request", _name))
+    # ``propose_hook`` (kirocrew-core): any chat or bot asks for a hook, same prefix.
+    for _method, _path, _name in (
+        ("POST", "/api/cards/agent/request-hook", "api_cards_agent_request_hook"),
+    ):
+        app.router.add_route(_method, _path, _deferred("request_hook", _name))
     # Its ``template.mcp_server`` card's step and Undo: owner-only cookie auth
     # (deliberately off the strict prefix), card-hooked.
     app.router.add_post(

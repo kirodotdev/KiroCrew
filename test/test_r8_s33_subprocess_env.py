@@ -193,9 +193,7 @@ def _fake_proc(returncode: int) -> MagicMock:
     return proc
 
 
-# ---------------------------------------------------------------------------
 # memory_embeddings.py -- the pip download environment and spawn
-# ---------------------------------------------------------------------------
 def test_pip_download_env_is_scrubbed(monkeypatch):
     """``memory._pip_env`` (the download's environment) keeps the scrub when it adds
     ensurepip's bundled pip wheel for an interpreter with no pip."""
@@ -251,9 +249,7 @@ def test_faiss_install_spawn_env_is_scrubbed(monkeypatch):
     _assert_scrubbed_and_usable(excinfo.value.kwargs, "memory.api_memory_enable_embeddings")
 
 
-# ---------------------------------------------------------------------------
 # registry_pipeline/catalog.py + install.py -- the two /bin/sh -c detectInstalled probes
-# ---------------------------------------------------------------------------
 def _stub_registry_probe(monkeypatch, registry, returncode: int) -> tuple[list[dict], list[dict]]:
     """Stub the probe's sandbox chokepoint and spawn.
 

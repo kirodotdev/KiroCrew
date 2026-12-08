@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from e2e.crew_api_contract_spec import APP, OWNER, Case
+from e2e.crew_api_contract_spec import APP, APP_WITH_BOTS, OWNER, Case
 
 
 def _is_the_one_item_sent(body: Any) -> None:
@@ -29,5 +29,18 @@ CASES = [
         "not_found",
         path={"response_id": "resp_" + "0" * 32},
     ),
-    Case("an app is refused while the route serves the owner alone", APP, 403, "owner_only"),
+    Case(
+        "an app whose grant holds no conversations:read reads no input",
+        APP_WITH_BOTS,
+        403,
+        "insufficient_scope",
+        path=lambda gateway: {"response_id": gateway.bot_app_kept_response()},
+    ),
+    Case(
+        "the owner's turn is not found to an app",
+        APP,
+        404,
+        "not_found",
+        path=lambda gateway: {"response_id": gateway.kept_response()},
+    ),
 ]

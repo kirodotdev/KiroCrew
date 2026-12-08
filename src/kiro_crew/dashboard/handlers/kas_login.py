@@ -12,11 +12,13 @@ from aiohttp import web
 from kiro_crew.auth.login.builder_id import BuilderIdAuthError, StartUrlRejectedError
 from kiro_crew.auth.login.device import DeviceAuthError
 from kiro_crew.auth.service import (
+    InvalidExternalIdpInputError,
     InvalidRegionError,
     InvalidStartUrlError,
     KasLoginService,
     LoopbackUnavailableError,
     MissingStartUrlError,
+    ProfileChoiceUnavailable,
     SignedOutDuringLoginError,
     UnknownIdentityError,
     UnknownLoginError,
@@ -25,7 +27,10 @@ from kiro_crew.auth.service import (
 from kiro_crew.auth.store import TokenStore, TokenStoreError
 from kiro_crew.config.paths import data_home
 from kiro_crew.dashboard.handlers._shared import _owner_denial_response
-from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
+from kiro_crew.dashboard.handlers.source_providers import (
+    is_host_owner_dashboard_request,
+    is_owner_dashboard_request,
+)
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -74,6 +79,42 @@ async def _require_owner(request: web.Request, operation: str) -> web.Response |
     # ``stale_session_reauth`` for a session signed before the owner was
     # configured, 403 ``owner_only`` for everyone else.
     return _owner_denial_response(request, "Only the dashboard owner can manage Kiro sign-in.")
+
+
+async def _refuse_not_machine_owner(
+    request: web.Request, operation: str, message: str
+) -> web.Response:
+    """The audited refusal of a caller who passed :func:`_require_owner` but is not the machine owner."""
+    await _audit(request, operation, "denied", error="not the machine owner")
+    return _owner_denial_response(request, message)
+
+
+async def _refuse_profile_change(request: web.Request, operation: str) -> web.Response:
+    """The audited refusal of a profile change by anyone but the machine owner.
+
+    A Shared Crew teammate passes :func:`_require_owner`. Moving the owner's sign-in
+    to another credit pool or Region stays the machine owner's, so the listing and
+    the stored pick ask ``is_host_owner_dashboard_request`` as well.
+    """
+    return await _refuse_not_machine_owner(
+        request, operation, "Only the machine owner can change the Kiro profile."
+    )
+
+
+async def _require_machine_owner(request: web.Request, operation: str) -> web.Response | None:
+    """:func:`_require_owner`, then the machine owner alone, for a sign-in start or sign-out.
+
+    Which account the Crew runs as, and so which credit pool and Region every
+    session uses, is the machine owner's choice, as the profile change is: a
+    Shared Crew teammate gets the audited ``403 owner_only`` before anything is
+    started, read or removed.
+    """
+    denied = await _require_owner(request, operation)
+    if denied is not None or is_host_owner_dashboard_request(request):
+        return denied
+    return await _refuse_not_machine_owner(
+        request, operation, "Only the Crew's owner can sign this Crew in to Kiro or out of it."
+    )
 
 
 def _caller(request: web.Request) -> str:
@@ -168,7 +209,8 @@ async def api_kas_login_status(request: web.Request) -> web.Response:
     starts with (both ``""`` when nothing supplies one). ``local_agent_off_start_urls``
     lists the start URLs an edition gives its own sign-in profile, so the form can
     say before sign-in that no local agent runs on them (``[]`` while the
-    ``crew_client`` preview is off). Owner-gated like the sign-in routes beside it.
+    ``crew_client`` preview is off). Owner-gated like the poll and the cancel;
+    starting a sign-in and signing out are the machine owner's.
     """
     denied = await _require_owner(request, "kas_login_status")
     if denied is not None:
@@ -178,6 +220,9 @@ async def api_kas_login_status(request: web.Request) -> web.Response:
         return _unavailable()
     try:
         body = await service.status()
+        # The profile change is the machine owner's: a teammate's card offers none.
+        if not is_host_owner_dashboard_request(request):
+            body["can_change_profile"] = False
         body["company_sign_in"] = await asyncio.to_thread(_company_sign_in)
         body["local_agent_off_start_urls"] = await asyncio.to_thread(_local_agent_off_start_urls)
         body["organisation_only"] = _sign_in_policy().require_profile
@@ -198,7 +243,7 @@ async def api_kas_login_begin_device(request: web.Request) -> web.Response:
     ``start_url`` and ``region`` apply to the ``idc`` provider only (the company's
     IAM Identity Center portal); other providers ignore them.
     """
-    denied = await _require_owner(request, "kas_login_begin_device")
+    denied = await _require_machine_owner(request, "kas_login_begin_device")
     if denied is not None:
         return denied
     service = _service(request)
@@ -285,6 +330,49 @@ async def api_kas_login_begin_device(request: web.Request) -> web.Response:
     return web.json_response(result)
 
 
+async def api_kas_login_begin_profile_choice(request: web.Request) -> web.Response:
+    """POST /api/kas-login/profiles — offer the stored company sign-in its Kiro profiles again.
+
+    Answers the poll's ``choose_profile`` body plus the ``login_id`` whose poll takes
+    the pick (``profile_arn``) and whose cancel drops it. No device code is issued
+    and nothing is stored here. A coded 409 says why no choice is offered.
+    """
+    denied = await _require_owner(request, "kas_login_begin_profile_choice")
+    if denied is not None:
+        return denied
+    if not is_host_owner_dashboard_request(request):
+        return await _refuse_profile_change(request, "kas_login_begin_profile_choice")
+    service = _service(request)
+    if service is None:
+        return _unavailable()
+    try:
+        result = await service.begin_profile_choice()
+    except ProfileChoiceUnavailable as err:
+        return web.json_response({"error": str(err), "code": err.code}, status=409)
+    except SignedOutDuringLoginError:
+        return web.json_response(
+            {
+                "error": "Signed out while the profiles were being listed.",
+                "code": "signed_out_during_login",
+            },
+            status=409,
+        )
+    except TokenStoreError as err:
+        await _audit(request, "kas_login_begin_profile_choice", "failed", error=str(err))
+        return web.json_response(
+            {"error": "Could not read the stored sign-in.", "code": "token_store_failed"},
+            status=500,
+        )
+    except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+        await _audit(request, "kas_login_begin_profile_choice", "failed", error=str(err))
+        return web.json_response(
+            {"error": "Kiro auth service is unreachable.", "code": "auth_service_unreachable"},
+            status=502,
+        )
+    await _audit(request, "kas_login_begin_profile_choice", "success")
+    return web.json_response(result)
+
+
 async def api_kas_login_poll(request: web.Request) -> web.Response:
     """POST /api/kas-login/poll {login_id, profile_arn?} — one non-blocking poll of a pending login.
 
@@ -303,6 +391,10 @@ async def api_kas_login_poll(request: web.Request) -> web.Response:
             {"error": "Missing 'login_id'.", "code": "missing_login_id"}, status=400
         )
     profile_arn = (body or {}).get("profile_arn")
+    # A profile change of the stored sign-in is saved by this poll, so it asks for
+    # the machine owner as its listing does. A sign-in's own poll is not narrowed.
+    if not is_host_owner_dashboard_request(request) and service.is_profile_change(login_id):
+        return await _refuse_profile_change(request, "kas_login_poll")
     try:
         result = await service.poll_device(
             login_id, profile_arn if isinstance(profile_arn, str) else None
@@ -371,7 +463,7 @@ def _close_browser_relay_crews() -> None:
 
 async def api_kas_login_logout(request: web.Request) -> web.Response:
     """POST /api/kas-login/logout {identity} — sign out: delete that slot and every other stored one."""
-    denied = await _require_owner(request, "kas_login_logout")
+    denied = await _require_machine_owner(request, "kas_login_logout")
     if denied is not None:
         return denied
     service = _service(request)
@@ -441,13 +533,17 @@ async def _retire_runtimes_after_sign_out(request: web.Request) -> None:
 
 
 async def api_kas_login_begin_loopback(request: web.Request) -> web.Response:
-    """POST /api/kas-login/loopback {provider} — start a loopback (PKCE) sign-in.
+    """POST /api/kas-login/loopback {provider, ...} — start a loopback (PKCE) sign-in.
 
     Returns the portal URL for the dashboard to open plus the polling handle. A
     coded 409 ``loopback_unavailable`` means "start the device flow instead": the
-    install shape does not support loopback or every allowlisted port is busy.
+    install shape does not support loopback or every allowlisted port is busy. For
+    ``provider: external_idp`` (the organization sign-in, which has no device flow)
+    the optional ``external_idp_domain``, ``external_idp_start_url`` and ``region``
+    are the portal's lookup hints, and the same 409 means the sign-in cannot run on
+    this install at all.
     """
-    denied = await _require_owner(request, "kas_login_begin_loopback")
+    denied = await _require_machine_owner(request, "kas_login_begin_loopback")
     if denied is not None:
         return denied
     service = _service(request)
@@ -456,6 +552,9 @@ async def api_kas_login_begin_loopback(request: web.Request) -> web.Response:
     body = await _read_json(request)
     provider = str((body or {}).get("provider") or "")
     replaces = str((body or {}).get("replaces") or "")
+    domain = str((body or {}).get("external_idp_domain") or "")
+    start_url = str((body or {}).get("external_idp_start_url") or "")
+    region = str((body or {}).get("region") or "")
     if not provider:
         return web.json_response(
             {"error": "Missing 'provider'.", "code": "invalid_provider"}, status=400
@@ -464,7 +563,26 @@ async def api_kas_login_begin_loopback(request: web.Request) -> web.Response:
     if refused is not None:
         return refused
     try:
-        result = await service.begin_loopback(provider, replaces=replaces)
+        result = await service.begin_loopback(
+            provider,
+            replaces=replaces,
+            external_idp_domain=domain,
+            external_idp_start_url=start_url,
+            region=region,
+        )
+    except InvalidExternalIdpInputError:
+        return web.json_response(
+            {
+                "error": "Enter a work e-mail domain or a Kiro start URL (https://...).",
+                "code": "invalid_external_idp",
+            },
+            status=400,
+        )
+    except InvalidRegionError:
+        return web.json_response(
+            {"error": "Not a valid AWS region name.", "code": "invalid_region"},
+            status=400,
+        )
     except UnknownIdentityError:
         return web.json_response(
             {"error": f"Unknown identity: {replaces}", "code": "invalid_identity"},

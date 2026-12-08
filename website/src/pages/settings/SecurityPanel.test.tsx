@@ -186,7 +186,7 @@ describe('SecurityPanel — governance policy viewer', () => {  beforeEach(() =>
 
     expect(await screen.findByText('No enterprise policy in effect')).toBeInTheDocument()
     expect(
-      screen.getByText(/No policy or host profile restricts the host surface \(standalone mode\)/),
+      screen.getByText(/No policy or host profile limits the host surface\./),
     ).toBeInTheDocument()
     // No governed rows are rendered in standalone mode.
     expect(screen.queryByText('policy ∩ profile')).not.toBeInTheDocument()
@@ -265,6 +265,19 @@ describe('SecurityPanel — governance policy viewer', () => {  beforeEach(() =>
 
     // An ungoverned scope (messaging) shows the muted "Not restricted".
     expect(screen.getAllByText('Not restricted').length).toBeGreaterThan(0)
+  })
+
+  it('shows a cut-off governance value in the tip on keyboard focus, never in a native title', async () => {
+    ;(api.governancePolicy as ReturnType<typeof vi.fn>).mockResolvedValue(govGoverned())
+    renderWithProviders(<SecurityPanel />, { route: '/?section=governance' })
+
+    const line = await screen.findByText(/Enabled · agents: Allow-list · 1 rule/)
+    expect(line.getAttribute('title')).toBe('')
+    expect(line.getAttribute('tabindex')).toBe('0')
+    fireEvent.focus(line)
+    expect(screen.getByRole('tooltip').textContent).toBe(line.textContent)
+    fireEvent.blur(line)
+    expect(screen.queryByRole('tooltip')).toBeNull()
   })
 
   it('shows a soft notice when governance resolution is unavailable', async () => {
@@ -354,12 +367,12 @@ describe('SecurityPanel — governance policy viewer', () => {  beforeEach(() =>
     renderWithProviders(<SecurityPanel />, { route: '/?section=governance' })
 
     expect(await screen.findByText('Fallback profile in effect')).toBeInTheDocument()
-    expect(screen.getByText(/policy fallback ceiling/)).toBeInTheDocument()
+    expect(screen.getByText(/Its permissions fall back to deny-all/)).toBeInTheDocument()
     expect(screen.getByText(/Affected: host\./)).toBeInTheDocument()
     // The remedy is only useful if it says WHERE the file is.
     expect(screen.getByText(/profiles folder of your Kiro Crew data home/)).toBeInTheDocument()
     // Causes and the restart caveat live on the demoted line, not in the body.
-    expect(screen.getByText(/extends a profile that is missing/)).toBeInTheDocument()
+    expect(screen.getByText(/extends a missing profile/)).toBeInTheDocument()
   })
 
   it('names every unusable profile, not just the host one', async () => {
@@ -517,7 +530,7 @@ describe('SecurityPanel — central policy distribution', () => {
     expect(screen.getByText(/Cached copy is/).textContent).toMatch(/2/)
     expect(screen.getByText('Last refresh found no change')).toBeInTheDocument()
     // A governed host has its ceiling, so the pending caveat must stay off.
-    expect(screen.queryByText(/enterprise ceiling restricts the host surface/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/your organization's policy does not limit this host/)).not.toBeInTheDocument()
   })
 
   // The trap this block exists to close: `has_policy: false` + `profile: null` is
@@ -538,7 +551,7 @@ describe('SecurityPanel — central policy distribution', () => {
     renderWithProviders(<SecurityPanel />, { route: '/?section=governance' })
 
     expect(await screen.findByText('Central policy distribution')).toBeInTheDocument()
-    expect(screen.getByText(/enterprise ceiling restricts the host surface/)).toBeInTheDocument()
+    expect(screen.getByText(/your organization's policy does not limit this host/)).toBeInTheDocument()
     // Not merely supplemented — the reassurance must be GONE.
     expect(screen.queryByText('No enterprise policy in effect')).not.toBeInTheDocument()
     // And the scope rows render in its place, so the page still says what is enforced.
@@ -600,7 +613,7 @@ describe('SecurityPanel — central policy distribution', () => {
     // `has_policy: false` because it could not resolve the ceiling, not because there
     // is none, so reading it as pending would announce an unrestricted host surface on
     // a machine whose ceiling is installed and enforcing.
-    expect(screen.queryByText(/enterprise ceiling restricts the host surface/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/your organization's policy does not limit this host/)).not.toBeInTheDocument()
   })
 
   it('says a boot-only fetch is boot-only rather than calling the poller stopped', async () => {
@@ -735,7 +748,7 @@ describe('SecurityPanel — posture disclosure', () => {
     renderWithProviders(<SecurityPanel />, { route: '/?section=posture' })
 
     expect(
-      await screen.findByText(/Security posture detail is temporarily unavailable/),
+      await screen.findByText(/Couldn't load the list of security controls. The controls are still enforced/),
     ).toBeInTheDocument()
   })
 
@@ -786,11 +799,11 @@ describe('SecurityPanel — posture disclosure', () => {
 
     fireEvent.click(screen.getByLabelText(/^Show Denied commands details/))
     expect(
-      await screen.findByText(/2 of 2 built-in rules are currently enforced/),
+      await screen.findByText(/2 of 2 built-in rules are enforced/),
     ).toBeInTheDocument()
     // Custom patterns are accounted for, just not folded into the built-in ratio.
     expect(
-      screen.getByText(/Your custom patterns are counted separately in Denied Commands/),
+      screen.getByText(/Custom patterns are counted in Denied Commands/),
     ).toBeInTheDocument()
   })
 
@@ -1233,7 +1246,7 @@ describe('SecurityPanel — allow-all toggle inherits #1414 semantics', () => {
     // setting instead of revoking it.
     ;(api.listTrustedApps as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('boom'))
     renderWithProviders(<SecurityPanel />, { route: '/?section=apps' })
-    expect(await screen.findByText(/could not read the current setting/i)).toBeInTheDocument()
+    expect(await screen.findByText(/could not read this setting/i)).toBeInTheDocument()
     expect(screen.queryByRole('switch', { name: /trust every third-party app/i })).toBeNull()
   })
 })

@@ -303,9 +303,7 @@ def test_main_processes_messages_until_eof(monkeypatch):
     assert [m["id"] for m in _messages(buf)] == [1, 2]
 
 
-# --------------------------------------------------------------------------- #
 # Negative paths: cancel, errors, alternate stop reasons, gated permission.
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture(autouse=True)
@@ -700,9 +698,7 @@ def test_pump_stdin_forwards_messages_then_the_eof_sentinel(monkeypatch):
     assert fake._INBOX.get_nowait() is None
 
 
-# --------------------------------------------------------------------------- #
 # KAS relay spawn: managed MCP readiness on the wire.
-# --------------------------------------------------------------------------- #
 
 _KAS_NEW_PARAMS = {
     "cwd": "/w",

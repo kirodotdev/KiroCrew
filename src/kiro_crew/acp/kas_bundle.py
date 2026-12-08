@@ -13,7 +13,7 @@ the only auth owner this route has.
 
 What is on disk, under ``<data home>/engines/kas/``::
 
-    0.66.127-node22.23.4/
+    0.66.157-node22.23.4/
       install.json                what was installed, and where its two entry points are
       bundle/node_modules/@kiro/agent/dist/server/acp-server.js
       node/node-v22.23.4-linux-x64/bin/node
@@ -40,7 +40,7 @@ The manifest's own sha256 is pinned beside the version, which makes the
 manifest the trust root for everything else. Its shape::
 
     {
-      "version": "0.66.127-node22.23.4",
+      "version": "0.66.157-node22.23.4",
       "package": "@kiro/agent",
       "platforms": {
         "linux-x64": {"file": "kas-linux-x64.tar.xz", "sha256": "...", "size": 21280012},

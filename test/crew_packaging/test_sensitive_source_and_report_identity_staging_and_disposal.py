@@ -252,10 +252,8 @@ def test_the_claim_is_still_the_mkdir(tmp_path: pathlib.Path) -> None:
     ), "exist_ok=True would let two builds share one staging tree"
 
 
-# ---------------------------------------------------------------------------
 # Round-14 GPT F3: a concurrent staging claim loses cleanly (ExportRefused),
 # it does not crash with FileExistsError.
-# ---------------------------------------------------------------------------
 def test_a_concurrent_staging_claim_is_refused_not_crashed(
     tmp_path: pathlib.Path, monkeypatch
 ) -> None:
@@ -308,11 +306,9 @@ def test_MUTATION_a_concurrent_staging_claim_would_crash_without_the_translation
         _build(mod, home, out, {"skills": {"faq"}})
 
 
-# ---------------------------------------------------------------------------
 # Round-17 GPT F3: the aside-path recursive delete goes through a run-private aside
 # (rename into a dir this build owns, delete there), removing the rmtree-by-path
 # window rather than narrowing it.
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_leftover_previous_bundle_is_deleted_on_the_next_build(tmp_path: pathlib.Path) -> None:
     """A build-owned <out>.previous left by a prior crash is purged, and the new build lands."""
@@ -478,10 +474,8 @@ def test_an_unreadable_existing_report_refuses_rather_than_risk_deleting_it(
         os.chmod(report, 0o644)
 
 
-# ---------------------------------------------------------------------------
 # Round-19 GPT F2(a): a FAILED restore of a swapped-in tree must NOT fall through
 # to a recursive delete -- retain the aside, abort, name where the tree sits.
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_failed_restore_retains_the_tree_and_does_not_delete_it(
     tmp_path: pathlib.Path, monkeypatch
@@ -562,11 +556,9 @@ def test_MUTATION_cleaning_the_aside_on_a_failed_restore_would_delete_the_tree(
     )
 
 
-# ---------------------------------------------------------------------------
 # Round-19 GPT F2(b): the POST-PROMOTION delete of the aside bundle goes through
 # move-verify-delete, so a swap between the redirect check and the delete cannot
 # clobber a tree this build did not write.
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_a_swapped_previous_after_promotion_is_not_clobbered(tmp_path: pathlib.Path) -> None:
     """A non-build tree standing at `<out>.previous` at post-promotion delete time is refused.
@@ -588,11 +580,9 @@ def test_a_swapped_previous_after_promotion_is_not_clobbered(tmp_path: pathlib.P
     assert (previous / "operator.txt").is_file(), "a non-build tree at previous is not deleted"
 
 
-# ---------------------------------------------------------------------------
 # Round-21 F3: an unreadable existing --out is refused via ExportRefused (not a
 # raw PermissionError), so the ExportRefused-keyed staging cleanup runs and no
 # staging tree or ownership marker leaks.
-# ---------------------------------------------------------------------------
 @pytest.mark.skipif(os.name != "posix", reason="uses chmod 000 to make --out unreadable")
 def test_an_unreadable_out_is_refused_as_exportrefused_so_cleanup_runs(
     tmp_path: pathlib.Path,

@@ -943,21 +943,12 @@ class TestSplitStored:
     def _key(self, rule):
         return f"lesson.{_lesson_slug(rule)}"
 
-    def test_bare_rule_same_case(self):
-        assert _split_stored(
-            "Pin the port", "pin the port", self._key("Pin the port")
-        ) == (
-            "Pin the port",
-            False,
-        )
-
-    def test_bare_rule_case_variant(self):
-        assert _split_stored(
-            "PIN THE PORT", "pin the port", self._key("PIN THE PORT")
-        ) == (
-            "PIN THE PORT",
-            False,
-        )
+    @pytest.mark.parametrize(
+        "rule",
+        [pytest.param("Pin the port", id="same_case"), pytest.param("PIN THE PORT", id="case_variant")],
+    )
+    def test_bare_rule(self, rule):
+        assert _split_stored(rule, "pin the port", self._key(rule)) == (rule, False)
 
     def test_rule_with_clause(self):
         rule = "Pin the port"
@@ -1871,12 +1862,19 @@ class TestLessonStorageShape:
         finally:
             store.close()
 
-    def test_a_non_string_category_is_clamped(self, tmp_path):
+    @pytest.mark.parametrize(
+        "category, stored",
+        [
+            pytest.param(123, "knowledge", id="a_non_string_category_is_clamped"),
+            pytest.param("preference", "preference", id="a_valid_category_is_preserved"),
+        ],
+    )
+    def test_category(self, tmp_path, category, stored):
         store = self._store(tmp_path)
         try:
-            assert store.write_lesson("Pin the port", 123).wrote is True  # type: ignore[arg-type]
+            assert store.write_lesson("Pin the port", category).wrote is True
             decoded = json.loads(store.get_lessons()[0]["value_json"])
-            assert decoded["category"] == "knowledge"
+            assert decoded["category"] == stored
         finally:
             store.close()
 
@@ -1889,15 +1887,6 @@ class TestLessonStorageShape:
             assert store.write_lesson("Pin the port", {"nested": "obj"}).wrote is True  # type: ignore[arg-type]
             decoded = json.loads(store.get_lessons()[0]["value_json"])
             assert decoded["category"] == "knowledge"
-        finally:
-            store.close()
-
-    def test_a_valid_category_is_preserved(self, tmp_path):
-        store = self._store(tmp_path)
-        try:
-            assert store.write_lesson("Pin the port", "preference").wrote is True
-            decoded = json.loads(store.get_lessons()[0]["value_json"])
-            assert decoded["category"] == "preference"
         finally:
             store.close()
 

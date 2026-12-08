@@ -77,8 +77,8 @@ recursive-include src/kiro_crew/agent_sdk/gate_extensions *.mjs
 # --- Pruning: never ship test trees, vendored node deps, or build cruft ------
 prune test
 prune tests
-# In-package `tests/` is deliberately NOT pruned: the builtin apps (`issue_radar`,
-# `auto_improvement` and the rest) ship theirs, so that is the established convention for a
+# In-package `tests/` is deliberately NOT pruned: the builtin apps (`auto_improvement`,
+# `aws_control` and the rest) ship theirs, so that is the established convention for a
 # builtin app and changing it belongs in its own change.
 prune website/node_modules
 prune build

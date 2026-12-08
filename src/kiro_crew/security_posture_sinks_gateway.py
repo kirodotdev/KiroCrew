@@ -276,7 +276,10 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "with a longer reach than an egress response, not a lesser one. Every "
         "body passes the shared credential chain (inside URLs too) in the "
         "emitter rather than at its call sites, so a new call site cannot forget, "
-        "and a redaction that fails writes the empty string instead of the input.",
+        "and a redaction that fails writes the empty string instead of the input. "
+        "An app's own entries (`apps/chat_slot_crew_log.py`) pass the same chain over "
+        "every key and value of their `data`, through `_safe_work_value`, before "
+        "they are sized and queued.",
     ),
     (
         "Live browser metadata broadcasts",
@@ -535,19 +538,6 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "chain (inside URLs too) at the source, before it is put on an `Identity`.",
     ),
     (
-        "Azure DevOps comment bodies",
-        "apps/builtins/issue_radar/backend/azure_client_writes.py",
-        "The text Issue Radar posts as a work-item or pull-request comment on Azure "
-        "DevOps. A comment body is frequently model-authored -- a crew's reply, or an "
-        "AI summary the user accepted -- and publishing it is irreversible: it lands "
-        "somewhere public and permanent on the customer's own organization, so a "
-        "credential, inside a URL or not, cannot be walked back. `_comment_text` "
-        "therefore runs the two-pass chain at the client, immediately before the body "
-        "reaches `az devops invoke`, rather than trusting each caller to have "
-        "redacted; the crew path already redacts and loses nothing, because both "
-        "passes are idempotent.",
-    ),
-    (
         "Off-host backup uploads (opt-in)",
         "snapshot_redact.py",
         "The copy of a backup bundle that leaves the machine for object storage. The "
@@ -734,18 +724,6 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "code identifiers and shortened paths, but the artifact exists to be sent "
         "to a maintainer, and py-spy's raw output embeds absolute paths from the "
         "target process — so it is an egress boundary, redacted on the way out.",
-    ),
-    (
-        "Issue Radar provider CLI stderr",
-        "apps/builtins/issue_radar/backend/errors.py",
-        "`gh`/`glab` stderr quoted into provider exception messages, which the "
-        "issue-radar routes return in their error bodies and the frontend renders "
-        "verbatim. `sanitize_cli_stderr` runs only the host-path pass plus a "
-        "private-host filter, not the credential scanner: both CLIs take their "
-        "token from the environment rather than argv and neither echoes it, so host "
-        "topology is the disclosure risk here. The actionable phrasing (auth, "
-        "not-found, 403, timeout) is deliberately preserved so the user can "
-        "self-diagnose.",
     ),
     (
         "Auto-Improvement fallback tool audit",
@@ -1028,6 +1006,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "continuations discarded. Approved links' token values are redacted too.",
     ),
     (
+        "Crew API chat list",
+        "dashboard/crew_api_chat_rows.py",
+        "The title of each chat served by GET /v1/crew/chats, to the owner and to an app "
+        "that holds chats:list. It passes the exfiltration-URL scanner, then the "
+        "credential scanner, and is then cut to its length cap; a grant with titles off "
+        "gets null. Every other field of a row is an id, a time, a model name or a fixed "
+        "value, never text written in the chat.",
+    ),
+    (
         "A conductor mode root's worker list and timeline",
         "dashboard/handlers/crew_workers.py",
         "The side panel's worker cards (a closed worker's saved title, the ledger "
@@ -1232,6 +1219,16 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "app pass the replies take (`redact_via_context`, both scanners, under `always_scan`), and "
         "only then is it cut to 200 characters, so a credential the cut would split is "
         "still masked. The tool's input and output never reach the callback.",
+    ),
+    (
+        "A session's first title, to the app whose row created it",
+        "dashboard/app_title_notice.py",
+        "The first automatic title of a session an app's Sessions New row created, on its way "
+        "to the app's `on_session_title_ready` hook. Titling runs inside the chat output seam, "
+        "where the owner's redaction switch can stand the chat pass down, so the title passes "
+        "`redacted_for_app` in a worker thread (both scanners, under `always_scan`) before the "
+        "hook is called. The row id and the session's project directory go with it; no "
+        "message of the session does.",
     ),
     (
         "An app's host export archives",

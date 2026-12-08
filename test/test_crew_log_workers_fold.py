@@ -24,6 +24,7 @@ from kiro_crew.crew_log import CrewLog
 from kiro_crew.crew_log import projection as crew_log
 from kiro_crew.crew_log import projection_workers as pw
 from kiro_crew.crew_log import schema as lg
+from kiro_crew.crew_log import store as crew_log_store
 
 MATE = "member-dm:tide"
 
@@ -250,13 +251,13 @@ def test_each_end_state_comes_from_an_entry_the_log_writes(tail, state):
     assert row["state"] == state
 
 
-def _report(status: str, summary: str) -> tuple[str, dict[str, Any]]:
+def _report(status: str, summary: str, *, by: str = "w1") -> tuple[str, dict[str, Any]]:
     return (
         "work/recorded",
         {
             "slot": MATE,
             "actor": "worker",
-            "by": "w1",
+            "by": by,
             "action": "report",
             "item_id": "it_00000001",
             "status": status,
@@ -276,6 +277,61 @@ def test_done_and_blocked_come_only_from_the_workers_own_report():
     worker = _unit("w1", [_turn(1), _report("question", "which unit?"), _done(1)], parent=MATE)
     (row,) = _fold([mate, worker])["items"]
     assert row["state"] == "blocked"
+
+
+#: What ``SessionManager.reset`` records when it recycles a worker's process between
+#: turns (the idle sweep, a provider reload, a model switch): the tab stays open and
+#: the next turn runs the same session again.
+_RECYCLE = ("session/closed", {"reason": "reset"})
+
+
+@pytest.mark.parametrize("size", [1, 5, pw.WORKERS_LIMIT])
+def test_workers_recycled_between_turns_keep_the_state_their_turns_gave_them(size):
+    ends = ("idle", "done", "blocked")
+    children = [f"w{n:02d}" for n in range(size)]
+    mate = _unit(MATE, [_spawned(child) for child in children])
+    units = [mate]
+    expected: dict[str, str] = {}
+    for n, child in enumerate(children):
+        end = ends[n % len(ends)]
+        tail = [_asked("Fix the parser"), _turn(1)]
+        if end != "idle":
+            tail.append(_report("done" if end == "done" else "question", end, by=child))
+        units.append(_unit(child, [*tail, _done(1), _RECYCLE], parent=MATE))
+        expected[child] = end
+    value = _fold(units)
+    assert value["counts"]["closed"] == 0
+    assert {row["slot"]: row["state"] for row in value["items"]} == expected
+
+
+def test_a_recycle_is_not_the_workers_activity_and_its_next_turn_runs(_floor_monkeypatch):
+    clock = [1_700_000_000_000]
+    _floor_monkeypatch.setattr(
+        crew_log_store, "now_ms", lambda: clock[0]  # flake-ok: a fixed clock pin
+    )
+    mate = _unit(MATE, [_spawned("w1")])
+    worked = _unit("w1", [_asked("go"), _turn(1), _done(1)], parent=MATE)
+    (row,) = _fold([mate, worked])["items"]
+    last_turn = row["last_activity_at"]
+    clock[0] += 3_600_000
+    recycled = _unit("w1", [_RECYCLE])
+    (row,) = _fold([mate, worked, recycled])["items"]
+    assert (row["state"], row["last_activity_at"]) == ("idle", last_turn)
+    resumed = _unit("w1", [_asked("status?"), _turn(2)])
+    (row,) = _fold([mate, worked, recycled, resumed])["items"]
+    assert (row["state"], row["turns"]) == ("running", 2)
+
+
+@pytest.mark.parametrize("reason", ["removed", "destroyed"])
+def test_a_tab_close_or_a_destroy_between_turns_still_reads_closed(reason):
+    mate = _unit(MATE, [_spawned("w1")])
+    worker = _unit(
+        "w1",
+        [_asked("go"), _turn(1), _done(1), ("session/closed", {"reason": reason})],
+        parent=MATE,
+    )
+    (row,) = _fold([mate, worker])["items"]
+    assert (row["state"], row["closed_reason"]) == ("closed", reason)
 
 
 def test_a_unit_whose_opener_names_another_parent_is_not_admitted():
@@ -356,7 +412,8 @@ def test_the_creates_are_read_from_the_crewmates_own_units_only(_floor_monkeypat
     _floor_monkeypatch.setattr(
         store, "session_units_for_slot", lambda slot, **_kw: listing.get(slot, ())
     )
-    assert pw.workers_units(MATE) == ("m1",)
+    _floor_monkeypatch.setattr(crew_log, "units_in_succession", lambda slot: listing.get(slot, ()))
+    assert crew_log._slot_units_for_fold(MATE, "workers") == ("m1",)
     # The first unit, which holds the task, and the newest two.
     assert pw.worker_units("w1", ("a", "b", "c", "d")) == ("a", "c", "d")
     assert pw.worker_units("w1", ("a", "b")) == ("a", "b")
@@ -380,6 +437,18 @@ def test_a_workers_units_follow_succession_not_the_header_clock(_floor_monkeypat
     _floor_monkeypatch.setattr(store, "session_units_for_slot", lambda _s, **_kw: ("new", "old"))
     _floor_monkeypatch.setattr(crew_log, "units_in_succession", lambda _s: ("old", "new"))
     assert crew_log._slot_units_for_fold("w1", "worker") == ("old", "new")
+
+
+def test_a_crewmates_units_follow_succession_not_the_header_clock(_floor_monkeypatch):
+    """The crewmate's own creates are read in succession too, the order its slot carry
+    folds them in: listed by the header clock, a carrying unit stamped before the one it
+    carries would have a later carry fold that one's creates again after it."""
+    from kiro_crew.crew_log import store
+
+    _floor_monkeypatch.setattr(store, "session_units_for_slot", lambda _s, **_kw: ("new", "old"))
+    _floor_monkeypatch.setattr(crew_log, "units_in_succession", lambda _s: ("old", "new"))
+    assert crew_log._slot_units_for_fold(MATE, "workers") == ("old", "new")
+    assert crew_log._carried_units(MATE, "workers", "new") == ("old", "new")
 
 
 class _Nodes:

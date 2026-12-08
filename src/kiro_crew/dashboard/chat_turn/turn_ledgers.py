@@ -14,13 +14,18 @@ from kiro_crew.dashboard.chat_delivery import (
     attachment_meta,
 )
 from kiro_crew.dashboard.chat_utils import RecoveryPayload
-from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
+from kiro_crew.dashboard.chat_utils_injected_rows import (
+    MENTION_TYPED_WORDS_META_KEY,
+    TEXT_INJECTED_META_KEY,
+)
 from kiro_crew.dashboard.recovery_replays import replays_of
+from kiro_crew.dashboard.session_directive_apply import QUIET_END_REFUSED_USER_TURN
 from kiro_crew.dashboard.slot_queue_repository import (
     PROMPT_HOOKS_RAN_META,
     RECOVERY_SENDER_KEY,
     stamp_source_channels,
 )
+from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of
 from kiro_crew.wakatime.heartbeats import CADENCE_MIN_INTERVAL_SECS
 
 if TYPE_CHECKING:
@@ -85,7 +90,10 @@ def _prompt_hooks_ran(turn) -> bool:
     person's message whose first attempt died before its fire (a cold start or a
     session claim that failed) has neither, so its re-send is their first fire.
     """
-    if turn._prompt_hooks_fired:
+    if turn._prompt_hooks_fired or any(
+        (e.get("meta") or {}).get(PROMPT_HOOKS_RAN_META) is True
+        for e in getattr(turn, "_queued_entries", ())
+    ):
         return True
     row = turn._current_message
     meta = row.get("meta") if isinstance(row, dict) else None
@@ -204,9 +212,17 @@ def _queue_recovery(
     if turn._expansions_off:
         # The same holds for a tap's mentions: the retry keeps them as text.
         _recovery_meta[EXPANSIONS_OFF_META_KEY] = True
-    if turn._text_injected:
-        # And for text the person did not write: the retry is injected context too.
+    if turn._text_injected or any(
+        source == SOURCE_INJECTED
+        for source, _ in segments_of(getattr(turn, "_incoming_message", ""))
+    ):
+        # And for text the person did not write, or did not write all of (an API
+        # request's history): the retry is injected context too.
         _recovery_meta[TEXT_INJECTED_META_KEY] = True
+    elif turn._mention_typed_words is not None:
+        # And for a prompt body that is context: only the words typed beside its
+        # mention stay the person's on the retry.
+        _recovery_meta[MENTION_TYPED_WORDS_META_KEY] = turn._mention_typed_words
     if turn._turn_start_background:
         # The same holds for a BACKGROUND start a bulk Resume asked for: nobody
         # waits on its retry either, so the retry starts BACKGROUND too.
@@ -386,6 +402,8 @@ def _requeue_owed_completion(turn) -> None:
 def _record_terminal_directive(turn, kind: str, outcome: DirectiveOutcome, tcid: str) -> None:
     _terminal_directive_tcids = turn._terminal_directive_tcids
     if not outcome.ends_turn:
+        if outcome.text == QUIET_END_REFUSED_USER_TURN:
+            turn._terminal_directive_refused = True
         return
     if tcid:
         _terminal_directive_tcids.add(_redact_tool_field(tcid))

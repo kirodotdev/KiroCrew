@@ -25,6 +25,7 @@ import { i18nT } from '../i18n/t'
 import { searchOpeners, outputCopiers, registerDestroyTerm } from './terminalSessions'
 import { useStandInKeys } from '../utils/terminalStandInKeys'
 import { apiTransport } from '../api/apiTransport'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 /* ── Per-session xterm instance cache ──
  * Keyed by PTY session id. Instances persist across tab switches / chat
  * switches (so scrollback + cursor survive), and are only torn down when the
@@ -164,6 +165,7 @@ export function __resetTerminalThemeSyncForTests(): void {
   _themeObserver?.disconnect()
   _themeObserver = null
 }
+registerModuleStateReset(__resetTerminalThemeSyncForTests)
 
 /* ── Terminal font sync ──
  * Push the app-wide terminal font preference (useTerminalFont) onto every

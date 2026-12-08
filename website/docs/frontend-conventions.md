@@ -945,6 +945,7 @@ Four habits belong to the same concern:
 - Do NOT add a new CSS `@keyframes`. The existing ones in the `src/styles/`
   partials back specific low-level effects (skeleton pulse, caret blink,
   indeterminate progress); a new component animation goes through Framer Motion.
+  `src/test/cssKeyframesRatchet.test.ts` holds every file to its current count.
 - **Hover PAINTS; it never moves or resizes.** A hover state may change colour,
   border, brightness or shadow, but not `scale` or `translate` — growing a row
   under the cursor nudges its neighbours and reads as a layout change rather
@@ -998,7 +999,7 @@ files own it:
   enforces it; content revealed from a JS `onMouseEnter` or focus handler follows
   the same rule through `hooks/useTouchReplay.ts`: spread its `pointerProps` on
   the anchor and return early while `fromTouch()` is true, as `useNavTip`,
-  `useHoverIntent`, `RefLink` and `MarkdownToc` do), and
+  `useHoverIntent` and `MarkdownToc` do), and
   emits the iOS safe-area utilities (`p-safe`, `p-safe-or-*`, `top-safe-offset-*`, …) as
   `@utility` blocks; `--safe-area-x` in `src/styles/design-tokens.css` is the wider
   side inset, for a width taken from the viewport. Adding a utility for a new token means adding one

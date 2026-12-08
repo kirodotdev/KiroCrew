@@ -34,9 +34,9 @@ The line is a file the agent's own tools can write. Each row's read keeps exactl
 the checks its hand-written reader applied, no more and no fewer: some values are
 re-validated (the title state, the compaction threshold, the dismissed links, the
 model and effort, the mode, the custom color hex, the tags, the agent kind, the
-artifact, the executor, the held notes, the queue), and the rest are still copied
-as written. The checks a value of its own needs before a slot takes it live in
-``metadata_values``.
+artifact, the executor, the held notes, the queue, the title-notice record), and
+the rest are still copied as written. The checks a value of its own needs before a
+slot takes it live in ``metadata_values``.
 New slot-owned metadata fields belong here: a row, its key in ``LINE_ORDER`` and
 ``MERGE_ORDER``, and in ``history.SLOT_OWNED_META_KEYS`` when its absence must
 clear it; ``test/test_slot_metadata_codec.py`` round-trips the row once
@@ -550,13 +550,9 @@ def _read_crew_mode_agent(r: _Read) -> None:
 
 
 def _read_app_agent_owner(r: _Read) -> None:
-    # "<app>/<agent>": the app-owned agent binding a palette command stamped.
-    owner = r.meta.get("app_agent_owner")
-    if not isinstance(owner, str):
-        return
-    app, sep, agent = owner.partition("/")
-    if sep and app and agent and "/" not in agent:
-        r.slot.app_agent_owner = owner
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+
+    cp._restore_app_agent_owner(r.slot, r.meta)
 
 
 def _read_project(r: _Read) -> None:
@@ -566,21 +562,9 @@ def _read_project(r: _Read) -> None:
 
 
 def _read_executor(r: _Read) -> None:
-    # The marker is restored INDEPENDENTLY of its target fields. The line is a
-    # file, so a truncated write or a hand-edit can leave ``executor="remote"``
-    # without a valid instance_id / remote_slot. Dropping the marker then would
-    # fail OPEN: the session would come back local and run the crew's turn on
-    # THIS machine. Fail CLOSED instead: keep the marker, populate only the valid
-    # target fields, and let the incomplete-binding guards refuse the send.
-    slot, meta = r.slot, r.meta
-    if meta.get("executor") != "remote":
-        return
-    slot.executor = "remote"
-    instance_id, remote_slot = meta.get("instance_id"), meta.get("remote_slot")
-    if isinstance(instance_id, str) and instance_id:
-        slot.instance_id = instance_id
-    if isinstance(remote_slot, str) and remote_slot:
-        slot.remote_slot = remote_slot
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+
+    cp._restore_executor(r.slot, r.meta)
 
 
 def _read_turn_in_flight(r: _Read) -> None:
@@ -769,22 +753,27 @@ def _read_color_theme(r: _Read) -> None:
         r.slot.theme_consent_sha = normalize_theme_consent_sha(r.meta.get("theme_consent_sha"))
 
 
+def _persisted_tags(slot: Any) -> list[str]:
+    """The tags a save writes: the shown ones plus the ones `_read_tags` hid."""
+    from kiro_crew.dashboard.tag_vocabulary_read import with_hidden
+
+    return with_hidden(slot.tags, getattr(slot, "_hidden_tag_ids", ()))
+
+
 def _read_tags(r: _Read) -> None:
     raw = r.meta.get("tags")
     if not isinstance(raw, list):
         return
     # Imported here: an owner of the chat_persistence facade imports at module
     # scope only what the facade itself imports.
-    from kiro_crew.dashboard.tag_vocabulary_read import known_tag_ids, prune_tag_ids
+    from kiro_crew.dashboard.tag_vocabulary_read import known_tag_ids, split_tag_ids
 
     slot = r.slot
-    # Prune ids missing from the vocabulary: tag deletion commits the vocab
-    # write first (crash-atomic), so a crash mid-delete can leave dangling ids on
-    # the line. The one vocabulary reader decides the rule for every prune site:
-    # FAIL-OPEN only when the vocabulary is UNKNOWN (tags.json parse or I/O
-    # failure), since pruning then would wipe EVERY assignment and the next save
-    # persists the loss; a legitimately-empty vocabulary IS authoritative.
-    slot.tags = prune_tag_ids(raw, known_tag_ids(r.state))
+    # Ids the vocabulary does not list are hidden, not dropped: a restored or stale
+    # tags.json would otherwise strip them and the next save would make that final.
+    # They ride the next save (the `tags` field below) and show again once the
+    # vocabulary lists them. The one vocabulary reader decides the rule.
+    slot.tags, slot._hidden_tag_ids = split_tag_ids(raw, known_tag_ids(r.state))
     # "tags changed => revision changed" wherever tags are replaced. A resume
     # rotates through the tag module's helper, which also mints a revision for a
     # duck-typed slot without the method; the startup reads call the method only.
@@ -962,6 +951,12 @@ def _read_tab_id(r: _Read) -> None:
         tab_id = uuid.uuid4().hex[:12]
         r.applied.minted_tab_id = tab_id
     r.slot._tab_id = tab_id
+
+
+def _read_session_title_notice(r: _Read) -> None:
+    from kiro_crew.dashboard.app_title_notice import read_title_notice  # not a facade import
+
+    read_title_notice(r.state, r.slot, r.meta)
 
 
 _ALL = PURPOSES
@@ -1430,8 +1425,8 @@ FIELDS: tuple[Field, ...] = (
         "tags",
         _ALL,
         attr="tags",
-        line=_truthy(lambda s: list(s.tags)),
-        merge=_always(lambda s: list(s.tags)),
+        line=_truthy(_persisted_tags),
+        merge=_always(_persisted_tags),
         read=_read_tags,
     ),
     # Once-flags (this and ``human_seen``): written when set, never cleared, and
@@ -1593,6 +1588,14 @@ FIELDS: tuple[Field, ...] = (
         ),
     ),
     Field(
+        "session_title_notice",
+        _ALL,
+        attr="session_title_notice",
+        line=_truthy(lambda s: s.session_title_notice),
+        merge=_always(lambda s: s.session_title_notice),
+        read=_read_session_title_notice,
+    ),
+    Field(
         "tab_id",
         _STARTUP,
         attr="_tab_id",
@@ -1675,6 +1678,7 @@ LINE_ORDER: tuple[str, ...] = (
     "context_withheld",
     "crew_mode_agent",
     "app_agent_owner",
+    "session_title_notice",
     "project",
     "project_picked",
     "executor",
@@ -1751,6 +1755,7 @@ MERGE_ORDER: tuple[str, ...] = (
     "context_withheld",
     "crew_mode_agent",
     "app_agent_owner",
+    "session_title_notice",
     "project",
     "project_picked",
     "app",
@@ -1870,10 +1875,12 @@ def slot_args(meta: dict[str, Any], purpose: Purpose) -> dict[str, Any]:
     else:
         args["app"] = meta.get("app", "")
         if purpose.purpose == RESTORE:
-            # PERSISTED provenance only: a name is not evidence.
-            args["channel_origin"] = bool(meta.get("channel_origin")) or bool(
-                own_linked_session_key(meta, slot_transcript_key(purpose.name))
-            )
+            # PERSISTED provenance only: a name is not evidence. A job's tab is not a channel's.
+            from kiro_crew.dashboard import chat_persistence as cp
+
+            own = own_linked_session_key(meta, slot_transcript_key(purpose.name))
+            flagged = bool(meta.get("channel_origin") or own)
+            args["channel_origin"] = flagged and not cp.is_cron_link(own)
     args["origin"] = str(meta.get("origin") or "")
     return args
 

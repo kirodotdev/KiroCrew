@@ -34,9 +34,7 @@ from kiro_crew.apps.builtins.dev_fleet import worktree_ops as worktree_ops_mod
 from kiro_crew.gateway_cutover import service as live_service_mod
 from kiro_crew.testing.wait import async_wait_until
 
-# =============================================================================
 # Task 2b: fleet gateway_service_active
-# =============================================================================
 
 
 @pytest.mark.asyncio

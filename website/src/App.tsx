@@ -123,6 +123,7 @@ import { RelayReconnectingView } from './shell/RelayReconnectingView'
 import { FOCUSABLE, useDialogFocusTrap } from './hooks/useDialogFocusTrap'
 import { ShellNavRail } from './shell/nav/navRail'
 import { NavItem, NavBadge } from './shell/nav/navRow'
+import { menulessRailStatus } from './shell/nav/appRailStatus'
 import { DockMatesTiles, useDockMates } from './shell/nav/matesDock'
 
 // Lazy on purpose: the update-found popup (its policy module, Trans runtime
@@ -388,7 +389,7 @@ const MainRoutes = memo(function MainRoutes() {
       <Route path="/knowledge" element={<Navigate to="/capabilities?tab=knowledge" replace />} />
 
       <Route path="/members" element={<ErrorBoundary><Suspense fallback={null}><MembersPage /></Suspense></ErrorBoundary>} />
-      <Route path="/overview" element={<Navigate to="/settings/overview" replace />} />
+      <Route path="/overview" element={<Navigate to="/settings/about" replace />} />
       <Route path="/crew-board" element={<ErrorBoundary><Suspense fallback={null}><CrewBoardPage /></Suspense></ErrorBoundary>} />
       <Route path="/schedule" element={<SchedulePage />} />
       {/* Task Runner: a core page, routed here rather than through the builtin app registry. */}
@@ -460,7 +461,7 @@ export default function App() {
     topReservePx, focusActive, topPeek, railPeek, topPeekTrigger, railPeekTrigger, topChromeShown,
     gatewayStatusAnnounce, relayCrewWindow, relayCrewPane, relayPaneHeader, offlineCoverKind, focusModeExitMsg, focusChromeInert,
     localHeaderDragGaps, shellEntered, setShellEntered, shellRef, setMembersBar, advertisedNavItems,
-    sortedAppGroup, slotOwners, commandBarOn, quickSearchLauncher, appBadges, discoverBadges, discoverInRail, railAppBadges, railAppRunStates, railAppPermissionsWaiting, shortcutsOpen,
+    sortedAppGroup, slotOwners, commandBarOn, quickSearchLauncher, appBadges, discoverBadges, discoverInRail, railAppBadges, railAppRunStates, railAppPermissionsWaiting, railAppStatus, shortcutsOpen,
     setShortcutsOpen, toggleShortcutsModal, commandPalette, agentSwitchNotice, kiroUsageOpen, setKiroUsageOpen,
     kiroUsageState, kiroSignInPrompt, metrics, subscribeLogs, subscribeSubagents, forceReconnect,
     updateFlow, updating, setUpdating, showUpdateModal, setShowUpdateModal, showChangelog, updateError,
@@ -548,7 +549,7 @@ export default function App() {
             replace
             caption={n.id === 'capabilities' ? i18nT('nav.agent_capabilities_short') : undefined}
             onClickOverride={active ? onActivate : undefined}
-            badge={<NavBadge navId={n.id} collapsed appBadges={isAppNavId(n.id) ? railAppBadges : appBadges} runState={n.appName ? railAppRunStates[n.appName] : undefined} permissionsWaiting={!!n.appName && railAppPermissionsWaiting.has(n.appName)} />}
+            badge={<NavBadge navId={n.id} collapsed appBadges={isAppNavId(n.id) ? railAppBadges : appBadges} runState={n.appName ? railAppRunStates[n.appName] : undefined} permissionsWaiting={!!n.appName && railAppPermissionsWaiting.has(n.appName)} appStatus={n.appName ? menulessRailStatus(railAppStatus[n.appName]) : undefined} />}
           />
         )
       }
@@ -1105,14 +1106,14 @@ export default function App() {
       {/* The local pane hides its notices with it while a Remote Crew tab is
           shown, but the fullscreen hint is about the window, so it shows here. */}
       {activeInstanceId !== null && isFullScreenExitHint(agentSwitchNotice) && <AgentSwitchNoticeBanner notice={agentSwitchNotice} />}
-      {/* macOS and Windows: window-drag strips for the LOCAL header's gaps while it is on
+      {/* macOS, Windows and frameless Linux: window-drag strips for the LOCAL header's gaps while it is on
           screen (docked, or peeked in focus mode), placed to be structurally
           identical to the pane strips that provably work — the
           .host-drag-strip mechanism, in the same top-level container, OUTSIDE
           the shell's grid/overflow/stacking context, painted after everything
           drag-related. Every in-shell variant failed on the desktop app. Why
           docked needs them as well: useFocusChrome's localHeaderDragGaps. */}
-      {activeInstanceId === null && (macInset || isWinElectron) && (!focusActive || topChromeShown) &&
+      {activeInstanceId === null && (macInset || isWinElectron || isLinuxFramelessElectron) && (!focusActive || topChromeShown) &&
         localHeaderDragGaps.map((g, i) => (
           <div key={`header-drag-${i}`} aria-hidden data-testid="header-drag-strip" className="host-drag-strip" style={{ left: g.x, width: g.w, zIndex: 63 }} />
         ))}

@@ -879,6 +879,9 @@ export default function ComposerDockView({
               onContinue={handleContinue}
               continuing={continuing}
               onStop={stopTurn}
+              // The stop-reply chord is the main chat's (a popout's included),
+              // never a chat embedded in another page.
+              stopShortcut={!embedded || !forkUnavailable}
               isQueued={slotStopping}
               stopState={currentSlot?.stop_state}
               compacting={!!currentSlot?.compacting}
@@ -886,7 +889,7 @@ export default function ComposerDockView({
               approvalMode={displayMode}
               approveForMe={approveForMe}
               afterApprovalMode={crewModeMidChatOffered
-                ? <CrewModeChip testId="crew-mode-switch" onTurnOn={turnOnCrewMode} busy={crewModeBusy} disabled={memorySwitching || !!crewModeSwitching} />
+                ? <CrewModeChip testId="crew-mode-switch" iconOnly onTurnOn={turnOnCrewMode} busy={crewModeBusy} disabled={memorySwitching || !!crewModeSwitching} />
                 : undefined}
               providerId={provider.id}
               reasoningEffort={effectiveEffort}

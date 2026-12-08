@@ -12,6 +12,8 @@ export const MEMORY_QUERY_PREFIXES: readonly string[][] = [
   ['memory-carve'],
   ['member-memory'],
   ['memory-records'],
+  // A chat's pins as its side panel shows them: they read each memory as it is now.
+  ['chat-pinned-memory'],
   ['memory-audit'],
   ['memory-graph'],
 ]

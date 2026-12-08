@@ -479,6 +479,29 @@ test the path in its command. The sandbox stays the boundary.
 
 **Test** runs a scoped hook too, outside any chat.
 
+### A hook an agent proposes
+
+An agent that keeps making a mistake a rule can catch (a command, a path, a flag)
+proposes a `PreToolUse` hook with `propose_hook`. A card appears in that chat with
+a **Does** line first (one plain sentence the agent wrote about what the hook stops,
+shown above the warning and not saved with the hook), then the hook's matcher, its
+whole command, a **Why** line (the agent's own account of its mistake, in the first
+person), and tick boxes for where it runs: the bot
+and its tasks when the chat is a bot's, the folder of the chat's project when it has
+one, or all chats. **Create hook** stores what the card shows at that moment; the
+answer the agent gets names the scope that was created, the Hooks tab shows it in
+the row's Runs in column. The card has no Undo: the Hooks tab edits, switches off
+and deletes the hook.
+
+A hook made from a card is a hook like any other: it is listed on the Hooks tab with
+your own hooks, and you edit, switch off or delete it there.
+
+Only a message you sent in the dashboard can raise the card. A bot's task, a
+schedule, a sub-agent or a channel turn gets a refusal saying so; a task tells its
+bot, which asks you. A hook from a card runs where the gateway approves a call: on
+kiro-cli, a call kiro-cli already approved does not wait for it. The command runs
+through `sh -c`, or `cmd /c` on Windows.
+
 ### Creating, testing, enabling and deleting one
 
 On the Hooks tab:
@@ -664,6 +687,20 @@ rejected, and the Logs page says why. Only the dashboard owner can rescan.
 The standalone hook-file wrapper `{"version": "v1", "hooks": [...]}` is a file
 format, not a spec value, and is rejected.
 
+The hooks directory is yours, not the agent's. An agent's file tools are refused
+there, and in the sandbox the directory is read-only, like `~/.kiro/agents`, so an
+agent cannot delete, edit or add a hook. That covers `~/.kiro/hooks` and the
+`KIRO_HOME/hooks` kiro-cli reads.
+Agents still read the files. You edit them as before, outside a chat. A hook
+script runs in the sandbox too, so one that writes a file of its own (a log,
+a state file) must write it somewhere else.
+
+On the Kiro Agent backend, a project's own `.kiro/hooks/*.json` files (the
+format `kiro-cli chat --agent-engine v3` runs) run in a folder you trusted in
+kiro-cli, or once you press **Turn on** on the project hooks notice in a chat in
+that folder. After a Turn on, editing, adding or renaming a file turns off all
+of that folder's project hooks, its agent file's included, until you press it again.
+
 ## `register_hook` is a different thing
 
 The `register_hook` MCP tool is **not** a lifecycle hook, despite the name. It
@@ -711,7 +748,7 @@ full. Three other routes reach the same prompt:
 - The search palette's **Prompts** tab matches names as you type and puts
   `@<name>` in the open chat's composer, or starts a new session with it when
   no chat is open. `Cmd+K` / `Ctrl+K` opens that palette only when
-  `dashboard.command_bar_enabled` is `false` (Settings → Display → View); by
+  `dashboard.command_bar_enabled` is `false` (Settings → General → Controls); by
   default the same keys open the Command Bar, which does not list prompts.
 
 A global prompt can also be a slash command. Add `slash_command: true` to its

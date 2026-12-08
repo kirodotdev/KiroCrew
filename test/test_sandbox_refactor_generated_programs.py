@@ -126,9 +126,11 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(sandbox, "config_dir", lambda: pinned.crew)
     monkeypatch.setattr(sandbox, "kiro_agents_dir", lambda: pinned.home / ".kiro" / "agents")
-    # kiro-cli's MCP registry rides the agents tree's field; its own tests pin that, and
-    # pinning it off here keeps these goldens to the output they were taken from.
+    # kiro-cli's MCP registry and the user's hooks dir ride the agents tree's field; their
+    # own tests pin them, and pinning them off here keeps these goldens to the output they
+    # were taken from.
     monkeypatch.setattr(sandbox, "_resolved_kiro_mcp_registry_targets", lambda: [])
+    monkeypatch.setattr(sandbox, "_resolved_kiro_hooks_targets", lambda: [])
     # The gateway's start-up-surface files resolve to this machine's venv, so pin them off
     # to keep the golden machine-independent; test_sandbox_startup_surface_seal covers the
     # seal. Same reasoning as the kiro-cli MCP registry pinned off above.
@@ -353,6 +355,11 @@ _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
         "<ROOT>/podhome/.kube",
         "<ROOT>/podhome/.aws/config",
         "<ROOT>/podhome/.aws/credentials",
+        # The host's secret leaves at the spelling that is not the pod's own home.
+        "<ROOT>/op/.kirocrew/run",
+        "<ROOT>/op/.kirocrew/trust",
+        "<ROOT>/op/.kirocrew/sel_hmac.key",
+        "<ROOT>/op/.kirocrew/.local_secret",
         "<ROOT>/crew/apps",
     ],
     "seal_windowless_masks": [],
@@ -452,6 +459,11 @@ _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
         "<ROOT>/podhome/.kube",
         "<ROOT>/podhome/.aws/config",
         "<ROOT>/podhome/.aws/credentials",
+        # The host's secret leaves at the spelling that is not the pod's own home.
+        "<ROOT>/op/.kirocrew/run",
+        "<ROOT>/op/.kirocrew/trust",
+        "<ROOT>/op/.kirocrew/sel_hmac.key",
+        "<ROOT>/op/.kirocrew/.local_secret",
         "<ROOT>/crew/apps",
     ],
     "fail_closed_file_masks": [["<ROOT>/op/.npmrc", 3, 4]],

@@ -19,6 +19,12 @@ This is the part every backend shares, and where the guarantees live:
 answers from the index whenever it is ready, ``off`` never builds and keeps no
 change log, ``shadow`` builds and compares the index's candidates with the scan's
 answer without changing it. A store opened without settings reads ``off``.
+
+**Follower.** A store opened with ``_index_follower`` set (a recall-pool child,
+:mod:`kiro_crew.recall_pool_v2`) keeps its index in memory and never writes the
+store for it: it does not take the index directory, install, trim or strip the
+change log. It reads the log the owning process keeps and catches up from it like
+the owner does; with no log installed it scans.
 """
 
 from __future__ import annotations
@@ -201,6 +207,8 @@ class StoreIndex:
         #: Build in a spawned child (its own interpreter lock) when the backend can
         #: adopt a generation written elsewhere; otherwise on this thread.
         self.in_child = True
+        #: Read-only on the store: see "Follower" in the module docstring.
+        self.follower = bool(getattr(store, "_index_follower", False))
         #: Bound the wait for a child independently of the caller's deadline.
         self.child_timeout = CHILD_TIMEOUT_SECS
         #: ``shadow`` comparisons: kind -> [rows checked, rows the index missed].
@@ -232,6 +240,8 @@ class StoreIndex:
         )
 
     def _index_dir(self) -> str | None:
+        if self.follower:
+            return None
         path = getattr(self._store, "_db_path", None)
         return str(path) + _INDEX_DIR_SUFFIX if path else None
 
@@ -240,6 +250,8 @@ class StoreIndex:
         with store._db_lock:
             if changelog.is_installed(store.db, store._lineage):
                 return True
+            if self.follower:
+                return False  # the owner installs it; until then this process scans
             if store.db.in_transaction:
                 return False  # never install inside, or roll back, someone else's write
             # This runs on a recall's path, so it never waits for another
@@ -297,6 +309,8 @@ class StoreIndex:
         shortcut: a busy store keeps its log until the next start or install retries
         the open; retry on later recalls if a log left that way is seen to grow.
         """
+        if self.follower:
+            return  # the owner's index reads this log; only the owner strips it
         # Every statement on the store's shared connection runs under its lock; the
         # caller (``_usable``) holds it already, and the lock is reentrant.
         with self._store._db_lock:
@@ -373,8 +387,9 @@ class StoreIndex:
             )
             # This process owns the index, so nothing else reads the log: drop it
             # rather than let every write grow it with no index to trim it.
-            with self._store._db_lock:
-                changelog.strip_now(self._store.db)
+            if not self.follower:
+                with self._store._db_lock:
+                    changelog.strip_now(self._store.db)
             return None
         self._backend = backend
         status = backend.status()
@@ -435,6 +450,10 @@ class StoreIndex:
                 return False  # trimmed past what this index saw
             changes = changelog.changes_after(store.db, applied, CATCH_UP_MAX + 1)
         if len(changes) > CATCH_UP_MAX:
+            return False
+        if not changes or changes[0][0] != applied + 1:
+            # Seqs are gapless, so a missing first row was trimmed by the owner
+            # before this index saw it (a follower lags the owner): rebuild.
             return False
         live, gone = self._docs_for(changes)
         last = changes[-1][0] if changes else current
@@ -500,6 +519,8 @@ class StoreIndex:
                 self._building = False
 
     def _trim(self, upto: int) -> None:
+        if self.follower:
+            return  # the owner trims what its own index applied
         store = self._store
         with store._db_lock:
             if store.db.in_transaction:
@@ -625,6 +646,15 @@ class StoreIndex:
             return None
         return found
 
+    def warm_state(self) -> str:
+        """``ready`` when a search now is answered by the index (caught up first),
+        ``building`` while a build runs (one is started if needed), ``scan`` when
+        this process cannot use an index (it did not open, or no change log)."""
+        if self._usable() is not None:
+            return "ready"
+        with self._lock:
+            return "building" if self._building else "scan"
+
     def record_fallback(self, kind: str) -> None:
         """Count a search the index handed back to the scan."""
         self.fallbacks[kind] = self.fallbacks.get(kind, 0) + 1
@@ -722,6 +752,8 @@ def index_log_unwanted(store: VectorMemoryStore) -> bool:
     the change log: nothing trims it any more, so ``init()`` strips it. A store
     opened with no config must not strip the log another process relies on."""
     settings = getattr(store, "_index_settings", None)
+    if getattr(store, "_index_follower", False):
+        return False
     return settings is not None and settings.mode == "off" and changelog.is_present(store.db)
 
 
@@ -736,7 +768,8 @@ def index_for(store: VectorMemoryStore) -> StoreIndex | None:
                 store._memory_index = None
                 # Switched off while running: nothing trims the log from here on.
                 # An index turned back on reinstalls it and rebuilds.
-                changelog.strip_now(store.db)
+                if not current.follower:
+                    changelog.strip_now(store.db)
             return None
         if (
             current is None

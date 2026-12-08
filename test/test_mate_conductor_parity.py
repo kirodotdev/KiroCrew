@@ -204,7 +204,8 @@ def test_the_copy_check_sees_a_reworded_copy() -> None:
     planted = (
         "Pass no interval_secs, no max_cycles and no max_runtime_secs: a work-ledger loop "
         "runs every 300 seconds with no cycle cap, and its one bound is the gateway's "
-        "7-day runaway backstop, so it runs until you stop it."
+        "runaway backstop, which ends it only after 7 days with no ledger activity, so it "
+        "runs until you stop it."
     )
     assert _copies({"planted": planted})
 

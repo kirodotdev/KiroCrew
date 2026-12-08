@@ -19,6 +19,8 @@ import re
 from dataclasses import dataclass
 from typing import Final
 
+from kiro_crew.dashboard import crew_api_chat_names
+
 __all__ = [
     "ACTION_NAME_RE",
     "PREVIEW",
@@ -56,6 +58,10 @@ class RouteAccess:
 # Who may call a route is decided by its handler; the comment beside an entry only
 # records it.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
+    # A pod's own gateway process on this gateway's unix socket, while the
+    # pod_host_sign_in preview is on (handlers/pod_host_sign_in.py).
+    ("POST", "/api/pods/host-sign-in/token"): RouteAccess("pods.host_sign_in.token", PREVIEW),
+    ("POST", "/api/pods/host-sign-in/refused"): RouteAccess("pods.host_sign_in.refused", PREVIEW),
     # Strict internal path: the ``app_store_search`` tool's read leg, called with the
     # internal secret; a loopback cookie also reaches it (apps/routes_registry.py).
     ("GET", "/api/app-store/search"): RouteAccess("app_store.search", UNSTABLE),
@@ -63,12 +69,26 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # internal secret for an attested session (handlers/aws_access.py). It confirms an
     # AWS identity only against an approval the permission gate recorded.
     ("POST", "/api/aws-access"): RouteAccess("aws.access.confirm", UNSTABLE),
+    # Strict internal path: the ``propose_hook`` tool's gateway leg, called with the
+    # internal secret for an attested session; it raises a card and writes nothing
+    # (handlers/request_hook.py).
+    ("POST", "/api/cards/agent/request-hook"): RouteAccess("cards.request_hook", UNSTABLE),
     # Internal secret only (strict internal; dashboard/handlers/app_agent_tools.py).
     ("GET", "/api/app-tools/list"): RouteAccess("apps.agent_tools.list", UNSTABLE),
+    # Strict internal path: the ``pinned_memory`` tool's gateway leg, called with
+    # the internal secret for an attested session (handlers/pinned_memory.py). It
+    # reads and changes only that session's pinned memory.
+    ("POST", "/api/pinned-memory"): RouteAccess("memory.pinned_memory.change", UNSTABLE),
     # App token, owner dashboard or internal caller may read (apps/browser_sites_routes.py).
     ("GET", "/api/apps/{name}/browser-sites"): RouteAccess("apps.browser_sites.read", UNSTABLE),
     # Owner dashboard only: 403 for an app token and an internal caller.
     ("POST", "/api/apps/{name}/browser-sites"): RouteAccess("apps.browser_sites.change", UNSTABLE),
+    # Owner dashboard only, the read too: 403 for an app token and an internal caller
+    # (apps/owner_ceilings_routes.py).
+    ("GET", "/api/apps/{name}/owner-ceilings"): RouteAccess("apps.owner_ceilings.read", UNSTABLE),
+    ("PUT", "/api/apps/{name}/owner-ceilings/{file}"): RouteAccess(
+        "apps.owner_ceilings.write", UNSTABLE
+    ),
     # The app's own token only, and only an artifact that token's app created
     # (apps/own_artifacts_routes.py).
     ("DELETE", "/api/apps/{name}/artifacts/{slug}"): RouteAccess(
@@ -81,6 +101,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Internal secret plus an attested bot turn in its own thread
     # (handlers/member_memory_self.py); reads the bot's own memory, writes nothing.
     ("POST", "/api/member/self/memory/list"): RouteAccess("member.memory.list", UNSTABLE),
+    # Owner only (require_owner_dashboard_request in handlers/members_soul.py): a Bot's
+    # own Soul, read and written from the Bot editor's Soul section.
+    ("GET", "/api/members/{slug}/soul"): RouteAccess("members.soul.read", UNSTABLE),
+    ("PUT", "/api/members/{slug}/soul"): RouteAccess("members.soul.write", UNSTABLE),
     # Memory owner gate (resolve_requested_memory_store in
     # handlers/memory_graph_layout_api.py). Each first refreshes the store's layout
     # file (StoreGraph.refresh: places new rows, and starts a background build when
@@ -136,6 +160,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # and an internal caller.
     ("PATCH", "/api/chat/slots/{slot}/source-links-off"): RouteAccess(
         "chat.source_links_off.change", UNSTABLE
+    ),
+    # Dashboard user only, past the slot-ownership checkpoint: 403 for an app token
+    # and an internal caller (handlers/pinned_memory_panel.py); writes nothing.
+    ("GET", "/api/chat/slots/{slot}/pinned-memory"): RouteAccess(
+        "chat.pinned_memory.read", UNSTABLE
     ),
     # Dashboard user, or the slot's owner app through the slot-ownership checkpoint
     # (chat_history_search.py); bounded transcript reads, writes nothing.
@@ -224,6 +253,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/chat/yolo-ack"): RouteAccess("chat.yolo_ack.read", UNSTABLE),
     # Machine owner only; writes the owner's yolo_ack.json record.
     ("PUT", "/api/chat/yolo-ack"): RouteAccess("chat.yolo_ack.set", UNSTABLE),
+    # Owner dashboard only (dashboard/handlers/title_prompt.py); built-in prompt text,
+    # reads no conversation and writes nothing.
+    ("GET", "/api/chat/title-prompt"): RouteAccess("chat.title_prompt.read", UNSTABLE),
     # Internal callers only (server_internal_paths); 403 for a session a Slack shared
     # user drives (dashboard/shared_turn.py). Reads and writes nothing.
     ("POST", "/api/sessions/history-access"): RouteAccess(
@@ -235,13 +267,17 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Any dashboard caller (handlers/updates_check.py): the machine owner's click runs
     # the manual check; every other caller is answered as GET is.
     ("POST", "/api/update/check"): RouteAccess("updates.check", UNSTABLE),
+    # Owner gate (handlers/updates_apply.py api_gateway_restart_census); reads what a
+    # restart now would cut, restarts nothing. The name is the owner gate's own.
+    ("GET", "/api/restart"): RouteAccess("update.restart_census.read", UNSTABLE),
     # Owner dashboard only (handlers/telemetry_onboarding_step.py): counts one
     # finished first-run step; reads two closed names and stores nothing.
     ("POST", "/api/telemetry/onboarding-step"): RouteAccess(
         "telemetry.onboarding_step.record", UNSTABLE
     ),
-    # Owner gate, then the machine owner alone (crew_api_responses).
-    # Contract test: test_crew_api_responses.py.
+    # Owner gate, then the machine owner; or a verified app credential with a Bot of
+    # its grant (crew_api_responses, crew_api_grant_turn).
+    # Contract tests: test_crew_api_responses.py, test_crew_api_grant_turn.py.
     ("POST", "/v1/responses"): RouteAccess("crew_api.responses.create", PREVIEW),
     # The same two checks (crew_api_response_reads): a turn is read back by its owner.
     # Contract test: test_crew_api_response_reads.py.
@@ -344,6 +380,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # and then the machine owner alone, who lists every Bot. Reads only.
     # Contract test: test_crew_api_bots.py.
     ("GET", "/v1/crew/bots"): RouteAccess("crew_api.bots.list", PREVIEW),
+    # The user's dashboard chats as metadata (crew_api_chats): a verified app credential
+    # whose grant holds the chat list scope, or the owner gate and then the machine owner
+    # alone. Reads only. Contract test: test_crew_api_chats.py.
+    ("GET", crew_api_chat_names.PATH): RouteAccess("crew_api.chats.list", PREVIEW),
     # One Bot's goals and its saved reports (crew_api_bot_goals), behind the same two
     # checks as the Bot list: a verified app credential reads a Bot of its grant, the
     # machine owner any Bot. Contract test: test_crew_api_bot_goals.py.
@@ -386,4 +426,7 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Public: the static SPA shell for the person's own navigation, else a redirect
     # to a route from packaged data (dashboard/handlers/guide_link.py).
     ("GET", "/go/{kind}/{target}"): RouteAccess("guide.link.page", UNSTABLE),
+    # Owner dashboard only (handlers/kas_login.py). Lists the stored company sign-in's
+    # Kiro profiles and registers a login that waits for a pick; stores nothing itself.
+    ("POST", "/api/kas-login/profiles"): RouteAccess("kas_login.begin_profile_choice", UNSTABLE),
 }

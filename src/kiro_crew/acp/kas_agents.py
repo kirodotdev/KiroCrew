@@ -216,6 +216,7 @@ from kiro_crew.agent_discovery import (
     spec_welcome_message,
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS  # noqa: F401
+from kiro_crew.agent_sdk.project_hook_files import project_hook_files_for_gating
 from kiro_crew.agent_sdk.spec_hooks import spec_script_hooks, user_hook_files
 from kiro_crew.agent_sdk.tools_settings_reach import GATE_READ_MARK, tools_settings_unapplied
 from kiro_crew.agent_spec_format import agent_spec_candidates, is_markdown_spec
@@ -1415,14 +1416,20 @@ def load_agent_spec(
 
 
 def pre_tool_hook_matchers(
-    agent_id: str, spec: dict[str, Any], *, session_key: str = ""
+    agent_id: str,
+    spec: dict[str, Any],
+    *,
+    session_key: str = "",
+    checkout: str | None = None,
 ) -> tuple[str, ...]:
     """The matchers of every PreToolUse hook a KAS session's calls meet.
 
-    Three sources, all fired by Crew's permission path on KAS: the spec's own
+    Four sources, all fired by Crew's permission path on KAS: the spec's own
     ``hooks`` (Crew fires them on KAS, see :mod:`kiro_crew.agent_sdk.spec_hooks`),
-    the Hooks page's store, and the user's standalone ``~/.kiro/hooks/*.json``
-    files (:func:`kiro_crew.agent_sdk.spec_hooks.user_hook_files`). The projection
+    the Hooks page's store, the user's standalone ``~/.kiro/hooks/*.json``
+    files (:func:`kiro_crew.agent_sdk.spec_hooks.user_hook_files`), and the
+    session's *checkout*'s own ``.kiro/hooks/*.json`` files when its choice lets
+    them run (:func:`kiro_crew.agent_sdk.project_hook_files.project_hook_files_for_gating`). The projection
     withholds auto-approval for what they cover, because an auto-approved call
     never reaches that path -- a user-file PreToolUse hook that exits 2 would
     otherwise be skipped on exactly the calls KAS auto-approves. Read at session
@@ -1449,7 +1456,12 @@ def pre_tool_hook_matchers(
         # saved hooks on disk, and they still gate its calls; a saved file that
         # cannot be read raises, which withholds every auto-approval below.
         store = get_global_hook_store() or persisted_hook_store()
-        hooks = [*spec_script_hooks(agent_id, spec), *store.list_all(), *user_hook_files()]
+        hooks = [
+            *spec_script_hooks(agent_id, spec),
+            *store.list_all(),
+            *user_hook_files(),
+            *project_hook_files_for_gating(checkout),
+        ]
     except Exception:  # noqa: BLE001 - fail toward gating, see the docstring
         logger.warning(
             "PreToolUse hooks for %r could not be listed; no call is auto-approved",
@@ -1486,8 +1498,13 @@ def build_kas_custom_agents(
     governance_app: str | None = None,
     scope_muted: frozenset[str] | None = None,
     prereg_out: dict[str, str] | None = None,
+    hook_checkout: str | None = None,
 ) -> list[dict[str, Any]]:
     """Build the ``_meta.kiro.customAgents`` batch that binds *agent_id* on KAS.
+
+    *hook_checkout* is the session's folder when the batch projects its folder
+    hooks (``kas_spec_projection.session_projects_folder_hooks``), so a PreToolUse
+    hook in that folder's ``.kiro/hooks`` files withholds what it covers.
 
     *withheld_out*, *engine_features*, *forward_ssh_auth_sock*, *scope_muted* and
     *prereg_out* are handed to :func:`_project_mcp_servers`. Only this, the
@@ -1538,7 +1555,9 @@ def build_kas_custom_agents(
             member_dispatch=member_dispatch,
             crew_panel=crew_panel,
             session_key=session_key,
-            pre_tool_hook_matchers=pre_tool_hook_matchers(agent_id, spec, session_key=session_key),
+            pre_tool_hook_matchers=pre_tool_hook_matchers(
+                agent_id, spec, session_key=session_key, checkout=hook_checkout
+            ),
             skill_scope_rules=skill_scope_rules,
             withheld_out=withheld_out,
             engine_features=engine_features,

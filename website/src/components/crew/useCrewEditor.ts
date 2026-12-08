@@ -42,6 +42,7 @@ import {
   soundsFrom,
   type RetiredCarry,
 } from '../../lib/crewAvatarState'
+import { avatarDraftFrom, avatarPayloadFor } from './crewAvatarDraft'
 import { crewCapabilitiesApi, crewCapabilitiesKey } from '../../api/crewCapabilities'
 import { useCrewEditorSections, type CrewPaneKey } from './crewEditorSections'
 import {
@@ -503,47 +504,9 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
     setSessionColor(a.session_color || '')
     setEditModel(a.model || INHERIT_MODEL)
     setEditEffort(a.reasoning_effort || '')
-    // Normalized through the same coercion the renderer applies, so the dirty
-    // check compares like with like (a junk stored value reads as "no
-    // override" everywhere).
-    const storedTraits = ghostTraitsFrom(a.avatar)
-    const storedImage = imageAvatarFrom(a.avatar)
-    const storedPack = packAvatarFrom(a.avatar)
-    const storedIcon = iconAvatarFrom(a.avatar)
-    // The reaction layer is the ghost's, and rides on a ghost that pins nothing:
-    // a record with no traits that carries motions or sounds is still an
-    // override ("the name-derived face, plus these reactions"). Both readers are
-    // ghost-gated, so a picture or a pack record yields no reactions here.
-    const storedMotions = motionsFrom(a.avatar)
-    const storedSounds = soundsFrom(a.avatar)
-    const reactions = {
-      ...(storedMotions ? { motions: storedMotions } : {}),
-      ...(storedSounds ? { sounds: storedSounds } : {}),
-    }
-    // A record NO reader claimed is owned WHOLE by the passthrough, reactions
-    // included, so it gets no draft at all. Synthesizing `{kind:'ghost',
-    // …reactions}` for it looks harmless and is not: `avatarPayload` prefers a
-    // draft over the passthrough, so the lifted reaction layer would go back as
-    // a GHOST record and the tier it was lifted out of would be dropped — by
-    // exactly the unrelated save the passthrough exists to survive. The builder's
-    // Apply is the only thing allowed to overrule such a record.
-    const storedUnclaimed = unclaimedAvatarFrom(a.avatar)
-    setEditAvatar(
-      storedUnclaimed
-        ? null
-        : storedTraits
-          ? { kind: 'ghost', traits: storedTraits, ...reactions }
-          : storedIcon
-            ? { kind: 'icon', pose: storedIcon.pose, bg: storedIcon.bg }
-            : storedImage
-              ? { kind: 'image', v: storedImage.v }
-              : storedPack
-                ? { kind: 'pack', id: storedPack.id }
-                : Object.keys(reactions).length
-                  ? { kind: 'ghost', ...reactions }
-                  : null,
-    )
-    setAvatarPassthrough(storedUnclaimed)
+    const seeded = avatarDraftFrom(a.avatar)
+    setEditAvatar(seeded.draft)
+    setAvatarPassthrough(seeded.passthrough)
     setRetiredCarry(retiredCarryFrom(a.avatar))
     setAvatarReset(false)
     setAvatarBuilderOpen(false)
@@ -566,7 +529,8 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
   // lifted approvals draft they are LOST if navigation unmounts them. Expose a
   // `memory-*`-scoped dirty flag so the dialog can block navigation while such
   // a draft is live (approvals, being lifted, stays navigable).
-  const memoryDirty = [...childDirty].some(k => k.startsWith('memory-'))
+  // The Soul section's draft is pane-local the same way, so it blocks too.
+  const memoryDirty = [...childDirty].some(k => k.startsWith('memory-') || k === 'soul')
   const setChildDirty = useCallback((key: string, dirty: boolean) => {
     setChildDirtySet(prev => {
       if (dirty === prev.has(key)) return prev
@@ -589,6 +553,7 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
       'memory-preferences': make('memory-preferences'),
       'memory-projects': make('memory-projects'),
       'memory-records': make('memory-records'),
+      soul: make('soul'),
     } as Record<string, (dirty: boolean) => void>
   }, [setChildDirty])
   const [capabilityBusy, setCapabilityBusy] = useState(false)
@@ -738,44 +703,19 @@ export function useCrewEditor(args: UseCrewEditorArgs): CrewEditorController {
         ...changedModelFields(editModel, editEffort, editingAgent),
         session_color: sessionColor,
       }
-      let avatarPayload: CrewAvatarOverride | Record<string, unknown> | null = avatarReset
-        ? null
-        : (editAvatar ?? avatarPassthrough ?? {})
-      if (editAvatar?.kind === 'image') {
-        let stagedToken: string | null = null
-        if (editAvatar.pendingData) {
-          setAvatarUploading(true)
-          try {
-            const comma = editAvatar.pendingData.indexOf(',')
-            const mime = /data:([^;,]+)/.exec(editAvatar.pendingData)?.[1] ?? 'image/png'
-            const bin = atob(editAvatar.pendingData.slice(comma + 1))
-            const bytes = new Uint8Array(bin.length)
-            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-            const up = await api.uploadCrewAvatar(name, new Blob([bytes], { type: mime }))
-            if (!up.ok || !up.token) {
-              settleFor(epoch, up.error || i18nT('pages.kiroCrewAgentsPage.failed_to_update_agent'))
-              return
-            }
-            stagedToken = up.token
-          } catch (e) {
-            // eslint-disable-next-line no-console -- the only record of WHY a staged upload failed once the banner shows the localized string
-            console.warn('avatar upload failed', e)
-            settleFor(epoch, i18nT('pages.kiroCrewAgentsPage.failed_to_update_agent'))
-            return
-          } finally {
-            setAvatarUploading(false)
-          }
-        }
-        avatarPayload = stagedToken
-          ? { kind: 'image', promote: true, token: stagedToken }
-          : { kind: 'image' }
+      // Only a picture picked in this opening uploads before the PUT.
+      const uploads = editAvatar?.kind === 'image' && !!editAvatar.pendingData
+      if (uploads) setAvatarUploading(true)
+      const built = await avatarPayloadFor(name, editAvatar, {
+        reset: avatarReset,
+        passthrough: avatarPassthrough,
+        retiredCarry,
+      }).finally(() => { if (uploads) setAvatarUploading(false) })
+      if ('error' in built) {
+        settleFor(epoch, built.error)
+        return
       }
-      if (retiredCarry && !avatarReset && avatarPayload && typeof avatarPayload === 'object') {
-        const outgoing = avatarPayload as { kind?: unknown }
-        if (outgoing.kind === retiredCarry.kind) {
-          avatarPayload = { ...avatarPayload, ...retiredCarry.keys }
-        }
-      }
+      const avatarPayload = built.payload
       const pendingDiscard = discardAnswer.current
       if (pendingDiscard && (await pendingDiscard.answered)) return
       if (epoch !== sheetEpoch.current) return

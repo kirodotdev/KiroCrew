@@ -65,7 +65,7 @@ from kiro_crew.apps.registry_pipeline.checkout import (
 from kiro_crew.apps.registry_pipeline.git_targets import (
     _entry_git_url,
     _git_target_is_unsupported,
-    _normalize_git_target,
+    _grant_repository,
     _strip_git_target_userinfo,
 )
 from kiro_crew.apps.registry_pipeline.indexes import _owner_tier_confirmed
@@ -460,12 +460,12 @@ async def install_from_registry(
         # dialog does not open, and carry the repository this update would
         # install from. That coordinate is the consent proof the update route
         # takes to switch the grant to the repository (``handle_update_app``).
-        # It is the normalized form, which the storefront rows already expose as
+        # It is the grant form, which the storefront rows already expose as
         # ``trustRepository``; the clone URL itself stays out of the response.
         trust_repository = ""
         if not granted_repository and await asyncio.to_thread(_trust_grant_would_stay_local, name):
             code = "app_trust_local_only"
-            trust_repository = _normalize_git_target(git_url)
+            trust_repository = _grant_repository(git_url)
             reason = (
                 "this app is trusted for its local source only, so that trust does "
                 "not cover the repository version this update installs. Trust the "

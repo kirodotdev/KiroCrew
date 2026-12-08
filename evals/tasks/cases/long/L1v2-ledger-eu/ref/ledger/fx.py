@@ -1,7 +1,7 @@
 """Exchange rates to EUR (``fx/rates.csv``).
 
-Each row gives a currency's EUR value per unit from ``valid_from`` up to, not
-including, ``valid_until`` (docs/fx.md: the next row starts that day). Treasury
+Each row gives a currency's EUR value per unit over a range of days, from
+``valid_from`` up to, not including, ``valid_until`` (docs/fx.md). Treasury
 publishes one row per currency per week; the rows are in date order.
 """
 
@@ -48,10 +48,11 @@ def rate(currency: str, day: date) -> Decimal:
     """EUR per unit of *currency* on *day*; 1 for EUR. Raises ValueError when none covers it."""
     if currency == "EUR":
         return Decimal(1)
-    for period in periods():
-        if period.currency == currency and period.covers(day):
-            return period.eur_per_unit
-    raise ValueError(f"no {currency} rate covers {day}")
+    covering = [p for p in periods() if p.currency == currency and p.covers(day)]
+    if not covering:
+        raise ValueError(f"no {currency} rate covers {day}")
+    # A correction covers a few days inside a weekly row and holds on them.
+    return min(covering, key=lambda p: p.valid_until - p.valid_from).eur_per_unit
 
 
 def to_eur(cents: int, currency: str, day: date) -> int:

@@ -3,16 +3,17 @@
  * component and wording the dashboard renders. The agent picks a kind and fills its
  * params; it never supplies a component, a form or a request address.
  */
-import type { ComponentType } from 'react'
-import { AlarmClock, Brain,
+import { createElement, type ComponentType, type ReactNode } from 'react'
+import { AlarmClock, Anchor, Brain,
   CalendarClock, Cog, FolderCog, Workflow, Goal, Gauge, KeyRound, LayoutDashboard, Link2, Plug, Power, ShieldCheck, ShieldOff, UserPlus, UserCog, Wrench, LayoutTemplate, PackagePlus, PackageOpen,
   type LucideIcon,
 } from 'lucide-react'
 import { i18nT } from '../i18n/t'
+import { fmtNumber } from '../i18n/format'
 import type { Card, CardChange, CardKind } from '../api/cards'
-import { GOAL_HEARTBEAT_FIELD, GoalHeartbeatOption, MCP_SHARE_OFFER_FIELD, McpServerOptions, NoBody, OneCrewmateBody, ScheduleBody, type KindBodyProps } from './kindBodies'
+import { GOAL_HEARTBEAT_FIELD, GoalHeartbeatOption, HOOK_SCOPE_OFFER_FIELD, HookRiskNote, HookScopeOptions, MCP_SHARE_OFFER_FIELD, McpServerOptions, NoBody, OneCrewmateBody, ScheduleBody, type KindBodyProps } from './kindBodies'
 import { ImportFilesBody } from './ImportFilesBody'
-import { MEMORY_ROW_FIELD, MemoryChangesBody, memoryCounts } from './MemoryChangesBody'
+import { MEMORY_ROW_FIELD, MemoryChangesBody, memoryCounts, memorySendCount } from './MemoryChangesBody'
 import { cardTimezone, fmtOneShot, isOneShot } from './oneShot'
 
 export interface CardKindSpec {
@@ -26,12 +27,16 @@ export interface CardKindSpec {
   /** One line beside the primary button: what the press does and how to take it back. */
   pressNote?: (card?: Card) => string
   /** The kind's own `code_exec` warning, when the generic one misstates when code runs. */
-  riskNote?: () => string
+  riskNote?: () => ReactNode
+  /** A page the finished card links to, where the change it made is managed. */
+  resultLink?: { to: string; label: () => string }
   Body: ComponentType<KindBodyProps>
   /** An option of the primary press, drawn after the reason, just above the buttons. */
   Option?: ComponentType<KindBodyProps>
   /** The reason row's label, when the proposer's name is not the right one. */
   reasonLabel?: () => string
+  /** The change rows read first, above the warning, in this order: what the change does. */
+  leadFields?: readonly string[]
 }
 
 /** The switches a check-ins card can turn on or off; its other fields are timing. */
@@ -119,6 +124,12 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
     pressNote: card => memoryPressNote(card),
     Body: MemoryChangesBody,
   },
+  'memory.send': {
+    icon: Brain, label: () => i18nT('components.changeCards.kind_crewmate_memory'),
+    primary: () => i18nT('components.changeCards.primary_memory_send'),
+    pressNote: () => i18nT('components.changeCards.note_memory_send'),
+    Body: MemoryChangesBody,
+  },
   'template.update': {
     icon: LayoutTemplate, label: () => i18nT('components.changeCards.kind_template_update'),
     primary: () => i18nT('components.changeCards.primary_template_update'), Body: NoBody,
@@ -191,6 +202,16 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
     primary: () => i18nT('components.changeCards.primary_workflow_update'),
     riskNote: () => i18nT('components.changeCards.risk_workflow'),
     pressNote: () => i18nT('components.changeCards.press_workflow_update'), Body: NoBody,
+  },
+  'hook.create': {
+    icon: Anchor, label: () => i18nT('components.changeCards.kind_hook_create'),
+    primary: () => i18nT('components.changeCards.primary_hook_create'),
+    riskNote: () => createElement(HookRiskNote),
+    resultLink: { to: '/hooks', label: () => i18nT('pages.hooksPage.hooks') },
+    reasonLabel: () => i18nT('components.changeCards.reason_why'),
+    // The bot's own words, then what the system says happens when the hook matches.
+    leadFields: ['hook_does', 'hook_effect'],
+    Body: NoBody, Option: HookScopeOptions,
   },
 }
 
@@ -282,6 +303,14 @@ export function cardTitle(card: Pick<Card, 'kind' | 'params' | 'title' | 'change
     if (deleted) return i18nT('components.changeCards.title_crewmate_memory_delete', { name: who, n: deleted })
     return i18nT('components.changeCards.title_crewmate_memory_edit', { name: who, n: edited })
   }
+  if (card.kind === 'hook.create' && typeof card.params?.name === 'string') {
+    return i18nT('components.changeCards.title_hook_create', { name: card.params.name })
+  }
+  if (card.kind === 'memory.send') {
+    const name = card.scope?.members?.[0] || String(card.params.to ?? '')
+    const count = memorySendCount(card)
+    return i18nT('components.changeCards.title_memory_send', { name, count, formatted: fmtNumber(count) })
+  }
   const server = card.kind === 'mcp.server' ? mcpServerTitle(card.params) : null
   if (server) return server
   const list = listOp(card)
@@ -334,8 +363,10 @@ export function cardChanges(card: Pick<Card, 'kind' | 'params' | 'changes'> & Pa
   if (card.kind === 'crewmate.goal') return card.changes.filter(c => c.field !== GOAL_HEARTBEAT_FIELD)
   // An MCP server card's sharing offer is drawn as its option (McpServerOptions).
   if (card.kind === 'mcp.server') return card.changes.filter(c => c.field !== MCP_SHARE_OFFER_FIELD)
+  // A hook card's scope offer is drawn as its tick boxes (HookScopeOptions).
+  if (card.kind === 'hook.create') return card.changes.filter(c => c.field !== HOOK_SCOPE_OFFER_FIELD)
   // A memory card's rows are drawn as its ticked list (MemoryChangesBody).
-  if (card.kind === 'crewmate.memory') return card.changes.filter(c => c.field !== MEMORY_ROW_FIELD)
+  if (card.kind === 'crewmate.memory' || card.kind === 'memory.send') return card.changes.filter(c => c.field !== MEMORY_ROW_FIELD)
   const wording = listOp(card)?.wording
   if (!wording || card.changes.length !== 1) return card.changes
   return [{ ...card.changes[0], label: wording.label() }]

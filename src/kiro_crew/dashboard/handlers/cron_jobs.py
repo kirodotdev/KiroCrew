@@ -33,6 +33,7 @@ from kiro_crew.cron_service.model import (
     validate_alert_after_failures,
     validate_auto_pause_after_failures,
 )
+from kiro_crew.cron_service.removed_runs import end_removed_runs
 from kiro_crew.dashboard.cron_inject import (
     chat_folder_exists,
     chat_folder_move_refuses_store,
@@ -450,6 +451,10 @@ async def api_cron_tools(request: web.Request) -> web.Response:
             },
             status=503,
         )
+    # The tool removes through its own CronService, which holds none of this
+    # gateway's runs, so the runs of the jobs it reports removed end here.
+    if crons is not None:
+        await end_removed_runs(crons, request.get(mcp_cron.REMOVED_JOB_IDS, ()))
     state.push_refresh("crons")
     return web.json_response({"result": result})
 
@@ -1174,6 +1179,9 @@ async def api_cron_delete(request: web.Request) -> web.Response:
     except CronStoreUnreadable as exc:
         return _cron_unreadable_response(exc)
     if ok:
+        # The row takes its Cancel run button with it, so a run still in flight is
+        # ended here as Cancel run ends it, rather than running on to its timeout.
+        await end_removed_runs(state.crons, [job_id])
         state.push_refresh("crons")
     return web.json_response({"ok": ok})
 
@@ -1249,6 +1257,8 @@ async def api_cron_batch_delete(request: web.Request) -> web.Response:
         failed = unique_ids
         deleted = []
     if deleted:
+        # As in api_cron_delete: a deleted job's run in flight ends with it.
+        await end_removed_runs(state.crons, deleted)
         state.push_refresh("crons")
     # ok reflects whether anything was actually deleted — consistent with the
     # single-delete endpoint (ok:false when the job didn't exist) and the audit

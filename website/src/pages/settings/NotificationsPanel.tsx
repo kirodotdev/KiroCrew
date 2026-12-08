@@ -452,18 +452,19 @@ function SystemNotificationsRow() {
   return (
     <div data-setting-label={label} data-testid="system-notifications-row" className="flex items-center justify-between gap-4 py-1.5">
       <div className="flex-1 min-w-0">
-        <div className="text-[13px] font-semibold text-text">{label}</div>
-        <div className="text-[12px] text-muted mt-0.5">
-          {permission === 'denied'
-            ? i18nT('pages.settings.notificationsPanel.system_notifications_blocked')
-            : i18nT('pages.settings.notificationsPanel.system_notifications_description')}
+        <div className="flex items-center gap-1.5">
+          <div className="text-[13px] font-semibold text-text">{label}</div>
+          <InfoTip text={i18nT('pages.settings.notificationsPanel.system_notifications_description')} placement="top" />
         </div>
+        {permission === 'denied' && (
+          <div className="text-[12px] text-muted mt-0.5">{i18nT('pages.settings.notificationsPanel.system_notifications_blocked')}</div>
+        )}
       </div>
       {permission === 'granted' && (
         <span className="flex items-center gap-1 text-[12px] text-muted shrink-0"><Check className="lucide-inline text-ok" /> {i18nT('pages.settings.notificationsPanel.system_notifications_allowed')}</span>
       )}
       {permission === 'default' && (
-        <button type="button" className={TEST_BTN_CLASS} onClick={() => { void request() }}>
+        <button type="button" className={`${TEST_BTN_CLASS} whitespace-nowrap`} onClick={() => { void request() }}>
           {i18nT('pages.settings.notificationsPanel.allow_system_notifications')}
         </button>
       )}

@@ -209,9 +209,12 @@ def _status_curl(port: str) -> str:
     """The ``curl`` of :func:`_remote_status_probe_command` for a *port* the remote shell reads.
 
     *port* is an int's digits, or a shell variable the caller's snippet set to digits.
+    ``--noproxy '*'`` for the reason ``loopback_http`` turns proxies off: ``curl`` reads
+    the remote's ``http_proxy``, and ``no_proxy=localhost`` does not cover ``127.0.0.1``,
+    so the probe would grade the proxy's answer instead of the remote gateway's.
     """
     return (
-        f"curl -s -o /dev/null -w '%{{http_code}}' --max-time 5 "
+        f"curl --noproxy '*' -s -o /dev/null -w '%{{http_code}}' --max-time 5 "
         f"http://{_LOOPBACK}:{port}/api/status"
     )
 

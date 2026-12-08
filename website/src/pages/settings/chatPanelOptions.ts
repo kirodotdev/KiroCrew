@@ -99,8 +99,14 @@ export const TURN_LIMIT_DEFAULT = 14400
 /** `dashboard.title_refresh_every_turns`: 0 is the built-in schedule, any other
  *  value is MIN..MAX (config/sections.py TITLE_REFRESH_EVERY_TURNS_MIN / _MAX). */
 export const TITLE_REFRESH_PATH = 'dashboard.title_refresh_every_turns'
+export const TITLE_REFRESH_ENABLED_PATH = 'dashboard.title_refresh_enabled'
 export const TITLE_REFRESH_MIN = 4
 export const TITLE_REFRESH_MAX = 1000
+
+/** `dashboard.title_instructions`: how a dashboard chat's auto-title should read,
+ *  `''` for the built-in instructions. The gateway serves the built-in text and
+ *  the length cap. */
+export const TITLE_INSTRUCTIONS_PATH = 'dashboard.title_instructions'
 
 /** `session.max_per_creator` bounds and default, mirroring
  *  config/sections_limits.py MAX_PER_CREATOR_MIN / _MAX and the field default. */
@@ -231,5 +237,5 @@ export type KirocrewConfigShape = {
     fallback_model?: string
     refusal_fallback_model?: string
   }
-  dashboard?: { user_role?: string; user_role_other?: string; user_technical_level?: string; prevent_sleep?: boolean; warm_task_brief?: boolean; title_refresh_every_turns?: number }
+  dashboard?: { user_role?: string; user_role_other?: string; user_technical_level?: string; prevent_sleep?: boolean; warm_task_brief?: boolean; title_refresh_enabled?: boolean; title_refresh_every_turns?: number; title_instructions?: string }
 }

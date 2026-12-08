@@ -29,6 +29,7 @@ if TYPE_CHECKING:
         effective_session_key,
         generate_session_summary,
         logger,
+        signout_hold_active,
         spawn_guarded_turn,
         synthesis_fire_verdict,
         teardown_hold_active,
@@ -52,7 +53,10 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
-    from kiro_crew.dashboard.chat_turn.turn_reply_seams import _turn_full_reply_text
+    from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
+        _turn_full_reply_text,
+        _turn_reply_segments,
+    )
     from kiro_crew.dashboard.chat_turn.turn_stats import _merge_cards_reached_the_model
 
 
@@ -384,7 +388,7 @@ async def _finish_queue_cycle(
         )
         if verdict == SYNTHESIS_UNKNOWN:
             _arm_synthesis_recheck(state, slot)
-        if not will_synthesize and drain and slot._queue and not slot._last_turn_auth_required:
+        if not will_synthesize and drain and slot._queue and not signout_hold_active(slot):
             # A message the user sent while the fire gate read the store found
             # the turn still running and was queued behind it. Drain it as a
             # normal turn end does (`_start_next_queued_turn` keeps its own hold
@@ -466,7 +470,7 @@ async def _finish_queue_cycle(
         and state._slots.get(slot.key) is slot
         and effective_session_key(slot) == stop_session_key
         and not slot.is_closing
-        and not slot._last_turn_auth_required
+        and not signout_hold_active(slot)
     ):
         from kiro_crew.dashboard import responsive_chat
 
@@ -717,6 +721,20 @@ class _TurnOutcome(NamedTuple):
     nudge_facts: dict[str, Any]
     # An applied ``nothing_to_do`` ended a turn that wrote no reply text.
     quiet_end: bool
+    # The turn's newest reply row that holds text once steering acks and control
+    # tags are stripped: what a crewmate's worker reports when a tool call after
+    # its text left the segment since the last tool call empty.
+    last_answer: str = ""
+
+
+def _mate_report_text(outcome: "_TurnOutcome | None") -> str | None:
+    """The reply a crewmate's worker turn reports; ``None`` for a turn that never ran."""
+    if outcome is None:
+        return None
+    reply = outcome.nudge_facts["reply_text"]
+    if strip_steering_markers(reply or "").strip():
+        return reply
+    return outcome.last_answer or reply
 
 
 class _TurnExit:
@@ -897,7 +915,7 @@ async def _end_turn_tail(
         _note_mate_wakes(
             state,
             slot,
-            outcome.nudge_facts["reply_text"] if outcome else None,
+            _mate_report_text(outcome),
             quiet_end=outcome.quiet_end if outcome else False,
         )
         # A crewmate session owed a reload onto an updated spec while it was busy.
@@ -929,7 +947,7 @@ async def _end_turn_tail(
     await _hand_off_queue(
         state,
         slot,
-        drain=memory_admitted and not slot._last_turn_auth_required and not setup_failed,
+        drain=memory_admitted and not signout_hold_active(slot) and not setup_failed,
         allow_automatic_successor=memory_admitted and not setup_failed,
         predecessor_actor=turn_exit.actor,
         predecessor_turn_id=turn_exit.turn_id,
@@ -996,7 +1014,7 @@ async def _end_unstarted_cycle(state: DashboardState, slot: _ChatSlot) -> None:
         await _hand_off_queue(
             state,
             slot,
-            drain=memory_admitted and not slot._last_turn_auth_required,
+            drain=memory_admitted and not signout_hold_active(slot),
             allow_automatic_successor=memory_admitted,
         )
     except Exception:
@@ -1130,6 +1148,7 @@ async def _turn_record_outcome(turn: _ChatTurn) -> None:
         },
         quiet_end=turn._terminal_directive_applied
         and not strip_steering_markers(_turn_full_reply_text(turn)[0]).strip(),
+        last_answer=next((s for s in reversed(_turn_reply_segments(turn)) if s.strip()), ""),
     )
     # Every turn end rewrites this, so it describes the newest turn: one that
     # took the arming result and ended successfully on reply text written

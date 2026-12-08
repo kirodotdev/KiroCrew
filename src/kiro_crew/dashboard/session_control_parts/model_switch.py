@@ -204,10 +204,11 @@ async def set_model_target(
                 default_backend,
                 backend_override=pick,
                 crew_backend=crewmate_backend_pin(loaded_cfg, target_key) if pick is None else None,
+                required_pick=None,
             )
             if loaded_cfg is not None
             else select_provider_backend(
-                target_key, member_backend, default_backend, crew_backend=None
+                target_key, member_backend, default_backend, crew_backend=None, required_pick=None
             )
         )
     except CrewmateHarnessUnavailable as exc:

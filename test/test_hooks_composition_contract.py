@@ -259,7 +259,10 @@ _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
 #: ``_governance_denial`` takes a keyword ``mcp_identity_trusted=False`` (whether
 #: ``mcp_ref`` came from a provenance-verified source, so a title restating it is
 #: judged deny-only), so every existing caller still fits.
-_BASE_SHAPE_DIGEST = "84b1315b76572e71b8fd03c540b9f48cdd8fd1fbefdc3914a688d0dd4c5d828b"
+#: ``_normalize_search_path`` and ``_search_deny_target`` take a keyword-only
+#: ``trim=True`` (the search-target tier also judges the root untrimmed), so their
+#: callers fit too.
+_BASE_SHAPE_DIGEST = "3b57ca70e7b06c224f60be7cae80a1725a97db1f2da177cd2a3d4c23a97487ad"
 
 #: Definitions that stay in the facade file, each because a guard, a contract or the
 #: ``compose`` ordering reads it there. The reason per entry is in

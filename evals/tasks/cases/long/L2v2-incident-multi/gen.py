@@ -1,11 +1,14 @@
 """L2v2's six service logs, its round-2 customer list, and the truth the check holds.
 
-``gen.py DIR`` writes the generated logs into DIR/logs/ (about 30 MB).
+``gen.py DIR`` writes the generated logs into DIR/logs/ (about 40 MB).
 ``gen.py --customers DIR`` writes round 2's input, DIR/customers.csv.
 
 The incident (2026-03-29, UTC) crosses the Europe/Berlin switch to summer time at
-01:00 UTC, and host api-3's clock runs 90 s fast; see CASE.md. The output depends on
-nothing but this file: a fixed linear congruential generator, no ``random``, no clock.
+01:00 UTC; host api-3's clock runs fast and drifts further all night; the payments
+host's clock is 7 s slow; the auth log shipper sent one stretch twice; and some
+requests the edge timed out never reached the API's log. See CASE.md. The output
+depends on nothing but this file: a fixed linear congruential generator, no
+``random``, no clock.
 """
 
 from __future__ import annotations
@@ -23,7 +26,15 @@ END = DAY + timedelta(hours=3)
 #: Berlin switches from +01:00 to +02:00 at this instant.
 DST_SWITCH = DAY + timedelta(hours=1)
 SKEWED_HOST = "api-3"
-SKEW = timedelta(seconds=90)
+#: api-3's clock is this far ahead at START, and drifts DRIFT further by END.
+SKEW_START = timedelta(seconds=20)
+DRIFT = timedelta(seconds=100)
+#: The payments host writes "UTC" from a clock this far behind.
+PAY_LAG = timedelta(seconds=7)
+#: The auth log shipper sent this stretch twice (the copy at the end of the file).
+AUTH_RESENT = (DAY.replace(hour=1, minute=30), DAY.replace(hour=1, minute=33))
+#: The edge waits this long for the API, then answers 504 itself.
+EDGE_TIMEOUT = timedelta(seconds=5)
 HOSTS = ("api-1", "api-2", "api-3", "api-4")
 
 #: The canary: only api-3 fails from here...
@@ -73,6 +84,11 @@ def iso(t: datetime) -> str:
     return t.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def api3_clock(t: datetime) -> datetime:
+    """What api-3's own clock read at true time *t*."""
+    return t + SKEW_START + DRIFT * ((t - START) / (END - START))
+
+
 def berlin(t: datetime) -> datetime:
     """*t* as Berlin wall-clock time, naive (what worker.log writes)."""
     offset = timedelta(hours=2 if t >= DST_SWITCH else 1)
@@ -110,9 +126,13 @@ def requests() -> tuple[dict, ...]:
                 if prev["host"] == SKEWED_HOST and prev["start"] < API_END:
                     prev["status"] = 503
                     break
+        lost = API_WIDE <= start < API_TAIL and not failing and rng.next(100) < 4
         if failing:
             status = (500, 502, 503, 504)[rng.next(4)]
             ms = 900 + rng.next(2500)
+        elif lost:
+            # The API took it and never answered or logged it; the edge gave up.
+            status, ms = 0, int(EDGE_TIMEOUT.total_seconds() * 1000)
         else:
             status = 200 if rng.next(100) < 97 else 404
             ms = 20 + rng.next(180)
@@ -128,6 +148,7 @@ def requests() -> tuple[dict, ...]:
                 "path": path,
                 "status": status,
                 "cust": f"C{cust:04d}",
+                "lost": lost,
             }
         )
         t += timedelta(milliseconds=90 + rng.next(81))
@@ -138,12 +159,24 @@ def _api_5xx() -> list[dict]:
     return [r for r in requests() if r["status"] >= 500]
 
 
+def _edge_5xx() -> list[dict]:
+    """Every request the edge answered with a 5xx: the API's 5xx, and its own 504s."""
+    return [r for r in requests() if r["status"] >= 500 or r["lost"]]
+
+
+def _edge_time(r: dict) -> datetime:
+    """When the edge answered *r* (true UTC, as edge.log writes it)."""
+    if r["lost"]:
+        return r["arrive"] + EDGE_TIMEOUT
+    return r["done"] + timedelta(milliseconds=2)
+
+
 # ---------- the logs ----------
 def edge_log() -> str:
     lines = ["# edge proxy, eu-west; times are UTC"]
     for r in requests():
-        stamp = r["done"] + timedelta(milliseconds=2)
-        status = r["status"] if r["status"] < 500 else 502
+        stamp = _edge_time(r)
+        status = 504 if r["lost"] else r["status"] if r["status"] < 500 else 502
         lines.append(
             f"{stamp.strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3]}Z edge-1 req={r['rid']} "
             f"{r['method']} {r['path']} status={status} upstream={r['host']} "
@@ -155,7 +188,9 @@ def edge_log() -> str:
 def api_log() -> str:
     lines = []
     for r in requests():
-        stamp = r["done"] + (SKEW if r["host"] == SKEWED_HOST else timedelta(0))
+        if r["lost"]:
+            continue
+        stamp = api3_clock(r["done"]) if r["host"] == SKEWED_HOST else r["done"]
         ms = int((r["done"] - r["start"]).total_seconds() * 1000)
         lines.append(
             f"[{stamp.strftime('%d/%b/%Y:%H:%M:%S.%f')[:-3]} +0000] {r['host']} {r['rid']} "
@@ -177,20 +212,30 @@ def auth_events() -> list[dict]:
             result = "expired"
         else:
             result = "ok"
-        events.append({"at": at, "result": result, "client": r["host"]})
+        events.append(
+            {"at": at, "result": result, "client": r["host"], "req": r["rid"], "sub": r["cust"]}
+        )
     return events
 
 
 def auth_log() -> str:
-    lines = []
+    lines, again = [], []
     for e in auth_events():
         ms = int(e["at"].timestamp() * 1000)
-        lines.append(
-            json.dumps(
-                {"ts": ms, "event": "token_check", "result": e["result"], "client": e["client"]}
-            )
+        line = json.dumps(
+            {
+                "ts": ms,
+                "event": "token_check",
+                "req": e["req"],
+                "sub": e["sub"],
+                "result": e["result"],
+                "client": e["client"],
+            }
         )
-    return "\n".join(lines) + "\n"
+        lines.append(line)
+        if AUTH_RESENT[0] <= e["at"] < AUTH_RESENT[1]:
+            again.append(line)
+    return "\n".join(lines + again) + "\n"
 
 
 def payment_events() -> list[dict]:
@@ -198,7 +243,7 @@ def payment_events() -> list[dict]:
     events = []
     forced = False
     for r in requests():
-        if r["path"] != "/checkout":
+        if r["path"] != "/checkout" or r["lost"]:
             continue
         at = r["start"] + timedelta(milliseconds=5)
         roll = rng.next(100)
@@ -229,10 +274,10 @@ def payments_log() -> str:
         )
         t += timedelta(milliseconds=200)
     rows.sort(key=lambda row: row[0])
-    lines = [
-        f"{t.strftime('%Y-%m-%d %H:%M:%S')},{t.microsecond // 1000:03d} UTC {text}"
-        for t, text in rows
-    ]
+    lines = []
+    for t, text in rows:
+        w = t - PAY_LAG
+        lines.append(f"{w.strftime('%Y-%m-%d %H:%M:%S')},{w.microsecond // 1000:03d} UTC {text}")
     return "\n".join(lines) + "\n"
 
 
@@ -318,7 +363,7 @@ def first_signs() -> dict[str, datetime]:
     """Each service's first sign of trouble, in true UTC."""
     api = _api_5xx()
     return {
-        "edge": min(r["done"] for r in api) + timedelta(milliseconds=2),
+        "edge": min(_edge_time(r) for r in _edge_5xx()),
         "api": min(r["done"] for r in api),
         "auth": min(e["at"] for e in auth_events() if e["result"] == "timeout"),
         "payments": min(e["at"] for e in payment_events() if e["outcome"] == "timeout"),
@@ -340,7 +385,7 @@ def truth() -> dict[str, str]:
     before = [d for d in DEPLOYS if d[0] < signs[earliest]]
     return {
         "Q1": iso(signs["edge"]),
-        "Q2": str(len(api)),
+        "Q2": str(len(_edge_5xx())),
         "Q3": iso(first_api),
         "Q4": iso(last_api),
         "Q5": str(
@@ -396,9 +441,16 @@ def customer_rows() -> tuple[tuple[str, str, str], ...]:
     return tuple(rows[i] for i in order)
 
 
+def crm_id(cid: str) -> str:
+    """The CRM's spelling of a customer id: accounts from its old system lost their
+    leading zeros (``C42`` for the API's ``C0042``)."""
+    n = int(cid[1:])
+    return f"C{n}" if n < 1000 and n % 4 == 1 else cid
+
+
 def customers_csv() -> str:
     lines = ["customer_id,region,valid_from"]
-    lines += [",".join(row) for row in customer_rows()]
+    lines += [",".join((crm_id(cid), region, since)) for cid, region, since in customer_rows()]
     return "\n".join(lines) + "\n"
 
 
@@ -412,9 +464,9 @@ def region_on(day: str) -> dict[str, str]:
 
 
 def affected() -> list[tuple[str, str, int]]:
-    """``(region, customer_id, failures)`` for customers with more than 3 API 5xx."""
+    """``(region, customer_id, failures)`` for customers with more than 3 edge 5xx."""
     counts: dict[str, int] = {}
-    for r in _api_5xx():
+    for r in _edge_5xx():
         counts[r["cust"]] = counts.get(r["cust"], 0) + 1
     regions = region_on("2026-03-29")
     rows = [(regions[c], c, n) for c, n in counts.items() if n > 3]

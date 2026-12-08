@@ -31,7 +31,7 @@ _INTERNAL_PYTHON_SPAWN_SITES = (
     ("embeddings_child.py", "_ChildState.spawn"),
     ("consolidation_write_child.py", "WriteChild._spawn"),
     ("sandbox_pin_scan_child.py", "scan_in_child"),
-    ("recall_pool.py", "RecallPool._spawn"),
+    ("recall_pool.py", "spawn_child"),
     ("cli_server_restart.py", "_spawn_detached_gateway"),
     ("cli_server_update.py", "_refresh_agent_config"),
     ("computer_use/overlay.py", "CursorOverlay._spawn"),

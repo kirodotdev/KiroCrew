@@ -896,7 +896,8 @@ def _exclude_slot_units(
     not all this conversation's: a reset in the window before the delete gives the slot a
     live successor whose unit lands under the same key. Two things keep the successor's
     record out of it -- the captured session GENERATION must still be current, and the
-    unit the slot is serving on NOW is never excluded. The removal itself is fenced by
+    unit the slot is serving on NOW is never excluded unless it holds the slot's carry.
+    The removal itself is fenced by
     ACP session id and does not need this; the exclusion does, because its key is the
     recyclable one.
 
@@ -939,10 +940,21 @@ def _exclude_slot_units(
         serving the session being deleted reports that session as live, and skipping it
         would leave the deleted conversation's own unit foldable -- the post-unlink stage
         would then be the only thing excluding it, and a failure there has nothing left
-        to refuse. Anything else the slot is serving now belongs to a successor.
+        to refuse. Anything else the slot is serving now belongs to a successor, unless it
+        holds the slot's carry (``session/carried``), or that read fails: a carry holds the
+        excluded units' state, so it goes with them. That is safe because the generation
+        proof read LAST refuses the whole exclusion once another session took the slot.
         """
         sid = _live_slot_sid(state, slot_key)
-        return "" if sid == (claim.acp_session_id or "") else sid
+        if not sid or sid == (claim.acp_session_id or ""):
+            return ""
+        from kiro_crew.crew_log import late_writes
+
+        try:
+            carries = late_writes._read_carries(slot_key, sid)
+        except late_writes.CarrierUnreadable:
+            return ""
+        return "" if carries else sid
 
     def listed_units() -> "tuple[str, ...]":
         """Every unit whose header names the slot; refuses when that cannot be complete.

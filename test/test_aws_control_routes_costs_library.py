@@ -29,9 +29,7 @@ from kiro_crew import aws_consent
 from kiro_crew.apps.builtins.aws_control.backend import routes as routes_mod
 from kiro_crew.deploy.engine import AWSError
 
-# ---------------------------------------------------------------------------
 # Costs — fresh cache, fetch success, fetch error with/without cache
-# ---------------------------------------------------------------------------
 
 
 class TestCostsEndpoint:
@@ -181,9 +179,7 @@ class TestCostsEndpoint:
         assert _payload(resp)["code"] == "aws_consent_required"
 
 
-# ---------------------------------------------------------------------------
 # Library — list + push success and error mapping
-# ---------------------------------------------------------------------------
 
 
 class TestLibrary:

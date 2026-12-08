@@ -22,7 +22,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.apps import official_catalog
+from kiro_crew.apps import official_catalog, permissions_waiting_note
 from kiro_crew.apps.manager import app_lifecycle_lock, get_app, list_apps
 from kiro_crew.apps.manifest_agent_tools import MAX_AGENT_TOOLS_PER_APP
 from kiro_crew.apps.official_category_order import forget_cache as forget_category_order_cache
@@ -438,6 +438,7 @@ async def handle_registry_install(request: web.Request) -> web.Response:
         # whose rewritten crons must reach the scheduler.
         prior = await asyncio.to_thread(get_app, name)
         was_installed = prior is not None
+        before = await permissions_waiting_note.snapshot(name)
         if was_installed:
             result = await _reinstall_from_registry(name, name)
         else:
@@ -509,6 +510,10 @@ async def handle_registry_install(request: web.Request) -> web.Response:
     if was_installed and (reg.mcp_servers or _held_mcp_servers(prior)):
         await _reach_open_chats(request, name)
     await _reach_bot_chats(request)
+    if was_installed:
+        await permissions_waiting_note.publish(
+            request.app.get("state"), result["name"], before=before
+        )
     sel().log_api_access(
         caller="dashboard", operation="app_registry_install", outcome="completed", resources=name
     )
@@ -627,13 +632,16 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
     # lock (install_from_registry is lock-free internally).
     reach_open_chats = False
     app_updated = False
+    was_update = False
+    before: dict[str, list[str]] | None = None
 
     async def _locked_install() -> dict[str, Any]:
-        nonlocal reach_open_chats, app_updated
+        nonlocal reach_open_chats, app_updated, was_update, before
         async with app_lifecycle_lock(name):
             # Read before the install, as in handle_registry_install.
             prior = await asyncio.to_thread(get_app, name)
             was_installed = prior is not None
+            before = await permissions_waiting_note.snapshot(name)
             if was_installed:
                 r = await _reinstall_from_registry(name, name, log_lines=streaming_log)
             else:
@@ -671,6 +679,7 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
                     reg.mcp_servers or _held_mcp_servers(prior)
                 )
                 app_updated = True
+                was_update = was_installed
             return r
 
     install_task = asyncio.create_task(_locked_install())
@@ -726,6 +735,10 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
         await _reach_open_chats(request, name)
     if app_updated:
         await _reach_bot_chats(request)
+    if was_update:
+        await permissions_waiting_note.publish(
+            request.app.get("state"), result["name"], before=before
+        )
     sel().log_api_access(
         caller="dashboard",
         operation="app_registry_install_stream",

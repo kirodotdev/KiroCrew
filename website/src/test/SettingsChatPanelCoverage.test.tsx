@@ -24,6 +24,14 @@ vi.mock('../hooks/useIsMobile', async (importOriginal) => ({
   useIsMobile: () => layout.phone,
 }))
 
+// Chat > Sessions ends with the Session colors cards, whose palette reads the
+// theme (useSessionPalette). A fixed theme stands in for <ThemeProvider>, which
+// would fetch and apply the user's themes through API calls this file does not mock.
+vi.mock('../hooks/useTheme', async importOriginal => ({
+  ...await importOriginal<typeof import('../hooks/useTheme')>(),
+  useTheme: () => ({ theme: 'dark', colorTheme: 'default', themeVersion: 0 }),
+}))
+
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -102,6 +110,8 @@ vi.mock('../api/client', () => ({
     agentResolvedModel: agentResolvedModelMock,
     patchConfig: patchConfigMock,
     models: modelsMock,
+    // The Title instructions editor on the Sessions page loads the built-in prompt.
+    titlePrompt: () => Promise.resolve({ default_instructions: 'Short title.', max_chars: 1000, prompts: [] }),
     voiceConfig: () => Promise.resolve({ enabled: false, voice: 'Ruth', engine: 'neural', rate: '100%', autoSpeak: false, aws_profile: '', region: '' }),
     sttConfig: () => Promise.resolve({ enabled: false, provider: '', model: '', available: false, streaming: false, transcribe_region: '', transcribe_profile: '', language_code: 'en-US', models: {}, language_codes: [] }),
     updateVoiceConfig: () => Promise.resolve({}),
@@ -121,6 +131,7 @@ vi.mock('../api/client', () => ({
 }))
 
 import { ChatPanel } from '../pages/settings/ChatPanel'
+import { UIModeProvider } from '../hooks/useUIMode'
 import { OPTIMIZER_AGENT } from '../pages/settings/chatPanelOptions'
 import { i18nT } from '../i18n/t'
 import { ApiError } from '../api/apiError'
@@ -150,7 +161,7 @@ function wrap(sub = 'transcript', opts: { onCommit?: () => void; store?: ReturnT
       {/* `onRender` runs in the commit phase, after the DOM is written and before
           passive effects, so a probe there sees exactly what one commit shows. */}
       <React.Profiler id="chat" onRender={() => opts.onCommit?.()}>
-        <ChatPanel />
+        <UIModeProvider><ChatPanel /></UIModeProvider>
       </React.Profiler>
     </QueryClientProvider>
     </Provider>
@@ -512,7 +523,7 @@ describe('ChatPanel — Messages', () => {
       for (const width of widths) {
         expect(within(group).getByRole('radio', { name: i18nT(`pages.settings.chatPanel.${width}`) })).toBeVisible()
       }
-      expect(screen.getByText(i18nT('pages.settings.chatPanel.content_width_phone_desc'))).toBeInTheDocument()
+      expect(within(group.closest('[data-setting-label]') as HTMLElement).getByTitle(i18nT('pages.settings.chatPanel.content_width_phone_desc'))).toBeInTheDocument()
     } finally {
       layout.phone = false
     }
@@ -711,9 +722,9 @@ describe('ChatPanel — Messages', () => {
     wrap('sessions')
     const sw = await settledSwitch(label)
     expect(sw).toHaveAttribute('aria-checked', 'false')
-    // What conductor mode does is on the row itself, not only behind the "i" tooltip.
+    // What conductor mode does is in the row's info tip.
     const row = document.querySelector('[data-setting-key="dashboard.new_chat_crew_mode"]') as HTMLElement
-    expect(within(row).getByText(/Conductor mode runs each task in its own chat/)).toBeVisible()
+    expect(within(row).getByTitle(/Conductor mode runs each task in its own chat/)).toBeInTheDocument()
     fireEvent.click(sw)
     await waitFor(() =>
       expect(updateDashboardConfigMock).toHaveBeenCalledWith({ new_chat_crew_mode: true })
@@ -725,7 +736,7 @@ describe('ChatPanel — Messages', () => {
     const sw = await settledSwitch("Use the Previous Chat's Working Directory for New Chats")
     expect(sw).toHaveAttribute('aria-checked', 'false')
     const row = document.querySelector('[data-setting-key="dashboard.new_chat_previous_project"]') as HTMLElement
-    expect(within(row).getByText(/New opens in the working directory of the chat you last had open/)).toBeVisible()
+    expect(within(row).getByTitle(/New opens in the working directory of the chat you opened last/)).toBeInTheDocument()
     fireEvent.click(sw)
     await waitFor(() =>
       expect(updateDashboardConfigMock).toHaveBeenCalledWith({ new_chat_previous_project: true })
@@ -761,27 +772,27 @@ describe('ChatPanel — Messages', () => {
     )
   })
 
-  it('shows Since you left briefs right after Session summaries, on by default, and PATCHes it off', async () => {
+  it('shows Since you left briefs right after Session summaries, off by default, and PATCHes it on', async () => {
     wrap('sessions')
     const sw = await settledSwitch('Since you left briefs')
     const switches = screen.getAllByRole('switch')
     expect(switches.indexOf(sw)).toBe(switches.indexOf(screen.getByRole('switch', { name: 'Session summaries' })) + 1)
-    expect(sw).toHaveAttribute('aria-checked', 'true')
+    expect(sw).toHaveAttribute('aria-checked', 'false')
     expect(document.querySelector('[data-setting-key="dashboard.warm_task_brief"]')).toContainElement(sw)
     fireEvent.click(sw)
     await waitFor(() =>
-      expect(patchConfigMock).toHaveBeenCalledWith('dashboard.warm_task_brief', false)
+      expect(patchConfigMock).toHaveBeenCalledWith('dashboard.warm_task_brief', true)
     )
   })
 
-  it('reflects a stored-off Since you left briefs flag and turns it back on', async () => {
-    seedMc({ dashboard: { warm_task_brief: false } })
+  it('reflects a stored-on Since you left briefs flag and turns it back off', async () => {
+    seedMc({ dashboard: { warm_task_brief: true } })
     wrap('sessions')
     const sw = await settledSwitch('Since you left briefs')
-    await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'false'))
+    await waitFor(() => expect(sw).toHaveAttribute('aria-checked', 'true'))
     fireEvent.click(sw)
     await waitFor(() =>
-      expect(patchConfigMock).toHaveBeenCalledWith('dashboard.warm_task_brief', true)
+      expect(patchConfigMock).toHaveBeenCalledWith('dashboard.warm_task_brief', false)
     )
   })
 
@@ -1025,7 +1036,7 @@ describe('ChatPanel — Context', () => {
     await waitFor(() => expect(input).toHaveValue(63.5))
     expect(input).toHaveAttribute('min', '5')
     expect(input).toHaveAttribute('max', '90')
-    expect(screen.getByText(/Type any value from 5 to 90/)).toBeInTheDocument()
+    expect(screen.getByTitle(/Type any value from 5 to 90/)).toBeInTheDocument()
   })
 
   it('hides the exact field while a preset is picked, and opens it from Custom… without saving', async () => {
@@ -1158,7 +1169,7 @@ describe('ChatPanel — Context', () => {
         <Provider store={createTestStore()}>
           <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
             <Highlighter />
-            <ChatPanel />
+            <UIModeProvider><ChatPanel /></UIModeProvider>
           </QueryClientProvider>
         </Provider>
       </MemoryRouter>
@@ -1277,10 +1288,10 @@ describe('ChatPanel — Compaction Wait Budget', () => {
     expect(input).toHaveValue(60)
   })
 
-  it('says the unit and what 0 means without a hover', async () => {
+  it('says the unit and what 0 means in the row tip', async () => {
     wrap('advanced')
     await field()
-    expect(screen.getByText('Longest a compaction may run. 0 = default (300 s). Otherwise 60 to 3,600 s.')).toBeInTheDocument()
+    expect(screen.getByTitle(/^Longest a compaction may run: 0 for the default \(300 s\), or 60 to 3,600 s\./)).toBeInTheDocument()
   })
 
   it('locks the field while a save is in flight, so its result cannot erase a newer draft', async () => {

@@ -28,7 +28,7 @@ from chat_test_helpers import _make_state, drain_background_tasks
 
 from kiro_crew.config.memory_sections import STARTUP_RECALL_TIMEOUT_MAX_SECS
 from kiro_crew.context import ContextBuilder
-from kiro_crew.dashboard import chat_runner
+from kiro_crew.dashboard import chat_runner, openai_compat
 from kiro_crew.memory import MemoryStore
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 from kiro_crew.skills import SkillsLoader
@@ -159,6 +159,24 @@ async def test_a_notice_put_in_front_of_the_message_is_not_embedded(tmp_path, mo
 
     state.context_builder.build_message.assert_called_once()
     assert state.context_builder.build_message.call_args.args[0] == f"{notice}\n\n{MESSAGE}"
+    assert embedded == [MESSAGE, MESSAGE]
+
+
+@pytest.mark.asyncio
+async def test_a_requests_earlier_messages_are_not_embedded(tmp_path, monkeypatch):
+    """An API request's earlier messages go out as context, so neither embed carries them."""
+    state, _provider = _turn_state(tmp_path, monkeypatch, registered=False)
+    embedded = _record_embeds(monkeypatch)
+    prompt = openai_compat._flatten_messages(
+        [
+            {"role": "user", "content": "Draw the deploy diagram."},
+            {"role": "assistant", "content": "The diagram is drawn."},
+            {"role": "user", "content": MESSAGE},
+        ]
+    )
+    await _turn(state, "history", prompt)
+
+    state.context_builder.build_message.assert_called_once()
     assert embedded == [MESSAGE, MESSAGE]
 
 

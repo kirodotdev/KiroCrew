@@ -55,16 +55,21 @@ if TYPE_CHECKING:
     )
 
 
-def _apply_scope(hook: Any, data: dict) -> None:
+def _apply_scope(hook: Any, data: dict, *, confirmed_folder: bool = False) -> None:
     """Set *hook*'s scope from the scope fields *data* names, validated and normalized.
 
     A field *data* leaves out keeps its value, so an edit that does not touch the
     scope keeps it. The folder is stored resolved, so the runner compares one
     spelling of the tree.
+
+    With *confirmed_folder* the folder is one a person saw already resolved (a
+    ``hook.create`` card). It is resolved once, here, and the value that passed the
+    check is the value saved; a folder that now resolves elsewhere raises
+    :class:`~kiro_crew.hook_scope.FolderMoved` and nothing is set.
     """
     # The facade rebinds this function onto its own globals, so the helpers are
     # read from their module at call time.
-    from kiro_crew.hook_scope import normalize_folder, validate_scope
+    from kiro_crew.hook_scope import FolderMoved, normalize_folder, validate_scope
 
     if "scope_bot" in data:
         bot = "" if data["scope_bot"] is None else data["scope_bot"]
@@ -73,7 +78,10 @@ def _apply_scope(hook: Any, data: dict) -> None:
     if "scope_folder" in data:
         folder = "" if data["scope_folder"] is None else data["scope_folder"]
         validate_scope("", folder)
-        hook.scope_folder = normalize_folder(folder)
+        resolved = normalize_folder(folder)
+        if confirmed_folder and resolved != folder:
+            raise FolderMoved("the folder on the card now resolves to another path")
+        hook.scope_folder = resolved
 
 
 def _script_hook_enabled_from(data: dict) -> bool:
@@ -855,7 +863,7 @@ class ScriptHookStore:
             self._hooks = snapshot
             raise
 
-    def create(self, data: dict) -> ScriptHook:
+    def create(self, data: dict, *, confirmed_folder: bool = False) -> ScriptHook:
         hook = ScriptHook.from_dict(data)
         if not hook.id:
             hook.id = str(uuid.uuid4())[:8]
@@ -896,7 +904,7 @@ class ScriptHookStore:
             matcher=str(data.get("matcher", hook.matcher) or ""),
             matcher_mode=data.get("matcher_mode", hook.matcher_mode),
         )
-        _apply_scope(hook, data)
+        _apply_scope(hook, data, confirmed_folder=confirmed_folder)
         with self._mutex, self._atomic_mutation():
             self._hooks[hook.id] = hook
             self._save()
@@ -1027,8 +1035,10 @@ class ScriptHookStore:
         ``extra_hooks_cwd`` -- the session's workspace, where the harness that
         would otherwise run them runs them -- and their payload's ``cwd`` says so.
         On AgentSpawn and UserPromptSubmit, whose output goes into the prompt, an
-        extra hook whose ``command`` is, string for string, that of a stored hook
-        that already exited 0 with output in this fire is skipped, so a script that
+        extra hook whose command is a stored hook's, or for an agent spec's own hook the
+        Windows ``cmd.exe`` form a spec is written with (``_spec_hook_script``), where that
+        stored hook already
+        exited 0 with output in this fire, is skipped, so a script that
         is both is not injected twice. Every other event still runs both copies.
         ``tool_match_names``, when given, are every name the call is known by (its
         title, its canonical tool name, its ``@server/tool`` form); a tool matcher
@@ -1176,6 +1186,9 @@ class ScriptHookStore:
         # events each copy gets other input, and its result can block or start a turn.
         injected: set[str] = set()
         prompt_event = event in (HOOK_EVENT_AGENT_SPAWN, HOOK_EVENT_USER_PROMPT_SUBMIT)
+        # circular import: agent imports hooks, which runs this module at load time.
+        from kiro_crew.agent import _spec_hook_script
+
         # Call time: an owner imports project modules only for type checking.
         from kiro_crew.hook_scope import in_scope, is_scoped, scope_key, scope_of
 
@@ -1195,9 +1208,15 @@ class ScriptHookStore:
                         caller_scope = await asyncio.to_thread(scope_of, caller)
                     if not in_scope(hook, caller_scope, caller):
                         continue
-                if id(hook) in extra_ids and hook.command in injected:
-                    logger.debug("Hook %s (%s): already ran as a stored hook", hook.id, event)
-                    continue
+                if id(hook) in extra_ids and injected:
+                    duplicate = hook.command in injected
+                    if not duplicate and hook.spec_origin in ("user", "project"):
+                        # Off the loop: the read-back stats the script, maybe on a mapped drive.
+                        script = await asyncio.to_thread(_spec_hook_script, hook.command)
+                        duplicate = script in injected
+                    if duplicate:
+                        logger.debug("Hook %s (%s): already ran as a stored hook", hook.id, event)
+                        continue
                 timing = HookFireTiming(hook.name or hook.id, event)
                 # Matcher filtering: for tool hooks, match tool name; for others, match context
                 if hook.matcher:
