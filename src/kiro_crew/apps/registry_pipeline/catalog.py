@@ -619,9 +619,8 @@ def _apply_trust_fields(
 
         # ``updatedAt`` orders the "Recently updated" sort and is not a trust
         # cue, but an external index could otherwise pin its apps to the top by
-        # claiming a future date: only the signed catalog's value is kept, and
-        # only when it has the publisher's shape.
-        if entry.get("_registry") or not official_catalog.valid_updated_at(entry.get("updatedAt")):
+        # claiming a future date: only the catalog's value is kept.
+        if entry.get("_registry"):
             entry.pop("updatedAt", None)
 
         index_author = entry.pop("_index_author", None)

@@ -1208,6 +1208,10 @@ def list_catalog_rows() -> list[dict[str, Any]]:
             stype = _curated_str(source.get("type"))
             if stype in ("builtin", "git"):
                 row["source"] = {"type": stype}
+        # ``updatedAt`` only orders the "Recently updated" sort, so a poisoned
+        # cache can at worst reorder rows. Git entries only, like ``inventory``.
+        if row.get("source", {}).get("type") == "git" and valid_updated_at(entry.get("updatedAt")):
+            row["updatedAt"] = entry["updatedAt"]
         # ``stargazersCount`` is deliberately NOT projected here: this function
         # reads ``load_official_catalog()``, which serves the agent-writable
         # CACHE — display copy degrading from a poisoned cache is survivable,

@@ -827,6 +827,7 @@ function DiscoverPageBody() {
                       // take its width: "Name" would clip "Recommended".
                       contentClassName="min-w-max"
                       aria-label={i18nT('pages.appsPage.sort_apps')}
+                      contentClassName="min-w-max"
                       style={{ flexShrink: 0 }}
                     />
                   </span>

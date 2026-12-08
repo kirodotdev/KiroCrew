@@ -173,6 +173,25 @@ class TestInventory:
         (row,) = oc.list_catalog_rows()
         assert "stargazersCount" not in row
 
+    def test_list_catalog_rows_carries_a_valid_updated_at_for_git_entries_only(self, monkeypatch):
+        """The online storefront reads this projection; the date only orders a
+        sort, so unlike the star count it is safe to serve from the cache."""
+        builtin = catalog_git("builtin-app", updatedAt="2026-10-27T21:33:03Z")
+        builtin["source"] = {"type": "builtin"}
+        monkeypatch.setattr(
+            oc,
+            "load_official_catalog",
+            lambda: [
+                catalog_git(updatedAt="2026-10-27T21:33:03Z"),
+                catalog_git("bad-date", updatedAt="soon"),
+                builtin,
+            ],
+        )
+        rows = {r["name"]: r for r in oc.list_catalog_rows()}
+        assert rows["demo-app"]["updatedAt"] == "2026-10-27T21:33:03Z"
+        assert "updatedAt" not in rows["bad-date"]
+        assert "updatedAt" not in rows["builtin-app"]
+
     def test_annotate_never_overlays_the_star_count(self):
         """``annotate`` matches by NAME, and a same-name seed row can pin a
         DIFFERENT repository (seed collisions keep the pin by design) — so an

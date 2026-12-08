@@ -206,11 +206,6 @@ class TestApplyTrustFields:
         )
         assert "updatedAt" not in ext
 
-    @pytest.mark.parametrize("bad", [None, "", "soon", 5, True, "2026-10-27"])
-    def test_malformed_updated_at_is_dropped_at_the_boundary(self, bad):
-        (out,) = registry._apply_trust_fields([{"name": "seed-app", "updatedAt": bad}])
-        assert "updatedAt" not in out
-
     def test_builtin_row_without_stargazers_count_is_unaffected(self):
         entry = {"name": "demo", "origin": "builtin"}
         (out,) = registry._apply_trust_fields([entry])
@@ -749,6 +744,37 @@ def _pinned_catalog_entry(name: str) -> dict[str, Any]:
 
 
 class TestCatalogAppsIncludesExternalRegistries:
+    @pytest.mark.asyncio
+    async def test_online_listing_carries_updated_at(self, monkeypatch):
+        """The storefront's main path is ``list_catalog_apps`` over
+        ``list_catalog_rows``, not ``inventory()``: a date missing here makes the
+        "Recently updated" sort fall back to name order for every official app."""
+        sha = "a" * 40
+        entry = {
+            "name": "dated-app",
+            "version": "1.0.0",
+            "source": {"type": "git", "url": "https://github.com/acme/dated-app", "ref": sha},
+            "updatedAt": "2026-10-27T21:33:03Z",
+        }
+        undated = {**entry, "name": "undated-app"}
+        del undated["updatedAt"]
+        monkeypatch.setattr(registry.official_catalog, "load_official_catalog", lambda: [entry, undated])
+        # Seeded, so the git-installability filter keeps both rows without a fetch.
+        monkeypatch.setattr(
+            registry,
+            "_load_registry_file",
+            lambda: [{"name": "dated-app"}, {"name": "undated-app"}],
+        )
+        monkeypatch.setattr(registry, "list_installed_apps", lambda: [])
+
+        async def _no_external():
+            return []
+
+        monkeypatch.setattr(registry, "_load_external_registries", _no_external)
+        rows = {r["name"]: r for r in await registry.list_catalog_apps()}
+        assert rows["dated-app"]["updatedAt"] == "2026-10-27T21:33:03Z"
+        assert "updatedAt" not in rows["undated-app"]
+
     @pytest.mark.asyncio
     async def test_external_registry_app_appears_when_catalog_is_online(self, monkeypatch):
         """With a NON-EMPTY catalog (so the catalog path is taken), a configured
