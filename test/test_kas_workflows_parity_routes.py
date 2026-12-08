@@ -462,6 +462,8 @@ class _Chat(SimpleNamespace):
             "model": "",
             "reasoning_effort": "",
             "memory_store": "",
+            "_memory_assignment_from_history": False,
+            "workspace": "",
             "agent_kind": "",
             "app_agent_owner": "",
             "_app": "",

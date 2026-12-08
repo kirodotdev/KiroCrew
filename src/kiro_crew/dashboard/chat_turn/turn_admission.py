@@ -149,7 +149,15 @@ def _drives_a_run_under(client: Any) -> bool:
 
 
 def _current_binding(turn) -> tuple:
-    slot = turn.slot
+    return _chat_binding(turn.slot)
+
+
+def _chat_binding(slot) -> tuple:
+    """*slot*'s bindings as a turn's binding check compares them (``_require_current_binding``).
+
+    The agent, project, workspace, memory store and whether the chat's history assigned
+    it, the session key and the agent kind. A model or effort pick is not one of them.
+    """
     return (
         slot.agent,
         slot.project,

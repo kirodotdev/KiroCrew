@@ -337,6 +337,7 @@ from kiro_crew.dashboard.chat_turn.tool_rows import (
     _tool_call_ws_payload,
     _tool_meta,
 )
+from kiro_crew.dashboard.chat_turn.turn_admission import _chat_binding  # noqa: F401
 from kiro_crew.dashboard.chat_turn.turn_admission import (
     _channels_judging_turn,
     _refuse_channel_turn,

@@ -17,13 +17,16 @@ import json
 from unittest.mock import AsyncMock
 
 import pytest
+from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from chat_test_helpers import _make_state
 from kas_workflow_helpers import ChatProvider, FakeRuntime, chat_resolves_as
 from test_kas_workflows_parity_routes import kas  # noqa: F401 -- the routes' fixture
 from test_kas_workflows_parity_routes import _app_with, _Chat, _kas_session, _launch, _own_start
 
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.capabilities import capabilities_for
+from kiro_crew.dashboard import server
 from kiro_crew.kas_workflows import wire
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -31,6 +34,12 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("kas")]
 
 KEY = "dashboard:chat-1"
+
+#: The launch route's answer when no session can take the run.
+NO_SESSION = (
+    "The workflow could not start: this chat has no running session. Send a message "
+    "first, then start it again."
+)
 
 
 class _Agent:
@@ -58,6 +67,8 @@ class _Agent:
         provider.context_usage_pct = lambda: 0.0
         provider.is_alive.return_value = True
         provider.is_process_alive = lambda: True
+        # No prompt in flight: a turn holding the session shows as its lease.
+        provider.has_active_turn = lambda: False
         return provider
 
 
@@ -277,3 +288,82 @@ async def test_a_launch_on_a_session_left_on_a_previous_account_is_refused_unsen
     assert checks == [sessions]
     assert (status, body["code"]) == (409, "kas_workflow_error"), body
     assert rt.calls == [] and chat.rows == []
+
+
+async def _launch_in(state, slot_key: str) -> tuple[int, dict]:
+    """POST one launch in the open chat *slot_key* of the gateway *state*; its status and body."""
+    app = web.Application()
+    app["state"] = state
+    server._register_mcp_routes(app)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(
+            "/api/workflows/kas/runs", json={"slot": slot_key, "source": "bundled://x"}
+        )
+        return resp.status, await resp.json()
+
+
+async def test_a_launch_on_a_chat_holding_another_chats_model_pick_runs_on_a_session_started_on_it(
+    tmp_path, monkeypatch, hooks
+):
+    from kiro_crew.dashboard import session_control as sc
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+
+    # Given: an idle chat on agent a1 holding a model pick another chat made for it
+    # through session control, and a live session started before that pick landed
+    monkeypatch.setattr(sc, "session_control_enabled", lambda: True)
+    agent = _Agent(frozenset())
+    sessions = _sessions(agent)
+    _resolved_as(monkeypatch, "a1")
+    state = _make_state(tmp_path)
+    state.sessions = sessions
+    chat = state.get_or_create_slot("chat-1")
+    caller = state.get_or_create_slot("chat-2")
+    chat.project, chat.agent = str(tmp_path), "a1"
+    try:
+        picked = await sc.set_model_target(
+            state, caller_session_key=slot_history_key(caller), target="chat-1", model="sonnet"
+        )
+        await asyncio.wait_for(sessions.get_or_create(KEY, agent="a1"), FALLBACK_TIMEOUT_SECS)
+        sessions.release(KEY)
+        stale = agent.runtimes[0]
+
+        # When: a run is launched in it
+        status, body = await _launch_in(state, "chat-1")
+    finally:
+        await sessions.close_all()
+
+    # Then: the pick landed on the chat, and the run started on a session started after it
+    assert chat.model == picked["model"] and chat._pending_model_pick is None
+    assert status == 200, body
+    assert [m for m, _p in stale.calls if m == wire.METHOD_NEW] == []
+    assert [m for m, _p in agent.runtimes[1].calls] == [wire.METHOD_NEW, wire.METHOD_INVOKE]
+
+
+async def test_a_launch_whose_chat_moves_to_another_agent_while_it_settles_is_refused_unsent(
+    tmp_path, monkeypatch, hooks
+):
+    from kiro_crew.dashboard import chat_runner
+
+    # Given: an idle chat on agent a1 with a live session, whose agent is set to a2
+    # while the launch settles that session (after the bindings were read)
+    agent = _Agent(frozenset())
+    sessions = _sessions(agent)
+    _resolved_as(monkeypatch, "a1")
+    chat = _Chat(str(tmp_path), agent="a1")
+
+    async def moved_meanwhile(_state, **_kwargs):
+        chat.agent = "a2"
+
+    monkeypatch.setattr(chat_runner, "_retire_sessions_on_identity_change", moved_meanwhile)
+    try:
+        await asyncio.wait_for(sessions.get_or_create(KEY, agent="a1"), FALLBACK_TIMEOUT_SECS)
+        sessions.release(KEY)
+
+        # When: a run is launched in it
+        status, body = await _launch(chat, sessions)
+    finally:
+        await sessions.close_all()
+
+    # Then: the no-session refusal, and no session got the run
+    assert (status, body.get("error")) == (409, NO_SESSION), body
+    assert [m for rt in agent.runtimes for m, _p in rt.calls] == [] and chat.rows == []

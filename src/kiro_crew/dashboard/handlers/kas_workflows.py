@@ -876,24 +876,26 @@ async def _settle_idle_chat(state: Any, slot: Any, key: str) -> bool:
 
     The turn's own steps (``_settle_live_session``) on the bindings resolved as the
     chat's session start resolves them (``_resolve_slot_bindings``). False where a
-    turn refuses those bindings, where they change during the settle, and where the
-    live session is stale against the PreToolUse hooks while another turn holds it
-    (``PROJECTION_BUSY``), since its agent batch would let a step make calls those
-    hooks never see.
+    turn refuses those bindings, where they change during the settle as the turn's
+    binding check compares them (``_chat_binding``, which a model pick the settle
+    lands leaves alone), and where the live session is stale against the PreToolUse
+    hooks while another turn holds it (``PROJECTION_BUSY``), since its agent batch
+    would let a step make calls those hooks never see.
     """
     from kiro_crew.agent_sdk.spec_hooks import PROJECTION_BUSY
     from kiro_crew.dashboard.chat_runner import (
+        _chat_binding,
         _resolve_slot_bindings,
         _settle_live_session,
-        _slot_binding,
     )
 
+    bound = _chat_binding(slot)
     resolved = await _resolve_slot_bindings(slot, key)
     if resolved is None:
         return False
 
     def require_binding() -> None:
-        if _slot_binding(slot) != resolved.bound:
+        if _chat_binding(slot) != bound:
             raise _ChatRebound
 
     try:
