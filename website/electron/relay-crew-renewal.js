@@ -7,7 +7,8 @@
  * to every request for the Crew's origin. This module owns that holder: it
  * mints a token, sets it, renews it before it ends, mints again once on a
  * main-frame 401 or 403 (the relay refused the token the page was loaded
- * with), and clears it when the window closes or access is refused.
+ * with) or a 401 on the page's status probe, and clears it when the window
+ * closes or access is refused.
  *
  * `mint` is injected and resolves either a grant
  * `{ accessToken, expiresAt, renewInSeconds, serverDate }` (epoch seconds on
@@ -79,6 +80,7 @@ function createRelayCrewRenewal({ endpointId, mint, holder, onOutcome, log, rand
   let inFlight = null;
   let reloadPending = false;
   let firstUnauthorizedAt = null;
+  let probeMintAt = null;
   let hidden = false;
   let hiddenRenewals = 0;
   let parked = false;
@@ -181,12 +183,27 @@ function createRelayCrewRenewal({ endpointId, mint, holder, onOutcome, log, rand
     runMint();
   }
 
+  // The relay refused the token on the page's status probe: the page keeps
+  // asking with it (a hidden window's renewal parks), so mint again. No reload:
+  // the next probe carries the new token. At most one such mint per
+  // UNAUTHORIZED_WINDOW_MS, so a 401 a new token does not cure costs no loop.
+  function onProbeUnauthorized() {
+    if (stopped || inFlight) return;
+    const t = Date.now();
+    if (probeMintAt !== null && t - probeMintAt <= UNAUTHORIZED_WINDOW_MS) return;
+    probeMintAt = t;
+    say("status probe 401, minting again");
+    parked = false;
+    runMint();
+  }
+
   return {
     start: () => (stopped ? Promise.resolve({ ok: false, code: OUTCOME.STOPPED }) : runMint()),
     attach(w) {
       win = w;
       w.onClosed(() => finish(OUTCOME.CLOSED));
       w.onMainFrameStatus((status) => { if (REFUSED_STATUSES.includes(status)) onUnauthorized(status); });
+      w.onProbeUnauthorized(onProbeUnauthorized);
     },
     setHidden(h) {
       if (h && !hidden) hiddenRenewals = 0;

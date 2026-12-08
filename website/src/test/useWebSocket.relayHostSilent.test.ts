@@ -14,6 +14,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createTestStore } from './helpers'
 import { useWebSocket } from '../hooks/useWebSocket'
 import chatReducer from '../store/chatSlice'
+import { api } from '../api/client'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -98,6 +99,36 @@ describe('useWebSocket in the desktop relay window', () => {
     act(() => { vi.advanceTimersByTime(16_000) })
     expect(next.close).toHaveBeenCalled()
     expect(testStore.getState().dashboard.connected).toBe(false)
+    unmount()
+  })
+
+  it('holds a reconnect\'s reads after a 4404 close until the host sends a frame', () => {
+    const { unmount } = renderHook(() => useWebSocket(), { wrapper })
+    act(() => { WS_INSTANCES[0].simulateOpen() })
+    act(() => { WS_INSTANCES[0].simulateFrame() })
+    act(() => { WS_INSTANCES[0].simulateClose(4404) })
+    vi.mocked(api.notifications).mockClear()
+    vi.mocked(api.voiceConfig).mockClear()
+
+    // The relay accepts the next upgrade with no host and closes it 4404 again:
+    // no catch-up read and no "connected" flicker on that socket.
+    act(() => { vi.advanceTimersByTime(5_000) })
+    const second = last()
+    act(() => { second.simulateOpen() })
+    expect(testStore.getState().dashboard.connected).toBe(false)
+    act(() => { second.simulateClose(4404) })
+    expect(api.notifications).not.toHaveBeenCalled()
+    expect(api.voiceConfig).not.toHaveBeenCalled()
+
+    // The host is back: its first frame runs the catch-up once.
+    act(() => { vi.advanceTimersByTime(20_000) })
+    const third = last()
+    act(() => { third.simulateOpen() })
+    expect(api.notifications).not.toHaveBeenCalled()
+    act(() => { third.simulateFrame() })
+    expect(testStore.getState().dashboard.connected).toBe(true)
+    expect(api.notifications).toHaveBeenCalledTimes(1)
+    expect(api.voiceConfig).toHaveBeenCalledTimes(1)
     unmount()
   })
 

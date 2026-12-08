@@ -200,8 +200,9 @@ export function runReconnectCatchUp(ws: WebSocket, ctx: CatchUpContext): void {
   // still is, see `createReconnectSnapshotWait`).
   ctx.reconnectSnapshot.arm()
   buffers.dropForReconnect()
-  // After a host-silent or Remote Control off close the open alone proves nothing: the first frame
-  // marks it connected (`SocketConnection.noteFrame`).
+  // After a host-silent, Remote Control off or `crew_not_connected` close the
+  // open alone proves nothing: `useWebSocket` runs this catch-up from the
+  // socket's first frame instead (`SocketConnection.noteFrame`).
   if (!socket.awaitsFirstFrame()) markGatewayConnected(dispatch)
   refreshServerStateAfterReconnect(queryClient)
   // A `refresh` frame pushed while the socket was down reached nobody here, and the

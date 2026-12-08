@@ -34,6 +34,10 @@
  *       reloads — recovery complete.
  *     - Network error / non-403 4xx-5xx: gateway still down or in a bad
  *       state. Stay quiet, keep polling.
+ *     - Through the Kiro relay, a 503 `crew_not_connected` (the Crew's host is
+ *       gone) or a plain 401 (the relay token ran out; only the app holding it
+ *       can renew it): stay quiet and back off, `INTERVAL_MS` doubling to
+ *       `MAX_INTERVAL_MS`. Asking every 3s cannot bring either back sooner.
  *
  *   When `dashboard.connected === true` (WS is healthy), the polling loop
  *   stops — no wasted requests during normal operation.
@@ -50,8 +54,16 @@
 import { useEffect, useRef } from 'react'
 import { useConnected } from './useConnected'
 import { api } from '../api/client'
+import { isRelayUnauthorized } from '../api/apiError'
+import { isRelayHostOffline } from '../utils/relayHostOffline'
 
 const INTERVAL_MS = 3000
+/** Ceiling for the probe's gap while the relay answers for an absent host or
+ *  an expired relay token. Kept well below the desktop reachability watch's
+ *  30 s OUTAGE_GAP_MS (`electron/relay-crew-reachability.js`), request latency
+ *  included: a longer gap resets its failure count, so its unreachable notice
+ *  would never show. */
+const MAX_INTERVAL_MS = 20_000
 
 export function useDashboardHealthProbe(forceReconnect: () => void): void {
   const connected = useConnected()
@@ -76,8 +88,12 @@ export function useDashboardHealthProbe(forceReconnect: () => void): void {
     if (!hasEverConnectedRef.current) return  // initial handshake; not a recovery scenario
 
     let cancelled = false
+    // The next gap while the relay answers for a gone host or an expired token.
+    let backoff = INTERVAL_MS
+    let timer: ReturnType<typeof setTimeout> | undefined
     const probe = async () => {
       if (cancelled) return
+      let wait = INTERVAL_MS
       try {
         await api.status()
         // Success path: gateway is up, cookie is valid. Wake the WS up
@@ -97,22 +113,30 @@ export function useDashboardHealthProbe(forceReconnect: () => void): void {
           cancelled = true
           forceReconnect()
         }
-      } catch {
+      } catch (err) {
         // Failure path:
         //   - 403 with X-Auth-Required: api/client.ts checkSessionExpired
         //     has already shown the in-tab token banner. Nothing for us
         //     to do — the user pastes a token, page reloads, recovery.
+        //   - The relay's host-gone 503 or plain 401: back off.
         //   - Network error / other: gateway still down, keep polling.
+        if (isRelayHostOffline(err) || isRelayUnauthorized(err)) {
+          wait = backoff
+          backoff = Math.min(backoff * 2, MAX_INTERVAL_MS)
+        } else {
+          backoff = INTERVAL_MS
+        }
       }
+      if (!cancelled) timer = setTimeout(probe, wait)
     }
 
     // Probe immediately on disconnect (don't wait INTERVAL_MS for the first
     // attempt — common case is a brief blip and we want to recover fast).
-    probe()
-    const id = setInterval(probe, INTERVAL_MS)
+    // Each answer schedules the next one, so probes never overlap.
+    void probe()
     return () => {
       cancelled = true
-      clearInterval(id)
+      clearTimeout(timer)
     }
   }, [connected, forceReconnect])
 }

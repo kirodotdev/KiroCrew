@@ -315,6 +315,7 @@ function attachRelayCrew({ endpointId, view, session: ses, origin, popouts, onPo
   const log = crewLog(endpointId, deps);
   let noticeView = null;
   const statusListeners = [];
+  const probeUnauthorizedListeners = [];
   const closedListeners = [];
   const visibilityListeners = [];
   const unreachableListeners = [];
@@ -371,11 +372,15 @@ function attachRelayCrew({ endpointId, view, session: ses, origin, popouts, onPo
       if (details.statusCode >= 500) reportMainFrame(details.statusCode);
       return;
     }
-    if (!retryPath(origin, details.url)) {
+    const path = retryPath(origin, details.url);
+    if (!path) {
       // Any other read the Crew answered (not a cached copy) proves its host is there.
       if (details.statusCode >= 200 && details.statusCode < 300 && !details.fromCache) watch.ok();
       return;
     }
+    // The relay refused the token on the page's status probe: renewal mints again,
+    // as it does for a main-frame 401 (a hidden window parks it otherwise).
+    if (path === "/api/status" && details.statusCode === 401) notify(probeUnauthorizedListeners);
     // The relay accepts a socket upgrade even with no host and then closes it
     // with 4404 (`crew_not_connected`), so an upgrade's 101 proves nothing.
     if (details.statusCode === 101) return;
@@ -493,6 +498,7 @@ function attachRelayCrew({ endpointId, view, session: ses, origin, popouts, onPo
     // Crew (a 4xx or 5xx document, or a notice), so opening it again reloads.
     showsError: () => noticeView !== null || lastMainFrameStatus >= 400,
     onMainFrameStatus: (cb) => { statusListeners.push(cb); },
+    onProbeUnauthorized: (cb) => { probeUnauthorizedListeners.push(cb); },
     onClosed: (cb) => { closedListeners.push(cb); },
     onVisibilityChange: (cb) => { visibilityListeners.push(cb); },
     onUnreachable: (cb) => { unreachableListeners.push(cb); },
