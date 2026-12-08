@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from kiro_crew.acp._dispatch_parts.session_update_parser import parse_session_update
 from kiro_crew.acp.types import EVENT_TOOL_CALL, EVENT_TOOL_CALL_UPDATE
 from kiro_crew.dashboard.chat_runner import _client_cwd, _snapshot_tool_writes
+from kiro_crew.dashboard.chat_turn.file_changes import _prepare_file_changes
 
 _FRAMES = Path(__file__).parent / "fixtures" / "acp_frames"
 
@@ -105,6 +106,32 @@ def test_deepseek_write_snapshots_the_file(tmp_path: Path) -> None:
     assert [(Path(s["path"]), s["content"]) for _, s in snaps] == [
         (tmp_path / "written.txt", "old\n")
     ]
+
+
+def test_antigravity_edit_file_snapshots_the_file_and_builds_its_card(tmp_path: Path) -> None:
+    decoy = tmp_path / "decoy.txt"
+    decoy.write_text("decoy\n")
+    snaps = _replay("antigravity/turn-live-tools.jsonl", "<workspace>", tmp_path, str(tmp_path))
+    # One call edits one file: ``call-3`` ("Run edit_file?", then "Running edit_file").
+    assert [call_id for call_id, _ in snaps] == [
+        "call-3"
+    ], "the edit_file call recorded no snapshot"
+    (snap,) = [s for _, s in snaps]
+    assert Path(snap["path"]) == decoy
+    assert snap["content"] == "decoy\n"
+    # The write lands; the turn-end flush builds the card from the snapshot.
+    decoy.write_text("captured\n")
+    meta, _demoted, _dropped = _prepare_file_changes([snap])
+    changes = meta.get("file_changes") or []
+    assert [(Path(c["path"]), c["before"], c["after"]) for c in changes] == [
+        (decoy, "decoy\n", "captured\n")
+    ]
+
+
+def test_antigravity_new_file_ask_still_records_nothing(tmp_path: Path) -> None:
+    # ``Run create_file?`` is answered ``failed`` after a separate step writes the
+    # file, so a snapshot under its id would be shown as a failed write.
+    assert _replay("antigravity/new-file-live.jsonl", "<workspace>", tmp_path, str(tmp_path)) == []
 
 
 def _event(**fields: object) -> SimpleNamespace:
