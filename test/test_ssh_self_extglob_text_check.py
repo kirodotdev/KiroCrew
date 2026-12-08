@@ -138,6 +138,23 @@ _KNOWN_OVER_REFUSED = (
     "shopt -s extglob\n@(ss|x)h -p 22 example.com id",
 )
 
+# A bracket range beside or inside a group names every character between its ends.
+_BRACKET_RANGES = (
+    "shopt -s extglob\n/usr/bin/s[r-t]@(h) %s true" % _L,
+    "shopt -s extglob\n@(s)[r-t]h %s true" % _L,
+    "shopt -s extglob\ns@(s)[g-i] %s true" % _L,
+    "shopt -s extglob\n@(s[r-t])h %s true" % _L,
+    "shopt -s extglob\ns@([a-z])h %s true" % _L,
+    "shopt -s extglob\ns+([r-t])h %s true" % _L,
+    "bash -O extglob -c '/usr/bin/s[r-t]@(h) %s true'" % _L,
+)
+
+
+@pytest.mark.parametrize("command", _BRACKET_RANGES)
+def test_a_bracket_range_next_to_a_group_is_refused(command):
+    assert _denied_by(command) == _RULE, command
+
+
 _ALLOWED = (
     "if ! (grep -q foo file); then echo missing; fi",
     "! (true); echo done",

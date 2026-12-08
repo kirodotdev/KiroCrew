@@ -17,8 +17,8 @@ rather than passes:
   would end the group early, so a group is read only when the text from its opener to its
   ``)`` held no quote or backslash; otherwise the rest of the word is "anything".
 - Before the opener. Name characters are literal, ``?`` is one character, ``*`` anything, a
-  plain ``[..]`` one character of its class. A blank or ``; & | < > ( = /`` starts the word
-  (``/`` starts the base name). Any other character (``$ ` ) } { , : ~ #``) may end an
+  plain ``[..]`` one character of its class (a range such as ``[r-t]`` in character order).
+  A blank or ``; & | < > ( = /`` starts the word (``/`` starts the base name). Any other character (``$ ` ) } { , : ~ #``) may end an
   expansion, so everything before it is "anything".
 - The group. ``!(..)`` is anything. ``@( ?( +( *(`` are read alternative by alternative with
   the same glob reading; an alternative holding ``( ) $ ` { } ~ /`` or a nested opener, or an
@@ -142,6 +142,25 @@ def _views(text: str) -> "list[_View]":
     return list(seen.values())
 
 
+def _class_chars(body: str) -> "frozenset[str] | None":
+    """The characters a bracket class body names, ranges (``r-t``) expanded in character
+    order as bash reads them with ``globasciiranges`` (its default since 5.0); None, read as
+    any one character, for a range whose ends are out of order."""
+    chars: "set[str]" = set()
+    j = 0
+    while j < len(body):
+        if j + 2 < len(body) and body[j + 1] == "-":
+            low, high = body[j], body[j + 2]
+            if low > high:
+                return None
+            chars.update(chr(c) for c in range(ord(low), ord(high) + 1))
+            j += 3
+            continue
+        chars.add(body[j])
+        j += 1
+    return frozenset(chars)
+
+
 def _glob_word(text: str) -> "_Word | None":
     """The pieces of literal-and-glob *text*, or None when it holds a character not modelled."""
     out: "list[_Piece]" = []
@@ -152,7 +171,8 @@ def _glob_word(text: str) -> "_Word | None":
             m = _BRACKET.match(text, j)
             if not m:
                 return None
-            out.append(("C", frozenset(m.group(2)), bool(m.group(1))))
+            chars = _class_chars(m.group(2))
+            out.append(("Q",) if chars is None else ("C", chars, bool(m.group(1))))
             j = m.end()
             continue
         if ch == "*":
