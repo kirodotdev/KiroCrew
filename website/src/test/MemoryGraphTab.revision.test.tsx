@@ -310,6 +310,50 @@ describe('the memory graph reads its store only for a refresh', () => {
     expect(api.memoryRecords).not.toHaveBeenCalled()
   })
 
+  /** A store of more than a page drawn at L1, then a Refresh that swaps in a newer
+   *  placement of the same build (L1.1) moving bb from x=50 to x=55. The view's title
+   *  reads never answer, so the drawn marks hold their old places after the swap. */
+  const moveBb = async () => {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue(overview(5000) as never)
+    const dots = NODES.map(({ id, kind, x, y, cluster, weight }) => ({ id, kind, x, y, cluster, weight }))
+    vi.mocked(api.memoryGraphDots).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: dots, cursor: null } as never)
+    const tight = (box: number[], x: number) => box[0] <= x && box[2] >= x && box[2] - box[0] < 1
+    vi.mocked(api.memoryGraphNodes).mockImplementation(((_s: string, box: number[]) => tight(box, 55)
+      ? Promise.resolve({ status: 'ready', layout: 'L1.1', nodes: [{ ...NODES[1], x: 55 }], cursor: null })
+      : tight(box, 50) ? Promise.resolve({ status: 'ready', layout: 'L1.1', nodes: [], cursor: null }) : new Promise(() => {})) as never)
+    renderTab()
+    const g = await drawn()
+    const at = [...g.positions].findIndex((v, i) => i % 2 === 0 && v === 50) / 2
+    const pages = vi.mocked(api.memoryGraphDots).mock.calls.length
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(5000), layout: 'L1.1' } as never)
+    vi.mocked(api.memoryGraphDots).mockResolvedValue({ status: 'ready', layout: 'L1.1', nodes: dots.map(d => d.id === 'bb' ? { ...d, x: 55 } : d), cursor: null } as never)
+    const refresh = screen.getByTestId('memory-graph-refresh')
+    fireEvent.click(refresh)
+    // The swap is in when the Refresh's read of the dots has ended.
+    await waitFor(() => expect(vi.mocked(api.memoryGraphDots).mock.calls.length).toBeGreaterThan(pages), LAZY_INIT)
+    await waitFor(() => expect(refresh.getAttribute('aria-disabled')).toBeNull(), LAZY_INIT)
+    // The drawn marks still hold bb where it was.
+    expect(g.positions[at * 2]).toBe(50)
+    const reads = () => vi.mocked(api.memoryGraphNodes).mock.calls.map(c => c[1] as number[]).filter(b => b[2] - b[0] < 1)
+    return { g, at, reads }
+  }
+
+  it('a tap on a dot that a swap moved reads it at its place in the current picture: it stays and opens', async () => {
+    const { g, at, reads } = await moveBb()
+    act(() => g.config.onPointClick!(at))
+    await screen.findByTestId('memory-record-detail', {}, LAZY_INIT)
+    expect(reads().every(b => b[0] <= 55 && b[2] >= 55)).toBe(true)
+    expect(g.positions.length).toBe(NODES.length * 2)
+  })
+
+  it('a hover on a dot that a swap moved reads its title at its place in the current picture', async () => {
+    const { g, at, reads } = await moveBb()
+    act(() => g.config.onPointMouseOver!(at, [0, 0] as never, undefined as never))
+    await waitFor(() => expect(reads().length).toBe(1), LAZY_INIT)
+    expect(reads()[0][0]).toBeLessThanOrEqual(55)
+    expect(reads()[0][2]).toBeGreaterThanOrEqual(55)
+  })
+
   it('keeps the drawn picture while a Refresh waits on a layout build, then swaps the build in', async () => {
     renderTab()
     const g = await drawn()

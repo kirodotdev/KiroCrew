@@ -29,7 +29,7 @@ import { KIND_SHAPE, KIND_SIZE, readGraphColors, topicColors, type GraphColors }
 import { silenceCosmosZoom } from './memoryGraph/cosmosZoom'
 import { GraphLoading } from './memoryGraph/GraphLoading'
 import { GraphAge } from './memoryGraph/GraphAge'
-import { clusterOf, dotsInBox, pictureRows, readDetails } from './memoryGraph/graphPicture'
+import { clusterOf, dotsInBox, pictureRows, placeOf, readDetails } from './memoryGraph/graphPicture'
 import { __resetGraphPicturesForTests, useGraphPicture } from './memoryGraph/useGraphPicture'
 import { ActivityRunner, LINK_BOW, MEMORY_ACTIVITY_EVENT, type ActivityFrame } from './memoryGraph/graphActivityRunner'
 import { useForgetDerived } from './memoryGraph/useForgetDerived'
@@ -793,10 +793,13 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
   const naming = useRef(new Set<string>())
   const nameDot = useCallback((node: GraphNodeRow, named: () => void) => {
     if (node.label || naming.current.has(node.id)) return
+    // Read where the current picture places it: the row hovered or focused may be from before a swap.
+    const at = placeOf(picRef.current.picture, node.id)
+    if (!at) return
     naming.current.add(node.id)
     const e = 0.01, stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
     let again = false
-    readDetails(store, [node.x - e, node.y - e, node.x + e, node.y + e]).then(({ rows, layout }) => {
+    readDetails(store, [at.x - e, at.y - e, at.x + e, at.y + e]).then(({ rows, layout }) => {
       if (atOtherBuild(layout)) { liveFns.current.relayout(); return }
       const fresh = rows.find(r => r.id === node.id)
       const took = fresh ? picRef.current.addDetails([fresh], stamp, swap) : false
@@ -1523,18 +1526,22 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     // exact record again before it shows any text, and one gone since closes and
     // leaves the picture (onForgotten).
     if (node.ref) { setOpened({ id: node.id, ref: node.ref, record: node.record, cluster: node.cluster, at: layoutRef.current }); return }
+    // Read where the current picture places it, at the moment of the read: the pressed
+    // row may be from before a swap that moved it. A dot the picture no longer holds opens nothing.
+    const at = placeOf(picRef.current.picture, node.id)
+    if (!at) return
     const e = 0.01
-    const drawn = layoutRef.current, stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
-    readDetails(store, [node.x - e, node.y - e, node.x + e, node.y + e]).then(({ rows, layout }) => {
+    const stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
+    readDetails(store, [at.x - e, at.y - e, at.x + e, at.y + e]).then(({ rows, layout }) => {
       if (seq !== tapSeq.current) return
       // Read before a forget: asked again.
       if (picRef.current.startedBeforeForget(stamp)) { openRef.current(node); return }
       if (atOtherBuild(layout)) { liveFns.current.relayout(); return }
       const fresh = rows.find(r => r.id === node.id)
-      // Only an answer at the drawn layout that lacks it says it is gone; a build
-      // under way or a layout that moved says nothing about it, and it stays.
+      // Only an answer for the layout that gave the place, lacking it, says it is gone;
+      // a build under way or a layout that moved says nothing about it, and it stays.
       if (!fresh) {
-        if (layout !== undefined && layout === drawn) gone(node.id)
+        if (layout !== undefined && layout === at.layout) gone(node.id)
         // A newer placement of this build moved the memory: the picture is read again, and
         // when that read ends this tap is tried once more at the memory's new place.
         else if (layout !== undefined && !retried) { movedTap.current = { seq, id: node.id }; picRef.current.refresh() }
@@ -1560,10 +1567,9 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
    *  its new title and links. The picture is not read again; the search, which
    *  the edit may no longer match, is asked again where it is opened. */
   const rereadDot = useCallback((id: string) => {
-    const p = picRef.current.picture
-    const at = p ? p.ids.indexOf(id) : -1
-    if (!p || at < 0) return
-    const e = 0.01, x = p.xs[at], y = p.ys[at], stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
+    const at = placeOf(picRef.current.picture, id)
+    if (!at) return
+    const e = 0.01, x = at.x, y = at.y, stamp = picRef.current.forgetStamp(), swap = picRef.current.swapStamp()
     readDetails(store, [x - e, y - e, x + e, y + e]).then(({ rows, layout }) => {
       if (atOtherBuild(layout)) { liveFns.current.relayout(); return }
       const fresh = rows.find(r => r.id === id)

@@ -103,15 +103,28 @@ export function pictureRows(p: Picture): GraphNodeRow[] {
   return rows
 }
 
-const clustersById = new WeakMap<Picture, Map<string, number>>()
-/** The topic the picture draws the memory `id` in, or undefined when it holds no such dot. */
-export function clusterOf(p: Picture, id: string): number | undefined {
-  let m = clustersById.get(p)
+const indexById = new WeakMap<Picture, Map<string, number>>()
+const indexOf = (p: Picture, id: string): number | undefined => {
+  let m = indexById.get(p)
   if (!m) {
-    m = new Map(p.ids.map((d, i) => [d, p.clusters[i]]))
-    clustersById.set(p, m)
+    m = new Map(p.ids.map((d, i) => [d, i]))
+    indexById.set(p, m)
   }
   return m.get(id)
+}
+/** The topic the picture draws the memory `id` in, or undefined when it holds no such dot. */
+export function clusterOf(p: Picture, id: string): number | undefined {
+  const i = indexOf(p, id)
+  return i === undefined ? undefined : p.clusters[i]
+}
+
+/** Where the picture `p` places the memory `id`, with the layout that placed it,
+ *  or null when it holds no such dot. Every read at a dot's place asks this at
+ *  the moment it reads, never a row kept from earlier (a press, a hover, a
+ *  focus): a swap between them may have moved the dot. */
+export function placeOf(p: Picture | null | undefined, id: string): { x: number; y: number; layout: string } | null {
+  const i = p ? indexOf(p, id) : undefined
+  return p && i !== undefined ? { x: p.xs[i], y: p.ys[i], layout: p.layout } : null
 }
 
 /** The picture's dots inside `box` (edges included; all with none) of `kinds`

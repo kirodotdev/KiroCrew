@@ -2719,9 +2719,13 @@ topic shows as its dots and its name alone. A row that gains a vector is placed
 again and leaves its old slot empty until the next full build
 ([#46580](https://github.com/kirodotdev/KiroCrew/issues/46580)). A tap on a dot
 whose record no view has read yet reads the memories at its place first: only
-an answer at the drawn layout that lacks it takes it out of the picture (and the
-stored record), and nothing opens; an answer while the layout builds, or at
-another layout, leaves the dot. Only the latest tap opens. A dot whose record is
+an answer at the layout that gave that place, lacking it, takes it out of the
+picture (and the stored record), and nothing opens; an answer while the layout
+builds, or at another layout, leaves the dot. Every read at a dot's place (a tap,
+a hover's or a focus's title, an edited dot's re-read, and their retries) takes
+the place and its layout from the current picture at the moment it reads
+(`placeOf`), never from the row pressed, hovered or focused earlier, which a swap
+may have moved; a dot the current picture no longer holds reads nothing. Only the latest tap opens. A dot whose record is
 read opens at once, and the detail reads that exact record again before it shows
 any text, closing and taking the dot out of the picture when the record is gone.
 A hover or a keyboard focus on a dot with no title yet (a far view) reads that
