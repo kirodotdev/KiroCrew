@@ -166,7 +166,7 @@ async def test_the_send_route_parks_what_it_delivered(monkeypatch):
     resp = await handler.api_session_control_send(request)
 
     assert resp.status == 200
-    # Parked under the target as the call spelled it, leading space and all.
+    # Claimed by the target as the call spelled it, leading space and all.
     assert session_send_receipts.claim(
         "chat-1", session_send_receipts.selector(" Planner", "go")
     ) == {"outcome": "steered", "target": "chat-9"}
