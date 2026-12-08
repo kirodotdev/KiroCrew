@@ -11,10 +11,30 @@ so a caller that holds only those, such as a workflow step's gate
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 #: Why a call is refused when the agent it runs under is not known.
 _NO_AGENT_REFUSAL = "no agent is known for this call, so its PreToolUse hooks cannot be read"
+
+
+def _joined(first: list[Any], second: list[Any]) -> list[Any]:
+    """*first*, then each hook of *second* that *first* does not hold, for one fire.
+
+    A hook is held when its ``(event, command, matcher)``, the command in either
+    form an agent file's hook is written in (``_spec_hook_script``), is one of
+    *first*'s: the key :func:`~kiro_crew.agent_sdk.spec_hooks.merge_user_hook_files`
+    folds the user's files by. Both agents' lists hold the user's files, and two
+    agent files can name the same hook; each of them runs once.
+    """
+    from kiro_crew.agent import _spec_hook_script  # circular import: agent imports hooks
+
+    def keys(hook: Any) -> set[tuple[Any, ...]]:
+        commands = (hook.command, _spec_hook_script(hook.command))
+        return {(hook.event, command, hook.matcher) for command in commands}
+
+    seen = {key for hook in first for key in keys(hook)}
+    return [*first, *(hook for hook in second if not keys(hook) & seen)]
 
 
 async def turn_pre_tool_block(
@@ -35,8 +55,9 @@ async def turn_pre_tool_block(
     call runs in, which the spec hooks get as their session (``""`` for none). On
     a backend Crew fires no spec hooks for, *provider* None included, only the
     Hooks page's hooks fire. *also_agent_id*, when it names another agent, adds
-    that agent's spec hooks to the same fire, so either agent's block refuses and
-    the Hooks page's and the user's hooks still run once. Fails closed where spec
+    that agent's spec hooks to the same fire (:func:`_joined`), so either agent's
+    block refuses and the Hooks page's hooks, the user's files and a hook both
+    agents' files name run once. Fails closed where spec
     hooks gate: an empty *agent_id* (whose hooks apply is unknown), a spec or saved
     hooks that cannot be read and a fire that raises all block.
     """
@@ -54,7 +75,10 @@ async def turn_pre_tool_block(
         from kiro_crew.tool_permission import SPEC_HOOKS_UNREADABLE
 
         return SPEC_HOOKS_UNREADABLE
-    spec_hooks = [hook for spec in specs for hook in spec.hooks]
+    spec_hooks = specs[0].hooks
+    if len(specs) > 1:
+        # Off the loop: the read-back stats a hook's script, maybe on a mapped drive.
+        spec_hooks = await asyncio.to_thread(_joined, specs[0].hooks, specs[1].hooks)
     return await hooks_mod.permission_pre_tool_block(
         None,
         spec_hooks,

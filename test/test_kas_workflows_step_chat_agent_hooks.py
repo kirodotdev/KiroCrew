@@ -3,10 +3,10 @@
 The chat's own turn fires its agent file's PreToolUse hooks on every call. A
 workflow step whose plan names another agent fires that agent's hooks and the
 chat agent's too, in one fire, and either block refuses, as the gate and the held
-rules already judge the call as both agents. The Hooks page's hooks and the user's
-``~/.kiro/hooks`` files still fire once. The chat's agent is the one its Kiro Agent
-session runs (``kas_projected_agent``), or the chat's own agent when the session
-names none.
+rules already judge the call as both agents. The Hooks page's hooks, the user's
+``~/.kiro/hooks`` files and a hook both agent files name fire once. The chat's
+agent is the one its Kiro Agent session runs (``kas_projected_agent``), or the
+chat's own agent when the session names none.
 """
 
 from __future__ import annotations
@@ -96,13 +96,8 @@ async def test_a_step_run_as_another_agent_meets_the_chat_agents_hook(
     assert "notes/ is read-only" in reason
 
 
-@pytest.mark.asyncio
-async def test_either_agents_hook_refuses_and_the_shared_hooks_fire_once(
-    layout, monkeypatch  # noqa: F811
-):
-    # Given: a user hook file that lets every call through, the chat agent crew-dev
-    # with a hook that lets it through too, and the step's agent proj with the guard
-    home, agents, folder = layout
+def _user_hook_file(home) -> None:
+    """A ``~/.kiro/hooks`` file with one PreToolUse hook, :data:`_NOTE`, on every tool."""
     document = {
         "name": "note",
         "trigger": "PreToolUse",
@@ -112,20 +107,66 @@ async def test_either_agents_hook_refuses_and_the_shared_hooks_fire_once(
     (home / ".kiro" / "hooks" / "note.json").write_text(
         json.dumps({"version": "v1", "hooks": [document]}), encoding="utf-8"
     )
-    hooks = {"preToolUse": [{"matcher": "*", "command": _NOTE}]}
-    (agents / "crew-dev.json").write_text(
-        json.dumps({"name": "crew-dev", "prompt": "p", "hooks": hooks}), encoding="utf-8"
+
+
+def _agent_file(agents_dir, name: str, *commands: str) -> None:
+    """Agent *name*'s file in *agents_dir*, with one PreToolUse hook per command."""
+    hooks = {"preToolUse": [{"matcher": "*", "command": command} for command in commands]}
+    (agents_dir / f"{name}.json").write_text(
+        json.dumps({"name": name, "prompt": "p", "hooks": hooks}), encoding="utf-8"
     )
-    _spec(agents, "proj")
+
+
+@pytest.mark.asyncio
+async def test_either_agents_hook_refuses_and_every_hook_fires_once(
+    layout, monkeypatch, tmp_path  # noqa: F811
+):
+    from kiro_crew import hooks as hooks_mod
+
+    # Given: a saved Hooks-page hook and a user hook file that let every call through,
+    # the chat agent crew-dev with a hook of its own and one proj names too, and the
+    # step's agent proj with that shared hook and the guard
+    home, agents, folder = layout
+    page = hooks_mod.ScriptHookStore(tmp_path / "saved-hooks")
+    page.create({"name": "page", "event": hooks_mod.HOOK_EVENT_PRE_TOOL_USE, "command": "page"})
+    monkeypatch.setattr(hooks_mod, "persisted_hook_store", lambda: page)
+    _user_hook_file(home)
+    _agent_file(agents, "crew-dev", "crew-dev-lint", "shared-lint")
+    _agent_file(agents, "proj", "shared-lint", _GUARD)
     ran = _guard(monkeypatch)
     # When: a Trust step run as proj in crew-dev's chat asks for the edit
     sent, reason = await _ask_edit(folder, "proj", chat_agent="crew-dev")
-    # Then: each hook ran once, the user's file, crew-dev's and proj's, and proj's refused it
+    # Then: every hook ran once, the shared one included, and proj's guard refused the edit
     assert Counter(command for command, _session in ran) == Counter(
-        {_NOTE: 2, _GUARD: 1}
-    ), "the user's hook and crew-dev's hook once each, proj's guard once"
+        {"page": 1, _NOTE: 1, "crew-dev-lint": 1, "shared-lint": 1, _GUARD: 1}
+    )
     assert sent == ["no"]
     assert "notes/ is read-only" in reason
+
+
+@pytest.mark.parametrize("step_agent", ["kiro-agent-own", "reserved-id"])
+@pytest.mark.asyncio
+async def test_the_users_hook_file_fires_once_on_a_step_run_as_another_agent(
+    layout, monkeypatch, step_agent  # noqa: F811
+):
+    from kiro_crew.agent_files import kas_wire_agent_id
+
+    # Given: a user hook file that lets every call through, and a chat agent whose
+    # file has the guard: crew-dev, or a Bot with Kiro Agent's reserved id default
+    home, agents, folder = layout
+    _user_hook_file(home)
+    if step_agent == "kiro-agent-own":
+        _spec(agents, "crew-dev")
+        step, names = "wf-coder", {"chat_agent": "crew-dev"}
+    else:
+        _spec(agents, "default")
+        step, names = kas_wire_agent_id("default"), {"session_agent": "default"}
+    ran = _guard(monkeypatch)
+    # When: a Trust step run as wf-coder, or as the chat's agent by its wire id, asks for the edit
+    sent, _reason = await _ask_edit(folder, step, **names)
+    # Then: the user's hook ran once beside the chat agent's guard, which refused the edit
+    assert Counter(command for command, _session in ran) == Counter({_NOTE: 1, _GUARD: 1})
+    assert sent == ["no"]
 
 
 @pytest.mark.asyncio
