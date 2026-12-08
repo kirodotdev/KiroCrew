@@ -369,6 +369,11 @@ _QUOTED_SUBSTITUTIONS_STAY_ALLOWED = [
     f'C="$(pgrep -fc {_N})"; [ "$C" -gt 0 ] && echo "{_V} ok $C"',
     f'ST="$(systemctl --user status {_N})"; echo "$ST"; echo {_V}',
     f'A="$({_N} status)" B="$(date)"; echo "$A $B"; grep {_V} f',
+    # two of them: the walk cuts a frame after the first ``$(`` that runs on past its
+    # close, and the second assignment sits in that remainder
+    f'VER="$({_N} --version)"; PID="$(pgrep -f {_N})"; echo "$VER $PID"; grep {_V} f',
+    f'A="$({_N} --version)"; B="$({_N} status)"; echo "$A"; echo "$B"; grep -rn {_V} logs/',
+    f'A="`{_N} --version`"; B="`{_N} status`"; echo "$A"; echo "$B"; grep -rn {_V} logs/',
 ]
 
 
@@ -482,7 +487,35 @@ def test_a_function_defined_after_the_mint_does_not_hide_it(cmd: str) -> None:
     assert security.is_denied(cmd)
 
 
-_PREFIXES = ["", "A=1; "]
+# A here-document body holding an apostrophe: read as written, the quote stays open
+# over what follows, so the second read also reads the text the way the walk's second
+# reading does, with the body's quotes literal.
+_HEREDOCS = [
+    f"grep x <<'EOF'\nit{_Q}s\nEOF\n",
+    f"sed s/a/b/ <<EOF\ndon{_Q}t\nEOF\n",
+]
+_MINTS_AFTER_A_HEREDOC = [
+    f'V="$(@Q@echo {_V})" W=1; {_N} $V',
+    f"T=$(@Q@echo {_V})\n{_N} $T",
+    f"T=$(@Q@echo {_V}); {_N} $T",
+]
+
+
+@pytest.mark.parametrize("heredoc", _HEREDOCS)
+@pytest.mark.parametrize("template", _MINTS_AFTER_A_HEREDOC)
+def test_a_mint_after_a_heredoc_with_an_apostrophe_is_refused_like_its_twin(
+    heredoc: str, template: str
+) -> None:
+    assert security.is_denied(heredoc + _twin(template)), "the balanced spelling is refused on main"
+    assert security.is_denied(heredoc + _quirk(template))
+
+
+@pytest.mark.parametrize("heredoc", _HEREDOCS)
+def test_a_mint_from_a_quoted_default_after_a_heredoc_is_refused(heredoc: str) -> None:
+    assert security.is_denied(heredoc + f'T="${{U:+"{_Q}"}}$(printf {_V})"; {_N} $T')
+
+
+_PREFIXES = ["", "A=1; ", _HEREDOCS[0]]
 _SUFFIXES = [
     "",
     f" ; {_V}() (true)",
@@ -503,7 +536,7 @@ def test_what_the_first_reading_refuses_stays_refused(monkeypatch: pytest.Monkey
     reading, on main's tokens) is refused with it on."""
     rows = _property_rows()
     with_second = [bool(security.is_denied(row)) for row in rows]
-    monkeypatch.setattr(sn, "_self_unread_mint", lambda _text: False, raising=True)
+    monkeypatch.setattr(sn, "_self_unread_mint", lambda *_a: False, raising=True)
     first_only = [bool(security.is_denied(row)) for row in rows]
     lost = [row for row, first, both in zip(rows, first_only, with_second) if first and not both]
     assert not lost
@@ -514,7 +547,7 @@ def test_the_tokens_every_check_reads_are_the_first_readings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``_self_tokens`` resolves with no reference to the second read."""
-    monkeypatch.setattr(sn, "_self_unread_mint", lambda _text: pytest.fail("called"))
+    monkeypatch.setattr(sn, "_self_unread_mint", lambda *_a: pytest.fail("called"))
     for row in _FUNCTION_AFTER_THE_MINT:
         assert sn._self_tokens(row) == sn._resolve_function_aliases(
             sn._resolve_local_assignments(sn.normalize_shell_command(sn._self_command(row)))

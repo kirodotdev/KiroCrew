@@ -606,10 +606,9 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
                 if depth <= 0 and _ends_argv(later):
                     break
                 depth = max(depth, 0)
-    # A second read, on its own copy of each frame's text: a variable bound from a
-    # substitution whose words as written do not confirm the name the tokens read is
-    # referenced later. The readings above are untouched by it; either one refuses.
-    return any(_shell_normalizer._self_unread_mint(source) for source, _ in _self_frames(view))
+    # A second read, on its own copy of each frame's text; the readings above are
+    # untouched by it, and either one refuses (``_self_unread_mint``).
+    return _shell_normalizer._unread_mint_in(view, [s for s, _ in _self_frames(view)])
 
 
 def _static_substitution_output(body: str) -> str:

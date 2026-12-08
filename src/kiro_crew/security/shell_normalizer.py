@@ -1236,16 +1236,55 @@ def _read_local_assignments(
     return out, unread_used
 
 
-def _self_unread_mint(text_lower: str) -> bool:
+def _self_unread_mint(text_lower: str, opener: str = "") -> bool:
     """Whether *text_lower* uses a variable bound from a substitution whose words as
     written do not confirm the protected name the tokens read in it, with a verb word
     after it. A separate read on its own copy of the tokens, so the tokens every other
-    check reads are exactly :func:`_self_tokens`'s."""
+    check reads are exactly :func:`_self_tokens`'s.
+
+    *opener* is the substitution opener the payload walk cut this text after, if any.
+    The walk hands on the whole remainder when it cannot prove a body's close (a
+    ``$(`` inside a double-quoted value), so the text is read only up to the close the
+    span reader proves in the fresh quoting context bash gives a body. What follows
+    that close belongs to the enclosing frame, which is read as well.
+
+    A text holding ``<<`` is read twice, as the walk reads it: as written, and under
+    ``_HEREDOC_RESET``, where a quote in a here-document body does not stay open.
+    """
     try:
-        command = _self_command(text_lower)
-        return _read_local_assignments(normalize_shell_command(command), command)[1]
+        if opener:
+            end, proven = (
+                _matching_close_backtick(text_lower, 0)
+                if opener == "`"
+                else _matching_close_paren(text_lower, 0, (0, False))
+            )
+            if proven:
+                text_lower = text_lower[: end - 1]
+        readings = [_self_command(text_lower)]
+        if "<<" in text_lower:
+            marker = _HEREDOC_RESET.set(True)
+            try:
+                readings.append(_self_command(text_lower))
+            finally:
+                _HEREDOC_RESET.reset(marker)
+        return any(
+            _read_local_assignments(normalize_shell_command(command), command)[1]
+            for command in dict.fromkeys(readings)
+        )
     except Exception:
         return False
+
+
+def _unread_mint_in(view: str, sources: "list[str]") -> bool:
+    """:func:`_self_unread_mint` over each distinct frame text of *view*, naming the
+    substitution opener a frame's text follows in *view*, if it follows one."""
+    for source in dict.fromkeys(sources):
+        opener = ""
+        if source != view:
+            opener = next((o for o in ("$(", "`", "<(", ">(") if o + source in view), "")
+        if _self_unread_mint(source, opener):
+            return True
+    return False
 
 
 def _nested_shell_payloads(
