@@ -1202,6 +1202,42 @@ describe('the one new-picture path: a dropped picture, or one of another build, 
     expect((await screen.findByTestId('memory-graph-hover')).textContent).toContain('bb text')
   })
 
+  it('topic names on a stored copy placed before its first check show once the check answers, with no move, and the keyboard reaches them', async () => {
+    const original = globalThis.indexedDB
+    const idb = fakeIndexedDb()
+    ;(globalThis as { indexedDB?: unknown }).indexedDB = idb.factory
+    __resetPictureStoreForTests()
+    onTestFinished(() => { (globalThis as { indexedDB?: unknown }).indexedDB = original; __resetPictureStoreForTests() })
+    // Dense enough that the view names its topic, not its memories.
+    const many = Array.from({ length: 400 }, (_, i) => ({ ...node(`m${(i + 1).toString(16).padStart(16, '0')}`, 'fact', -50 + (i % 20) * 5, -50 + Math.floor(i / 20) * 5), label: '' }))
+    const dense = { ...overview(400), revision: 'R1', gone_at: 'G1' }
+    check = () => Promise.resolve({ ...dense, gone: [] })
+    vi.mocked(api.memoryGraphOverview).mockImplementation(((_s: string, o?: { goneSince?: string }) => (o?.goneSince ? check() : Promise.resolve(dense))) as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'L1', nodes: many, cursor: null } as never)
+    const first = render(<QueryClientProvider client={graphClient()}><MemoryGraphTab store="member-a" /></QueryClientProvider>)
+    await drawn(many.length)
+    await waitFor(() => expect(idb.data.size).toBeGreaterThan(1))
+    first.unmount()
+    dropKeptTiles()
+    cosmos.instances.length = 0
+    let answer: (v: unknown) => void = () => {}
+    check = () => new Promise(r => { answer = r })
+    // Nothing the reload reads answers: what is drawn is the kept copy.
+    vi.mocked(api.memoryGraphNodes).mockImplementation((() => new Promise(() => {})) as never)
+    renderTab()
+    const g = await drawn(many.length)
+    const topicName = () => screen.queryAllByText(/^topic/).length
+    // Placed while the copy is unchecked: every mark is filtered out, so no name shows.
+    await act(async () => { g.drew() })
+    expect(topicName()).toBe(0)
+    await act(async () => { answer({ ...dense, gone: [] }) })
+    // The check answered: the names are placed again with no camera move.
+    await waitFor(() => expect(topicName()).toBeGreaterThan(0), LAZY_INIT)
+    // And the keyboard reaches the topic name, which is announced.
+    fireEvent.keyDown(screen.getByTestId('memory-graph-canvas'), { key: 'ArrowRight' })
+    await waitFor(() => expect([...document.querySelectorAll('[aria-live="polite"]')].some(e => /^topic/.test(e.textContent ?? ''))).toBe(true), LAZY_INIT)
+  })
+
   it('while a dropped picture is read again, the controls stay in place and off, and only the canvas is cleared', async () => {
     renderTab()
     await drawn()

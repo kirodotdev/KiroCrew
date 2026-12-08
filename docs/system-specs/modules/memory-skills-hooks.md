@@ -2772,7 +2772,10 @@ too, does the load error show, with Retry, and no further read starts until
 Retry. An answer for a picture since replaced checks the new one at once, and
 every picture a read swaps in is checked at once (`checks`). A picture from the
 browser's store is drawn only until its first check answers: it takes no
-hover, tap or key input (`answering`).
+hover, tap or key input and names nothing on the canvas (`answering`). When the
+check answers, what was held back is placed again at once, with no camera move:
+the names on the canvas (and with them the keyboard's topic targets), a hover
+the pointer is still on, and the focused mark's line for a screen reader.
 
 One writer sets what is drawn (`useGraphPicture`'s `commit`), and one drops it
 (`invalidate`). Every writer that waits on the network (a read, the stored copy,

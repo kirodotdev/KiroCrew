@@ -1472,7 +1472,7 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     return topic ? `${label} · ${topic}` : label
     // `tick` re-reads after the shown set changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusId, tick, languageGeneration, focusNamed])
+  }, [focusId, tick, languageGeneration, focusNamed, pic.answering])
 
   // ---- render ------------------------------------------------------------------
 
@@ -1489,7 +1489,14 @@ function MemoryGraphTab({ store = '' }: { store?: string }) {
     const held = pic.picture.ids
     dropOpened(o => !held.includes(o.id))
   }, [dropOpened, pic.picture])
-  useEffect(() => { if (pic.answering) { const held = heldHoverRef.current; heldHoverRef.current = null; held?.() } }, [pic.answering])
+  // The picture's first check answered: what was filtered out while it was pending
+  // (every mark, through liveMark) is placed again: the names on the canvas (and so
+  // the keyboard's topic targets), the held hover, and the focus line (its memo below).
+  useEffect(() => {
+    if (!pic.answering) return
+    if (cosmosRef.current) liveFns.current.placeOverlay()
+    const held = heldHoverRef.current; heldHoverRef.current = null; held?.()
+  }, [pic.answering])
   useGoneCheck(pic.picture !== null, store, pic.checks, () => picRef.current.checkGone(), ids => { if (ids.length) { cacheRef.current.forgetAll(ids); if (cosmosRef.current) liveFns.current.refreshShown('tiles') } dropOpened(o => ids.includes(o.id)) })
   /** The opened memory as the drawn picture names it: its id under the build it was
    *  opened at (`at`); after a rebuild named every memory anew, the row with its record
