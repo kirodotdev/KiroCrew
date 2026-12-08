@@ -40,6 +40,9 @@ from kiro_crew.testing.wait import (
 
 _MANAGER_SRC = Path(sa.__file__).parent / "subagent_manager"
 
+# Every test here builds a manager, which opens the durable task queue.
+pytestmark = pytest.mark.usefixtures("close_subagent_managers")
+
 
 def _manager() -> SubagentManager:
     sessions = MagicMock()
