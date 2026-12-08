@@ -707,6 +707,11 @@ class TestSnapshotRestore:
 class TestMaybeReexec:
     """The core exec logic. os.execve is always monkeypatched (never actually exec)."""
 
+    @pytest.fixture(autouse=True)
+    def _posix_exec_path(self, _floor_monkeypatch):
+        """Every test here takes the execve branch unless it pins Windows itself."""
+        _floor_monkeypatch.setattr(live_target_module.platform_compat, "IS_WINDOWS", False)
+
     def test_returns_without_exec_when_marker_set(self, tmp_path, monkeypatch):
         """EXEC_MARKER in env terminates the chain unconditionally."""
         checkout = _make_valid_checkout(tmp_path)
@@ -907,6 +912,51 @@ class TestMaybeReexec:
         monkeypatch.setattr(os, "execve", raise_oserror)
         maybe_reexec(["gateway"], log=MagicMock())
         assert Path(os.getcwd()).resolve() == start.resolve()
+
+    def test_windows_runs_the_target_as_a_child_and_exits_with_its_status(
+        self, tmp_path, monkeypatch
+    ):
+        """Windows has no exec: the caller stays alive until the target ends and
+        exits with the target's status, and ``os.execve`` is never called."""
+        checkout = _make_valid_checkout(tmp_path)
+        write_target(checkout)
+        kcbin = target_bin(checkout.resolve())
+        monkeypatch.setattr(sys, "argv", ["/other/bin/kirocrew", "gateway"])
+        monkeypatch.delenv(EXEC_MARKER, raising=False)
+        monkeypatch.setattr(live_target_module.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(os, "chdir", MagicMock())
+        mock_execve = MagicMock()
+        monkeypatch.setattr(os, "execve", mock_execve)
+        child = MagicMock()
+        child.wait.side_effect = [KeyboardInterrupt, 3]
+        popen = MagicMock(return_value=child)
+        monkeypatch.setattr(live_target_module.subprocess, "Popen", popen)
+        with pytest.raises(SystemExit) as exited:
+            maybe_reexec(["gateway", "--port", "5476"])
+        assert exited.value.code == 3
+        mock_execve.assert_not_called()
+        assert popen.call_args[0][0] == [str(kcbin), "gateway", "--port", "5476"]
+        assert popen.call_args[1]["env"][EXEC_MARKER] == "1"
+        assert child.wait.call_count == 2  # a Ctrl+C keeps waiting
+
+    def test_windows_target_that_cannot_start_takes_the_fail_safe(self, tmp_path, monkeypatch):
+        """A target that cannot start takes the same fail-safe as a failed exec."""
+        checkout = _make_valid_checkout(tmp_path)
+        write_target(checkout)
+        start = tmp_path / "start"
+        start.mkdir()
+        monkeypatch.chdir(start)
+        monkeypatch.setattr(sys, "argv", ["/other/bin/kirocrew", "gateway"])
+        monkeypatch.delenv(EXEC_MARKER, raising=False)
+        monkeypatch.setattr(live_target_module.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(
+            live_target_module.subprocess, "Popen", MagicMock(side_effect=OSError("no start"))
+        )
+        log = MagicMock()
+        assert maybe_reexec(["gateway"], log=log) is False
+        assert Path(os.getcwd()).resolve() == start.resolve()
+        messages = [c[0][0] % c[0][1:] for c in log.warning.call_args_list]
+        assert any("could not execute the live target" in m for m in messages), messages
 
     def test_chdir_failure_warned_but_exec_still_happens(self, tmp_path, monkeypatch):
         """A cwd we cannot enter is warned, not fatal — the exec still fires."""

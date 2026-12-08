@@ -2099,7 +2099,11 @@ under a read-only parent or a read-only mount never reaches a traceback.
 
 `maybe_reexec` reads the live-target pointer (`config_dir() / "live_target.json"`)
 and, when it names a different checkout, `os.execve`s into that checkout's own
-`kirocrew` binary. This runs before anything but the preflight's probe file (removed
+`kirocrew` binary. Windows has no exec (CPython's `os.execve` there spawns the
+target and ends the caller with status 0), so on Windows it runs the target as a
+child with the same argv and env, waits through Ctrl+C, and exits with the
+child's status; the pid a restart records is then the wrapper's, not that of the
+process that binds the port. This runs before anything but the preflight's probe file (removed
 before it returns) is written to `$KIROCREW_HOME`,
 before the gateway lock is acquired, and before any socket is bound — so exec'ing
 away leaves nothing half-done. It is **fail-safe**: an absent, unreadable,

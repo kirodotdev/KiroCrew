@@ -1386,6 +1386,13 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # verb that already passed require_pod_safe_verb, run from the user's own
         # terminal, not from an agent turn.
         "pod/runtime_boot.py::_run_in_pod_as_child",
+        # The live-target hand-over on Windows. POSIX execve()s into the pinned
+        # checkout's kirocrew; Windows has no exec, so the gateway runs that same
+        # binary as a child with the same argv and env and exits with its status.
+        # The binary is derived from the keystone-fenced live_target.json pointer
+        # that only a human-driven dashboard action writes, and the argv is the
+        # gateway's own command line. Not agent-influenced.
+        "service/live_target.py::maybe_reexec",
         # Task Scheduler twin of launchctl above: the single chokepoint for
         # `schtasks.exe /<verb> /TN KiroCrewPod-<name> ...`. Argv is a fixed verb
         # set plus a task name built from a validate_name-checked pod name and a

@@ -45,11 +45,13 @@ import errno
 import json
 import os
 import stat
+import subprocess
 import sys
 import uuid
 from pathlib import Path
 
 import kiro_crew
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, replace_with_retry
 from kiro_crew.config import loader
 from kiro_crew.inherited_signal_ignores import kept_across_exec
@@ -445,7 +447,8 @@ def maybe_reexec(argv: list[str], *, log: object = None) -> bool:
     Returns — rather than raising — in every "stay here" case: no pointer, an
     unusable pointer, the pointer naming the image already running, or a
     previous exec having already happened in this chain. Only a successful
-    ``execve`` does not return.
+    ``execve`` does not return; on Windows, which has no exec, the target runs
+    as a child and this process exits with its status.
 
     True only when this process is the image a live-target exec started (the
     marker was set): this runs before logging is configured, so the caller logs
@@ -497,6 +500,7 @@ def maybe_reexec(argv: list[str], *, log: object = None) -> bool:
         # cutover over it would strand the operator on the old build with no way
         # to move; the exec below still runs the right code.
         _warn(log, f"could not chdir to the live target {target}: {exc}")
+    child: subprocess.Popen[bytes] | None = None
     try:
         # The executable is not caller-supplied: it is derived from the
         # keystone-fenced pointer, which only a human-driven dashboard action
@@ -506,11 +510,20 @@ def maybe_reexec(argv: list[str], *, log: object = None) -> bool:
         # on passing an environment through at all, which is inherent to handing a
         # gateway its own env across the exec.
         with kept_across_exec():
-            os.execve(  # nosemgrep: python.lang.security.audit.dangerous-os-exec-tainted-env-args.dangerous-os-exec-tainted-env-args
-                str(kcbin),
-                [str(kcbin), *argv],
-                env,
-            )
+            if platform_compat.IS_WINDOWS:
+                # Windows has no exec: CPython's os.execve there spawns the target
+                # and ends this process with status 0, so whoever started the
+                # gateway sees it die while the target runs on. Run the target as
+                # a child and exit with its status instead.
+                child = subprocess.Popen(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
+                    [str(kcbin), *argv], env=env
+                )
+            else:
+                os.execve(  # nosemgrep: python.lang.security.audit.dangerous-os-exec-tainted-env-args.dangerous-os-exec-tainted-env-args
+                    str(kcbin),
+                    [str(kcbin), *argv],
+                    env,
+                )
     except OSError as exc:
         # Fail SAFE: an exec that could not even start leaves this process
         # intact, so continue booting the installed build rather than dying with
@@ -522,7 +535,22 @@ def maybe_reexec(argv: list[str], *, log: object = None) -> bool:
                 os.chdir(start_dir)
             except OSError as back:
                 _warn(log, f"could not return to the start directory {start_dir}: {back}")
+    if child is not None:
+        sys.exit(_wait_for_target(child))
     return False
+
+
+def _wait_for_target(child: subprocess.Popen[bytes]) -> int:
+    """Wait for the live target run as a child and return its exit status.
+
+    A Ctrl+C reaches the child too, so this keeps waiting instead of exiting
+    first and leaving the console to a gateway that is still running.
+    """
+    while True:
+        try:
+            return child.wait()
+        except KeyboardInterrupt:
+            continue
 
 
 def _warn(log: object, message: str) -> None:
