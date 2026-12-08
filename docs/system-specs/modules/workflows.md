@@ -2080,7 +2080,9 @@ under `redaction_switch.always_scan()`, whatever the owner's redaction setting: 
 started from the chat turn streams inside its seam, and a teammate reads the
 transcript. A tool's output is not kept.
 Every attempt the stream carries stays, in order (a `schema=` re-ask, a transient
-retry, a dependency re-run). Memory only, in one table keyed by (run id, call id): a
+retry, a dependency re-run), and the first reply or reasoning chunk after an attempt
+ends (`close()`) opens an entry of its own, so a re-ask's reply never reads as the
+end of the rejected one. Memory only, in one table keyed by (run id, call id): a
 transcript joins at its first entry, so a call still queued for a slot holds no room;
 the table keeps `MAX_STEPS` (100) across all runs, each to its latest
 `MAX_CHARS` (50,000, a sub-agent's `STREAMING_TEXT_MAX_CHARS`; each entry counts one
