@@ -10,7 +10,10 @@ from kiro_crew.kas_workflows.router import reconnect_from_turn as reconnect_kas_
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import KiroCrewConfig, kas_workflows_enabled, logger
-    from kiro_crew.dashboard.chat_turn.kas_step_mode import _kas_step_mode_reader
+    from kiro_crew.dashboard.chat_turn.kas_step_mode import (
+        _kas_step_identity_reader,
+        _kas_step_mode_reader,
+    )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
 
 
@@ -36,12 +39,14 @@ async def _turn_kas_workflows(
     slot = turn.slot
     state = turn.state
     # Tells the router which chat this KAS session is and how to read the
-    # chat's approval mode, so the steps of a run the model starts follow it.
+    # chat's approval mode, agent and app, so the steps of a run the model starts
+    # follow them.
     try:
         get_kas_workflow_router().note_chat_session(
             slot.key,
             client,
             _kas_step_mode_reader(state, slot),
+            identity=_kas_step_identity_reader(slot),
         )
     except Exception:  # noqa: BLE001 -- never costs the turn
         logger.debug("KAS workflow chat not noted", exc_info=True)

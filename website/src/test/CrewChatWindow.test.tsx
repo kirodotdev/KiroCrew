@@ -574,7 +574,7 @@ describe('CrewChatWindow', () => {
     renderWindow()
     await screen.findByRole('button', { name: 'Approve' })
     fireEvent.click(screen.getByRole('button', { name: 'Stop generation' }))
-    await waitFor(() => expect(posted()).toContainEqual(['api/chat/slots/k1/stop', undefined]))
+    await waitFor(() => expect(posted()).toContainEqual(['api/chat/slots/k1/stop', {}]))
   })
 
   // The header must never leak the internal slot key. An untitled session shows
@@ -1064,7 +1064,7 @@ describe('CrewChatWindow', () => {
     const es = FakeEventSource.all[0]
     act(() => es.emit('slots', [{ ...slotRow, running: true }]))
     fireEvent.click(await screen.findByRole('button', { name: 'Stop generation' }))
-    await waitFor(() => expect(posted()).toContainEqual(['api/chat/slots/k1/stop', undefined]))
+    await waitFor(() => expect(posted()).toContainEqual(['api/chat/slots/k1/stop', {}]))
   })
 
   it('keeps text typed while a send is still in flight', async () => {
@@ -1499,6 +1499,8 @@ describe('CrewChatWindow', () => {
     const reply = await screen.findByTestId('crew-window-assistant', {}, PEER_ROW_WAIT)
     fireEvent.pointerDown(within(reply).getByRole('button', { name: /more actions/i }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
     fireEvent.click(await screen.findByRole('menuitem', { name: /quote/i }))
+    // Quote is staged once the menu has closed (useMenuOpensDialog).
+    await screen.findByTestId('quote-card-composer')
     const box = screen.getByRole('textbox', { name: 'Message the agent on devbox…' })
     fireEvent.change(box, { target: { value: 'why?' } })
     fireEvent.keyDown(box, { key: 'Enter' })
@@ -1508,11 +1510,28 @@ describe('CrewChatWindow', () => {
     expect(body.meta?.quote?.text).toBe('hello')
   })
 
+  it('puts the caret in the window\'s own composer after Quote, not the page composer behind it', async () => {
+    const pageComposer = document.createElement('textarea')
+    pageComposer.setAttribute('data-composer-input', '')
+    document.body.prepend(pageComposer)
+    onTestFinished(() => pageComposer.remove())
+    renderWindow()
+    const reply = await screen.findByTestId('crew-window-assistant', {}, PEER_ROW_WAIT)
+    fireEvent.pointerDown(within(reply).getByRole('button', { name: /more actions/i }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /quote/i }))
+    // Quote is staged once the menu has closed (useMenuOpensDialog).
+    await screen.findByTestId('quote-card-composer')
+    const box = screen.getByRole('textbox', { name: 'Message the agent on devbox…' })
+    await waitFor(() => expect(document.activeElement).toBe(box))
+  })
+
   it('keeps a refused quoted send quote in the draft when the window closed meanwhile', async () => {
     const view = renderWindow()
     const reply = await screen.findByTestId('crew-window-assistant', {}, PEER_ROW_WAIT)
     fireEvent.pointerDown(within(reply).getByRole('button', { name: /more actions/i }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
     fireEvent.click(await screen.findByRole('menuitem', { name: /quote/i }))
+    // Quote is staged once the menu has closed (useMenuOpensDialog).
+    await screen.findByTestId('quote-card-composer')
     let refuse: (e: Error) => void = () => {}
     mocks.crewPeerPost.mockReturnValueOnce(new Promise((_r, rej) => { refuse = rej }))
     const box = screen.getByRole('textbox', { name: 'Message the agent on devbox…' })
@@ -1531,6 +1550,8 @@ describe('CrewChatWindow', () => {
     const reply = await screen.findByTestId('crew-window-assistant', {}, PEER_ROW_WAIT)
     fireEvent.pointerDown(within(reply).getByRole('button', { name: /more actions/i }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
     fireEvent.click(await screen.findByRole('menuitem', { name: /quote/i }))
+    // Quote is staged once the menu has closed (useMenuOpensDialog).
+    await screen.findByTestId('quote-card-composer')
     const box = screen.getByRole('textbox', { name: 'Message the agent on devbox…' })
     mocks.crewPeerPost.mockRejectedValueOnce(new Error('peer refused'))
     fireEvent.change(box, { target: { value: 'why?' } })

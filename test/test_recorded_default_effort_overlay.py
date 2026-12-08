@@ -341,7 +341,7 @@ class TestTheSpawnClear:
             await _eager_spawn(state, slot, debounce=0)
 
         assert state.sessions.get_or_create.await_args.kwargs["clear_effort_overlay"] is True
-        state.sessions.remove.assert_awaited_once_with("dashboard:test")
+        state.sessions.remove.assert_awaited_once_with("dashboard:test", forget_unused_start=True)
         assert slot._effort_overlay_clear is True
 
     @pytest.mark.asyncio

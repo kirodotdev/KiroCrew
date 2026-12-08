@@ -701,38 +701,15 @@ def _only_held_tools_settings(raw: Any) -> bool:
 def parent_refuses_helper(parent: dict[str, Any]) -> bool:
     """Whether the session agent's projected entry already denies starting the helper.
 
-    A ``deny`` whose capability KAS expands to ``subagent``
-    (``kas_permissions.META_CAPABILITY_EXPANSION``: ``subagent``, ``builtin``,
-    ``all``) and whose ``match`` covers ``kirocrew-helper`` while its ``exclude``
-    does not, both read as KAS compiles them (``kas_skill_scope._rule_matches`` and
-    ``_cedar_like``: ``*`` is any run, every other character is itself, an absent or
-    empty ``match`` is every name). Mounted, such a chat would keep that deny and
-    lose ``spawn_sub_agents`` too, with no in-turn sub-agent tool left, so it stays
-    on Kiro Crew's own sub-agents instead. Read before the mount, so Kiro Crew's own
-    deny on its agents (``kas_subagent_targets.deny_own_agents``) is not among them.
+    Mounted, a chat whose entry does (``kas_subagent_rules.refuses_agent``) would keep that deny
+    and lose ``spawn_sub_agents`` too, with no in-turn sub-agent tool left, so it
+    stays on Kiro Crew's own sub-agents instead. Read before the mount, so Kiro
+    Crew's own deny on its agents (``kas_subagent_targets.deny_own_agents``) is not
+    among them.
     """
-    from kiro_crew.acp.kas_permissions import META_CAPABILITY_EXPANSION
-    from kiro_crew.acp.kas_skill_scope import _cedar_like, _rule_matches
+    from kiro_crew.acp.kas_subagent_rules import refuses_agent
 
-    held = parent.get("permissions")
-    rules = held.get("rules") if isinstance(held, dict) else None
-    for rule in rules if isinstance(rules, list) else ():
-        if not isinstance(rule, dict) or rule.get("effect") != "deny":
-            continue
-        capability = rule.get("capability")
-        if not isinstance(capability, str):
-            continue
-        if "subagent" not in META_CAPABILITY_EXPANSION.get(capability, (capability,)):
-            continue
-        match = rule.get("match")
-        listed = [p for p in match if isinstance(p, str)] if isinstance(match, list) else []
-        exclude = rule.get("exclude")
-        spared = [p for p in exclude if isinstance(p, str)] if isinstance(exclude, list) else []
-        if any(_rule_matches(KAS_HELPER_AGENT, p) for p in listed or ["*"]) and not any(
-            _cedar_like(KAS_HELPER_AGENT, p) for p in spared
-        ):
-            return True
-    return False
+    return refuses_agent(parent, KAS_HELPER_AGENT)
 
 
 def with_engine_subagents(

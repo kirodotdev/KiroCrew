@@ -326,6 +326,7 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     "queue_pop": ("function", False, False, "(self, index: 'int' = 0) -> 'dict[str, Any]'"),
     "queue_promote_by_id": ("function", False, False, "(self, queue_id: 'str') -> 'bool'"),
     "queue_remove_by_id": ("function", False, False, "(self, queue_id: 'str') -> 'str | None'"),
+    "queue_restore": ("function", False, False, "(self, items: 'list[dict[str, Any]]') -> 'int'"),
     "reasoning_effort": ("property", False, False, "(self) -> 'str'"),
     "record_model_withheld": (
         "function",
@@ -772,6 +773,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "trigger_skills": ("value", "None"),
     "context_withheld": ("value", "frozenset()"),
     "app_agent_owner": ("value", "''"),
+    "session_title_notice": ("value", "None"),
     "channel_origin": ("value", "False"),
     "color_hex": ("value", "None"),
     "color_index": ("value", "None"),

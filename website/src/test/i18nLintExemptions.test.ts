@@ -149,7 +149,6 @@ describe('paths, routes and URLs are exempt', () => {
   // untranslated user copy before the two prefix patterns were repaired.
   const machine = [
     "'/api/chat/*'", // permission-scope wildcard (PR #1276)
-    "'/api/apps/ops-mission-control/*'",
     "'/api/file_read'", // underscore
     "'/api/chat?slot=1'", // query string
     "'/api/v1/Sessions'", // capital

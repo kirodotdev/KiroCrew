@@ -74,6 +74,7 @@ from kiro_crew.work_vocab import (
     WORK_MAX_PEER_SLOT_CHARS,
     WORK_REASON_STATUSES,
     coerce_retired_bindings,
+    verdict_after_report,
 )
 
 #: The root directory of the remote state records; one of the store's reserved dirs.
@@ -672,6 +673,7 @@ def apply_remote_report(
             )
         item.status = checked_status
         item.reason = checked_reason
+        item.verdict = verdict_after_report(checked_status, item.verdict)
         # A peer report carries no discussion, and a report replaces it, as the fold
         # replaces it on every report entry.
         item.discussion = None

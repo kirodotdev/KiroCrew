@@ -159,6 +159,7 @@ from kiro_crew.dashboard.chat_turn.agent_started import (  # noqa: F401
     _send_owed_agent_cancel,
     is_agent_started_row,
 )
+from kiro_crew.dashboard.chat_turn.app_agent_binding import app_agent_binding_applies  # noqa: F401
 from kiro_crew.dashboard.chat_turn.app_agent_binding import (
     _on_app_agent_not_loaded,
     _recover_app_agent_binding,
@@ -172,7 +173,11 @@ from kiro_crew.dashboard.chat_turn.crew_log_attribution import (
 )
 from kiro_crew.dashboard.chat_turn.decisions_hooks import _JEV_ROUTE_AUTO_MODELS
 from kiro_crew.dashboard.chat_turn.deny_chokepoints import _steer_policy_notice
-from kiro_crew.dashboard.chat_turn.eager_spawn import (
+from kiro_crew.dashboard.chat_turn.eager_spawn import (  # noqa: F401
+    _keep_claimed_session,
+    _runs_on_a_session_environment,
+    _slot_claim,
+    _slot_session_start,
     schedule_eager_spawn,
     stop_eager_spawns,
 )
@@ -186,7 +191,10 @@ from kiro_crew.dashboard.chat_turn.file_change_shapes import (  # noqa: F401
     _snapshot_tool_writes,
 )
 from kiro_crew.dashboard.chat_turn.file_changes import _MAX_RECONSTRUCT_BYTES  # noqa: F401
-from kiro_crew.dashboard.chat_turn.kas_step_mode import _kas_step_mode_reader  # noqa: F401
+from kiro_crew.dashboard.chat_turn.kas_step_mode import (  # noqa: F401
+    _kas_step_identity_reader,
+    _kas_step_mode_reader,
+)
 from kiro_crew.dashboard.chat_turn.mcp_session import (  # noqa: F401
     _on_mcp_oauth_request,
     _on_mcp_server_init_failure,
@@ -384,8 +392,10 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     chat_done_payload,
     effective_session_key,
     expire_slack_options,
+    mark_signout_retained,
     mirror_is_paused,
     run_to_completion,
+    signout_hold_active,
     teardown_hold_active,
     variant_from_row,
 )
@@ -943,6 +953,9 @@ async def _run_chat(
     _synthetic_payload: bool = False,
     # Text the person did not write: it goes out as injected context (_segment_user_span).
     _text_injected: bool = False,
+    # The words typed beside an @mention whose prompt body is context: the only
+    # text of the turn that goes out as the person's (``_ChatTurn._mention_typed_words``).
+    _typed_beside_mention: str | None = None,
     # The recovery replays this dispatch IS: the families whose recorded queue id
     # the drained entry carries (``RecoveryReplays.claim``). Identity travels as a
     # parameter because the message TEXT cannot carry it -- the drain redacts
@@ -1090,6 +1103,8 @@ async def _run_chat(
     _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None" = None,
     monitor_completion: MonitorCompletionHook | None = None,
     _current_message: dict | None = None,
+    # The queue entries this turn was drained from, put back on a sign-in failure.
+    _queued_entries: "tuple[dict, ...]" = (),
 ) -> None:
     """Stream LLM response into *slot*.  Survives browser disconnect."""
     turn = _ChatTurn(
@@ -1102,6 +1117,7 @@ async def _run_chat(
         _attachment_meta=_attachment_meta,
         _synthetic_payload=_synthetic_payload,
         _text_injected=_text_injected,
+        _typed_beside_mention=_typed_beside_mention,
         _replay=_replay,
         _synthetic_recovery_turn=_synthetic_recovery_turn,
         _replays_completion=_replays_completion,
@@ -1135,6 +1151,8 @@ async def _run_chat(
         monitor_completion=monitor_completion,
         _current_message=_current_message,
         _agent_started=_agent_started,
+        _queued_entries=_queued_entries,
+        _message_is_typed=_message_is_typed,
     )
     # Bench timing (KIROCREW_TURN_TIMING): top-level user prompts only, the
     # same population as the TTFT histogram.

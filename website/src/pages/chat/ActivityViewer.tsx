@@ -871,8 +871,10 @@ function SessionArtifactsTab({ slot, onArtifactOpen }: { slot: string; onArtifac
   // same panel. It is optional because this tab also renders outside a chat (no
   // panel to open into), where the standalone detail page stays the target.
   const navigate = useNavigate()
+  // Under the ['artifacts'] prefix, so every frame that re-reads the library below
+  // (`artifact_update`, a refresh, a reconnect) re-reads this chat's list with it.
   const { data: artifactData, isFetching: artifactsFetching, isError: artifactsError } = useQuery<{ artifacts: Artifact[] }>({
-    queryKey: ['session-artifact-records', slot],
+    queryKey: ['artifacts', 'session-records', slot],
     queryFn: () => api.artifacts({ touchedBy: slot }),
     enabled: !!slot,
   })
@@ -895,7 +897,6 @@ function SessionArtifactsTab({ slot, onArtifactOpen }: { slot: string; onArtifac
     s => slotRowByKey(s.dashboard.slots, slot)?.folder_id || '',
   )
   const invalidate = () => {
-    qc.invalidateQueries({ queryKey: ['session-artifact-records', slot] })
     qc.invalidateQueries({ queryKey: ['artifacts'] })
   }
   const pinMut = useMutation({

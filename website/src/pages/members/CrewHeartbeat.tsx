@@ -26,7 +26,7 @@ import SimpleSelect from '../../components/SimpleSelect'
 import ErrorNotice from '../../components/ErrorNotice'
 import { cn } from '../../lib/utils'
 import CrewCheckIns from './CrewCheckIns'
-import { HEARTBEAT_INTERVALS, fmtInterval, memberGoalsKey, useMemberGoals, wakesPerDay } from './CrewGoals'
+import { GoalsReadRetry, HEARTBEAT_INTERVALS, fmtInterval, memberGoalsKey, useMemberGoals, wakesPerDay } from './CrewGoals'
 
 /** The heartbeat's options carry their daily bound, so the picker fits the longest one. */
 const PICKER_STYLE = { width: '19rem', maxWidth: '100%' } as const
@@ -62,7 +62,7 @@ export default function CrewHeartbeatRow({ slug, member, onBusyChange }: { slug:
   }
   // The Schedules tab has no other surface for this record, so a failed read
   // is said here; nothing typed can be lost, so the hand-off is on.
-  if (q.isError) return <ErrorNotice message={t('pages.membersPage.goals_load_failed')} askAgent testId="crew-heartbeat-load-error" />
+  if (q.isError) return <ErrorNotice message={t('pages.membersPage.goals_load_failed')} askAgent testId="crew-heartbeat-load-error" actions={<GoalsReadRetry q={q} />} />
   if (!q.data?.schedules) return null
   const sched = q.data.schedules
   const hasGoal = q.data.goals.length > 0

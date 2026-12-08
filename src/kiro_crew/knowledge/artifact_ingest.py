@@ -57,6 +57,7 @@ from kiro_crew.embeddings import PRIORITY_BULK, PRIORITY_NORMAL
 from kiro_crew.security import is_sensitive_path
 from kiro_crew.sel import sel
 
+from .extractor import _is_harness_refusal
 from .ingestion import (
     DUPLICATE_JOB_STATUS,
     FileTooLargeError,
@@ -730,6 +731,10 @@ async def reconcile_artifacts(
     landing mid-ingest skips the pipeline's finalize and ownership write and
     strands committed chunks that no artifact owns.
 
+    A harness refusal from the extraction pool defers the rest the same way: it
+    says nothing about the artifact, and no other artifact can be extracted
+    until the harness is fixed.
+
     ``embed_priority`` reaches every :func:`ingest_artifact` of the pass.
     """
     # art_store.list walks the artifact directory and reads every metadata file;
@@ -876,12 +881,13 @@ async def reconcile_artifacts(
 
     ingested = 0
     deferred = 0
+    refused = False
     for art in artifacts:  # newest-first, per ArtifactStore.list
         if art.kind not in kinds or art.slug in emptied:
             # An artifact dropped above has nothing left to ingest: its body is
             # blank, so re-reading it would only repeat the same decision.
             continue
-        if ingested >= budget or (stop is not None and stop.is_set()):
+        if refused or ingested >= budget or (stop is not None and stop.is_set()):
             deferred += 1
             continue
         if art.slug in drifted:
@@ -926,7 +932,14 @@ async def reconcile_artifacts(
                 continue
             ingested += 1
         except Exception as exc:
-            if not isinstance(exc, FileTooLargeError):  # the pipeline already warned
+            if _is_harness_refusal(exc):
+                refused = True
+                logger.warning(
+                    "artifact KB reconcile: extraction refused; the remaining "
+                    "artifacts wait for the next start or Sync: %s",
+                    exc,
+                )
+            elif not isinstance(exc, FileTooLargeError):  # the pipeline already warned
                 logger.exception("artifact KB reconcile: failed to ingest %s", art.slug)
     return ingested, removed, deferred
 
@@ -1144,7 +1157,7 @@ class ArtifactKnowledgeSync:
             removed,
             deferred,
         )
-        if deferred:
+        if deferred and ingested >= RECONCILE_INGEST_BUDGET:
             logger.info(
                 "artifact KB reconcile: %d artifact(s) exceed the per-run budget of "
                 "%d and will be picked up by the next start or Sync, newest first",

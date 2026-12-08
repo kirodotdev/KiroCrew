@@ -220,12 +220,21 @@ async def _settle_stop_hold(orch: GatewayOrchestrator, session_key: str, hold: _
     if kept_pending:
         later = orch._pending_queue.get(session_key) or []
         orch._pending_queue[session_key] = kept_pending + list(later)
+    _unmark_dropped(orch, dropped)
+
+
+def _unmark_dropped(orch: GatewayOrchestrator, dropped: list[Any]) -> None:
+    """Take the ⏳ off every entry of *dropped*, which never reaches _dispatch_queued.
+
+    Spawned, not awaited: the caller's drain must follow a settle with no await
+    between, or a new message could start ahead of the kept entries. Cosmetic like
+    ``_mark_queued``, whose gate this reverses: a refused removal is logged and the
+    next one still runs.
+    """
     if not dropped:
         return
 
-    async def _unmark_dropped() -> None:
-        # _mark_queued's gate. Cosmetic like the mark: a refused removal is logged
-        # and the next one still runs.
+    async def _remove() -> None:
         for msg_ts, _text, kwargs in dropped:
             channel = str(kwargs.get("channel") or "")
             if orch.slack and channel and not code_channel_no_reactions(channel):
@@ -236,10 +245,25 @@ async def _settle_stop_hold(orch: GatewayOrchestrator, session_key: str, hold: _
                 except Exception:
                     logger.debug("Failed to remove queue reaction", exc_info=True)
 
-    # A dropped message never reaches _dispatch_queued, so its ⏳ would say it still
-    # waits. Spawned, not awaited: the caller's drain must follow this settle with no
-    # await between, or a new message could start ahead of the kept entries.
-    _spawn_tracked(_unmark_dropped(), owner=orch)
+    _spawn_tracked(_remove(), owner=orch)
+
+
+def _queued_by(
+    orch: GatewayOrchestrator, session_key: str, owned_by: Callable[[dict], bool] | None
+) -> list[Any]:
+    """The entries of *session_key*'s live queue that *owned_by* selects, all for None.
+
+    What ``stop_turn``'s own pre-cancel clear drops for a Stop button that passes it
+    the same predicate. Read right before the stop, with no await between, so the
+    button can hand them to :func:`_unmark_dropped` once its stop went through. The
+    queue is detached and put straight back, as the manager offers no read of it.
+    """
+    sessions = orch.sessions
+    if sessions is None:
+        return []
+    queued = sessions.detach_queue(session_key)
+    sessions.restore_queue(session_key, queued)
+    return [entry for entry in queued if owned_by is None or owned_by(entry[2])]
 
 
 @contextlib.asynccontextmanager
@@ -320,6 +344,7 @@ async def slack_stop_in_flight(
                     unlink_queued_temp_paths(item[2])
                 except Exception:
                     logger.warning("stop hold: a reset entry's files were kept", exc_info=True)
+            _unmark_dropped(orch, [*gone_q, *gone_p])
         # A reset drops at least what a soft stop would: the presser's entries an
         # earlier overlapping Stop detached too.
         if owner is not None and upto >= 0:
@@ -435,7 +460,7 @@ async def _mark_queued(orch: GatewayOrchestrator, channel: str, msg_ts: str) -> 
     """Put the ⏳ reaction on a message that waits behind a running turn.
 
     Cosmetic: the message is queued either way. ``_dispatch_queued`` takes the
-    reaction off when the message's own turn starts, ``_settle_stop_hold`` when a
+    reaction off when the message's own turn starts, ``_unmark_dropped`` when a
     stop drops it.
     """
     if orch.slack and not code_channel_no_reactions(channel):

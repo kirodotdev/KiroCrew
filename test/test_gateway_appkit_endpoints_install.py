@@ -25,9 +25,7 @@ from redaction_structured_cases import github_classic
 from kiro_crew.apps.manager import APP_MANIFEST_FILENAME
 from kiro_crew.apps.routes import register_app_routes
 
-# ---------------------------------------------------------------------------
 # Uninstall app-sources cleanup tests
-# ---------------------------------------------------------------------------
 
 
 class TestUninstallAppSourcesCleanup:
@@ -141,9 +139,7 @@ class TestUninstallAppSourcesCleanup:
             assert len(list(sources_dir.iterdir())) == 0
 
 
-# ---------------------------------------------------------------------------
 # StreamingLogLines Tests
-# ---------------------------------------------------------------------------
 
 
 class TestStreamingLogLines:
@@ -199,9 +195,7 @@ class TestStreamingLogLines:
         assert "\n".join(sl) == ""
 
 
-# ---------------------------------------------------------------------------
 # Streaming Install Endpoint Tests
-# ---------------------------------------------------------------------------
 
 
 class TestRegistryInstallStream:
@@ -466,9 +460,7 @@ class TestRegistryInstallStream:
             assert "unexpected crash" in body
 
 
-# ---------------------------------------------------------------------------
 # install_from_registry log_lines parameter Tests
-# ---------------------------------------------------------------------------
 
 
 class TestInstallFromRegistryLogLines:
@@ -510,9 +502,7 @@ class TestInstallFromRegistryLogLines:
         assert "not found" in result.get("error", "")
 
 
-# ---------------------------------------------------------------------------
 # SSE Newline Injection Tests
-# ---------------------------------------------------------------------------
 
 
 class TestRegistryInstallStreamSecurity:

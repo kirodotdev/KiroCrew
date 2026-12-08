@@ -27,9 +27,7 @@ import kiro_crew.apps.routes as routes_mod
 from conftest import requires_symlinks
 from kiro_crew.apps.routes import _is_safe_repo_identifier
 
-# ---------------------------------------------------------------------------
 # No-bundled-entry blob clone-URL resolution (inline URL-form check)
-# ---------------------------------------------------------------------------
 
 
 class TestNoEntryBlobCloneUrlResolution:
@@ -160,9 +158,7 @@ class TestNoEntryBlobCloneUrlResolution:
         assert git_url == "https://github.com/org/external-app.git"
 
 
-# ---------------------------------------------------------------------------
 # GET /api/apps/blob — SSRF gate + cache
-# ---------------------------------------------------------------------------
 
 
 class TestBlobProxy:
@@ -644,12 +640,10 @@ class TestBlobProxy:
         assert not _is_safe_repo_identifier("org/app")
 
 
-# ---------------------------------------------------------------------------
 # Blob-fetch credential posture (same-repo carve-out at the
 # third clone chokepoint).  These pin the env + sandbox-mode PAIR the blob
 # clone uses per origin, without asserting raw git argv (wrap_argv is patched
 # to capture only the mode it was handed).
-# ---------------------------------------------------------------------------
 
 
 class _FakeProc:
@@ -1489,9 +1483,7 @@ class TestBlobProxyOwnerDesignatedWiring:
         assert ran_on[0] != loop_thread
 
 
-# ---------------------------------------------------------------------------
 # Blob cache directory creation runs off the event loop
-# ---------------------------------------------------------------------------
 
 
 def _record_mkdir_threads(monkeypatch: pytest.MonkeyPatch, target: Path) -> list[str]:

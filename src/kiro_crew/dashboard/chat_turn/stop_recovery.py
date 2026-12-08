@@ -425,7 +425,12 @@ async def _turn_stop_recovery(turn: _ChatTurn) -> Literal[_Flow.END] | None:
         # after three own-fault deaths a shared one would read as 1 and hand
         # the slot fresh attempts it had used up.
         _death_attempts = max(slot._acp_pipe_death_retries, runtime_death.shared_deaths(slot.key))
-        if _requeues and _death_attempts < SESSION_RECOVERY_MAX_ATTEMPTS:
+        if _should_suppress_requeue(slot) or _stop_pressed(turn):
+            # A Stop the backend never acknowledged ends the turn as ``error: cancel
+            # unacked``; the person's Stop wins over this re-queue, as in the process-death
+            # handler (``_on_process_died``).
+            pass
+        elif _requeues and _death_attempts < SESSION_RECOVERY_MAX_ATTEMPTS:
             if _own_fault:
                 slot._acp_pipe_death_retries += 1
             else:

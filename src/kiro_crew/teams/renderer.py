@@ -237,8 +237,9 @@ class TeamsRenderer(Renderer):
         # activity: without this flag a failed open would be retried on every
         # subsequent tool call, posting a fresh bubble each time.
         self._progress_opened = False
-        # Whether an approval card was posted after the progress message, so the
-        # answer goes out as a new message below the card instead of editing it.
+        # Whether an approval card was posted, or a follow-up folded in, after the
+        # progress message, so the answer goes out as a new message below it
+        # instead of editing it.
         self._progress_above_card = False
         self._tool_title = ""
         # Approved root for outbound file extraction: the provider's working
@@ -391,8 +392,22 @@ class TeamsRenderer(Renderer):
         # A prompt whose buttons stay live after it was answered invites a second
         # click that resolves nothing.
         self._pending_prompts[rid] = (activity_id, title)
-        # An edit does not move a message, so the bubble now sits above this card.
-        self._progress_above_card = self._progress_above_card or bool(self._progress_id)
+        self.note_message_below()
+
+    def note_message_below(self) -> None:
+        """A message (an approval card, a folded follow-up's receipt) now sits below.
+
+        An edit does not move a message, so once the bubble is open the answer
+        must go out below that message instead of being edited into the bubble.
+        "Open" counts from the start of the bubble's post, not its returned id: the
+        bubble can show before that id comes back, so a message arriving then may
+        already sit below it. An open that yields no id counts too, harmlessly:
+        ``on_done`` only edits or settles a bubble it has an id for. The dispatcher
+        calls this when it folds a person's follow-up: the driver's STEER_CONSUMED
+        cannot be used, since the host's own deny notices are steers too and post
+        nothing into the conversation.
+        """
+        self._progress_above_card = self._progress_above_card or self._progress_opened
 
     async def on_compaction(self, context_usage_pct: float) -> None:
         logger.debug("Teams: compaction status %.0f%%", context_usage_pct)
@@ -407,7 +422,7 @@ class TeamsRenderer(Renderer):
         ok = stop_reason != "error"
         content, choices, files = await self._display_text()
         if not content and not choices and not files:
-            content = "…" if ok else _ERROR_TEXT
+            content = self.empty_turn_notice or ("…" if ok else _ERROR_TEXT)
         # Overflow past max_buttons is appended to the body as a numbered list by
         # the shared cap, so the user still learns those choices exist.
         content, kept = apply_options_cap(content, choices, self.capabilities)
@@ -428,8 +443,8 @@ class TeamsRenderer(Renderer):
         ) or ([] if (kept or files) else ["…"])
         if self._progress_id and (not chunks or self._progress_above_card):
             # Settle the bubble when no text chunk takes it over: a reply of only
-            # chips or images has none, and a bubble above an approval card must
-            # not carry the answer, which would land above the card.
+            # chips or images has none, and a bubble above an approval card or a
+            # folded follow-up must not carry the answer, which would land above it.
             await self._client.update_message(
                 self._conversation_id, self._progress_id, _PROGRESS_DONE_TEXT, self._service_url
             )
@@ -619,6 +634,11 @@ class TeamsRenderer(Renderer):
         (``AKIA**…**``) is broken to the byte-level scanner and whole on screen --
         the progress bubble would be the one hole in the chokepoint.
         """
+        # Claimed before the first await: a follow-up folded in while this open
+        # is under way may be posted before or after the bubble, so
+        # ``note_message_below`` must already count the bubble as open.
+        opening = not self._progress_opened
+        self._progress_opened = True
         body, redacted = await asyncio.to_thread(redact_for_display, body, _default_redactor)
         if redacted:
             logger.warning("Teams: redacted credential material from a progress update")
@@ -628,11 +648,10 @@ class TeamsRenderer(Renderer):
                     self._conversation_id, self._progress_id, body, self._service_url
                 )
                 return
-            if self._progress_opened:
+            if not opening:
                 # The open already ran and produced no editable id; posting again
                 # would add a fresh bubble on every later tool call.
                 return
-            self._progress_opened = True
             sent = await self._client.send_message(self._conversation_id, body, self._service_url)
             # Teams withholds the id when it splits an activity; without one the
             # message cannot be edited, so leave _progress_id empty and let the

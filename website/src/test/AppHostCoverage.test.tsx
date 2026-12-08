@@ -159,8 +159,9 @@ describe('AppHost — guard surfaces', () => {
     expect(screen.getByText('Enable this app from Apps to use it.')).toBeTruthy()
     expect(screen.queryByTestId('sdk-provider')).toBeNull()
 
+    // The app's details page carries the Enable control; the Apps landing does not.
     fireEvent.click(screen.getByRole('button', { name: /apps/i }))
-    expect(mockNavigate).toHaveBeenCalledWith('/apps')
+    expect(mockNavigate).toHaveBeenCalledWith(`/apps/detail/${NAME}`)
   })
 
   it('explains a built-in skipped at boot instead of loading its bundle', () => {

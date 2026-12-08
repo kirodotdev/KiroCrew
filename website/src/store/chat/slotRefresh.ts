@@ -22,7 +22,7 @@ import { keepPendingCoordinatorApprovals } from './coordinatorApprovals'
 import { persistedSendIds, pruneDeliveredAttempts } from './sendAttempts'
 import { walkWindowBackTo } from './windowWalk'
 import { recordSlotRead } from '../../dev/slotReadCounts'
-import { settleToolLogFromRows } from './activity'
+import { settleToolLogFromRows, settleUnreturnedToolCalls } from './activity'
 import { rowsLandedDuringFetch } from './slotSwitch'
 
 /** The two row kinds a person decides on and the client stamps locally: a tool
@@ -812,6 +812,10 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
         state.slotState = 'idle'
         state.slotStopping = false
         finalizeTrailingStreaming(state.messages)
+        // This is the turn's end for this tab (no `_done` reached it), and an
+        // idle `slots` row that lands later finds the chat idle and settles
+        // nothing (`settleEndedActiveTurn`), so the calls it left settle here.
+        settleUnreturnedToolCalls(state.toolLog, action.payload.readStartedAt)
       }
       // Last write to `messages` in this reducer: every helper above may copy or
       // edit rows in place, and a reused row is frozen store state. Most turn

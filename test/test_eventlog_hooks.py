@@ -76,9 +76,7 @@ def test_emit_no_slug_is_noop(monkeypatch):
     assert eventlog_hooks.emit(None, "Name", "member/message", {}) is False
 
 
-# ---------------------------------------------------------------------------
 # member_name_for_slug: turning a slot's slug back into the member's exact NAME
-# ---------------------------------------------------------------------------
 class _Cfg:
     """Minimal stand-in for the config object these helpers read."""
 

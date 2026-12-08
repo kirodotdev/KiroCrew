@@ -80,6 +80,16 @@ class TestRender:
         assert "tool_search" in rule
         assert rule.index("tool_search") > rule.index("mcp_server_wait")
 
+    def test_the_model_waits_before_it_says_anything_about_a_starting_server(self):
+        """A server that connects while the model writes its reply makes the wait answer
+        at once, so a "still starting" sentence said before the wait is about a wait
+        that does not happen."""
+        rule = render({"connecting": ("github",)}).splitlines()[4]
+
+        assert "tell the user" not in rule[: rule.index("mcp_server_wait")]
+        assert "before you say anything about the server" in rule
+        assert "If the server has then connected, do not mention that it was starting." in rule
+
     def test_the_wait_is_offered_only_for_a_server_that_is_still_starting(self):
         settled = render({"failed": ("broken",), "needs_sign_in": ("locked",)})
 

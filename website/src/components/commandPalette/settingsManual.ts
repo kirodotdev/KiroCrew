@@ -497,6 +497,20 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     occurrence: 1,
     settingId: 'kiro-sign-in',
   },
+  // Settings → Memory's Pinned memory switch sits on the Memory page's inner
+  // Settings tab, built from a bare Toggle the extractor never sees. `focus`
+  // opens that tab (MEMORY_FOCUS_SETTINGS in pages/overview/MemoryTab.tsx), and
+  // the row's `data-setting-key` is the highlight's anchor.
+  {
+    id: 'memory.pinned-memory',
+    labelKey: 'pages.overview.memoryTab.pinned_memory',
+    descriptionKey: 'pages.overview.memoryTab.pinned_memory_help',
+    tab: 'memory',
+    params: { focus: 'settings' },
+    type: 'toggle',
+    occurrence: 1,
+    configKey: 'memory.pinned_memory',
+  },
   // Settings → Connections opens one OAuth app part per PRE-REGISTERED registry
   // provider, so the parts are data, not JSX the extractor can see. Derive an
   // entry per provider from the registry itself. A hit opens that card's part

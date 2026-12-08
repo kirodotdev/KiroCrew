@@ -961,6 +961,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _gateway_log_mark,
         _GatewayLogMark,
         _incumbent_from_lock_holder,
+        _launcher_in_current_tree,
         _now,
         _own_console_script,
         _parent_pid,

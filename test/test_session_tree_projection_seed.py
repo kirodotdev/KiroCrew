@@ -67,9 +67,7 @@ def _raise(exc: BaseException) -> Any:
     return _boom
 
 
-# --------------------------------------------------------------------------- #
 # The tail replay
-# --------------------------------------------------------------------------- #
 
 
 def test_an_unlistable_root_serves_the_checkpoint_and_reports_a_gap_no_unit_owns(
@@ -171,9 +169,7 @@ def test_spawns_are_kept_and_reported_when_the_root_cannot_be_resolved(
     assert incomplete is True
 
 
-# --------------------------------------------------------------------------- #
 # The install
-# --------------------------------------------------------------------------- #
 
 
 def test_a_unit_removed_while_the_scan_ran_takes_its_decisions_and_spawns_with_it(
@@ -196,9 +192,7 @@ def test_a_unit_removed_while_the_scan_ran_takes_its_decisions_and_spawns_with_i
     assert spawned == {}
 
 
-# --------------------------------------------------------------------------- #
 # The re-attempt of a failed seed
-# --------------------------------------------------------------------------- #
 
 
 class _Timers:

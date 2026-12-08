@@ -283,6 +283,7 @@ async def _notify_restart_dropped_grant(state: DashboardState) -> None:
     # dropped-grant notice below is withheld for it (``kept_yolo``). Both read the
     # previous process's records off the loop.
     from kiro_crew import kept_grants, kept_yolo
+    from kiro_crew.safety_override import dropped_grant_note_copy
 
     try:
         _kept = await asyncio.to_thread(kept_yolo.restore_at_boot)
@@ -309,6 +310,7 @@ async def _notify_restart_dropped_grant(state: DashboardState) -> None:
                     "source": _dropped_grant.source,
                     "remaining_secs": _dropped_grant.remaining_secs,
                 },
+                i18n=dropped_grant_note_copy(_dropped_grant),
             )
     except Exception:
         # Startup must not fail over a notification. The grant is off either

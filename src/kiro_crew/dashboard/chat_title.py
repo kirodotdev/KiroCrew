@@ -13,6 +13,10 @@ from aiohttp import web  # noqa: F401 - read by the composed chat_title_explicit
 from kiro_crew.agent_sdk.user_rate_limit_pause import user_rate_limit_pauses_background
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.context import ui_language_tag
+from kiro_crew.dashboard.app_title_notice import (  # noqa: F401 - drop_title_notice: chat_title_explicit
+    after_title_check,
+    drop_title_notice,
+)
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
 from kiro_crew.dashboard.chat_folder_suggest import maybe_suggest_folder
 from kiro_crew.dashboard.chat_title_prompt import (
@@ -1495,6 +1499,7 @@ async def title_then_refresh(state: DashboardState, slot: _ChatSlot) -> None:
     if state._slots.get(slot.key) is not slot:
         return
     await maybe_refresh_title(state, slot)
+    await after_title_check(state, slot)
 
 
 def _refresh_blocked(slot: _ChatSlot) -> bool:
