@@ -1793,6 +1793,19 @@ class OrphanStallMonitor(ManagerComponent):
             return VERDICT_UNKNOWN, "superseded mid-consult"
         return verdict
 
+    def _waits_on_moving_children(self, agent_id: str, info: SubagentInfo) -> bool:
+        """True while *info* blocks in its own ``spawn_sub_agents`` (the trusted
+        tool name ``taskq_child_registered`` reads) and a child it started runs
+        unflagged."""
+        tool = info._inflight_tool
+        if tool is None or not str(tool.tool_name or "").endswith("spawn_sub_agents"):
+            return False
+        key = info.conversation_key or f"subagent:{agent_id}"
+        return any(
+            c.parent_session_key == key and not c.done and not c.stalled
+            for c in list(self._manager._agents.values())
+        )
+
     async def _maybe_flag_stall_impl(self, agent_id: str, info: SubagentInfo, now: float) -> None:
         """Idle-stall detection for a running subagent (surface-only).
 
@@ -1826,6 +1839,11 @@ class OrphanStallMonitor(ManagerComponent):
         # wait, so without this a slow approval would be mislabelled idle.
         # Its prompt-start hooks are running: Crew's wait, not the runtime's.
         if info._awaiting_approval or info._prompt_hooks_running:
+            return
+        # Blocked in its own wave: its children stream on their own sessions, so
+        # its silence is their work. Once none moves, idle time decides afresh.
+        if self._waits_on_moving_children(agent_id, info):
+            info._stall_suspect_at = 0.0
             return
         idle = now - info.last_activity
         if not info.stalled and idle > self._manager._stall_idle_secs:
