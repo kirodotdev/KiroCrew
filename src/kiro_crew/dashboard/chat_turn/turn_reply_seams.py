@@ -524,6 +524,11 @@ def _cut_segment(turn, *, broadcast: bool = True) -> None:
         row = _flush_segment(state, slot, kept, broadcast=broadcast)
         turn._held_runs.append((row, own, row.get("variant_idx"), turn._crew_log_step))
     turn.assistant_text = _cleared_segment_text(slot)
+    # This cut saved the segment an earlier cut was deferred over, so the
+    # deferral ends here: a compaction terminal finalizes the pending text only
+    # when it starts with the deferred segment (_on_compaction_status).
+    _deferred_cut_text = ""
+    turn._deferred_cut_text = _deferred_cut_text
 
 
 def _drop_wire_tail(turn) -> bool:
