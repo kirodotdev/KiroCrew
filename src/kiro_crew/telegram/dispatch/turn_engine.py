@@ -73,6 +73,7 @@ from kiro_crew.session_allocation import SessionClosingError
 from kiro_crew.start_priority import person_priority
 from kiro_crew.telegram.attachments import process_telegram_attachments
 from kiro_crew.telegram.client import frame_reply_context_for_message
+from kiro_crew.telegram.renderer import _GENERIC_ERROR_TEXT
 from kiro_crew.telegram.renderer import TelegramApprovalDecider as _APPROVAL_REGISTRY
 from kiro_crew.telegram.transport import TELEGRAM_CAPABILITIES
 
@@ -82,6 +83,67 @@ if TYPE_CHECKING:
 
 #: The dispatcher's one logger, named for the facade module operators filter on.
 logger = logging.getLogger("kiro_crew.telegram.transport_dispatch")
+
+
+async def _record_failed_turn(
+    self: TelegramDispatcher,
+    session_key: str,
+    user_text: str,
+    partial: str,
+    failure: str,
+    *,
+    agent: str | None,
+    images: list[str],
+) -> None:
+    """Record a turn that raised after it acquired its session.
+
+    The user's row, the partial reply when there was one, and an ``error`` row
+    carrying *failure* (already the user-safe reason; the chat shows it only
+    when its last message holds no text), mirrored into an open dashboard
+    window first under the ids the disk write then uses. A restricted session writes nothing.
+    """
+    if await self._session_restricted(session_key):
+        return
+    from kiro_crew.dashboard.channel_slots import (
+        project_channel_row_live,
+        project_channel_turn_live,
+    )
+
+    row_text = user_text
+    if images and self.conv_log is not None:
+        try:
+            row_text = await asyncio.to_thread(
+                self.conv_log.store_ingested_images, session_key, user_text, images
+            )
+        except Exception:
+            logger.warning(
+                "Telegram: keeping pictures failed session=%s", session_key, exc_info=True
+            )
+    reply = partial if partial.strip() else ""
+    safe_text, safe_reply = await asyncio.to_thread(
+        lambda: (
+            _redact_at_write_boundary("user", row_text),
+            _redact_at_write_boundary("assistant", reply),
+        )
+    )
+    mirror_mids = project_channel_turn_live(
+        self.dashboard_state, session_key, safe_text, safe_reply, broadcast_user=True
+    )
+    error_mid = (
+        project_channel_row_live(self.dashboard_state, session_key, "error", failure, "msg msg-err")
+        if mirror_mids is not None
+        else None
+    )
+    await asyncio.to_thread(
+        self._persist_turn,
+        session_key,
+        safe_text,
+        safe_reply,
+        False,
+        agent=agent,
+        mirror_mids=mirror_mids,
+        extra_row=("error", failure, "msg msg-err", error_mid),
+    )
 
 
 async def _run_turn(
@@ -860,6 +922,29 @@ async def _run_turn(
                 channel_type="telegram",
             )
             facade.Stats().inc_message_failed()
+            if not isinstance(exc, EmbedAdmissionTimeout):
+                # The turn raised ahead of the post-turn persist, so nothing above
+                # recorded it: write the person's message, the text the driver had
+                # accumulated (what the chat already showed) and the failure
+                # line, as the shared pipeline's ``failed`` record does. Guarded
+                # like every other bookkeeping step, so a write failure never
+                # masks the turn's error.
+                try:
+                    await _record_failed_turn(
+                        self,
+                        session_key,
+                        text,
+                        getattr(driver, "partial_text", "") or "",
+                        failure_reason or _GENERIC_ERROR_TEXT,
+                        agent=agent,
+                        images=attachment_images,
+                    )
+                except Exception:
+                    logger.warning(
+                        "Telegram: persist of the failed turn failed session=%s",
+                        session_key,
+                        exc_info=True,
+                    )
     finally:
         running_bot_turns.end(bot_turn)  # first, so nothing below can skip it; never raises
         # First, before anything here can await or raise: the turn is over, and a
@@ -950,8 +1035,14 @@ def _persist_turn(
     agent: str | None = None,
     mirror_mids: tuple[str, str] | None = None,
     auto_title_pending: bool = False,
+    extra_row: tuple[str, str, str, str | None] | None = None,
 ) -> None:
     """Persist one atomic turn, deduplicating rows already projected live.
+
+    ``extra_row`` is the turn's outcome row, ``(role, text, cls, mid)``: the
+    failure line a raised turn closed on, written after the user's (and any
+    partial assistant) row under the id the live window minted (``None`` for a
+    plain append), so the transcript never ends on an unanswered message.
 
     ``auto_title_pending`` says a generated name is on its way for this
     conversation, so the deterministic fallback below is skipped: auto-title's
@@ -1010,6 +1101,16 @@ def _persist_turn(
                     reply_text,
                     agent=agent,
                     mid=mint_row_mid(),
+                )
+        if extra_row is not None:
+            role, row_text, cls, extra_mid = extra_row
+            if extra_mid:
+                self.conv_log.append_if_absent(
+                    session_key, role, row_text, agent=agent, cls=cls, mid=extra_mid
+                )
+            else:
+                self.conv_log.append(
+                    session_key, role, row_text, agent=agent, cls=cls, mid=mint_row_mid()
                 )
         if is_new and not auto_title_pending and not auto_title.is_titled(session_key):
             title = (user_text or "").strip().replace("\n", " ")[:40] or "Telegram"
