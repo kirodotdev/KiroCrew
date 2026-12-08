@@ -806,6 +806,93 @@ def test_a_board_from_before_the_stamp_existed_still_folds() -> None:
     assert value["dropped"] == 0
 
 
+def _work_items(entries: list[Entry], slot: str) -> int:
+    """How many items the ``work`` fold, bound to *slot*, holds over the same entries:
+    the Board's own count, which the tree's ``items`` for that board must agree with."""
+    start = projection.initial("work")
+    bind = projection._FOLDS["work"].bind_slot
+    assert bind is not None
+    bind(start.state, slot)
+    return len(projection.projection_of(projection.advance(start, entries)).value["items"])
+
+
+def _generation(
+    slot: str, generation: str, count: int, *, prefix: str, **header: Any
+) -> list[Entry]:
+    """One board as the conductor route records it: a goal, then *count* creates."""
+    entries = [_work(slot, "goal", goal=f"{prefix} goal", generation=generation, **header)]
+    entries += [
+        _work(
+            slot, "create", item_id=f"{prefix}-{n:04d}", title="t", generation=generation, **header
+        )
+        for n in range(count)
+    ]
+    return entries
+
+
+@pytest.mark.parametrize("purged", [5, 30, 200])
+def test_a_new_generation_counts_only_its_own_items(purged: int) -> None:
+    """A board purged by ``ledger-sweep`` and dispatched again is a NEW board: its
+    "own items" are the new board's, not the purged board's added in."""
+    entries = _generation(ROOT, "g1", purged, prefix="old")
+    entries += _generation(ROOT, "g2", 2, prefix="new")
+
+    row = _row(_fold(entries), ROOT)
+
+    assert row["generation"] == "g2"
+    assert row["items"] == _work_items(entries, ROOT) == 2
+
+
+def test_a_child_board_regenerated_under_the_root_counts_only_its_own_items() -> None:
+    """The same through the root's log: a sub-board's records relayed up (``relay``)."""
+    entries = [
+        _work(ROOT, "goal", goal="root", generation="r1"),
+        _work(ROOT, "create", item_id="it-a", title="t", generation="r1"),
+    ]
+    for generation, count, prefix in (("m1", 12, "m-old"), ("m2", 3, "m-new")):
+        board = _generation(MID, generation, count, prefix=prefix, depth=1, parent_item="it-a")
+        for i, entry in enumerate(board):
+            entry.data["relay"] = f"u:{prefix}:{i}"
+        entries += board
+
+    row = _row(_fold(entries), MID)
+
+    assert row["parent"] == ROOT
+    assert row["generation"] == "m2"
+    assert row["items"] == 3
+
+
+def test_a_board_from_before_the_stamp_is_dropped_by_the_first_stamped_one() -> None:
+    """A board from before the stamp never adopts one, since its writes carry none, so
+    a conductor entry carrying a generation is the next board under that slot -- the
+    ``work`` fold drops the earlier board there too -- and only its creates count."""
+    entries = [_work(ROOT, "goal", goal="old")]
+    entries += [_work(ROOT, "create", item_id=f"leg-{n}", title="t") for n in range(4)]
+    entries += _generation(ROOT, "g1", 2, prefix="new")
+
+    row = _row(_fold(entries), ROOT)
+
+    assert row["generation"] == "g1"
+    assert row["items"] == _work_items(entries, ROOT) == 2
+
+
+def test_a_worker_entry_cannot_stamp_a_board_from_before_the_stamp() -> None:
+    """A worker entry with a generation, after a board from before the stamp, is a
+    straggler: adopting it would let the next board's conductor entry match and never
+    reset. The ``work`` fold omits it too, so the counts agree."""
+    entries = [_work(ROOT, "goal", goal="old")]
+    entries += [_work(ROOT, "create", item_id=f"leg-{n}", title="t") for n in range(4)]
+    entries.append(
+        _work(ROOT, "report", actor="worker", item_id="leg-0", status="progress", generation="g1")
+    )
+    entries += _generation(ROOT, "g1", 2, prefix="new")
+
+    row = _row(_fold(entries), ROOT)
+
+    assert row["generation"] == "g1"
+    assert row["items"] == _work_items(entries, ROOT) == 2
+
+
 @pytest.mark.parametrize("filler", ["a", "\u4e2d", "\U0001f600"])
 def test_the_goal_is_clamped_in_characters_not_bytes(filler) -> None:
     """CHARACTERS, the unit every clamp in the module counts in -- and the unit the row
@@ -871,13 +958,16 @@ def test_only_the_work_entry_type_moves_the_fold() -> None:
     assert fold.touched_by_type(WORK_ENTRY_TYPE)
 
 
-def test_the_fold_stands_at_the_base_state_version() -> None:
-    """A NEW fold, so no savepoint is retired: nothing an existing fold stores changed.
+def test_the_fold_moved_its_state_version_when_a_new_board_reset_its_items() -> None:
+    """A row's ``items`` starts again on a conductor entry with a new generation.
 
-    Pinned because the number is what a savepoint file carries, and a new fold silently
-    inheriting a bumped sibling's version would resume onto the wrong logic.
+    A savepoint written before that rule holds a regenerated board's items summed with
+    the purged board's, under the generation of the current board, so resuming it would
+    never reach the reset. The version moved one past the base so that file retires and
+    the log refolds cold. Pinned because the number is what a savepoint file carries.
     """
-    assert projection._FOLDS[FOLD].state_version == projection._FOLD_STATE_VERSION_BASE
+    assert projection._FOLDS[FOLD].state_version == projection._FOLD_STATE_VERSION_BASE + 1
+    assert projection.fold_state_version(FOLD) == projection._FOLD_STATE_VERSION_BASE + 1
 
 
 def test_the_state_survives_a_json_round_trip() -> None:

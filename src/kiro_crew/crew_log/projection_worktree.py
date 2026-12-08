@@ -116,6 +116,9 @@ def _worktree_step(state: dict[str, Any], entry: Entry) -> None:
         state["omitted"] += 1
         return
     row = state["boards"].get(slot)
+    # Every entry that opens a row is applied, so a row that already exists has folded
+    # an entry for this board -- the ``work`` fold's ``entries`` for the same slot.
+    seen = row is not None
     if row is None:
         if len(state["boards"]) >= WORKTREE_BOARD_LIMIT:
             state["omitted"] += 1
@@ -133,9 +136,18 @@ def _worktree_step(state: dict[str, Any], entry: Entry) -> None:
     generation = _as_str(data.get("generation"))
     conductor = data.get("actor") == "conductor"
     if generation and generation != row["generation"]:
-        if not conductor and row["generation"]:
+        if not conductor and (row["generation"] or seen):
+            # A worker's entry adopts a generation only as a board's first entry; after
+            # a board from before the stamp it is a straggler, and adopting it would let
+            # the next board's conductor entry match and skip the reset below.
             state["omitted"] += 1
             return
+        if conductor:
+            # ``items`` counts THIS board's creates, so it starts again whatever came
+            # before: a stamped board, or one from before the stamp, whose writes never
+            # carry a generation -- the ``work`` fold drops that board on this entry too.
+            # The earlier board's ids stay in ``owner`` without counting as the new one's.
+            row["items"] = 0
         if conductor and row["generation"]:
             # Header only. ``owner`` is deliberately NOT cleared: see the module note
             # above this fold and "Deliberate limitations" in the evidence -- an item id

@@ -818,6 +818,14 @@ _FOLDS: Final[dict[str, _Fold]] = {
         affects=frozenset({WORK_ENTRY_TYPE}),
         copy_state=_worktree_copy,
         count_rows=_worktree_rows,
+        # One past the base: a row's ``items`` now starts again when a conductor
+        # entry opens a new board, so a savepoint written before that rule holds the
+        # purged board's items summed into the new board's. Its generation already
+        # matches the current board, so resuming it would never reset; the bump
+        # retires it and the log refolds cold. A carried state is not retired by a
+        # version move (see :data:`_FOLD_STATE_VERSION_BASE`), so one written by an
+        # older build keeps its count until that board's slot opens its next board.
+        state_version=_FOLD_STATE_VERSION_BASE + 1,
         mode="lazy",
         lazy_reason=(
             "a tree joins the logs of many slots, so its value is stale when ANY "
