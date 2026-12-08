@@ -379,9 +379,14 @@ MODE_TRUST = "trust"
 MODE_TRUST_READS = "trust_reads"
 
 
-#: ``() -> (mode, reason)``: the owning chat's mode NOW, and the SEL provenance
-#: an auto-approval under it records (``trust``, ``yolo``, ``scoped``, ...).
-ModeReader = Callable[[], tuple[str, str]]
+#: ``(from_channel) -> (mode, reason)``: the owning chat's mode NOW for a step of a
+#: run channel content started (*from_channel*) or not, and the SEL provenance an
+#: auto-approval under it records (``trust``, ``yolo``, ``scoped``, ...).
+ModeReader = Callable[[bool], tuple[str, str]]
+
+#: ``() -> bool``: whether channel content reached the owning chat's running turn
+#: NOW, True when no turn runs; read when a run is first seen (``note_chat_session``).
+TurnChannelReader = Callable[[], bool]
 
 #: ``() -> (agent, app)``: the owning chat's agent alias and app NOW, as its turn
 #: passes them to the tool gate (``policy.step_gate``).

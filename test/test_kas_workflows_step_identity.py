@@ -186,7 +186,7 @@ async def test_a_step_whose_chats_agent_and_app_cannot_be_read_is_refused(reader
     audits: list[dict[str, Any]] = []
     router = make_router(audit=lambda **kw: audits.append(kw))
     if reader is not None:
-        router.note_chat_session(KEY, None, mode=lambda: ("trust", "trust"), identity=reader)
+        router.note_chat_session(KEY, None, mode=lambda _: ("trust", "trust"), identity=reader)
     rt, sink = _started(router)
     sink.on_step_request(1, "s0", PERM, _shell())
     await async_wait_until(lambda: router.approvals() or rt.responses)
@@ -205,7 +205,7 @@ async def test_the_chats_agent_and_app_are_read_when_its_step_asks():
     router = make_router(gate=_gate)
     now = [CHAT_AGENT, ""]
     router.note_chat_session(
-        KEY, None, mode=lambda: ("normal", "normal"), identity=lambda: (now[0], now[1])
+        KEY, None, mode=lambda _: ("normal", "normal"), identity=lambda: (now[0], now[1])
     )
     rt, sink = _started(router)
     now[1] = CHAT_APP  # the chat moved into an app after its turn

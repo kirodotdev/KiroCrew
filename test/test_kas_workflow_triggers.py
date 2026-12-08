@@ -172,7 +172,7 @@ async def _held_step(tmp_path, mode: list[str]):
         {"workflowId": "w1", "nodeId": "a", "type": "step", "sessionId": "step-1"},
     )
     router.note_chat_session(
-        "chat-1", ChatProvider(chat_rt), lambda: (mode[0], mode[0]), identity=lambda: ("", "")
+        "chat-1", ChatProvider(chat_rt), lambda _: (mode[0], mode[0]), identity=lambda: ("", "")
     )
     sink.on_step_request(
         12,

@@ -170,7 +170,7 @@ async def test_sink_claims_only_its_own_step_sessions(tmp_path):
     # A step is claimed only while its chat has a mode reader to answer under.
     assert not sink.claims_step_request("step-1", PERM), "no chat reads this run yet"
     router.note_chat_session(
-        "chat-1", None, mode=lambda: ("normal", "normal"), identity=lambda: ("", "")
+        "chat-1", None, mode=lambda _: ("normal", "normal"), identity=lambda: ("", "")
     )
     assert sink.claims_step_request("step-1", PERM)
     assert not other_sink.claims_step_request("step-1", PERM), "another process's step"
@@ -369,7 +369,7 @@ def _moded(mode: str, *, name_grant=_no_refusal, audit=None, **kwargs):
         **kwargs,
     )
     reason = {"trust": "trust", "trust_reads": "trust_reads"}.get(mode, "")
-    return router, audited, (lambda: (mode, reason))
+    return router, audited, (lambda _: (mode, reason))
 
 
 async def _moded_start(tmp_path, mode: str, **kwargs):
@@ -440,7 +440,7 @@ async def test_a_held_git_step_stays_held_when_the_chat_switches_to_trust_reads(
     router, chat_rt, sink, _ = await _started(tmp_path, router)
     mode = ["normal"]
     router.note_chat_session(
-        "chat-1", _Provider(chat_rt), lambda: (mode[0], mode[0]), identity=lambda: ("", "")
+        "chat-1", _Provider(chat_rt), lambda _: (mode[0], mode[0]), identity=lambda: ("", "")
     )
     sink.on_step_request(28, "step-1", PERM, _perm("git status"))
     await async_wait_until(lambda: router.approvals())
@@ -474,7 +474,7 @@ async def test_the_mode_is_read_when_the_step_asks(tmp_path):
     router, chat_rt, sink, _ = await _started(tmp_path, router)
     mode = ["normal"]
     router.note_chat_session(
-        "chat-1", _Provider(chat_rt), lambda: (mode[0], mode[0]), identity=lambda: ("", "")
+        "chat-1", _Provider(chat_rt), lambda _: (mode[0], mode[0]), identity=lambda: ("", "")
     )
     sink.on_step_request(27, "step-1", PERM, _perm("npm test"))
     await async_wait_until(lambda: router.approvals())
@@ -527,7 +527,7 @@ async def test_a_held_step_follows_its_chat_switching_to_trust(tmp_path):
     router, chat_rt, sink, _ = await _started(tmp_path, router)
     mode = ["normal"]
     router.note_chat_session(
-        "chat-1", _Provider(chat_rt), lambda: (mode[0], mode[0]), identity=lambda: ("", "")
+        "chat-1", _Provider(chat_rt), lambda _: (mode[0], mode[0]), identity=lambda: ("", "")
     )
     sink.on_step_request(40, "step-1", PERM, _perm("npm test"))
     await async_wait_until(lambda: router.approvals())

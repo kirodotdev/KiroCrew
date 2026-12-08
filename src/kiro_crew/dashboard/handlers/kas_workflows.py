@@ -943,7 +943,11 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
     options = _launch_options(body)
     if isinstance(options, web.Response):
         return options
-    from kiro_crew.dashboard.chat_runner import _kas_step_identity_reader, _kas_step_mode_reader
+    from kiro_crew.dashboard.chat_runner import (
+        _kas_step_identity_reader,
+        _kas_step_mode_reader,
+        _kas_turn_channel_reader,
+    )
     from kiro_crew.dashboard.state import load_window_off_loop
     from kiro_crew.kas_workflows.router import KasWorkflowError, get_router, session_binding
 
@@ -989,6 +993,7 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
             provider,
             _kas_step_mode_reader(state, slot),
             identity=_kas_step_identity_reader(slot),
+            turn_channel=_kas_turn_channel_reader(slot),
         )
         row = await router.start_in_session(*binding, launch)
     except Exception as exc:  # noqa: BLE001

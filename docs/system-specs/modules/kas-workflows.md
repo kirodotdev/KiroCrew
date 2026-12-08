@@ -153,9 +153,10 @@ nobody watches.
 `router.get_router()` creates the one router on first use, which is when the first
 Kiro Agent runtime is constructed. It holds the mirror and, in memory, which process
 drives each run and each step session, which chat each parent ACP session belongs
-to, each chat's approval-mode reader, `(agent, app)` reader, session binding and
-session provider (all from `note_chat_session`, which every caller must give the
-`(agent, app)` reader), the held approvals and questions, and two counters every
+to, each chat's approval-mode reader, `(agent, app)` reader, turn reader, session
+binding and session provider (all from `note_chat_session`, which every caller must
+give the `(agent, app)` reader), whether channel content started each run (step 8
+of "A step's request"), the held approvals and questions, and two counters every
 surface reads as its change key: `revision` (moved on every change a surface would
 render; each move calls `DashboardHooks.changed`, which must return at once) and
 `recipes_revision` (moved on `recipes_changed`).
@@ -256,7 +257,16 @@ The router answers a claimed step request in this order:
    per step and 512 step sessions) allows it once.
 8. The chat's approval mode decides the rest: Trust (or a process-wide override)
    allows, Trust reads allows only a read-only shell command that runs no git, and
-   Normal holds. An unknown chat or an unreadable mode holds. An auto-approval
+   Normal holds. An unknown chat or an unreadable mode holds. The `gateway
+   --approval yolo` grant reaches a step only as it reaches its chat's turns
+   (`yolo_reaches`, [cli.md](cli.md)), with the run's own origin in place of the
+   turn's: the router keeps, from the run's first notification, whether a channel
+   message had opened or steered the chat turn running then
+   (`_kas_turn_channel_reader`), for the run's whole life
+   (`router_gate._note_first_sight`). A run the launch route started is the
+   dashboard's; a run with no record (one read first from Kiro Agent: a reattach,
+   boot recovery, a list) and one first seen while no turn runs count as channel
+   content's, so its steps keep asking under that grant. An auto-approval
    selects the request's allow-once option only, passes the name-grant check every
    auto-approve tier runs, and is written to the security event log first; a write
    that fails holds the request instead.
@@ -674,9 +684,10 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
 - Turn admission names each Kiro Agent chat turn's session to the router
   (`note_chat_session`, with the chat's approval-mode reader and its `(agent, app)`
   reader, `_kas_step_identity_reader`: `slot.agent` and `slot._app` as the turn's
-  tool gate call passes them, both read when a step asks) before the turn can start
-  a run, so a run the model starts finds its chat (the launch route names the
-  session itself, with the same two readers). The reconnect marker is answered by `reconnect_from_turn` and the
+  tool gate call passes them, both read when a step asks, and its turn reader,
+  `_kas_turn_channel_reader`, read when a run is first seen) before the turn can
+  start a run, so a run the model starts finds its chat (the launch route names
+  the session itself, with the same three readers). The reconnect marker is answered by `reconnect_from_turn` and the
   observe marker by `observe_from_turn`, with no model prompt; an ordinary turn schedules
   `schedule_reattach` while the switch is on. In a chat's own turn a KAS plan handoff waits on the person's
   card in every approval mode, for the person window rather than the approval

@@ -29,7 +29,7 @@ async def _held(router, params=_RICH):
 
     rt = driven(router, parallel_state())
     router.note_chat_session(
-        "chat-1", ChatProvider(rt), mode=lambda: ("trust", "trust"), identity=lambda: ("", "")
+        "chat-1", ChatProvider(rt), mode=lambda _: ("trust", "trust"), identity=lambda: ("", "")
     )
     router._step_runtime["sa"] = router._run_runtime["w1"]
     sink = router.sink_for(rt)
@@ -116,7 +116,7 @@ async def test_a_question_read_as_its_steps_turn_ends_is_answered_once_and_never
     router = make_router(audit=lambda **fields: audited.append(fields))
     rt = driven(router, parallel_state())
     router.note_chat_session(
-        "chat-1", ChatProvider(rt), mode=lambda: ("trust", "trust"), identity=lambda: ("", "")
+        "chat-1", ChatProvider(rt), mode=lambda _: ("trust", "trust"), identity=lambda: ("", "")
     )
     router._step_runtime["sa"] = router._run_runtime["w1"]
     sink = router.sink_for(rt)
@@ -190,7 +190,7 @@ def _ready(router):
     """A driven run whose chat reads step questions (``_held`` without the ask)."""
     rt = driven(router, parallel_state())
     router.note_chat_session(
-        "chat-1", ChatProvider(rt), mode=lambda: ("trust", "trust"), identity=lambda: ("", "")
+        "chat-1", ChatProvider(rt), mode=lambda _: ("trust", "trust"), identity=lambda: ("", "")
     )
     router._step_runtime["sa"] = router._run_runtime["w1"]
     return rt, router.sink_for(rt)

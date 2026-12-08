@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.kas_step_mode import (
         _kas_step_identity_reader,
         _kas_step_mode_reader,
+        _kas_turn_channel_reader,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
 
@@ -40,13 +41,14 @@ async def _turn_kas_workflows(
     state = turn.state
     # Tells the router which chat this KAS session is and how to read the
     # chat's approval mode, agent and app, so the steps of a run the model starts
-    # follow them.
+    # follow them, and whether channel content reached this turn when it starts one.
     try:
         get_kas_workflow_router().note_chat_session(
             slot.key,
             client,
             _kas_step_mode_reader(state, slot),
             identity=_kas_step_identity_reader(slot),
+            turn_channel=_kas_turn_channel_reader(slot),
         )
     except Exception:  # noqa: BLE001 -- never costs the turn
         logger.debug("KAS workflow chat not noted", exc_info=True)

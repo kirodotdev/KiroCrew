@@ -194,6 +194,7 @@ from kiro_crew.dashboard.chat_turn.file_changes import _MAX_RECONSTRUCT_BYTES  #
 from kiro_crew.dashboard.chat_turn.kas_step_mode import (  # noqa: F401
     _kas_step_identity_reader,
     _kas_step_mode_reader,
+    _kas_turn_channel_reader,
 )
 from kiro_crew.dashboard.chat_turn.mcp_session import (  # noqa: F401
     _on_mcp_oauth_request,

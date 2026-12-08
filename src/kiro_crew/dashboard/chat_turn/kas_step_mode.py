@@ -13,24 +13,50 @@ if TYPE_CHECKING:
     )
 
 
-def _kas_step_mode_reader(state: Any, slot: Any) -> Callable[[], tuple[str, str]]:
+def _kas_step_mode_reader(state: Any, slot: Any) -> Callable[[bool], tuple[str, str]]:
     """How a KAS workflow step reads its parent chat's approval mode, when it asks.
 
     The same flags this chat's own tool calls consult, in the same precedence
     (:func:`_auto_approve_reason`), with the same channel scoping of the CLI
     launch grant (``yolo_reaches``): the process-wide override where it reaches
     this chat, or this chat's trust (session or scoped), is ``trust``;
-    ``_trust_reads`` alone is ``trust_reads``; anything else is ``normal``. Read
-    at request time, not captured, so the picker's change reaches the next step.
+    ``_trust_reads`` alone is ``trust_reads``; anything else is ``normal``. The
+    router passes whether channel content started the step's run, which it keeps
+    from the run's first sighting (:func:`_kas_turn_channel_reader`), as the
+    chat's turn passes its own ``_directive_channel_origin``. Read at request
+    time, not captured, so the picker's change reaches the next step.
     """
 
-    def read() -> tuple[str, str]:
-        yolo = bool(state.is_yolo_active() and state.yolo_reaches(slot))
+    def read(from_channel: bool) -> tuple[str, str]:
+        yolo = bool(
+            state.is_yolo_active() and state.yolo_reaches(slot, channel_origin=from_channel)
+        )
         if yolo or _slot_is_trusted(slot):
             return "trust", _auto_approve_reason(slot, yolo)
         if getattr(slot, "_trust_reads", False):
             return "trust_reads", "trust_reads"
         return "normal", ""
+
+    return read
+
+
+def _kas_turn_channel_reader(slot: Any) -> Callable[[], bool]:
+    """Whether channel content reached the chat's running turn, read when a run is first seen.
+
+    The router keeps the answer with each run its chat's model starts, for the
+    run's whole life, and hands it to :func:`_kas_step_mode_reader`. True while a
+    channel message opened the running turn or was steered into it (the two flags
+    ``yolo_reaches`` reads during a turn), and when no turn runs: a run first seen
+    then cannot be put on a dashboard turn.
+    """
+
+    def read() -> bool:
+        if getattr(slot, "turn_running", False) is not True:
+            return True
+        return any(
+            getattr(slot, name, False) is True
+            for name in ("_turn_channel_origin", "_turn_channel_narrowed")
+        )
 
     return read
 

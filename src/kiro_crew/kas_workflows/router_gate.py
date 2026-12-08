@@ -291,15 +291,61 @@ async def _audit_person_answer(
 
 
 def _current_mode(self: KasWorkflowRouter, workflow_id: str) -> str | None:
-    """The owning chat's approval mode now, or None when it cannot be read."""
+    """The owning chat's approval mode now for *workflow_id*'s steps, or None when unreadable."""
     slot_key = self.slot_of(workflow_id)
     reader = self._slot_mode.get(slot_key) if slot_key else None
     if reader is None:
         return None
     try:
-        return reader()[0]
+        return reader(_from_channel(self, workflow_id))[0]
     except Exception:  # noqa: BLE001
         return None
+
+
+def _from_channel(self: KasWorkflowRouter, workflow_id: str) -> bool:
+    """Whether channel content started *workflow_id*: its kept origin, True with none.
+
+    A run gets an origin only when this router sees it start: the launch route's
+    own start, or its first notification (:func:`_note_first_sight`). A run it
+    first read from Kiro Agent (a reattach, boot recovery, a list), whose start no
+    record of this gateway names, counts as channel content's, the side that
+    keeps the ``--approval yolo`` grant from its steps.
+    """
+    return self._run_from_channel.get(workflow_id, True)
+
+
+def _note_run_origin(self: KasWorkflowRouter, workflow_id: str, *, from_channel: bool) -> None:
+    """Keep whether channel content started *workflow_id*, for the run's whole life.
+
+    Bounded like the run routes; the oldest goes first, and a run whose entry
+    went counts as channel content's again (:func:`_from_channel`).
+    """
+    from kiro_crew.kas_workflows.router import MAX_ROUTED_RUNS
+
+    self._run_from_channel.pop(workflow_id, None)
+    self._run_from_channel[workflow_id] = from_channel
+    while len(self._run_from_channel) > MAX_ROUTED_RUNS:
+        self._run_from_channel.pop(next(iter(self._run_from_channel)))
+
+
+def _note_first_sight(self: KasWorkflowRouter, workflow_id: str) -> None:
+    """Keep the origin of a run the mirror did not hold before its notification just read.
+
+    A run the chat's model starts shows first this way, while the turn that
+    started it still runs: Kiro Agent sends its ``run_start`` as the run starts,
+    inside the model's ``run_workflow`` call, so before that turn's prompt
+    answers. The chat's turn reader says whether channel content reached that
+    turn; a run the mirror would not hold, one whose chat is not known, a chat
+    with no reader, or a reader that raises, counts as channel content's.
+    """
+    slot_key = self.slot_of(workflow_id) if workflow_id in self.mirror else None
+    reader = self._slot_turn_channel.get(slot_key) if slot_key else None
+    try:
+        from_channel = True if reader is None else reader() is not False
+    except Exception:  # noqa: BLE001 -- an unreadable turn counts as channel content's
+        logger.debug("chat turn's channel content unreadable for %s", slot_key, exc_info=True)
+        from_channel = True
+    _note_run_origin(self, workflow_id, from_channel=from_channel)
 
 
 def _chat_identity(self: KasWorkflowRouter, slot_key: str) -> tuple[str, str] | None:

@@ -450,7 +450,7 @@ async def _held_question(router: KasWorkflowRouter, mode: str = "trust"):
 
     rt = driven(router, parallel_state())
     router.note_chat_session(
-        "chat-1", ChatProvider(rt), mode=lambda: (mode, mode), identity=lambda: ("", "")
+        "chat-1", ChatProvider(rt), mode=lambda _: (mode, mode), identity=lambda: ("", "")
     )
     router._step_runtime["sa"] = router._run_runtime["w1"]
     router.sink_for(rt).on_step_request(11, "sa", PERM, question_request())
@@ -630,7 +630,7 @@ async def test_an_open_plan_approval_is_asked_again_after_a_restart(tmp_path):
     # once the chat's turn has registered its mode reader.
     sink = router.sink_for(chat_rt)
     router.note_chat_session(
-        "chat-1", None, mode=lambda: ("normal", "normal"), identity=lambda: ("", "")
+        "chat-1", None, mode=lambda _: ("normal", "normal"), identity=lambda: ("", "")
     )
     assert sink.claims_step_request("creator-1", PERM)
     assert router.run_row("w1")["pause"]["reason"] == "plan_approval"

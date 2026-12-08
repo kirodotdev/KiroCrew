@@ -129,6 +129,7 @@ from kiro_crew.kas_workflows.router_base import (  # noqa: F401
     PendingApproval,
     RuntimeFactory,
     StepNotStarted,
+    TurnChannelReader,
     TurnStarter,
     WorkflowLaunch,
     _alive,
@@ -273,6 +274,12 @@ class KasWorkflowRouter:
         #: Each chat's ``(agent, app)`` reader, from every note_chat_session call:
         #: its steps' tool gate judges them as its turn would (``policy.step_gate``).
         self._slot_identity: dict[str, IdentityReader] = {}
+        #: Each chat's reader of its running turn's channel content (note_chat_session).
+        self._slot_turn_channel: dict[str, TurnChannelReader] = {}
+        #: Whether channel content started each run, kept from the run's first
+        #: sighting for its whole life (``router_gate._note_run_origin``); a run
+        #: with no entry counts as one it started.
+        self._run_from_channel: dict[str, bool] = {}
         #: The chat mode each held approval was last decided under (recheck_pending).
         self._decided_under: dict[str, str | None] = {}
         #: Runs whose step tree was read with ``inspect`` (or is being read).
@@ -381,9 +388,12 @@ class KasWorkflowRouter:
             return
         workflow_id = wire.as_str(params.get("workflowId"))
         held_before = len(self.mirror)
+        first_sight = bool(workflow_id) and workflow_id not in self.mirror
         fresh_step = _r_gate._fresh_step_session(self, method, params)
         if self.mirror.apply_notification(method, params) is not None:
             self.revision += 1
+        if workflow_id and first_sight and workflow_id not in self._run_from_channel:
+            _r_gate._note_first_sight(self, workflow_id)
         if len(self.mirror) < held_before:
             # The mirror evicted ended runs: their routes go with them.
             self._prune_routes()
@@ -875,7 +885,7 @@ class KasWorkflowRouter:
         if reader is None:
             return False
         try:
-            mode, reason = reader()
+            mode, reason = reader(_r_gate._from_channel(self, workflow_id))
         except Exception:  # noqa: BLE001 -- an unreadable mode asks
             logger.debug("chat approval mode unreadable for %s", slot_key, exc_info=True)
             return False
@@ -1191,6 +1201,7 @@ class KasWorkflowRouter:
         mode: ModeReader | None = None,
         *,
         identity: IdentityReader,
+        turn_channel: TurnChannelReader | None = None,
     ) -> None:
         """Remember which chat *provider*'s KAS session belongs to, its mode, and *provider*.
 
@@ -1201,13 +1212,20 @@ class KasWorkflowRouter:
         moment a step asks, so a mode change in the picker reaches the next step
         without another turn. *identity* reads the chat's ``(agent, app)`` the
         same way, as its turn passes them to the tool gate; every step of its
-        runs is judged under them. Cheap and synchronous: dict writes, or nothing
-        off Kiro Agent.
+        runs is judged under them. *turn_channel* is read once per run, when its
+        first notification arrives, and its answer stays with the run; a chat
+        that gave none counts every run its model starts as channel content's.
+        Cheap and synchronous: dict writes, or nothing off Kiro Agent.
         """
         self._slot_identity.pop(slot_key, None)
         self._slot_identity[slot_key] = identity
         while len(self._slot_identity) > MAX_PARENT_SESSIONS:
             self._slot_identity.pop(next(iter(self._slot_identity)))
+        if turn_channel is not None:
+            self._slot_turn_channel.pop(slot_key, None)
+            self._slot_turn_channel[slot_key] = turn_channel
+            while len(self._slot_turn_channel) > MAX_PARENT_SESSIONS:
+                self._slot_turn_channel.pop(next(iter(self._slot_turn_channel)))
         if mode is not None:
             self._slot_mode.pop(slot_key, None)
             self._slot_mode[slot_key] = mode
@@ -1305,6 +1323,8 @@ class KasWorkflowRouter:
         if len(workflow_id) > MAX_RUN_ID_CHARS:
             raise KasWorkflowError("Kiro Agent named the run by an id too long to keep.")
         self._route_run(workflow_id, weakref.ref(runtime))
+        # A person's launch from the dashboard, whatever turn its chat runs.
+        _r_gate._note_run_origin(self, workflow_id, from_channel=False)
         state = wire.as_mapping(created.get("initialState"))
         if state is not None:
             # The parent names the run's chat (slot_of): the session it started under.
