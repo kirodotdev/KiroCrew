@@ -329,6 +329,13 @@ async def handle_enable_app(request: web.Request) -> web.Response:
             for family in ("api", "events", *point_grant_families())
             if isinstance(raw_grants.get(family) or [], list)
         }
+    # The grant id of each Connection the page showed, sent back with its approval.
+    raw_calls = body.get("connectionCallGrants")
+    connection_call_grants = (
+        {k: v for k, v in raw_calls.items() if isinstance(k, str) and isinstance(v, str)}
+        if isinstance(raw_calls, dict)
+        else None
+    )
     if session_approval_consent or grants_consent is not None:
         # Consent hands an app control of the OWNER's sessions, so only the
         # owner can give it. Same gate the other machine-global mutations use.
@@ -366,6 +373,7 @@ async def handle_enable_app(request: web.Request) -> web.Response:
             session_approval_consent=session_approval_consent,
             member_threads_consent=member_threads_consent,
             grants_consent=grants_consent,
+            connection_call_grants=connection_call_grants,
         )
         if not result.ok:
             sel().log_api_access(
@@ -375,7 +383,11 @@ async def handle_enable_app(request: web.Request) -> web.Response:
                 resources=name,
                 error=result.error,
             )
-            return web.json_response(result.to_dict(), status=400)
+            from kiro_crew.apps.connection_call_grants import CONSENT_REFUSAL_STATUS
+
+            return web.json_response(
+                result.to_dict(), status=CONSENT_REFUSAL_STATUS.get(result.error_code or "", 400)
+            )
 
         resp: dict[str, Any] = result.to_dict()
         if grants_consent and grants_consent.get("browserRecipeWatch"):

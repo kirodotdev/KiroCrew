@@ -20,8 +20,9 @@ superseded-by: []
 > family, `POST /api/apps/{name}/connections/{slug}/call` and `ctx.connection_call`
 > (`apps/connection_calls.py`, App Kit seam level 64). Built narrower than appendix C: only
 > the app's own token may call the route (the dashboard owner's session is refused), and an
-> approval ends with the grant it was given for (Disconnect, an unrenewable or dropped grant,
-> a new sign-in). Not built yet: a control on the app's page that
+> approval is for one sign-in: it is given only while the Connection is connected, it names
+> that grant's id, and a call sends a token only under the approval of its grant, so a
+> Disconnect or a new sign-in asks the owner again. Not built yet: a control on the app's page that
 > unticks one tool (the app's approvals end today by turning it off, uninstalling it or a
 > Disconnect), and Phases 2 and 3.
 > It answers [#26266](https://github.com/kirodotdev/KiroCrew/issues/26266).

@@ -9,25 +9,27 @@ the entries, and the owner approves them on the app's page. An update that adds 
 entry holds it there too, and an update that drops one needs nothing. The family is
 explicit-only, so a set stored before this host knew the key approves none.
 
-The owner's approval of a tool is standing: once approved, the app may call it, write
-tools included (RFC ``rfc-app-connection-calls.md``, open question 1), until the app is
-turned off or uninstalled, an update drops the tool, or the owner disconnects the
-Connection (:func:`revoke_connection` withdraws every app's entries for it).
+An approval is for one sign-in. The owner approves only while Crew holds a grant
+for the Connection, and the page sends back the id of the grant it showed
+(:func:`connection_consent_bindings`); the id is stored beside the approved set
+(:func:`connection_call_bindings`). Once approved, the app may call the tool, write
+tools included (RFC ``rfc-app-connection-calls.md``, open question 1), while that
+same grant is held, until the app is turned off or uninstalled or an update drops
+the tool. A new sign-in or a Disconnect ends it with nothing to withdraw: no
+approval names the new grant.
 
-:func:`app_connection_calls` is the one reader the call path uses
-(``apps/connection_calls.py``), read fresh on every call so a disable, an uninstall
-or an update that drops an entry ends it at the next call. The decision is exact set
-membership: a slug and a tool name are checked character by character when parsed,
-and never matched against a pattern.
+:func:`app_connection_calls` and :func:`connection_call_bindings` are what the call
+path reads (``apps/connection_calls.py``), fresh at every token read, so a disable,
+an uninstall or an update that drops an entry ends it at the next call. The
+decision is exact set membership plus an exact id match: a slug and a tool name are
+checked character by character when parsed, and never matched against a pattern.
 
 Nothing here names an app.
 """
 
 from __future__ import annotations
 
-import json
 import logging
-import sys
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -191,165 +193,111 @@ def app_connection_calls(app: str) -> frozenset[str]:
         return frozenset()
 
 
-class _ApprovalsNotReadable(ValueError):
-    """An app's stored set still holds an approval after the withdrawal wrote."""
+def connection_call_bindings(app: str) -> dict[str, str]:
+    """``{"<slug>/<tool>": "<grant id>"}``: the sign-in each approval was given under.
 
-
-def _stored_connection_entries(name: str) -> list[str] | None:
-    """The :data:`GRANT_FAMILY` entries *name*'s stored set approves; ``None`` if none is stored.
-
-    A fault reading the file raises ``OSError``, and the Disconnect refuses: the shared
-    reader (``_read_approved_grants``) turns that into "approves nothing", which is
-    right where it grants and wrong where a Disconnect asks whether anything is left
-    to withdraw, because the file may grant again once it reads. A file that reads
-    but holds a bad value is not a fault: it is taken exactly as the shared reader
-    takes it, so text that is not UTF-8 or JSON, or JSON that is not an object, holds
-    no entry, a family that is not a list holds none, and only the strings in a list
-    count (manager_records.py:1035-1047 and ``_parse_approved_grants``). One app's
-    bad file then cannot refuse every Disconnect, and every entry that grants is seen.
+    Blocking. Empty on any fault, so an unreadable record makes no approval valid.
     """
-    from kiro_crew.apps.manager import (  # noqa: PLC0415
-        _APPROVE_DECLARED_KEY,
-        _AWAITING_MANIFEST_KEY,
-        _import_app_tree_grants,
-        protected_app_state,
-    )
-
-    _import_app_tree_grants()
     try:
-        text = protected_app_state.read_grants_text(name)
-    except UnicodeDecodeError:
+        from kiro_crew.apps.protected_app_state import read_connection_grants  # noqa: PLC0415
+
+        return read_connection_grants(app)
+    except Exception:  # noqa: BLE001 - an unreadable binding approves nothing
+        logger.warning("could not read an app's Connection grant bindings", exc_info=True)
+        return {}
+
+
+class HeldGrantUnreadable(Exception):
+    """The sign-in is stored but its grant id could not be read or written; retry."""
+
+
+def held_grant_id(slug: str) -> str | None:
+    """The id of the grant Crew holds for *slug*, minted once if it has none. Blocking.
+
+    ``None`` only when Crew confirms it holds no grant for *slug* (or does not hold
+    sign-ins for it at all). Raises :class:`HeldGrantUnreadable` when a stored pair
+    cannot be read or given an id: that is not "not connected".
+    """
+    from kiro_crew.connections import crew_oauth  # noqa: PLC0415
+
+    if not is_connection_slug(slug) or crew_oauth.is_custom_key(slug):
         return None
-    if text is None:
-        # No stored set approves nothing: ``manager_records._write_approved_grants``
-        # (manager_records.py:1132, "``None`` removes it (nothing approved)") and
-        # ``_read_approved_grants`` (manager_records.py:1040-1043) both say so.
+    if not crew_oauth.custody_on(slug):
         return None
     try:
-        raw = json.loads(text)
-    except (ValueError, RecursionError):
-        return None
-    if not isinstance(raw, dict):
-        return None
-    if raw.get(_AWAITING_MANIFEST_KEY) is True or raw.get(_APPROVE_DECLARED_KEY) is True:
-        # Either marker approves no explicit-only entry, whatever else the file holds
-        # (``_read_approved_grants`` and ``_freeze_declared``).
-        return None
-    entries = raw.get(GRANT_FAMILY, [])
-    return [e for e in entries if isinstance(e, str)] if isinstance(entries, list) else []
+        held = crew_oauth.ensure_grant_id(slug)
+    except Exception as exc:  # noqa: BLE001 - any fault is "try again", never "absent"
+        raise HeldGrantUnreadable(slug) from exc
+    return held[0].grant if held is not None else None
 
 
-def _drop_connection_entries(name: str, slug: str) -> bool:
-    """Take every approved ``<slug>/...`` entry out of *name*'s set; whether one was there.
+#: The HTTP status of each refused approval of Connection tools: the page reloads (409)
+#: or tries again (503).
+CONSENT_REFUSAL_STATUS = {
+    "connection_not_connected": 409,
+    "connection_grant_changed": 409,
+    "connection_grant_unreadable": 503,
+}
 
-    Fails closed: it returns only when the stored set is readable and, afterwards,
-    holds no ``<slug>/...`` entry. Anything else raises ``OSError`` or ``ValueError``.
+
+class ConnectionConsentRefused(Exception):
+    """An approval of Connection tools that cannot be stored; ``code`` names why."""
+
+    def __init__(self, status: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+
+
+def connection_consent_bindings(entries: list[str], shown: Any) -> dict[str, str]:
+    """The bindings to store for approved *entries*, checked against the ids the page showed.
+
+    *shown* is the page's ``{slug: grant id}``. Every slug of *entries* must have a
+    held grant, and the page must have shown that same grant: otherwise
+    :class:`ConnectionConsentRefused` (409 ``connection_not_connected`` or
+    ``connection_grant_changed``, 503 ``connection_grant_unreadable``) and nothing is
+    stored. The whole submission is checked before any write, and the ids returned
+    are the ones checked, so nothing is looked up again when they are stored.
     """
-    from kiro_crew.apps.manager import (  # noqa: PLC0415
-        _read_approved_grants,
-        _write_approved_grants,
-        hold_app_record_lock,
-        holds_app_record_locks,
-    )
-
-    prefix = f"{slug}/"
-
-    @holds_app_record_locks
-    def drop() -> bool:
-        hold_app_record_lock(name)
-        if _stored_connection_entries(name) is None:
-            return False
-        current = _read_approved_grants(name)
-        approved = (current or {}).get(GRANT_FAMILY, [])
-        kept = [e for e in approved if not e.startswith(prefix)]
-        dropped = current is not None and kept != approved
-        if dropped:
-            _write_approved_grants(name, {**(current or {}), GRANT_FAMILY: kept})
-        # Checked whether or not it wrote: a write that did nothing, or a merge read
-        # that hit a fault the strict read above did not, must not let it go on.
-        left = _stored_connection_entries(name) or []
-        if any(e.startswith(prefix) for e in left):
-            raise _ApprovalsNotReadable("an approval of the Connection is still stored")
-        return dropped
-
-    return bool(drop())
-
-
-class ApprovalWithdrawalFailed(Exception):
-    """Some apps' approvals of a Connection could not be withdrawn; ``apps`` names them."""
-
-    def __init__(self, apps: list[str]) -> None:
-        super().__init__(f"could not withdraw the Connection approvals of {len(apps)} app(s)")
-        self.apps = apps
-
-
-def _stored_set_names() -> list[str]:
-    """The apps that have an approved set in the protected store. Raises on a read fault.
-
-    No store folder means no set is stored. Any other fault raises ``OSError``, so a
-    Disconnect that cannot list the store refuses rather than skip an app.
-    """
-    from kiro_crew.apps.manager import protected_app_state  # noqa: PLC0415
-
-    folder = protected_app_state.grants_path("probe").parent
-    try:
-        entries = [entry.name for entry in folder.iterdir()]
-    except FileNotFoundError:
-        return []
-    return [
-        name[: -len(".json")]
-        for name in entries
-        if name.endswith(".json") and not name.startswith(".") and name.count(".") == 1
-    ]
-
-
-def revoke_connection(slug: str) -> list[str]:
-    """Withdraw every app's approval of *slug*'s tools: a Disconnect ends them. Blocking.
-
-    The names of the apps that held one. A later Connect does not bring them back:
-    the app's entries wait for the owner on its page again. Every app is tried; when
-    any app's set cannot be rewritten, :class:`ApprovalWithdrawalFailed` names those
-    apps after the rest are withdrawn, and the Disconnect that called this refuses to
-    go on, so no approval outlives the sign-in it was given against.
-    """
-    if not is_connection_slug(slug):
-        return []
-    from kiro_crew.apps.execution import APP_NAME_RE  # noqa: PLC0415
-    from kiro_crew.apps.manager import _recorded_app_names, apps_dir  # noqa: PLC0415
-
-    revoked: list[str] = []
-    failed: list[str] = []
-    # Every app that has a stored set, not only the ones the app folder lists: an app
-    # whose record cannot be read, or whose tree an update has moved aside, still has
-    # its approvals in the store, and the folder scan skips it.
-    # A name the store refuses (``protected_app_state._record_path``) can hold no set,
-    # so it has nothing to withdraw; trying it would refuse every Disconnect.
-    names = sorted(
-        name
-        for name in set(_recorded_app_names(apps_dir())) | set(_stored_set_names())
-        if APP_NAME_RE.fullmatch(name)
-    )
-    for name in names:
+    sent = shown if isinstance(shown, dict) else {}
+    held: dict[str, str] = {}
+    for value in entries:
+        slug, _, _tool = value.partition("/")
+        if slug in held:
+            continue
         try:
-            if _drop_connection_entries(name, slug):
-                revoked.append(name)
-        except (OSError, ValueError):
-            logger.warning("could not withdraw an app's Connection approvals", exc_info=True)
-            failed.append(name)
-    if failed:
-        raise ApprovalWithdrawalFailed(failed)
-    # The tool list read with the ended grant is not reused with the next one.
-    calls = sys.modules.get("kiro_crew.apps.connection_calls")
-    if calls is not None:
-        calls._tools_cache.pop(slug, None)
-    return revoked
+            current = held_grant_id(slug)
+        except HeldGrantUnreadable:
+            raise ConnectionConsentRefused(
+                503,
+                "connection_grant_unreadable",
+                "Could not read the sign-in for this Connection. Try again.",
+            ) from None
+        if current is None:
+            raise ConnectionConsentRefused(
+                409,
+                "connection_not_connected",
+                "This Connection is not connected. Connect it in Settings → Connections first.",
+            )
+        if sent.get(slug) != current:
+            raise ConnectionConsentRefused(
+                409,
+                "connection_grant_changed",
+                "The sign-in for this Connection changed. Reload the page and approve again.",
+            )
+        held[slug] = current
+    return {value: held[value.partition("/")[0]] for value in entries}
 
 
 def connection_calls_grant_row(name: str, manifest: Any) -> dict[str, Any]:
     """The ``connectionCallsGrant`` key of an app row, absent when nothing is declared.
 
-    ``approved`` lists the declared entries the owner's approved set holds; ``staged``
-    the declared ones it does not, which the detail page offers for approval.
+    ``approved`` lists the declared entries the owner approved for the sign-in Crew
+    holds now; ``staged`` the declared ones that wait for approval. ``grants`` maps
+    each declared Connection to the id of the held grant, ``null`` when none is
+    held, and the page sends it back with an approval; ``unreadable`` names the
+    Connections whose sign-in could not be read this time.
     """
     permissions = (
         manifest.get("permissions")
@@ -359,23 +307,50 @@ def connection_calls_grant_row(name: str, manifest: Any) -> dict[str, Any]:
     declared = _declared(permissions)
     if not declared:
         return {}
-    approved = _approved(name, declared)
+    grants: dict[str, str | None] = {}
+    unreadable: list[str] = []
+    for value in declared:
+        slug = value.partition("/")[0]
+        if slug in grants or slug in unreadable:
+            continue
+        try:
+            grants[slug] = held_grant_id(slug)
+        except HeldGrantUnreadable:
+            unreadable.append(slug)
+    bound = connection_call_bindings(name)
+    approved = [
+        e
+        for e in _approved(name, declared)
+        if grants.get(e.partition("/")[0]) is not None
+        and bound.get(e) == grants[e.partition("/")[0]]
+    ]
     staged = [e for e in declared if e not in approved]
-    return {"connectionCallsGrant": {"approved": approved, "staged": staged}}
+    return {
+        "connectionCallsGrant": {
+            "approved": approved,
+            "staged": staged,
+            "grants": grants,
+            "unreadable": unreadable,
+        }
+    }
 
 
 __all__ = [
-    "ApprovalWithdrawalFailed",
+    "CONSENT_REFUSAL_STATUS",
+    "ConnectionConsentRefused",
     "GRANT_FAMILY",
     "MAX_CONNECTIONS",
     "MAX_TOOLS_PER_CONNECTION",
     "MAX_TOOL_NAME",
     "app_connection_calls",
+    "connection_call_bindings",
     "connection_call_errors",
     "connection_call_grant_entries",
     "connection_calls_grant_row",
+    "connection_consent_bindings",
     "declared_connection_calls",
     "declared_entries",
+    "held_grant_id",
     "entry",
     "is_connection_slug",
     "is_tool_name",

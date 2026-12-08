@@ -5,6 +5,7 @@
  * app's page: each family's entries outside the approved set are "staged". Pure,
  * and never imports the page.
  */
+import { connectionCallSelectable } from './connectionCallLabel'
 import type {
   ComposerActionGrantRow,
   LinkOpenGrantRow,
@@ -85,8 +86,10 @@ export function stagedGrantsOf(app: StagedGrantSource | null) {
   const stagedBrowserSites = app?.browserSitesGrant?.staged || []
   // Kiro operations an install did not show, or an update added.
   const stagedKiroOperations = app?.kiroOperationsGrant?.staged || []
-  // Connection tools (`<connection>/<tool>`): an install never approves them either.
-  const stagedConnectionCalls = app?.connectionCallsGrant?.staged || []
+  // Connection tools (`<connection>/<tool>`): an install never approves them either. Only
+  // a tool whose Connection's sign-in Crew holds can be approved; the card links the rest
+  // to Connect.
+  const stagedConnectionCalls = (app?.connectionCallsGrant?.staged || []).filter(e => connectionCallSelectable(app?.connectionCallsGrant, e))
   // gh commands an install did not approve, or an update added.
   const stagedGithubCli = app?.githubCliGrant?.staged || []
   // AWS CLI operations an update added, or that a set stored before the key holds back.

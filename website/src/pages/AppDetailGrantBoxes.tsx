@@ -1,5 +1,7 @@
 import { EyeOff, Globe, KeyRound, Monitor, MessagesSquare, MousePointerClick, Plug, ShieldAlert, Webhook } from 'lucide-react'
-import { connectionCallLabel } from '../components/appstore/connectionCallLabel'
+import { connectionCallLabel, connectionCallSelectable, connectionName, connectionSlugOf, type ConnectionCallsGrant } from '../components/appstore/connectionCallLabel'
+import { connectionCardHref } from './connections/connectionsLinks'
+import { Link } from 'react-router-dom'
 import { useState } from 'react'
 import { i18nT } from '../i18n/t'
 import { api } from '../api/client'
@@ -326,10 +328,15 @@ export function KiroOperationsBox({ grant }: { grant?: { approved: string[]; sta
   )
 }
 
-/** `permissions.connectionCalls`: every declared `<connection>/<tool>` entry, the held-back ones marked. */
-export function ConnectionCallsBox({ grant }: { grant?: { approved: string[]; staged: string[] } }) {
+/** `permissions.connectionCalls`: every declared `<connection>/<tool>` entry, the held-back ones marked.
+ *  A Connection whose sign-in Crew does not hold has nothing to approve yet: the card links to Connect it. */
+export function ConnectionCallsBox({ grant }: { grant?: ConnectionCallsGrant }) {
   const entries = [...(grant?.approved || []), ...(grant?.staged || [])]
   if (entries.length === 0) return null
+  const waiting = (grant?.staged || []).filter(e => !connectionCallSelectable(grant, e))
+  const slugs = [...new Set(waiting.map(connectionSlugOf))]
+  const unreadable = slugs.filter(slug => (grant?.unreadable || []).includes(slug))
+  const notConnected = slugs.filter(slug => !unreadable.includes(slug))
   return (
     <div className="rounded-md border border-border px-2.5 py-2" data-testid="connection-calls">
       <div className="flex items-start gap-2 text-text">
@@ -343,6 +350,17 @@ export function ConnectionCallsBox({ grant }: { grant?: { approved: string[]; st
               </code>
             ))}
           </div>
+          {notConnected.map(slug => (
+            <span key={slug} data-testid={`connection-calls-not-connected-${slug}`} className="text-[11px] text-muted">
+              {i18nT('pages.appDetailPage.connection_calls_not_connected', { name: connectionName(slug) })}{' '}
+              <Link to={connectionCardHref(slug)} className="text-accent underline">{i18nT('pages.appDetailPage.connection_calls_connect', { name: connectionName(slug) })}</Link>
+            </span>
+          ))}
+          {unreadable.map(slug => (
+            <span key={slug} data-testid={`connection-calls-unreadable-${slug}`} className="text-[11px] text-warn">
+              {i18nT('pages.appDetailPage.connection_calls_unreadable', { name: connectionName(slug) })}
+            </span>
+          ))}
         </div>
       </div>
       <div className="mt-1.5 text-[11px] text-muted">

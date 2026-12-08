@@ -577,6 +577,9 @@ class Tokens:
     account: str | None = None
     #: The client id that issued this pair (not the one configured now).
     client: str | None = None
+    #: This grant's id (:func:`new_grant_id`): minted at sign-in, kept by every
+    #: refresh, so an app's approval of a tool names the grant it was given for.
+    grant: str | None = None
 
     def to_json(self) -> str:
         return json.dumps(
@@ -587,6 +590,7 @@ class Tokens:
                 "scope": self.scope,
                 "account": self.account,
                 "client": self.client,
+                "grant": self.grant,
             },
             separators=(",", ":"),
         )
@@ -604,6 +608,7 @@ class Tokens:
         expires = doc.get("expires_at")
         account = doc.get("account")
         client = doc.get("client")
+        grant = doc.get("grant")
         return cls(
             access=access,
             refresh=refresh if isinstance(refresh, str) and refresh else None,
@@ -611,6 +616,7 @@ class Tokens:
             scope=str(doc.get("scope") or ""),
             account=account if isinstance(account, str) and account else None,
             client=client if isinstance(client, str) and client else None,
+            grant=grant if isinstance(grant, str) and grant else None,
         )
 
     def expiring(self, now: float) -> bool:
@@ -656,36 +662,8 @@ def _id_token_subject(id_token: Any) -> str | None:
     return sub if isinstance(sub, str) and sub else None
 
 
-def end_grant(slug: str) -> None:
-    """Withdraw every app's approval of *slug*'s tools before its grant ends. Blocking.
-
-    The one step every deletion or replacement of a Crew-held grant takes first
-    (:class:`TokenStore`'s ``replace``, ``delete`` and ``delete_if``): an app's
-    approval of a Connection's tools lives only as long as the grant it was given
-    for, so a Disconnect, an expired grant that cannot be renewed, a client the
-    vendor dropped and a new sign-in over a held one all ask the owner again. A
-    refresh that rotates the same grant (``commit``) is not an end. Raises
-    ``CrewOAuthError("app_approvals_not_withdrawn")`` when the withdrawal cannot be
-    confirmed, and the grant is then left as it was.
-
-    shortcut: a new sign-in to the same account withdraws the approvals too; keep them
-    when the account is stored with each approval and compared here.
-    """
-    from kiro_crew.apps.connection_call_grants import revoke_connection
-
-    try:
-        revoke_connection(slug)
-    except Exception as exc:  # noqa: BLE001 -- fail closed: the grant stays unchanged
-        _audit("connections_crew_oauth_end_grant", "error", slug, type(exc).__name__)
-        raise CrewOAuthError("app_approvals_not_withdrawn") from None
-
-
 class TokenStore:
-    """One vault entry per connection; every field commits in one atomic replace.
-
-    ``replace``, ``delete`` and ``delete_if`` end a grant, so each first withdraws the
-    apps' approvals of it (:func:`end_grant`); ``commit`` only rotates one.
-    """
+    """One vault entry per connection; every field commits in one atomic replace."""
 
     def __init__(self, vault: Any | None = None) -> None:
         if vault is None:
@@ -703,6 +681,20 @@ class TokenStore:
         tokens = Tokens.from_json(value.reveal())
         return (tokens, revision) if tokens is not None else None
 
+    def read_held(self, slug: str) -> tuple[Tokens, str] | None:
+        """Like :meth:`read`, but an entry that holds no pair raises ``grant_unreadable``.
+
+        ``None`` here is a confirmed absence only.
+        """
+        held = self._vault.get_with_revision(token_entry_name(slug))
+        if held is None:
+            return None
+        value, revision = held
+        tokens = Tokens.from_json(value.reveal())
+        if tokens is None:
+            raise CrewOAuthError("grant_unreadable")
+        return tokens, revision
+
     def present(self, slug: str) -> bool:
         return token_entry_name(slug) in self._vault.list_names()
 
@@ -711,19 +703,47 @@ class TokenStore:
         return self._vault.set_if_revision_sync(token_entry_name(slug), tokens.to_json(), expected)
 
     def replace(self, slug: str, tokens: Tokens) -> None:
-        """A fresh sign-in replaces whatever was stored. Blocking."""
-        end_grant(slug)
+        """A fresh sign-in replaces whatever was stored."""
         self._vault.set_sync(token_entry_name(slug), tokens.to_json())
 
     def delete(self, slug: str) -> None:
-        """Delete the stored pair. Blocking."""
-        end_grant(slug)
         self._vault.delete_sync(token_entry_name(slug))
 
     async def delete_if(self, slug: str, revision: str) -> bool:
         """Delete only while the stored entry still has *revision*."""
-        await asyncio.to_thread(end_grant, slug)
         return bool(await self._vault.delete_if_revision(token_entry_name(slug), revision))
+
+
+def new_grant_id() -> str:
+    """A fresh grant id: random, no account data, not a credential."""
+    return secrets.token_hex(16)
+
+
+#: Compare-and-set attempts :func:`ensure_grant_id` makes before it gives up.
+_GRANT_ID_ATTEMPTS = 3
+
+
+def ensure_grant_id(slug: str, store: TokenStore | None = None) -> tuple[Tokens, str] | None:
+    """The held pair and its revision, with a committed grant id. Blocking.
+
+    ``None`` only when no pair is stored. A pair stored before grant ids existed
+    gets one here, written compare-and-set on the revision that was read, so across
+    processes exactly one id is ever committed and every caller returns that one
+    (a loser re-reads the winner). The result is the snapshot a refresh starts from,
+    so an id written here never takes the revision a refresh needs. An entry that
+    holds no pair, or a pair still without an id after the attempts, raises
+    ``CrewOAuthError("grant_unreadable")``: not "not connected".
+    """
+    store = store or TokenStore()
+    for _ in range(_GRANT_ID_ATTEMPTS):
+        held = store.read_held(slug)
+        if held is None or held[0].grant:
+            return held
+        tokens = dataclasses.replace(held[0], grant=new_grant_id())
+        revision = store.commit(slug, tokens, held[1])
+        if revision is not None:
+            return tokens, revision
+    raise CrewOAuthError("grant_unreadable")
 
 
 def _client(slug: str) -> Any:
@@ -1021,7 +1041,9 @@ class SignIn:
                     )
                     issued_to = self._client.client_id
                 tokens = dataclasses.replace(
-                    tokens_from_response(doc, time.time()), client=issued_to
+                    tokens_from_response(doc, time.time()),
+                    client=issued_to,
+                    grant=new_grant_id(),
                 )
                 if self._custom is not None:
                     from kiro_crew.connections.crew_oauth_dcr import keep_client
@@ -1131,6 +1153,7 @@ async def _refresh(slug: str, store: TokenStore, held: tuple[Tokens, str]) -> To
         refresh=fresh.refresh or tokens.refresh,
         account=fresh.account or tokens.account,
         client=tokens.client,
+        grant=tokens.grant,
     )
     # Persist BEFORE use: the old refresh token is already spent server-side.
     if await asyncio.to_thread(store.commit, slug, fresh, revision) is None:
@@ -1148,25 +1171,46 @@ async def access_token(slug: str, *, force: bool = False, store: TokenStore | No
     *force* refreshes even before expiry (the vendor answered 401). Raises
     ``needs_auth`` when nothing usable is stored.
     """
+    return (await usable_tokens(slug, force=force, store=store)).access
+
+
+async def usable_tokens(
+    slug: str, *, force: bool = False, store: TokenStore | None = None
+) -> Tokens:
+    """The usable pair :func:`access_token` serves, with its grant id.
+
+    The access token and the grant id come from the same pair on every way out,
+    including a pair another writer stored while this caller waited, so a caller
+    that checks the id checks the grant whose token it sends. Every pair read here
+    has a committed grant id (:func:`ensure_grant_id`), so a refresh never starts
+    from a revision an id write is about to replace.
+    """
     store = store or TokenStore()
-    held = await asyncio.to_thread(store.read, slug)
-    if held is None:
-        raise CrewOAuthError("needs_auth")
+    held = await _identified(slug, store)
     if not force and not held[0].expiring(time.time()):
-        return held[0].access
+        return held[0]
     lock = _refresh_locks.setdefault(slug, asyncio.Lock())
     async with lock:
-        current = await asyncio.to_thread(store.read, slug)
-        if current is None:
-            raise CrewOAuthError("needs_auth")
+        current = await _identified(slug, store)
         if current[1] != held[1] or (not force and not current[0].expiring(time.time())):
             # Someone rotated it while this caller waited for the lock.
-            return current[0].access
+            return current[0]
         try:
-            return (await _refresh(slug, store, current)).access
+            return await _refresh(slug, store, current)
         except CrewOAuthError as exc:
             _audit("connections_crew_oauth_refresh", "error", slug, exc.code)
             raise
+
+
+async def _identified(slug: str, store: TokenStore) -> tuple[Tokens, str]:
+    """The held pair with its grant id; ``needs_auth`` when none is stored."""
+    try:
+        held = await asyncio.to_thread(ensure_grant_id, slug, store)
+    except CrewOAuthError:
+        raise CrewOAuthError("needs_auth") from None
+    if held is None:
+        raise CrewOAuthError("needs_auth")
+    return held
 
 
 #: How many replacement pairs one Disconnect chases before it gives up revoking.

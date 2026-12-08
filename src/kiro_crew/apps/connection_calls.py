@@ -5,7 +5,7 @@ An app names the tools it needs in ``permissions.connectionCalls``
 Two callers reach :func:`call_connection_tool`:
 
 * ``POST /api/apps/{name}/connections/{slug}/call`` (``apps/connection_call_routes.py``):
-  the app's backend with its own app token, or the host owner's dashboard session;
+  the app's backend with its own app token;
 * ``await ctx.connection_call(slug, tool, arguments)`` (``apps/context.py``): the
   app's in-gateway hooks.
 
@@ -25,12 +25,12 @@ The order is fixed, and a refusal at any step sends nothing to the vendor:
 resource Crew's sign-in was issued for (RFC 8707). HTTPS only, redirects never
 followed. The app chooses no host, path or header.
 
-**Credential.** ``crew_oauth.access_token(slug)``, refreshed single-flight there. A
+**Credential.** ``crew_oauth.usable_tokens(slug)``, refreshed single-flight there. A
 vendor 401 refreshes once with ``force=True`` and runs the session once more; there
-is no other retry, because whether a tool may run twice is unknown. After each token
-read the app's approval is checked again: a sign-in replaced or ended while the call
-ran has withdrawn it, so the call refuses (``connection_grant_changed``) before the
-other grant's token is sent.
+is no other retry, because whether a tool may run twice is unknown. Each approval
+names the grant it was given for, and each token read (the first and the renewal)
+returns the id of the grant that token belongs to: unless the approval names that
+grant, the call refuses (``connection_grant_changed``) before the token is sent.
 
 The token never leaves this process: it is in no log line, no error, no answer and
 no audit row. Vendor error text passed back is redacted first.
@@ -50,6 +50,7 @@ import aiohttp
 
 from kiro_crew.apps.connection_call_grants import (
     app_connection_calls,
+    connection_call_bindings,
     declared_connection_calls,
     entry,
     is_connection_slug,
@@ -131,11 +132,13 @@ def _sign_in_state(slug: str) -> str:
     return "ok" if crew_oauth.holds_grant(slug) is True else "sign_in"
 
 
-async def _access_token(slug: str, force: bool) -> str:
+async def _access_token(slug: str, force: bool) -> tuple[str, str | None]:
+    """The access token to send and the id of the grant it came from, from one pair."""
     from kiro_crew.connections import crew_oauth  # noqa: PLC0415
 
     try:
-        return await crew_oauth.access_token(slug, force=force)
+        tokens = await crew_oauth.usable_tokens(slug, force=force)
+        return tokens.access, tokens.grant
     except crew_oauth.CrewOAuthError as exc:
         if exc.code == "token_unreachable":
             raise ConnectionCallError(
@@ -177,7 +180,7 @@ class Seams:
 
     endpoint: Callable[[str], str] = connection_endpoint
     sign_in_state: Callable[[str], str] = _sign_in_state
-    access_token: Callable[[str, bool], Awaitable[str]] = _access_token
+    access_token: Callable[[str, bool], Awaitable[tuple[str, str | None]]] = _access_token
     governance_denial: Callable[[str, str, str], str | None] = governance_denial
 
 
@@ -331,10 +334,13 @@ async def _read_reply(resp: aiohttp.ClientResponse, want_id: int) -> dict[str, A
 class _Session:
     """One MCP session against one endpoint with one token. Holds the token; ``repr`` does not."""
 
-    def __init__(self, http: aiohttp.ClientSession, url: str, token: str) -> None:
+    def __init__(
+        self, http: aiohttp.ClientSession, url: str, token: str, proxy: str | None
+    ) -> None:
         self._http = http
         self._url = url
         self._token = token
+        self._proxy = proxy
         self._headers: dict[str, str] = {}
         self._next_id = 0
         self.last_status: int | str = "-"
@@ -359,7 +365,7 @@ class _Session:
                 data=json.dumps(body, separators=(",", ":")).encode("utf-8"),
                 headers=headers,
                 allow_redirects=False,
-                proxy=resolve_proxy(self._url),
+                proxy=self._proxy,
             ) as resp:
                 self.last_status = resp.status
                 if resp.status == 401:
@@ -478,7 +484,8 @@ def _result(reply: Any, token: str) -> dict[str, Any]:
 
 #: ``slug -> (read at, {tool name: inputSchema})``. A cached list only spares a
 #: round trip: the approval and the governance check are read fresh on every call.
-_tools_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+#: Per Connection: when the list was read, the grant it was read with, the tools.
+_tools_cache: dict[str, tuple[float, str, dict[str, Any]]] = {}
 _in_flight: dict[str, int] = {}
 
 
@@ -529,19 +536,30 @@ async def _refuse_unapproved(app: str, slug: str, tool: str) -> ConnectionCallEr
 
 
 async def _session_call(
-    url: str, token: str, slug: str, tool: str, arguments: dict[str, Any]
+    url: str,
+    token: str,
+    grant: str,
+    slug: str,
+    tool: str,
+    arguments: dict[str, Any],
+    proxy: str | None,
 ) -> tuple[dict[str, Any], int | str]:
     from kiro_crew.validation import ValidationError, validate_mcp_tool_arguments  # noqa: PLC0415
 
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None)) as http:
-        session = _Session(http, url, token)
+        session = _Session(http, url, token, proxy)
         await session.start()
         cached = _tools_cache.get(slug)
-        if cached is not None and time.monotonic() - cached[0] < TOOLS_CACHE_S:
-            tools = cached[1]
+        # A list read with another grant (another account) is never reused.
+        if (
+            cached is not None
+            and cached[1] == grant
+            and time.monotonic() - cached[0] < TOOLS_CACHE_S
+        ):
+            tools = cached[2]
         else:
             tools = await session.list_tools()
-            _tools_cache[slug] = (time.monotonic(), tools)
+            _tools_cache[slug] = (time.monotonic(), grant, tools)
         if tool not in tools:
             raise ConnectionCallError(
                 404, "connection_tool_missing", "The Connection's server offers no such tool."
@@ -560,28 +578,31 @@ async def _session_call(
 
 async def _token_for_approved(
     app: str, slug: str, tool: str, seams: Seams, sent: list[str], force: bool
-) -> str:
-    """A token of the grant the approval was given against, read with the approval checked again.
+) -> tuple[str, str]:
+    """A token to send, read with its grant id, and refused unless approved for that grant.
 
-    Every way a grant ends or is replaced withdraws the apps' approvals of it before
-    the new pair is written (``crew_oauth.end_grant``, called first by
-    ``TokenStore.replace``, ``delete`` and ``delete_if``), and a refresh of the same
-    grant (``commit``) withdraws nothing. So an approval still held AFTER the token
-    was read means the token belongs to the grant it was approved against, in any
-    process; one withdrawn meanwhile refuses before the token is sent.
+    The owner's approval of ``<slug>/<tool>`` names the grant it was given for
+    (``connection_call_grants.connection_call_bindings``). The token and the id come
+    from one stored pair (``crew_oauth.usable_tokens``), so a sign-in replaced or
+    ended at any moment before this read either hands back the old grant, whose
+    approval still matches, or the new one, which no approval names yet.
     """
-    token = await seams.access_token(slug, force)
+    token, grant = await seams.access_token(slug, force)
     sent.append(token)
-    if entry(slug, tool) not in await asyncio.to_thread(app_connection_calls, app):
+    name = entry(slug, tool)
+    approved = await asyncio.to_thread(app_connection_calls, app)
+    bound = await asyncio.to_thread(connection_call_bindings, app)
+    if not grant or name not in approved or bound.get(name) != grant:
         raise _Refused(
             ConnectionCallError(
                 409,
                 "connection_grant_changed",
-                f"The sign-in for this Connection changed during the call. {SIGN_IN_HINT}",
+                "The sign-in for this Connection changed; approve the tool again on the "
+                "app's page.",
             ),
             "grant changed",
         )
-    return token
+    return token, grant
 
 
 async def _run(
@@ -589,14 +610,16 @@ async def _run(
 ) -> tuple[dict[str, Any], int | str]:
     """The MCP session, renewed once on a 401. Every token it uses is appended to *sent*."""
     url = seams.endpoint(slug)
-    token = await _token_for_approved(app, slug, tool, seams, sent, False)
+    # Once per call and off the loop: reading the OS proxy settings can resolve names.
+    proxy = await asyncio.to_thread(resolve_proxy, url)
+    token, grant = await _token_for_approved(app, slug, tool, seams, sent, False)
     try:
-        return await _session_call(url, token, slug, tool, arguments)
+        return await _session_call(url, token, grant, slug, tool, arguments, proxy)
     except _Unauthorized:
         _tools_cache.pop(slug, None)
-    token = await _token_for_approved(app, slug, tool, seams, sent, True)
+    token, grant = await _token_for_approved(app, slug, tool, seams, sent, True)
     try:
-        return await _session_call(url, token, slug, tool, arguments)
+        return await _session_call(url, token, grant, slug, tool, arguments, proxy)
     except _Unauthorized:
         raise ConnectionCallError(
             409,

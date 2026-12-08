@@ -16473,29 +16473,34 @@ page (`connection_call_routes.connection_call_consent_refusal`, called from
 `POST /api/apps/{name}/enable`: 403 `owner_only`), since every call spends the host
 owner's sign-in. The page reads `connectionCallsGrant` on the app row
 (`connection-calls` card, `staged-connection-calls` list). Turning the app off,
-uninstalling it or an update that drops the tool stops the next call. A Disconnect
-(`api_connections_disconnect`) first calls `connection_call_grants.revoke_connection(slug)`,
-which takes every app's `<slug>/...` entries out of its approved set, so a later Connect
-asks the owner again. It tries every app and raises `ApprovalWithdrawalFailed` naming the
-apps whose set could not be rewritten; any failure there refuses the Disconnect with 502
-`app_approvals_not_withdrawn` before anything is removed. A file it cannot read (an I/O
-fault, a listing of the store that fails) is such a failure; a value that reads but grants
-nothing is not: a name that is not a valid app name is skipped, and a set that is not UTF-8,
-not JSON, not an object, or carries the `awaitingManifest` / `approveDeclared` marker holds
-no entry, exactly as `_read_approved_grants` reads it, so one bad file cannot refuse every
-Disconnect. More generally an approval lives
-only as long as the grant it was given for: `crew_oauth.end_grant(slug)` runs that same
-withdrawal first in every `TokenStore` method that deletes or replaces a grant (`replace`,
-`delete`, `delete_if`), so an expired grant that cannot be renewed, a client the vendor
-dropped (`invalid_client`) and a new sign-in over a held one end the approvals too, and a
-withdrawal that cannot be confirmed leaves the grant unchanged
-(`CrewOAuthError("app_approvals_not_withdrawn")`). A refresh that rotates the same grant
-(`commit`) is not an end. A new sign-in to the same account also asks again (a stated
-limit). `test_connection_grant_ends.py` fails when any other code writes or deletes a grant
-entry. Phase 1 has no control to
-withdraw one tool alone: `connection_call_grants.app_connection_calls(app)` is the one reader, read fresh per call,
-empty unless the app is enabled, `third_party_ceiling_closed` admits it and the live
-manifest still declares the entry.
+uninstalling it or an update that drops the tool stops the next call.
+
+**An approval is for one sign-in.** Every pair Crew holds carries a grant id
+(`crew_oauth.Tokens.grant`, `new_grant_id()`): a sign-in mints a fresh one, a refresh
+keeps it, and a pair stored before ids existed gets one, compare-and-set on its vault
+revision, at the first read that needs it (`crew_oauth.ensure_grant_id`; across processes
+one id is committed and every caller returns it; an entry that holds no pair, or a mint
+that keeps losing, is `grant_unreadable`, "try again", never "not connected"). Every pair
+`crew_oauth.usable_tokens` refreshes from already has its id, so an id write never takes
+the revision a refresh needs, and a refresh that loses its commit returns the winner's
+pair whole, never its own token under the winner's id. The owner approves a Connection's
+tools only while Crew holds its grant: the row carries `connectionCallsGrant.grants`
+(`{slug: id | null}`) and `unreadable`, a tool whose Connection is not connected has no
+checkbox and links to its Connections card, and Approve sends `connectionCallGrants` back
+(`connection_call_grants.connection_consent_bindings`, checked in full before anything is
+written: 409 `connection_not_connected`, 409 `connection_grant_changed` for a stale page or
+no id, 503 `connection_grant_unreadable`, nothing stored). The ids checked are stored as
+`app-grants/<app>.connection-grants.json` (`protected_app_state.update_connection_grants`)
+after the approved set, so a failed write (`connection_calls_not_saved`) leaves a tool no
+binding names, which asks again; uninstall snapshots, restores and forgets the record with
+the set. A new sign-in or a Disconnect therefore needs no withdrawal: no approval names the
+new grant, and one that names a dead grant is inert. A new sign-in to the same account
+asks again (a stated limit: the account id is not signature-checked).
+`test_connection_grant_ids.py` pins the ids and fails when any other code writes or deletes
+a grant entry; `test_connection_call_grant_binding.py` pins the approval. Phase 1 has no
+control to withdraw one tool alone. The call reads `app_connection_calls(app)` (empty
+unless the app is enabled, `third_party_ceiling_closed` admits it and the live manifest
+still declares the entry) and `connection_call_bindings(app)`, fresh at each token read.
 
 **Callers.** One: an app token whose verified claim is exactly `{name}` and that did not
 come through the internal secret (`apps/app_call_callers.app_call_caller` answering
@@ -16529,11 +16534,13 @@ arguments must satisfy its `inputSchema` through `validate_mcp_tool_arguments`, 
 request's id, at most 8 MiB. The whole call is bounded at 60 seconds (504
 `connection_unreachable`). A vendor 401 refreshes the sign-in once with `force=True` and
 runs the session once more; a second 401 or an HTTP 403 is 409
-`connection_sign_in_required`. After each token read (the first and the renewal) the app's
-approval is read again: every end or replacement of a grant withdraws the approvals before
-its pair changes, so a call whose sign-in was replaced or ended meanwhile refuses with 409
-`connection_grant_changed` (a `denied` row) before that token is sent, and a refresh of the
-same grant, which withdraws nothing, goes on. A vendor JSON-RPC error or other HTTP error is 502
+`connection_sign_in_required`. Each token read (the first and the renewal) returns the
+token with the id of the grant it belongs to, from one pair; unless the app's approval of
+the tool names that id, the call refuses with 409 `connection_grant_changed` (a `denied`
+row) before the token is sent, so a sign-in replaced at any moment hands the call either
+the old grant, whose approval still matches, or the new one, which no approval names. The
+tool list is cached per Connection with the grant it was read under, and reread for
+another. The OS proxy settings are read once per call, off the event loop. A vendor JSON-RPC error or other HTTP error is 502
 `connection_call_failed` with `upstream: {status, type, message}`; a reply too large or not
 JSON-RPC 502 `connection_bad_reply`. A tool's own `isError: true` is a 200. Vendor tool
 annotations are never an authorization input.

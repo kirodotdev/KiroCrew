@@ -13,7 +13,7 @@ import {
   ArrowLeft, Download, Check, Loader2, Power, PowerOff,
   Trash2, RefreshCw, ArrowUp, Monitor, Copy, Terminal, Star, ShieldAlert, MoreHorizontal,
 } from 'lucide-react'
-import { connectionCallLabel } from '../components/appstore/connectionCallLabel'
+import { connectionCallGrantsShown, connectionCallLabel } from '../components/appstore/connectionCallLabel'
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
 } from '../components/ui/dropdown-menu'
@@ -1231,7 +1231,7 @@ export default function AppDetailPage() {
                     kiroOperations: stagedKiroOperations, ...(stagedConnectionCalls.length ? { connectionCalls: stagedConnectionCalls } : {}), ...(stagedAgentTools.length ? { agentTools: stagedAgentTools.map(t => t.entry) } : {}), ...(stagedGithubCli.length ? { githubCli: stagedGithubCli } : {}), ...(stagedAwsCli.length ? { awsCli: stagedAwsCli } : {}), ...(stagedWorkflows.length ? { workflows: stagedWorkflows } : {}), ...(stagedHostData.length ? { hostData: stagedHostData } : {}),
                     browserRecipes: stagedBrowserRecipes,
                     browser: stagedBrowser,
-                  })
+                  }, false, stagedConnectionCalls.length ? connectionCallGrantsShown(app.connectionCallsGrant, stagedConnectionCalls) : undefined)
                   setBackendRefusedMsg(appActionNotice(appDisplayName(app), result, 'enable'))
                   setGrantsApprovedMsg(i18nT('pages.appDetailPage.grants_approved', { entries: approved }))
                   await load({ keepView: true })
@@ -1241,6 +1241,8 @@ export default function AppDetailPage() {
                   window.dispatchEvent(new Event('mc:apps-changed'))
                 } catch (e) {
                   setError(e instanceof Error ? e.message : String(e))
+                  // A sign-in that changed since the page loaded: show the current one to approve.
+                  if (stagedConnectionCalls.length) void load({ keepView: true })
                 } finally {
                   finishAction('approve_grants')
                 }

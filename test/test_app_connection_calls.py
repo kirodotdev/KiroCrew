@@ -156,6 +156,27 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     yield home
 
 
+#: The id of the sign-in the tests hold for :data:`SLUG`, and of one that replaced it.
+GRANT_A = "a" * 32
+GRANT_B = "b" * 32
+
+
+@pytest.fixture
+def held(monkeypatch: pytest.MonkeyPatch) -> dict[str, str | None]:
+    """The grant id Crew holds per Connection; set a value to ``None`` for "not connected"."""
+    ids: dict[str, str | None] = {SLUG: GRANT_A, "notion": GRANT_A}
+    monkeypatch.setattr(grants, "held_grant_id", lambda slug: ids.get(slug))
+    return ids
+
+
+def _approve(entries: list[str], shown: dict[str, str] | None = None) -> Any:
+    """The owner's Approve on the app's page, sending the grant ids the page showed."""
+    shown = {SLUG: GRANT_A} if shown is None else shown
+    return enable_app(
+        APP, grants_consent={"connectionCalls": entries}, connection_call_grants=shown
+    )
+
+
 def _source(tmp_path: Path, tools: list[str], version: str = "1.0.0") -> Path:
     source = tmp_path / f"source-{version}" / APP
     source.mkdir(parents=True)
@@ -183,275 +204,52 @@ def test_connection_calls_is_an_explicit_only_staged_family() -> None:
     assert grants.GRANT_FAMILY in explicit_only_grant_families()
 
 
-@pytest.mark.usefixtures("home")
+def _row() -> dict[str, Any]:
+    return dict(get_app(APP)["connectionCallsGrant"])
+
+
+@pytest.mark.usefixtures("home", "held")
 def test_install_approves_nothing_the_owner_approves_and_an_added_tool_waits(
     tmp_path: Path,
 ) -> None:
     read, write = f"{SLUG}/{TOOL}", f"{SLUG}/{WRITE}"
     _install(tmp_path, [TOOL])
     assert grants.app_connection_calls(APP) == frozenset()
-    assert get_app(APP)["connectionCallsGrant"] == {"approved": [], "staged": [read]}
-    assert enable_app(APP, grants_consent={"connectionCalls": [read]}).ok
+    assert _row() == {"approved": [], "staged": [read], "grants": {SLUG: GRANT_A}, "unreadable": []}
+    assert _approve([read]).ok
     assert grants.app_connection_calls(APP) == {read}
+    assert grants.connection_call_bindings(APP) == {read: GRANT_A}
 
     assert update_app(_source(tmp_path, [TOOL, WRITE], "1.1.0")).ok
     # The approved tool keeps working; the added one waits for the owner.
     assert grants.app_connection_calls(APP) == {read}
-    assert get_app(APP)["connectionCallsGrant"] == {"approved": [read], "staged": [write]}
-    assert enable_app(APP, grants_consent={"connectionCalls": [write]}).ok
+    assert _row()["approved"] == [read] and _row()["staged"] == [write]
+    assert _approve([write]).ok
     assert grants.app_connection_calls(APP) == {read, write}
 
 
-@pytest.mark.usefixtures("home")
+@pytest.mark.usefixtures("home", "held")
 def test_a_dropped_tool_and_a_disable_end_the_grant(tmp_path: Path) -> None:
     read = f"{SLUG}/{TOOL}"
     _install(tmp_path, [TOOL, WRITE])
-    assert enable_app(APP, grants_consent={"connectionCalls": [read, f"{SLUG}/{WRITE}"]}).ok
+    assert _approve([read, f"{SLUG}/{WRITE}"]).ok
     assert update_app(_source(tmp_path, [TOOL], "1.1.0")).ok
     assert grants.app_connection_calls(APP) == {read}
     assert disable_app(APP).ok
     assert grants.app_connection_calls(APP) == frozenset()
 
 
-@pytest.mark.usefixtures("home")
-def test_a_disconnect_withdraws_only_that_connections_entries(tmp_path: Path) -> None:
-    read = f"{SLUG}/{TOOL}"
-    source = _source(tmp_path, [TOOL])
-    manifest = json.loads((source / APP_MANIFEST_FILENAME).read_text(encoding="utf-8"))
-    manifest["permissions"]["connectionCalls"]["notion"] = ["search"]
-    (source / APP_MANIFEST_FILENAME).write_text(json.dumps(manifest), encoding="utf-8")
-    assert install_app(source).ok
-    meta = _read_installed(APP)
-    assert meta is not None
-    meta.enabled = True
-    _write_installed(APP, meta)
-    assert enable_app(APP, grants_consent={"connectionCalls": [read, "notion/search"]}).ok
-    assert grants.app_connection_calls(APP) == {read, "notion/search"}
-
-    assert grants.revoke_connection(SLUG) == [APP]
-    assert grants.app_connection_calls(APP) == {"notion/search"}
-    # Reconnecting brings nothing back: the entry waits for the owner again.
-    assert get_app(APP)["connectionCallsGrant"] == {"approved": ["notion/search"], "staged": [read]}
-    assert grants.revoke_connection(SLUG) == []
-    assert grants.revoke_connection("not-a-connection") == []
-
-
-@pytest.mark.usefixtures("home")
-def test_a_withdrawal_that_fails_for_one_app_raises_after_withdrawing_the_rest(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from kiro_crew.apps import manager
-
-    read, other = f"{SLUG}/{TOOL}", "other-board"
-    _install(tmp_path, [TOOL])
-    source = _source(tmp_path / "other", [TOOL])
-    manifest = json.loads((source / APP_MANIFEST_FILENAME).read_text(encoding="utf-8"))
-    manifest["name"] = other
-    renamed = source.parent / other
-    source.rename(renamed)
-    (renamed / APP_MANIFEST_FILENAME).write_text(json.dumps(manifest), encoding="utf-8")
-    assert install_app(renamed).ok
-    meta = _read_installed(other)
-    assert meta is not None
-    meta.enabled = True
-    _write_installed(other, meta)
-    for name in (APP, other):
-        assert enable_app(name, grants_consent={"connectionCalls": [read]}).ok
-        assert grants.app_connection_calls(name) == {read}
-
-    real_write = manager._write_approved_grants
-
-    def write(name: str, value: Any) -> None:
-        if name == APP:
-            raise OSError("disk full")
-        real_write(name, value)
-
-    monkeypatch.setattr(manager, "_write_approved_grants", write)
-    with pytest.raises(grants.ApprovalWithdrawalFailed) as err:
-        grants.revoke_connection(SLUG)
-    assert err.value.apps == [APP]
-    # The other app's approval went even though this one's could not.
-    assert grants.app_connection_calls(other) == frozenset()
-    assert grants.app_connection_calls(APP) == {read}
-
-
-def _approved_install(tmp_path: Path) -> Path:
-    """Install :data:`APP` with its one tool approved; the path of its stored set."""
-    from kiro_crew.apps import protected_app_state
-
-    _install(tmp_path, [TOOL])
-    assert enable_app(APP, grants_consent={"connectionCalls": [f"{SLUG}/{TOOL}"]}).ok
-    assert grants.app_connection_calls(APP) == {f"{SLUG}/{TOOL}"}
-    return protected_app_state.grants_path(APP)
-
-
-@pytest.mark.usefixtures("home")
-def test_a_disconnect_refuses_when_the_stored_set_cannot_be_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from kiro_crew.apps import protected_app_state
-
-    stored = _approved_install(tmp_path)
-    before = stored.read_text(encoding="utf-8")
-
-    def unreadable(name: str) -> str | None:
-        raise PermissionError("denied")
-
-    monkeypatch.setattr(protected_app_state, "read_grants_text", unreadable)
-    with pytest.raises(grants.ApprovalWithdrawalFailed) as err:
-        grants.revoke_connection(SLUG)
-    assert err.value.apps == [APP]
-    assert stored.read_text(encoding="utf-8") == before
-
-
-@pytest.mark.usefixtures("home")
-@pytest.mark.parametrize(
-    "data",
-    [
-        b"\xff\xfe not text",
-        b"{not json",
-        json.dumps([f"{SLUG}/{TOOL}"]).encode(),
-        json.dumps({"api": [], "events": [], "connectionCalls": f"{SLUG}/{TOOL}"}).encode(),
-        json.dumps({"awaitingManifest": True, "connectionCalls": [f"{SLUG}/{TOOL}"]}).encode(),
-        json.dumps({"approveDeclared": True, "connectionCalls": [f"{SLUG}/{TOOL}"]}).encode(),
-    ],
-    ids=[
-        "not-utf8",
-        "not-json",
-        "a-list",
-        "a-string-family",
-        "awaiting-manifest",
-        "approve-declared",
-    ],
-)
-def test_a_stored_set_that_grants_nothing_has_nothing_to_withdraw(
-    tmp_path: Path, data: bytes
-) -> None:
-    # Each of these approves no Connection tool (``_read_approved_grants``), so the
-    # Disconnect goes on rather than refuse for an app that holds nothing.
-    stored = _approved_install(tmp_path)
-    stored.write_bytes(data)
-    assert grants.app_connection_calls(APP) == frozenset()
-    assert grants.revoke_connection(SLUG) == []
-    assert grants.app_connection_calls(APP) == frozenset()
-
-
-@pytest.mark.usefixtures("home")
-def test_only_the_string_entries_of_a_stored_list_count(tmp_path: Path) -> None:
-    stored = _approved_install(tmp_path)
-    stored.write_text(
-        json.dumps({"api": [], "events": [], "connectionCalls": [f"{SLUG}/{TOOL}", 3]}),
-        encoding="utf-8",
-    )
-    assert grants.app_connection_calls(APP) == {f"{SLUG}/{TOOL}"}
-    assert grants.revoke_connection(SLUG) == [APP]
-    assert grants.app_connection_calls(APP) == frozenset()
-
-
-@pytest.mark.usefixtures("home")
-def test_a_name_the_store_refuses_does_not_refuse_the_disconnect(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from kiro_crew.apps import manager
-
-    stored = _approved_install(tmp_path)
-    real = manager._recorded_app_names
-    # A folder under apps/ whose name no app may have, beside the real app.
-    monkeypatch.setattr(
-        manager, "_recorded_app_names", lambda root: [*real(root), "Not A Name", "x.y"]
-    )
-    # And a file in the store under such a name.
-    (stored.parent / "Not_A Name.json").write_text("{}", encoding="utf-8")
-    assert grants.revoke_connection(SLUG) == [APP]
-    assert f"{SLUG}/" not in stored.read_text(encoding="utf-8")
-    assert grants.app_connection_calls(APP) == frozenset()
-
-
-@pytest.mark.usefixtures("home")
-def test_a_disconnect_refuses_when_the_write_leaves_the_approval(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from kiro_crew.apps import manager
-
-    stored = _approved_install(tmp_path)
-    before = stored.read_text(encoding="utf-8")
-    monkeypatch.setattr(manager, "_write_approved_grants", lambda _name, _value: None)
-    with pytest.raises(grants.ApprovalWithdrawalFailed) as err:
-        grants.revoke_connection(SLUG)
-    assert err.value.apps == [APP]
-    assert stored.read_text(encoding="utf-8") == before
-
-
-@pytest.mark.usefixtures("home")
-def test_a_disconnect_goes_on_when_no_set_is_stored(tmp_path: Path) -> None:
-    from kiro_crew.apps import protected_app_state
-
-    stored = _approved_install(tmp_path)
-    protected_app_state.write_grants_text(APP, None)
-    assert not stored.exists()
-    assert grants.revoke_connection(SLUG) == []
-    assert not stored.exists()
-    assert grants.app_connection_calls(APP) == frozenset()
-
-
-@pytest.mark.usefixtures("home")
-def test_a_disconnect_withdraws_a_stored_set_the_app_scan_skips(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    stored = _approved_install(tmp_path)
-    # The app folder scan misses the app (an unreadable record, a tree moved aside).
-    monkeypatch.setattr("kiro_crew.apps.manager._recorded_app_names", lambda _root: ())
-    assert grants.revoke_connection(SLUG) == [APP]
-    assert f"{SLUG}/" not in stored.read_text(encoding="utf-8")
-
-
-@pytest.mark.usefixtures("home")
-def test_a_disconnect_refuses_when_the_store_cannot_be_listed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from kiro_crew.apps import protected_app_state
-
-    stored = _approved_install(tmp_path)
-    before = stored.read_text(encoding="utf-8")
-    not_a_folder = tmp_path / "not-a-folder"
-    not_a_folder.write_text("", encoding="utf-8")
-    real = protected_app_state.grants_path
-    monkeypatch.setattr(
-        protected_app_state,
-        "grants_path",
-        lambda name: not_a_folder / "probe.json" if name == "probe" else real(name),
-    )
-    with pytest.raises(OSError):
-        grants.revoke_connection(SLUG)
-    assert stored.read_text(encoding="utf-8") == before
-
-
-@pytest.mark.usefixtures("home")
-def test_a_grant_that_ends_takes_the_apps_approvals_with_it(tmp_path: Path) -> None:
-    from test_connection_grant_ends import FakeVault
-
-    from kiro_crew.connections import crew_oauth
-
-    _approved_install(tmp_path)
-    store = crew_oauth.TokenStore(FakeVault())
-    store.replace(SLUG, crew_oauth.Tokens("a", "r", None, ""))
-    # A new sign-in over a held grant asks the owner again too (a stated limit).
-    assert grants.app_connection_calls(APP) == frozenset()
-    assert enable_app(APP, grants_consent={"connectionCalls": [f"{SLUG}/{TOOL}"]}).ok
-    store.delete(SLUG)
-    assert grants.app_connection_calls(APP) == frozenset()
-
-
-@pytest.mark.usefixtures("home")
+@pytest.mark.usefixtures("home", "held")
 def test_an_uninstall_and_reinstall_approves_nothing(tmp_path: Path) -> None:
     from kiro_crew.apps.manager import uninstall_app
 
     read = f"{SLUG}/{TOOL}"
     _install(tmp_path, [TOOL])
-    assert enable_app(APP, grants_consent={"connectionCalls": [read]}).ok
+    assert _approve([read]).ok
     assert grants.app_connection_calls(APP) == {read}
     assert uninstall_app(APP).ok
     assert grants.app_connection_calls(APP) == frozenset()
+    assert grants.connection_call_bindings(APP) == {}
     assert install_app(_source(tmp_path / "again", [TOOL])).ok
     meta = _read_installed(APP)
     assert meta is not None
@@ -460,11 +258,12 @@ def test_an_uninstall_and_reinstall_approves_nothing(tmp_path: Path) -> None:
     assert grants.app_connection_calls(APP) == frozenset()
 
 
+@pytest.mark.usefixtures("held")
 def test_an_untrusted_or_unknown_app_holds_nothing(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _install(tmp_path, [TOOL])
-    assert enable_app(APP, grants_consent={"connectionCalls": [f"{SLUG}/{TOOL}"]}).ok
+    assert _approve([f"{SLUG}/{TOOL}"]).ok
     monkeypatch.setattr(execution, "third_party_ceiling_closed", lambda _n: "untrusted")
     assert grants.app_connection_calls(APP) == frozenset()
     assert grants.app_connection_calls("not-installed") == frozenset()
@@ -559,6 +358,8 @@ class FakeSeams:
         self.denial: str | None = None
         self.tokens: list[bool] = []
         self.refuse_token = False
+        #: The grant id each token read returns, first read then renewal.
+        self.grants: list[str] = [GRANT_A, GRANT_A]
 
     def endpoint(self, _slug: str) -> str:
         return self.url
@@ -566,11 +367,11 @@ class FakeSeams:
     def sign_in_state(self, _slug: str) -> str:
         return self.state
 
-    async def access_token(self, _slug: str, force: bool) -> str:
+    async def access_token(self, _slug: str, force: bool) -> tuple[str, str]:
         self.tokens.append(force)
         if self.refuse_token:
             raise calls.ConnectionCallError(409, "connection_sign_in_required", "Not connected.")
-        return RENEWED if force else TOKEN
+        return (RENEWED if force else TOKEN), self.grants[1 if force else 0]
 
     def governance_denial(self, _app: str, _slug: str, _tool: str) -> str | None:
         return self.denial
@@ -613,6 +414,10 @@ def approved(monkeypatch: pytest.MonkeyPatch) -> None:
     read, write = f"{SLUG}/{TOOL}", f"{SLUG}/{WRITE}"
     monkeypatch.setattr(
         calls, "app_connection_calls", lambda app: frozenset({read}) if app == APP else frozenset()
+    )
+    # The owner approved it under the sign-in the fake seams hold (GRANT_A).
+    monkeypatch.setattr(
+        calls, "connection_call_bindings", lambda app: {read: GRANT_A} if app == APP else {}
     )
     monkeypatch.setattr(calls, "kiro_app_enabled", lambda app: app in (APP, "other"))
     monkeypatch.setattr(
@@ -778,84 +583,93 @@ async def test_a_401_renews_the_sign_in_once_then_reports(mcp: tuple[FakeMcp, Fa
     assert seams.tokens == [False, True] and len(fake.seen) == 2
 
 
-def _grant_ends_on_token_read(
-    monkeypatch: pytest.MonkeyPatch, seams: FakeSeams, on_force: bool | None
-) -> None:
-    """The grant is replaced or deleted while the call reads its token.
-
-    Every end of a grant withdraws the approvals before its pair changes
-    (``test_the_withdrawal_runs_while_the_old_pair_is_still_the_one_stored``), so
-    the token read and the withdrawal land together. *on_force* picks which read:
-    ``False`` the first, ``True`` the renewal after a 401.
-    """
-    held = {f"{SLUG}/{TOOL}"}
-    monkeypatch.setattr(
-        calls, "app_connection_calls", lambda app: frozenset(held) if app == APP else frozenset()
-    )
-    real = seams.access_token
-
-    async def read(slug: str, force: bool) -> str:
-        token = await real(slug, force)
-        if force is on_force:
-            held.clear()
-        return token
-
-    monkeypatch.setattr(seams, "access_token", read)
-    monkeypatch.setattr(calls, "DEFAULT_SEAMS", seams.seams())
-
-
-@pytest.mark.parametrize("ending", ["replace", "delete"])
+@pytest.mark.parametrize(
+    ("grants_read", "unauthorized", "sent", "outcome"),
+    [
+        # A held, approved under A: runs.
+        ([GRANT_A, GRANT_A], 0, [TOKEN], "runs"),
+        # A refreshed (same grant) on a 401: runs with the renewed token.
+        ([GRANT_A, GRANT_A], 1, [TOKEN, RENEWED], "runs"),
+        # B replaced A before the first read: B's token is never sent.
+        ([GRANT_B, GRANT_B], 0, [], "refused"),
+        # B replaced A before the renewal: only A's token went out.
+        ([GRANT_A, GRANT_B], 1, [TOKEN], "refused"),
+        # A pair with no id (connected before grant ids): no approval names it.
+        (["", ""], 0, [], "refused"),
+    ],
+    ids=["held", "refreshed", "replaced", "replaced-before-renewal", "no-id"],
+)
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("approved")
-async def test_a_grant_that_ends_during_the_call_sends_nothing(
+async def test_a_token_is_sent_only_under_the_grant_it_was_approved_for(
     mcp: tuple[FakeMcp, FakeSeams],
-    monkeypatch: pytest.MonkeyPatch,
     rows: list[tuple[str, str]],
-    ending: str,
-) -> None:
-    # A replace hands the call the new account's token; a delete raced past the
-    # token read hands it the ended one. Either way the approval is already gone.
-    fake, seams = mcp
-    _grant_ends_on_token_read(monkeypatch, seams, on_force=False)
-    with pytest.raises(calls.ConnectionCallError) as err:
-        await _call()
-    assert (err.value.status, err.value.code) == (409, "connection_grant_changed")
-    assert fake.seen == []
-    assert rows == [("denied", "grant changed")]
-    _no_token(err.value.body())
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("approved")
-async def test_a_grant_that_ends_before_the_401_renewal_sends_no_renewed_token(
-    mcp: tuple[FakeMcp, FakeSeams],
-    monkeypatch: pytest.MonkeyPatch,
-    rows: list[tuple[str, str]],
+    grants_read: list[str],
+    unauthorized: int,
+    sent: list[str],
+    outcome: str,
 ) -> None:
     fake, seams = mcp
-    fake.unauthorized = 1
-    _grant_ends_on_token_read(monkeypatch, seams, on_force=True)
-    with pytest.raises(calls.ConnectionCallError) as err:
-        await _call()
-    assert err.value.code == "connection_grant_changed"
-    assert seams.tokens == [False, True]
-    assert {s["auth"] for s in fake.seen} == {f"Bearer {TOKEN}"}
-    assert rows == [("denied", "grant changed")]
-    _no_token(err.value.body())
+    seams.grants = grants_read
+    fake.unauthorized = unauthorized
+    if outcome == "runs":
+        assert await _call() == RESULT
+        assert rows == [("success", "")]
+    else:
+        with pytest.raises(calls.ConnectionCallError) as err:
+            await _call()
+        assert (err.value.status, err.value.code) == (409, "connection_grant_changed")
+        assert rows == [("denied", "grant changed")]
+        _no_token(err.value.body())
+    assert sorted({s["auth"] for s in fake.seen}) == sorted({f"Bearer {t}" for t in sent})
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("approved")
-async def test_a_plain_refresh_during_the_call_keeps_it_going(
+async def test_a_deleted_grant_sends_nothing(mcp: tuple[FakeMcp, FakeSeams]) -> None:
+    # Disconnected: no pair to read, so no token and nothing sent.
+    fake, seams = mcp
+    seams.refuse_token = True
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await _call()
+    assert err.value.code == "connection_sign_in_required" and fake.seen == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_tool_list_read_with_another_grant_is_not_reused(
     mcp: tuple[FakeMcp, FakeSeams], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A refresh rotates the same grant and withdraws nothing, so the call goes on.
     fake, seams = mcp
-    fake.unauthorized = 1
-    _grant_ends_on_token_read(monkeypatch, seams, on_force=None)
     assert await _call() == RESULT
-    assert seams.tokens == [False, True]
-    assert {s["auth"] for s in fake.seen[1:]} == {f"Bearer {RENEWED}"}
+    assert fake.methods().count("tools/list") == 1
+    # The same tool approved under B, now held: the list is read again with B.
+    read = f"{SLUG}/{TOOL}"
+    monkeypatch.setattr(calls, "connection_call_bindings", lambda _app: {read: GRANT_B})
+    seams.grants = [GRANT_B, GRANT_B]
+    assert await _call() == RESULT
+    assert fake.methods().count("tools/list") == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_the_proxy_lookup_runs_off_the_event_loop_once_per_call(
+    mcp: tuple[FakeMcp, FakeSeams], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    fake, _seams = mcp
+    loop_thread = threading.get_ident()
+    seen: list[int] = []
+
+    def lookup(_url: str) -> None:
+        seen.append(threading.get_ident())
+
+    monkeypatch.setattr(calls, "resolve_proxy", lookup)
+    fake.unauthorized = 1
+    assert await _call() == RESULT
+    # One lookup for the whole call (four requests and the renewal), never on the loop.
+    assert len(seen) == 1 and seen[0] != loop_thread
 
 
 @pytest.mark.asyncio
@@ -972,7 +786,7 @@ async def test_the_token_reaches_no_answer_error_log_or_audit(
     fake.error = {"code": 1, "message": f"echo Authorization: Bearer {TOKEN}"}
     with pytest.raises(calls.ConnectionCallError) as err:
         await _call()
-    session = calls._Session(None, "https://example.invalid", TOKEN)  # type: ignore[arg-type]
+    session = calls._Session(None, "https://example.invalid", TOKEN, None)  # type: ignore[arg-type]
     assert TOKEN not in repr(session)
     for text in (json.dumps(out), json.dumps(err.value.body()), caplog.text, json.dumps(rows)):
         assert TOKEN not in text
@@ -1042,12 +856,12 @@ async def test_a_renewed_token_and_the_first_one_are_both_removed(
     assert out["structuredContent"] == {"old": "[REDACTED]", "new": "[REDACTED]"}
 
     # An error raised after the first token went out carries neither, in message or upstream.
-    async def renewal_echoes(_slug: str, force: bool) -> str:
+    async def renewal_echoes(_slug: str, force: bool) -> tuple[str, str]:
         if force:
             raise calls.ConnectionCallError(
                 409, "connection_sign_in_required", f"no {TOKEN}", upstream={"m": [TOKEN]}
             )
-        return TOKEN
+        return TOKEN, GRANT_A
 
     seams_ = calls.Seams(
         endpoint=seams.endpoint,
@@ -1219,17 +1033,23 @@ def test_the_sign_in_state_reads_custody_and_the_vault(monkeypatch: pytest.Monke
 async def test_the_real_token_seam_maps_refusals(monkeypatch: pytest.MonkeyPatch) -> None:
     from kiro_crew.connections import crew_oauth
 
-    async def refuse(_slug: str, *, force: bool = False) -> str:
+    async def refuse(_slug: str, *, force: bool = False) -> Any:
         raise crew_oauth.CrewOAuthError("needs_auth")
 
-    async def unreachable(_slug: str, *, force: bool = False) -> str:
+    async def unreachable(_slug: str, *, force: bool = False) -> Any:
         raise crew_oauth.CrewOAuthError("token_unreachable")
 
-    monkeypatch.setattr(crew_oauth, "access_token", refuse)
+    async def held(_slug: str, *, force: bool = False) -> Any:
+        return crew_oauth.Tokens(TOKEN, None, None, "", grant=GRANT_A)
+
+    # The token and the grant id come from one pair.
+    monkeypatch.setattr(crew_oauth, "usable_tokens", held)
+    assert await calls._access_token(SLUG, False) == (TOKEN, GRANT_A)
+    monkeypatch.setattr(crew_oauth, "usable_tokens", refuse)
     with pytest.raises(calls.ConnectionCallError) as err:
         await calls._access_token(SLUG, False)
     assert err.value.code == "connection_sign_in_required"
-    monkeypatch.setattr(crew_oauth, "access_token", unreachable)
+    monkeypatch.setattr(crew_oauth, "usable_tokens", unreachable)
     with pytest.raises(calls.ConnectionCallError) as err:
         await calls._access_token(SLUG, True)
     assert err.value.code == "connection_unreachable"

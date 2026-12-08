@@ -935,12 +935,10 @@ def _open_project_dirs(state: Any) -> tuple[Path, ...]:
 async def api_connections_disconnect(request: web.Request) -> web.Response:
     """POST /api/connections/disconnect — undo a connection on this machine.
 
-    Body: ``{"slug": "<registry provider>"}``. First every app's approval of the
-    Connection's tools is withdrawn; when that fails the answer is 502
-    ``app_approvals_not_withdrawn`` and nothing else happens. Then three local
-    things: any in-flight mint is torn down, then -- in ONE locked transaction --
-    the MCP entry is removed from the scopes that configure this provider and the
-    runtime's stored grant artifacts are unlinked. A sign-in saved for KAS chats in Crew's grant
+    Body: ``{"slug": "<registry provider>"}``. Three local things: any in-flight
+    mint is torn down, then -- in ONE locked transaction -- the MCP entry is
+    removed from the scopes that configure this provider and the runtime's stored
+    grant artifacts are unlinked. A sign-in saved for KAS chats in Crew's grant
     vault is removed inside that transaction, unless another entry still reads it.
 
     Deleting the artifacts is the whole point of this endpoint. Removing the config
@@ -976,29 +974,6 @@ async def api_connections_disconnect(request: web.Request) -> web.Response:
     _body, provider = parsed
     slug = str(provider["slug"])
     mcp_url = str(provider["mcp_url"])
-
-    # First, before anything is removed: withdraw every app's approval of this
-    # Connection's tools (``permissions.connectionCalls``), so a later Connect asks
-    # the owner again. When that fails, nothing is disconnected: a Disconnect that
-    # left an approval standing would hand it to the next sign-in. Any failure here
-    # refuses the Disconnect, an unexpected one included.
-    from kiro_crew.apps.connection_call_grants import revoke_connection
-
-    try:
-        await asyncio.to_thread(revoke_connection, slug)
-    except Exception as exc:  # noqa: BLE001 -- fail closed: refuse the Disconnect
-        logger.warning("app approvals of %s were not withdrawn (%s)", slug, type(exc).__name__)
-        return web.json_response(
-            {
-                "error": (
-                    "Kiro Crew could not withdraw the apps' approvals of this Connection, "
-                    "so it was not disconnected. Try Disconnect again."
-                ),
-                "code": "app_approvals_not_withdrawn",
-                "slug": slug,
-            },
-            status=502,
-        )
 
     # Function-local, same boot-path reason as the mint handlers.
     from kiro_crew.connections.mint import cancel_mint
