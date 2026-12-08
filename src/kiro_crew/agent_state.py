@@ -325,6 +325,9 @@ def _validate_capability_metadata(value: dict) -> None:
     for field in ("materialized", "revision"):
         if field in value and not isinstance(value[field], str):
             raise ValueError("capability_state_invalid")
+    # ``agent_capabilities_prompt_alias.MARK``: only ``true`` skips its upgrade.
+    if "prompt_alias" in value and value["prompt_alias"] is not True:
+        raise ValueError("capability_state_invalid")
     if "governance_generation" in value and (
         type(value["governance_generation"]) is not int or value["governance_generation"] < 0
     ):

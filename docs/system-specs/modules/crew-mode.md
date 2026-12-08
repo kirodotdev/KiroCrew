@@ -1410,7 +1410,9 @@ show refuses with `409 unreviewable_drift`, naming the file
 (`_stamp_reviewed`). Every stamp also records the file's top-level keys as
 `reviewed_keys` on the intent, and `_unvouched` compares those too, so a key
 removed from both the file and its parent since the last review is drift
-rather than invisible.
+rather than invisible. kiro-cli's `systemPrompt` spelling is vouched for when
+the prompt row reads it (`prompt` unset) or an edited prompt row dropped it;
+beside a `prompt` the row never reads it, so a `systemPrompt` there stays drift.
 
 Four sibling start refusals get the same row treatment, each with its own fix.
 `parent_identity_changed` and `foreign_private_copy` open the member editor at

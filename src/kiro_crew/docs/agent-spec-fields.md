@@ -789,7 +789,7 @@ product contract, so member essentials must not try to read it as a project
 document; the current contract is injected at session start instead. Custom
 persona paths outside those managed locations retain their normal handling.
 
-`systemPrompt` is kiro-cli's other spelling of `prompt`; Crew reads it only when `prompt` is absent. Prefer `prompt`. A Bot's worker, Add abilities, the crewmate migration and the capabilities view read it the same way, and a capabilities edit or Remove of the prompt writes `prompt` alone and drops `systemPrompt`.
+`systemPrompt` is kiro-cli's other spelling of `prompt`; Crew reads it only when `prompt` is absent. Prefer `prompt`. A Bot's worker, Add abilities, the crewmate migration and the capabilities view read it the same way, and a capabilities edit or Remove of the prompt writes `prompt` alone and drops `systemPrompt`. A legacy copy's saved prompt intent from before the capabilities view read `systemPrompt` is re-recorded once from the prompt the copy holds, so it keeps its own `systemPrompt` directions; a fork that follows its Parent takes a Parent prompt change as before.
 
 kiro-cli's v3 engine reads a profile from disk with a stricter rule (the
 prompt-file resolver of the `@kiro/agent` bundle, the engine kiro-cli downloads

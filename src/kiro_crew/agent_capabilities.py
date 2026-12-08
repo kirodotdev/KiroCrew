@@ -18,7 +18,7 @@ from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import Any, Callable
 
-from kiro_crew import agent_state, mate_capabilities
+from kiro_crew import agent_capabilities_prompt_alias, agent_state, mate_capabilities
 from kiro_crew.agent import (
     OWNED_KIRO_AGENT_FILES,
     _is_confirmed_managed_dashboard_author,
@@ -34,6 +34,7 @@ from kiro_crew.agent_capabilities_tool_limits import (  # noqa: F401 - re-export
 )
 from kiro_crew.agent_capabilities_withheld import withheld_approvals as _withheld_approvals
 from kiro_crew.agent_files import DASHBOARD_AUTHOR_AGENT_FILENAME
+from kiro_crew.agent_sdk import agent_specs
 from kiro_crew.agent_sdk.drivers.acp import derived_agent_permissions
 from kiro_crew.agent_spec_format import (
     agent_spec_candidates,
@@ -205,8 +206,6 @@ def _rows(spec: dict, catalog: dict[str, str]) -> dict[str, dict]:
     if split is None:
         raise CapabilityError("invalid_spec")
     rows["skills"], rows["resources"] = split
-    from kiro_crew.agent_sdk import agent_specs
-
     scalars = {"prompt": agent_specs.spec_prompt(spec), "model": spec.get("model")}
     for section, value in scalars.items():
         if value is not None:
@@ -260,9 +259,7 @@ def _materialize(base: dict, rows: dict[str, dict], catalog: dict[str, str]) -> 
             result[section] = copy.deepcopy(base[section])
         else:
             result.pop(section, None)
-    if "prompt" not in preserved:
-        # An edited or removed prompt is written as ``prompt`` alone, never the alias.
-        result.pop("systemPrompt", None)
+    agent_capabilities_prompt_alias.drop_unless_kept(result, preserved)
     return result
 
 
@@ -800,6 +797,7 @@ def _unvouched(snap: dict, spec: dict) -> list[str]:
         spec.get("allowedTools"), str(spec.get("name", ""))
     ):
         vouched.add("permissions")
+    vouched |= agent_capabilities_prompt_alias.vouched(spec)
     parent, reviewed = snap["parent_spec"], set((snap["intent"] or {}).get("reviewed_keys", ()))
     if "permissions" not in spec and "permissions" in parent:
         # The writer's own gate removed it, so it is Crew's output, not a hand edit.
@@ -973,6 +971,8 @@ class CapabilityService:
             parent_path, parent, descriptor = _source(parent_name, project)
             if intent and _parent_identity(descriptor) != _parent_identity(intent["parent"]):
                 raise CapabilityError("parent_identity_changed")
+            if intent:
+                agent_capabilities_prompt_alias.upgrade(intent, spec, parent)
         except CapabilityError as exc:
             if not lineage:
                 raise
@@ -1041,6 +1041,7 @@ class CapabilityService:
                 raise CapabilityError("enrollment_required")
             intent = {
                 "schema_version": 1,
+                agent_capabilities_prompt_alias.MARK: True,
                 "parent": snap["parent"],
                 "accepted": _rows(snap["parent_spec"], snap["catalog"]),
                 "overrides": {section: {} for section in SECTIONS},
