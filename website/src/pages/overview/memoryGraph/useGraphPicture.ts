@@ -181,14 +181,23 @@ function noteCatchUp(key: string, o: Parameters<typeof catchingUp>[0]): void {
 
 const countOf = (done: number, total: number) =>
   i18nT('pages.overview.memoryGraphTab.build_count', { done: fmtNumber(done), total: fmtNumber(total) })
-/** The catch-up as one stage: `Laying out N memories` (the rows it places) and
- *  rows placed of them. None until the server has counted them, or with none. */
-function catchUpSteps(c: GraphCatchUp | null | undefined): GraphLoadSteps | null {
-  if (!c || typeof c.total !== 'number' || c.total <= 0 || typeof c.done !== 'number') return null
-  const label = i18nT('pages.overview.memoryGraphTab.build_title', { count: c.total, formatted: fmtNumber(c.total) })
+/** The catch-up as one stage, `Placing N new memories` (N, the rows it places: "new"
+ *  keeps it apart from the store's total on the same screen), or `Placing new
+ *  memories` while the server has not counted them, never a wrong or zero number.
+ *  `counted`: a read a person waits on (Refresh, a first open) also shows rows
+ *  placed of N; the catch-up nobody asked for shows its words alone. */
+function catchUpSteps(c: GraphCatchUp | null | undefined, counted: boolean): GraphLoadSteps | null {
+  if (!c || c.failed) return null
+  const known = typeof c.total === 'number' && c.total > 0
+  // A waited read with nothing counted yet (Refresh waiting for its pass) shows its other stages.
+  if (counted && !known) return null
+  const label = known
+    ? i18nT('pages.overview.memoryGraphTab.catch_up_placing', { count: c.total as number, formatted: fmtNumber(c.total as number) })
+    : i18nT('pages.overview.memoryGraphTab.catch_up_placing_unknown')
+  const count = counted && known && typeof c.done === 'number' ? countOf(Math.min(c.done, c.total as number), c.total as number) : undefined
   return {
     title: i18nT('pages.overview.memoryGraphTab.loading_graph_data'), current: label,
-    stages: [{ id: 'catchup', label, state: 'current', count: countOf(Math.min(c.done, c.total), c.total), brief: `${fmtNumber(Math.min(c.done, c.total))} / ${fmtNumber(c.total)}` }],
+    stages: [{ id: 'catchup', label, state: 'current', ...(count ? { count } : {}) }],
   }
 }
 /** The tiles' read as one stage: `Reading memories`, memories read of the store's total. */
@@ -660,20 +669,21 @@ export function useGraphPicture(store: string, opts: { now?: () => number; shown
   // Only a read a person asked for, or the first one with nothing to draw, is seen.
   const shown = !!job && (job.asked || !entry)
   // A catch-up nobody waits on (over a drawn picture, or under an unseen read)
-  // shows beside the age as its own bar and counts.
+  // shows its words beside the age, with no bar and no count.
   const quiet = !shown && entry ? (job?.progress?.catchup ?? catching) : undefined
-  const quietSteps = catchUpSteps(quiet)
+  const quietSteps = catchUpSteps(quiet, false)
   return {
     overview: entry ? overviewOf(key, entry) : undefined,
     picture: entry?.picture ?? null,
     liveDetails: () => pictures.get(key)?.details ?? null,
     detail: (id: string) => pictures.get(key)?.details.get(id),
     refreshing: shown,
-    bar: shown ? job.bar : quietSteps && quiet?.total ? Math.min((quiet.done ?? 0) / quiet.total, 1) : null,
+    // A catch-up nobody asked for has no bar: its passes are not a progress the person waits on.
+    bar: shown ? job.bar : null,
     // A shown read's one stage at a time: the build's stages, the catch-up it
     // waits for, then the memories it reads.
     steps: shown
-      ? graphBuildSteps(job.progress?.building ?? undefined) ?? catchUpSteps(job.progress?.catchup) ?? readingSteps(job.progress)
+      ? graphBuildSteps(job.progress?.building ?? undefined) ?? catchUpSteps(job.progress?.catchup, true) ?? readingSteps(job.progress)
       : quietSteps,
     waiting: !entry && (!looked.has(key) || !!job),
     looking: !entry && !job && !looked.has(key),

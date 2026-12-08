@@ -5,32 +5,30 @@ import type { GraphLoadSteps } from '../pages/overview/memoryGraph/GraphLoading'
 
 /** A fixed save time: the age's wording is not what these tests read. */
 const SAVED_AT = 1_700_000_000_000
-/** The server's catch-up as useGraphPicture words it: one current stage with its count. */
-const catchUp = (count: string): GraphLoadSteps => ({
-  title: 'Loading graph data', current: 'Laying out 99,999 memories',
-  stages: [{ id: 'catchup', label: 'Laying out 99,999 memories', state: 'current', count, brief: count.replace(' of ', ' / ') }],
+/** The server's catch-up as useGraphPicture words it: one current stage, its words
+ *  alone when nobody waits on it, with rows placed when a read waits on it. */
+const catchUp = (count?: string): GraphLoadSteps => ({
+  title: 'Loading graph data', current: 'Placing 99,999 new memories',
+  stages: [{ id: 'catchup', label: 'Placing 99,999 new memories', state: 'current', ...(count ? { count } : {}) }],
 })
 const age = (props: Partial<Parameters<typeof GraphAge>[0]> = {}) =>
   <GraphAge savedAt={SAVED_AT} refreshing={false} bar={null} onRefresh={() => {}} {...props} />
 
 describe('GraphAge: the server\'s catch-up takes the age\'s place in the title row', () => {
-  it('shows the stage and count on a desktop, the count with no word on a phone, both named by the full text, with no bar or row of their own', () => {
-    render(age({ steps: catchUp('512 of 99,999'), bar: 512 / 99_999 }))
-    const slot = screen.getByRole('progressbar', { name: 'Laying out 99,999 memories 512 of 99,999' })
-    expect(slot.getAttribute('title')).toBe('Laying out 99,999 memories 512 of 99,999')
-    expect(slot.getAttribute('aria-valuenow')).toBe('1')
-    // The phone breakpoint is CSS: each form is in the page, one hidden by width.
-    const [desktop, phone] = [...slot.children] as HTMLElement[]
-    // Narrow first: the desktop form is hidden unless md, the phone form hidden from md.
-    expect(desktop.className.split(' ')).toEqual(expect.arrayContaining(['hidden', 'md:flex']))
-    expect(desktop.textContent).toBe('Laying out 99,999 memories512 of 99,999')
-    expect(phone.className.split(' ')).toContain('md:hidden')
-    expect(phone.className.split(' ')).not.toContain('hidden')
-    expect(phone.textContent).toBe('512 / 99,999')
-    expect(slot.className).toContain('tabular-nums')
+  it('shows the catch-up as its words alone, the same on a phone and a desktop: no count, no bar, never cut', () => {
+    render(age({ steps: catchUp() }))
+    const slot = screen.getByTestId('memory-graph-catch-up')
+    expect(slot.textContent).toBe('Placing 99,999 new memories')
+    // One form for every width, and no part of it hidden by a breakpoint.
+    expect(slot.children).toHaveLength(0)
+    expect(slot.className.split(' ')).not.toEqual(expect.arrayContaining(['hidden']))
+    expect(slot.className.split(' ')).not.toContain('truncate')
+    expect(slot.className.split(' ')).toContain('whitespace-normal')
+    // Where the words do not fit beside Refresh, the row wraps instead of cutting them.
+    expect(screen.getByTestId('memory-graph-age').className.split(' ')).toContain('flex-wrap')
     expect(screen.queryByText(/^Updated/)).toBeNull()
-    expect(screen.queryByTestId('memory-graph-build')).toBeNull()
-    expect(screen.getAllByRole('progressbar')).toHaveLength(1)
+    expect(screen.queryByText(/ of /)).toBeNull()
+    expect(screen.queryByRole('progressbar')).toBeNull()
   })
 
   it('brings the age back when the catch-up ends, Refresh the same element, whole, throughout', () => {
@@ -47,7 +45,7 @@ describe('GraphAge: the server\'s catch-up takes the age\'s place in the title r
   it('shows a read a person asked for in the slot with its 2 px bar, catch-up stage and all, and no stage list', () => {
     render(age({ refreshing: true, steps: catchUp('512 of 99,999'), bar: 0.2 }))
     expect(screen.queryByTestId('memory-graph-catch-up')).toBeNull()
-    expect(screen.getByTestId('memory-graph-age-stage').textContent).toBe('Laying out 99,999 memories')
+    expect(screen.getByTestId('memory-graph-age-stage').textContent).toBe('Placing 99,999 new memories')
     expect(screen.getByTestId('memory-graph-age-count').textContent).toBe('512 of 99,999')
     expect(screen.queryByTestId('memory-graph-build')).toBeNull()
     const bar = screen.getByRole('progressbar')

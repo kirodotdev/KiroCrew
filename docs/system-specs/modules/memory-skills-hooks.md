@@ -2877,8 +2877,9 @@ time per store, and a press while one runs starts none. Only a read a person
 asked for (Refresh, Retry), or a first read with nothing to draw, shows the bar;
 a press during the unseen read makes it show. While such a read waits for a layout
 build, the loading card lists the build's stages under its bar, as during any
-build; while it waits for the catch-up, one stage `Laying out N memories` (N, the
-rows the server places) with its rows placed of N (`build_title`, `build_count`);
+build; while it waits for the catch-up, one stage `Placing N new memories` (N, the
+rows the server places; "new" keeps it apart from the store's total on the same
+screen) with its rows placed of N (`catch_up_placing`, `build_count`);
 while the tiles are read, one stage `Reading memories` with the memories
 read of the overview's total (`build_phase_read`, `build_count`). A read under
 Refresh shows one stage at a time in the age's own slot, the stage's name and
@@ -2905,13 +2906,14 @@ the fresh picture lands it stays if that picture holds the memory, or while its
 edit box is open (saving a memory gone meanwhile meets the edit's own error), and
 closes otherwise. A new build closes it unless its edit box is open. The detail is mounted by its own state, never by the page's state: one portal into one element (`detailHost`) that every state's layout holds in place (the graph, a re-read, a failed read, an empty store, the first read), so no state change remounts it or its edit box. A catch-up the server runs while no read waits
 on it (after a first read, under the unseen read) takes the age's place in the title
-row, with no bar and no row of its own: its stage and counts (`Laying out N
-memories`, `done of total`, tabular figures), and below the phone breakpoint
-(`md`, CSS) the count alone with no word (`done / total`, the locale's digits) and
-the stage and count as its name and title; it is
-polled each second (`CATCH_UP_POLL_MS`, `poll=1`; a failed poll is asked again).
-Refresh sits at the title row's end, so neither that switch nor a growing count
-moves it. When it ends the age comes back. If the poll that saw it end names a
+row, with no bar: its words alone, the same on a phone and a desktop
+(`Placing N new memories`, `catch_up_placing`, or `Placing new memories`,
+`catch_up_placing_unknown`, until the server has counted them: never a wrong or
+zero number). It shows no rows-placed count: the person did not start it and acts
+on nothing it counts. The words are never cut or shortened; where they do not fit
+beside Refresh (a narrow phone), Refresh goes to the next line and the words wrap.
+It is polled each second (`CATCH_UP_POLL_MS`, `poll=1`; a failed poll is asked
+again). When it ends the age comes back. If the poll that saw it end names a
 new placement of the drawn picture's own build, one unseen read moves the
 picture to it by itself, keeping the view and the selection as any same-build
 swap does; if a read is running then, that read ends first (landed or failed)

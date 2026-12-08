@@ -62,8 +62,8 @@ describe('the graph while it waits', () => {
     expect(result.current.steps).toBeNull()
   })
 
-  it('a catch-up over the drawn picture shows its counts beside the age, and its end moves nothing', async () => {
-    const catching = { ...OVERVIEW, clusters: [{ ...OVERVIEW.clusters[0], label: null }], catchup: { done: 10, total: 40 } }
+  it('a catch-up over the drawn picture shows its words beside the age, no count and no bar, and its end moves nothing', async () => {
+    const catching = { ...OVERVIEW, clusters: [{ ...OVERVIEW.clusters[0], label: null }], catchup: { done: 0, total: null } }
     vi.mocked(api.memoryGraphOverview)
       .mockResolvedValueOnce(catching as never)
       .mockResolvedValueOnce({ ...catching, catchup: { done: 30, total: 40 } } as never)
@@ -74,17 +74,25 @@ describe('the graph while it waits', () => {
     await waitFor(() => expect(result.current.picture?.ids).toEqual([A, B]))
     const drawn = result.current.picture
     expect(result.current.refreshing).toBe(false)
-    expect(stage(result)).toEqual(['Laying out 40 memories | 10 of 40'])
-    // The phone's title row has room for no word: the two numbers alone.
-    expect(result.current.steps?.stages[0].brief).toBe('10 / 40')
-    expect(result.current.bar).toBe(0.25)
-    await waitFor(() => expect(stage(result)).toEqual(['Laying out 40 memories | 30 of 40']), SLOW)
+    // Not counted yet: no number at all, never a zero.
+    expect(stage(result)).toEqual(['Placing new memories | '])
+    expect(result.current.bar).toBeNull()
+    // Counted: the new memories it places, a noun with the number; its passes are not shown.
+    await waitFor(() => expect(stage(result)).toEqual(['Placing 40 new memories | ']), SLOW)
+    expect(result.current.bar).toBeNull()
     await waitFor(() => expect(result.current.steps).toBeNull(), SLOW)
     // Nothing moved and nothing was read again: the same picture, now with its names.
     expect(result.current.picture).toBe(drawn)
     expect(api.memoryGraphNodes).toHaveBeenCalledTimes(1)
     expect(result.current.overview?.clusters?.[0].label).toBe('topic')
     expect(result.current.bar).toBeNull()
+  })
+
+  it('says one new memory in the singular', async () => {
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...OVERVIEW, catchup: { done: 0, total: 1 } } as never)
+    vi.mocked(api.memoryGraphNodes).mockResolvedValue(page([NODE(A, 0), NODE(B, 0.5)]) as never)
+    const { result } = renderHook(() => useGraphPicture('s'), { wrapper: wrapper() })
+    await waitFor(() => expect(stage(result)).toEqual(['Placing 1 new memory | ']))
   })
 
   it('a progress poll that names a newer build makes Refresh due', async () => {
@@ -120,7 +128,7 @@ describe('the graph while it waits', () => {
       .mockResolvedValue(OVERVIEW as never)
     vi.mocked(api.memoryGraphNodes).mockResolvedValue(page([NODE(A, 0), NODE(B, 0.5)]) as never)
     const { result } = renderHook(() => useGraphPicture('s'), { wrapper: wrapper() })
-    await waitFor(() => expect(stage(result)).toEqual(['Laying out 40 memories | 10 of 40']))
+    await waitFor(() => expect(stage(result)).toEqual(['Placing 40 new memories | ']))
     await waitFor(() => expect(result.current.steps).toBeNull(), SLOW)
     // Each progress poll asks the server for no catch-up of its own.
     expect(vi.mocked(api.memoryGraphOverview).mock.calls.slice(1).every(c => c[1]?.poll === true)).toBe(true)
@@ -141,7 +149,7 @@ describe('the graph while it waits', () => {
     // The poll was asked before the forget: its topic name may be the forgotten words.
     await act(async () => { answer({ ...OVERVIEW, clusters: [{ ...OVERVIEW.clusters[0], label: `${A} text` }] }) })
     expect(result.current.overview?.clusters?.[0].label).not.toBe(`${A} text`)
-    expect(stage(result)).toEqual(['Laying out 40 memories | 10 of 40'])
+    expect(stage(result)).toEqual(['Placing 40 new memories | '])
     // Asked again, the poll takes the names that answer carries.
     await waitFor(() => expect(result.current.overview?.clusters?.[0].label).toBe('topic'), SLOW)
     expect(vi.mocked(api.memoryGraphOverview).mock.calls[2][1]?.poll).toBe(true)
@@ -178,10 +186,10 @@ describe('the graph while it waits', () => {
       .mockResolvedValue({ ...OVERVIEW, revision: 'R2' } as never)
     vi.mocked(api.memoryGraphNodes).mockResolvedValue(page([NODE(A, 0.25), NODE(B, 0.75)]) as never)
     act(() => result.current.refresh({ reconcile: true }))
-    await waitFor(() => expect(stage(result)).toEqual(['Laying out 4 memories | 1 of 4']))
+    await waitFor(() => expect(stage(result)).toEqual(['Placing 4 new memories | 1 of 4']))
     expect(result.current.refreshing).toBe(true)
     expect(result.current.picture).toBe(drawn)
-    await waitFor(() => expect(stage(result)).toEqual(['Laying out 4 memories | 3 of 4']), SLOW)
+    await waitFor(() => expect(stage(result)).toEqual(['Placing 4 new memories | 3 of 4']), SLOW)
     expect(result.current.picture).toBe(drawn)
     await waitFor(() => expect(result.current.picture).not.toBe(drawn), SLOW)
     // One read of the dots after the catch-up, one swap.

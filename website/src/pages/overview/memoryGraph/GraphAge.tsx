@@ -13,10 +13,11 @@ const TICK_MS = 30_000
  * runs, the age's own slot shows the read's current stage and its count in
  * place of the age, and a 2 px bar runs along the slot's bottom edge, inside
  * the row's height. While the server catches the layout up with no read
- * waiting, its stage and count take the same slot, with no bar; on a phone the
- * count alone shows (`done / total`, the stage's `brief`), the stage and count
- * as its name. The row keeps its height before, during and after either, so the
- * heading, the search row and the canvas never move. One stage at a time; a
+ * waiting, its words alone take the same slot (`Placing N new memories`), with no
+ * bar and no count, the same on a phone and a desktop. A read keeps the row's
+ * height before, during and after, so the heading, the search row and the canvas
+ * never move; the catch-up's words, never cut, take a second line where they do
+ * not fit beside Refresh (a narrow phone). One stage at a time; a
  * screen reader hears each stage's name once (never each count). The picture
  * stays until the swap. The age is the product's own relative time
  * (`fmtRelative`, short style). `held`: a dropped picture is read again; the age
@@ -49,21 +50,18 @@ export function GraphAge({ savedAt, refreshing, bar, steps, due = false, onRefre
   const stage = reading ? steps?.stages.find(s => s.state === 'current') ?? null : null
   // The server's catch-up with no read waiting: its one stage, in the age's place.
   const catchUp = !refreshing && !held ? steps?.stages.find(s => s.state === 'current') : undefined
-  const value = bar === null ? undefined : Math.round(Math.max(0, Math.min(1, bar)) * 100)
-  const named = catchUp ? (catchUp.count ? `${catchUp.label} ${catchUp.count}` : catchUp.label) : ''
   // The age and Refresh on one line, one group that wraps whole. On a screen
   // too narrow for it the words give way, never Refresh: a stage's name is cut
-  // with an ellipsis and its count stays whole (the bar's name and the live
-  // region keep the full text).
-  return <span role="group" className="inline-flex min-w-0 max-w-full items-center gap-2 whitespace-nowrap text-sm font-normal" data-testid="memory-graph-age">
+  // with an ellipsis and its count stays whole (the live region keeps the full
+  // text). The catch-up's words are never cut: where they do not fit beside
+  // Refresh, Refresh goes to the next line and the words wrap.
+  return <span role="group" className={catchUp
+    ? 'inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 whitespace-nowrap text-sm font-normal'
+    : 'inline-flex min-w-0 max-w-full items-center gap-2 whitespace-nowrap text-sm font-normal'} data-testid="memory-graph-age">
     <span className="relative inline-flex min-w-0 items-center self-stretch">
       <span id={id} data-testid="memory-graph-age-text" className={held ? 'flex min-w-0 items-center text-muted invisible' : 'flex min-w-0 items-center text-muted'}>
         {catchUp
-          ? <span role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={value} aria-label={named} title={named}
-            data-testid="memory-graph-catch-up" className="flex min-w-0 items-center tabular-nums">
-            <span aria-hidden="true" className="hidden min-w-0 items-center md:flex"><span className="min-w-0 truncate">{catchUp.label}</span>{catchUp.count && <span className="shrink-0 pl-2">{catchUp.count}</span>}</span>
-            <span aria-hidden="true" className="shrink-0 md:hidden">{catchUp.brief ?? catchUp.count ?? catchUp.label}</span>
-          </span>
+          ? <span data-testid="memory-graph-catch-up" className="min-w-0 whitespace-normal">{catchUp.label}</span>
           : !reading
           ? <span className="min-w-0 truncate">{i18nT('pages.overview.memoryGraphTab.updated_ago', { ago: fmtRelative(Math.min(savedAt, now), { now, style: 'short' }) })}</span>
           : stage

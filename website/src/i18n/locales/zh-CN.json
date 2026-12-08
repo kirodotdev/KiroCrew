@@ -14258,6 +14258,8 @@
         "keyboard_hint": "用方向键在记忆之间移动，按 Enter 打开。",
         "hold_space_to_pan": "按住空格键平移",
         "build_title_other": "正在为 {{formatted}} 条记忆排布图谱",
+        "catch_up_placing_other": "正在放置 {{formatted}} 条新记忆",
+        "catch_up_placing_unknown": "正在放置新记忆",
         "build_phase_load": "加载保密规则",
         "build_phase_read": "读取记忆",
         "build_phase_group": "按主题分组",

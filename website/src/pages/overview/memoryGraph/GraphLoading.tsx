@@ -105,9 +105,7 @@ export function GraphBar({ progress, labelledBy, stages, className }: {
 }
 
 /** One stage of the wait, as its source reports it. */
-/** `brief`: the count with no word, `done / total` in the locale's digits, where a
- *  row has no room for a word (the title row on a phone). */
-export type GraphLoadStage = { id: string; label: string; state: 'done' | 'current' | 'todo'; count?: string; brief?: string }
+export type GraphLoadStage = { id: string; label: string; state: 'done' | 'current' | 'todo'; count?: string }
 /** What the wait's source reports beside its share: a title for the status
  *  line, the current stage's name (for a screen reader) and the stages in order. */
 export type GraphLoadSteps = { title: string; current: string; stages: GraphLoadStage[] }

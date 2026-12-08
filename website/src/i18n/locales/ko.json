@@ -14258,6 +14258,8 @@
         "keyboard_hint": "화살표 키로 메모리 사이를 이동하고 Enter 키로 엽니다.",
         "hold_space_to_pan": "Space 키를 누른 채 이동",
         "build_title_other": "메모리 {{formatted}}개 배치 중",
+        "catch_up_placing_other": "새 메모리 {{formatted}}개 배치 중",
+        "catch_up_placing_unknown": "새 메모리 배치 중",
         "build_phase_load": "기밀 보호 규칙 불러오기",
         "build_phase_read": "메모리 읽기",
         "build_phase_group": "주제별로 묶기",
