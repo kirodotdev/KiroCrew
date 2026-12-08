@@ -207,6 +207,12 @@ def test_the_routes_that_serve_an_app_credential() -> None:
         ("POST", "/v1/responses"),
         ("GET", "/v1/responses/{response_id}"),
         ("GET", "/v1/responses/{response_id}/input_items"),
+        ("POST", "/v1/conversations"),
+        ("GET", "/v1/conversations"),
+        ("GET", "/v1/conversations/{conversation_id}"),
+        ("POST", "/v1/conversations/{conversation_id}"),
+        ("DELETE", "/v1/conversations/{conversation_id}"),
+        ("GET", "/v1/conversations/{conversation_id}/items"),
         ("GET", "/v1/crew/grant"),
         ("GET", "/v1/crew/bots"),
         ("GET", "/v1/crew/bots/{bot_id}/goals"),
@@ -227,9 +233,6 @@ def test_the_routes_that_serve_an_app_credential() -> None:
         assert ROUTES[key].api_tier == PUBLIC and not ROUTES[key].entitlements
     assert crew_api_auth.app_owner_only_routes() == {
         "/v1/responses/{response_id}/cancel",
-        "/v1/conversations",
-        "/v1/conversations/{conversation_id}",
-        "/v1/conversations/{conversation_id}/items",
         "/v1/crew/events",
         "/v1/crew/approvals",
         "/v1/crew/approvals/{approval_id}",
@@ -306,7 +309,7 @@ async def test_an_app_credential_reaches_only_the_listed_routes_the_gateway_regi
         # the row would admit.
         (
             "POST",
-            "/v1/conversations",
+            "/v1/responses/{response_id}/cancel",
             "responses:write",
             "owner_only",
             "owner_only",
