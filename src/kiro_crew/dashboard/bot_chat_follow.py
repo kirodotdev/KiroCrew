@@ -27,7 +27,9 @@ the other does not, and a ``/model`` pick made between them is kept.
 Only the Bot's own chat changes: other chats on the Bot's agent, the sessions the
 Bot dispatches and every other chat keep their own picks. A live session started
 on the old value is not touched mid-turn: the clear queues the reset a model pick
-queues, which the chat's next turn runs when the session is idle.
+queues, which the chat's next turn runs when the session is idle. A chat with no
+model of its own queues the same reset when the Bot goes back to Auto, as its
+live session started on the Bot's old pin.
 """
 
 from __future__ import annotations
@@ -86,6 +88,9 @@ async def _clear_open(state: DashboardState, slot: _ChatSlot, fields: set[str], 
         pending = slot._pending_model_pick
         # A fallback on any tab sharing the chat's model: the bump below is theirs too.
         on_fallback = fallback_serves_binding(state, slot)
+        # On Auto the next turn's stamp check has no inherited model to compare the
+        # live session's start with, so nothing but this save moves that session.
+        to_auto = "model" in fields and not normalize_agent_model(agent.model)
         if "model" in fields and (
             slot.model
             or slot.jev_route
@@ -100,6 +105,7 @@ async def _clear_open(state: DashboardState, slot: _ChatSlot, fields: set[str], 
                 slot.model != normalize_agent_model(agent.model)
                 or bool(slot._deferred_model_switch_key)
                 or on_fallback
+                or to_auto
             )
             slot.model = ""
             slot.jev_route = False
@@ -107,6 +113,10 @@ async def _clear_open(state: DashboardState, slot: _ChatSlot, fields: set[str], 
             slot._model_pick_gen += 1
             slot._deferred_model_switch_key = ""
             cleared = True
+        elif to_auto:
+            # A chat with no model of its own runs the Bot's, which its live
+            # session was started on.
+            restart = True
         if "reasoning_effort" in fields and (
             slot.reasoning_effort or (pending is not None and pending.reasoning_effort is not None)
         ):
@@ -117,11 +127,11 @@ async def _clear_open(state: DashboardState, slot: _ChatSlot, fields: set[str], 
             slot.reasoning_effort = ""
             slot._effort_pick_gen += 1
             cleared = True
-        if not cleared:
-            return
         if restart:
             # Lands at the next turn's start, never during one.
             arm_model_switch_reset(state, slot)
+        if not cleared:
+            return
         slot._dirty = True
         history_key = slot_history_key(slot)
     # Not forced: the slot is dirty, so the save writes it, and a forced full save
