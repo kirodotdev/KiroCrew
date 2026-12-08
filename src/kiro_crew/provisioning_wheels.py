@@ -49,9 +49,11 @@ USEARCH_VERSION = "2.26.6"
 NUMKONG_VERSION = "7.8.6"
 FAISS_VERSION = "1.16.0"
 
-#: ``wheel filename`` -> ``sha256``, for every platform Kiro Crew supports
-#: (``python_requires >= 3.12``): macOS arm64 and x86_64, Linux x86_64 and aarch64
-#: (glibc manylinux and musl), and Windows amd64 and arm64. faiss-cpu ships one
+#: ``wheel filename`` -> ``sha256`` (``python_requires >= 3.12``): macOS arm64 and
+#: x86_64, Linux x86_64 and aarch64 (glibc manylinux and musl), and Windows amd64 and
+#: arm64, at each wheel's own platform floor. faiss-cpu 1.16.0's floors are macOS 15
+#: and glibc 2.27; a host below them has no wheel (:func:`require_pinned_wheel_for_host`)
+#: and recall uses the exact scan. faiss-cpu ships one
 #: ``abi3`` wheel per non-Windows platform (covers every Python); usearch and the
 #: faiss Windows wheels and numkong are per-Python, so cp312 and cp313 are listed. Source: the
 #: PyPI JSON API (see the module docstring).
@@ -156,6 +158,38 @@ def _dist_key(name: str) -> str:
 def _wheel_dist_name(filename: str) -> str:
     """The distribution part of a wheel filename (``name-version-...whl``)."""
     return _dist_key(filename.split("-", 1)[0])
+
+
+class NoPinnedWheel(Exception):
+    """No pinned wheel of a distribution installs on this interpreter's platform."""
+
+
+def require_pinned_wheel_for_host(dist: str) -> None:
+    """Raise :class:`NoPinnedWheel` when no pinned wheel of *dist* fits this host.
+
+    Asked before the download, so a host outside the pinned set (macOS 14 or earlier,
+    glibc older than 2.27 for faiss-cpu 1.16.0) gets that reason instead of pip's
+    "no matching distribution". Reads the platform, so call it off the event loop.
+    """
+    from packaging.tags import sys_tags
+    from packaging.utils import parse_wheel_filename
+
+    host = {str(tag) for tag in sys_tags()}
+    key = _dist_key(dist)
+    versions: set[str] = set()
+    for filename in PINNED_WHEEL_SHA256:
+        if _wheel_dist_name(filename) != key:
+            continue
+        _, version, _, tags = parse_wheel_filename(filename)
+        versions.add(str(version))
+        if any(str(tag) in host for tag in tags):
+            return
+    pinned = ", ".join(sorted(versions)) or "no version"
+    first = next(iter(sys_tags()), None)
+    raise NoPinnedWheel(
+        f"{key.replace('_', '-')} {pinned} has no wheel for this platform ({first}), so recall uses the "
+        "exact scan without it"
+    )
 
 
 def _verified_wheel_bytes(wheel: Path) -> bytes:

@@ -69,6 +69,18 @@ def child(monkeypatch: pytest.MonkeyPatch) -> _RunsUntilKilled:
 
 
 @pytest.fixture(autouse=True)
+def _every_pinned_wheel_fits_this_host(monkeypatch):
+    """Answer the pinned-wheel host check with "fits", so the download path runs on any host.
+
+    The check reads this machine's platform tags, and a developer's macOS 14 or old-glibc
+    host has no pinned faiss-cpu wheel; ``test_provisioning_wheels_host.py`` pins it.
+    """
+    from kiro_crew import provisioning_wheels
+
+    monkeypatch.setattr(provisioning_wheels, "require_pinned_wheel_for_host", lambda dist: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_tree_kill(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """The fake child has no tree to signal; its pid-scoped ``kill()`` is what counts.
 

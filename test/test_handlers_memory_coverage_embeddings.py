@@ -31,6 +31,19 @@ from kiro_crew.embeddings_shared import ReembedProgress
 from kiro_crew.testing.module_table import patched_sys_modules
 from kiro_crew.testing.wait import await_until
 
+
+@pytest.fixture(autouse=True)
+def _every_pinned_wheel_fits_this_host(monkeypatch):
+    """Answer the pinned-wheel host check with "fits", so the download path runs on any host.
+
+    The check reads this machine's platform tags, and a developer's macOS 14 or old-glibc
+    host has no pinned faiss-cpu wheel; ``test_provisioning_wheels_host.py`` pins it.
+    """
+    from kiro_crew import provisioning_wheels
+
+    monkeypatch.setattr(provisioning_wheels, "require_pinned_wheel_for_host", lambda dist: None)
+
+
 _MOD = "kiro_crew.dashboard.handlers.memory"
 
 
