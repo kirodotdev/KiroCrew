@@ -1232,7 +1232,11 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'action chat/fetchHistory/pending',
   ],
   "slot_clear active and background": [
+    'query cancelQueries ["chat-history-prompts","slot-a"] {"exact":true}',
+    'query setQueryData ["chat-history-prompts","slot-a"]',
     'action chat/clearMessages undefined',
+    'query cancelQueries ["chat-history-prompts","slot-b"] {"exact":true}',
+    'query setQueryData ["chat-history-prompts","slot-b"]',
     'action chat/clearSlotCache "slot-b"',
   ],
   "slot_agent_switch": [
