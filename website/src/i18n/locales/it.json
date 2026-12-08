@@ -4031,6 +4031,7 @@
       "refresh_failed": "Impossibile aggiornare le tue Crew condivise. Questo è l'ultimo elenco caricato.",
       "group_team_crews": "Crew remote",
       "opens_own_window": "Si apre in una finestra a sé",
+      "hide": "Nascondi",
       "hide_crew": "Nascondi {{name}}",
       "show_hidden": "Mostra le Crew nascoste",
       "new_crew": "Nuovo",

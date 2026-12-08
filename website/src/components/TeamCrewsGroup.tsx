@@ -186,7 +186,9 @@ function TeamCrewItem({ crew, refusal, onOpen, onShow, onHide, current = false, 
             onHide(crew.endpointId)
           }}
         >
+          {/* A visible word, not the icon alone: an eye-off by itself can read as a delete. */}
           <EyeOff className="lucide-inline text-muted" aria-hidden />
+          <span className="text-[12px] text-muted" aria-hidden>{t('components.relayCrews.hide')}</span>
         </DropdownMenuItem>
       )}
       </div>

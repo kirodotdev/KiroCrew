@@ -1973,6 +1973,7 @@
       "refresh_failed": "Couldn't refresh your Shared Crews. This is the last list loaded.",
       "group_team_crews": "Remote Crews",
       "opens_own_window": "Opens in its own window",
+      "hide": "Hide",
       "hide_crew": "Hide {{name}}",
       "show_hidden": "Show hidden Crews",
       "new_crew": "New",

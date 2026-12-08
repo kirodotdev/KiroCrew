@@ -369,6 +369,8 @@ describe('TeamCrewsGroup', () => {
     // Only the offline row offers Hide; the online one never does.
     const hides = within(group).getAllByTestId('relay-crew-hide')
     expect(hides.map(h => h.getAttribute('aria-label'))).toEqual(['Hide Old box'])
+    // A visible word beside the icon, so the control does not read as a delete.
+    expect(hides[0].textContent).toBe('Hide')
     const calls = list.mock.calls.length
     await u.click(hides[0])
     expect(within(group).getAllByTestId('relay-crew-row').map(r => r.textContent)).toEqual([expect.stringContaining('Build box')])

@@ -3947,6 +3947,7 @@
       "refresh_failed": "तुम्हारे साझा Crew रीफ़्रेश नहीं हो सके। यह आख़िरी बार लोड हुई सूची है।",
       "group_team_crews": "रिमोट Crew",
       "opens_own_window": "अपनी अलग विंडो में खुलता है",
+      "hide": "छिपाएँ",
       "hide_crew": "{{name}} छिपाएँ",
       "show_hidden": "छिपे हुए Crew दिखाएँ",
       "new_crew": "नया",

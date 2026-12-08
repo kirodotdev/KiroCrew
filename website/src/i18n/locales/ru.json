@@ -4115,6 +4115,7 @@
       "refresh_failed": "Не удалось обновить твои общие Crew. Это последний загруженный список.",
       "group_team_crews": "Удалённые Crew",
       "opens_own_window": "Открывается в отдельном окне",
+      "hide": "Скрыть",
       "hide_crew": "Скрыть {{name}}",
       "show_hidden": "Показать скрытые Crew",
       "new_crew": "Новая",
