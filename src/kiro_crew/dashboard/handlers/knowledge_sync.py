@@ -316,8 +316,10 @@ def _add_source_unique(store, **kwargs) -> tuple[str, bool]:
 
 
 def _is_syncable(source) -> bool:  # type: ignore[no-untyped-def]
-    """False for the aggregate Auto-added source, whose uri is a control uri."""
-    return source["uri"] != AGENT_SOURCE_URI
+    """False for a row with nothing to re-read: the Auto-added source (a control
+    uri) and an uploaded document (``upload://`` names it; the staged copy is gone)."""
+    uri = source["uri"] or ""
+    return uri != AGENT_SOURCE_URI and not uri.startswith("upload://")
 
 
 async def _claim_sync_for_task(  # type: ignore[no-untyped-def]
@@ -509,7 +511,10 @@ async def _sync_source_body(request: web.Request) -> web.Response:
     # The aggregate Auto-added source has nothing to fetch: its documents arrive
     # only when the agent submits text through knowledge_add_document. 'agent://'
     # is a control uri, so the URL-fetch fallback below could only fail and leave
-    # the row in a sticky 'error'. Refuse, and leave the status as it is.
+    # the row in a sticky 'error'. An uploaded document's 'upload://' uri is a
+    # label too: its staged copy is removed when the upload ends, so the
+    # local_file branch below could only fail the same way. Refuse, and leave
+    # the status as it is.
     if not _is_syncable(source):
         return web.json_response(
             {

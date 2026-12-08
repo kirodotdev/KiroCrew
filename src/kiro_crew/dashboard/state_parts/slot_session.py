@@ -31,7 +31,7 @@ Writes: ``_app``, ``_auto_tagged``, ``_binding``, ``_channel_runtime_origin``, `
 ``_welcome_preview``, ``_welcomed_agent``, ``app_agent_owner``, ``backend``,
 ``channel_origin``, ``created_at``, ``cron_run_read_only``, ``executor``, ``fork_direction``,
 ``fork_point_mid``, ``fork_point_ts``, ``forked_from``, ``instance_id``,
-``remote_slot``, ``served_model``.
+``remote_slot``, ``served_model``, ``session_title_notice``.
 Reads only: ``model``.
 
 A function whose first parameter is ``self`` is a ``_ChatSlot`` method: the
@@ -132,6 +132,11 @@ def init_session_fields(self: _ChatSlot) -> None:
     # name, or the app-authored prompt would run with that spec's tools. Bound to
     # the agent name, so a later switch to another agent leaves it inert.
     self.app_agent_owner = ""
+    # ``{"app", "item_id", "project_dir"}`` while the app whose Sessions New row
+    # created this session waits to hear its first automatic title; ``None``
+    # otherwise. Restored with the slot, never copied by a fork
+    # (``dashboard/app_title_notice.py``).
+    self.session_title_notice = None
     # The agent whose ``welcomeMessage`` this slot has already rendered.
     # The hint is a ONE-SHOT per activation: the switch row emits it and
     # the session start that the switch's own reset produces must not emit

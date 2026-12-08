@@ -25,7 +25,10 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_AUTOMATION
 from kiro_crew.config import live
-from kiro_crew.dashboard.chat_knowledge_meta import knowledge_meta
+from kiro_crew.dashboard.chat_delivery_turn_probes import (
+    _engine_has_no_prompt,
+    _native_turn_running,
+)
 from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY
 from kiro_crew.dashboard.chat_utils import (
     COMPOSER_SEND_META,
@@ -40,6 +43,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
 )
 from kiro_crew.dashboard.slot_queue_repository import (
     ATTACHMENT_META_KEYS,
+    PUT_BACK_KEY,
     RESTORED_QUEUE_KEY,
     is_held_queue_entry,
     refused_durable_ids,
@@ -148,6 +152,12 @@ QUOTE_META_KEY = "quote"
 QUOTE_TEXT_MAX_LEN = 2048
 QUOTE_FIELD_MAX_LEN = 256
 QUOTE_ROLES = frozenset({"user", "assistant"})
+
+# Bounds on a knowledge envelope mark (``knowledge_meta``): no envelope is longer
+# than the gateway's 60 MiB request body, and the base36 djb2 hash is 7 characters.
+KNOWLEDGE_ENVELOPE_META_KEY = "knowledgeEnvelope"
+KNOWLEDGE_ENVELOPE_MAX_LEN = 60 * 1024 * 1024
+KNOWLEDGE_HASH_MAX_LEN = 16
 
 # The short display label a scripted ``POST /api/chat`` may carry (``banner`` in
 # the body). It rides on the user row's meta; the row's ``content`` and the turn's
@@ -381,39 +391,6 @@ def _log_stop_race(slot: Any, stop_gen: int, *, preserved: bool) -> None:
         int(getattr(slot, "_stop_generation", 0) or 0),
         "preserved" if preserved else "discarded",
     )
-
-
-def _engine_has_no_prompt(client: Any) -> bool:
-    """True only when *client* says plainly that no prompt is in flight.
-
-    Reads ``has_active_turn()``, which every ACP client and session provider
-    implements. A client that cannot answer keeps the steer path it had.
-    """
-    probe = getattr(client, "has_active_turn", None)
-    if not callable(probe):
-        return False
-    try:
-        return probe() is False
-    except Exception:  # noqa: BLE001 - an unreadable probe keeps the prior behavior
-        logger.debug("has_active_turn probe failed", exc_info=True)
-        return False
-
-
-def _native_turn_running(client: Any) -> bool:
-    """True only when *client* says the engine still owes its prompt an answer.
-
-    The signal a Stop's cancel reads (``AcpSessionProvider.native_turn_running``),
-    so steer and Stop agree on whether a turn runs. A client that cannot answer
-    reads False.
-    """
-    probe = getattr(client, "native_turn_running", None)
-    if not callable(probe):
-        return False
-    try:
-        return probe() is True
-    except Exception:  # noqa: BLE001 - an unreadable probe reads as not running
-        logger.debug("native_turn_running probe failed", exc_info=True)
-        return False
 
 
 def steer_origin_kwargs(slot: Any, message: str) -> dict[str, str]:
@@ -1799,6 +1776,29 @@ def quote_meta(user_meta: dict | None, *, user_origin: bool = True) -> dict[str,
     return {QUOTE_META_KEY: redacted[QUOTE_META_KEY]}
 
 
+def knowledge_meta(meta: object) -> dict[str, dict[str, Any]]:
+    """``{"knowledgeEnvelope": {"len": ..., "hash": ...}}`` for the queue card, or ``{}``.
+
+    Read off a send's ``meta.knowledge.envelope``, or a queue entry's own key.
+    Only the mark, never the knowledge text: the card needs nothing else to find
+    the envelope at the head of the entry's text, and the client checks the mark
+    against that text, so a mark that does not match the edited text hides nothing.
+    """
+    if not isinstance(meta, dict):
+        return {}
+    mark = meta.get(KNOWLEDGE_ENVELOPE_META_KEY)
+    if mark is None and isinstance(meta.get("knowledge"), dict):
+        mark = meta["knowledge"].get("envelope")
+    if not isinstance(mark, dict):
+        return {}
+    length, digest = mark.get("len"), mark.get("hash")
+    if type(length) is not int or not 0 < length <= KNOWLEDGE_ENVELOPE_MAX_LEN:
+        return {}
+    if not isinstance(digest, str) or not 0 < len(digest) <= KNOWLEDGE_HASH_MAX_LEN:
+        return {}
+    return {KNOWLEDGE_ENVELOPE_META_KEY: {"len": length, "hash": digest}}
+
+
 def attachment_meta(user_meta: dict | None) -> dict[str, list[str]]:
     """The attachment lists of a send's ``meta``, reduced to lists of strings.
 
@@ -1967,14 +1967,17 @@ def queue_view(
     ``written`` holds the ids whose user row is already in the transcript
     (``responsive_chat.row_already_written``, read off the live slot): each gets
     ``meta.written: true``, because the cancel and edit endpoints refuse such an
-    entry and the card must not offer either."""
+    entry and the card must not offer either. A put-back entry among them also gets
+    ``meta.withdrawable: true``: its cancel is allowed, its edit still refused."""
     snapshot = list(queue)
     if refused is None:
         refused = refused_durable_ids(snapshot)
     views = [queue_entry_view(item) for item in snapshot]
-    for view in views:
+    for item, view in zip(snapshot, views):
         if view["id"] in refused:
             view.setdefault("meta", {})["durable"] = False
         if written and view["id"] in written:
             view.setdefault("meta", {})["written"] = True
+            if item.get(PUT_BACK_KEY):
+                view["meta"]["withdrawable"] = True
     return views

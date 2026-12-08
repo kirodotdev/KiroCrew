@@ -364,7 +364,9 @@ async def test_restart_invokes_a_finished_run_on_its_chats_process():
     with pytest.raises(KasWorkflowError, match="not connected"):
         await router.restart("w1")
     chat_rt = FakeRuntime()
-    router.note_chat_session("chat-1", ChatProvider(chat_rt, "acp-parent"))
+    router.note_chat_session(
+        "chat-1", ChatProvider(chat_rt, "acp-parent"), identity=lambda: ("", "")
+    )
     assert "restart" in router.run_row("w1")["actions"]
     await router.restart("w1")
     assert chat_rt.calls[-1] == (wire.METHOD_INVOKE, {"workflowId": "w1"})
@@ -377,7 +379,9 @@ async def test_a_chat_on_another_session_does_not_redrive_the_run():
     router.mirror.apply_load({"workflowId": "w1", "state": failed_state()})
     # The run started under the chat's earlier session; the chat is on a newer one.
     name_chat_session(router, "chat-1", "acp-parent")
-    router.note_chat_session("chat-1", ChatProvider(FakeRuntime(), "acp-newer"))
+    router.note_chat_session(
+        "chat-1", ChatProvider(FakeRuntime(), "acp-newer"), identity=lambda: ("", "")
+    )
     assert router.slot_of("w1") == "chat-1"
     with pytest.raises(KasWorkflowError, match="not connected"):
         await router.restart("w1")
@@ -387,6 +391,7 @@ async def test_a_chat_on_another_session_does_not_redrive_the_run():
 @pytest.mark.asyncio
 async def test_cancel_step_sends_session_cancel_and_withdraws_its_asks():
     router = make_router()
+    name_chat_session(router)
     rt = driven(router, parallel_state())
     sink = router.sink_for(rt)
     router._step_runtime["sa"] = router._run_runtime["w1"]
@@ -444,7 +449,9 @@ async def _held_question(router: KasWorkflowRouter, mode: str = "trust"):
     from kiro_crew.testing.wait import async_wait_until
 
     rt = driven(router, parallel_state())
-    router.note_chat_session("chat-1", ChatProvider(rt), mode=lambda: (mode, mode))
+    router.note_chat_session(
+        "chat-1", ChatProvider(rt), mode=lambda: (mode, mode), identity=lambda: ("", "")
+    )
     router._step_runtime["sa"] = router._run_runtime["w1"]
     router.sink_for(rt).on_step_request(11, "sa", PERM, question_request())
     await async_wait_until(lambda: router.questions())
@@ -504,6 +511,7 @@ async def test_a_plan_approval_carries_its_text_and_step_tree():
     from kiro_crew.testing.wait import async_wait_until
 
     router = make_router()
+    name_chat_session(router)
     rt = driven(router, parallel_state())
     router._step_runtime["sa"] = router._run_runtime["w1"]
     params = {
@@ -621,7 +629,9 @@ async def test_an_open_plan_approval_is_asked_again_after_a_restart(tmp_path):
     # The re-asked request now reaches this router, not the runtime's auto-reject,
     # once the chat's turn has registered its mode reader.
     sink = router.sink_for(chat_rt)
-    router.note_chat_session("chat-1", None, mode=lambda: ("normal", "normal"))
+    router.note_chat_session(
+        "chat-1", None, mode=lambda: ("normal", "normal"), identity=lambda: ("", "")
+    )
     assert sink.claims_step_request("creator-1", PERM)
     assert router.run_row("w1")["pause"]["reason"] == "plan_approval"
     # No plan card is held yet (the re-ask has not arrived, or failed): Resume

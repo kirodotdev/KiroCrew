@@ -78,7 +78,7 @@ recursive-include src/kiro_crew/agent_sdk/gate_extensions *.mjs
 prune test
 prune tests
 # In-package `tests/` is deliberately NOT pruned: the builtin apps (`auto_improvement`,
-# `ops_mission_control` and the rest) ship theirs, so that is the established convention for a
+# `aws_control` and the rest) ship theirs, so that is the established convention for a
 # builtin app and changing it belongs in its own change.
 prune website/node_modules
 prune build

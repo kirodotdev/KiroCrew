@@ -28,9 +28,7 @@ from kiro_crew.webex.client import WebexInbound
 from kiro_crew.webex.commands import build_help_text, parse_command
 from kiro_crew.webex.transport_dispatch import WebexDispatcher
 
-# ------------------------------------------------------------------
 # /yolo — the global auto-approve grant
-# ------------------------------------------------------------------
 
 
 class TestYolo:
@@ -134,9 +132,7 @@ class TestYolo:
         assert "not active" in d.client.sent[-1][1]
 
 
-# ------------------------------------------------------------------
 # /kirocrew dashboard — presigned login link
-# ------------------------------------------------------------------
 
 
 class TestDashboardLink:
@@ -259,9 +255,7 @@ class TestDashboardLink:
         assert webex_dispatch._format_ttl(secs) == shown
 
 
-# ------------------------------------------------------------------
 # Tests: /sessions
-# ------------------------------------------------------------------
 
 
 class FakeListingLog(FakeConvLog):
@@ -396,9 +390,7 @@ class TestSessionsCommand:
         assert "and 3 older" in d.client.sent[-1][1]
 
 
-# ------------------------------------------------------------------
 # Tests: /model
-# ------------------------------------------------------------------
 
 
 class FakeAcpClient:
@@ -599,9 +591,7 @@ class TestModelCommand:
         assert "Auto" in d.client.sent[-1][1]
 
 
-# ------------------------------------------------------------------
 # Tests: /agent (show and switch the conversation's agent)
-# ------------------------------------------------------------------
 
 
 def _agent_roster():

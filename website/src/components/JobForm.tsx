@@ -415,8 +415,10 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
   }
   const runsAsLayoutId = useId()
   const [model, setModel] = useState(defaults.model)
+  // Under ['available-models'], so every re-read of the model lists (a session spawn,
+  // `models_changed`, a harness switch, a sign-in) re-reads this one with them.
   const { data: modelList = [] } = useQuery<{ name: string; description?: string }[]>({
-    queryKey: ['models'],
+    queryKey: ['available-models', 'job-form'],
     queryFn: async () => {
       const m = await api.models()
       // A row carrying neither spelling is dropped, not mapped to '': '' is

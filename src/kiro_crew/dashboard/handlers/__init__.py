@@ -271,6 +271,8 @@ from kiro_crew.dashboard.handlers.members import (  # noqa: E402, F401
     api_member_projections,
     api_member_rules_get,
     api_member_rules_put,
+    api_member_soul_get,
+    api_member_soul_put,
     api_member_thread,
     api_member_wake,
     api_members,

@@ -71,9 +71,7 @@ def _wire(mod, monkeypatch, answers):
     return seen
 
 
-# --------------------------------------------------------------------------- #
 # Spec validation
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize("bad", [None, "42", True, False, 0, -3, 4.2, [42]])
@@ -123,9 +121,7 @@ def test_pr_merged_requires_a_repo(monkeypatch):
     assert seen == []
 
 
-# --------------------------------------------------------------------------- #
 # No spec text reaches argv
-# --------------------------------------------------------------------------- #
 
 _HOSTILE_EXTRAS = {
     "argv": ["sh", "-c", "id"],
@@ -173,9 +169,7 @@ def test_the_ledger_mirror_uses_the_evaluators_own_pattern():
     assert wl.ACCEPTANCE_GH_REPO.pattern == mod._GH_REPO.pattern
 
 
-# --------------------------------------------------------------------------- #
 # State mapping
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -224,9 +218,7 @@ def test_a_hung_gh_is_an_error(monkeypatch):
     assert "timed out" in evidence
 
 
-# --------------------------------------------------------------------------- #
 # The whole script, over stdin
-# --------------------------------------------------------------------------- #
 
 
 def test_a_bad_pr_merged_spec_is_an_error_end_to_end(tmp_path):

@@ -411,16 +411,28 @@ async def _bang_stop(
     # its queue, which in a shared thread holds co-tenants' messages;
     # ``stop_turn`` parks them for the successor instead.
     _kw = {"force": True, "preserve_queue": True} if force_stop else {}
+    # Imported here: ``slack.events`` and ``slack.interactions`` import this module.
+    from kiro_crew.slack import interactions
+    from kiro_crew.slack.events import _queued_by, _unmark_dropped
+
+    _orch = interactions._orch
+    owned_by = entries_queued_by(_owner)
+    # What the stop's own clear drops, read just before it, as the Stop buttons
+    # do: a dropped message never reaches _dispatch_queued, so its ⏳ comes off
+    # below. A forced stop drops nothing.
+    dropping = [] if force_stop or _orch is None else _queued_by(_orch, session_key, owned_by)
     # No stop hold here, unlike the buttons: this ``!stop`` itself runs as the
     # turn ``_route_message`` registered on the thread's bare key, and every
     # Slack drain reads that key as busy until this turn ends.
     outcome = await sessions.stop_turn(
         session_key,
-        owned_by=entries_queued_by(_owner),
+        owned_by=owned_by,
         on_soft=_on_soft,
         on_hard=_on_hard,
         **_kw,
     )
+    if outcome != "compacting" and _orch is not None:
+        _unmark_dropped(_orch, dropping)
     # If stop_turn returned "idle" (no active turn), neither callback
     # fired — dismiss the stale "Stopping…" ephemeral explicitly.
     if outcome == "idle":
@@ -1531,7 +1543,29 @@ async def _bang_title(
         title_text, _ = redact_credentials(title_text)
         await slack.set_thread_title(channel, session_key, title_text[:80])
         _mark_titled(session_key, "manual")
-        if conversation_log and not _is_slack_restricted(session_key):
+        renamed_live, restricted = False, _is_slack_restricted(session_key)
+        if not restricted:
+            # A live tab outranks the transcript (``handle_title_changed``). A thread a
+            # dashboard chat was sent to runs on that chat (``_bang_trust``), whose mode rules.
+            try:
+                from kiro_crew.dashboard.channel_slots import rename_channel_title_live
+                from kiro_crew.dashboard.handlers._shared import _probe_persisted_session
+                from kiro_crew.messaging.upload_gate import session_is_restricted
+
+                live_key = canonical_key(session_key)
+                owner = sessions.get_session_for_thread(reply_ts)
+                if isinstance(owner, str) and owner and owner != canonical_key(reply_ts):
+                    live_key = owner
+                restricted = await session_is_restricted(
+                    _dashboard_state, live_key, persisted_probe=_probe_persisted_session
+                )
+                if not restricted:
+                    renamed_live = await rename_channel_title_live(
+                        _dashboard_state, live_key, title_text[:80]
+                    )
+            except Exception:
+                logger.warning("could not rename the live slot for %s", session_key, exc_info=True)
+        if conversation_log and not renamed_live and not restricted:
             try:
                 await asyncio.to_thread(conversation_log.set_title, session_key, title_text[:80])
             except Exception:

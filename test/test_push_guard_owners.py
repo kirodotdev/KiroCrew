@@ -233,9 +233,7 @@ def facade_fixture() -> ModuleType:
     return load_skill_script("push_guard_owners_facade", SCRIPT)
 
 
-# --------------------------------------------------------------------------
 # Twins: the shared helper's rebind, and pr_status.py's loader
-# --------------------------------------------------------------------------
 
 
 def _strip_docstring(node: ast.FunctionDef) -> ast.FunctionDef:
@@ -314,9 +312,7 @@ def test_the_loader_is_a_byte_identical_twin_of_pr_statuss():
         ), name
 
 
-# --------------------------------------------------------------------------
 # Owner shape: functions only, nothing read at import time
-# --------------------------------------------------------------------------
 
 
 def _is_type_checking_block(node: ast.stmt) -> bool:
@@ -416,9 +412,7 @@ def test_the_owner_shape_check_requires_the_annotations_future_import():
     assert owner_shape_violations(with_future) == []
 
 
-# --------------------------------------------------------------------------
 # Rebinding: owner functions run on the facade's globals
-# --------------------------------------------------------------------------
 
 
 def _owner_functions(owner: ModuleType) -> dict[str, FunctionType]:
@@ -507,9 +501,7 @@ def test_every_name_an_owner_function_reads_is_bound_on_the_facade(stem, facade)
     assert not {k: v for k, v in missing.items() if v}, missing
 
 
-# --------------------------------------------------------------------------
 # Patch reach: the corpus the suites replace on the facade
-# --------------------------------------------------------------------------
 
 _PATCH_CALLS = frozenset({"setattr", "delattr", "object"})
 _IMPORTED_MODULE = re.compile(r"^[ \t]*(?:from[ \t]+(\w+)[ \t]+import|import[ \t]+(\w+))", re.M)
@@ -652,9 +644,7 @@ def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(monkeypatch):
     assert this_file in leaf_test_scope.corpus_gates(root)
 
 
-# --------------------------------------------------------------------------
 # Surface: the one file's names, each defined once; a collision refuses
-# --------------------------------------------------------------------------
 
 
 def test_every_name_the_one_file_script_bound_is_still_bound_on_the_facade(facade):
@@ -752,9 +742,7 @@ def test_the_owners_are_bound_at_the_foot_before_any_caller():
     assert ast.unparse(binding.value).startswith("_bind_owners(")
 
 
-# --------------------------------------------------------------------------
 # Loading and the script run
-# --------------------------------------------------------------------------
 
 
 def test_a_dotted_load_names_the_owners_under_the_same_package_and_registers_nothing():

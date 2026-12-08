@@ -897,17 +897,17 @@ a visually hidden `h2` so a screen reader still meets the tab's title first. Unl
 `paneOwnsHeader`, the phone keeps its back bar to the root list, because the pane
 has no back action of its own.
 
-### Member memory drill-in
+### Member memory view
 
-A named member Memory view owns its compact identity header and one back action.
-`SettingsPage` opts into `SidePanelLayout.paneOwnsHeader` only for
-`/settings/overview?view=memory&store=<named-store>`. The shell yields its duplicate
-title, description and mobile back bar to that pane; Global V1 and other settings
-retain their existing chrome. The picker updates router search parameters, so
-this ownership follows selection and reload. The member workspace uses separate
-Memories, Profile and Recovery sections; profile drafts remain mounted while
-hidden. `MemoryTab` publishes unsaved state through `useSidePanelLeaveGuard` and
-`beforeunload`, and the Overview back action uses `useGuardedLeave`.
+A named member's Memory view is Settings → Memory with its store in the URL
+(`/settings/memory?store=<named-store>`). Settings draws its back row and the
+Memory title as it does for any other tab: `SettingsPage` sets
+`SidePanelLayout.paneOwnsHeader` only for Overview's Usage and WakaTime drill-ins.
+The picker updates router search parameters, so the view follows selection and
+reload. The member workspace uses separate Memories, Profile and Recovery
+sections; profile drafts remain mounted while hidden. `MemoryTab` publishes
+unsaved state through `useSidePanelLeaveGuard` and `beforeunload`, and its
+links out of the page use `useGuardedLeave`.
 
 
 Member memory identity uses the same `CrewAvatar` as the member roster, including

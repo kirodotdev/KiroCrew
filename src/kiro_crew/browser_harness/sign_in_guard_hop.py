@@ -110,8 +110,8 @@ async def hop(
     g = _guard_module()
     try:
         to = None
+        generation = guard.generation
         if await guard._may_act(target_id):
-            generation = guard.generation
             to = await sign_in_hop.ask(guard.provider, hop_url, hosts)
             # The switch, the ceiling, the caller's URL gate and a takeover win
             # over its answer.
@@ -208,8 +208,8 @@ async def answer_page(
     g = _guard_module()
     body = None
     try:
+        generation = guard.generation
         if await guard._may_act(target_id):
-            generation = guard.generation
             body = await sign_in_hop.ask_fetch(guard.provider, url, origin)
             if body is not None and not (
                 await guard._may_act(target_id)

@@ -78,7 +78,7 @@ def test_app_pages_answer_in_the_label_the_rail_shows() -> None:
 
 
 def test_the_app_name_finds_a_page_whose_label_differs() -> None:
-    # Ops Mission Control's page is labelled "Mission Control" on the rail.
+    # Auto-Improvement's page is labelled "Auto-Improve" on the rail.
     by_label = {
         p["label"]: m["displayName"]
         for m in _manifests()

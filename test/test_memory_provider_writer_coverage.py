@@ -62,11 +62,6 @@ WRITERS = [
         "_auto_migrate_memory",
         "builtin_background_allowed",
     ),
-    (
-        "apps/builtins/ops_mission_control/backend/ledger_index.py",
-        "import_pending",
-        "builtin_writes_allowed",
-    ),
 ]
 
 

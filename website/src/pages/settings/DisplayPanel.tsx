@@ -43,6 +43,7 @@ import { useFontOptions } from '../../hooks/useFontOptions'
 import { isFontInstalled, monospaceFontStack, proportionalFontStack } from '../../utils/fontDetect'
 
 import { i18nT } from '../../i18n/t'
+import { CrewIndicatorSetting } from './CrewIndicatorSetting'
 import { useGatewayPlatform } from '../../hooks/useGatewayPlatform'
 import { ThemeDroppedRulesNotice } from './ThemeDroppedRulesNotice'
 import { ThemeExperienceSettings } from './ThemeExperienceSettings'
@@ -1573,6 +1574,9 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
           </div>
         </SettingsCard>
       </SettingsSection>
+      {/* Bot avatars' status mark: here, not on the View page, because it is a
+          look choice like the theme above it. */}
+      <CrewIndicatorSetting />
 
       {/* The shared Modal owns the backdrop, Escape dismissal, the focus
           trap/restore, the scroll lock and the keyboard isolation the

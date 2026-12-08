@@ -1095,7 +1095,7 @@ test("the update runtime loads without Electron and without load-time effects", 
   const runtimeDir = nodePath.join(electronDir, "runtime", "update");
   const owners = nodeFs.readdirSync(runtimeDir).filter((name) => name.endsWith(".js")).sort();
   assert.deepStrictEqual(owners, [
-    "armed-apply.js", "feed-lane.js", "freshness-gate.js", "gateway-arm.js", "gateway-probe.js",
+    "armed-apply.js", "feed-lane.js", "found-notice.js", "freshness-gate.js", "gateway-arm.js", "gateway-probe.js",
     "install-splash.js", "linux-manifest.js", "managed-exec.js", "managed-lane.js", "policy-channel.js", "policy-source.js",
     "startup-apply.js", "state-reporter.js", "update-arm.js",
   ]);
@@ -1117,6 +1117,9 @@ test("the update runtime loads without Electron and without load-time effects", 
     "armed-apply.js": { file: nodePath.join(runtimeDir, "managed-lane.js"), path: "./armed-apply" },
     "startup-apply.js": { file: updateFiles[0], path: "./runtime/update/startup-apply" },
     "gateway-arm.js": { file: nodePath.join(electronDir, "ipc-registrar.js"), path: "./runtime/update/gateway-arm" },
+    // The IPC registrar builds the update-found notification and stores the
+    // reminders switch that keeps it quiet.
+    "found-notice.js": { file: nodePath.join(electronDir, "ipc-registrar.js"), path: "./runtime/update/found-notice" },
     // main.js builds the start-time gateway probe and the install window; the
     // start-time apply reads the policy file through the policy source.
     "gateway-probe.js": { file: nodePath.join(electronDir, "main.js"), path: "./runtime/update/gateway-probe" },

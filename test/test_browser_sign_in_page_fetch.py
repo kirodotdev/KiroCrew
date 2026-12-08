@@ -175,3 +175,28 @@ async def test_a_check_that_raises_lets_the_request_go_on() -> None:
     await asyncio.wait_for(guard.on_event(TAB, SID, _xhr()), _HANG)
     assert provider.fetched == [] and relay.methods("Fetch.fulfillRequest") == []
     assert {"requestId": "X1"} in relay.methods("Fetch.continueRequest")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bump", [False, True])
+async def test_settings_applied_during_the_first_check_void_the_pages_answer(bump: bool) -> None:
+    relay, provider = Relay(), FetchProvider()
+    relay.tab_url = f"{ORIGIN}/x"
+    guard = _guard(relay, provider)
+    guard.active = True
+    calls: list[int] = []
+
+    async def may_act(_target_id: str) -> bool:
+        calls.append(guard.generation)
+        if bump and len(calls) == 1:
+            guard.generation += 1  # a reconcile lands inside the first check
+        return True
+
+    guard._may_act = may_act  # type: ignore[method-assign]
+    answered: list[bool] = []
+    await asyncio.wait_for(
+        sign_in_guard_hop.answer_page(guard, TAB, SID, "X1", TOKEN_URL, ORIGIN, answered),
+        _HANG,
+    )
+    assert len(calls) == 2 and provider.fetched == [(TOKEN_URL, ORIGIN)]
+    assert len(relay.methods("Fetch.fulfillRequest")) == (0 if bump else 1)

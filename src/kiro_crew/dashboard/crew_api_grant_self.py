@@ -30,6 +30,7 @@ from aiohttp import web
 
 from kiro_crew.dashboard import local_authorization
 from kiro_crew.dashboard.crew_api_auth import app_owner_only_routes
+from kiro_crew.dashboard.crew_api_chat_names import TITLES_FIELD
 from kiro_crew.dashboard.crew_api_errors import (
     CREW_API_VERSION,
     REQUEST_ID_HEADER,
@@ -58,6 +59,8 @@ def grant_self(view: dict[str, Any]) -> dict[str, Any]:
         "scopes": view["scopes"],
         "entitlements": [],
         "bots": view["bots"],
+        # Whether its chat rows carry titles; null without the chat list scope.
+        TITLES_FIELD: view["chat_titles"],
         "status": view["status"],
         # ``by`` and ``at`` while the owner has it paused; the owner gives no reason.
         "pause": view["pause"],

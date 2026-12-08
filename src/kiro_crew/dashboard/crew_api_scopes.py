@@ -26,6 +26,7 @@ from typing import Final
 
 from aiohttp import web
 
+from kiro_crew.dashboard import crew_api_chat_names
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 
 __all__ = [
@@ -131,6 +132,7 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/bots/{bot_id}/goals"): _pub("bots:read"),
     ("GET", "/v1/crew/bots/{bot_id}/reports"): _pub("bots:read"),
     ("POST", "/v1/crew/bots/{bot_id}/wake"): _pub("bots:wake"),
+    ("GET", crew_api_chat_names.PATH): _pub(crew_api_chat_names.SCOPE),
     ("GET", "/v1/crew/artifacts"): _pub("artifacts:read"),
     ("POST", "/v1/crew/artifacts"): _pub("artifacts:write"),
     ("GET", "/v1/crew/artifacts/{artifact_id}"): _pub("artifacts:read"),

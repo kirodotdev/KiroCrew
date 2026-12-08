@@ -59,6 +59,7 @@
     "python3 scripts/check_per_file_coverage.py --test",
     "python3 scripts/verify_vendor_manifest.py",
     "uv tool run --quiet --from \"cfn-lint==1.22.3\" cfn-lint src/kiro_crew/deploy/skills/artifact-deploy/templates/*.yaml",
+    "python3 scripts/check_website_install.py",
     "npm --prefix website run build",
     "npm --prefix website run gen:ui -- --check",
     "(cd website && node ./node_modules/typescript/bin/tsc -p tsconfig.app.json)",

@@ -30,7 +30,8 @@ import { isCameraPermissionDenied, qrScanSupported, scanQrCode } from './qrScan'
 import { beginArtifactWrite, endArtifactWrite } from '../lib/artifactWrites'
 import { withDeadline } from '../lib/withDeadline'
 import { installApiTransport } from './apiTransport'
-import { isDeadlineError, queryClient, invalidateAcrossQueryClients } from './queryClient'
+import { isDeadlineError, queryClient, refetchQueriesThatNeverLoaded } from './queryClient'
+import { installDesktopSignInRecovery, rearmDesktopSignIn, signInOrElse, __resetDesktopSignInForTests } from './desktopSignIn'
 import { recordError, recordTransportRejection, attachReport, parseErrorCode, requestPath } from '../utils/errorReport'
 import { i18nT } from '../i18n/t'
 import { createElement } from 'react'
@@ -359,8 +360,8 @@ export function isAuthBannerShown(): boolean {
  * Two events, and the difference is load-bearing. `mc-auth-cleared` means
  * only THE BANNER IS GONE, which includes the reader dismissing it with its
  * X while the session is still broken. `mc-auth-recovered` means
- * AUTHENTICATION WORKS AGAIN, and is emitted from `removeAuthBanner` alone --
- * every one of whose callers is gated on a 2xx or on an accepted token
+ * AUTHENTICATION WORKS AGAIN, and is emitted from `removeAuthBanner` and the
+ * desktop sign-in recovery alone -- each gated on a 2xx or on an accepted token
  * exchange. A consumer that acts on recovery (dropping a stale auth failure)
  * must read the second; a consumer that only mirrors banner presence reads
  * the first.
@@ -386,6 +387,7 @@ export function removeAuthBanner(): void {
   // A 2xx means auth works again — clear the terminal-refresh latch so a later
   // lapse retries silently instead of going straight to the banner.
   _silentRefreshExhausted = false
+  rearmDesktopSignIn()
   // The stale-owner banner is exempt from the 2xx self-dismissal: that session
   // still authenticates for everything the owner gate does not front, so a
   // success proves nothing about the stale-subject denial.
@@ -457,6 +459,7 @@ export function __resetAuthRecoveryStateForTests(): void {
   _staleOwnerBanner = false
   callerMayHaveChanged()
   __resetRefreshOnceForTests()
+  __resetDesktopSignInForTests()
   if (typeof document !== 'undefined') {
     document.getElementById('mc-session-expired')?.remove()
   }
@@ -682,32 +685,13 @@ function showSessionExpiredBanner(lead?: string): void {
       // terminal-refresh latch, so a LATER lapse in this document retries the
       // silent path instead of going straight back to the banner.
       removeAuthBanner()
-      // Only queries that failed AND are holding nothing get refetched.
-      //
-      // `status === 'error'` alone is not enough, and the earlier version of
-      // this comment was wrong to say an error-state query has no data to sync
-      // from. React Query KEEPS the last successful `data` when a later
-      // refetch fails: measured against `@tanstack/query-core`, a query that
-      // succeeds and then fails a refetch reports `status: 'error'` with its
-      // `data` still defined and unchanged. Refetching one of those
-      // re-delivers data to whatever watches it, and
-      // `McpCustomServerModal`'s effect runs
-      // `setText(JSON.stringify(specQuery.data.spec, ...))` on every change of
-      // `specQuery.data` -- so an unsaved spec draft would be silently
-      // overwritten by the server's copy. A no-argument
-      // `invalidateQueries()` does that to every panel at once, which is the
-      // wider version of the same bug.
-      //
-      // `data === undefined` narrows it to queries that never carried a
-      // successful value: exactly the ones the lapse broke, and the only ones
-      // with nothing to overwrite a draft with. The token may name another
-      // caller, so the refusals kept for the old one go first, here and in
-      // every other tab that shares the cookie.
+      // Only queries that failed AND are holding nothing get refetched; why the
+      // `data` half matters is on `refetchQueriesThatNeverLoaded`. The token may
+      // name another caller, so the refusals kept for the old one go first, here
+      // and in every other tab that shares the cookie.
       callerMayHaveChanged()
       callerChanged?.postMessage(null)
-      invalidateAcrossQueryClients({
-        predicate: (q) => q.state.status === 'error' && q.state.data === undefined,
-      })
+      refetchQueriesThatNeverLoaded()
     }).finally(() => {
       exchange = null
     })
@@ -797,6 +781,7 @@ function showSessionExpiredBanner(lead?: string): void {
   dismiss.addEventListener('click', () => {
     el.remove()
     _sessionExpiredShown = false
+    rearmDesktopSignIn()
     _staleOwnerBanner = false
     _emitAuthEvent('mc-auth-cleared')
   })
@@ -891,11 +876,11 @@ export function checkSessionExpired(r: Response): Response {
     if (!_silentRefreshExhausted) {
       void attemptSilentRefresh().then((ok) => {
         if (ok) removeAuthBanner()
-        else if (_silentRefreshExhausted) showSessionExpiredBanner()
+        else if (_silentRefreshExhausted) signInOrElse(showSessionExpiredBanner)
       })
       return r
     }
-    showSessionExpiredBanner()
+    signInOrElse(showSessionExpiredBanner)
   }
   return r
 }
@@ -938,6 +923,8 @@ function handleStaleOwnerSession(): void {
 // it supplies the prompt those detections raise. Re-exported so consumers of
 // the blessed transport can reference the wire contract from one place.
 installStaleOwnerHandler(handleStaleOwnerSession)
+// An accepted desktop sign-in does what an accepted paste does, minus the banner it never raised.
+installDesktopSignInRecovery(() => { callerMayHaveChanged(); callerChanged?.postMessage(null); refetchQueriesThatNeverLoaded(); _emitAuthEvent('mc-auth-recovered') })
 installSessionExpiryHandler(checkSessionExpired)
 export { STALE_OWNER_SESSION_CODE }
 

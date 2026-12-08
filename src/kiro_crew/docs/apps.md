@@ -2,7 +2,7 @@
 
 An **app** is a feature that ships as its own unit: it brings its own pages in the
 dashboard, and it may also bring agents, skills, MCP tools, scheduled jobs and a
-backend process. Five apps ship inside the Kiro Crew package (Dev Fleet,
+backend process. Four apps ship inside the Kiro Crew package (Dev Fleet,
 Workflows and the rest), and almost all of them are **off
 until you turn them on**. The App Store is where you turn them on, and where you
 install apps that did not ship with your build.
@@ -74,7 +74,6 @@ Each line below is drawn from the app's own manifest description.
 | App | What it does |
 |---|---|
 | **Workflows** (`workflows`) | Author, run and watch multi-phase agent runs written from a plain-language goal. See [workflows.md](workflows.md). |
-| **Ops Mission Control** (`ops-mission-control`) | An autonomous ops first responder: claims what fires, investigates it, proposes a fix, and keeps what it learns. |
 
 ### Your cloud
 
@@ -97,8 +96,7 @@ entry is created for you; you do not need to know the route.
 Enabling an app can add to your **agent picker** and your skill list, because an app
 may ship its own. Registration happens on enable and is undone on disable.
 
-- **Agents.** Auto-Improvement ships four and Ops Mission Control two (the agents
-  its scheduled jobs run on). They are
+- **Agents.** Auto-Improvement ships four. They are
   registered under the app's own namespace, so two apps can ship an agent with the
   same name without colliding.
 - **Skills.** Auto-Improvement and Dev Fleet each add one or
@@ -106,11 +104,9 @@ may ship its own. Registration happens on enable and is undone on disable.
   like the skills in [skills.md](skills.md).
 - **MCP tools.** Auto-Improvement runs its own MCP server, and its tools are merged
   into the agents that are allowed them.
-- **Scheduled jobs.** Ops Mission Control declares crons, which are registered on
-  enable and removed on disable.
 
-An app can also declare command-line tools it wants on your `PATH` — `aws` and
-`gh` for Ops Mission Control. A missing one never blocks the
+An app can also declare command-line tools it wants on your `PATH` — `gh` or
+`glab` for Auto-Improvement. A missing one never blocks the
 install: it is reported so you can see what is unmet, and only the part of the app
 that needs it stops working.
 
@@ -182,7 +178,7 @@ uninstalled it stays uninstalled.
 A later release stops shipping the built-in copy; Personal Shopper, Create Folders
 From Project, Meetings, PPTX Maker, Agent Worlds, Design Tweak, Design Critique,
 Notes, Papyrus, Spec Builder, Mochi, Research Lab, Crew Companion, Code Review Sage,
-Files and Issue Radar no longer ship one. Mochi's desktop pet, chat panel and their
+Files, Issue Radar and Ops Mission Control no longer ship one. Mochi's desktop pet, chat panel and their
 windows, and Crew Companion's windows, are still drawn by the desktop app.
 On that release a machine that already switched keeps running the app from its
 own copy, as before. A machine that has not switched yet keeps the app's data, but
@@ -205,6 +201,17 @@ kirocrew app update my-app --source /path/to/my-app-v2   # ...or from another di
 kirocrew app uninstall my-app          # keeps app data
 kirocrew app uninstall my-app --purge-data   # deletes it permanently
 ```
+
+`app list` has a PERMISSIONS column: `waiting` when the app's detail page asks you to
+approve permissions, `-` when nothing waits, and `?` when the command cannot tell (in
+an agent's sandboxed shell, or when the read fails). It only reports; you approve on
+the detail page. **Apps → Updates** lists each enabled app that waits under **Permissions waiting for
+approval**, each with a **Review permissions** button that opens its detail page.
+
+An app whose code runs on every dashboard load shows a **Run on dashboard load** card on
+its detail page: **Enabled**, **Approval needed** or **Not running**, with the command to
+copy (`kirocrew app startup <name>` to approve, `--revoke` to withdraw). Run it in a
+terminal on the gateway machine, then press **Check again**.
 
 A git URL (`https://`, `ssh://` or `git@host:org/repo.git`) is cloned with your own git
 setup, so it installs whenever you could `git clone` it yourself, private repositories

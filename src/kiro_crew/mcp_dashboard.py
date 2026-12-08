@@ -521,6 +521,7 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
     from kiro_crew.platform import redact_via_context as redact  # noqa: F401
     from kiro_crew.sel import sel  # noqa: F401
     from kiro_crew.validation_parts.input_bounds import (  # noqa: F401
+        BROADCAST_DELIVERY_BUDGET_SECS,
         BROADCAST_RESPONSE_MARGIN_SECS,
         BROADCAST_TARGET_ALLOWANCE_SECS,
         MAX_BROADCAST_TARGETS,

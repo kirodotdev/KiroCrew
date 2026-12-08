@@ -80,6 +80,13 @@ async def api_chat_slot_work_item_get(request: web.Request) -> web.Response:
     return await remote_work_item.api_chat_slot_work_item_get(request)
 
 
+async def api_chat_slot_pinned_memory(request: web.Request) -> web.Response:
+    """The side panel's pinned-memory read, imported on first use, never at boot."""
+    from kiro_crew.dashboard.handlers import pinned_memory_panel
+
+    return await pinned_memory_panel.api_chat_slot_pinned_memory(request)
+
+
 async def api_chat_work_items_pull(request: web.Request) -> web.Response:
     """Remote dispatch's batch read for one hub conductor, imported on first use."""
     from kiro_crew.dashboard.handlers import remote_work_items_pull
@@ -159,6 +166,8 @@ def register(app: web.Application) -> None:
     )
     # Remote dispatch (Feature Preview): a hub reads and steers the work item this
     # crew's slot was born bound to. 404 with the preview off.
+    # The side panel's Pinned memory item: this chat's pins, whole; writes nothing.
+    app.router.add_get("/api/chat/slots/{slot}/pinned-memory", api_chat_slot_pinned_memory)
     app.router.add_get("/api/chat/slots/{slot}/work-item", api_chat_slot_work_item_get)
     app.router.add_patch("/api/chat/slots/{slot}/work-item", api_chat_slot_work_item_patch)
     # The same read for every item one hub conductor holds here, in one call.

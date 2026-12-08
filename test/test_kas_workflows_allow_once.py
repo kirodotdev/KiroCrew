@@ -55,7 +55,9 @@ _SHAPES = {
 async def _router_with_step(mode: list[str]):
     router = make_router(audit=lambda **_k: None)
     name_chat_session(router)
-    router.note_chat_session("chat-1", None, mode=lambda: (mode[0], mode[0]))
+    router.note_chat_session(
+        "chat-1", None, mode=lambda: (mode[0], mode[0]), identity=lambda: ("", "")
+    )
     rt = FakeRuntime()
     sink = router.sink_for(rt)
     sink.on_notification(

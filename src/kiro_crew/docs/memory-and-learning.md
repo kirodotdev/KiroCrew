@@ -194,7 +194,7 @@ Switches that change what is written or injected:
 | `memory.rule_authority_order: "enforce"` (default) | Unchanged | Rules saved as yours (`learn_add`, dashboard, CLI) come first in the rule block, then inferred rules (`"off"` keeps the old order) |
 | `memory.member_lesson_dedup: "enforce"` | A private store skips a lesson that copies a stored one, and retires a new near-copy before a dashboard turn sees it (turning it off restores them); lessons you taught are never folded (`"shadow"` only counts; default `"off"` does neither) | Unchanged |
 | `memory.relevance_rule: "enforce"` (default) | Unchanged | Past findings, task facts and project and history sections join a new session only when they share a word of 3 or more letters, or a two-character Chinese, Japanese or Korean pair, with your first message; a fact also needs the private store's evidence check. The rule block is unchanged (`"off"` lets any shared word in, even a short one) |
-| `memory.dream: "propose"` | While no chat runs, an offline pass lists copies, near-copies, work status and old untagged rules it would clean up; read the list with `kirocrew memory dream list`. Nothing is applied, and lessons you taught are never proposed for change | Unchanged |
+| `memory.dream: "propose"` | While no chat runs, an offline pass lists copies, near-copies, work status, old untagged rules and experiences no chat used for 30 days that it would clean up; read the list with `kirocrew memory dream list`, and mark a sample agree or disagree with `kirocrew memory dream label`. Nothing is applied, and lessons you taught are never proposed for change | Unchanged |
 | `memory.inject_memory: false` | Unchanged | Stored memory block withheld |
 | `memory.inject_lessons: false` | Unchanged | Lessons and user-profile blocks withheld |
 
@@ -327,6 +327,38 @@ or in the Lessons table of the Memory page (**Settings → Memory**).
 To change whether a saved lesson applies in every session that uses its memory
 store (`always`) or only when the task is about it (`on_topic`), ask Kiro Crew: the `learn_update` tool
 changes that one setting in place and keeps the lesson's wording and history.
+
+### Pinned memory
+
+Pinned memory is a preview: it is off until you turn it on with the switch in
+**Settings → Memory**, which carries a Preview badge.
+With it on, a chat can pin memories it already has: a fact, a lesson or a past
+event from the chat's own memory (Global memory for an ordinary chat, the bot's own
+memory in a bot's chat). Tell the agent what must not be forgotten for the rest of the
+chat; it pins that memory, or saves it first and then pins it. Every time the chat is
+compacted, each pinned memory is sent to the agent again as it reads now, so an edit
+on the Memory page shows up there. A pinned memory that is deleted is no longer pinned,
+and the chat says so once; the chat also says once when a pinned lesson was replaced by
+a newer one (the newer one stays pinned), or when a pinned memory has expired (it is
+still sent). A line in the chat shows each memory pinned or unpinned. Press the line of
+a memory that is still pinned to read it whole in the chat's side panel, under
+**Pinned memory**, which lists every memory the chat pins now, newest first. A chat forked from
+this one keeps its pins when it uses the same memory. A chat can pin as many memories
+as it needs; when all of them together are too much to send, the most recently pinned are sent, and the agent is told which were left
+out so it can unpin the ones the chat no longer needs.
+The agent is told the feature is on, and is reminded to pin what matters as the
+chat nears compaction and to tidy once its pins near the size that can be sent.
+When you correct the agent and it saves a standing rule as a lesson in that turn,
+the lesson is pinned to the chat at once, and the chat shows one **Pinned** line.
+A chat that starts a worker chat can pin its own memories onto that worker when
+both use the same memory; the worker cannot unpin those.
+Pinned memory works in ordinary chats and bot chats. It is not available in
+scheduled (cron) chats, in a chat connected to Slack or another channel, or in a
+chat saved in an old format; use an ordinary chat. In an incognito chat the agent can
+pin and unpin memories you already have but saves no new one; a temporary chat
+keeps no pins.
+Turning the switch off again stops it and keeps the pins;
+[Configuration](configuration.md) names the setting.
 
 ## Workspaces
 

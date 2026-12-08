@@ -16,7 +16,6 @@
  4 apps/builtins/auto_improvement/backend/clone_setup.py
  1 apps/builtins/auto_improvement/profiles/github_repo/pr_recipe.py
  2 apps/builtins/dev_fleet/fleet_state.py
- 1 apps/builtins/ops_mission_control/backend/providers/cloudwatch.py
  1 apps/manager_builtins.py
  2 apps/manifest.py
  3 apps/manifest_memory_providers.py

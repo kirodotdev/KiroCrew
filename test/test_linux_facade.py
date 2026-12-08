@@ -164,9 +164,7 @@ def test_the_install_error_keeps_the_facade_module() -> None:
     assert getattr(importlib.import_module(error.__module__), error.__qualname__) is error
 
 
-# --------------------------------------------------------------------------- #
 # What the type checkers see
-# --------------------------------------------------------------------------- #
 
 
 def _served_imports(index: _facade_mirror.MirrorIndex) -> set[str]:
@@ -219,9 +217,7 @@ def test_the_type_checker_census_finds_a_dropped_name() -> None:
     assert "kirocrew_bin" not in _typing_names(pruned, index.owners)
 
 
-# --------------------------------------------------------------------------- #
 # Who imports an owner
-# --------------------------------------------------------------------------- #
 
 
 def _owner_importers(sources: Iterable[tuple[Path, str]], root: Path) -> set[str]:

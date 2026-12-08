@@ -38,6 +38,7 @@ def _view(status: str = "paused") -> dict:
         "scopes": ["bots:chat"],
         "bots": {"mode": "selected", "ids": []},
         "memory": "read",
+        "chat_titles": None,
         "status": status,
         "pause": {"by": "user", "at": 1} if status == "paused" else None,
         "created_at": 1,

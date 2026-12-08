@@ -58,9 +58,7 @@ def _build(mod, home: pathlib.Path, work: pathlib.Path, select=None):
     return mod.build_bundle(crew, spec, cands, plan, work / "bundle")
 
 
-# ---------------------------------------------------------------------------
 # R1: the platform question must be asked wherever O_DIRECTORY is used
-# ---------------------------------------------------------------------------
 def test_every_o_directory_use_is_behind_the_platform_guard() -> None:
     """A source rule, because the crash it prevents cannot be reproduced on POSIX.
 
@@ -118,9 +116,7 @@ def test_the_guard_reports_this_platform_honestly() -> None:
     assert mod._dir_fd_supported() is expected
 
 
-# ---------------------------------------------------------------------------
 # R2: a directory where a file belongs must refuse, not crash
-# ---------------------------------------------------------------------------
 def test_a_directory_at_the_marker_path_is_refused_without_residue(tmp_path) -> None:
     """``ExportRefused`` naming the path, and no staging tree left behind.
 
@@ -153,9 +149,7 @@ def test_a_directory_at_the_report_path_is_refused(tmp_path) -> None:
     assert "is a directory" in str(caught.value)
 
 
-# ---------------------------------------------------------------------------
 # F3: the report write must not follow a link either
-# ---------------------------------------------------------------------------
 @pytest.mark.skipif(os.name != "posix", reason="needs symlink semantics the fix relies on")
 def test_a_planted_report_symlink_is_refused_and_the_target_survives(tmp_path) -> None:
     """A link at the report path stops the build, and the victim keeps its bytes.
@@ -240,12 +234,7 @@ def test_both_derived_paths_go_through_one_writer() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
 # F4: no fence, no external prompt
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
 # GPT :1363 / :1479 -- the PARENT of a staged leaf is opened by pinning every
 # component no-follow. A PRE-EXISTING symlinked parent chain is already refused
 # upstream by _refuse_unusable_parent (it _is_redirecting_entry-checks every
@@ -255,7 +244,6 @@ def test_both_derived_paths_go_through_one_writer() -> None:
 # home-directory symlink -- home dirs are often symlinks -- does not break the
 # walk) then opens each resolved component no-follow, so a component swapped
 # after resolution fails its own open rather than being followed outside --out.
-# ---------------------------------------------------------------------------
 @_posix_only
 def test_the_pinning_open_returns_a_working_fd_for_a_normal_directory(
     tmp_path: pathlib.Path,
@@ -399,7 +387,6 @@ def test_an_external_prompt_still_inlines_when_the_fence_is_present(tmp_path) ->
     assert "a persona" in result.spec["prompt"]
 
 
-# ---------------------------------------------------------------------------
 # The disposal / no-follow primitives reach os.O_DIRECTORY, which does not exist
 # on Windows, so a test that drives one must be POSIX-gated or it raises
 # AttributeError on the Windows shard. Marking them one at a time does not
@@ -408,7 +395,6 @@ def test_an_external_prompt_still_inlines_when_the_fence_is_present(tmp_path) ->
 # in the sensitive-source suite calls such a primitive without a POSIX skip,
 # so an unmarked neighbour is caught here at collection rather than as a
 # shifting set of the same size on the next Windows run.
-# ---------------------------------------------------------------------------
 _POSIX_ONLY_PRIMITIVES = (
     "_purge_via_private_aside",
     "_dispose_via_private_aside",
