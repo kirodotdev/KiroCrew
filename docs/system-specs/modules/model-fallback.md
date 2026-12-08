@@ -144,7 +144,11 @@ and each error surface must receive the same safe text.
   terminal error.
 - `subagent_manager/run_turn.py::_run_inner_impl`'s nested `_stream_with_transient_retry` follows the zero-activity branch,
   uses the shared candidate helper, and applies `annotate_model_fallback` to
-  the completed result. After activity, with its one continue spent, it moves through
+  the completed result and to the whole answer a claimed completed ending
+  rewrites `result.txt` from, the copy `GET /api/spawn/{id}` returns for a done
+  run (`spawn_status`, and the member text `spawn_sub_agents` inlines in place of
+  the completion event); output kept after a generate failure appends the same
+  line to `result.txt` with its warning. After activity, with its one continue spent, it moves through
   `llm_helpers.advance_fallback_after_activity` and the candidate's own continue
   (`_TRANSIENT_CONTINUE_MSG`) takes the in-turn retry with its `subagent_retrying` event
   and SEL record, never the dependency coordinator: the error's scope is the primary's,
