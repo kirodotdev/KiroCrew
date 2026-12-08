@@ -13,6 +13,7 @@ import { Badge, Btn } from '../../components/ui'
 import {
   AgentDetailActions,
   AgentStatusBadge,
+  localizedServerCopy,
 } from '../../components/agentHarness'
 import { SettingsCard } from '../../components/settings'
 import { useConfigSchema } from '../../components/settingRef/useConfigSchema'
@@ -636,12 +637,13 @@ export function AgentBackendTab() {
    * sign-in to finish. Absent `auth` says nothing, like every other absent probe
    * field.
    *
-   * It is NOT translated, and that is the trade rather than an oversight. A
-   * translated per-harness sentence is, by construction, a per-harness edit to
-   * thirteen locale files, so the harness that needs the sentence most -- one an
-   * edition registered and this frontend has never heard of -- is exactly the one
+   * The server's sentence is what is shown, and that is the trade rather than an
+   * oversight. A translated per-harness sentence is, by construction, a per-harness
+   * edit to thirteen locale files, so the harness that needs the sentence most -- one
+   * an edition registered and this frontend has never heard of -- is exactly the one
    * that would get no sentence at all. An untranslated remedy that is CORRECT beats
-   * a translated one nobody adds.
+   * a translated one nobody adds. `localizedServerCopy` translates only a sentence
+   * whose exact English the catalog holds, so any other one still renders as sent.
    *
    * This also finishes the pattern the row list already follows: `candidates` is
    * a union of server answers rather than ids written here, and `nameOf` falls back
@@ -662,7 +664,7 @@ export function AgentBackendTab() {
     if (value === CLAUDE)
       lines.push(i18nT('pages.developer.agentBackendTab.claude_uses_its_own_permissions'))
     const auth = probe(value)?.auth
-    if (auth?.signs_in_separately) lines.push(auth.sign_in_remedy)
+    if (auth?.signs_in_separately) lines.push(localizedServerCopy(auth.sign_in_remedy))
     return lines
   }
 
