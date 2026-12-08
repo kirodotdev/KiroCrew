@@ -132,6 +132,99 @@ def _connected_computer_choices(section: Any) -> list[dict[str, object]]:
     ]
 
 
+# The providers a Bot's worker may run on: the VM workspaces. Their sessions
+# keep the Crew servers (`_remote_session_servers`), so the worker can still
+# `work_report` to its Bot. A person's own computer is chosen per chat only.
+WORKER_ENVIRONMENT_PROVIDERS = frozenset({"coder", "sprites", "boxd"})
+
+
+def bot_worker_backend(config: Any, crew: str | None) -> str:
+    """The harness the bot *crew*'s workers run on, which the Settings readout
+    offers profiles for ("" names the default a bot with no ``member_id`` uses,
+    as ``create_session`` resolves it); "" when it cannot start.
+
+    ``mate_worker.crewmate_worker_backend``: the bot's own harness pin, else
+    ``agent.member_acp_backend`` through the selection gate."""
+    from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable
+    from kiro_crew.mate_worker import crewmate_worker_backend
+
+    try:
+        return crewmate_worker_backend(config, crew)
+    except CrewmateHarnessUnavailable:
+        return ""
+
+
+def worker_environment_profiles(backend: str) -> list[dict[str, object]]:
+    """The profiles a Bot's worker on *backend* may run on; [] when it has none.
+
+    A worker on a remote workspace needs KAS (`check_remote_workspace_supported`
+    refuses every other harness), so any other *backend* gets none. Read like
+    `_profiles`, so none while session environments are off. Blocking."""
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+
+    if backend == ACP_BACKEND_KAS:
+        return [p for p in _profiles() if p["provider"] in WORKER_ENVIRONMENT_PROVIDERS]
+    return []
+
+
+def worker_environment_refusal(wanted: str, backend: str) -> str | None:
+    """Why a bot's worker on harness *backend* cannot run on the profile *wanted*,
+    or None when it may.
+
+    Only KAS can run on a remote workspace (``check_remote_workspace_supported``),
+    and *wanted* must be a Coder, Sprites or boxd profile offered now (none while
+    session environments are off). No write, so ``create_session`` asks it before
+    its dry-run return as well as inside the bind. Blocking (reads the profiles)."""
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+
+    head = f"this bot's workers run on the session environment {wanted!r}, which"
+    if backend == ACP_BACKEND_KAS:
+        if any(p["id"] == wanted for p in worker_environment_profiles(backend)):
+            return None
+        return (
+            f"{head} is not a saved Coder, Sprites or boxd profile, or session "
+            "environments are off"
+        )
+    return f"{head} only Kiro Agent (KAS) workers can use"
+
+
+async def bind_worker_environment(slot: Any, state: Any, wanted: str, backend: str) -> str:
+    """Bind a bot's new worker to the profile its bot names (``worker_environment``).
+
+    Answers the profile id the worker now runs on, "" for no choice. A child on a
+    harness other than KAS, or a bind that does not land, raises
+    :class:`SessionEnvironmentUnavailable`, so the create fails rather than
+    running the worker on this machine, with this machine's files and shell,
+    against the owner's choice. The caller skips the prewarm of a bound worker:
+    the remote start waits for its first message."""
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+    from kiro_crew.session_environment import SessionEnvironmentUnavailable
+
+    wanted = wanted.strip()
+    if not wanted:
+        return ""
+    head = f"this bot's workers run on the session environment {wanted!r}, which"
+    if backend == ACP_BACKEND_KAS:
+        # No suspension before the bind takes the session's switch lock (see
+        # `apply_default_environment`). The provider is judged inside it, on the
+        # same profile read the choice is recorded from, so an id re-saved as
+        # another provider since `create_session`'s pre-check is refused.
+        if await apply_default_environment(
+            slot,
+            getattr(state, "sessions", None),
+            getattr(state, "_terminal_sessions", None),
+            profile=wanted,
+            allowed_providers=WORKER_ENVIRONMENT_PROVIDERS,
+        ):
+            return wanted
+        raise SessionEnvironmentUnavailable(
+            f"{head} is not a saved Coder, Sprites or boxd profile, session environments "
+            "are off, or it could not be bound to the new session"
+        )
+    # Only KAS can run on a remote workspace (`check_remote_workspace_supported`).
+    raise SessionEnvironmentUnavailable(f"{head} only Kiro Agent (KAS) workers can use")
+
+
 def _fixed_by_provider(profile: str, session_key: str) -> bool:
     """Whether the session's provider keeps its choice fixed with no workspace.
 
@@ -729,10 +822,21 @@ def _slot_memory_mode(slot: Any) -> str:
 
 
 async def apply_default_environment(
-    slot: Any, sessions: Any = None, terminals: dict | None = None
+    slot: Any,
+    sessions: Any = None,
+    terminals: dict | None = None,
+    profile: str | None = None,
+    allowed_providers: frozenset[str] | None = None,
 ) -> bool:
-    """Bind a new empty chat to the default profile; True when bound. Any failure
-    leaves it local without failing the create; nothing starts.
+    """Bind a new empty chat to the default profile, or to *profile* when given;
+    True when bound. Any failure leaves it local without failing the create;
+    nothing starts. (``bind_worker_environment`` turns a False for a Bot's
+    worker into a refused create instead.)
+
+    *profile* is a Bot's ``worker_environment`` for a worker it just created
+    (``create_session``); None reads ``session_environments.default_profile``.
+    *allowed_providers*, when given, are the only providers the profile may be of,
+    judged on the same profile read the recorded choice takes its provider from.
 
     The check and the write run under the session's switch lock, the one turn
     admission holds while it registers a cold start. So a first message sent by
@@ -747,9 +851,45 @@ async def apply_default_environment(
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.llm_helpers_parts.model_fallback import slot_switch_session_lock
 
+    if profile is not None:
+        # A Bot's worker, published but not yet announced: the switch lock is taken
+        # before this coroutine first suspends (an uncontended asyncio.Lock does not
+        # yield), so a first turn another tab sends it meanwhile registers only after
+        # the choice is recorded, and so starts on the profile, never here.
+        key = effective_session_key(slot)
+        if not key:
+            return False
+        async with slot_switch_session_lock(key):
+            return await _apply_environment(
+                slot, sessions, terminals, profile, allowed_providers, lock_held=True
+            )
     try:
         section = (await asyncio.to_thread(KiroCrewConfig.load)).session_environments
-        default = str(getattr(section, "default_profile", "") or "")
+    except Exception:  # noqa: BLE001 -- never fails the create; the chat runs locally
+        logger.warning("default session environment: could not bind a new chat", exc_info=True)
+        return False
+    default = str(getattr(section, "default_profile", "") or "")
+    return await _apply_environment(
+        slot, sessions, terminals, default, allowed_providers, lock_held=False
+    )
+
+
+async def _apply_environment(
+    slot: Any,
+    sessions: Any,
+    terminals: dict | None,
+    default: str,
+    allowed_providers: frozenset[str] | None,
+    *,
+    lock_held: bool,
+) -> bool:
+    """``apply_default_environment``'s bind of *default*; *lock_held* when the
+    caller already holds the session's switch lock."""
+    import contextlib
+
+    from kiro_crew.llm_helpers_parts.model_fallback import slot_switch_session_lock
+
+    try:
         if not default or _environment_locked(slot):
             return False
         providers = {p["id"]: p["provider"] for p in await asyncio.to_thread(_profiles)}
@@ -757,6 +897,8 @@ async def apply_default_environment(
             return False
         if providers[default] == "connected_computer":
             # A person's own computer is chosen per chat, never by a default.
+            return False
+        if allowed_providers is not None and providers[default] not in allowed_providers:
             return False
         from kiro_crew.coder.session_launch import cloud_needs_persistent_chat
 
@@ -767,8 +909,12 @@ async def apply_default_environment(
         key = effective_session_key(slot)
         if not key:
             return False
-        async with slot_switch_session_lock(key):
-            if _environment_locked(slot):
+        lock: Any = contextlib.nullcontext() if lock_held else slot_switch_session_lock(key)
+        async with lock:
+            # Held from the start (a Bot's worker), the check above ran before the
+            # first suspension: a message a turn queued since then waits on this lock
+            # with no session registered, so it starts where the choice says.
+            if not lock_held and _environment_locked(slot):
                 return False
             choices = _choices()
             if await asyncio.to_thread(choices.get, key) is not None:
@@ -787,7 +933,13 @@ async def apply_default_environment(
                 await sessions.remove(key)
             if getattr(slot, "_pending_reset_history_key", None) == key:
                 slot._pending_reset_history_key = None
-            await asyncio.to_thread(choices.set, key, default, str(providers[default]))
+            # Finished even when the caller is cancelled, so a create's retraction
+            # that drops a retracted worker's row never runs before the row lands.
+            from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
+
+            await run_to_completion(
+                asyncio.to_thread(choices.set, key, default, str(providers[default]))
+            )
             if isinstance(terminals, dict):
                 from kiro_crew.dashboard.handlers.terminal import retire_local_shells_of_chat
 
