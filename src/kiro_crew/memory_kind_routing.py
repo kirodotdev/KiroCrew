@@ -188,7 +188,7 @@ def is_routed(item: object) -> bool:
         isinstance(key, str)
         and key.startswith(ROUTED_PREFIX)
         and len(key) <= _MAX_KEY_LEN
-        and _KEY_PATTERN.match(key) is not None
+        and _KEY_PATTERN.fullmatch(key) is not None
     )
 
 
