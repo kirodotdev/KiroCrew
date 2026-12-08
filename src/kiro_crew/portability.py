@@ -1025,6 +1025,15 @@ def apply_import_zip(
         # installing it would let the archive's author sign as this host's members.
         _strip_host_local_store_state(snap)
 
+        # The MCP server list, before either branch as well. No export writes it
+        # (`portability_archive`), and Replace would install it with its servers on and
+        # their autoApprove lists kept. This install's own list stays; servers are added
+        # on the MCP Servers page. The "(skipped" form keeps the item out of the
+        # dashboard's applied count (`importedItemCount`).
+        if (snap / "mcp.json").is_file():
+            (snap / "mcp.json").unlink()
+            summary["items"].append("MCP server list (skipped: add servers from MCP Servers)")
+
         # Incoming memory databases and the `crew-teams` document are validated with the
         # restore's own validator before EITHER branch moves anything. Both branches can
         # install them whole (a named store the destination lacks is copied verbatim), so
