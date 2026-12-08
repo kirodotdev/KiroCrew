@@ -61,12 +61,25 @@ from kiro_crew.work_vocab import verdict_after_report
 #: Boards one fold retains, newest activity first. A crewmate reads its own
 #: workstreams, and a page that lists more than this is not read -- so the cap is the
 #: page's, and every board past it is counted in ``omitted`` rather than dropped
-#: silently.
+#: silently. At the cap a new board takes the place of the least recently active
+#: FINISHED board (:func:`_workstreams_let_go_board`), so the boards kept are the
+#: ones still running, not the first ones seen.
 WORKSTREAMS_BOARD_LIMIT: Final[int] = 12
 
 #: Tasks retained per board. Counted per board in ``tasks_omitted``, so a board that
-#: ran more says so instead of reading as complete at the cap.
+#: ran more says so instead of reading as complete at the cap. At the cap a new task
+#: takes the place of the board's oldest-created CLOSED task
+#: (:func:`_workstreams_let_go_task`); the store holds fewer open items than this.
 WORKSTREAMS_TASK_LIMIT: Final[int] = 40
+
+#: Ids let go or refused that one fold remembers, this many times the cap: per board
+#: for tasks, per fold for boards. A late entry for one is then dropped rather than
+#: minted back as an untitled row, and each is counted once. Oldest first past it;
+#: an id past that window is still kept out at the cap, where only an opener (see
+#: :data:`_WORKSTREAMS_OPENERS`) makes room.
+WORKSTREAMS_FORGOTTEN_FACTOR: Final[int] = 4
+_WORKSTREAMS_TASKS_FORGOTTEN: Final[int] = WORKSTREAMS_TASK_LIMIT * WORKSTREAMS_FORGOTTEN_FACTOR
+_WORKSTREAMS_BOARDS_FORGOTTEN: Final[int] = WORKSTREAMS_BOARD_LIMIT * WORKSTREAMS_FORGOTTEN_FACTOR
 
 #: Hourly buckets kept per spender and per board: two days, which is the window the
 #: report's bar chart draws. The NEWEST are kept; older hours fall off the front.
@@ -169,6 +182,9 @@ def _workstreams_start() -> dict[str, Any]:
         "boards": {},
         "order": [],
         "omitted": 0,
+        # Board ids let go or refused at the board cap, oldest first, as a dict for
+        # O(1) membership. See `WORKSTREAMS_FORGOTTEN_FACTOR`.
+        "boards_forgotten": {},
         # Session units this fold could not read, because the ceiling on what it
         # retains was reached. Seeded by the bind hook from the selection that chose
         # them; 0 means the record's whole reachable history is in this answer.
@@ -228,6 +244,7 @@ def _workstreams_new_board(board_id: str, slot: str, generation: str) -> dict[st
         "items": {},
         "order": [],
         "tasks_omitted": 0,
+        "forgotten": {},
         "last_activity_ms": 0,
         "last_activity_at": "",
         "series": {},
@@ -311,9 +328,83 @@ def _workstreams_new_item(item_id: str) -> dict[str, Any]:
     }
 
 
+def _workstreams_remember(
+    seen: dict[str, bool], key: str, bound: int, *, final: bool = True
+) -> None:
+    """Add *key* to the ordered set *seen*, dropping the oldest past *bound*. A key
+    remembered with *final* False may come back (see :func:`_workstreams_board_of`)."""
+    seen[key] = final
+    while len(seen) > bound:
+        del seen[next(iter(seen))]
+
+
+def _workstreams_opens(entry: Entry) -> bool:
+    """Whether *entry* may make room at a cap: a ``goal`` or ``create``, or a baseline
+    carrying the whole item. Any other entry for work the fold does not hold is a late
+    one for work already let go, or arrives before its own opener, so at a cap it is
+    dropped rather than let a held task or board go for an untitled row.
+
+    shortcut: a task whose ``create`` is missing from the log (a pruned conductor unit)
+    and that reaches a full board through reports alone is not shown or counted; record
+    the ids a cap has passed over if that case shows up. The same holds for a board
+    whose ``goal`` and ``create`` were written before it was relayed into this log.
+    """
+    data = entry.data
+    return data.get("action") in ("goal", "create") or data.get("baseline") is True
+
+
+def _workstreams_let_go_board(state: dict[str, Any]) -> bool:
+    """Make room at the board cap by letting go of the least recently active
+    FINISHED board: one that is not the subject's own and holds tasks, none open.
+    One that is not the worker of an open task on a board this fold holds goes
+    first; an awaited one (a sub-conductor whose parent still waits on it can start a
+    new round) goes only when none other is left, and comes back on its next opener.
+    False when there is none, and the new board is refused instead."""
+    awaited = {
+        item["worker_session_key"]
+        for board in state["boards"].values()
+        for item in board["items"].values()
+        if item["state"] == "open"
+    }
+    finished = [
+        board
+        for board in state["boards"].values()
+        if board["slot"] != state["slot"]
+        and board["items"]
+        and all(item["state"] != "open" for item in board["items"].values())
+    ]
+    if not finished:
+        return False
+    chosen = min(finished, key=lambda board: (board["slot"] in awaited, board["last_activity_ms"]))
+    del state["boards"][chosen["id"]]
+    state["order"].remove(chosen["id"])
+    state["omitted"] += 1
+    _workstreams_remember(
+        state["boards_forgotten"],
+        chosen["id"],
+        _WORKSTREAMS_BOARDS_FORGOTTEN,
+        final=chosen["slot"] not in awaited,
+    )
+    return True
+
+
+def _workstreams_let_go_task(board: dict[str, Any]) -> bool:
+    """Make room at the task cap by letting go of the board's oldest-created CLOSED
+    task. False when every task is open, and the new task is refused instead."""
+    item_id = next((key for key in board["order"] if board["items"][key]["state"] != "open"), None)
+    if item_id is None:
+        return False
+    del board["items"][item_id]
+    board["order"].remove(item_id)
+    board["tasks_omitted"] += 1
+    _workstreams_remember(board["forgotten"], item_id, _WORKSTREAMS_TASKS_FORGOTTEN)
+    return True
+
+
 def _workstreams_board_of(state: dict[str, Any], entry: Entry) -> dict[str, Any] | None:
     """The board *entry* belongs to, minting it on first sight, or ``None`` when the
-    fold is already at its board cap.
+    fold is at its board cap with no finished board to let go, or *entry*'s board was
+    already let go or refused.
 
     Keyed by ``(slot, generation)``, because that pair is what names ONE board: a slot
     reused after an earlier board was purged carries both boards' entries forever (the
@@ -329,9 +420,22 @@ def _workstreams_board_of(state: dict[str, Any], entry: Entry) -> dict[str, Any]
     board_id = f"{slot}#{generation}" if generation else slot
     board = state["boards"].get(board_id)
     if board is None:
-        if len(state["boards"]) >= WORKSTREAMS_BOARD_LIMIT:
-            state["omitted"] += 1
+        forgotten = state["boards_forgotten"]
+        if forgotten.get(board_id) is True:
             return None
+        if len(state["boards"]) >= WORKSTREAMS_BOARD_LIMIT:
+            if not _workstreams_opens(entry):
+                return None
+            if board_id in forgotten:
+                # An awaited board let go comes back; it was counted when it left.
+                del forgotten[board_id]
+                state["omitted"] -= 1
+            if not _workstreams_let_go_board(state):
+                state["omitted"] += 1
+                _workstreams_remember(
+                    state["boards_forgotten"], board_id, _WORKSTREAMS_BOARDS_FORGOTTEN
+                )
+                return None
         board = state["boards"][board_id] = _workstreams_new_board(board_id, slot, generation)
         state["order"].append(board_id)
     if entry.time >= board["last_activity_ms"]:
@@ -480,9 +584,15 @@ def _workstreams_work(state: dict[str, Any], entry: Entry) -> None:
         return
     item = board["items"].get(item_id)
     if item is None:
-        if len(board["items"]) >= WORKSTREAMS_TASK_LIMIT:
-            board["tasks_omitted"] += 1
+        if item_id in board["forgotten"]:
             return
+        if len(board["items"]) >= WORKSTREAMS_TASK_LIMIT:
+            if not _workstreams_opens(entry):
+                return
+            if not _workstreams_let_go_task(board):
+                board["tasks_omitted"] += 1
+                _workstreams_remember(board["forgotten"], item_id, _WORKSTREAMS_TASKS_FORGOTTEN)
+                return
         # Minted by whichever action reaches the item first, not only by ``create``.
         # The units are folded conductor-first, but a worker's report can still be the
         # first record of an item this fold sees -- a board rebuilt from a baseline, or
@@ -614,9 +724,7 @@ def _workstreams_charged(state: dict[str, Any], entry: Entry) -> None:
     seen = state["charged"]
     if closer in seen:
         return
-    seen[closer] = True
-    while len(seen) > WORKSTREAMS_CHARGED_LIMIT:
-        seen.pop(next(iter(seen)))
+    _workstreams_remember(seen, closer, WORKSTREAMS_CHARGED_LIMIT)
     billed = _credit_charge(data.get("credits"))
     measured = _as_int(data.get("duration_ms"))
     if billed is None and not measured:
@@ -698,12 +806,14 @@ def _workstreams_copy(state: dict[str, Any]) -> dict[str, Any]:
             **board,
             "items": {item_id: dict(item) for item_id, item in board["items"].items()},
             "order": list(board["order"]),
+            "forgotten": dict(board["forgotten"]),
             "series": {hour: dict(bucket) for hour, bucket in board["series"].items()},
         }
     return {
         **state,
         "boards": boards,
         "order": list(state["order"]),
+        "boards_forgotten": dict(state["boards_forgotten"]),
         # The ring itself is copied; its rows are not, because nothing mutates a row
         # after it is appended -- an event is a line of record, written once.
         "events": list(state["events"]),
@@ -1059,6 +1169,7 @@ def _workstreams_rows(state: Mapping[str, Any]) -> int:
         + _rows_in(state.get("order"))
         + _rows_in(state.get("events"))
         + _rows_in(state.get("charged"))
+        + _rows_in(state.get("boards_forgotten"))
     )
     if isinstance(boards, dict):
         for board in boards.values():
@@ -1066,6 +1177,7 @@ def _workstreams_rows(state: Mapping[str, Any]) -> int:
                 rows += (
                     _rows_in(board.get("items"))
                     + _rows_in(board.get("order"))
+                    + _rows_in(board.get("forgotten"))
                     + _rows_in(board.get("series"))
                 )
     spend = state.get("spend")
