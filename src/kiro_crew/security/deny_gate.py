@@ -830,9 +830,7 @@ def is_denied(
         _emit_deny_event(tool_name, _DEPTH_REFUSAL, lower)
         return _reason(_DEPTH_REFUSAL, _DEPTH_NOTE)
     if denied_regexes is None:
-        denied_regexes = _rules.compute_effective_denied(
-            _rules.BUILTIN_DENIED_RULES, (), False, (), ()
-        )
+        denied_regexes = _rules.default_effective_denied()
     # Which entries are shipped-only, as the resolver recorded it. A list that
     # did not come from ``compute_effective_denied`` carries none and narrows none.
     shipped: frozenset[str] = getattr(denied_regexes, "shipped", frozenset())

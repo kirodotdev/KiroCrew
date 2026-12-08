@@ -271,11 +271,53 @@ def check_app(app: AppRef, cfg: PolicyConfig) -> str | None:
     return None
 
 
+def typed_text_denied(session_key: str, *, agent: str = "", app_context: str = "") -> list[str]:
+    """The deny set for typed text: default-on rows plus every pin that applies.
+
+    The tool gate checks a computer-use call under the ``mcp`` scope only, so a
+    bound profile's ``commands`` deny plane never sees the typed text. Its pins are
+    added here next to the ceiling's, so a pin-only row a profile pins still
+    refuses. Resolving the profile can walk the profile store, so it runs only off
+    the event loop (``tools.dispatch_tool`` is blocking and runs on a worker
+    thread). On the loop, for a deny-all or fallback profile, or when resolution
+    fails, every pin-only row is included: fail closed, as before those rows
+    became pin-only. ``PlatformCompositionError`` propagates, as it does from
+    ``dispatch_tool``.
+    """
+    from kiro_crew.platform import governance_profiles as profiles
+    from kiro_crew.platform.context import PlatformCompositionError
+    from kiro_crew.security.denied_rules import PIN_ONLY_DENIED_RULES
+
+    pin_only = {rule.id for rule in PIN_ONLY_DENIED_RULES}
+    try:
+        pins = set(security.pinned_builtin_command_ids())
+        if profiles._on_event_loop():
+            pins |= pin_only
+        else:
+            profile = profiles.resolve_active_scope(session_key, agent=agent, app=app_context)
+            if profile is not None and (
+                profile.name.startswith("_deny_all") or profile.fallback_reason
+            ):
+                pins |= pin_only
+            elif profile is not None:
+                patterns = profile.pinned_command_patterns()
+                pins |= security._resolved_pin_ids(patterns, "profile-pin")
+    except PlatformCompositionError:
+        raise
+    except Exception:
+        pins = pin_only
+    return security.compute_effective_denied(security.BUILTIN_DENIED_RULES, (), False, (), pins)
+
+
 def check_input_target(
     app: AppRef,
     rec: ElementRec | None,
     text: str,
     cfg: PolicyConfig,
+    *,
+    session_key: str | None = None,
+    agent: str = "",
+    app_context: str = "",
 ) -> str | None:
     """Refuse an input action, or return ``None`` to allow it.
 
@@ -299,6 +341,9 @@ def check_input_target(
     The *app* argument is not re-checked here — :func:`check_app` runs first at
     the single dispatch chokepoint — but it is taken so refusals can name the
     target, and so a future per-app input rule has a home.
+
+    With *session_key* the text scan also applies the pins of the profile bound
+    to that session (:func:`typed_text_denied`); without it, only the ceiling's.
     """
     if rec is not None and rec.secure:
         return REFUSAL_SECURE_TARGET.format(
@@ -315,11 +360,16 @@ def check_input_target(
     reason = security.audit_bash_exfiltration(text)
     if reason:
         return REFUSAL_TEXT_SENSITIVE.format(app=app.bundle_id or app.name, reason=reason)
-    # ``is_denied`` with ``denied_regexes=None`` fails CLOSED to the full
-    # built-in rule set — the right posture here: a user opt-out from a bash
-    # deny rule is a decision about commands the AGENT runs under the tool gate,
-    # not a licence to type the same command into somebody else's window.
-    reason = security.is_denied(text)
+    # Every default-on built-in rule plus the pins that apply, never the user's
+    # opt-outs — the right posture here: a user opt-out from a bash deny rule is a
+    # decision about commands the AGENT runs under the tool gate, not a licence to
+    # type the same command into somebody else's window.
+    denied = (
+        None
+        if session_key is None
+        else typed_text_denied(session_key, agent=agent, app_context=app_context)
+    )
+    reason = security.is_denied(text, denied_regexes=denied)
     if reason:
         return REFUSAL_TEXT_SENSITIVE.format(app=app.bundle_id or app.name, reason=reason)
     return None
