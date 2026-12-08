@@ -286,6 +286,21 @@ async def api_kirocrew_agent_resolved_model(request: web.Request) -> web.Respons
             out.update({"harness": "", "harness_error": str(exc)})
             return out
         out["harness"] = backend_to_stored(runtime)
+        # The profiles the bot's workers may run on, judged for the harness they
+        # start on: the Workers run on picker's choices. `create_session` finds
+        # a bot's workers' harness through its persisted `member_id`, so a legacy
+        # bot with none has its workers on the default (`crew` "") as there.
+        from kiro_crew.dashboard.handlers.session_environments import (
+            bot_worker_backend,
+            worker_environment_profiles,
+        )
+
+        record = cfg.agents.get(crew)
+        workers_crew = crew if getattr(record, "member_id", "") else ""
+        out["worker_environments"] = [
+            {"id": p["id"], "name": p["name"], "provider": p["provider"]}
+            for p in worker_environment_profiles(bot_worker_backend(cfg, workers_crew))
+        ]
         if pin is not None:
             out["model"] = resolve_effective_model(cfg, crew, backend=runtime, **app_kw)
             out["agent_model"] = bool(resolve_agent_tier_model(cfg, crew, backend=runtime))

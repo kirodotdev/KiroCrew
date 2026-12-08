@@ -79,6 +79,7 @@ _OWNERS = (
     "kiro_crew.dashboard.session_control_parts.session_create_pins",
     "kiro_crew.dashboard.session_control_parts.worker_skills",
     "kiro_crew.dashboard.session_control_parts.session_create_folder",
+    "kiro_crew.dashboard.session_control_parts.session_create_dispatcher",
     "kiro_crew.dashboard.session_control_parts.session_create",
     "kiro_crew.dashboard.session_control_parts.session_tree",
     "kiro_crew.dashboard.session_control_parts.session_handoff",
@@ -297,7 +298,6 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _STOCK_WORKER_AGENT,
         _caller_member_workspace,
         _conducts_for_a_worker,
-        _dispatching_crewmate,
         _hands_off_to_own_worker,
         _inherited_project_dir,
         _record_spawn,
@@ -305,6 +305,14 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _register_spawn_pending_edge,
         _store_s_crewmate,
         create_session,
+    )
+    from kiro_crew.dashboard.session_control_parts.session_create_dispatcher import (  # noqa: F401
+        _bind_child_environment,
+        _bot_worker_environment,
+        _dispatching_crewmate,
+        _environment_unavailable,
+        _forget_child_environment,
+        _refuse_unusable_worker_environment,
     )
     from kiro_crew.dashboard.session_control_parts.session_create_folder import (  # noqa: F401
         folder_project_for_create,
