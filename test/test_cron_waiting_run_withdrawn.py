@@ -4,7 +4,7 @@ A recurring job that is not on a strict schedule is claimed at its scheduled
 minute and then waits a random jitter, up to 59 minutes for a daily job, before
 it executes (the Schedule page shows it as Waiting). Pausing or removing the job
 during that wait is the user saying "do not run this", so when the wait ends the
-run looks the job up again and runs nothing if it is gone or no longer enabled:
+run looks the job up again and runs nothing if it is gone or paused:
 
 * a paused job's run is filed as ``cancelled`` with a row that says why, the job
   keeps the outcome of its last completed run, and nobody is alerted;

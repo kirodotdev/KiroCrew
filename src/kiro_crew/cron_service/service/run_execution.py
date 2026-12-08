@@ -103,7 +103,7 @@ WITHDRAWN_PAUSED_NOTE = "Not run: the job was paused while this run was waiting 
 def _withdrawal(live: CronJob | None) -> str:
     """Why a run must not start after its wait, or ``""`` when it may.
 
-    *live* is the job as the live jobs list it now, None when they no longer do.
+    *live* is the job as the live jobs list it now, None when they do not list it.
     Not the run's own job object: a store reload replaces the registry's
     objects, so a pause or a removal written during the wait (here, or by
     another process and picked up by a timer tick) shows only on the live one.
