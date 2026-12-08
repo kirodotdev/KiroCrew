@@ -152,6 +152,11 @@ _BRACKET_RANGES = (
     "shopt -s extglob\n@(s)[T-z]h -p 22 %s id" % _L,
     "shopt -s extglob\ns@([H-z])p %s:/etc/hostname ." % _L,
     "shopt -s extglob\n/usr/bin/s[D-z]@(p) %s:/etc/hostname ." % _L,
+    # A negated class excludes only what it excludes in every case its lowered text could have.
+    "shopt -s extglob\n/usr/bin/s[!S]@(h) -p 22 %s id" % _L,
+    "shopt -s extglob\n/usr/bin/s[!A-C]@(h) -p 22 %s id" % _L,
+    "shopt -s extglob\n@(s)[!a-c]h -p 22 %s id" % _L,
+    "shopt -s extglob\ns@([!R-T])h %s true" % _L,
 )
 
 

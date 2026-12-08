@@ -142,26 +142,34 @@ def _views(text: str) -> "list[_View]":
     return list(seen.values())
 
 
-def _class_chars(body: str) -> "frozenset[str] | None":
-    """The characters a bracket class body names, ranges (``r-t``) expanded in character
-    order as bash reads them with ``globasciiranges`` (its default since 5.0); None, read as
-    any one character, for a range whose ends are out of order."""
+def _class_chars(body: str, negated: bool) -> "frozenset[str]":
+    """The name characters a bracket class body can match (*negated* False) or surely
+    excludes (*negated* True). Ranges (``r-t``) run in character order as bash reads them
+    with ``globasciiranges`` (its default since 5.0); one out of order names nothing.
+
+    The view is lowered, so each lower-case letter of *body* may have been upper case: a
+    plain class takes the union over those spellings, lowered (``[T-z]`` names every
+    lower-case letter); a negated class keeps only what every spelling excludes (``[!S]``
+    excludes no lower-case letter)."""
     chars: "set[str]" = set()
     j = 0
     while j < len(body):
+        first = body[j]
         if j + 2 < len(body) and body[j + 1] == "-":
-            # The view is lowered, so a low end may have been upper case (``[T-z]`` names every
-            # lower-case letter): start at its upper-case form, and lower what the range names.
-            upper = body[j].upper()
-            low = min(ord(body[j]), ord(upper) if len(upper) == 1 else ord(body[j]))
-            high = ord(body[j + 2])
-            if low > high:
-                return None
-            chars.update(chr(c).lower() for c in range(low, high + 1))
+            last = body[j + 2]
+            spellings = [
+                frozenset(chr(c) for c in range(ord(low), ord(high) + 1))
+                for low in {first, first.upper()}
+                for high in {last, last.upper()}
+            ]
             j += 3
-            continue
-        chars.add(body[j])
-        j += 1
+        else:
+            spellings = [frozenset({first}), frozenset({first.upper()})]
+            j += 1
+        if negated:
+            chars |= frozenset.intersection(*spellings)
+        else:
+            chars.update(c.lower() for spelling in spellings for c in spelling)
     return frozenset(chars)
 
 
@@ -175,8 +183,8 @@ def _glob_word(text: str) -> "_Word | None":
             m = _BRACKET.match(text, j)
             if not m:
                 return None
-            chars = _class_chars(m.group(2))
-            out.append(("Q",) if chars is None else ("C", chars, bool(m.group(1))))
+            negated = bool(m.group(1))
+            out.append(("C", _class_chars(m.group(2), negated), negated))
             j = m.end()
             continue
         if ch == "*":
