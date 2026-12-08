@@ -5330,6 +5330,10 @@ an installed app is in dev mode the gateway serves its UI files with
 `Cache-Control: no-store` and watches the app's `ui/` directory; on any file
 change it broadcasts an `app_reload` WebSocket event and the dashboard reloads
 the app so edits appear immediately.
+With `agent.apps_ui_protected_copy` on (the default), a dev-mode `ui/` folder inside
+the install still serves the installed copy of `.js` and `.mjs` files, so those edits
+appear only after the app is updated or registered again; an out-of-install source
+root confirmed from the CLI serves live scripts.
 
 The recommended setup symlinks the **whole `ui/` directory** —
 `~/.kiro/crew/apps/<name>/ui` → your source tree — so the watcher sees edits at

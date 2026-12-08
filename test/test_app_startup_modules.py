@@ -35,12 +35,12 @@ def _browser_only(**extra):
 
 
 @pytest.fixture(autouse=True)
-def _live_tree_scripts(monkeypatch):
+def _live_tree_scripts(_floor_monkeypatch):
     """These tests cover serving from the app's folder, which is what the protected
     copy setting turns on or off; the copy itself is covered in test_protected_app_ui."""
     from kiro_crew.apps import protected_app_ui
 
-    monkeypatch.setattr(protected_app_ui, "enabled", lambda: False)
+    _floor_monkeypatch.setattr(protected_app_ui, "enabled", lambda: False)
 
 
 @pytest.fixture(name="no_confinement")
