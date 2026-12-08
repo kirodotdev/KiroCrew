@@ -6,9 +6,9 @@
 the run streams and the ending's rewrite in a worker thread and drain each through
 ``_drain_state_writer_impl``, which holds the run's conversation through
 ``_hold_for_detached_writer_impl`` for a worker it stops awaiting.
-``_await_spawn_record_impl``, ``_write_tombstone_off_loop_impl`` and ``_tombstone_landed_impl``
-wait, the same way, for the two record writes that are queued per run
-(``queue_record_write``): the spawn's folder write and an ending's tombstone.
+``_await_spawn_record_impl``, ``_write_tombstone_off_loop_impl``, ``_tombstone_landed_impl``
+and ``_await_record_writer_impl`` wait, the same way, for the two record writes that are
+queued per run (``queue_record_write``): the spawn's folder write and an ending's tombstone.
 ``_cap_unclaimed_result_impl`` caps ``result.txt`` for every ending but a claim.
 ``_remember_identity_off_loop`` and ``_await_identity_write`` persist the protected cleanup
 identity, and ``_forget_finished_live_state`` drops a settled run's transient payload. New
@@ -294,9 +294,9 @@ async def _tombstone_landed_impl(
 ) -> None:
     """Wait for a tombstone write ``_write_tombstone`` queued. Never raises.
 
-    Called with the write an ending just queued, and by a reader of the record
-    (the terminal report, the teardown) with ``info._record_writer``, the run's
-    newest one. Drained like every other off-loop write of the run, and bounded
+    Called with the write an ending just queued, and by the teardown with
+    ``info._record_writer`` ahead of its ``read_tombstone``. Drained like every
+    other off-loop write of the run, and bounded
     by ``_STATE_DRAIN_TIMEOUT`` even uncancelled, like the ending's result
     write: a wedged disk holds the caller for at most that long, then the worker
     finishes detached under the conversation hold. A cancel that lands during
@@ -306,8 +306,6 @@ async def _tombstone_landed_impl(
     nothing was queued (a run that is not persistent, a write made with no
     running loop, a caller's substitute for ``_write_tombstone``).
     """
-    # shortcut: ``cancel_all``'s ``clear_tombstone`` does not wait here for a
-    # tombstone in flight; add the wait if a disk outlasts its report drain.
     if not isinstance(writer, asyncio.Future) or writer.done():
         return
     try:
@@ -316,6 +314,29 @@ async def _tombstone_landed_impl(
         logger.debug("tombstone write for %s drained through a cancel", info.id)
     except Exception:
         logger.debug("tombstone write for %s failed", info.id, exc_info=True)
+
+
+async def _await_record_writer_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
+    """Wait, as a READER of the record, for the run's newest record write.
+
+    The terminal report calls it before it tries delivery, so the parent's
+    injection and ``mark_delivered`` follow an ending that is on disk.
+    Bounded by ``_STATE_DRAIN_TIMEOUT`` like the ending's own wait; past it the
+    worker finishes detached and the reader goes on. Unlike
+    :meth:`_tombstone_landed_impl` a cancel is drained and RE-RAISED: a report
+    the shutdown cancels here must end cancelled, which is what tells
+    ``cancel_all`` its delivery never happened. That path sets
+    ``info._report_abandoned``, and a write that lands later clears its own
+    file (``_write_tombstone``), so the folder stays visible to the next
+    start's orphan sweep however long the disk takes.
+    """
+    writer = info._record_writer
+    if not isinstance(writer, asyncio.Future) or writer.done():
+        return
+    try:
+        await self._drain_state_writer_impl(info, "record", writer, bound=_STATE_DRAIN_TIMEOUT)
+    except Exception:
+        logger.debug("record write for %s failed", info.id, exc_info=True)
 
 
 async def _await_spawn_record_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:

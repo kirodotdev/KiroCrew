@@ -577,6 +577,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
         "(self, info: 'SubagentInfo', session_key: 'str', exc: 'Exception') -> \"'LLMProvider'\"",
     ),
     "_await_report": ("async staticmethod", "(task: \"'asyncio.Task[bool]'\") -> 'bool'"),
+    "_await_record_writer": ("async method", "(self, info: 'SubagentInfo') -> 'None'"),
     "_await_spawn_record": ("async method", "(self, info: 'SubagentInfo') -> 'None'"),
     "_bind_shared_handle": (
         "async method",

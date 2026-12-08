@@ -132,6 +132,11 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
         "(self, info: 'SubagentInfo', writer: 'Any') -> 'None'",
         "run_records",
     ),
+    "_await_record_writer_impl": (
+        "coroutine",
+        "(self, info: 'SubagentInfo') -> 'None'",
+        "run_records",
+    ),
     "_await_spawn_record_impl": (
         "coroutine",
         "(self, info: 'SubagentInfo') -> 'None'",

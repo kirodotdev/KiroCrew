@@ -32,6 +32,7 @@ if TYPE_CHECKING:
         SubagentManager,
         _redact,
         asyncio,
+        clear_tombstone,
         logger,
         queue_record_write,
         read_state,
@@ -424,7 +425,8 @@ def _write_tombstone(
     write on a worker thread (``queue_record_write``) and that write is
     answered. An ending waits on it (``_write_tombstone_off_loop``); a reap
     goes on, and the terminal report waits before it tries delivery. With no
-    running loop it is written here and None is answered.
+    running loop it is written here and None is answered. A write that lands
+    after the shutdown abandoned the run's report clears its own file.
     """
     if info.memory_mode != "persistent":
         return None
@@ -459,6 +461,7 @@ def _write_tombstone(
     )
     # Resolved now, so the worker runs what this call would have run.
     write, state_of, action_for = write_tombstone, read_state, tombstone_recovery_action
+    clear = clear_tombstone
 
     def _write() -> None:
         try:
@@ -468,6 +471,12 @@ def _write_tombstone(
                 recovery_action=action_for(agent_id, state_of(agent_id) or {}),
                 **fields,
             )
+            # The shutdown abandoned this run's report while the write was on
+            # the disk (``cancel_all``): it set the mark, THEN cleared, so either
+            # its clear found this file or this read sees the mark. A tombstone
+            # left here would hide the folder from the next start's orphan sweep.
+            if info._report_abandoned:
+                clear(agent_id)
         except Exception:
             logger.debug("Failed to write tombstone for %s", agent_id, exc_info=True)
 

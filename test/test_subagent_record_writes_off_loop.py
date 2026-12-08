@@ -15,6 +15,7 @@ What holds with the writes off the loop, and is pinned here:
 - two runs write in parallel;
 - an ending waits for its tombstone, through a cancel too, and the terminal report
   waits for a tombstone a reap queued;
+- a tombstone that lands after the shutdown abandoned its report clears itself;
 - every ending site in a coroutine waits for the write it queued.
 """
 
@@ -30,7 +31,7 @@ import pytest
 
 from kiro_crew import subagent as sa
 from kiro_crew.subagent import SubagentInfo, SubagentManager
-from kiro_crew.subagent_persistence import read_state, read_tombstone
+from kiro_crew.subagent_persistence import list_orphans, read_state, read_tombstone
 from kiro_crew.testing.wait import (
     FALLBACK_TIMEOUT_SECS,
     async_wait_until,
@@ -377,6 +378,95 @@ async def test_the_terminal_report_waits_for_a_tombstone_a_reap_queued() -> None
         held.release.set()
         await await_until(report, what="the terminal report")
     assert log == ["tombstone:start", "tombstone:landed", "delivery"]
+
+
+@pytest.mark.asyncio
+async def test_a_tombstone_that_lands_after_shutdown_abandoned_the_report_hides_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write that outlasts every bounded wait still leaves the run to orphan recovery.
+
+    The tombstone write is held on its worker thread. The report gives up waiting for
+    it, reaches a delivery that never returns, and the shutdown cancels that report and
+    clears a tombstone that is not on disk yet. When the write lands afterwards it finds
+    the report abandoned and clears its own file: a tombstone left there would hide the
+    folder from ``list_orphans``, and the completion would never be recovered.
+    """
+    monkeypatch.setattr(sa, "_REPORT_DRAIN_TIMEOUT", 0)
+    monkeypatch.setattr(sa, "_STATE_DRAIN_TIMEOUT", 0)
+    delivering = asyncio.Event()
+
+    async def _wedged_delivery(_info: SubagentInfo) -> None:
+        delivering.set()
+        await asyncio.Event().wait()
+
+    mgr = SubagentManager(
+        sessions=MagicMock(), ctx_builder=None, on_done=_wedged_delivery  # type: ignore[arg-type]
+    )
+    info = SubagentInfo(id="abandoned", task="t")
+    await asyncio.to_thread(sa.create_agent_folder, "abandoned", task="t")
+    info.done = True
+    held = _HeldWrite("tombstone", [])
+    real_write = sa.write_tombstone
+
+    def _held_then_real(agent_id: str, **fields: object) -> None:
+        held()
+        real_write(agent_id, **fields)  # type: ignore[arg-type]
+
+    with patch.object(sa, "write_tombstone", _held_then_real):
+        writer = mgr._write_tombstone(info, "reaped")
+        assert mgr._claim_finalize(info) is True
+        report = mgr._spawn_terminal_report(
+            info,
+            source="test",
+            injection_timeout_reason="r",  # flake-ok: a reason text, not a duration
+            mark_delivered_on_success=True,
+        )
+        await await_until(delivering, what="the report reaching delivery")
+        await mgr.cancel_all()
+        assert report.cancelled()
+        assert await asyncio.to_thread(read_tombstone, "abandoned") is None
+        held.release.set()
+        await await_until(writer, what="the detached tombstone write")
+    assert await asyncio.to_thread(read_tombstone, "abandoned") is None
+    orphans = await asyncio.to_thread(list_orphans)
+    assert [orphan["id"] for orphan in orphans] == ["abandoned"]
+
+
+@pytest.mark.asyncio
+async def test_a_report_cancelled_while_it_waits_for_the_tombstone_ends_cancelled() -> None:
+    """The shutdown reads ``cancelled()`` to tell an undelivered report from a delivered one."""
+    delivered: list[str] = []
+
+    async def _on_done(_info: SubagentInfo) -> None:
+        delivered.append("delivery")
+
+    mgr = SubagentManager(
+        sessions=MagicMock(), ctx_builder=None, on_done=_on_done  # type: ignore[arg-type]
+    )
+    info = SubagentInfo(id="waiting", task="t")
+    info.done = True
+    held = _HeldWrite("tombstone", [])
+    with patch.object(sa, "write_tombstone", held), patch.object(sa, "read_state", lambda _i: {}):
+        mgr._write_tombstone(info, "reaped")
+        report = asyncio.ensure_future(
+            mgr._report_terminal(
+                info,
+                source="Reaper",
+                injection_timeout_reason="t",  # flake-ok: a reason text, not a duration
+                mark_delivered_on_success=False,
+            )
+        )
+        await async_wait_until(held.entered.is_set)
+        await _serve_one_request()
+        report.cancel()
+        await _serve_one_request()
+        # Cancelled, and still draining the write it was waiting for.
+        assert not report.done()
+        held.release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await report
+    assert delivered == []
 
 
 # -- every ending site waits ---------------------------------------------------

@@ -436,6 +436,11 @@ class SubagentInfo:
     # ``error``). The run and ``spawn_async`` wait on it: nothing reads the folder,
     # and the spawn is not acknowledged, before then. None when the write ran inline.
     _spawn_record: Any = None
+    # True once the shutdown gave up on this run's undelivered report
+    # (``cancel_all``) and cleared its tombstone so the next start's orphan sweep
+    # finds the folder. A tombstone write still on its worker thread reads it
+    # after it publishes and clears its own file, however late it lands.
+    _report_abandoned: bool = False
     # True when the gateway QUEUED this completion's injection because the
     # parent's slot was busy. Delivery is not consumption: the announce sits in
     # the slot queue until a turn drains it, and that wait is bounded only by the

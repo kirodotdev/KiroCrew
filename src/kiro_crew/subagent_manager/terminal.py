@@ -513,9 +513,11 @@ class TerminalCoordinator(ManagerComponent):
         # it without waiting so its slot release and row settle stay in one loop
         # step. The wait is here, past the frames above: the record is on disk
         # before delivery is tried and before the reap that awaits this returns.
+        # A cancel is re-raised, so a report the shutdown cancels here ends
+        # cancelled and ``cancel_all`` re-admits the run to orphan recovery.
         writer = info._record_writer
         if writer is not None and not writer.done():
-            await self._manager._tombstone_landed(info, writer)
+            await self._manager._await_record_writer(info)
         if not self._manager._on_done:
             # No parent consumer is wired: nothing will ever deliver it here.
             info._report_delivered = True

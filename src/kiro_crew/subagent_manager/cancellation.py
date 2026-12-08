@@ -1977,6 +1977,7 @@ class CancellationCoordinator(ManagerComponent):
                     if owner._reported_to_parent:
                         continue
                     try:
+                        owner._report_abandoned = True  # a write still in flight clears itself
                         marker = (read_tombstone(owner.id) or {}).get("cause")
                         if marker == QUEUED_STOP_TOMBSTONE_CAUSE:
                             # The marker a stop whose cancel did not land leaves:

@@ -236,6 +236,10 @@ async def _tombstone_landed(self: SubagentManager, info: SubagentInfo, writer: A
     await self._run_events._tombstone_landed_impl(info, writer)
 
 
+async def _await_record_writer(self: SubagentManager, info: SubagentInfo) -> None:
+    await self._run_events._await_record_writer_impl(info)
+
+
 async def _await_spawn_record(self: SubagentManager, info: SubagentInfo) -> None:
     await self._run_events._await_spawn_record_impl(info)
 
