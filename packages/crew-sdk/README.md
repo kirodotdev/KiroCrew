@@ -1,0 +1,67 @@
+# Crew SDK
+
+Client code for the Crew API, generated from the OpenAPI in
+[`docs/request-for-change/assets/crew-api/`](../../docs/request-for-change/assets/crew-api/).
+It covers the operations the spec marks `x-crew-status: available`, which are the ones the
+gateway serves today. A planned operation enters the client when the spec marks it available.
+
+| Directory | What is in it |
+|---|---|
+| `spec/crew-api.openapi.json` | The available operations as one OpenAPI document. Generated |
+| `typescript/` | `@aws/kiro-crew`, the TypeScript client (preview, not published) |
+| `typescript/src/generated/` | Types and one function per operation. Generated |
+| `typescript/src/index.ts` | The hand-written part: address, Bearer credential, `Crew-API-Version`, typed errors, streaming |
+| `tools/` | `build_spec.py` (bundles the spec), the pinned generator, `regenerate.sh` |
+
+## Use
+
+```ts
+import { createCrew, listModels, unwrap } from '@aws/kiro-crew';
+
+const crew = createCrew({ baseUrl: 'http://127.0.0.1:5476', token });
+const models = unwrap(await listModels({ client: crew.client }));
+
+for await (const event of crew.streamResponse({ model: 'agent', input: 'hello' })) {
+  console.log(event.type);
+}
+```
+
+A generated function returns `{ data, error, response }`. `unwrap` gives the data or throws a
+`CrewApiError` with the status, the Crew API error code, the request id and `Retry-After`.
+Streaming sends a request once and never retries it, because a second `POST /v1/responses`
+runs a second turn.
+
+## Names
+
+Each operation's function name is a verb and a noun, set in `tools/operation_names.json`. The
+verbs are `list`, `get`, `create`, `update`, `delete`, `decide` (answer a waiting request),
+`revoke`, `cancel` (stop a running turn) and `resume` (`POST /v1/crew/owner/grants/{grant_id}/resume`,
+which sets a paused or throttled grant's `status` back to `active`). Owner operations put `Owner` before the
+noun. `build_spec.py` refuses a name outside this rule and an operation with no name.
+
+## When the OpenAPI changes
+
+Run the generator and commit what it writes:
+
+```bash
+packages/crew-sdk/tools/regenerate.sh          # needs Node 20+ and Python 3.10+ with PyYAML
+packages/crew-sdk/tools/regenerate.sh --check  # what CI runs: exit 1 when the checked-in code differs
+```
+
+`test/test_crew_sdk_spec.py` (backend suite) and `.github/workflows/crew-sdk.yml` fail when the
+checked-in client is not what the OpenAPI gives. Never edit generated files by hand.
+
+## Test
+
+```bash
+cd packages/crew-sdk/typescript
+npm ci && npm test                     # offline: against a fake fetch
+CREW_BASE_URL=http://127.0.0.1:<port> CREW_OWNER_TOKEN=<token> npm run test:live
+```
+
+The live tests call a real gateway with the owner's Bearer credential and are skipped without it.
+
+## Version
+
+`1.0.0-preview.0`. The first two numbers follow the Crew API version; the third is the client's
+own fixes. The package is `private` and is not published.

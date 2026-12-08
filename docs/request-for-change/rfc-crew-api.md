@@ -126,6 +126,19 @@ at 1.3.x, and the third number is for the client's own fixes.
 The permission boundary is on the server, so an app that imports `@kiro/crew/owner` only gets 403s.
 Subpaths let bundlers drop the Owner code while keeping one version number.
 
+**SDK names and entry point (proposed amendment, 2026-12-07).** Waiting for a maintainer's
+sign-off; until then none of it is accepted text.
+
+1. The TypeScript package is `@aws/kiro-crew`, not `@kiro/crew`. The Python package stays
+   `kirocrew-client`. This answers the naming half of [Q13](#open-questions).
+2. `@aws/kiro-crew` has one entry point for now, holding the Public and the Owner operations
+   together. The `ui`, `owner` and `manifest` entry points above are not built. The server's
+   tier check is the boundary either way; an app that calls an Owner operation gets 403
+   `owner_only`.
+3. The clients are generated from this RFC's OpenAPI (`packages/crew-sdk/`) and cover only the
+   operations it marks `x-crew-status: available`. A CI check fails when the checked-in client
+   differs from what the OpenAPI gives.
+
 ### 3. Public API
 
 Two parts with one version, one error shape and one permission check:
