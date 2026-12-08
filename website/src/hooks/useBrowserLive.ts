@@ -39,6 +39,7 @@ import type { BrowserHandbackSaid } from '../api/client/browserLive'
 import type { BrowserInputEvent } from './useBrowserLive.input'
 import { FrameRing, decodeBrowserFrame, type DecodedBrowserFrame } from './useBrowserLive.frame'
 import { readQuickAsk, type QuickAsk, type QuickAskAction, type QuickAskAnswer, type QuickAskValues, type QuickAskVaultChoice } from '../pages/chat/quickAsk/types'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export type BrowserLiveState = 'waiting_allow' | 'live' | 'in_control' | 'done' | 'login_needed' | 'error'
 export type BrowserKind = 'user_chrome' | 'edge' | 'kiro_chromium'
@@ -951,6 +952,7 @@ class BrowserLiveStore {
 }
 
 export const browserLiveStore = new BrowserLiveStore()
+registerModuleStateReset(() => browserLiveStore.__resetForTests())
 
 // ---- hooks ------------------------------------------------------------------
 
