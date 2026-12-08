@@ -350,7 +350,14 @@ class WaveDigestCoordinator(ManagerComponent):
                 continue  # live members will re-evaluate the wave on completion
             if any(p.get("batch_id") == batch_id for p in self._unstarted_entries()):
                 continue  # queued members still pending — not stuck
-            out.append((batch_id, members[0].parent_session_key if members else ""))
+            if members:
+                parent = members[0].parent_session_key
+            else:
+                # Every counted member was refused at spawn, or its finished card
+                # was dismissed or evicted: the gate recorded the wave's parent.
+                owner = self._manager._batch_owner.get(batch_id)
+                parent = owner[1] if owner else ""
+            out.append((batch_id, parent))
         return out
 
     def _reconcile_stuck_wave(self, batch_id: str, parent: str, now: float) -> None:
