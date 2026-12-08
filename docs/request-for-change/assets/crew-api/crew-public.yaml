@@ -415,7 +415,9 @@ paths:
       - responses:write
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit
@@ -443,7 +445,9 @@ paths:
         as JSON and one answered as a stream. Amendment, 2026-11-26, accepted by a maintainer on 2026-12-02:
         (6) A turn that ran in a conversation is kept as long as that conversation, 30 days after the conversation''s
         latest turn ended, and reads 404 not_found once the conversation''s retention is over; its input items follow
-        the same rule.'
+        the same rule. Amendment, 2026-12-08, proposed: (7) Until an app can read conversations, an app credential
+        reads only the responses its own grant created, with either scope; any other response, the owner''s
+        included, reads 404 not_found.'
   /v1/responses/{response_id}/cancel:
     post:
       operationId: post_v1_responses_response_id_cancel
@@ -584,7 +588,9 @@ paths:
       x-crew-scope: conversations:read
       x-crew-phase: 1a
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-not-served-yet:
         response-headers:
         - X-Crew-Quota-Limit
@@ -597,7 +603,9 @@ paths:
       description: 'Amendments, 2026-11-25, accepted by a maintainer on 2026-12-02: (1) `instructions` is not
         an input item and is not listed. (2) An input item keeps the role it was sent with, `developer` and `system`
         included. (3) A query value the parameters do not allow, or an `after` that names no item of this response,
-        is 400 invalid_request.'
+        is 400 invalid_request. Amendment, 2026-12-08, proposed: (4) Until an app can read conversations, an app
+        credential reads the input items of only the responses its own grant created; any other response, the
+        owner''s included, reads 404 not_found.'
   /v1/files:
     post:
       operationId: post_v1_files
