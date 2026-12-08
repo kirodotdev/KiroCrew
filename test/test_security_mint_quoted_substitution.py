@@ -225,6 +225,8 @@ def test_a_refusal_main_makes_through_the_long_read_is_kept(cmd: str) -> None:
 # and a verb word follows, which is all the rule can see: it does not know where the
 # verb word or the reference sits. Pinned refused so a change that flips one is visible.
 _KNOWN_OVER_REFUSALS = [
+    # raised by the GPT lane on a later head
+    f'X=$(printf "can{_Q}t"); echo "$X"; echo {_N} {_V}',
     # raised by CI's security scope candidates and lanes on a later head
     f'VERSION=$(grep -m1 {_Q}^version{_Q} pyproject.toml | cut -d{_Q}"{_Q} -f2); gh release create "v$VERSION" --repo kirodotdev/KiroCrew --notes "{_V} refresh fix"',
     f'ERR=$(grep -c "isn{_Q}t" ~/.{_N}/logs/gateway.log); echo "errors: $ERR"; GH_TOKEN=$(gh auth {_V}) gh pr list --repo kirodotdev/KiroCrew',
