@@ -433,6 +433,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/mcp/project-servers/approve"): RouteAccess(
         "mcp.project_servers.approve", UNSTABLE
     ),
+    # Owner dashboard only (handlers/mcp_client_secret.py): store or remove an MCP
+    # server's OAuth client secret in the MCP sign-in vault. The secret is in the
+    # body only and is never echoed.
+    ("POST", "/api/mcp/client-secret"): RouteAccess("mcp.client_secret.set", UNSTABLE),
+    ("POST", "/api/mcp/client-secret/clear"): RouteAccess("mcp.client_secret.clear", UNSTABLE),
     # The owner or a teammate, as the Discord config read
     # (messaging_api/discord_settings.py); one read-only call to Discord, writes nothing.
     ("GET", "/api/discord/intents"): RouteAccess("discord.intents.read", UNSTABLE),

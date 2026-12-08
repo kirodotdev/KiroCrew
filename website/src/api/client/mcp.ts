@@ -187,6 +187,10 @@ export function createMcpEndpoints({ get, post, put, j, jfetch: fetch }: ClientT
       post(on ? '/api/security/tool-grants' : '/api/security/tool-grants/remove', { ref }).then(j) as Promise<McpToolGrants>,
     mcpToggleAll: (enabled: boolean) => post('/api/mcp/toggle-all', { enabled }).then(j),
     mcpRemove: (name: string) => post('/api/mcp/remove', { name }).then(j),
+    /** Stores an MCP server's OAuth client secret in Crew's MCP sign-in vault. The
+     *  secret goes in the body only; the answer never carries it. */
+    mcpClientSecretSet: (name: string, target: string, secret: string) => post('/api/mcp/client-secret', { name, target, secret }).then(j),
+    mcpClientSecretClear: (name: string, target: string) => post('/api/mcp/client-secret/clear', { name, target }).then(j),
     mcpOAuthRelay: (server: string, redirectUrl: string) =>
       post('/api/mcp/oauth/relay', { server, redirect_url: redirectUrl }).then(j) as Promise<{ ok: boolean }>,
   }

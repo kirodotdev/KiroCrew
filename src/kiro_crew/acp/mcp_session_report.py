@@ -854,6 +854,10 @@ class McpSessionReport:
     #: from the latest status snapshot. Names and kinds only, never a value.
     _blocked: dict[str, str] = field(default_factory=dict)
     _identity_provider: str = ""
+    #: The servers this session sent with ``oauth.mode`` ``client-credentials``
+    #: (:meth:`record_client_credentials`), so a client-secret row can say plainly
+    #: that they need one.
+    _client_credentials: tuple[str, ...] = ()
     #: Name -> the count of the frame that last reported it (:meth:`record_frame`),
     #: for the names a FRAME put where they are, as opposed to ones Kiro Crew
     #: recorded itself (a pruned server, a governed drop, a mount-check finding).
@@ -990,6 +994,7 @@ class McpSessionReport:
         self._failures.clear()
         self._blocked = {}
         self._identity_provider = ""
+        self._client_credentials = ()
         self._reattempting = frozenset()
         self._start_timed_out.clear()
         self._reload_pending = ()
@@ -1146,6 +1151,18 @@ class McpSessionReport:
         self._withheld = {name: codes[name] for name in kept}
         self.withheld_omitted = refused + more
         self._withheld_waits = wait_for_host
+
+    def record_client_credentials(self, names: Iterable[Any]) -> None:
+        """Record the servers this session sent with ``oauth.mode``
+        ``client-credentials`` (``mcp_report_bound.client_credentials_names``),
+        right after :meth:`begin_session`, which clears it. Names only, cleaned
+        like every other name, at most the status cap."""
+        sent: list[str] = []
+        for name in names:
+            clean = sanitize_sink_text(name, _NAME_CAP) if isinstance(name, str) else ""
+            if clean and clean == name:
+                sent.append(name)
+        self._client_credentials, _ = keep(sent, _STATUS_CAP)
 
     def withheld(self) -> dict[str, str]:
         """``{server: reason code}`` for each recorded withhold the host has not contradicted.
@@ -1939,6 +1956,10 @@ class McpSessionReport:
         # (``mcp_report_bound.BLOCKED_*``), and the IdP's display name.
         if self._blocked:
             out["blocked"] = dict(self._blocked)
+            # Which of them always need a client secret: a client-credentials server.
+            cc = [n for n in self._client_credentials if n in self._blocked]
+            if cc:
+                out["client_credentials"] = cc
         if self._identity_provider:
             out["identity_provider"] = self._identity_provider
         return out

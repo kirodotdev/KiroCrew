@@ -242,6 +242,10 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/secrets/usage"),
         ("POST", "/api/secrets"),
         ("DELETE", "/api/secrets/{name}"),
+        # An MCP server's OAuth client secret: saving one writes it to the
+        # secret store, clearing one removes it.
+        ("POST", "/api/mcp/client-secret"),
+        ("POST", "/api/mcp/client-secret/clear"),
         # Webhook bearer + signing secret.
         ("POST", "/api/webhooks/tokens"),
         ("PATCH", "/api/webhooks/tokens/{token_id}"),
