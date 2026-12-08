@@ -473,7 +473,7 @@ def test_create_without_a_model_leaves_the_default(tmp_path):
     assert child.model == ""
     assert child._model_pick_gen == 0
     assert "model" not in created
-    assert "model" not in state.conversation_log.get_metadata(slot_history_key(child))
+    assert state.conversation_log.get_metadata(slot_history_key(child))["model"] == ""
 
 
 def test_create_refuses_a_model_the_picker_refuses(tmp_path, monkeypatch):

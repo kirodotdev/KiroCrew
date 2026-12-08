@@ -1337,7 +1337,9 @@ create already in flight. Revoking mid-call yields an untrusted child.
 
 Nothing about trust is persisted at birth. The birth metadata carries
 `tab_id`, `origin`, `created_at`, `workspace`, `agent`, `project`, `title`,
-`memory_mode`, and `folder_id` / `created_by` / `model` / `reasoning_effort` when
+`memory_mode`, `model` (`""` when none was pinned, as every save writes it: a
+line with no `model` key is restored as a legacy line, pinned to its agent file's
+model), and `folder_id` / `created_by` / `reasoning_effort` when
 set — no trust field — so a restart returns the child to interactive along with
 its creator. A Bot's conductor chat and its workers are the exception: they
 are seeded again from the Bot's record at the start of their next turn
@@ -3443,6 +3445,8 @@ goes to its owner, and the owners import each other lowest layer first, in this 
 - `src/kiro_crew/dashboard/session_control_parts/session_create_pins.py`: the model-pin
   checks `session_create` runs: the refusal of an explicit pin, and whether an inherited
   pin can follow the child onto its harness.
+- `src/kiro_crew/dashboard/session_control_parts/session_create_member.py`: whether a
+  `session_create` caller runs on a crewmate's own store (`_store_s_crewmate`).
 - `src/kiro_crew/dashboard/session_control_parts/worker_skills.py`: the create route's
   check of a worker's trigger list (`skills`).
 - `src/kiro_crew/dashboard/session_control_parts/session_tree.py`: `session_fork`,

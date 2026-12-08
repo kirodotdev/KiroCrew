@@ -65,6 +65,7 @@ from kiro_crew.dashboard.session_control_parts.session_create_folder import (
     folder_project_for_create,
     inherited_project_folder,
 )
+from kiro_crew.dashboard.session_control_parts.session_create_member import _store_s_crewmate
 from kiro_crew.dashboard.session_control_parts.session_create_pins import (  # noqa: F401
     _inherited_pin_foreign_to_child,
     _model_pin_refusal,
@@ -1530,11 +1531,13 @@ async def create_session(
                         # the filing would not survive a restart: for an idle newborn
                         # THIS dict is the only record of the placement on disk.
                         **({"folder_id": slot.folder_id} if slot.folder_id else {}),
-                        # The pinned model, only when one was asked for -- the normal
-                        # save path writes `model` too, but for an idle newborn this
-                        # dict is the only record, and without it a restart would
-                        # bring the session back on the default model.
-                        **({"model": slot.model} if model_name else {}),
+                        # The pinned model, and "" when none was asked for -- the
+                        # normal save path always writes `model` too. For an idle
+                        # newborn this dict is the only record: without the pick a
+                        # restart would bring the session back on the default model,
+                        # and without the key at all the restore reads a legacy line
+                        # and pins the agent file's model (`metadata_codec._read_model`).
+                        "model": slot.model or "",
                         # The picked harness, on the same grounds: restore reads it
                         # back, so an idle worker still starts on it after a restart.
                         **({"backend": backend_stored} if backend_stored else {}),
@@ -1840,33 +1843,6 @@ def _caller_member_workspace(
         return None
     name = crewmate.workspace or ""
     return name if name in cfg.workspaces else None
-
-
-def _store_s_crewmate(cfg: KiroCrewConfig, caller_execution: ExecutionContext) -> Any | None:
-    """The crewmate whose own store *caller_execution* runs on, or ``None``.
-
-    A crewmate's worker runs as a template, so :func:`_dispatching_crewmate`
-    does not name it, but its attested record keeps the crewmate's id (or, for
-    an id-less crewmate, its selection) and store. Only the workspace is read
-    from the answer: the child then runs where its worker runs, on the same
-    store. A store that is not that crewmate's own answers ``None``.
-    """
-    from kiro_crew.memory_stores import require_member_memory_store
-
-    try:
-        if caller_execution.member_id is not None:
-            alias, record = member_config_for_id(cfg, caller_execution.member_id)
-        elif caller_execution.selection_kind == "member":
-            alias = caller_execution.selection_name
-            record = cfg.agents.get(alias)
-        else:
-            return None
-        if record is None:
-            return None
-        store = require_member_memory_store(cfg, alias, require_directory=False)
-    except Exception:  # noqa: BLE001 - a missing or ambiguous member is "no crewmate"
-        return None
-    return record if store == caller_execution.store.store_id else None
 
 
 async def _record_spawn(caller_key: str, child: Any) -> bool:
