@@ -121,9 +121,13 @@ _TAIL_CLS_BOUND = 1024
 #: identity and flag (``is_quiet_end_row``), without which a turn that ended
 #: through ``nothing_to_do`` reads as interrupted until the window loads, and a
 #: boot's Trust row's ``approval_mode``, by which ``is_restart_notice`` knows a kept
-#: row an earlier release wrote with no ``kind``. Each is kept only as a short
-#: scalar; every other key (tool payloads, variants, records) is left out of the
-#: tail.
+#: row an earlier release wrote with no ``kind``, and a posted note's
+#: ``noteSession`` stamp and a note chip's ``optionAction`` (``is_posted_note_row``,
+#: ``is_option_note_row``), without which the note leaves the preview and the ask a
+#: chip answered reads as waiting on the person. Each is kept only as a short
+#: scalar, and the ``noteSession`` stamp only as ``True``: the summary reads it as
+#: a flag, and a session key can run past ``_TAIL_SCALAR_BOUND``. Every other key
+#: (tool payloads, variants, records) is left out of the tail.
 _TAIL_META_KEYS = (
     "kind",
     "injectKind",
@@ -132,7 +136,11 @@ _TAIL_META_KEYS = (
     "mcp_server",
     "ends_turn",
     "approval_mode",
+    "noteSession",
+    "optionAction",
 )
+#: The ``_TAIL_META_KEYS`` kept only as a flag, whatever the stamp's length.
+_TAIL_FLAG_META_KEYS = frozenset({"noteSession"})
 _TAIL_SCALAR_BOUND = 128
 
 
@@ -149,6 +157,12 @@ def _short_scalar(value: object) -> object | None:
     if isinstance(value, str) and len(value) <= _TAIL_SCALAR_BOUND:
         return value
     return None
+
+
+def _tail_meta_value(key: str, value: object) -> object | None:
+    if key in _TAIL_FLAG_META_KEYS:
+        return True if value else None
+    return _short_scalar(value)
 
 
 def _display_tail(rows: list[dict]) -> list[dict]:
@@ -181,7 +195,7 @@ def _display_tail(rows: list[dict]) -> list[dict]:
             kept = {
                 key: value
                 for key in _TAIL_META_KEYS
-                if (value := _short_scalar(meta.get(key))) is not None
+                if (value := _tail_meta_value(key, meta.get(key))) is not None
             }
             if kept:
                 row["meta"] = kept

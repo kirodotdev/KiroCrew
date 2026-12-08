@@ -750,6 +750,7 @@ from kiro_crew.dashboard.chat_persistence_parts.member_store import (  # noqa: E
 from kiro_crew.dashboard.chat_persistence_parts.restore_drivers import (  # noqa: E402,F401
     _PERSON_ORIGINS,
     _TAIL_CLS_BOUND,
+    _TAIL_FLAG_META_KEYS,
     _TAIL_META_KEYS,
     _TAIL_SCALAR_BOUND,
     EAGER_WINDOW_RESTORES,
@@ -773,6 +774,7 @@ from kiro_crew.dashboard.chat_persistence_parts.restore_drivers import (  # noqa
     _restore_queue,
     _restore_recent_sessions_steps,
     _short_scalar,
+    _tail_meta_value,
     _window_can_wait,
     restore_open_slots,
     restore_open_slots_async,
