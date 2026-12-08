@@ -107,6 +107,8 @@ describe('Connection tools in the permissions card', () => {
     expect(line.textContent).toContain('pages.appDetailPage.connection_calls_not_connected Atlassian')
     expect(within(line).getByRole('link').getAttribute('href')).toBe('/settings/connections?provider=atlassian')
     expect(box.getByTestId('connection-calls-unreadable-notion').textContent).toContain('pages.appDetailPage.connection_calls_unreadable')
+    // A failed read is an error: ErrorNotice, with the hand-off to the agent.
+    expect(within(box.getByTestId('connection-calls-unreadable-notion')).getAllByRole('button').length).toBeGreaterThan(0)
   })
 
   it('renders nothing when the app declares none', () => {

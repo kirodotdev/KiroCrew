@@ -357,9 +357,10 @@ export function ConnectionCallsBox({ grant }: { grant?: ConnectionCallsGrant }) 
             </span>
           ))}
           {unreadable.map(slug => (
-            <span key={slug} data-testid={`connection-calls-unreadable-${slug}`} className="text-[11px] text-warn">
-              {i18nT('pages.appDetailPage.connection_calls_unreadable', { name: connectionName(slug) })}
-            </span>
+            // A failed read with nothing unsaved on this card: the hand-off is on.
+            <div key={slug} data-testid={`connection-calls-unreadable-${slug}`}>
+              <ErrorNotice message={i18nT('pages.appDetailPage.connection_calls_unreadable', { name: connectionName(slug) })} variant="inline" askAgent />
+            </div>
           ))}
         </div>
       </div>

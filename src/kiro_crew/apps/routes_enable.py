@@ -385,9 +385,14 @@ async def handle_enable_app(request: web.Request) -> web.Response:
             )
             from kiro_crew.apps.connection_call_grants import CONSENT_REFUSAL_STATUS
 
-            return web.json_response(
-                result.to_dict(), status=CONSENT_REFUSAL_STATUS.get(result.error_code or "", 400)
-            )
+            refused = CONSENT_REFUSAL_STATUS.get(result.error_code or "")
+            if refused is not None:
+                # A refused approval of Connection tools: the page reloads (409) or retries (503).
+                return web.json_response(
+                    {"ok": False, "name": name, "error": result.error, "code": result.error_code},
+                    status=refused,
+                )
+            return web.json_response(result.to_dict(), status=400)
 
         resp: dict[str, Any] = result.to_dict()
         if grants_consent and grants_consent.get("browserRecipeWatch"):
