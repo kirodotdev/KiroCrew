@@ -15757,9 +15757,9 @@
         "a_newer_version_is_available": "有新版本可用。",
         "apache_2_0": "Apache 2.0",
         "auto_update_notify_only_on_this_install": "此安装方式无法自行应用更新，因此仅作通知。",
-        "auto_update_notify_manual_apply": "此处不会自动安装更新。有可用更新时，请使用“更新”来安装。",
+        "auto_update_notify_manual_apply": "此处不会自动安装。有更新时请点击“更新”。",
         "install_app_updates_automatically": "自动安装应用更新",
-        "install_app_updates_automatically_hint": "在后台下载新版本，并在你下次退出应用时安装。",
+        "install_app_updates_automatically_hint": "在后台下载，退出应用时安装。",
         "remind_me_about_updates": "提醒我更新",
         "remind_me_about_updates_hint": "显示更新弹窗、系统通知和顶栏中的更新按钮。关闭后它们将被隐藏，更新仍可在“设置 → 关于”中查看。必需的更新始终会显示。",
         "update_reminders_setting_unavailable": "无法加载更新提醒设置。加载完成前，开关显示默认值：开启。",
@@ -15767,7 +15767,7 @@
         "automatic_updates": "自动更新网关",
         "gateway_auto_update_unknown_hint": "首次检查更新后（启动后不久）即可知道此开关是否适用于这里。",
         "gateway_auto_update_mandatory_note": "策略要求使用比当前更新的版本；有可用版本时，无论此开关如何设置都会准备好，并在你下次重启网关时开始运行。",
-        "gateway_auto_update_description": "更新会自动下载，并在你下次重启 {{productName}} 时生效。不会自行重启。关闭后，保留当前版本。",
+        "gateway_auto_update_description": "自动下载更新，重启 {{productName}} 后生效。",
         "gateway_updates_heading": "网关更新",
         "gateway_auto_update_desktop_context": "代理和聊天在名为网关的后台程序中运行，网关与 {{productName}} 分开安装。此开关使网关保持最新，而不是此应用；网关不会自行重启。",
         "automatic_updates_are_unavailable_in_this_build": "此构建版本不支持自动更新",
@@ -15791,8 +15791,8 @@
         "channel_help_show_all": "▸ 稳定版、尝鲜版和每日构建有何区别？",
         "channel_switch_failed": "无法切换渠道",
         "check_for_updates": "检查更新",
+        "last_checked_ago": "上次检查 {{ago}}",
         "checking_for_updates": "正在检查更新…",
-        "checks_for_updates_automatically_you_can_also_ch": "会自动检查更新。你也可以立即检查。",
         "close": "关闭",
         "copied": "已复制",
         "copy_command": "复制命令",
@@ -15818,8 +15818,9 @@
         "restart_confirm": "再次点击以重启",
         "restart_failed": "重启失败",
         "restart_gateway": "重启网关",
-        "restart_row_note": "在不更新的情况下重启网关。在 macOS 和 Linux 上，它会在同一进程中重新启动，因此进程 ID 保持不变。活动会话会短暂断开。",
-        "desktop_restart_row_note": "在不更新的情况下，重启此应用在这台电脑上运行的网关。正在进行的回复会停止，网关恢复后应用会重新连接。",
+        "restart_row_note": "重启但不更新。会话会短暂断开。在 macOS 和 Linux 上进程 ID 保持不变。",
+        "restart_row_consequence": "重启但不更新。会话会短暂断开。",
+        "desktop_restart_row_note": "重启此应用的 gateway，不更新。正在进行的回复会停止。",
         "desktop_restart_unavailable": "应用暂时无法重启网关。请等待连接完成后再试。",
         "upcoming_update_title": "即将推出的更新",
         "upcoming_update_announced": "已预告",
@@ -15867,8 +15868,6 @@
         "what_s_new": "新增内容",
         "you_are_on_the_latest_version": "你已使用最新版本。",
         "you_re_on_the_latest_version": "你已使用最新版本。",
-        "checks_for_updates_with_timing": "{{name}} 会自动检查更新。{{timing}}你也可以立即检查。",
-        "last_checked_ago_next_check_in": "上次检查 {{ago}},下次自动检查 {{next}}。",
         "arm_no_longer_offered": "此更新已不再提供——你已在使用最新版本。",
         "arm_offer_withdrawn": "此更新已不再提供——你的渠道现在提供另一个版本，稍后将显示在这里。",
         "arm_check_failed": "无法检查最新版本，因此未准备更新。请按“{{label}}”重试。",
@@ -15891,7 +15890,7 @@
         "auto_download_refresh_failed": "无法刷新自动下载设置，因此显示的是上次读取的值。",
         "auto_download_unreadable": "无法读取应用更新是否自动下载。",
         "auto_update_save_failed": "无法保存自动更新设置。",
-        "auto_update_pinned_user": "config.local.json 设置了 auto_update，它会覆盖此开关。要在此更改，请移除该条目；如果“设置 → 安全”提示应用这项更改，再应用它。",
+        "auto_update_pinned_user": "由 config.local.json 中的 auto_update 设置。要更改，请删除该项，如有提示，再在 设置 → 安全 中应用该修改。",
         "auto_update_pinned_policy": "在此安装上，此设置由 {{label}} 决定，因此无法在此更改。{{detail}}",
         "copy_failed_select_the_command_and_copy_it_manually": "复制失败。请选中命令并手动复制。",
         "update_info_unavailable": "无法从应用读取此构建的版本和更新渠道。",
@@ -17335,7 +17334,6 @@
       },
       "releases": {
         "badge_unreleased": "未发布",
-        "detail_no_date": "日期未知",
         "detail_on_prerelease": "你正在使用预览版 {{version}}",
         "empty_in_progress": "此版本的更新日志尚未撰写。",
         "empty_released": "此版本发布时未附更新日志。",
@@ -17359,7 +17357,7 @@
         "lts_note": "此安装属于 LTS 版本线。LTS 有独立版本号，只从 LTS 渠道更新，因此版本号更高的开源版本属于另一条版本线，并不是它的更新。此构建不包含 LTS 版本的发布说明。"
       },
       "reportProblemCard": {
-        "blurb": "遇到问题？发送一份诊断报告给我们 — 日志会先移除密钥。",
+        "blurb": "发送诊断报告。日志中的密钥会先被清除。",
         "report_a_problem": "反馈问题",
         "support": "支持"
       },
@@ -19058,7 +19056,7 @@
       "appUpdates": {
         "title": "已安装应用的更新",
         "mode_label": "自动更新应用",
-        "mode_hint": "每 6 小时检查一次，并在应用空闲时安装新版本。需要新权限的更新会等待你确认。",
+        "mode_hint": "每 6 小时检查一次，并更新空闲的应用。需要新权限的更新会等你确认。",
         "save_failed": "无法保存应用更新设置。",
         "load_failed": "无法加载应用更新设置。"
       }
@@ -20185,7 +20183,6 @@
     "notSendingUnreadableHome": "没有发送心跳：无法读取数据目录。",
     "overlayOverrideNote": "config.local.json 中的 telemetry.beacon_enabled 条目会覆盖此设置。请在该文件中移除它，以便在此处管理遥测。",
     "payloadFields": "随机安装 ID · 应用版本 · Python 次版本号 · 安装渠道 · 首次运行标记",
-    "settingsDescription": "遥测、本地数据和隐私控制",
     "settingsLabel": "隐私",
     "shellMacOSLinuxLabel": "macOS / Linux",
     "shellPowerShellLabel": "Windows PowerShell",
@@ -20273,83 +20270,64 @@
         "label": "关于"
       },
       "agent": {
-        "description": "新会话启动哪个代理",
         "label": "代理运行框架"
       },
       "browser": {
-        "description": "Kiro 用哪个浏览器、怎么连上，以及聊天里的直播画面",
         "label": "浏览器"
       },
       "channels": {
-        "description": "代理可收发消息的聊天平台",
         "label": "聊天平台"
       },
       "chat": {
-        "description": "消息行为、历史、时间戳与上下文",
         "label": "聊天"
       },
       "computerUse": {
-        "description": "让助手通过辅助功能读取并操作桌面应用窗口",
         "label": "电脑操作"
       },
       "developer": {
-        "description": "功能预览、日志、系统指标与诊断",
         "label": "开发者"
       },
       "display": {
-        "description": "缩放、字体与配色主题偏好设置",
         "label": "显示"
       },
       "instances": {
-        "description": "通过 SSH 或 AWS Session Manager 管理远程 Crew；可在顶部标题栏切换",
         "label": "远程 Crew"
       },
       "memory": {
-        "description": "全局记忆和每个 Bot 的记忆：事实、经验和经历",
         "label": "记忆"
       },
       "notifications": {
-        "description": "音效与各来源提醒偏好设置",
         "label": "通知"
       },
       "usage": {
-        "label": "用量",
-        "description": "会话、消息与写代码的时间"
+        "label": "用量"
       },
       "general": {
-        "label": "通用",
-        "description": "语言、快捷入口、导入与导出"
+        "label": "通用"
       },
       "security": {
-        "description": "安全态势、防御层级与认证",
         "label": "安全"
       },
       "shortcuts": {
-        "description": "键盘快捷键参考与偏好设置",
         "label": "快捷键"
       },
       "skills": {
-        "description": "从会话自动生成技能以及审批门控",
         "label": "技能"
       },
       "voice": {
-        "description": "文字转语音与语音转文字（听写）设置",
         "label": "语音"
       },
       "webhooks": {
-        "label": "Webhooks",
-        "description": "让外部系统启动一次助手轮次"
+        "label": "Webhooks"
       },
       "secrets": {
         "label": "Secrets",
         "description": "安全存储 API 密钥和凭据"
       },
       "connections": {
-        "label": "连接",
-        "description": "连接官方服务并设置其 OAuth 应用"
+        "label": "连接"
       },
       "kiroAccount": {
-        "description": "登录 Kiro、切换账户或退出登录",
         "go_to": "前往 Kiro 账户",
         "label": "Kiro 账户"
       }
@@ -21019,7 +20997,6 @@
     "coderSetup2": "准备包含 Kiro 运行时和开发工具的 Linux 模板。在 Crew 之外验证工作区创建和 CLI 访问。",
     "coderSetup3": "在下方保存部署地址、模板和工作文件夹。不要输入凭据。文件持久性取决于模板。",
     "managementHint": "归档聊天会停止其工作区，并在 7 天后删除。",
-    "settingsDescription": "在远程 Coder 工作区中运行聊天",
     "globalDefaults": "全局默认设置",
     "defaultEnabled": "新聊天使用配置方案启动",
     "defaultEnabledHint": "开启：仪表板中的新聊天会使用下方所选配置方案启动。关闭：在本机上运行。",
@@ -21504,7 +21481,6 @@
     "setup_status_not_in_build": "此版本不可用",
     "queued_crew": "等待 Crew 限额",
     "queued_crew_counts": "Crew 限额：{{limit}} 个中有 {{n}} 个在运行",
-    "settings_tab_description": "谁在使用此 Crew",
     "send_race_dismiss": "关闭",
     "setup_status_not_set_up": "未设置",
     "refused_crew_active": "Crew 已达上限。草稿已保留。稍后再试。",
