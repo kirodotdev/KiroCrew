@@ -1003,8 +1003,13 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
     )
     lines = [f"# Task Review: {spec_name}\n"]
     lines.append(f"**Status**: {run.status} | **Steps**: {len(run.tasks)}\n")
-    if run.work_dir:
-        lines.append(f"**Work dir**: `{run.work_dir}`")
+    # A git run works in its own worktree, which the run removes as it ends
+    # (git_coord.finalize); its work stays on the branch in the repository the
+    # worktree came from, so that is the folder to name.
+    own_worktree = bool(run.worktree_path and run.branch_name and run.repo_root)
+    folder = run.repo_root if own_worktree else run.work_dir
+    if folder:
+        lines.append(f"**Work dir**: `{folder}`")
     if run.branch_name:
         lines.append(f"**Branch**: `{run.branch_name}`\n")
     lines.append("## Original Spec\n")
@@ -1033,19 +1038,43 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
     # A failed step a revised plan replaced (``superseded``) is not what the run
     # ended on: its line above keeps its error, and the revised steps decide.
     failed_steps = [s for s in run.tasks if s.status == TaskStatus.FAILED and not s.superseded]
+    # The agent acts on this prompt, and the repository's checkout is not on the
+    # run's branch: say where the work is so it is not edited in that tree.
+    on_branch = (
+        f"The run's work is on branch `{run.branch_name}` in `{folder}`; that branch "
+        "is not checked out there. Work in a separate worktree of that branch "
+        f"(`git -C {folder} worktree add <new folder> {run.branch_name}`), and never "
+        "check out the branch in, or edit files of, that checkout."
+    )
     if run.status == "completed" and not failed_steps:
-        lines.append(
-            "\n---\nThis task completed successfully. Review the changes in "
-            f"`{run.work_dir}` and verify everything works as expected. "
-            "Check for edge cases, missing tests, or improvements. "
-            "If anything needs fixing, make the changes directly."
-        )
+        if own_worktree:
+            lines.append(
+                f"\n---\nThis task completed successfully. {on_branch} Review its "
+                "changes and verify everything works as expected. "
+                "Check for edge cases, missing tests, or improvements."
+            )
+        else:
+            lines.append(
+                "\n---\nThis task completed successfully. Review the changes in "
+                f"`{folder}` and verify everything works as expected. "
+                "Check for edge cases, missing tests, or improvements. "
+                "If anything needs fixing, make the changes directly."
+            )
     elif failed_steps:
         titles = ", ".join(f"Step {s.index}" for s in failed_steps)
+        progress = (
+            f"{on_branch} The branch has the partial progress from passed steps."
+            if own_worktree
+            else "The work dir and git branch have the partial progress from passed steps."
+        )
         lines.append(
             f"\n---\nThis task failed at {titles}. Read the errors above, "
-            "diagnose the root cause, and fix the issues. The work dir and "
-            "git branch have the partial progress from passed steps."
+            f"diagnose the root cause, and fix the issues. {progress}"
+        )
+    elif own_worktree:
+        lines.append(
+            f"\n---\nReview this task run. {on_branch} Check the results, "
+            "fix any issues, or continue the work."
         )
     else:
         lines.append(
