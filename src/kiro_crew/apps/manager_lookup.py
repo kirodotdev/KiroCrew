@@ -338,9 +338,9 @@ def owning_app_for_agent(
     and an owner after that entry is not named there. The walk up to that entry is
     the one without *stop_after*, with the same reads in the same order, so an
     owner at or before it is the same answer, which can be an app *stop_after*
-    does not name. An owner only after it answers None, so with *stop_after* None
-    no longer means that no app declares *agent*. When it names no entry, the
-    folder is listed and no app is read.
+    does not name. An owner only after it answers None, so when *stop_after* is
+    given, a None answer does not mean that no app declares *agent*. When
+    *stop_after* names no entry, the folder is listed and no app is read.
     """
     if not agent:
         return None
