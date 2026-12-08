@@ -4646,6 +4646,8 @@
       "defaultValue": {
         "max_triggered": 0,
         "lazy_load": true,
+        "index_budget_chars": 0,
+        "project_always_budget_chars": 0,
         "auto_create_from_sessions": false,
         "auto_refine_on_deviation": false,
         "auto_min_tool_calls": 5,
@@ -4688,6 +4690,34 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
+    },
+    {
+      "path": "skills.index_budget_chars",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Skill Index Budget",
+      "help": "Characters the startup skill index may use to name on-demand skills with their descriptions. 0 (the default) keeps the built-in 24,750. A larger value lists more skills at session start, up to a ceiling of 5% of the model window (200,000 characters on a 1M window), never below 24,750. The security policy's skill_budgets.index_budget_chars wins over this.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 0
+    },
+    {
+      "path": "skills.project_always_budget_chars",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Project Always-On Skill Budget",
+      "help": "Characters a trusted project's always: true skill bodies share at session start. 0 (the default) keeps the built-in 24,750; a body that does not fit is left out and named with a pointer. Each body is still read up to 24,750 bytes, so a larger one is left out at any value. Clamped like index_budget_chars. The security policy's skill_budgets.project_always_budget_chars wins over this.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 0
     },
     {
       "path": "skills.auto_create_from_sessions",

@@ -1345,6 +1345,30 @@ class SkillsConfig:
             "capacity; explicit loading and trigger gates are preserved.",
         ),
     )
+    # ── Skill allowances (0 = the built-in default) ──
+    index_budget_chars: int = field(
+        default=0,
+        metadata=_meta(
+            "Skill Index Budget",
+            "Characters the startup skill index may use to name on-demand skills with "
+            "their descriptions. 0 (the default) keeps the built-in 24,750. A larger "
+            "value lists more skills at session start, up to a ceiling of 5% of the "
+            "model window (200,000 characters on a 1M window), never below 24,750. "
+            "The security policy's skill_budgets.index_budget_chars wins over this.",
+        ),
+    )
+    project_always_budget_chars: int = field(
+        default=0,
+        metadata=_meta(
+            "Project Always-On Skill Budget",
+            "Characters a trusted project's always: true skill bodies share at session "
+            "start. 0 (the default) keeps the built-in 24,750; a body that does not "
+            "fit is left out and named with a pointer. Each body is still read up to "
+            "24,750 bytes, so a larger one is left out at any value. Clamped like "
+            "index_budget_chars. The security policy's "
+            "skill_budgets.project_always_budget_chars wins over this.",
+        ),
+    )
     # ── Auto skill creation ──
     # All fields default to OFF so upgrades are zero-impact. Enable via
     # ``kirocrew config set skills.auto_create_from_sessions true`` or the
