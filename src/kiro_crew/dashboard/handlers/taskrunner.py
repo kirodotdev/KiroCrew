@@ -36,6 +36,7 @@ from kiro_crew.security import (
 )
 from kiro_crew.session_directive import strip_quoted_markers
 from kiro_crew.shared_crew.turn_gate import TurnRefused
+from kiro_crew.shell_quoting import shell_quoted
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.task_planner import plan_to_yaml
 from kiro_crew.taskrunner import WorkflowInitializing
@@ -1045,12 +1046,13 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
     failed_steps = [s for s in run.tasks if s.status == TaskStatus.FAILED and not s.superseded]
     # The agent acts on this prompt, and the repository's checkout is not on the
     # run's branch: say where the work is so it is not edited in that tree.
+    repo_arg = shell_quoted(folder or "")
     on_branch = (
         f"The run's work is on branch `{run.branch_name}` in `{folder}`; that branch "
         "is not checked out there. Work in a separate worktree of that branch "
-        f"(`git -C {folder} worktree add <new folder> {run.branch_name}`), and never "
+        f"(`git -C {repo_arg} worktree add <new folder> {run.branch_name}`), and never "
         "check out the branch in, or edit files of, that checkout. When done, remove "
-        f"that worktree (`git -C {folder} worktree remove <new folder>`) so the run "
+        f"that worktree (`git -C {repo_arg} worktree remove <new folder>`) so the run "
         "can be retried."
     )
     if run.status == "completed" and not failed_steps:

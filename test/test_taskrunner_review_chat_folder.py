@@ -30,6 +30,7 @@ from handlers_taskrunner_coverage_helpers import (  # noqa: F401 -- the autouse 
 from conftest import requires_git
 from kiro_crew import git_coord
 from kiro_crew.dashboard.handlers.taskrunner import api_taskrunner_to_chat
+from kiro_crew.shell_quoting import shell_quoted
 from kiro_crew.taskrunner import Step, StepStatus, TaskRun
 
 
@@ -116,7 +117,7 @@ async def _assert_prompt_points_at_the_branch(summary: str, run: TaskRun) -> Non
     assert f"worktree add <new folder> {run.branch_name}" in prompt
     # A retry re-adds the run's own worktree on its branch, which git refuses while
     # another worktree holds it.
-    assert f"git -C {where.group(2)} worktree remove <new folder>" in prompt
+    assert f"git -C {shell_quoted(where.group(2))} worktree remove <new folder>" in prompt
 
 
 @requires_git
