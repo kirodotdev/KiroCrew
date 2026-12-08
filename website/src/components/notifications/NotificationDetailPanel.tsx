@@ -353,6 +353,10 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
             conductor's approval card only: "Go to chat" above opens it. */}
         {n.kind === 'approval' && !n.crew_member && (
           <>
+            {/* A spawn's reason, whole: the title above names the task only. */}
+            {!buttonsWithdrawn && typeof n.approval_reason === 'string' && n.approval_reason && (
+              <p data-testid="notif-approval-reason" className="mt-4 text-[13px] text-warn break-words">{n.approval_reason}</p>
+            )}
             {!buttonsWithdrawn && (
               <div className="flex gap-3 mt-4">
                 <button className="px-4 py-2 rounded-lg bg-ok text-ok-fg text-[13px] font-semibold cursor-pointer border-none hover:brightness-110 transition-all" onClick={() => decide('approve')}><CheckCircle className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.approve')}</button>

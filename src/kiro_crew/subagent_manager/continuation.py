@@ -922,6 +922,8 @@ class ContinuationCoordinator(ManagerComponent):
         backend = original.backend if original is not None else recorded_row.get("backend")
         if not isinstance(backend, str):
             backend = None
+        from kiro_crew.subagent_backend_guards import recorded_consent
+
         # Another turn of the same run sits at the same place in its tree.
         # Admission keeps the deeper of this and what the parent proves now,
         # so a run whose parent's record is gone cannot restart the count.
@@ -982,6 +984,13 @@ class ContinuationCoordinator(ManagerComponent):
                 {"_execution_context": _execution_context.to_record()}
                 if _execution_context is not None
                 else {}
+            ),
+            # What a person approved for the run's backend (``subagent_backend_guards``),
+            # from the record the backend came from.
+            _guard_consent=(
+                original.guard_consent
+                if original is not None
+                else recorded_consent(recorded_row.get("guard_consent"))
             ),
         )
 

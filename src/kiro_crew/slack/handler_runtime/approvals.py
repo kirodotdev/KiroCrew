@@ -54,7 +54,7 @@ class _PendingApproval:
     answer it).
     """
 
-    __slots__ = ("provider", "request_id", "session_key", "future", "requester")
+    __slots__ = ("provider", "request_id", "session_key", "future", "requester", "one_time")
 
     def __init__(
         self,
@@ -62,11 +62,15 @@ class _PendingApproval:
         request_id: str | int,
         session_key: str = "",
         requester: str = "",
+        one_time: bool = False,
     ) -> None:
         self.provider = provider
         self.request_id = request_id
         self.session_key = session_key
         self.requester = requester
+        #: A start held for a backend guard (``subagent_backend_guards``): a Trust
+        #: press on it approves this call only and grants nothing.
+        self.one_time = one_time
         self.future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
 
 

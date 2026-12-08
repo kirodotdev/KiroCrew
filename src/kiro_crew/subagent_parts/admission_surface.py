@@ -336,6 +336,7 @@ def spawn(
     _depth: int | None = None,
     _root_session_key: str | None = None,
     _card_turn: bool = False,
+    _guard_consent: "tuple | None" = None,
 ) -> SubagentInfo | None:
     result = self._admission.spawn_impl(
         task,
@@ -388,6 +389,7 @@ def spawn(
         _depth=_depth,
         _root_session_key=_root_session_key,
         _card_turn=_card_turn,
+        _guard_consent=_guard_consent,
     )
     assert not isinstance(result, PreparedSpawn)
     # Every synchronous gate return (started, queued, or refused) receives
@@ -643,14 +645,15 @@ async def spawn_async(self: SubagentManager, task: str, **kwargs: Any) -> Subage
             str(kwargs.get("parent_session_key") or ""),
             kwargs.get("_parent_project_dirs"),
         )
-    if kwargs.get("_parent_held_spawn") is None and kwargs.get("parent_session_key"):
-        from kiro_crew.mate_held_rules import held_spawn_limits
+    if kwargs.get("_parent_held_spawn") is None:
+        from kiro_crew.subagent_backend_guards import spawn_holds
 
-        # The moved Bot's held sub-agent limits, read off the loop like the
-        # declaration above, so the gate never reads them on the loop.
-        parent = str(kwargs["parent_session_key"])
-        kwargs["_parent_held_spawn"] = tuple(
-            await asyncio.to_thread(held_spawn_limits, parent, self._sessions.get_agent(parent))
+        # The moved Bot's held sub-agent limits and the guards the run's backend may
+        # run without, read off the loop like the declaration above, so the gate
+        # never reads them on the loop.
+        parent = str(kwargs.get("parent_session_key") or "")
+        kwargs["_parent_held_spawn"] = await asyncio.to_thread(
+            spawn_holds, self, parent, "", kwargs
         )
     if kwargs.get("_agent_check") is None:
         # The agent-directory scan, off the loop: the gate consumes this

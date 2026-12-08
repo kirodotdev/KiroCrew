@@ -3,8 +3,8 @@ title: Guards on a delegated start -- tell the person, or ask first, when the ba
 status: accepted
 author: buluoray, with kirocrew-worker
 created: 2026-12-05
-last-audited: 2026-12-05
-audited-at: 3eeebb1efe18
+last-audited: 2026-12-08
+audited-at: d266aa2328d8
 doc-pr: 47740
 implementation-prs: [46706]
 tracking-issues: [45684]
@@ -16,18 +16,17 @@ superseded-by: []
 
 - Status: accepted. Maintainer bolichen97 accepted it as written on 2026-12-08, in
   [his review of #47740](https://github.com/kirodotdev/KiroCrew/pull/47740#pullrequestreview-6232985142).
-  Nothing of it is on main.
-  [#46706](https://github.com/kirodotdev/KiroCrew/pull/46706) builds all of it and is
-  open. The run with real Claude Code and Codex harness processes has not been made
-  yet (section 6).
+  [#46706](https://github.com/kirodotdev/KiroCrew/pull/46706) builds all of it and
+  takes effect when it merges. The run with real Claude Code and Codex harness
+  processes has not been made yet (section 6).
 - Tracking issue: [#45684](https://github.com/kirodotdev/KiroCrew/issues/45684).
   The hand-off inside KAS that the issue reports is a separate change,
   [#45686](https://github.com/kirodotdev/KiroCrew/pull/45686), and is not part of
   this design.
-- Code read at `3eeebb1efe18`, the head of #46706. Unless another file is named, a
-  symbol below is in `src/kiro_crew/subagent_backend_guards.py`. Code is cited by
-  file and symbol name. Main was `4a7e0c83a1` when this was written. Where this
-  document and the code differ, the code wins and this document is the bug.
+- Code read in #46706 as it sits on main `d266aa2328d8`. Unless another file is
+  named, a symbol below is in `src/kiro_crew/subagent_backend_guards.py`. Code is
+  cited by file and symbol name. Main was `4a7e0c83a1` when this was first written.
+  Where this document and the code differ, the code wins and this document is the bug.
 
 Words used here. A **guard** is something an agent's own file sets to hold the agent
 back: a `preToolUse` hook, or a limit on shell commands, file paths or web addresses.
@@ -195,6 +194,15 @@ start and makes no standing grant. The reason: the question is whether this pers
 accepts this agent running without this guard, and a standing answer given for other
 prompts did not consider it.
 
+The one notice line of section 5.3 goes into the chat the work came from when that
+chat has a dashboard tab (`_line_place`). Otherwise a sub-agent run carries it on
+its own result as `guard_note`: the completion event and the completion notification
+start with it, `spawn_status` and `spawn_list` print it, a blocking
+`spawn_sub_agents` batch returns it beside that member's result, `kirocrew spawn
+list` prints it under the run's row, and `kirocrew spawn run` prints it to stderr so
+a pipe still receives only the result. A workflow step's line goes to the workflow
+run's log.
+
 ### 5.6 What is remembered
 
 - An approval is recorded on the run as the agent, the backend and the guards it
@@ -317,6 +325,9 @@ These are accepted in #46706 and are not fixed there.
 | Other hooks, tool lists | Hooks on events other than `preToolUse`, and a narrowed `tools` or `mcpServers` list, are not counted as guards. |
 | A hook Kiro Crew's conversion rejects | A declared, enabled `preToolUse` command still counts as a hook when the conversion would drop it (for its matcher or its length), so that agent is asked about more often than needed. |
 | A queued run after a restart | A run waiting in the durable queue does not keep its approval. It is asked about again, or refused when nobody can be asked. |
+| Run views with no chat row | When the line rides on a run's result, the Subagents panel, the command center and the run detail show the run and not the line. The run status and run list answers carry it. |
+| Channel and cron chats | The parent agent receives the line with the run's completion. The person reads that agent's reply, which may leave the line out, and a cron that reports nothing sends no notification. |
+| A run read back after a restart | `guard_note` lives on the running record and is not written to the run's `state.json`, so a run read back from disk has no line. |
 | Failover | A hop reads a bot's own worker as its stock file, so a run can move onto a backend where that worker's start is then refused. |
 | The harness named | One only. For a lost limit only Kiro CLI is checked. |
 | A bot's own harness | The line names the place in words; no link opens that control. |

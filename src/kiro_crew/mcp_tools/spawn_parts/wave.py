@@ -678,14 +678,14 @@ class _SubAgentsStep(DeferredTool):
                     _unsettled[aid] = "waiting_permission"
                 else:
                     _unsettled[aid] = "running"
-            elif sa_st.get("error"):
+                continue
+            if sa_st.get("error"):
                 errored += 1
                 # ``error`` is why the run ended badly, sent next to the output the
                 # run retained (a timed-out run keeps its partial work). This call
                 # marks the child collected, so its completion event is not injected
                 # either: the reply is where that output reaches the caller.
-                _block_of[aid] = len(sa_results)
-                failure = {
+                record: dict[str, Any] = {
                     "agent": label,
                     "status": "error",
                     "error": redact(sa_st["error"]),
@@ -693,13 +693,12 @@ class _SubAgentsStep(DeferredTool):
                         sa_st.get("result_path", ""), sa_st.get("result", "")
                     ),
                 }
-                sa_results.append(json.dumps(failure))
             else:
                 completed += 1
                 result_text = self._inline_result(
                     sa_st.get("result_path", ""), sa_st.get("result", "")
                 )
-                record: dict[str, Any] = {
+                record = {
                     "agent": label,
                     "status": "completed",
                     "text": result_text,
@@ -724,8 +723,11 @@ class _SubAgentsStep(DeferredTool):
                 withheld = sa_st.get("crew_tools_withheld")
                 if isinstance(withheld, str) and withheld:
                     record["crew_tools_withheld"] = f"This agent {withheld}"
-                _block_of[aid] = len(sa_results)
-                sa_results.append(json.dumps(record))
+            guard_note = sa_st.get("guard_note")
+            if isinstance(guard_note, str) and guard_note:
+                record["guard_note"] = guard_note
+            _block_of[aid] = len(sa_results)
+            sa_results.append(json.dumps(record))
         if _unsettled:
             # The wait can end before max_wait (a failed read settles its pass).
             waited = mcp_core.time.monotonic() - (self.deadline - self.max_wait)

@@ -99,7 +99,7 @@ import { FilePreviewStrip } from './chat-input/FilePreviewStrip'
 import { UploadingStrip } from './chat-input/UploadingStrip'
 import { useComposerUploadsRunning } from '../utils/composerSendHolds'
 import { RaisedBy, TypingLockBanner } from './chat-input/TypingLockBanner'
-import { AskedBySubagent, ApprovalSubagentTask } from './chat-input/ApprovalSubagent'
+import { AskedBySubagent, ApprovalSpawnReason, ApprovalSubagentTask } from './chat-input/ApprovalSubagent'
 import { useTypingLockKeys } from './chat-input/typingLockKeys'
 import { COMPOSER_ONE_ROW_RADIUS, COMPOSER_RIM_FROM_PX, ONE_ROW_CLUSTER_PAD_PX, ONE_ROW_TEXT_PAD } from './chat-input/oneRowLayout'
 import { ComposerAttach } from '../chat-core/composer/Attach'
@@ -1168,13 +1168,13 @@ function ChatInput({
                   )}
                   <ApprovalActions approval={approval} slotId={slotId} />
               </div>
+              <ApprovalSpawnReason reason={approval.approvalSpawnReason} />
               {approvalDenyRule && <DenyOverrideWarning rule={approvalDenyRule} family={approvalDenyFamily} detail={approvalDenyDetail} command={approvalDenyCommand} />}
-              {/* A1 hint: points at the footer mode picker. Withheld for unattended
-                  sources (the picker governs THIS slot), the ghost state (picker
-                  unmounted), an override card, the B2 nudge, and once the user has
-                  found the picker (this link or a mode change). */}
-              {!showGhost && !approvalIsUnattended && !approvalDenyRule && !approvalModeAdjusted && !approvalNudgeActive && approvalMode && (
-                <div className="flex items-center gap-1.5 flex-wrap px-3.5 pb-2 -mt-1 text-[12px] text-muted select-none">
+              {/* A1 hint: points at the footer mode picker. Withheld for unattended sources (the picker
+                  governs THIS slot), the ghost state (picker unmounted), an override card, the B2 nudge, a spawn
+                  held with a reason (no mode answers it), and once the user has found the picker (link or mode change). */}
+              {!showGhost && !approvalIsUnattended && !approvalDenyRule && !approvalModeAdjusted && !approvalNudgeActive && !approval.approvalSpawnReason && approvalMode && (
+                <div data-testid="approval-mode-hint" className="flex items-center gap-1.5 flex-wrap px-3.5 pb-2 -mt-1 text-[12px] text-muted select-none">
                   <span>{i18nT('components.chatInput.approval_hint_question')}</span>
                   <button
                     type="button"

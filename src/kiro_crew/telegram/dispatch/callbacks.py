@@ -161,8 +161,10 @@ async def on_callback(self: TelegramDispatcher, cb: "TelegramCallback") -> None:
         # A Trust press under a policy that denies ``trust`` approves this one tool
         # only; the reply then says "Approved", not "Trusted".
         from kiro_crew.messaging.session_trust import trust_permitted
+        from kiro_crew.telegram.dispatch.spawn_approval import held_for_one_time
 
-        trust = flag == "t" and trust_permitted()
+        # A start held for a backend guard approves once at most (``held_for_one_time``).
+        trust = flag == "t" and trust_permitted() and not held_for_one_time(nonce)
         if (approved or trust) and not self._is_owner(cb.user_id):
             # Only the owner approves a tool. Anyone else's Approve or Trust is
             # read as Deny, so the request ends now and nothing is granted.

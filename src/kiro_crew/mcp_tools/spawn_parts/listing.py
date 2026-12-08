@@ -130,6 +130,8 @@ def spawn_list(name: str, args: dict[str, Any]) -> str:
             if a.get("failover_from"):
                 scope += f"  failover: {a['failover_from']}→{a.get('backend', '?')}"
             lines.append(f"{a['id']}  [{status}]{err}{progress}{scope}  {_redact(a['task'])[:60]}")
+            if guard_note := a.get("guard_note"):
+                lines.append(f"  {guard_note}")
     # Always append available agents (fresh read from disk). Same grammar filter and
     # redaction as the two bounded rosters (``_agent_roster_hint`` and the unknown-agent
     # refusal's), via the shared helper: this output is a
@@ -276,6 +278,9 @@ def spawn_status(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         withheld = d.get("crew_tools_withheld")
         if isinstance(withheld, str) and withheld:
             notes.append(f"This agent {withheld}")
+        guard_note = d.get("guard_note")
+        if isinstance(guard_note, str) and guard_note:
+            notes.append(guard_note)
         if notes:
             result = "\n".join([*notes, result])
 

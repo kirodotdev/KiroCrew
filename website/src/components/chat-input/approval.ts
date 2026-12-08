@@ -27,6 +27,7 @@ import { useResolvedElsewhere } from './useResolvedElsewhere'
 import { useRaisedBy } from '../../pages/chat/shared-crew/useRaisedBy'
 import { REJECT_APPROVAL_EVENT } from '../../pages/chat/composerFocus'
 import { refusalText } from '../../utils/toolGrantRefusal'
+import { spawnHoldReason, spawnPromptLabel } from '../../utils/spawnApprovalText'
 import { stripToolCallLead } from '../../lib/toolRowContract'
 
 /* The slot's approval chrome as state: the pending tool approval (its
@@ -235,7 +236,13 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     && approvalTarget?.origin === 'native'
   const simplified = useSimplifiedToolNames()
   const uiLang = useLanguage().resolved
-  const approvalLabelRaw = stripToolCallLead(sanitizeLlmOutput(pendingApproval?.content || ''))
+  const approvalPromptRaw = stripToolCallLead(sanitizeLlmOutput(pendingApproval?.content || ''))
+  /** A spawn's reason, drawn whole on its own line under the bar's label. */
+  const approvalSpawnReason = approvalTarget?.origin === 'coordinator'
+    ? spawnHoldReason(approvalTarget.id, approvalPromptRaw) : ''
+  // The label names the task, as on a prompt with no reason.
+  const approvalLabelRaw = approvalSpawnReason
+    ? spawnPromptLabel(approvalTarget?.id, approvalPromptRaw) : approvalPromptRaw
 
   const approvalToolCallId = (approvalMeta?.tool_call_id as string) || null
 
@@ -465,7 +472,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     approvalBrowserTrustClass, approvalAlwaysAllowRef, approvalAlwaysAllowRefusal,
     approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand,
     approvalLabelRaw, approvalToolCallId, approvalPurpose, approvalTs, approvalLabel, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, showInChat, handleApprovalAction,
-    approvalActionsRef,
+    approvalActionsRef, approvalSpawnReason,
   }
 }
 
@@ -575,8 +582,13 @@ export function useSpawnApprovals({ slotId, slotApprovalChrome, dispatch, showAp
         : i18nT('components.approvalCard.decision_failed'))
     })
   }, [dispatch, slotId, showApprovalError, withdrawGoneSpawn])
+  // A prompt that carries a reason (``approvalReason``) is approved on its own row
+  // or card, where its sentence is shown; a bulk reject still covers it.
   const resolveSpawnApprovals = useCallback((action: 'approve' | 'reject') => {
-    for (const a of pendingSpawnApprovals) resolveOneSpawn(a, action)
+    for (const a of pendingSpawnApprovals) {
+      if (action === 'approve' && a.approvalReason) continue
+      resolveOneSpawn(a, action)
+    }
   }, [pendingSpawnApprovals, resolveOneSpawn])
 
   return {

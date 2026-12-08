@@ -228,7 +228,7 @@ async def _run_inner_impl(
             else execution.template_id
         ),
     )
-    agent = info.agent or execution.template_id
+    agent = _session.start_agent(info)
     kind = _selection_kind(info)
     if info.crew or execution.member_id or (not info.agent and agent):
         policy_agent = info.crew or (execution.selection_name if kind == "member" else agent)
@@ -454,7 +454,7 @@ async def _run_inner_impl(
         use_session_sharing=use_session_sharing,
     )
 
-    _session.capture_cleanup_identity(self, info, session_key, client, is_cc=is_cc)
+    await _session.session_started(self, info, session_key, agent, client, is_cc=is_cc)
 
     # Both arms above land here with a live session, so this is the one place
     # that can say what its MCP servers reported — before the run spends its

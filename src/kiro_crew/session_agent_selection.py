@@ -158,6 +158,31 @@ def _member_record_agents(member_cfg: Any, template_id: str) -> tuple[str, str]:
     return _member_record_agent(bound, template_id), new_chat
 
 
+def _record_member_row(config: Any, execution: ExecutionContext) -> tuple[str, Any]:
+    """``(selection, member row)`` of a record; the row only for a member with an id."""
+    # Member display labels may change; the durable ID and store do not.
+    if execution.member_id is not None and execution.selection_kind == "member":
+        try:
+            return member_config_for_id(config, execution.member_id)
+        except UnknownMemoryStore:
+            return execution.selection_name or execution.member_id, None
+    return execution.selection_name or execution.template_id, None
+
+
+def _record_agents(execution: ExecutionContext, member_cfg: Any) -> tuple[str, str | None]:
+    """``(agent the chat runs, new-chat agent or None)``; a template id stays exact."""
+    kiro_agent = _source_of_view(execution.template_id)
+    if execution.selection_kind == "member":
+        return _member_record_agents(member_cfg, kiro_agent)
+    return kiro_agent, None
+
+
+def chat_record_agent(config: Any, execution: ExecutionContext) -> str:
+    """The ``kiro_agent`` :func:`resolve_session_agent_bindings` reads off *execution*."""
+    member_cfg = _record_member_row(config, execution)[1]
+    return _record_agents(adopt_removed_synced_crewmate(execution, config), member_cfg)[0]
+
+
 def resolve_session_agent_bindings(
     resolver,
     config,
@@ -192,14 +217,7 @@ def resolve_session_agent_bindings(
     # The member's CURRENT row from config, when its record names one.
     member_cfg: Any = None
     if execution is not None:
-        # Member display labels may change; the durable ID and store do not.
-        if execution.member_id is not None and execution.selection_kind == "member":
-            try:
-                selected, member_cfg = member_config_for_id(config, execution.member_id)
-            except UnknownMemoryStore:
-                selected = execution.selection_name or execution.member_id
-        else:
-            selected = execution.selection_name or execution.template_id
+        selected, member_cfg = _record_member_row(config, execution)
     selected = _source_of_view(selected)
     if execution is not None:
         # The decoder already re-reads a record bound to a pruned synced
@@ -224,12 +242,9 @@ def resolve_session_agent_bindings(
         raise UnknownMemoryStore("Conversation agent selection is unavailable") from exc
     if execution is not None:
         bindings.memory_store_name = execution.store.store_id
-        # Both recorded kinds can need a skill-view repair. A template id is
-        # already the provider selection and must stay exact.
-        kiro_agent = _source_of_view(execution.template_id)
-        if execution.selection_kind == "member":
-            kiro_agent, bindings.new_chat_agent = _member_record_agents(member_cfg, kiro_agent)
-        bindings.kiro_agent = kiro_agent
+        bindings.kiro_agent, new_chat = _record_agents(execution, member_cfg)
+        if new_chat is not None:
+            bindings.new_chat_agent = new_chat
         bindings.execution_context = execution
     bindings.selection_revision = _revision(execution)
     return bindings

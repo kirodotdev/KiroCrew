@@ -742,6 +742,10 @@ export interface SubagentActivity {
    *  composition of ITS window, not the parent's. Absent for native cards. */
   childSession?: string
   status: 'pending' | 'running' | 'tool' | 'done' | 'error' | 'stopped'
+  /** Why a pending spawn approval waits on a person, as the gateway wrote it
+   *  ahead of the prompt's `spawn_run(...)`; drawn above the card's Approve and
+   *  Reject. Absent when the prompt carries none. */
+  approvalReason?: string
   streaming: string; lastTool: string
   /** The agent's reasoning, from `subagent_thinking` frames, drawn above the
    *  card's Output. Client-only and bounded, as the chat's own thinking is: no
@@ -896,6 +900,9 @@ export interface Notification {
   /** A coordinator approval's server-issued instance: the id recurs, this
    *  names the one request the row was raised for. */
   approval_instance?: string
+  /** On a spawn approval row this tab raised: the sentence the gateway put ahead of
+   *  `spawn_run(` (`spawnHoldReason`), drawn whole beside Approve and Reject. */
+  approval_reason?: string
   /** Set only on an approval row this tab raised itself (the `approval`
    *  frame and the approvals reconcile). Client-only: the notification bus
    *  drops every underscore-prefixed meta key, so no stored note carries it. */

@@ -4,7 +4,8 @@
 (``restore_memory_mode``, before any session exists), the tool-approval policy the run
 inherits (``resolve_parent_policy``), the session it runs on, shared or dedicated
 (``acquire_session``, which holds a new session until its agent spec's MCP servers report,
-at most ``UNATTENDED_MCP_WAIT_SECS``), the cleanup identity of that session (``capture_cleanup_identity``),
+at most ``UNATTENDED_MCP_WAIT_SECS``), the cleanup identity of that session and the judgement
+of its backend's guards (``session_started``, over ``capture_cleanup_identity``),
 the child's memory, crew activity and folder steering (``prepare_child_context``), the
 records and the spawn event a restart and the panel read (``persist_spawn_records``), and
 the ``AgentSpawn`` and ``UserPromptSubmit`` hooks with their clock bookkeeping
@@ -348,12 +349,18 @@ async def _start_session(
 ) -> tuple[Any, bool, bool, bool, bool]:
     """``acquire_session``'s start, shared or dedicated, with the same arguments and result."""
     _sa = _facade()
+    # Each arm judges the backend it is about to start on before the session is
+    # asked for; ``run_turn`` judges the session that came back once more.
+    from kiro_crew import subagent_backend_guards as guards
+
     if use_session_sharing:
         from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRequestTimeout as _StartTimeout
         from kiro_crew.agent_sdk.drivers.acp_vocab import (
             AcpScopeAdmissionTimeout as _ScopeAdmissionTimeout,
         )
 
+        host = guards.planned_host_backend(self, info)
+        await guards.check_start(self, info, session_key, agent, host)
         try:
             client = await self._manager._create_shared_session(info, session_key, agent)
         except _StartTimeout as exc:
@@ -405,6 +412,8 @@ async def _start_session(
             # Admitted at the shared price; the process this launches was
             # never reserved. Top up (and re-check the floor) first.
             await self._manager._ensure_dedicated_start_priced(info)
+            planned = await guards.planned_dedicated_backend(info)
+            await guards.check_start(self, info, session_key, agent, planned)
 
             def _fallback_claim():
                 return self._manager._sessions.get_or_create(
@@ -459,6 +468,8 @@ async def _start_session(
         info._session_sharing = False
         info._shared_slot_reserved = False
         info._shared_provider = None
+        planned = await guards.planned_dedicated_backend(info)
+        await guards.check_start(self, info, session_key, agent, planned)
 
         def _claim():
             return self._manager._sessions.get_or_create(
@@ -531,6 +542,33 @@ def capture_cleanup_identity(
         )
     except Exception:
         _sa.logger.debug("Failed to capture live cleanup identity for %s", info.id, exc_info=True)
+
+
+def start_agent(info: SubagentInfo) -> str:
+    """The agent the run's session starts: the one it asks for, else its template."""
+    from kiro_crew.requested_start_agent import requested_start_agent
+
+    return requested_start_agent(info.agent, None, info.execution_context.template_id) or ""
+
+
+async def session_started(
+    self: RunEventCoordinator,
+    info: SubagentInfo,
+    session_key: str,
+    agent: str,
+    client: Any,
+    *,
+    is_cc: bool,
+) -> None:
+    """Record the acquired session's cleanup identity, then judge the session that came back.
+
+    The identity goes first, so the teardown of a start the judgement refuses
+    (``subagent_backend_guards.check_started``) closes that session.
+    """
+    from kiro_crew import subagent_backend_guards as guards
+
+    capture_cleanup_identity(self, info, session_key, client, is_cc=is_cc)
+    await guards.check_started(self, info, session_key, agent, client)
 
 
 async def prepare_child_context(

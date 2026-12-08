@@ -47,6 +47,7 @@ import { createFoldWatch, FOLD_HELLO_FRAME, type FoldWatch } from './websocket/f
 import { applySlotFoldFrame, readSlotFoldFrame, resetWorkDeltaBases, SLOT_DELTA_FRAME, type SlotFoldFrame, type SlotFoldOutcome } from './websocket/workDelta'
 import { appWatchedSlots, noteAppSlotChanged, noteAppSlotFrame, onAppWatchedSlotsChange } from '../utils/appSlotPush'
 import { catchupSlots, createChunkWatch, type ChunkWatch } from './websocket/chunkWatch'
+import { spawnApprovalParts } from '../utils/spawnApprovalText'
 import { SilenceWatchdog, type SilenceWatchdogHost } from '../utils/socketSilenceWatchdog'
 import { decodeFrame } from './websocket/frames'
 import { useStreamBuffers } from './websocket/streamBuffers'
@@ -549,7 +550,8 @@ export function useWebSocket() {
               if (rid?.startsWith('spawn:')) {
                 if (data.slot) {
                   const agentId = rid.replace('spawn:', '')
-                  dispatch(sseSubagentPending({ slot: data.slot, id: agentId, task: (data.tool as string || '').replace('spawn_run(', '').replace(/\)$/, ''), approval_id: rid }))
+                  const { task, reason } = spawnApprovalParts(data.tool as string || '')
+                  dispatch(sseSubagentPending({ slot: data.slot, id: agentId, task, ...(reason ? { reason } : {}), approval_id: rid }))
                   if (target) dispatch(setSubagentApprovalTarget({ slot: data.slot, id: agentId, approval_target: target }))
                 }
               } else if (data.source !== 'subagent') {

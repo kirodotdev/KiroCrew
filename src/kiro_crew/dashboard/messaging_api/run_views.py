@@ -304,6 +304,11 @@ async def api_spawn_status(request: web.Request) -> web.Response:
         withheld = getattr(info, "crew_tools_withheld_note", "")
         if isinstance(withheld, str) and withheld:
             data["crew_tools_withheld"] = withheld
+        # Its backend ran it without guards of its agent's own file, said here when no
+        # tab of its origin could show it (``SubagentInfo.guard_note``).
+        guard_note = getattr(info, "guard_note", "")
+        if isinstance(guard_note, str) and guard_note:
+            data["guard_note"] = guard_note
         # Read full result from disk (info.result is truncated to 3000 chars)
         result = info.result
         if info.result_path and not is_sensitive_path(info.result_path):
@@ -496,6 +501,9 @@ async def api_spawn_list(request: web.Request) -> web.Response:
             entry["stopped"] = info.user_stopped
             entry["answer_finished"] = _answer_finished(info)
             entry["outcome"] = info.outcome
+            guard_note = getattr(info, "guard_note", "")
+            if isinstance(guard_note, str) and guard_note:
+                entry["guard_note"] = guard_note
         else:
             entry["turns"] = info.turns
             entry["last_tool"] = _redact(info.last_tool)
