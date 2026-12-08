@@ -1226,7 +1226,12 @@ async def _update_unserialized(
                 loop.id,
             )
         else:
-            self._cancel_timer(loop_id)
+            # A settings change on a running loop replaces its timer and does not
+            # cancel its cycle, so a wake the loop still owes keeps its claim and
+            # text, as ``_arm_timer`` keeps them. With a cleared deadline nothing
+            # is armed below, and notify_turn_complete retries the owed wake at the
+            # turn's end. Only a pause cancels the cycle and drops them.
+            self._cancel_timer(loop_id, drop_claims=not loop.active)
             # Arm only when a schedule exists (deadline set) or this update
             # REVIVED the loop (fresh full countdown for a paused loop —
             # nothing else will arm it). An active loop with a cleared

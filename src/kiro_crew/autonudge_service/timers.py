@@ -1004,7 +1004,9 @@ def notify_user_input(self: AutoNudgeService, slot_key: str, *, human: bool = Fa
             loop.id,
         )
         return
-    self._cancel_timer(loop.id)
+    # Deferring delivery is not cancelling the cycle: an owed wake keeps its claim
+    # and text, so the user turn's end retries it at once.
+    self._cancel_timer(loop.id, drop_claims=False)
 
 
 def _cancel_timer(self: AutoNudgeService, loop_id: str, *, drop_claims: bool = True) -> None:
