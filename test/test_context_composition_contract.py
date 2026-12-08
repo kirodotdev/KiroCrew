@@ -742,9 +742,9 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "resumed": (
-        "bb3e3de0e2bbf248ffd8028c3aceff6d4b7d3b1cf17d45e24dc269a7a71b0998",
+        "252089486cef2489f8a60c7c3553b1f20badb2614a29670d53fef6992016b401",
         [
-            ("recovery", 514),
+            ("recovery", 614),
             ("agent_identity", 25),
             ("surface", 30),
             ("memory", 355),
