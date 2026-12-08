@@ -301,6 +301,7 @@ from kiro_crew.subagent_parts.delivery import (  # noqa: F401
     _injection_notice_outcome,
     completion_notes,
     delivery_is_parked,
+    read_worktree_note,
 )
 from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
     _CGROUP_FLAGS_READ_CAP,
