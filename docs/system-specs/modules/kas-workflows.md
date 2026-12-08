@@ -656,9 +656,11 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   resume pre-warm's 600 s limit and the pre-warm eviction (`remove_if_unclaimed`)
   as from the idle clock, and the run-end observe turn reads it ("Observe",
   above). A started run writes the chat one assistant row
-  ("Started workflow **<name>** (run `<id>`). Its steps run in Kiro Agent; step
-  approvals appear in the run view. Kiro Agent posts a summary here when the run
-  ends."), records `workflow.kas.start allowed` and answers 200
+  ("Started workflow **<name>** (run `<id>`). When a step needs your approval, the
+  request appears in this chat. Kiro Agent posts a summary here when the run
+  ends."; a step's held permission request is drawn in that chat above its
+  composer by the workflow panel's composer approvals, and listed in the
+  notification bell), records `workflow.kas.start allowed` and answers 200
   `{slot, workflowId, run}`, `run` being the router's row for the run. No turn is
   queued and nothing is kept. The observe starter loads the window too: for a chat
   restored at gateway start the observe turn is queued once the window is loaded, after the

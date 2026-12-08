@@ -997,9 +997,8 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
     name = _redact_obj(str(row.get("name") or launch.source))
     slot.append(
         "assistant",
-        f"Started workflow **{name}** (run `{workflow_id}`). Its steps run in Kiro Agent; "
-        "step approvals appear in the run view. Kiro Agent posts a summary here when the "
-        "run ends.",
+        f"Started workflow **{name}** (run `{workflow_id}`). When a step needs your approval, "
+        "the request appears in this chat. Kiro Agent posts a summary here when the run ends.",
         "msg msg-a",
     )
     state.push_slots_update()

@@ -695,8 +695,8 @@ async def test_the_started_row_is_the_chats_last_row_after_a_launch(kas, tmp_pat
     # Then: the chat's last row is the Started row naming the run
     assert chat.rows[-1] == (
         "assistant",
-        "Started workflow **count-notes** (run `w7`). Its steps run in Kiro Agent; step "
-        "approvals appear in the run view. Kiro Agent posts a summary here when the run ends.",
+        "Started workflow **count-notes** (run `w7`). When a step needs your approval, the "
+        "request appears in this chat. Kiro Agent posts a summary here when the run ends.",
         "msg msg-a",
     )
 
