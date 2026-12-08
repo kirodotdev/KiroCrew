@@ -620,10 +620,15 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   it) it first runs what a chat turn runs on its live session before its claim. On
   an idle chat that is the turn's own function, `_settle_live_session`, on the
   bindings resolved as the chat's session start resolves them
-  (`_resolve_slot_bindings`); while a turn holds the chat it is only the Kiro
-  account check (`_retire_sessions_on_identity_change`), since that turn took the
-  other steps at its start. "On the live session before the claim" (below) has a row
-  per step. A teardown still owed
+  (`_resolve_slot_bindings`). While a turn holds or has reserved the chat
+  (`slot.running`) that turn may not have reached those steps yet, or took them
+  before a hook or a default model changed, and the route acts on no session a turn
+  holds: it runs the Kiro account check (`_retire_sessions_on_identity_change`) and
+  then asks the same module, changing nothing, whether that turn's settle or the
+  next one would reset the session (`_live_session_stale`). A session it would
+  reset gets the no-session refusal, since a run on it would make calls a new hook
+  never sees and stop at that reset. "On the live session before the claim"
+  (below) has a row per step. A teardown still owed
   counts as no session, since it would stop a run started on that session
   (`_owed_teardown_stops_launch`): a retirement, a conversation discard, a model
   pick not yet landed, or a reset
@@ -786,20 +791,24 @@ whose bindings a turn refuses before it touches the session (an app slot that na
 Bot or whose agent stays unresolved, an unresolved Bot, a refused memory assignment)
 gets the no-session refusal, live session or not. A session the function resets is
 then claimed by the route as a chat with no session is (`_claim_chat_session`), and
-that claim starts or resumes a process whose agent batch is projected fresh.
+that claim starts or resumes a process whose agent batch is projected fresh. In the
+table, a turn holds the chat from the moment a send reserves it (`slot.running`),
+before that turn has taken any of the steps; the route then calls
+`_live_session_stale` from the same module instead, which reads rows 1, 3, 4 and 10
+and changes nothing.
 
 | # | What a turn does, in order | What the launch route does |
 |---|---|---|
-| 1 | Reads, for a chat that pins no model, the default it inherits (`_inherited_default_model`) | The same function on an idle chat |
+| 1 | Reads, for a chat that pins no model, the default it inherits (`_inherited_default_model`) | The same function on an idle chat. While a turn holds the chat, read by `_live_session_stale` for row 3 |
 | 2 | Commits a pending session-control model pick and saves it (`apply_pending_model_pick`, `save_slot_off_loop`), arming the session reset when the model changed | The same function on an idle chat. While a turn holds the chat, a pending pick is an owed teardown (`_owed_teardown_stops_session`) |
-| 3 | Arms the reset for a session started on another model than the one the chat inherits (the allocation stamp against the inherited model) | The same function on an idle chat |
-| 4 | Arms the reset for a session on another harness or another agent than the chat names (`_live_session_off_slot_backend`, `_live_session_off_slot_agent`) | The same function on an idle chat |
+| 3 | Arms the reset for a session started on another model than the one the chat inherits (the allocation stamp against the inherited model) | The same function on an idle chat. While a turn holds the chat, the same check (`_live_session_off_chat`) read by `_live_session_stale`, which changes nothing; a session it finds is the no-session refusal |
+| 4 | Arms the reset for a session on another harness or another agent than the chat names (`_live_session_off_slot_backend`, `_live_session_off_slot_agent`) | As row 3 |
 | 5 | Lands a model pick deferred from a running turn, live or by arming the reset (`apply_deferred_model_switch`) | The same function on an idle chat. While a turn holds the chat, the deferred pick lands at that turn's end, so it is an owed teardown and the launch gets the no-session refusal |
 | 6 | Consumes the owed reset (`_consume_pending_reset`) | The same function on an idle chat. While a turn holds the chat it is not consumed, and an owed one is the refusal of `_owed_teardown_stops_launch` |
 | 7 | Runs the Kiro account check (`_retire_sessions_on_identity_change`) | The same function on an idle chat, and the check by itself while a turn holds the chat |
 | 8 | Checks that the chat's bindings did not change during the awaits (`_require_current_binding`, passed as `require_binding`) | Its own check, passed the same way, on the tuple the turn's check compares (`_chat_binding`), read before the resolution; a change is the no-session refusal. A model pick row 2 or row 5 lands is not a change |
-| 9 | Trims a goal conductor's or dispatched worker's chat over its mark (`_cap_conductor_context`) | The same function on an idle chat, as for a message that is not a slash command |
-| 10 | Resets a session whose agent batch auto-approves what a PreToolUse hook now covers (`invalidate_stale_kas_session`); a busy one is left for the claim's re-check (`reproject_claimed_session`) | The same function on an idle chat. A stale session another turn holds is the no-session refusal, since the route takes no claim on a live session |
+| 9 | Trims a goal conductor's or dispatched worker's chat over its mark (`_cap_conductor_context`) | The same function on an idle chat, as for a message that is not a slash command. Not read while a turn holds the chat: a turn running on the session keeps it untrimmed (the trim's discard refuses a busy session), and a turn only reserved can still trim it at its own settle, which stops a run started before |
+| 10 | Resets a session whose agent batch auto-approves what a PreToolUse hook now covers (`invalidate_stale_kas_session`); a busy one is left for the claim's re-check (`reproject_claimed_session`) | The same function on an idle chat; there a stale session another turn holds (another chat on the same session, a channel turn) is the no-session refusal, since the route takes no claim on a live session. While a turn of this chat holds it, the same check (`hook_projection_stale`) read by `_live_session_stale`; a stale session is the no-session refusal |
 
 #### Before the claim
 

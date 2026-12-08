@@ -8,7 +8,8 @@ previous Kiro account is retired, a goal conductor's chat over its mark is trimm
 whose agent batch auto-approves what a PreToolUse hook now covers is reset. The turn
 (``_turn_admit``) runs it under the chat's switch lock, before its claim, and so does
 the Kiro Workflows launch route on an idle chat, so a run starts on the session the
-chat's next turn keeps.
+chat's next turn keeps. While a turn holds or has reserved the chat, that route asks
+:func:`_live_session_stale` instead, which reads the same checks and changes nothing.
 """
 
 from __future__ import annotations
@@ -79,15 +80,14 @@ async def _settle_live_session(
     # layer's own resolver (see _inherited_default_model) only to tell
     # whether the live session still runs it; the turn's allocation is asked
     # for no model and resolves the ladder itself.
-    default_model = ""
-    if not slot.model and not agent_model:
-        default_model = await _inherited_default_model(
-            state.sessions,
-            slot,
-            session_key,
-            agent=kiro_agent or slot.agent or None,
-            crew_agent=crew_alias,
-        )
+    default_model = await _chat_default_model(
+        state,
+        slot,
+        session_key,
+        kiro_agent=kiro_agent,
+        crew_alias=crew_alias,
+        agent_model=agent_model,
+    )
     # Commit a pending session_set_model pick before get_or_create reads
     # slot.model. The pick's authorization is re-checked in the same
     # synchronous step as the write; when the model changed, queue a reset
@@ -128,31 +128,13 @@ async def _settle_live_session(
     # stamp is unknown, not stale, and is left alone. An engine fallback moves
     # the live session without moving its stamp, so it triggers nothing here:
     # the session stays on the engine's model until its next fresh start.
-    _inherited = default_model or ("" if slot.model else agent_model)
-    if _inherited:
-        _live_key = effective_session_key(slot)
-        _stamped = state.sessions.allocation_requested_model(_live_key)
-        if (
-            isinstance(_stamped, str)
-            and _stamped
-            and _stamped != _inherited
-            and state.sessions.get_provider(_live_key) is not None
-        ):
-            logger.info(
-                "Slot %s inherits %s but its live session started on %s; "
-                "resetting it onto the new model",
-                slot.key,
-                _inherited,
-                _stamped,
-            )
-            arm_model_switch_reset(state, slot)
     # A slot created on a harness whose live session runs another one takes the
     # same reset, and the claim after this starts it on its pick. So does a slot
     # whose live session runs another agent than the turn resolved, so the chat
     # runs on the agent it is set to.
-    if _live_session_off_slot_backend(state, slot):
-        arm_model_switch_reset(state, slot)
-    if _live_session_off_slot_agent(state, slot, kiro_agent or slot.agent):
+    if _live_session_off_chat(
+        state, slot, default_model=default_model, agent_model=agent_model, kiro_agent=kiro_agent
+    ):
         arm_model_switch_reset(state, slot)
     # A model pick the picker took while a turn ran on this session, not yet
     # landed: normally the end of that turn lands it (``_end_turn_tail``), and
@@ -190,3 +172,102 @@ async def _settle_live_session(
         state.sessions, session_key, kiro_agent or slot.agent or ""
     )
     return _LiveSessionSettle(default_model, projection)
+
+
+async def _live_session_stale(
+    state: DashboardState,
+    slot: _ChatSlot,
+    session_key: str,
+    *,
+    kiro_agent: str | None,
+    crew_alias: str,
+    agent_model: str,
+) -> bool:
+    """Whether :func:`_settle_live_session` would reset *slot*'s live session now; nothing changes.
+
+    The settle's resets that no owed flag records: a session on another model than the
+    chat inherits, on another harness or agent (:func:`_live_session_off_chat`), and a
+    session whose agent batch auto-approves what a PreToolUse hook now covers (the check
+    ``invalidate_stale_kas_session`` acts on). For a caller that may not reset a session
+    a turn holds or has reserved; the arguments are the settle's.
+    """
+    from kiro_crew.agent_sdk.spec_hooks import hook_projection_stale
+
+    default_model = await _chat_default_model(
+        state,
+        slot,
+        session_key,
+        kiro_agent=kiro_agent,
+        crew_alias=crew_alias,
+        agent_model=agent_model,
+    )
+    if _live_session_off_chat(
+        state, slot, default_model=default_model, agent_model=agent_model, kiro_agent=kiro_agent
+    ):
+        return True
+    provider = state.sessions.get_provider(session_key)
+    if provider is None:
+        return False
+    return await hook_projection_stale(provider, kiro_agent or slot.agent or "")
+
+
+async def _chat_default_model(
+    state: DashboardState,
+    slot: _ChatSlot,
+    session_key: str,
+    *,
+    kiro_agent: str | None,
+    crew_alias: str,
+    agent_model: str,
+) -> str:
+    """The default *slot* inherits now, or ``""`` when it or its agent (*agent_model*) pins one."""
+    if slot.model or agent_model:
+        return ""
+    return await _inherited_default_model(
+        state.sessions,
+        slot,
+        session_key,
+        agent=kiro_agent or slot.agent or None,
+        crew_agent=crew_alias,
+    )
+
+
+def _live_session_off_chat(
+    state: DashboardState,
+    slot: _ChatSlot,
+    *,
+    default_model: str,
+    agent_model: str,
+    kiro_agent: str | None,
+) -> bool:
+    """Whether *slot*'s live session runs on another model, harness or agent than the chat names.
+
+    The model is the one the chat inherits (*default_model*, else *agent_model* when the
+    chat pins none) against the one the session's allocation stamp says it started on;
+    an empty stamp is unknown, not a difference. Each check that finds a difference
+    logs it.
+    """
+    off = False
+    inherited = default_model or ("" if slot.model else agent_model)
+    if inherited:
+        live_key = effective_session_key(slot)
+        stamped = state.sessions.allocation_requested_model(live_key)
+        if (
+            isinstance(stamped, str)
+            and stamped
+            and stamped != inherited
+            and state.sessions.get_provider(live_key) is not None
+        ):
+            logger.info(
+                "Slot %s inherits %s but its live session started on %s; "
+                "resetting it onto the new model",
+                slot.key,
+                inherited,
+                stamped,
+            )
+            off = True
+    if _live_session_off_slot_backend(state, slot):
+        off = True
+    if _live_session_off_slot_agent(state, slot, kiro_agent or slot.agent):
+        off = True
+    return off

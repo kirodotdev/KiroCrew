@@ -367,3 +367,81 @@ async def test_a_launch_whose_chat_moves_to_another_agent_while_it_settles_is_re
     # Then: the no-session refusal, and no session got the run
     assert (status, body.get("error")) == (409, NO_SESSION), body
     assert [m for rt in agent.runtimes for m, _p in rt.calls] == [] and chat.rows == []
+
+
+@pytest.mark.parametrize("holds", [True, False], ids=["turn-holds-the-session", "turn-reserved"])
+async def test_a_launch_during_a_turn_on_a_session_a_new_hook_made_stale_is_refused_unsent(
+    tmp_path, monkeypatch, hooks, holds
+):
+    # Given: a chat on agent a1 whose live session auto-approves web_fetch, a turn
+    # that holds that session or has only been reserved, and then a PreToolUse hook
+    # on web_fetch added on the Hooks page
+    agent = _Agent(frozenset({"web_fetch"}))
+    sessions = _sessions(agent)
+    _resolved_as(monkeypatch, "a1")
+    chat = _Chat(str(tmp_path), agent="a1", running=True)
+    try:
+        await asyncio.wait_for(sessions.get_or_create(KEY, agent="a1"), FALLBACK_TIMEOUT_SECS)
+        if not holds:
+            sessions.release(KEY)
+        hooks("web_fetch")
+
+        # When: a run is launched in it
+        status, body = await _launch(chat, sessions)
+    finally:
+        if holds:
+            sessions.release(KEY)
+        await sessions.close_all()
+
+    # Then: the no-session refusal, and no session got the run
+    assert (status, body.get("error")) == (409, NO_SESSION), body
+    assert [m for rt in agent.runtimes for m, _p in rt.calls] == [] and chat.rows == []
+
+
+async def test_a_launch_during_a_turn_on_a_session_started_on_an_old_default_model_is_refused(
+    tmp_path, monkeypatch, hooks
+):
+    # Given: a chat on agent a1 that pins no model, whose turn holds its live session
+    # started on m-old, and then a1's model changed to m-new
+    agent = _Agent(frozenset())
+    sessions = _sessions(agent)
+    _resolved_as(monkeypatch, "a1", model="m-new")
+    chat = _Chat(str(tmp_path), agent="a1", running=True)
+    try:
+        await asyncio.wait_for(
+            sessions.get_or_create(KEY, agent="a1", model="m-old"), FALLBACK_TIMEOUT_SECS
+        )
+
+        # When: a run is launched in it
+        status, body = await _launch(chat, sessions)
+    finally:
+        sessions.release(KEY)
+        await sessions.close_all()
+
+    # Then: the no-session refusal, and the session the next turn resets got no run
+    assert (status, body.get("error")) == (409, NO_SESSION), body
+    assert [m for rt in agent.runtimes for m, _p in rt.calls] == [] and chat.rows == []
+
+
+async def test_a_launch_on_an_idle_chat_whose_stale_session_another_turn_holds_is_refused(
+    tmp_path, monkeypatch, hooks
+):
+    # Given: an idle chat on agent a1 whose live session auto-approves web_fetch and
+    # is held by another turn, and then a PreToolUse hook on web_fetch added
+    agent = _Agent(frozenset({"web_fetch"}))
+    sessions = _sessions(agent)
+    _resolved_as(monkeypatch, "a1")
+    chat = _Chat(str(tmp_path), agent="a1")
+    try:
+        await asyncio.wait_for(sessions.get_or_create(KEY, agent="a1"), FALLBACK_TIMEOUT_SECS)
+        hooks("web_fetch")
+
+        # When: a run is launched in it
+        status, body = await _launch(chat, sessions)
+    finally:
+        sessions.release(KEY)
+        await sessions.close_all()
+
+    # Then: the no-session refusal, the session left to the turn that holds it
+    assert (status, body.get("error")) == (409, NO_SESSION), body
+    assert [m for rt in agent.runtimes for m, _p in rt.calls] == [] and len(agent.runtimes) == 1

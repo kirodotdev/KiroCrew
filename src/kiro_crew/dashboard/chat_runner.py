@@ -198,6 +198,7 @@ from kiro_crew.dashboard.chat_turn.kas_step_mode import (  # noqa: F401
     _kas_step_mode_reader,
     _kas_turn_channel_reader,
 )
+from kiro_crew.dashboard.chat_turn.live_session_settle import _live_session_stale  # noqa: F401
 from kiro_crew.dashboard.chat_turn.live_session_settle import _settle_live_session  # noqa: F401
 from kiro_crew.dashboard.chat_turn.mcp_session import (  # noqa: F401
     _on_mcp_oauth_request,

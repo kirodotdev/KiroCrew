@@ -915,6 +915,30 @@ async def _settle_idle_chat(state: Any, slot: Any, key: str) -> bool:
     return settled.projection != PROJECTION_BUSY
 
 
+async def _busy_chat_session_stale(state: Any, slot: Any, key: str) -> bool:
+    """Whether busy *slot*'s live session is one its next settle resets; True to refuse.
+
+    A turn that holds or has reserved the chat may not have settled its session yet,
+    or settled it before a hook or a default model changed, and the route acts on no
+    session a turn holds. So it asks, changing nothing, what that settle would reset
+    (``_live_session_stale``) on the bindings resolved as on an idle chat; bindings a
+    turn refuses count too.
+    """
+    from kiro_crew.dashboard.chat_runner import _live_session_stale, _resolve_slot_bindings
+
+    resolved = await _resolve_slot_bindings(slot, key)
+    if resolved is None:
+        return True
+    return await _live_session_stale(
+        state,
+        slot,
+        key,
+        kiro_agent=resolved.kiro_agent,
+        crew_alias=resolved.crew_alias,
+        agent_model=resolved.agent_model,
+    )
+
+
 async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> Any:
     """*slot*'s live session provider, or the session the route brings up the way a turn does.
 
@@ -922,10 +946,11 @@ async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> An
     agent or model switch lands between the bindings read and the claim. First
     what a chat turn runs before its claim, so the run starts on the session the
     chat's next turn keeps: on an idle chat, every step a turn takes on its live
-    session (:func:`_settle_idle_chat`); while a turn holds the chat, only the Kiro
-    account check, since that turn took the others at its start. A teardown still
-    owed that would stop the session is a refusal (:func:`_owed_teardown_stops_launch`),
-    a model pick that turn's end lands included.
+    session (:func:`_settle_idle_chat`); while a turn holds or has reserved the chat,
+    the Kiro account check, and a refusal where that turn's settle or the next one
+    would reset the session (:func:`_busy_chat_session_stale`). A teardown still owed
+    that would stop the session is a refusal (:func:`_owed_teardown_stops_launch`), a
+    model pick that turn's end lands included.
 
     A chat whose turn runs, or whose process is up while it is idle, has a live
     session, read without a claim as the KAS local commands read it; a background
@@ -945,6 +970,8 @@ async def _live_chat_provider(request: web.Request, state: Any, slot: Any) -> An
     async with slot_switch_session_lock(key):
         if slot.running:
             await _retire_sessions_on_identity_change(state)
+            if await _busy_chat_session_stale(state, slot, key):
+                return None
         elif not await _settle_idle_chat(state, slot, key):
             return None
         if _owed_teardown_stops_launch(state, slot, key):
