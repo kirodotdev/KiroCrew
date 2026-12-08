@@ -211,7 +211,7 @@ async def test_a_launch_on_a_session_started_on_a_model_the_chat_no_longer_inher
     finally:
         await sessions.close_all()
 
-    # Then: the reset the chat's next turn would arm landed first, and the run started
+    # Then: the reset the chat's next turn would set landed first, and the run started
     # on the session started after it
     assert status == 200, body
     assert consumed == [KEY]
