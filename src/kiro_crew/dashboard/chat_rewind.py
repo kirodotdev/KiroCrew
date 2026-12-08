@@ -788,9 +788,29 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                 # Remove only the entries captured in the pre-await snapshot:
                 # an entry queued while the boundaries were pending belongs to
                 # the NEW timeline and must survive for the teardown drain.
+                removed_entries = [
+                    entry for entry in slot._queue if entry["id"] in discarded_queue_ids
+                ]
                 slot._queue[:] = [
                     entry for entry in slot._queue if entry["id"] not in discarded_queue_ids
                 ]
+                # A cross-session send among them has a sender holding a "queued,
+                # will run later" receipt; tell it the edit discarded the message,
+                # as a card's Cancel and a hard stop do. Only entries this commit
+                # took off the queue: one cancelled meanwhile was reported then.
+                from kiro_crew.dashboard.session_control import (
+                    SEND_DISCARD_QUEUE_CANCEL,
+                    notify_send_origin_discarded,
+                )
+
+                for entry in removed_entries:
+                    notify_send_origin_discarded(
+                        state,
+                        entry_meta=entry.get("meta"),
+                        target_slot=slot,
+                        text=entry.get("content"),
+                        cause=SEND_DISCARD_QUEUE_CANCEL,
+                    )
                 from kiro_crew.dashboard import stop_report_hold
 
                 stop_report_hold.drop(state, slot, discarded_queue_ids)

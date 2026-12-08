@@ -391,7 +391,10 @@ authorization. The recipient is resolved by the same check as the drop notice
 self-send, a closed sender, and a reused key held by a different tab. The hard
 stop reports exactly the entries it takes off the queue, before the settle can
 suspend; a send that lands during the settle stays queued and is not reported,
-because it will still run. The same hard stop drops the turn's pending steers.
+because it will still run. An Edit of an earlier message (the rewind's commit in
+`chat_rewind.py`) discards the queue with the suffix it cuts and reports each
+stamped entry it removes with `SEND_DISCARD_QUEUE_CANCEL`, the card's cause.
+The hard stop also drops the turn's pending steers.
 While `agent.peer_steer_loss_recovery` is on, the sender of a pending peer steer
 that answered `steered` or requeued gets `SEND_DISCARD_HARD_STOP_STEER`: the
 notice says the steer may not have run, since the turn may already have read it,
