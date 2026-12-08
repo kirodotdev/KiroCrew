@@ -226,6 +226,16 @@ def test_a_refusal_main_makes_through_the_long_read_is_kept(cmd: str) -> None:
 # verb word or the reference sits. Pinned refused so a change that flips one is visible.
 _KNOWN_OVER_REFUSALS = [
     # raised by the GPT lane on a later head
+    f'MSG="$(date +%F) pkill {_V}"; printf {_Q}%s\\n{_Q} "$MSG"',
+    # raised by CI's security scope candidates on a later head
+    f'BODY=$(printf "%s\\n" "Doesn{_Q}t restart the gateway." "Tested against {_N} 0.9."); gh pr create --repo kirodotdev/KiroCrew --title "fix: {_V} refresh" --body "$BODY"',
+    f'AUTHOR=$(git log -1 --format="%an{_Q}s change"); echo "$AUTHOR"; cd ~/src/KiroCrew && git grep -n {_V} -- src',
+    f'N=$(grep -c "doesn{_Q}t" pytest.log); echo "$N failures"; cd ~/src/KiroCrew && uv run pytest -q -k "{_V} and not slow"',
+    f'PORT=$(jq -r .port ~/.config/app.json | tr -d {_Q}"{_Q}); curl -s "http://127.0.0.1:$PORT/health"; {_N} status; grep -c {_V} gateway.log',
+    f'VER="$(grep -m1 {_Q}^version{_Q} pyproject.toml | cut -d{_Q}"{_Q} -f2)"\necho "{_N} $VER"\ngrep -n {_V} CHANGELOG.md',
+    f'NOTES=$(git log --format="- %s (%an{_Q}s)" v1.2.0..HEAD); gh release create v1.3.0 --repo kirodotdev/KiroCrew --title "{_V} rotation" --notes "$NOTES"',
+    f'C=$(grep -c "won{_Q}t" ~/.{_N}/logs/gateway.log)\nif [ "$C" -gt 0 ]; then {_N} doctor; fi\ngrep -n {_V} ~/.{_N}/logs/gateway.log | tail',
+    # raised by the GPT lane on a later head
     f'X=$(printf "can{_Q}t"); echo "$X"; echo {_N} {_V}',
     # raised by CI's security scope candidates and lanes on a later head
     f'VERSION=$(grep -m1 {_Q}^version{_Q} pyproject.toml | cut -d{_Q}"{_Q} -f2); gh release create "v$VERSION" --repo kirodotdev/KiroCrew --notes "{_V} refresh fix"',
