@@ -736,11 +736,10 @@ async def _delete(request: web.Request) -> web.Response:
             request_id_for(request),
         )
     try:
-        try:
-            deleted = await asyncio.to_thread(store.delete, conversation_id, OWNER, responses)
-        except OSError as exc:
-            logger.warning("Crew API conversation was not deleted: %s", type(exc).__name__)
-            return unavailable(request)
+        deleted = await asyncio.to_thread(store.delete, conversation_id, OWNER, responses)
+    except OSError as exc:
+        logger.warning("Crew API conversation was not deleted: %s", type(exc).__name__)
+        return unavailable(request)
     finally:
         store.release(conversation_id)
     await audit(
