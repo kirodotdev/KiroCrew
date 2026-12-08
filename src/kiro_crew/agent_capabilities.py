@@ -205,11 +205,14 @@ def _rows(spec: dict, catalog: dict[str, str]) -> dict[str, dict]:
     if split is None:
         raise CapabilityError("invalid_spec")
     rows["skills"], rows["resources"] = split
-    for section in ("prompt", "model"):
-        if section in spec and spec[section] is not None:
-            if not isinstance(spec[section], str):
+    from kiro_crew.agent_sdk import agent_specs
+
+    scalars = {"prompt": agent_specs.spec_prompt(spec), "model": spec.get("model")}
+    for section, value in scalars.items():
+        if value is not None:
+            if not isinstance(value, str):
                 raise CapabilityError("invalid_spec")
-            rows[section][section] = spec[section]
+            rows[section][section] = value
     return rows
 
 
@@ -257,6 +260,9 @@ def _materialize(base: dict, rows: dict[str, dict], catalog: dict[str, str]) -> 
             result[section] = copy.deepcopy(base[section])
         else:
             result.pop(section, None)
+    if "prompt" not in preserved:
+        # An edited or removed prompt is written as ``prompt`` alone, never the alias.
+        result.pop("systemPrompt", None)
     return result
 
 

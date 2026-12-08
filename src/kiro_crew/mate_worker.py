@@ -738,9 +738,11 @@ def resolve_worker_spec(
     mate_dir = paths_mod.mate_agents_dir()
     try:
         mate_spec = agent_specs.load_agent_spec(mate_dir, name)
-        prompt = mate_spec.get("prompt")
-        # Resolved only when the file names a prompt: ``resolve_prompt`` answers
-        # a prompt-less spec with the KAS fallback text, which is not an addition.
+        # Read as every other spec reader reads it (``agent_specs.spec_prompt``):
+        # ``prompt``, else kiro-cli's ``systemPrompt`` alias. Resolved only when the
+        # file names one: ``resolve_prompt`` answers a prompt-less spec with the KAS
+        # fallback text, which is not an addition.
+        prompt = agent_specs.spec_prompt(mate_spec)
         if isinstance(prompt, str) and prompt.strip():
             mate_spec["prompt"] = agent_specs.resolve_prompt(
                 mate_spec, agent_id=name, agents_dir=mate_dir

@@ -789,14 +789,17 @@ def _worker_kit(spec: dict[str, Any], base: dict[str, Any] | None) -> dict[str, 
 
 
 def _names_a_prompt(template: str) -> bool:
-    """Whether *template*'s own spec names a prompt: the resolved spec answers a
-    prompt-less one with the KAS fallback text, which is not the agent's
+    """Whether *template*'s own spec names a prompt (``prompt``, else kiro-cli's
+    ``systemPrompt`` alias, ``agent_specs.spec_prompt``): the resolved spec answers
+    a prompt-less one with the KAS fallback text, which is not the agent's
     directions."""
     from kiro_crew.agent_sdk import agent_specs
     from kiro_crew.mate_config import source_agents_dir
 
     try:
-        raw = agent_specs.load_agent_spec(source_agents_dir(template), template).get("prompt")
+        raw = agent_specs.spec_prompt(
+            agent_specs.load_agent_spec(source_agents_dir(template), template)
+        )
     except agent_specs.AgentSpecUnreadable as exc:
         raise WorkerKitError("template_unreadable") from exc
     return isinstance(raw, str) and bool(raw.strip())
@@ -826,10 +829,11 @@ def slot_directions(spec: dict[str, Any], base: dict[str, Any] | None, name: str
     copies the template's whole prompt therefore holds none. ``""`` when the slot
     is empty; a prompt file that cannot be read counts as its raw text.
     """
-    raw = spec.get("prompt")
+    from kiro_crew.agent_sdk import agent_specs
+
+    raw = agent_specs.spec_prompt(spec)
     if not isinstance(raw, str) or not raw.strip():
         return ""
-    from kiro_crew.agent_sdk import agent_specs
     from kiro_crew.config import paths as paths_mod
 
     try:
