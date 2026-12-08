@@ -35,6 +35,9 @@ from kiro_crew.testing.clock import ManualClock
 
 _NINE = datetime(2026, 12, 1, 9, 0, 0, tzinfo=timezone.utc).timestamp()
 _JITTER = 1500.0
+#: Bounds each await the test itself must unblock, well under the suite's
+#: 120 s timeout, so a missed handoff fails at its own line.
+_HANDOFF_SECS = 30
 
 
 def _stored_jobs(base_dir: Path) -> list[dict[str, Any]]:
@@ -61,21 +64,21 @@ async def _waiting_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Simpl
 
     async def wait_out(_seconds: float) -> None:
         waiting.set()
-        await gate.wait()
+        await asyncio.wait_for(gate.wait(), _HANDOFF_SECS)
 
     monkeypatch.setattr(cron_module, "_sleep_out_jitter", wait_out)
     monkeypatch.setattr(svc, "_compute_jitter", lambda _job: _JITTER)
 
     await svc._on_timer()  # the 09:00 tick claims the job
     claim = svc._claims[job.id]
-    await waiting.wait()
+    await asyncio.wait_for(waiting.wait(), _HANDOFF_SECS)
     assert svc.run_waiting_until(job.id) is not None and ran == []
     clock.advance(300)  # 09:05, inside the wait
 
     async def end_wait() -> None:
         clock.advance(_JITTER - 300)
         gate.set()
-        await claim.task
+        await asyncio.wait_for(claim.task, _HANDOFF_SECS)
 
     return SimpleNamespace(
         svc=svc, job=job, ran=ran, alerts=alerts, end_wait=end_wait, base_dir=tmp_path
