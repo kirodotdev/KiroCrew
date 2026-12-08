@@ -4071,7 +4071,8 @@
       "refresh_store": "Refresh the store",
       "refreshing_store": "Refreshing the store…",
       "store_catalog_unreachable": "Could not reach the official app catalog, so the store is showing its offline list. Check that the gateway can reach the internet, then refresh again.",
-      "restart_gateway_link": "Open System settings to restart {{productName}}"
+      "restart_gateway_link": "Open System settings to restart {{productName}}",
+      "recommended": "Recommended"
     },
     "artifactDeployPage": {
       "0_00_mo": "~$0.00/mo",

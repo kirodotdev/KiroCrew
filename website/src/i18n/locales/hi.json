@@ -9123,7 +9123,8 @@
       "blanket_bot_chat_stop_failed_other": "सभी थर्ड-पार्टी apps पर भरोसा बंद है, लेकिन bots \"{{slugs}}\" के पास अभी भी उन apps के टूल हैं जिन पर अब भरोसा नहीं है। नीचे के बटन से उन्हें हटाओ या {{productName}} रिस्टार्ट करो।",
       "bot_chat_stop_retry_hint": "चैट का इतिहास बना रहेगा।",
       "bot_chat_stop_unknown_bot": "कोई bot",
-      "restart_gateway_link": "{{productName}} रिस्टार्ट करने के लिए सिस्टम सेटिंग्स खोलो"
+      "restart_gateway_link": "{{productName}} रिस्टार्ट करने के लिए सिस्टम सेटिंग्स खोलो",
+      "recommended": "सुझाए गए"
     },
     "artifactDeployPage": {
       "0_00_mo": "~$0.00/माह",
