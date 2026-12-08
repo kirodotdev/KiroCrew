@@ -13,6 +13,7 @@ import SimpleSelect from '../../components/SimpleSelect'
 import { Btn, IconButton, PanelSectionHeader } from '../../components/ui'
 import { SettingsCard, SettingsInput, SettingsSelect, SettingsToggle } from '../../components/settings'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
 import { useChannelFolderSave } from '../../hooks/useChannelFolderSave'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import { parseErrorCode } from '../../utils/errorReport'
@@ -719,9 +720,9 @@ export function WhatsAppPanel() {
       <div>
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="min-w-0">
-            <div className="text-[13px] font-semibold text-text-strong">{i18nT('pages.settings.whatsAppPanel.pair_with_whatsapp')}</div>
-            <div className="text-[11.5px] text-muted mt-0.5">
-              {i18nT('pages.settings.whatsAppPanel.scan_the_code_from_linked_devices')}
+            <div className="flex items-center gap-1.5">
+              <div className="text-[13px] font-semibold text-text-strong">{i18nT('pages.settings.whatsAppPanel.pair_with_whatsapp')}</div>
+              <InfoTip text={i18nT('pages.settings.whatsAppPanel.scan_the_code_from_linked_devices')} placement="top" />
             </div>
             {/* Beside the Pair control, in warn tone, because this is the one
                 decision on the panel that can cost the operator their personal
@@ -746,6 +747,7 @@ export function WhatsAppPanel() {
                 !codeAvailable || phase === 'starting' || phase === 'waiting' || phase === 'scanned'
               }
               data-testid="whatsapp-connect"
+              className="whitespace-nowrap"
             >
               {phase === 'starting' ? (
                 <Loader2 className="lucide-inline animate-spin" aria-hidden="true" />

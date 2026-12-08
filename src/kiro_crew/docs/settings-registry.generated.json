@@ -225,7 +225,7 @@
       "label": "Allowed user IDs (WeChat)",
       "tab": "channels",
       "route": "/settings/channels/weixin?highlight=channels.allowed-user-ids-wechat",
-      "description": "Allowed WeChat user IDs. Empty = deny all (fail closed).",
+      "description": "Empty lets nobody message it.",
       "guidable": false
     },
     {
@@ -515,7 +515,7 @@
       "label": "Hard context threshold % (Teams)",
       "tab": "channels",
       "route": "/settings/channels/teams?highlight=key%3Ateams.hard_threshold_pct",
-      "description": "Compact automatically at this percentage, even without a reply, so the context window never overflows.",
+      "hint": "Compact automatically at this percentage, even without a reply, so the context window never overflows.",
       "configKey": "teams.hard_threshold_pct",
       "guidable": true
     },
@@ -524,7 +524,7 @@
       "label": "Hard context threshold % (Webex)",
       "tab": "channels",
       "route": "/settings/channels/webex?highlight=channels.hard-context-threshold-webex",
-      "description": "Compact automatically at this point, even without a decision, so the context window never overflows.",
+      "hint": "Compact automatically at this point, even without a decision, so the context window never overflows.",
       "guidable": true
     },
     {
@@ -556,7 +556,7 @@
       "label": "Owner Slack member ID (Slack)",
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=channels.owner-slack-member-id-slack",
-      "description": "Your Slack member ID (KIROCREW_OWNER_ID): in Slack, open your profile, select ⋮, then Copy member ID. Starts with U or W.",
+      "hint": "Your Slack member ID (KIROCREW_OWNER_ID): in Slack, open your profile, select ⋮, then Copy member ID. Starts with U or W.",
       "guidable": false
     },
     {
@@ -604,7 +604,6 @@
       "label": "Show Slack conversations in the session list (Slack)",
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=key%3Aslack.show_in_session_list",
-      "description": "Lists conversations that start in Slack with your other sessions.",
       "hint": "Off by default, so conversations that start in Slack stay out of the session list; they keep working in Slack and stay in History and search. Turn this on to list them: new ones go into a “Slack” folder unless you pick a different folder below. Slack code channels and sessions you start in the dashboard are always listed.",
       "configKey": "slack.show_in_session_list",
       "guidable": true
@@ -622,7 +621,7 @@
       "label": "Slack app token (Slack)",
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=channels.slack-app-token-slack",
-      "description": "App-level token required for Socket Mode (starts with xapp-).",
+      "hint": "App-level token required for Socket Mode (starts with xapp-).",
       "guidable": false
     },
     {
@@ -630,7 +629,7 @@
       "label": "Slack bot token (Slack)",
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=channels.slack-bot-token-slack",
-      "description": "From OAuth & Permissions after installing your Slack app (starts with xoxb-).",
+      "hint": "From OAuth & Permissions after installing your Slack app (starts with xoxb-).",
       "guidable": false
     },
     {
@@ -647,7 +646,7 @@
       "label": "Slash command (Slack)",
       "tab": "channels",
       "route": "/settings/channels/slack?highlight=channels.slash-command-slack",
-      "description": "Trigger word for the Slack slash command (without the leading /).",
+      "hint": "Trigger word for the Slack slash command (without the leading /).",
       "guidable": true
     },
     {
@@ -684,7 +683,7 @@
       "label": "Soft context threshold % (Webex)",
       "tab": "channels",
       "route": "/settings/channels/webex?highlight=channels.soft-context-threshold-webex",
-      "description": "When a conversation's context passes this, suggest /compact or /new instead of compacting automatically.",
+      "hint": "When a conversation's context passes this, suggest /compact or /new instead of compacting automatically.",
       "guidable": true
     },
     {
@@ -707,7 +706,6 @@
       "label": "Tenant ID (Teams)",
       "tab": "channels",
       "route": "/settings/channels/teams?highlight=key%3Ateams.tenant_id",
-      "description": "Optional — only for single-tenant bots.",
       "configKey": "teams.tenant_id",
       "guidable": true
     },
@@ -725,7 +723,7 @@
       "label": "Webex bot token (Webex)",
       "tab": "channels",
       "route": "/settings/channels/webex?highlight=channels.webex-bot-token-webex",
-      "description": "Bot access token from developer.webex.com (My Webex Apps).",
+      "hint": "Bot access token from developer.webex.com (My Webex Apps).",
       "guidable": false
     },
     {
@@ -2171,8 +2169,7 @@
       "label": "Default shell",
       "tab": "display",
       "route": "/settings/display/terminal?highlight=key%3Adashboard.terminal.shell",
-      "description": "An absolute path or a command on PATH. Leave empty to use the system default ($SHELL).",
-      "hint": "The shell the built-in terminal launches.",
+      "hint": "The shell the built-in terminal starts: an absolute path or a command on PATH. Empty uses the system default ($SHELL).",
       "configKey": "dashboard.terminal.shell",
       "guidable": true
     },
@@ -2181,7 +2178,7 @@
       "label": "Editor",
       "tab": "display",
       "route": "/settings/display/remote-editor?highlight=key%3Adashboard.remote_editor.editor",
-      "description": "Adds a row to the ⋯ menu of a file open in the side panel that opens the file in this editor. Needs this editor with Remote-SSH on the computer you’re using. The file opens there, connected to the SSH host below.",
+      "hint": "Adds a row to a side-panel file's ⋯ menu that opens it in this editor on the SSH host below. Needs this editor with Remote-SSH on this computer.",
       "configKey": "dashboard.remote_editor.editor",
       "guidable": true
     },
@@ -2198,6 +2195,7 @@
       "label": "External terminal app",
       "tab": "display",
       "route": "/settings/display/terminal?highlight=key%3Adashboard.terminal.external_app",
+      "hint": "Adds an option to the Files tab’s ⋯ menu that opens this app in the project’s folder. Lists only supported apps installed on this computer.",
       "configKey": "dashboard.terminal.external_app",
       "guidable": true
     },
@@ -2276,8 +2274,7 @@
       "label": "Reuse the current terminal",
       "tab": "display",
       "route": "/settings/display/terminal?highlight=key%3Adashboard.terminal.reuse_current",
-      "description": "Copies the command for you to paste. It is never run for you.",
-      "hint": "Copies the command instead of running it: Run in terminal focuses the terminal tab you have selected and copies the command, so you can paste it into that shell while keeping its working directory, environment, and any active login session. With no terminal open, it still copies the command for you to paste — it is never run for you.",
+      "hint": "Run in terminal copies the command and focuses your selected terminal tab, so you paste it there with its directory and sign-ins. It is never run for you.",
       "configKey": "dashboard.terminal.reuse_current",
       "guidable": true
     },
@@ -2286,7 +2283,7 @@
       "label": "Show Channels",
       "tab": "display",
       "route": "/settings/display/dock?highlight=key%3Adashboard.channels_enabled",
-      "description": "Off takes Channels off the left rail and out of Search Everywhere. Nothing is deleted or stopped: your channels and the agents working in them are kept.",
+      "hint": "Off hides Channels from the rail and search. Channels and their agents keep running.",
       "configKey": "dashboard.channels_enabled",
       "guidable": true
     },
@@ -2303,7 +2300,7 @@
       "label": "Show Task Runner",
       "tab": "display",
       "route": "/settings/display/dock?highlight=key%3Ataskrunner.enabled",
-      "description": "Off takes Task Runner off the left rail and out of Search Everywhere and stops new task runs. Nothing is deleted: your plans, past runs and runs already going are kept.",
+      "hint": "Off hides Task Runner and stops new task runs. Plans, past runs and running ones are kept.",
       "configKey": "taskrunner.enabled",
       "guidable": true
     },
@@ -2319,7 +2316,7 @@
       "label": "SSH host",
       "tab": "display",
       "route": "/settings/display/remote-editor?highlight=key%3Adashboard.remote_editor.host",
-      "description": "The name after Host in ~/.ssh/config on the computer you’re using, like dev-box. Every computer you open this dashboard from needs that name.",
+      "hint": "The Host name from ~/.ssh/config on the computer you use, like dev-box. Each computer you use needs it.",
       "configKey": "dashboard.remote_editor.host",
       "guidable": true
     },
@@ -2561,7 +2558,7 @@
       "label": "Notify me even when Kiro Crew is closed",
       "tab": "notifications",
       "route": "/settings/notifications/alerts?highlight=notifications.notify-me-even-when-kiro-crew-is-closed",
-      "description": "Sends alerts to this device even after you close Kiro Crew. System notifications stop once you close it.",
+      "hint": "Sends alerts to this device even after you close Kiro Crew. System notifications stop once you close it.",
       "guidable": true
     },
     {
@@ -2856,7 +2853,7 @@
       "label": "Auto-generate skills from sessions",
       "tab": "skills",
       "route": "/settings/skills?highlight=key%3Askills.auto_create_from_sessions",
-      "hint": "Analyze each completed session and draft a reusable SKILL.md when the session demonstrates a recurring procedure — one a future session, working on a different target, would run again. Off by default. Drafts are staged to the pending queue on Customize → Skills for review — nothing goes live without your approval (see below).",
+      "hint": "Drafts a reusable skill when a finished session shows a procedure worth repeating. The approval setting below decides when a draft can publish.",
       "configKey": "skills.auto_create_from_sessions",
       "guidable": true
     },
@@ -2865,7 +2862,6 @@
       "label": "Extra skill paths",
       "tab": "skills",
       "route": "/settings/skills?highlight=key%3Askills.extra_paths",
-      "description": "One folder path per line.",
       "hint": "Folders to load extra skills from, one path per line. Spaces around a path and blank lines are ignored. Skills found there are read-only, and a skill in your own skills folder wins on a duplicate name. Changes apply without a restart.",
       "configKey": "skills.extra_paths",
       "guidable": true
@@ -2876,7 +2872,7 @@
       "tab": "skills",
       "route": "/settings/skills?highlight=key%3Askills.approval_required",
       "description": "Off lets new skills without scripts go live without your approval.",
-      "hint": "Keep every auto-generated candidate in the pending queue until you approve it. Turning this off lets new prose-only skills publish automatically; skills that bundle scripts, and any update to an existing skill, always require approval, unless skills.auto_refine_on_deviation is on.",
+      "hint": "On: every generated skill waits in the pending queue until you approve it. Off: new text-only skills can publish automatically. Skills with scripts, and updates to an existing skill, always wait for approval unless automatic refinement is on.",
       "configKey": "skills.approval_required",
       "guidable": false
     },
@@ -2910,7 +2906,7 @@
       "label": "AWS Profile (Transcribe)",
       "tab": "voice",
       "route": "/settings/voice?highlight=voice.aws-profile-transcribe",
-      "description": "AWS credentials profile for Transcribe (blank = default chain)",
+      "hint": "AWS credentials profile for Transcribe (blank = default chain)",
       "guidable": true
     },
     {
@@ -2984,8 +2980,7 @@
       "label": "File fingerprint (SHA-256)",
       "tab": "voice",
       "route": "/settings/voice?highlight=key%3Astt.custom_model_sha256",
-      "description": "Paste the SHA-256 shown on the file's download page. It checks the file is the one you downloaded.",
-      "hint": "A wrong value is refused and nothing else changes.",
+      "hint": "Paste the SHA-256 from the file's download page. A wrong value is refused and nothing else changes.",
       "configKey": "stt.custom_model_sha256",
       "guidable": true
     },
@@ -3069,7 +3064,7 @@
       "label": "Provider",
       "tab": "voice",
       "route": "/settings/voice?highlight=voice.provider-2",
-      "description": "The built-in engine needs no setup; Amazon Polly uses AWS credentials + network",
+      "hint": "The built-in engine needs no setup; Amazon Polly uses AWS credentials + network",
       "guidable": true
     },
     {
