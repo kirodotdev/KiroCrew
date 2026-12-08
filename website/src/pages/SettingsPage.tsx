@@ -66,7 +66,7 @@ const BrowserPanel = lazy(() =>
   import('./settings/BrowserPanel').then(m => ({ default: m.BrowserPanel })),
 )
 /**
- * Lazy: the Session Environments card (Coder, Sprites, boxd and Kiro Cloud editors)
+ * Lazy: the Session Environments card (Coder, Sprites and boxd editors)
  * mounts only behind its feature preview, so most Settings visits never need it.
  */
 const SessionEnvironmentsCard = lazy(() =>

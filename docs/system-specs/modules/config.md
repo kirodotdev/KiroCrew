@@ -4554,8 +4554,7 @@ screenshot.
 `session_environments` (`SessionEnvironmentsConfig` in `config/sections_session.py`)
 persists what the Settings UI needs to offer remote session environments, and
 nothing else: `coder_url`, `profiles`, and the optional `sprites_profiles`,
-`boxd_profiles`, `kiro_cloud_profiles`, `default_profile` and
-`stop_on_shutdown`. `config/session_environments.py` owns
+`boxd_profiles`, `default_profile` and `stop_on_shutdown`. `config/session_environments.py` owns
 every rule: its strict `validate_*` functions back the dashboard write gate (a
 400, nothing written) and its lenient `load_session_environments` backs
 `SessionEnvironmentsConfig.from_raw`, which keeps every valid part of a
@@ -4587,32 +4586,35 @@ duplicate or over-cap profile is dropped with a warning).
 - `default_profile`: a saved profile id of any provider or `""` (this machine); a whole-section
   save refuses a default the same save drops, and a `sprites_profiles` or
   `boxd_profiles` leaf write refuses to drop the profile the saved default names
-  (`unknown_profile`).
+  (`unknown_profile`). A default naming a profile of a retired key (below) that
+  no active profile list also holds loads as `""` (this machine)
+  (`names_retired_profile`); a whole-section save that submits a default naming
+  a profile of its own retired list stores `""`.
 - `stop_on_shutdown`: a boolean, default `true`.
-- `kiro_cloud_profiles` (optional): at most 20 Kiro Cloud Sessions records,
-  each exactly `{id, name, repositories}`: `id` and `name` follow the profile
-  rules above, and `repositories` is a list of at most 10 `name` or
-  `owner/name` entries (whitespace-stripped, duplicates dropped; empty opens an
-  empty workspace). The cross-provider id rule above applies to it, with the
-  same 400 `profile_id_collision`. Unlike a Sprites or boxd leaf write, a
-  `kiro_cloud_profiles` leaf write that removes the default's profile is
-  accepted and drops the default (below).
+- Retired keys (`RETIRED_SECTION_KEYS`): `kiro_cloud_profiles`, the profile
+  list of the removed Kiro Cloud Sessions provider. The loader ignores it and a
+  whole-section save accepts it and drops it from the result, so a config or an
+  older Settings tab that still holds it saves without an error. It has no leaf
+  path. The first `session_environments` write after the upgrade removes it from
+  disk under the config lock, first setting to `""` a default that names only one
+  of its profiles (`core_config_patch._drop_retired_keys`), so a later write or an
+  explicit choice of an active profile reusing that id is never mistaken for it.
 
 There is no `enabled` field (the opt-in is the per-device preview flag) and no
-credential field, so the masked GET returns the whole section; unknown keys are
-refused. An absent or non-object section loads with every key at its default,
+credential field, so the masked GET returns the whole section; unknown keys
+other than a retired one are refused. An absent or non-object section loads with every key at its default,
 and an unmodelled key inside it is preserved by `save()` and omitted from the
 GET.
 
 `PATCH /api/config/kirocrew` accepts `session_environments` and the leaf paths
-`coder_url`, `sprites_profiles`, `boxd_profiles`, `kiro_cloud_profiles`,
-`default_profile` and `stop_on_shutdown` (`profiles` only through the whole
+`coder_url`, `sprites_profiles`, `boxd_profiles`, `default_profile` and
+`stop_on_shutdown` (`profiles` only through the whole
 section), all through the `"normalized"` spec type. Whole-section saves
 require the Coder keys; an omitted `SECTION_OPTIONAL_KEYS` key keeps its saved
 value under the config lock. After every write to the section, a saved
 `default_profile` that no profile list of the merged section still holds is
-dropped under the same lock, so a `kiro_cloud_profiles` leaf write that removes
-the default's profile cannot leave it dangling. A write goes through `update_config_locked`,
+dropped under the same lock, so a default naming a removed provider's profile
+cannot stay dangling. A write goes through `update_config_locked`,
 preserves unrelated config and is hot-applied. Saving registers no provider,
 checks no connection and provisions nothing.
 

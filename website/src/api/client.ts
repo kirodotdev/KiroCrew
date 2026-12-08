@@ -1070,8 +1070,6 @@ export interface SessionEnvironmentProfile {
   workdir: string
   /** Template name, what tells two profiles apart; older gateways omit it. */
   template?: string
-  /** Kiro Cloud profiles only: the repositories its cloud sandbox opens. */
-  repositories?: string[]
 }
 
 export interface RemoteDirListing {

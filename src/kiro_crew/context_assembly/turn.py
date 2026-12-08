@@ -833,15 +833,6 @@ def project_line(
     remote = remote_workspace_for(session_key)
     if not _inclusion._group_included(context_groups, _inclusion.CONTEXT_GROUP_PROJECT):
         return ""
-    if remote is not None and not remote[1]:
-        # No directory: the agent itself runs in a Kiro cloud sandbox, which Kiro
-        # Crew never reaches, so name the sandbox and nothing on the gateway.
-        return (
-            f"[PROJECT] This session runs in a Kiro Cloud Sessions sandbox ({remote[0]}). "
-            "Its files, commands and tools all live in that sandbox. Kiro Crew's own "
-            "tools, MCP servers and the gateway machine's files are not available "
-            "there.\n\n"
-        )
     if remote is not None:
         env_name, env_workdir = remote
         return (

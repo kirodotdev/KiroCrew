@@ -261,7 +261,7 @@ names its responsibility, bound in the class under that owner's header.
 | `acp/runtime_frame_accounting.py` | what the reader drops or truncates, counted instead of logged per frame: the backend subagent roster and its overflow episodes, whether a roster child's frames reach a session (`routes_roster_children_to`) and how many frames naming a session reached none (`unrouted_child_frames`), and the unroutable-frame drop summaries |
 | `acp/runtime_reader_loop.py` | the single stdout reader: routing every frame by id and sessionId, the host's notification aliases, oversize-frame recovery, and the error an awaited request fails with |
 | `acp/frame_payload_sharing.py` | `RepeatedPayloads`: before a frame is queued for a session, the tool, prompt and resource lists of a `_kiro/mcp/status` entry and the `configOptions` of a `config_option_update` are pointed at an equal list the runtime already holds |
-| `acp/runtime_remote_workspace.py` | a remote session's workspace: built-in file and shell tools giving way to its server, the cloud sandbox (`set_cloud_sandbox`) and the cloud resume hold (`hold_cloud_resume`) |
+| `acp/runtime_remote_workspace.py` | a remote session's workspace: built-in file and shell tools giving way to its server |
 | `acp/runtime_class.py` | the class statement: the constructor, the properties, the class constants, the field declarations, the binding block and the `_MEMBER_OWNERS` set it passes to `own_methods`; `acp/runtime.py` re-exports the class, which keeps that module as its `__module__` |
 
 `acp/_dispatch.py`, the dispatch parser both transports share, is a mirror facade over
@@ -310,42 +310,18 @@ reader, interactive rule, tool-call field or cleanup gate to the owner whose row
 | `acp/liveness_tool_state.py` | the in-flight tool call: `ToolCallState`, the `InFlightToolTracker` hand-off rule and `wait_tool_verdict` |
 | `acp/liveness_cleanup.py` | tool-stall signal authority: `_ShellCleanupMixin` (the oracle's base), the exclusive-tenancy probe, the harness lineage proof `_CleanupLineage` and `stalled_shell_tree`; it reads process identities as `platform_compat.get_process_start_id`, so a test patches that one seam |
 
-## Kiro Cloud Sessions reconnect lifecycle
+## Detach-only teardown
 
-The cloud harness alone opts into detach-only teardown (`TeardownPolicy.local_only`).
-`terminate_session` still unregisters in `finally`; a handle's end deletes only when
-it is non-persistent (`delete_cloud_session=True`). A session no caller holds a
-handle for is deleted, too, because nothing records its id: a `session/new` whose
-local setup refuses before `_finish_create_session` returns, a late `session/new`
-answer no one adopts, and the entitlement probe's own session
-(`AcpRuntime._unclaimed_new_sessions`). A failed local setup after loading a
-cloud session never deletes the session it reopened. A start whose new sandbox
-cannot be recorded on the chat's choice row deletes that sandbox before the start
-fails: it holds no conversation yet and nothing else points at it. A fallback that
-replaces a session it could not reopen deletes nothing (it may still hold the
-user's work), and the choice row then names the new session. A session Kiro Crew
-no longer points at, and an ordinary chat's session after the chat is deleted, are
-listed and deleted where Kiro's docs place them: Kiro Web (app.kiro.dev) and the
-IDE's cloud-session menu (**Delete Session**). Local and ordinary KAS teardown
-keep their wire verbs and delivery unchanged.
-
-`load_session` is the unchanged request/setup body on every host. The provider's
-cloud start path, and only it, takes a resume hold around its reopen
-(`AcpRuntime.hold_cloud_resume`, which refuses on a runtime `set_cloud_sandbox` did not
-configure) and settles it with the handle once the reopen finished. The reader asks
+`TeardownPolicy.local_only` is a harness seam no served host sets: a host that
+did would have `terminate_session` unregister without sending its delete verb,
+except for a session no caller holds a handle for (a `session/new` whose local
+setup refuses before `_finish_create_session` returns, a late `session/new`
+answer no one adopts, the entitlement probe's own session:
+`AcpRuntime._unclaimed_new_sessions`). The reader asks
 `holds_replayed_permission`, and an unroutable permission's answer comes from
-`unroutable_permission`; every served host answers both as if they did not exist, so
-the runtime tests no harness identity (harness-parity H13). The cloud
-harness's hold owns the exact resumed id's registration future until ALL setup
-completes. The reader retains replayed permission requests through bounded
-answer tasks while that future is pending, leaving history frames on the drop path.
-The cloud hold resolves to the real handle only after init draining; its first-turn
-stale drain preserves those specific request ids for the normal permission parser,
-and keeps preserving them until the drain ends, so a stranded request queued behind
-a replay (whose reject hands the replay back to the queue) cannot turn the replay
-into a stranded reject.
-An unsuccessful or 60-second-expired registration uses the existing audited reject
-answer. No other session id or harness receives this exception.
+`unroutable_permission`; every served host answers both as if they did not
+exist, so the runtime tests no harness identity (harness-parity H13). Kiro Cloud
+Sessions, the one host that used them, was removed (providers.md).
 
 ## Native skill startup views
 
@@ -3124,8 +3100,8 @@ session, in the chat's MCP panel and for every other reader.
   lists as not settled. It is claimed only once the HOST has
   reported something (a status snapshot, or any server's start), never from
   what Kiro Crew records itself (a server it pruned, a mount-check finding): a
-  host that never reports its servers, such as a cloud sandbox or a harness
-  with no status frames, would otherwise have every server read as starting
+  host that never reports its servers, such as a harness with no status
+  frames, would otherwise have every server read as starting
   for ever. A status frame is the host's whole list,
   so what the host calls disabled or pending is replaced by each snapshot, never
   added to. The sources are each bounded, so they are joined whole and a name
