@@ -125,6 +125,7 @@ def _model_rejected_reason(
                 default_backend,
                 backend_override=pick,
                 crew_backend=crewmate_backend_pin(cfg, k) if pick is None else None,
+                required_pick=None,
             )
 
         try:

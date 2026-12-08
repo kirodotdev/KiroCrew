@@ -508,8 +508,10 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # construct was open (see open_construct_at_end). While `assistant_text`
     # still starts with it, the pending segment holds text a cut was held back
     # over, even if the construct has closed since, so a compaction reset must
-    # finalize it rather than clear it. Any reset of the accumulator breaks the
-    # prefix, which retires the marker without each reset site clearing it.
+    # finalize it rather than clear it. The tool-call and approval cut that
+    # saves the pending segment (_cut_segment) clears it: left set, it would
+    # make a compaction reset the text streamed after that cut, which does not
+    # start with it.
     _deferred_cut_text = ""
     turn._deferred_cut_text = _deferred_cut_text
     # Initialized HERE (not with the other turn-state flags below) because

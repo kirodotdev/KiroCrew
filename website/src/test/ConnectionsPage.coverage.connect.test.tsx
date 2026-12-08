@@ -1391,7 +1391,7 @@ describe('the authorization status feed', () => {
     await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'not-verified'))
     // ...and with the verdict indeterminate, the HEDGE is the honest copy:
     // claiming "is not authorized" here would assert a fact nobody holds.
-    expect(within(card('notion')).getByText(/cannot see the authorization/)).toBeInTheDocument()
+    expect(within(card('notion')).getByText(/can't check it/)).toBeInTheDocument()
     expect(within(card('notion')).queryByText(/is not authorized/)).toBeNull()
   })
 })

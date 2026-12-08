@@ -56,10 +56,12 @@ from kiro_crew.acp.mcp_start_wait import (
     APP_SERVER_WAIT_SECS,
     first_prompt_brief_wait,
     left_to_first_turn,
-    own_app_servers,
     owning_app_for_start,
     person_waits,
     policy_hidden_servers,
+    sent_server_names,
+    sent_server_prefixes,
+    servers_of,
 )
 from kiro_crew.acp.mcp_startable import PrunedServer
 from kiro_crew.acp.member_goal_mount import mount_member_goal_tools
@@ -1270,10 +1272,18 @@ async def _wait_managed_mcp(
                 no_report_ceiling=None if expects_report else 0.0,
             )
         # An app agent's own app servers first, whoever is waiting: its prompt is
-        # written around their tools. Bounded, never required (``own_app_servers``).
+        # written around their tools. Bounded, never required (``servers_of``).
         # The agent's own id, not its wire alias: the lookup knows the declared name.
-        owner_app = await asyncio.to_thread(owning_app_for_start, agent)
-        app_own = own_app_servers(params, wire_agent, owner_app)
+        # Only an owner named before a separator in a sent server name can be waited
+        # for, so the lookup's walk ends at the last entry so named; a start whose
+        # names have no such part skips it. The sent names are read once, so the
+        # walk's end and the wait come from the same list.
+        sent = sent_server_names(params, wire_agent)
+        stop_after = sent_server_prefixes(sent)
+        owner_app = (
+            await asyncio.to_thread(owning_app_for_start, agent, stop_after) if stop_after else ""
+        )
+        app_own = servers_of(sent, owner_app)
         if app_own:
             await wait_own_app_servers(handle, app_own, APP_SERVER_WAIT_SECS)
         # Best effort, never required: a slow or dead one must not block the start.

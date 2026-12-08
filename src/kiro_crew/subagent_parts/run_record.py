@@ -521,6 +521,10 @@ class SubagentInfo:
     # run on ``backend`` instead; ``None`` when no hop happened. Informational:
     # ``spawn_status`` and ``spawn_list`` show it, nothing decides on it.
     failover_from: str | None = None
+    # The harness guarantees an app run requires (``ctx.spawn.run(require=...)``,
+    # ``required_harness``): every cold start re-checks ``backend`` against them
+    # before the gate, and no failover hop moves the run. ``()`` = not required.
+    require: tuple[str, ...] = ()
     allowed_tools: list[str] = field(default_factory=list)
     bare: bool = False
     # Continuable conversations (spawn_run keep=True / spawn_continue):
@@ -1076,6 +1080,7 @@ def seed_run_folder(
         context_groups=_context_groups_field(info),
         delegation=info.delegation,
         backend=info.backend,
+        require=info.require,
         depth=info.depth,
         silent=info.silent,
         memory_store=info.memory_store,

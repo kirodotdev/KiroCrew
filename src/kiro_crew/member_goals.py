@@ -514,6 +514,7 @@ def _normalize(data: dict[str, Any]) -> dict[str, Any]:
             "kr": kr,
             "index": removed["index"],
             "at": float(removed["at"]),
+            "with_goal": removed.get("with_goal") is not False,  # saved before it: refuse as before
         }
     gone = data.get("removed_goal")
     if (
@@ -1220,7 +1221,8 @@ def remove_key_result(slug: str, member: str, kr_id: Any) -> dict[str, Any]:
         if index is None:
             raise GoalError("key_result_not_found", "no key result has that id")
         kr = rec["key_results"].pop(index)
-        rec["removed_key_result"] = {"kr": copy.deepcopy(kr), "index": index, "at": _now()}
+        with_goal = has_goal(rec)
+        rec["removed_key_result"] = {"kr": kr, "index": index, "at": _now(), "with_goal": with_goal}
         return {"removed": copy.deepcopy(kr), "record": copy.deepcopy(rec)}
 
     return _mutate(slug, member, fn)
@@ -1235,18 +1237,16 @@ def restore_key_result(slug: str, member: str, kr_id: Any) -> dict[str, Any]:
             raise GoalError("undo_unavailable", "that removal can no longer be undone")
         kr = removed["kr"]
         shape = (kr["text"], kr["target"])
+        # Spent either way: a refused Undo never succeeds, and a kept one refuses every click.
+        rec["removed_key_result"] = None
         if (
-            not has_goal(rec)
+            (removed["with_goal"] and not has_goal(rec))  # the last goal went since
             or any((k["text"], k["target"]) == shape for k in rec["key_results"])
             or any(k["id"] == kr["id"] for k in rec["key_results"])
         ):
-            # Refused, but the dead Undo is cleared on disk first: it can never
-            # succeed now, and a kept one would refuse every later click too.
-            rec["removed_key_result"] = None
             return {"stale": True}
         index = min(int(removed["index"]), len(rec["key_results"]))
         rec["key_results"].insert(index, copy.deepcopy(kr))
-        rec["removed_key_result"] = None
         return {"restored": copy.deepcopy(kr), "record": copy.deepcopy(rec)}
 
     result = _mutate(slug, member, fn)

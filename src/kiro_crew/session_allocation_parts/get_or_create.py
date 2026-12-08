@@ -68,6 +68,7 @@ from kiro_crew.metrics.sessions import (
     record_session_ended,
     record_session_started,
 )
+from kiro_crew.required_harness import recheck_replayed_pick, session_start_mark
 from kiro_crew.runtime_ownership import (
     acquire_session_lease,
     is_shared_chat_runtime,
@@ -1371,6 +1372,8 @@ async def _get_or_create_impl(
             from kiro_crew.crewmate_harness import refresh_session_verdict
 
             await refresh_session_verdict(key)
+        # A required run's pick is checked again on every start, a replacement's included.
+        required_pick = await recheck_replayed_pick(extra_factory_kwargs)
 
         def build_provider() -> LLMProvider:
             candidate = factory(
@@ -1605,7 +1608,9 @@ async def _get_or_create_impl(
                             getattr(owner, "spawn_identity_reader", None),
                         )
                     try:
-                        await provider.start()
+                        # Held by this provider: the KAS harness checks each projection.
+                        with session_start_mark(key, required_pick, provider):
+                            await provider.start()
                     except agent_scratch.SharedScratchJoinError:
                         if attempt or recorded_scratch is None:
                             raise
@@ -1777,6 +1782,7 @@ async def _get_or_create_impl(
                 # what keeps the id sent and the id read identical.
                 session.requested_model = model or ""
                 session.backend_override = extra_factory_kwargs.get("backend_override")
+                session.required_pick = extra_factory_kwargs.get("required_pick")
                 session.app_launch_agent = app_launch_agent
                 session.include_memory = extra_factory_kwargs.get("include_memory") is not False
                 session.extra_env = dict(caller_env) if caller_env else None

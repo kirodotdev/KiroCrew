@@ -821,7 +821,7 @@ A `memory_version: 2` record whose `owner_member_id` is empty is a member store
 written before identities existed; the loader keeps it verbatim and every
 resolver refuses it. `repair_legacy_member_stores()` runs in the `cli.main`
 prologue after `boot_platform` for every CLI subcommand except `gateway`,
-`doctor` and the `mcp-*` servers, and for the gateway in its post-readiness
+`doctor`, `security report` and the `mcp-*` servers, and for the gateway in its post-readiness
 memory preparation worker (never on the boot path), so both
 surfaces publish the missing `member_id` / `owner_member_id` pair before any
 member is resolved. It writes through `update_config_locked`, skips a config

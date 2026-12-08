@@ -3346,8 +3346,9 @@ view: a stage opened for another of its sessions closes the older one.
   with `DELETE .../goals/key-results/{kr_id}`, which keeps it, readings and
   place, as `removed_key_result` for one inline **Undo**
   (`POST .../goals/key-results/{kr_id}/restore`); any later write to the set
-  ends that Undo. An Undo that can no longer apply (no goal, or the same key
-  result back) is refused `stale_undo` and cleared on disk in the
+  ends that Undo. An Undo that can no longer apply (it was removed while a
+  goal existed and none is left, or the same key result back) is refused
+  `stale_undo` and cleared on disk in the
   same write, so the next click answers `undo_unavailable`. A key result is
   known by its text and target, so a set
   holding two with the same pair is refused (`duplicate_key_result`, and the

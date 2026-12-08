@@ -3205,7 +3205,7 @@ ends (`runtime_session_load._wait_managed_mcp`, for `session/new` and
 | Servers | A person is waiting (`person_waits`) | Nobody is waiting |
 |---|---|---|
 | Kiro Crew's own managed servers | required: the whole start budget, the start fails without them | the same |
-| An app agent's own app servers (`own_app_servers`: `<app>:<server>`, where `<app>` is the installed app that declares the agent, looked up off the loop by `owning_app_for_start` through `apps.manager.owning_app_for_agent`; on the session or in the agent's block, shared stub included) | best effort, at most `APP_SERVER_WAIT_SECS` (10 s), waited first (`session_handle_mcp.wait_own_app_servers`) and not again by the 5 s wait or the first-turn hold; it ends once each name has settled, a host-disabled or registry-dropped server included; still late, the session's report names it as still starting | the same |
+| An app agent's own app servers (`own_app_servers`, at the start `servers_of` over the sent names `sent_server_names` read once: `<app>:<server>` on the session or in the agent's block, shared stub included, where `<app>` is the installed app that declares the agent, looked up off the loop by `owning_app_for_start` through `apps.manager.owning_app_for_agent`; the start passes `stop_after=sent_server_prefixes(...)`, so the walk also ends at the last apps-folder entry named before a separator in a sent name, and a start with no such name skips the lookup) | best effort, at most `APP_SERVER_WAIT_SECS` (10 s), waited first (`session_handle_mcp.wait_own_app_servers`) and not again by the 5 s wait or the first-turn hold; it ends once each name has settled, a host-disabled or registry-dropped server included; still late, the session's report names it as still starting | the same |
 | Sent on the session by Kiro Crew (a Connection's bridge) | best effort, at most `MOUNTED_MCP_WAIT_SECS` (5 s) | the same |
 | One of the agent's own the gateway shares (a session element that runs `-m kiro_crew.mcp_gateway.stub`) | not waited for by the start; left to the first turn, like the row below | best effort, at most 5 s |
 | One of the agent's own the KAS hoist moved onto the session (`kas_agents_session_hoist.is_moved_user_element`) | not waited for by the start; left to the first turn, like the row below | best effort, at most 5 s |
@@ -4049,6 +4049,13 @@ spec the same way kiro-cli v2 does where the wire allows it:
   or an `excludedTools` entry names a built-in), the engine's bundled agents
   whose own tool list reaches further (`ENGINE_WIDE_AGENTS`:
   `general-task-execution`, `custom-agent-creator`) are denied the same way.
+  The entry can start a sub-agent by the generic tool (`mounts_subagent_tool`)
+  or only by per-agent `subagent/<name>` entries, which kiro-cli v3 lists
+  instead of it and KAS files under `subagent_<name>` (`_lists_per_agent_tool`);
+  a narrowed entry of either shape gets the deny. Without the generic tool, a
+  wide agent whose per-agent tool the file itself mounts
+  (`_mounts_per_agent_tool`) stays reachable, as a name it gives
+  `availableAgents` does.
   The notice names one of them only when the spec's `tools` name it as
   `subagent/<name>`: KAS runs a sub-agent inside
   its parent's permission rules but with its own tool list. A parent that sets `availableAgents`, or mounts
@@ -7064,7 +7071,17 @@ a spawn started now takes the relay, because where kiro-cli cannot run a restart
 keeps the engine. The engine card shows its restart line only then, and no
 restart pill. It is false before the first spawn and with nothing saved, and it
 judges the last spawn only: once a newer process has started on the saved engine
-it is false, though an older chat keeps its engine until the restart. A message for a runtime's own
+it is false, though an older chat keeps its engine until the restart. The dashboard
+polls this reply, and its route and sign-in questions each ask the shared sign-in
+resolver, which reads kiro-cli's sign-in store (`lts_sign_in._kiro_cli_entry`, audit
+id `lts_sign_in.kiro_cli_store`, a synchronous SEL row per read). So the handler
+builds the whole reply in one worker thread inside
+`lts_sign_in.one_kiro_cli_store_read`: the first resolver read that returns answers
+every question in that reply and is audited as every read is, a read that raises is
+read and audited again, and the next reply reads afresh
+(`test/test_kas_bundle_sign_in_reads.py`). The relay check's own reader
+(`kas_route.kiro_cli_signed_out`, through `identity_fingerprint`) is not part of
+that block. A message for a runtime's own
 failure names the route that runtime's harness recorded (`KasHarness.spawn_route`,
 read as `AcpRuntime.kas_spawn_route`), never this slot, which another chat's spawn
 can move first; `kirocrew doctor` prints a `route:` row computed

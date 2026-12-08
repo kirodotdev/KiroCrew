@@ -32,6 +32,7 @@ import { useComposerInlineMarkdown } from '../hooks/useComposerInlineMarkdown'
 import { useComposerArrowKeyHistory } from '../hooks/useComposerArrowKeyHistory'
 import { useComposerSendMode } from '../hooks/useComposerSendMode'
 import { useComposerSettings } from './chat-input/composerSettings'
+import { useStopTurnShortcut } from './chat-input/stopTurnShortcut'
 import { useChatSetting } from '../hooks/useChatSetting'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { usePressActivation } from '../hooks/usePressActivation'
@@ -84,6 +85,7 @@ import { PromptStashMenuItems } from './PromptStashBadge'
 import { ComposerMoreMenu } from './chat-input/ComposerMoreMenu'
 import { useComposerPromptStash, usePromptStashTrackedSends } from './chat-input/composerPromptStash'
 import { BusySendControls, CompactingIndicator, useComposerSend } from './chat-input/busySend'
+import { composerSendSlot } from './chat-input/stopControl'
 import { CollapsedComposerBar, collapseMenuRowElement, useComposerCollapse } from './chat-input/collapse'
 import { useGuideRevealScope } from '../guide/GuideRevealScope'
 import { useComposerFocus, useComposerKeyDown, useEditorInput } from './chat-input/keyboard'
@@ -215,6 +217,7 @@ function ChatInput({
   compacting = false,
   stopDeclined = false,
   onStop,
+  stopShortcut = false,
   continuable = false,
   continueIsRecovery = false,
   resumeAfterSignIn = false,
@@ -943,9 +946,10 @@ function ChatInput({
   // including a caller's own `placeholder`, which `resolvedPlaceholder` carries.
   const placeholderIsHint = !placeholder && activePlaceholder === resolvedPlaceholder
   const { handleInput } = useTextareaAutosize({ inputRef, mirrorRef, value, prefillHint, manualHeight, dragging, textareaParked, activePlaceholder, boxMounted: !showGhost && !composerCollapsed })
-  // The send slot's busy branch: a turn runs (or a stop is under way) and there
-  // is a stop or steer path. Read by the cluster below.
-  const busySendSlot = busyMode !== 'responsive' && (isRunning || stopState === 'soft_pending' || stopState === 'killing') && !!(onStop || (!terminal.active && canSteer && onSteer))
+  // The send slot's branch and its stop control, read by the cluster below and
+  // by the stop key, so the key presses only the Stop on screen.
+  const sendSlot = composerSendSlot({ busyMode, isRunning, stopState, compacting, composerHasDraft, uploadsRunning, isQueued, stopDeclinedArmed, killingEscaped, hasStop: !!onStop, canSteer: !!(canSteer && onSteer), terminalActive: terminal.active })
+  const stopKey = useStopTurnShortcut(stopShortcut, sendSlot.stop, stopWithTap)
   // Not under a typing lock: the draft is another person's until it ends.
   const optimizeOffered = promptOptimizer && !terminal.active && !typingLocked
   const optimizeBlocked = !value.trim() || optimizePending || !connected || disabled
@@ -1700,7 +1704,7 @@ function ChatInput({
             {/* The busy branch is reachable with EITHER a stop affordance or a
                 steer path: a host without onStop still needs the split
                 steer/queue button while a turn runs. */}
-            {busyMode !== 'responsive' && compacting && !isRunning && !composerHasDraft && (!stopState || stopState === 'idle') ? (
+            {sendSlot.slot === 'compacting' ? (
               // An automatic compaction holds the session. It is NOT a turn
               // (`isRunning` is false), so without this branch the composer
               // read idle and the only affordance was Send. Yields to a LIVE
@@ -1711,19 +1715,19 @@ function ChatInput({
               // the idle Send queues the message behind the compaction, so a
               // user with something to say is never left without a send.
               <CompactingIndicator />
-            ) : busySendSlot ? (<>
+            ) : sendSlot.slot === 'busy' ? (<>
               {/* Optimize is a menu row (`plusOptimizeRow`), never a button here.
                   Steer and queue wait out an in-flight optimize, like the idle
                   Send: the draft is being rewritten under them. Enter already
                   waits (the keydown checks `optimizingRef`). Stop is not gated. */}
-              <BusySendControls stopState={stopState} killingEscaped={killingEscaped} stopWithTap={stopWithTap} isQueued={isQueued && !terminal.active} composerHasDraft={(composerHasDraft || uploadsRunning) && !terminal.active} canSteer={canSteer} onSteer={onSteer} steerOnly={steerOnly} fireComposer={fireComposer} disabled={disabled || optimizing} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} onBusyModePicked={focusComposerAfterPick} sendOnEnter={sendOnEnter} jevAutoAvailable={jevAutoAvailable} onStop={onStop} terminalActive={terminal.active} stopDeclinedArmed={stopDeclinedArmed} />
-            </>) : busyMode === 'responsive' && onStop && ((isRunning && !composerHasDraft && !uploadsRunning) || stopState === 'soft_pending' || stopState === 'killing') ? (
+              <BusySendControls stop={sendSlot.stop} stopWithTap={stopWithTap} composerHasDraft={(composerHasDraft || uploadsRunning) && !terminal.active} canSteer={canSteer} onSteer={onSteer} steerOnly={steerOnly} fireComposer={fireComposer} disabled={disabled || optimizing} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} onBusyModePicked={focusComposerAfterPick} sendOnEnter={sendOnEnter} jevAutoAvailable={jevAutoAvailable} stopKey={stopKey} terminalActive={terminal.active} />
+            </>) : sendSlot.slot === 'responsive' ? (
               // Responsive (crewmate) mode keeps the Stop control: an empty
               // composer mid-turn is Stop, and a stop in progress keeps its
               // escalation states. Once the person types, the plain Send below
               // returns -- never the steer/queue split -- and the gateway
               // decides how that send reaches the running turn.
-              <BusySendControls stopState={stopState} killingEscaped={killingEscaped} stopWithTap={stopWithTap} isQueued={false} composerHasDraft={false} canSteer={false} steerOnly={false} fireComposer={fireComposer} disabled={disabled} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} sendOnEnter={sendOnEnter} jevAutoAvailable={false} onStop={onStop} terminalActive={terminal.active} stopDeclinedArmed={stopDeclinedArmed} />
+              <BusySendControls stop={sendSlot.stop} stopWithTap={stopWithTap} composerHasDraft={false} canSteer={false} steerOnly={false} fireComposer={fireComposer} disabled={disabled} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} sendOnEnter={sendOnEnter} jevAutoAvailable={false} stopKey={stopKey} terminalActive={terminal.active} />
             ) : !terminal.active && !typingLocked && (<>
               {/* 'primary' is a stable theming hook (button.primary) — see website/docs/theming-contract.md */}
               {/*

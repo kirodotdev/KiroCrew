@@ -142,12 +142,14 @@ _HOST_ROUTE_LEVELS = {
 
 #: Methods of a context seam published after the seam, with the level that publishes
 #: each, keyed ``<seam>.<method>``: ``ctx.turns.pool`` (app-kit-platform.md §32a),
-#: ``ctx.aws_cli.harden_bucket`` (§51) and ``ctx.slack.link_thread`` (§57). They count
+#: ``ctx.aws_cli.harden_bucket`` (§51), ``ctx.slack.link_thread`` (§57) and
+#: ``ctx.spawn.can_require`` (level 64). They count
 #: where the method is read off that seam of a context (``ctx.turns.pool(...)``).
 _CONTEXT_SEAM_METHODS = {
     "turns.pool": 38,
     "aws_cli.harden_bucket": 51,
     "slack.link_thread": 58,
+    "spawn.can_require": 64,
 }
 
 #: A receiver whose last name says it is the app's context (``ctx``, ``self._ctx``,

@@ -10,6 +10,7 @@ import type { ColorTheme, ModePreference } from '../../hooks/useTheme'
 import { SettingsSection, SettingsCard, SettingsSelect, SettingsStepper, SettingsButtonGroup, SettingsInput, SettingsCombobox, SettingsToggle } from '../../components/settings'
 import { SettingsSubNav, type SubNavItem } from '../../components/SettingsSubNav'
 import SimpleSelect from '../../components/SimpleSelect'
+import InfoTip from '../../components/InfoTip'
 import { Btn, Input } from '../../components/ui'
 import { useThemeEditor, ThemeEditorPanel } from '../../components/themeEditor'
 import Modal from '../../components/Modal'
@@ -728,9 +729,9 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
             <SettingsStepper label={i18nT('pages.settings.displayPanel.zoom_level')} hint={i18nT('pages.settings.displayPanel.native_window_zoom_tip', { mod: modKey })} value={zoom} suffix="%" onIncrement={zoomIn} onDecrement={zoomOut} onSet={setZoom} min={50} max={300} />
           ) : (
             <div className="flex items-center justify-between gap-4 py-1.5">
-              <div className="flex flex-col gap-0.5">
+              <div className="flex items-center gap-1.5">
                 <span className="text-[13px] font-semibold text-text">{i18nT('pages.settings.displayPanel.zoom_level')}</span>
-                <span className="text-[12px] text-muted">{i18nT('pages.settings.displayPanel.use_your_browser_s_zoom_your_browser_remembers_i')}</span>
+                <InfoTip text={i18nT('pages.settings.displayPanel.use_your_browser_s_zoom_your_browser_remembers_i')} placement="top" />
               </div>
               <span className="flex items-center gap-1 text-[12px] text-muted whitespace-nowrap">
                 <kbd className="px-1.5 py-0.5 rounded border border-border bg-bg-elevated text-text font-mono text-[11px]">{modKey}</kbd>
@@ -1140,7 +1141,6 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
               interleaving unrepresentable (same pattern as SttSettings). */}
           <SettingsInput
             label={i18nT('pages.settings.displayPanel.terminal_shell')}
-            description={i18nT('pages.settings.displayPanel.terminal_shell_desc')}
             hint={i18nT('pages.settings.displayPanel.terminal_shell_hint')}
             value={shellDraft ?? shownShell}
             onChange={setShellDraft}
@@ -1169,7 +1169,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
           <ErrorNotice message={completionError} variant="inline" />
           <SettingsToggle
             label={i18nT('pages.settings.displayPanel.terminal_reuse_current')}
-            description={i18nT('pages.settings.displayPanel.terminal_reuse_current_desc_summary')} hint={i18nT('pages.settings.displayPanel.terminal_reuse_current_desc')}
+            hint={i18nT('pages.settings.displayPanel.terminal_reuse_current_desc')}
             checked={shownReuseCurrent}
             onChange={v => reuseCurrentMut.mutate(v)}
             disabled={reuseCurrentMut.isPending || !mcQ.isSuccess}
@@ -1186,8 +1186,9 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
                 description={
                   externalAppsQ.isSuccess && externalApps.length === 0
                     ? i18nT('pages.settings.displayPanel.terminal_external_app_none_found')
-                    : i18nT('pages.settings.displayPanel.terminal_external_app_desc')
+                    : undefined
                 }
+                hint={i18nT('pages.settings.displayPanel.terminal_external_app_desc')}
                 value={pickedExternalApp}
                 options={['', ...externalApps.map(a => a.id)]}
                 optionLabels={[i18nT('pages.settings.displayPanel.terminal_external_app_none'), ...externalApps.map(a => a.label)]}
@@ -1235,7 +1236,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
         <SettingsCard>
           <SettingsSelect
             label={i18nT('pages.settings.displayPanel.remote_editor_editor')}
-            description={i18nT('pages.settings.displayPanel.remote_editor_editor_desc')}
+            hint={i18nT('pages.settings.displayPanel.remote_editor_editor_desc')}
             value={shownRemoteEditor}
             options={['', ...Object.keys(REMOTE_EDITORS)]}
             optionLabels={[i18nT('pages.settings.displayPanel.remote_editor_off'), ...Object.values(REMOTE_EDITORS)]}
@@ -1248,7 +1249,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
           <ErrorNotice message={remoteEditorError} variant="inline" />
           <SettingsInput
             label={i18nT('pages.settings.displayPanel.remote_editor_host')}
-            description={i18nT('pages.settings.displayPanel.remote_editor_host_desc')}
+            hint={i18nT('pages.settings.displayPanel.remote_editor_host_desc')}
             value={remoteHostDraft ?? shownRemoteHost}
             placeholder={i18nT('pages.settings.displayPanel.remote_editor_host_placeholder')}
             onChange={v => {

@@ -125,6 +125,7 @@ async def _slash_command_backend(state: DashboardState, session_key: str) -> str
             getattr(agent_cfg, "acp_backend", ""),
             backend_override=pick,
             crew_backend=crewmate_backend_pin(cfg, session_key) if pick is None else None,
+            required_pick=None,
         )
     except CrewmateHarnessUnavailable:
         # Only a pre-check: the turn goes on to the session start, which refuses
@@ -959,6 +960,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                     getattr(_agent_cfg, "acp_backend", ""),
                     backend_override=_pick,
                     crew_backend=crewmate_backend_pin(_cfg, session_key) if _pick is None else None,
+                    required_pick=None,
                 )
             except CrewmateHarnessUnavailable:
                 # As in _slash_command_backend: the session start reports it.

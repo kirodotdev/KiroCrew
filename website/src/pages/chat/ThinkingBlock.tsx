@@ -216,7 +216,7 @@ function ThinkingBlock({ content, disclosureKey }: { content: string; disclosure
   }
   const copyLabel = copyOutcome === 'ok' ? i18nT('pages.chat.userMessage.copied')
     : copyOutcome === 'failed' ? i18nT('pages.chat.userMessage.copy_failed')
-      : i18nT('pages.chat.userMessage.copy')
+      : i18nT('pages.chat.thinkingBlock.copy_reasoning')
 
   if (!content) return null
 

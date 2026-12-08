@@ -25,6 +25,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.consolidation_person_facts import PERSON_FACTS_RULE
 from kiro_crew.constants import MAX_SHORT_STRING
 from kiro_crew.memory_provider import chokepoints
 from kiro_crew.memory_provider.contract import NewItem, ProviderError, truncate_text
@@ -50,8 +51,9 @@ _EXTRACTION_PROMPT = (
     "corrections the user taught without asking to remember them. At most 5. "
     f"Each rule is at most {MAX_SHORT_STRING} characters: a longer one is refused "
     "whole, never shortened, so state it briefly. "
-    "{lesson_rule}{several_people}\n\n"
-    "## Conversation to Process\n{conversation}\n\nRespond with ONLY valid JSON, no "
+    "{lesson_rule}\n\n"
+    + PERSON_FACTS_RULE
+    + "{several_people}\n\n## Conversation to Process\n{conversation}\n\nRespond with ONLY valid JSON, no "
     "markdown fences."
 )
 
