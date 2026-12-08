@@ -9,6 +9,10 @@ before its claim, and each of those rows is decided in the stand-downs table
 one in the start's own functions never reaches the route, which then starts a session
 where a turn would wait, and one in the functions the route shares answers today's 409
 where a turn would set something up and go on.
+
+The pin reads the turn's source (``test_source_pin_budget.py`` budgets that read) because
+no recorded turn can stand in for it: a stand-down is a start that never happens, so no
+``TurnRecord`` shows one main adds.
 """
 
 from __future__ import annotations
