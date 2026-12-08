@@ -151,6 +151,10 @@ class OutputEvent:
     # tool_call / tool_title: the whole (redacted) command when ``title`` is its
     # raw fallback cut to one line, ``""`` when ``title`` is a derived action.
     raw_title: str = ""
+    # text_chunk: this text is only the adapter's control notices (claude's
+    # "Compacting..."), not the model's answer. Renderers show it as usual;
+    # the compaction replay guard does not count it as output.
+    control_notice: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {

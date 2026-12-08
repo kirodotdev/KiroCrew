@@ -323,7 +323,9 @@ class _TransientCompactionRetryGuard(Renderer):
       landed, exactly the guard the dashboard's transient siblings use. A
       consumed mid-turn steer counts too: the backend folded a correction the
       replayed ``user_text`` does not carry, so re-running the original prompt
-      would silently discard what the user was told was accepted;
+      would silently discard what the user was told was accepted. Text that
+      is only the adapter's control notices (``OutputEvent.control_notice``)
+      does not count: it is neither the model's output nor a side effect;
     * the provider must report ``last_compaction_transient`` as ``True`` --
       compared against ``True``, not read for truthiness, so a provider that
       never set the attribute (or exposes an auto-created stand-in for it)
@@ -410,7 +412,7 @@ class _TransientCompactionRetryGuard(Renderer):
             self._held_done = event
             self.retries_used += 1
             return
-        if event.kind in _EMITTED_KINDS:
+        if event.kind in _EMITTED_KINDS and not event.control_notice:
             self.emitted = True
         await self.inner.dispatch(event)
 
