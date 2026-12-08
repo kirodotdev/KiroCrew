@@ -1,0 +1,14 @@
+"""An unclosed ``[STEERING`` in prose must not swallow the lines after it."""
+
+from __future__ import annotations
+
+from kiro_crew.telegram.renderer_display import _strip_steering
+
+
+def test_unclosed_marker_word_keeps_later_lines() -> None:
+    text = "I saw a [STEERING marker in the log.\nSecond paragraph.\n\nThird."
+    assert _strip_steering(text) == text
+
+
+def test_streaming_partial_marker_on_the_last_line_is_still_hidden() -> None:
+    assert _strip_steering("Done so far.\n[STEERING steer-1: shorten the") == "Done so far."
