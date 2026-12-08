@@ -26,10 +26,11 @@ It is an optional adapter the gateway supplies as ``agent_fn``, not an engine la
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import logging
 import time
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 from kiro_crew.acp_backends import (
     backend_from_stored,
@@ -470,6 +471,41 @@ async def persist_step_usage_row(
         logger.debug("workflow usage row persist failed", exc_info=True)
 
 
+@contextlib.asynccontextmanager
+async def step_usage_row(
+    *,
+    slot_key: str,
+    model: str,
+    provider: Any,
+    agent: str,
+    turn_t0: float,
+) -> AsyncIterator[None]:
+    """Write the step turn's usage row (``persist_step_usage_row``) as its block exits.
+
+    Written whether the turn returns or raises an ``Exception`` (a prompt the backend
+    never finished, the pool's per-task bound), so a turn that was billed and then
+    failed still reaches the Usage page; the exception propagates unchanged. A run
+    cancel (``CancelledError``) writes none. *turn_t0* is the turn's
+    ``time.monotonic()`` start.
+    """
+
+    async def _write() -> None:
+        await persist_step_usage_row(
+            slot_key=slot_key,
+            model=model,
+            provider=provider,
+            agent=agent,
+            elapsed_ms=int((time.monotonic() - turn_t0) * 1000),
+        )
+
+    try:
+        yield
+    except Exception:
+        await _write()
+        raise
+    await _write()
+
+
 def step_gate_app_kwargs(app: str) -> dict[str, Any]:
     """The ``stream_and_collect`` keyword a step of an app's run is judged with.
 
@@ -582,28 +618,28 @@ def build_agent_fn(
             # stream, so a person-only directive it calls is refused out loud.
             stop = StepStopWatch()
             refusals: list[str] = []
-            text = await stream_and_collect(
-                provider,
-                prompt,
-                approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
-                max_turns=_MAX_TURNS_PER_STEP,
-                on_complete=stop.on_complete,
-                on_event=step_on_event(key, refusals, opts, provider),
-                spec_hooks=SessionSpecGate(provider, key),
-                **step_gate_app_kwargs(app),
-            )
-            text = step_text(refusals, text, opts)
             # ── Per-turn usage row: attribute workflow spend. ──
-            # One shared writer for both executors (see persist_step_usage_row).
+            # One shared writer for both executors (see step_usage_row).
             # Written before the stop check: a turn cut off from outside still
             # spent what it spent.
-            await persist_step_usage_row(
+            async with step_usage_row(
                 slot_key=key,
                 model=opts.get("model") or default_model or "",
                 provider=provider,
                 agent=opts.get("agent") or default_agent or "",
-                elapsed_ms=int((time.monotonic() - _turn_t0) * 1000),
-            )
+                turn_t0=_turn_t0,
+            ):
+                text = await stream_and_collect(
+                    provider,
+                    prompt,
+                    approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
+                    max_turns=_MAX_TURNS_PER_STEP,
+                    on_complete=stop.on_complete,
+                    on_event=step_on_event(key, refusals, opts, provider),
+                    spec_hooks=SessionSpecGate(provider, key),
+                    **step_gate_app_kwargs(app),
+                )
+            text = step_text(refusals, text, opts)
             stop.raise_if_interrupted()
             # Apply canonical output redaction to prevent credential or
             # exfiltration-URL leakage into workflow results stored in history
