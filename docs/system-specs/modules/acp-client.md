@@ -7335,7 +7335,26 @@ only when `_proven_death_cause` matches a registration-throttle line, the
 unavailable` signature (each of the last two adds its `kirocrew doctor` hint, and
 the first wins when both appear);
 otherwise the redacted last stderr line goes to DEBUG, and the card keeps its
-separate `stderr_tail` field. The reader's empty-read EOF branch composes that
+separate `stderr_tail` field. The tail it redacts is built by
+`stderr_tail.join_redacting_wrapped`, as are `redacted_stderr_tail` and
+`AcpClient`'s `_registration_throttle_line` and `_sandbox_init_failure` detail:
+a secret the child wrapped across lines has a break inside it, which the joined
+redaction cannot see. So the original lines are read with the breaks removed, in
+bounded character windows (`_WRAP_WINDOW_CHARS`): around each break, and as every
+run of whole lines that fits one, since text glued onto either end of a secret can
+hide it. A secret the text before a break already shows whole is not wrapped
+there (the next line's first word was only glued on), and is left to the caller's
+redaction. A mask that covers part of a secret the newline-joined reading finds
+grows to that whole secret, so a window's cut leaves no unrecognisable tail.
+Every other detected secret that
+crosses or starts at a break is masked in each line it touches. The breaks always
+stay, so a signature after the secret keeps its own line and still classifies, and
+two separate secrets never merge their lines' evidence. Pinned by
+`test_exit_reason_quotes_no_half_of_a_key_wrapped_over_two_lines`,
+`test_redacted_stderr_tail_redacts_a_key_wrapped_over_two_lines`,
+`test_client_reader_quotes_no_half_of_a_key_wrapped_over_two_lines`,
+`test_a_key_wrapped_over_two_lines_is_redacted_in_the_shown_tail` and the
+`join_redacting_wrapped` tests in `test/test_acp_stderr_tail_redaction.py`. The reader's empty-read EOF branch composes that
 reason only after waiting for the exit under `_KILL_REAP_TIMEOUT`, because EOF
 usually lands before the reap and the reason is the text every pending request
 fails with. A status still unread when the wait ends reads `rc=<not reaped>`,

@@ -364,6 +364,22 @@ def _client(stderr_lines, *, crew_wrap: bool) -> AcpClient:
     return client
 
 
+@pytest.mark.asyncio
+async def test_a_key_wrapped_over_two_lines_is_redacted_in_the_shown_tail():
+    """The error shows the redacted tail, whose line break keeps the redactor
+    from seeing a wrapped key; the refusal is still classified and shown."""
+    key = "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY2zA4bC6d"
+    first, *rest = HARNESS_SANDBOX_STDERR
+    lines = [f"secret_access_key={key[:18]}", f"{key[18:]} {first}", *rest]
+    err = await _client(lines, crew_wrap=False)._sandbox_init_failure()
+    assert isinstance(err, AcpSandboxInitFailed)
+    assert key[:18] not in str(err)
+    assert key[18:] not in str(err)
+    assert first in str(err)
+    err = await _client(HARNESS_SANDBOX_STDERR, crew_wrap=False)._sandbox_init_failure()
+    assert HARNESS_SANDBOX_STDERR[0] in str(err)
+
+
 def _counting_spawn(client, attempts: list[int]):
     async def _fake():
         attempts.append(1)
