@@ -1387,7 +1387,8 @@ retirement machinery detects and recycles them, in
 bound on `SessionLifecycleService`) driven by the per-turn gate in
 `chat_turn/account_identity.py` (`_retire_sessions_on_identity_change`), against baselines
 owned by `KiroPrerequisiteService`. The dashboard chat turn runs the gate itself
-before it acquires its session (`_turn_admit`, in `chat_turn/turn_admission.py`),
+before it acquires its session (`_turn_admit`, in `chat_turn/turn_admission.py`,
+through `_settle_live_session` in `chat_turn/live_session_settle.py`),
 as the attended caller and before the slot switch lock decides whether the cold
 start keeps that lock, and tells its claim so (`identity_checked=True`). Every
 other acquire runs it inside the session manager: the dashboard installs it as
