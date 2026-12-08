@@ -4092,7 +4092,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "section": "rules"
     },
     "label": "Your custom denies",
-    "description": "Add your own deny patterns (Python-compatible regex). These are enforced at Kiro Crew's PreToolUse gate alongside the built-in rules."
+    "description": "Python-compatible regex patterns, enforced alongside the built-in rules before each tool runs."
   },
   {
     "id": "session-environments.coder-url",

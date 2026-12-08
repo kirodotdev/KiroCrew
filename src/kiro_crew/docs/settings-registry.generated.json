@@ -2774,7 +2774,7 @@
       "label": "Your custom denies",
       "tab": "security",
       "route": "/settings/security/rules?highlight=security.your-custom-denies",
-      "description": "Add your own deny patterns (Python-compatible regex). These are enforced at Kiro Crew's PreToolUse gate alongside the built-in rules.",
+      "description": "Python-compatible regex patterns, enforced alongside the built-in rules before each tool runs.",
       "guidable": false
     },
     {

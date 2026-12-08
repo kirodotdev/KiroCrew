@@ -492,9 +492,6 @@
       "api.defaultMcpSetAdd",
       "api.defaultMcpSetRemove"
     ],
-    "src/pages/settings/MobileLoginCard.test.tsx": [
-      "api.mobileLoginLink"
-    ],
     "src/pages/settings/RemoteCrewPanelResources.test.tsx": [
       "mocks.kirocrewConfig",
       "mocks.patchConfig"
