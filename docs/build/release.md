@@ -1329,6 +1329,19 @@ downloaded stays armed, because the preference is not what put it there. The
 stage itself is never discarded, so an explicit Install still applies it with
 nothing to re-download.
 
+**The update-found notification follows "Remind me about updates".** The feed
+lane's `notifyUpdateFound` (`runtime/update/found-notice.js`) raises one system
+notification per version (`lastNudgedVersion`). It is raised by the main process before any window is
+asked, so the shell keeps its own copy of the dashboard's
+`dashboard.update_reminders` switch: `updateReminders` in the electron-store,
+default `true`, written through `updateAPI.setUpdateReminders`
+(`update:set-reminders`). Only a stored `false` keeps the notification quiet, and
+a quiet find does not write `lastNudgedVersion`, so the version still notifies
+once reminders are on again. The dashboard sends the value each time its window
+reads the setting, and sends `true` while the gateway requires the update
+(`hooks/useUpdateReminders.ts`). Downloading, arming and installing do not read
+it.
+
 **This preference and the gateway's `auto_update` are independent.** Neither
 reads or writes the other: `autoDownloadUpdates` lives in the app's
 electron-store, `auto_update` in the gateway's `config.json`. Which gateways

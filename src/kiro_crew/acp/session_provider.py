@@ -28,6 +28,7 @@ from kiro_crew.acp import session_provider_agent_turns as _sp_agent_turns
 from kiro_crew.acp import session_provider_claim as _sp_claim
 from kiro_crew.acp import session_provider_context as _sp_context
 from kiro_crew.acp import session_provider_keepalive as _sp_keepalive
+from kiro_crew.acp import session_provider_mcp_consent as _sp_mcp_consent
 from kiro_crew.acp import session_provider_mcp_reinject as _sp_mcp_reinject
 from kiro_crew.acp import session_provider_native_children as _sp_children
 from kiro_crew.acp import session_provider_new_conversation as _sp_new_conversation
@@ -76,7 +77,6 @@ from kiro_crew.acp.types import (
     ACP_BACKENDS_MEMBER_TOOL_LIMITS,
     STOP_REASON_CANCEL_UNACKED,
     STOP_REASON_END_TURN,
-    JsonRpcMessage,
 )
 from kiro_crew.agent_sdk import host_auth
 from kiro_crew.agent_sdk.capabilities import SessionCapabilities, capabilities_for
@@ -586,32 +586,9 @@ class AcpSessionProvider(LLMProvider):
         """See LLMProvider. Installed on the runtime for this provider's current session."""
         self._runtime.set_mcp_sign_in_ended_hook(self._handle.session_id, hook)
 
-    def set_mcp_consent_hook(self, hook: Callable[[dict[str, str]], bool]) -> None:
-        """See LLMProvider. Kept here, so an MCP re-injection reload installs it again."""
-        self._mcp_consent_hook = hook
-        self._install_mcp_consent_hook()
-
-    def _install_mcp_consent_hook(self) -> None:
-        """Offer the current session's consent frames to the chat while no turn reads them.
-
-        A frame a turn would read goes on the queue as before. Any other takes the
-        dispatch loop's own checks (``_accept_oauth_request``): one they drop is
-        handled and not queued; one they pass goes to the chat's hook.
-        """
-        hook = self._mcp_consent_hook
-        if hook is None:
-            return
-        handle = self._handle
-
-        def deliver(frame: JsonRpcMessage) -> bool:
-            if handle.is_turn_active:
-                return False
-            accepted = handle._accept_oauth_request(frame)
-            if accepted is None:
-                return True
-            return hook(accepted) is True
-
-        self._runtime.set_mcp_consent_hook(handle.session_id, deliver)
+    # The chat's MCP consent hook: ``kiro_crew.acp.session_provider_mcp_consent``.
+    set_mcp_consent_hook = _sp_mcp_consent.set_mcp_consent_hook
+    _install_mcp_consent_hook = _sp_mcp_consent.install_mcp_consent_hook
 
     def mcp_sign_in_ended(self, server_name: str) -> bool:
         """See LLMProvider. The runtime holds a sign-in's slot until its attempt ends.

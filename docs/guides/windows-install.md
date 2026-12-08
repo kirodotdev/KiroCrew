@@ -248,7 +248,7 @@ From a clone, in PowerShell:
 
 ```powershell
 git clone https://github.com/kirodotdev/KiroCrew.git
-cd kirocrew
+cd KiroCrew
 .\make.ps1 build
 ```
 

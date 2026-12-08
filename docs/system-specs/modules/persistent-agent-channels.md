@@ -135,7 +135,7 @@ The page renders pending, working, listening, done, failed, and tool-running sta
 
 ## API Endpoints
 
-Every route asks the owner gate first (`require_owner_for_dashboard_caller`): the owner and an admitted Shared Crew teammate pass, any other dashboard session gets 403 `owner_only`, and an app token keeps its own controls.
+Every route asks the owner gate first (`require_owner_for_dashboard_caller`): the owner and an admitted Shared Crew teammate pass, any other dashboard session gets 403 `owner_only`, and an app token keeps its own controls. While the dashboard is still booting (its listener binds before the channel manager exists) a route answers 503 with `Retry-After: 2`, and the Channels page retries its list read.
 
 | Method | Path | Description |
 |---|---|---|

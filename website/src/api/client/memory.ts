@@ -68,6 +68,11 @@ export type GraphMatch = { id: string; x: number; y: number; cluster: number; sc
 export type GraphOverview = { status: 'ready' | 'building'; clusters?: GraphCluster[]; totals?: Partial<Record<GraphKind, number>>; bounds?: GraphBbox; layout?: string
   /** Moves whenever a node page could differ; an older gateway sends none. */
   revision?: string
+  /** The token a later overview names its removals from (`gone_since`). */
+  gone_at?: string
+  /** Asked with `gone_since`: the ids of the memories that left the layout since
+   *  that token, or null when the server cannot tell (reload the whole picture). */
+  gone?: string[] | null
   /** While `building`: how far the layout build is, from 0 to below 1
    *  (memory_graph_progress.share). Absent before its first status write, on
    *  Windows, and from an older gateway. */
@@ -213,7 +218,7 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
     memoryHistory: (store?: string) => fetch('/api/memory/history' + memoryStoreQuery(store)).then(j) as Promise<{ content?: string; content_redacted?: boolean }>,
     saveMemoryHistory: (content: string, store?: string) => put('/api/memory/history' + memoryStoreQuery(store), { content }).then(j) as Promise<{ ok: boolean }>,
     memorySettings: () => fetch('/api/memory/settings').then(j),
-    saveMemorySettings: (s: {history_idle_hours?: number; history_max_days?: number}) => put('/api/memory/settings', s).then(j) as Promise<{ ok: boolean }>,
+    saveMemorySettings: (s: {history_idle_hours?: number; history_max_days?: number; pinned_memory?: 'off' | 'enforce'}) => put('/api/memory/settings', s).then(j) as Promise<{ ok: boolean }>,
     /** Every declared store with its lineage, row counts and backup state.
      *
      *  Owner-gated unconditionally — it enumerates every silo — and takes no
@@ -338,8 +343,8 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
     vectorContextPreview: (query?: string, store?: string) => fetch('/api/memory/context-preview' + (query ? '?q=' + encodeURIComponent(query) + memoryStoreQuery(store, '&') : memoryStoreQuery(store))).then(j),
     /** The server-built layout of every memory in a store (`memory_graph_layout_api`). */
     /** `reconcile` asks the server to reconcile the layout whatever the store's stamps say (Refresh, and the tab's periodic full re-read). */
-    memoryGraphOverview: (store: string, opts: { reconcile?: boolean } = {}) =>
-      fetch('/api/memory/graph/overview?' + graphParams(store, { reconcile: opts.reconcile ? '1' : undefined })).then(j) as Promise<GraphOverview>,
+    memoryGraphOverview: (store: string, opts: { reconcile?: boolean; goneSince?: string } = {}) =>
+      fetch('/api/memory/graph/overview?' + graphParams(store, { reconcile: opts.reconcile ? '1' : undefined, gone_since: opts.goneSince })).then(j) as Promise<GraphOverview>,
     memoryGraphNodes: (store: string, bbox: GraphBbox, opts: { kinds?: string[]; cursor?: string | null; limit?: number } = {}) =>
       fetch('/api/memory/graph/nodes?' + graphParams(store, { bbox: String(bbox), kind: opts.kinds, cursor: opts.cursor || undefined, limit: opts.limit ? String(opts.limit) : undefined })).then(j) as Promise<{ status: string; nodes: GraphNodeRow[]; cursor: string | null; layout?: string }>,
     /** The list's word-search matches for `q`, each fully lit with `score: 1`. */

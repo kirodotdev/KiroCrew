@@ -217,6 +217,11 @@ interval, and it still delivers there, which also bounds a stall the probe's
 rate limit folded forward without waking. A new worker report keeps the
 shipped floor. Report and stall
 wakes are untouched: they are `WAKE` verdicts and never reach the floor branch.
+One tick charges at most `irq._MAX_LIST` (8) wakes, as many as the kernel names
+in one wake body; the rest stay uncharged, and the next ticks name them in order.
+A deferred report whose event leaves the item's last `_EVENT_TAIL` events before
+then is bounded, like a stall the rate limit folded forward, by the delivered
+quiet-floor turn.
 The idle floor never applies while the loop's recent turns failed to start or
 errored (`consecutive_start_failures`, `consecutive_failed_cycles`), or when the
 revision is unknown (empty, or unreadable on load). A `gh-pr` watch waits
@@ -323,6 +328,8 @@ item ids and statuses, the same text `irq` may already persist outside the store
 gated read path. `AutoNudgeService.notify_turn_complete` brings the busy-retry
 forward to `delay=0` on turn end instead of waiting for the loop deadline, and the
 per-loop wake text is held in `_pending_monitor_wake`, a `dict` keyed by loop id.
+A report pulled forward while a wake is still owed adds its briefs to that text
+rather than replacing it, so the delivered wake names each item that moved.
 
 The steered wake keeps the ROW the fire writes. `steer_into_running_turn` takes the
 loop's `nudge_meta` (`{"cycle", "loop_id"}`) and persists the steer as a `nudge` row

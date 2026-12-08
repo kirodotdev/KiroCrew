@@ -707,6 +707,9 @@ class SlotProjection:
             ),
             "unread_failed": slot.mode != "member" and summary.unread_failed,
             "waiting_for_input": waiting_for_input,
+            # Who wrote the newest message of the chat's conversation: ``user``,
+            # ``assistant`` or ``""`` before either did. The Crew API chat list reads it.
+            "last_conv_role": last_conv_role,
             "needs_input": needs_input,
             # A change card, guide offer or browser ask: ChatEmbed cannot draw them.
             "needs_full_chat": bool(needs_full_chat),

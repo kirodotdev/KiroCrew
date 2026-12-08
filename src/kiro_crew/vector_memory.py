@@ -773,6 +773,7 @@ class VectorMemoryStore:
     embed_episodic = _episodic_write.embed_episodic
     write_episodic = _episodic_write.write_episodic
     write_episodic_outcome = _episodic_write.write_episodic_outcome
+    duplicate_episode_id = _episodic_write.duplicate_episode_id
     has_episodic_text = _episodic_write.has_episodic_text
     restore_episodic = _episodic_write.restore_episodic
     delete_episodic = _episodic_write.delete_episodic
@@ -1511,6 +1512,7 @@ class VectorMemoryStore:
         lesson_fold: str = "off",
         relevance_rule: str = "off",
         lesson_topic_index: str = "off",
+        exclude_keys: frozenset[str] = frozenset(),
     ) -> str:
         """Format lessons for prompt injection, most relevant first."""
         from kiro_crew import recall_pool as _recall_pool  # circular import at module level
@@ -1530,6 +1532,7 @@ class VectorMemoryStore:
                 lesson_fold,
                 relevance_rule,
                 lesson_topic_index,
+                exclude_keys,
             )
             pooled = _recall_pool.offload(self, "lessons", job_args)
             if pooled is not None:
@@ -1548,6 +1551,7 @@ class VectorMemoryStore:
             lesson_fold=lesson_fold,
             relevance_rule=relevance_rule,
             lesson_topic_index=lesson_topic_index,
+            exclude_keys=exclude_keys,
         )
 
     def turn_lessons(

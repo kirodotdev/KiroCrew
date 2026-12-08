@@ -38,6 +38,7 @@ import { safeHref } from '../utils/safeHref'
 import ShownLink from './ShownLink'
 import { openAuthTab, refusalReason, useKasLoginFlow, type KasLoginExtra, type KasLoginFellBack } from '../hooks/useKasLogin'
 import { providerLabel, type KasLoginProvider } from './kasProviderLabel'
+import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 import googleMarkUrl from '../assets/google-mark.svg'
 import awsMarkUrl from '../assets/aws-mark.svg'
 
@@ -1183,6 +1184,15 @@ export function KasLoginEmbedded(props: Required<Pick<KasLoginFlowSlots, 'render
   )
 }
 
+/** The line a card shows in place of the sign-in choices to someone who may not use them. */
+export function SignInOwnerOnly({ text, className = 'm-0' }: { text: string; className?: string }) {
+  return (
+    <p className={`${className} text-[13px] leading-relaxed text-muted`} data-testid="kas-login-owner-only">
+      {text}
+    </p>
+  )
+}
+
 function KasLoginFlow({
   children,
   renderPending,
@@ -1194,6 +1204,7 @@ function KasLoginFlow({
   const chrome = useChrome()
   const flow = useKasLoginFlow({ startInReauth })
   const { statusQuery, status, session, pollQuery, settling, settleError } = flow
+  const { notOwner } = useViewerIsNotOwner()
 
   // Mirror KiroPrerequisiteGate: an unresolved check is UNKNOWN, never a locked
   // door — render the app rather than flashing a sign-in screen at every load.
@@ -1202,11 +1213,7 @@ function KasLoginFlow({
   // Not the owner: the read is refused, and so is every sign-in control, so the
   // card and the dialog say whose sign-in it is instead of an error to retry.
   if (!status && chrome.card && isPermissionRefusal(statusQuery.error)) {
-    return (
-      <p className="m-0 text-[13px] leading-relaxed text-muted" data-testid="kas-login-owner-only">
-        {i18nT('components.kasLogin.owner_only')}
-      </p>
-    )
+    return <SignInOwnerOnly text={i18nT('components.kasLogin.owner_only')} />
   }
 
   if (!status) {
@@ -1291,6 +1298,10 @@ function KasLoginFlow({
       </>
     )
   }
+
+  // A Shared Crew teammate: signing the Crew in is the Crew's owner's, so the
+  // choices give way to the notice that says so, never offered and then refused.
+  if (chrome.card && notOwner) return <SignInOwnerOnly text={i18nT('components.kasLogin.crew_owner_only')} />
 
   if (session) {
     const effective = pollQuery.error ? 'error' : (pollQuery.data?.status ?? 'pending')

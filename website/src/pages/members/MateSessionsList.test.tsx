@@ -6,6 +6,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Provider } from 'react-redux'
+import { createTestStore } from '../../test/helpers'
 import type { ChatSlot, CrewWorker, CrewWorkerRecap } from '../../types'
 
 const crewWorkers = vi.fn()
@@ -43,8 +45,10 @@ function mount(live: Partial<ChatSlot>[] = [], onOpen: (w: CrewWorker) => void =
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={qc}>
-      <MateSessionsList root={MATE} mateName="Ada" liveSlots={live as ChatSlot[]} slotsLoaded
-        empty={<p data-testid="empty">empty</p>} onOpen={onOpen} />
+      <Provider store={createTestStore()}>
+        <MateSessionsList root={MATE} mateName="Ada" liveSlots={live as ChatSlot[]} slotsLoaded
+          empty={<p data-testid="empty">empty</p>} onOpen={onOpen} />
+      </Provider>
     </QueryClientProvider>,
   )
 }
@@ -105,7 +109,9 @@ describe('MateSessionsList', () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
       <QueryClientProvider client={qc}>
-        <MateSessionsList root="" mateName="Ada" liveSlots={[]} slotsLoaded empty={<p data-testid="empty">empty</p>} />
+        <Provider store={createTestStore()}>
+          <MateSessionsList root="" mateName="Ada" liveSlots={[]} slotsLoaded empty={<p data-testid="empty">empty</p>} />
+        </Provider>
       </QueryClientProvider>,
     )
     expect(screen.getByTestId('empty')).toBeTruthy()

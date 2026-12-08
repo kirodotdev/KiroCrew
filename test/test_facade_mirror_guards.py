@@ -85,9 +85,7 @@ def family(
     return build_family(tmp_path, monkeypatch, request)
 
 
-# --------------------------------------------------------------------------- #
 # Every facade holds to the contract
-# --------------------------------------------------------------------------- #
 
 
 def manifest_mismatches(index: _facade_mirror.MirrorIndex, sources: Mapping[str, str]) -> list[str]:
@@ -492,9 +490,7 @@ def test_no_mirrored_facade_forwards_a_builtin_name() -> None:
     assert clashing == {}
 
 
-# --------------------------------------------------------------------------- #
 # Reading patch calls out of test sources
-# --------------------------------------------------------------------------- #
 
 
 def test_the_spelling_prefilter_admits_every_reach_and_not_the_bare_word() -> None:
@@ -927,9 +923,7 @@ def test_the_create_candidate_check_answers_both_ways() -> None:
         assert not may_create(text), text
 
 
-# --------------------------------------------------------------------------- #
 # Every patch through a facade reaches its readers
-# --------------------------------------------------------------------------- #
 
 
 def test_the_patch_name_scan_answers_both_ways() -> None:

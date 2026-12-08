@@ -182,7 +182,7 @@ def _admission() -> Admission:
     return Admission(
         gate=SpawnGate(4, floor=1, ceiling=8),
         budget=HostBudget(
-            resolve_limits(max_procs=0, max_rss_mb=0, max_fds=0, available_mb=None, max_backends=4)
+            resolve_limits(max_procs=0, max_rss_mb=0, max_fds=0, memory_mb=None, max_backends=4)
         ),
         initialize_timeout_secs=10.0,
         spawn_queue_wait_secs=600.0,
@@ -556,9 +556,7 @@ class TestControlFrameBytes:
         admission = Admission(
             gate=SpawnGate(4, floor=1, ceiling=8),
             budget=HostBudget(
-                resolve_limits(
-                    max_procs=0, max_rss_mb=0, max_fds=0, available_mb=None, max_backends=4
-                )
+                resolve_limits(max_procs=0, max_rss_mb=0, max_fds=0, memory_mb=None, max_backends=4)
             ),
             initialize_timeout_secs=10.0,
             spawn_queue_wait_secs=600.0,

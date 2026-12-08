@@ -543,13 +543,24 @@ def _release_turn_ceiling(self: SessionLifecycleService, folded: str, requested:
         ceiling.reset(requested)
 
 
-async def remove(self: SessionLifecycleService, key: str) -> None:
-    """Shut down a session while preserving its session-map entry."""
+async def remove(
+    self: SessionLifecycleService, key: str, *, forget_unused_start: bool = False
+) -> None:
+    """Shut down a session while preserving its session-map entry.
+
+    ``forget_unused_start=True`` drops the resume sid of a popped session no turn ever
+    prompted, decided in the pop's lock hold, exactly as ``reset`` does.
+    """
     owner = self._owner
     requested_key = key
     key = owner._fold_key(key)
     async with owner._lock:
         session = owner._sessions.pop(key, None)
+        drop_sid = (
+            forget_unused_start
+            and session is not None
+            and session.first_turn is self._deps.constants().first_turn_fresh
+        )
         # Snapshot the runs this key owns in the SAME lock hold as the pop: every
         # await below is a window a cold start can register a successor under
         # this key in, and a selection made after one would name the
@@ -572,6 +583,9 @@ async def remove(self: SessionLifecycleService, key: str) -> None:
             # Same tick as the pop: see reset for why recording after the
             # teardown awaits would consume a successor's start.
             await record_session_ended(key, end_reason=END_REASON_REMOVED)
+    if drop_sid:
+        # Before the first await past the lock, for the reason ``reset`` gives.
+        owner._session_map.clear_sid(key)
     # OUTSIDE the ``if session`` guard, because a live provider is not what makes this
     # a parent end. A reset pops the session and keeps the conversation, so the tab
     # close that follows arrives with ``session is None`` while the children are still

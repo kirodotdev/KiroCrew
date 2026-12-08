@@ -59,6 +59,7 @@ def post_compaction_parts(
     native_launch_sources: Collection[str],
     query_text: str = "",
     steering_off: frozenset[str] = frozenset(),
+    soul_voice: bool = False,
 ) -> list[str]:
     """What a turn re-injects after a confirmed compaction dropped session start.
 
@@ -67,7 +68,8 @@ def post_compaction_parts(
     activity index, the skills index (same gate and glob restriction as session
     start), the owner's preferences and the learned-lessons block (same store,
     gates and budgets as session start, ranked against *query_text*, the user's
-    own text for this turn), the CURRENT reply-style preferences, the Claude Code
+    own text for this turn), the CURRENT reply-style preferences (less the style
+    level for a *soul_voice* Bot), the Claude Code
     backend's steering resources (same gate as session start) and the CURRENT
     folder steering. The member section is re-injected by the caller, through the
     member lifecycle chokepoint. Also starts the session's shown-lesson record
@@ -122,7 +124,9 @@ def post_compaction_parts(
     # level changed mid-session lands here as well. Trusted framing
     # (config enum, no user text), so no payload scrub is needed.
     _prefs = (
-        _sections._build_response_preferences_section(ctx.KiroCrewConfig.load())
+        _sections._build_response_preferences_section(
+            ctx.KiroCrewConfig.load(), soul_voice=soul_voice
+        )
         if _sections._response_preferences_apply(session_key or "", runtime_source)
         else ""
     )
@@ -235,6 +239,14 @@ def lessons_parts(
 
     parts: list[str] = []
     _essentials = essentials
+    # The session's pinned memory goes first and whole (spec: memory-skills-hooks,
+    # Pinned memory). It is not part of the rule budget, so the ranked block below
+    # is the one session start sent.
+    _reminders, _pinned_keys = pinned_memory_send(
+        session_key=session_key, blocks_reads=blocks_reads, context_groups=context_groups
+    )
+    if _reminders:
+        parts.append(_reminders)
     _prefs_ctx = _store_admission.compaction_preferences_block(
         builder,
         private=private_owner,
@@ -267,6 +279,10 @@ def lessons_parts(
         essentials=_essentials,
         query_text=query_text,
         session_key=session_key,
+        reserved=len(_reminders),
+        # A lesson the pinned block just sent whole is not ranked again: no second
+        # copy, and its budget goes to the next lesson.
+        exclude_keys=_pinned_keys,
     )
     if _lessons_ctx:
         per_turn = ctx.KiroCrewConfig.load().memory.inject_lessons_per_turn
@@ -283,6 +299,165 @@ def lessons_parts(
             + "\n[END REINJECTED]\n\n"
         )
     return parts
+
+
+def pinned_memory_part(
+    *,
+    session_key: str | None,
+    blocks_reads: bool,
+    context_groups: frozenset[str] | None,
+) -> str:
+    """The session's pinned memory in its re-sent frame, ``""`` when there is none."""
+    return pinned_memory_send(
+        session_key=session_key, blocks_reads=blocks_reads, context_groups=context_groups
+    )[0]
+
+
+def pinned_memory_send(
+    *,
+    session_key: str | None,
+    blocks_reads: bool,
+    context_groups: frozenset[str] | None,
+) -> tuple[str, frozenset[str]]:
+    """:func:`pinned_memory_part` and the keys of the lessons it sends whole."""
+    block, keys = _reminders_send(
+        session_key=session_key,
+        blocks_reads=blocks_reads,
+        context_groups=context_groups,
+        send=True,
+    )
+    if not block:
+        return "", frozenset()
+    framed = "[REINJECTED AFTER COMPACTION — pinned memory]\n" + block + "[END REINJECTED]\n\n"
+    return framed, keys
+
+
+def _reminders_block(
+    *,
+    session_key: str | None,
+    blocks_reads: bool,
+    context_groups: frozenset[str] | None,
+    send: bool,
+) -> str:
+    """:func:`_reminders_send`'s block alone."""
+    return _reminders_send(
+        session_key=session_key,
+        blocks_reads=blocks_reads,
+        context_groups=context_groups,
+        send=send,
+    )[0]
+
+
+def _reminders_send(
+    *,
+    session_key: str | None,
+    blocks_reads: bool,
+    context_groups: frozenset[str] | None,
+    send: bool,
+) -> tuple[str, frozenset[str]]:
+    """The pinned memory block, under the gates of the blocks each kind belongs to.
+
+    Nothing on a read-blocked turn. A pinned lesson needs the lessons group and a
+    pinned fact or episode the memory group, as config or the caller's groups give
+    them; a kind withheld is neither sent nor unpinned. Records which kinds this
+    build may carry, for the mid-turn send; *send* off only records.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew import pinned_memory
+
+    if not session_key:
+        return "", frozenset()
+    kinds: frozenset[str] = frozenset()
+    if not blocks_reads:
+        groups = ctx._config_scoped_groups(context_groups)
+        if _inclusion._group_included(groups, _inclusion.CONTEXT_GROUP_LESSONS):
+            kinds |= pinned_memory.LESSON_KINDS
+        if _inclusion._group_included(groups, _inclusion.CONTEXT_GROUP_MEMORY):
+            kinds |= pinned_memory.MEMORY_KINDS
+    if not kinds or not send:
+        pinned_memory.remember_render(session_key, kinds)
+        return "", frozenset()
+    return pinned_memory.compaction_send(session_key, kinds)
+
+
+def pinned_upkeep_parts(
+    *,
+    session_key: str | None,
+    needs_reinjection: bool,
+    blocks_reads: bool,
+    minimal_context: bool,
+) -> list[str]:
+    """The pinned-memory lines a follow-up turn carries: the intro once, a reminder once.
+
+    The intro is the agent prompt's ``pinned_memory`` line, for a chat whose prompt
+    was built before the switch went on. The reminder is the stage
+    ``pinned_memory_upkeep`` armed. A post-compaction turn re-sends the agent prompt
+    and the pins, so it only ends the fill; a turn that cannot carry memory drops the
+    armed reminder.
+    """
+    from kiro_crew import pinned_memory, pinned_memory_upkeep
+    from kiro_crew.context_assembly import sections as _sections
+
+    if not session_key:
+        return []
+    if needs_reinjection:
+        pinned_memory_upkeep.rebuilt(session_key)
+        return []
+    if blocks_reads or minimal_context or pinned_memory.configured_mode() == pinned_memory.MODE_OFF:
+        pinned_memory_upkeep.drop(session_key)
+        return []
+    # The transcript is read only on a turn that has a line to give.
+    if not pinned_memory_upkeep.has_work(session_key):
+        return []
+    try:
+        may_pin = pinned_memory.may_pin(session_key)
+    except Exception:
+        # An unreadable chat is asked again next turn.
+        return []
+    if not may_pin:
+        # Not told and never to be: marked so the chat is not read each turn.
+        pinned_memory_upkeep.told(session_key)
+        pinned_memory_upkeep.drop(session_key)
+        return []
+    parts = []
+    if pinned_memory_upkeep.intro_due(session_key):
+        parts.append(
+            pinned_memory.PINNED_MEMORY_PREFIX
+            + " Pinned memory is on for this chat.\n"
+            + _sections.PINNED_MEMORY_LINE
+            + "\n\n"
+        )
+    line = pinned_memory_upkeep.take(session_key)
+    if line:
+        parts.append(line + "\n\n")
+    return parts
+
+
+def note_reminders_gate(
+    *,
+    session_key: str | None,
+    blocks_reads: bool,
+    minimal_context: bool,
+    context_groups: frozenset[str] | None,
+) -> None:
+    """Record whether this turn may carry pinned memory, for a mid-turn compaction.
+
+    A minimal turn is read by other people and carries no lessons, so it carries no
+    pinned memory either.
+    """
+    from kiro_crew import pinned_memory
+
+    if not session_key:
+        return
+    if minimal_context:
+        pinned_memory.remember_render(session_key, frozenset())
+        return
+    _reminders_block(
+        session_key=session_key,
+        blocks_reads=blocks_reads,
+        context_groups=context_groups,
+        send=False,
+    )
 
 
 def steering_parts(

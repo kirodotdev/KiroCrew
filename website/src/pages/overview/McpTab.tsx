@@ -15,6 +15,7 @@ import AgentSpecNotRewrittenNotice from '../../components/AgentSpecNotRewrittenN
 import McpShareRefusedNotice from './McpShareRefusedNotice'
 import McpUnreadableFilesNotice from './McpUnreadableFilesNotice'
 import McpSwitchAllMenu from './McpSwitchAllMenu'
+import { useMcpProbeRound } from '../../hooks/useMcpProbeRound'
 import { clearStagedChanges, dropSubmittedScopes, dropSubmittedTools, stagedChangesSnapshot, submittedDraft, useStagedChangesMemory, withSubmittedDraft } from '../../hooks/useMcpStagedChangesMemory'
 import { useProvider } from '../../providers'
 import McpBrowserModal from '../../components/McpBrowserModal'
@@ -823,10 +824,12 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
     setApplyMsg('')
   }
 
+  const probeRound = useMcpProbeRound(queryClient)
   const probe = useMutation({
     mutationFn: () => api.mcpProbe(),
+    onMutate: probeRound.start,
     onSuccess: (data) => {
-      queryClient.setQueryData<McpServer[]>(['mcp-servers'], data)
+      probeRound.writeRound(data)
       // These rows are a fresh check, so a Retry server failure notice that
       // said "the status shown is from the last check" is no longer true.
       // Only a FAILED Retry is reset: resetting one still running would detach
@@ -846,12 +849,10 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
   const resetFailures = useMutation({
     mutationFn: async (name: string) => {
       await api.mcpResetProbeFailures(name)
-      return api.mcpProbeOne(name)
+      const round = probeRound.current()
+      return { row: await api.mcpProbeOne(name), round }
     },
-    onSuccess: (row) => {
-      queryClient.setQueryData<McpServer[]>(['mcp-servers'], prev =>
-        prev?.map(x => (x.name === row.name ? row : x)))
-    },
+    onSuccess: ({ row, round }) => probeRound.writeOne(row, round),
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ['mcp-servers'] })
     },
@@ -861,11 +862,9 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
   // row, so the other rows keep the state the user is looking at.
   const testOne = useMutation({
     mutationFn: (name: string) => api.mcpProbeOne(name),
-    onSuccess: (row) => {
-      // The row is fully annotated server-side, so it replaces the old one: a merge
-      // would keep a stale failing badge or sign-in note the response no longer carries.
-      queryClient.setQueryData<McpServer[]>(['mcp-servers'], prev =>
-        prev?.map(x => (x.name === row.name ? row : x)))
+    onMutate: probeRound.current,
+    onSuccess: (row, _name, round) => {
+      probeRound.writeOne(row, round)
       // A fresh check of the row a Retry server failure was about makes that
       // notice untrue; one about another row stays.
       if (resetFailures.isError && resetFailures.variables === row.name) resetFailures.reset()

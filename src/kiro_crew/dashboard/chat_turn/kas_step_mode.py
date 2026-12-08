@@ -1,4 +1,4 @@
-"""How a Kiro Workflows step reads its parent chat's approval mode (``_kas_step_mode_reader``)."""
+"""How a Kiro Workflows step reads its parent chat's approval mode, agent and app."""
 
 from __future__ import annotations
 
@@ -31,5 +31,20 @@ def _kas_step_mode_reader(state: Any, slot: Any) -> Callable[[], tuple[str, str]
         if getattr(slot, "_trust_reads", False):
             return "trust_reads", "trust_reads"
         return "normal", ""
+
+    return read
+
+
+def _kas_step_identity_reader(slot: Any) -> Callable[[], tuple[str, str]]:
+    """How a KAS workflow step reads its parent chat's ``(agent, app)``, when it asks.
+
+    The pair this chat's own tool calls hand the tool gate (``tool_approval``'s
+    ``on_tool_call``): ``slot.agent`` and ``slot._app``, each ``""`` when unset.
+    Read at request time, not captured, so a chat moved to another agent or app
+    after its turn has its next step judged where it is then.
+    """
+
+    def read() -> tuple[str, str]:
+        return slot.agent or "", slot._app or ""
 
     return read

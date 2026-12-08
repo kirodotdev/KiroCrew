@@ -8,7 +8,7 @@ The heartbeat service (`kiro_crew/heartbeat.py`) runs periodic background tasks 
 
 1. **Task processing** — reads `~/.kiro/crew/workspace/HEARTBEAT.md`, sends non-empty tasks to the agent
 2. **FTS index rebuild** — every `_FTS_REBUILD_TICKS` ticks (~15 min at the default interval)
-3. **Daily retention prune** — every `_PRUNE_TICKS` ticks (~24h at the default interval): `prune_history(keep_days=memory.history_max_days)` plus `sel().prune()`. Both run on the maintenance executor, never on the event loop, and a failed SEL prune increments the `kirocrew.sel.prune_failed.count` counter rather than aborting the beat.
+3. **Daily retention prune** — `_PRUNE_OFFSET` (10) ticks into each start and then every `_PRUNE_TICKS` ticks (~24h at the default interval): `prune_history(keep_days=memory.history_max_days)` plus `sel().prune()`. The tick counter is in memory and starts at 0 with the process, so without the offset a gateway restarted at least once a day would never reach the prune tick and retention would never be enforced. Both run on the maintenance executor, never on the event loop, and a failed SEL prune increments the `kirocrew.sel.prune_failed.count` counter rather than aborting the beat.
 4. **Idle-session consolidation** — `HistoryConsolidator.check_idle_sessions()` on **every** tick, not on a multiple
 5. **Rotating memory backup** — scheduled on the first beat and then every `_MEMORY_BACKUP_TICKS` (1440) ticks at offset `_MEMORY_BACKUP_OFFSET` (30), so it never lands on the prune tick; it copies every active memory store on the maintenance executor and runs only when `memory.backup_enabled` is on, keeping `memory.backup_keep` copies
 
@@ -155,7 +155,7 @@ When a legitimate new read tool needs to run in heartbeat, operators observe SEL
 |----------|-------|----------|
 | `_DEFAULT_INTERVAL` | 60 | `heartbeat.py` |
 | `_FTS_REBUILD_TICKS` | 15 | `heartbeat.py` |
-| `_PRUNE_TICKS` | 1440 | `heartbeat.py` |
+| `_PRUNE_TICKS` / `_PRUNE_OFFSET` | 1440 / 10 | `heartbeat.py` |
 | `_MEMORY_BACKUP_TICKS` / `_MEMORY_BACKUP_OFFSET` | 1440 / 30 | `heartbeat.py` |
 | `_KEEP_SENTINEL` | `HEARTBEAT_KEEP` | `heartbeat.py` |
 | `_KEEP_LADDER_SECS` | 60, 120, 240, 480, 900 | `heartbeat.py` |

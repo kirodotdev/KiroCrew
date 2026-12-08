@@ -31,13 +31,13 @@ import {
   mergeCrewWorkers,
   type CrewWorkerGroup,
 } from '../../lib/crewWorkers'
-import { CrewShowOlder, crewWorkersQueryKey } from '../chat/command-center/CrewWorkerList'
-import { crewWorkersGapMs, readCrewWorkers } from '../../lib/crewWorkersPoll'
+import { CrewShowOlder, crewWorkersPollMs, crewWorkersQueryKey, useCrewWorkersPush } from '../chat/command-center/CrewWorkerList'
+import { readCrewWorkers } from '../../lib/crewWorkersPoll'
 import { timeAgo } from '../../utils/timeAgo'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { parseSourceLinkUrl } from '../../utils/pullRequestLinks'
 
-/** How often the open tab re-reads the mate's list and an open recap. */
+/** How often an open recap is re-read. */
 export const MATE_SESSIONS_POLL_MS = 10_000
 
 /** The route is not served (an older gateway): stop asking. A 404 that names the
@@ -98,13 +98,16 @@ export interface MateSessionsListProps {
 }
 
 /** The mate's sessions: its `GET .../crew-workers` answer merged with the open
- *  slots the store carries. One query key, so every reader shares one poll. */
+ *  slots the store carries. One query key, so every reader shares one poll. The
+ *  list is re-read when the store says the mate's sessions moved, and on the Crew
+ *  panel's slow fallback timer, as the chat page's panel reads it. */
 export function useMateSessionWorkers(root: string, liveSlots: readonly ChatSlot[]) {
+  useCrewWorkersPush(root, true)
   const listed = useQuery({
     queryKey: crewWorkersQueryKey(root),
     queryFn: () => readCrewWorkers(root),
     enabled: !!root,
-    refetchInterval: q => (listNotServed(q.state.error) ? false : crewWorkersGapMs(root, MATE_SESSIONS_POLL_MS)),
+    refetchInterval: q => (listNotServed(q.state.error) ? false : crewWorkersPollMs(root, q.state)),
   })
   const live = useMemo(() => liveMateWorkers(liveSlots, root), [liveSlots, root])
   const workers = useMemo(() => mergeCrewWorkers(listed.data?.workers, live), [listed.data?.workers, live])

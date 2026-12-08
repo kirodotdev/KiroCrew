@@ -1147,9 +1147,7 @@ def test_an_entry_the_record_cannot_hold_raises_no_card(env, tmp_path, monkeypat
     assert (status, body["code"]) == (400, "entry_not_recordable")
 
 
-# --------------------------------------------------------------------------- #
 # Settings > Developer: a managed set on the default agent with no entry
-# --------------------------------------------------------------------------- #
 
 DEFAULT_ADD = "/api/agents/detail/kirocrew/mcp-additions"
 #: The Settings write carries no card: the card middleware binds a card id to a

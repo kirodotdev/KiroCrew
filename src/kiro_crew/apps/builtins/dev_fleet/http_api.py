@@ -68,7 +68,9 @@ async def api_dev_fleet_fleet(request: web.Request) -> web.Response:
     await worktree_ops._ensure_repo_resolved()
     try:
         data = (
-            (await fleet_state._fleet_refresh()) if fresh else (await fleet_state._fleet_cached())
+            (await fleet_state._fleet_refresh(after_action=True))
+            if fresh
+            else (await fleet_state._fleet_cached())
         )
     except repository.RepoNotConfigured:
         # Not an error: no checkout has been found yet. Reported as its own state

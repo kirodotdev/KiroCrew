@@ -324,6 +324,15 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("gatewayRestartAPI", {
   restart: () => ipcRenderer.invoke("gateway:restart"),
 });
 
+// Signs the dashboard back in before the session banner shows, for the gateway
+// this app runs. One call, no argument: the main process mints a token and
+// exchanges it in this window's own session (sign-in-again.js), and resolves
+// only { tokenAccepted, ownerOk }. The token never reaches the page. Absent in
+// plain browsers and in windows on another machine's gateway.
+if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("desktopSignInAPI", {
+  signInAgain: () => ipcRenderer.invoke("dashboard:sign-in-again"),
+});
+
 // Remote Crew panes reached through the app's managed SSH forward. Each pane
 // loads a port the crew's gateway opened on its own machine, so in client-only
 // mode the app's keeper must carry that port too. `forwardPorts` names the
@@ -583,6 +592,9 @@ contextBridge.exposeInMainWorld("updateAPI", {
   // Auto-download opt-out (Settings > About). ON by default: a discovered
   // update downloads in the background and installs on the next quit.
   setAutoDownload: (enabled) => ipcRenderer.invoke("update:set-auto-download", enabled),
+  // The shell's copy of "Remind me about updates" (Settings > About). ON by
+  // default; off keeps the update-found system notification from being raised.
+  setUpdateReminders: (enabled) => ipcRenderer.invoke("update:set-reminders", enabled),
   // Notify the main process that a security policy provider now governs (or no
   // longer governs) this install's updates. Called from useUpdateSubscription
   // whenever update_bundled_by_app and update_managed_by align. Fire-and-forget.

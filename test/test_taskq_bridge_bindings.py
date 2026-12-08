@@ -265,9 +265,7 @@ def _members() -> dict[str, object]:
     }
 
 
-# --------------------------------------------------------------------------- #
 # The member inventory and the binding.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_kind_reader_tells_a_coroutine_from_a_function() -> None:
@@ -391,9 +389,7 @@ def test_an_owner_calls_another_member_only_through_self(stem: str) -> None:
     assert _direct_member_calls(_tree(_owner(stem)), members) == []
 
 
-# --------------------------------------------------------------------------- #
 # Imports: owners never import the facade or each other; nothing else imports an owner.
-# --------------------------------------------------------------------------- #
 
 
 def _resolve(node: ast.ImportFrom, package: str) -> str:
@@ -506,9 +502,7 @@ def test_nothing_else_in_src_imports_an_owner() -> None:
     assert _owner_importers(src, owners) == []
 
 
-# --------------------------------------------------------------------------- #
 # A member a sibling mixin declares as a typing stub stays a def of the class body.
-# --------------------------------------------------------------------------- #
 
 
 def _sibling_stubs(tree: ast.Module) -> set[str]:
@@ -554,9 +548,7 @@ def test_a_member_a_sibling_mixin_stubs_stays_a_def_of_the_class() -> None:
     assert {name: _MEMBERS[name][2] for name in shared} == {name: "taskq_bridge" for name in shared}
 
 
-# --------------------------------------------------------------------------- #
 # Owner docstrings name their manager fields; owners log through the admission logger.
-# --------------------------------------------------------------------------- #
 
 _MUTATORS = frozenset(
     {
@@ -750,9 +742,7 @@ def test_an_owner_that_logs_uses_the_admission_logger(stem: str) -> None:
     assert facade._glue_logger.name == _ADMISSION_LOGGER
 
 
-# --------------------------------------------------------------------------- #
 # The facade keeps every name the one-module file bound.
-# --------------------------------------------------------------------------- #
 
 
 def test_every_base_module_name_still_resolves_on_the_facade() -> None:
@@ -807,9 +797,7 @@ def test_the_facade_binds_a_moved_name_only_by_importing_it_from_its_owner() -> 
     }
 
 
-# --------------------------------------------------------------------------- #
 # No name a test patches through the facade is read by an owner.
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_files() -> list[Path]:

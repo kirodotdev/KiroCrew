@@ -988,9 +988,7 @@ def test_each_owner_imports_only_owners_listed_before_it() -> None:
     assert later == {owner: [] for owner in owners}
 
 
-# --------------------------------------------------------------------------- #
 # A write through the facade reaches every owner that reads the name.
-# --------------------------------------------------------------------------- #
 
 #: Names the launch capture patches through the facade from a table, which the patch scan
 #: reads as ``<dynamic>`` (``test/acp_launch_capture.py``).
@@ -1150,9 +1148,7 @@ def test_a_patch_through_the_facade_lands_on_the_owner_and_is_undone(
     assert acp_client._READ_TIMEOUT is before
 
 
-# --------------------------------------------------------------------------- #
 # The class lives in ``client_class``; callers, pickles and reprs still name the facade.
-# --------------------------------------------------------------------------- #
 
 #: ``typing.get_type_hints(AcpClient.__init__)`` before the class left ``client.py``.
 _INIT_HINTS = {
@@ -1258,10 +1254,8 @@ def test_a_facade_patch_of_the_class_reaches_its_class_resident_statics(
     assert calls == [(aside, path)]
 
 
-# --------------------------------------------------------------------------- #
 # The session start reads ``_resolve_spawn_env`` from the owner that defines it, and no
 # owner waits for the facade to fill a name.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_session_start_binds_the_spawn_env_resolver_its_owner_defines() -> None:

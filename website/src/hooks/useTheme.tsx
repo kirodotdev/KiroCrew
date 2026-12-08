@@ -1184,8 +1184,8 @@ function useThemeState(): ThemeContextValue {
   // errored queries with NO data, so a catalog that already held a snapshot
   // when its refresh met a terminal auth denial would keep that stale
   // snapshot (a deleted pack still listed) until something else invalidated
-  // it. `mc-auth-recovered` fires only on a 2xx or an accepted token paste,
-  // never on the banner's X.
+  // it. `mc-auth-recovered` fires only on a 2xx, an accepted token paste or
+  // the desktop app's accepted sign-in, never on the banner's X.
   useEffect(() => {
     const handler = () => {
       void queryClient

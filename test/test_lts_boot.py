@@ -108,7 +108,6 @@ def vault_signed_in(vault_store: Any) -> None:
     )
 
 
-# --------------------------------------------------------------------------- #
 # The login check: the one LTS sign-in (RFC D4), not kiro-cli whoami
 
 
@@ -267,7 +266,6 @@ async def test_oss_checks_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     assert await lts_boot.require_kiro_login() is None
 
 
-# --------------------------------------------------------------------------- #
 # The gate starts open on the verified login, and refuses a caller that skipped it
 
 
@@ -300,7 +298,6 @@ def test_gate_refuses_to_install_without_a_login(lts: None) -> None:
     assert gate_mw.GATE_APP_KEY not in app
 
 
-# --------------------------------------------------------------------------- #
 # The gateway: the check runs before any service and the port is never opened
 
 
@@ -405,7 +402,6 @@ async def test_api_server_without_a_login_exits_before_the_bind(
     assert tcp_listens == []
 
 
-# --------------------------------------------------------------------------- #
 # The governance policy
 
 

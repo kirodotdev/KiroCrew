@@ -1833,8 +1833,15 @@ the preflight, the task read and stop/start/delete answer it as a `503` carrying
 `code: sandbox_unavailable`, the exception's `kind`, `detail` and `remedy`, and
 an `error` that says the credentials were not checked and points at `kirocrew
 doctor`. The setup form keys on the code to show that sentence in the
-reader's language. When the preflight fails for any reason, its no-result line
-says the check did not run instead of "check your credentials".
+reader's language. For the `apparmor_userns` remedy the `503` also carries
+`fix_command`, the install guide's fix for this launch: `kirocrew service
+install`, or, on an AppImage launch, the bundled CLI by absolute path (plain
+`kirocrew` when that path cannot be found) running `sandbox install-profile
+--path <the AppImage>`, shell-quoted. The `error` and the setup alert name that
+command instead of `kirocrew doctor`, and the alert offers it to copy, saying it
+asks for a sudo password and needs a restart after it. When the
+preflight fails for any reason, its no-result line says the check did not run
+instead of "check your credentials".
 
 **A service row is not checked when the credentials are not.**
 `iam.reachability_check` calls EC2, CloudFormation and SSM only after
@@ -2101,7 +2108,9 @@ deliberate choice.
 A remote shell without `KIROCREW_HOME` never sees a marker under another data
 home (a second gateway on `KIROCREW_HOME=~/.kiro/crew-wrapped`), so outside a pod
 such a gateway also writes `gateway-<port>.home`, naming its data home and its
-launcher, into the default run dir when that dir already exists. A source-tree
+launcher, into the default run dir when that dir already exists. A
+`--test-mode` gateway neither writes nor removes the pointer: it is a throwaway
+on a temp data home, and its pointer would land in the real home. A source-tree
 launch has no launcher, so it writes an empty launcher line, which mint ignores.
 With no default run dir there is no pointer, which is logged (sandbox priming
 creates it; see security.md). In both cases mint behaves as it does without a
@@ -2629,7 +2638,7 @@ offline agent is not reported as a dead remote gateway:
    fixed id over the resolver
 1. managed node online? (`describe-instance-information`) → no ⇒ `ssm_unreachable`,
    or `ssm_target_missing` when the read succeeded and SSM lists no node with that id
-2. remote dashboard up? (`send-command` + curl on the remote loopback) → no ⇒ `remote_down`,
+2. remote dashboard up? (`send-command` + curl on the remote loopback, with `--noproxy '*'` so a proxy the remote's environment sets is never asked; the SSH ladder's curl is the same) → no ⇒ `remote_down`,
    or one of the four causes below when the probe can tell
 3. local forward reachable? → no ⇒ `tunnel_down`, else `ok`
 

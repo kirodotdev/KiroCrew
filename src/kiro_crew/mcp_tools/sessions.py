@@ -232,12 +232,7 @@ def _crew_get_session(crew: str, key: str, max_messages: int, session_key: str) 
         return mcp_core._redact_history_output(
             f"No readable messages for `{key}` on crew '{crew}'."
         )
-    lines = [f"\U0001f4dc Conversation `{key}` on crew '{crew}':", ""]
-    for m in msgs:
-        role = str(m.get("role", "?")).title()
-        lines.append(f"**{role}:** {m.get('content') or ''}")
-        lines.append("")
-    return mcp_core._redact_history_output("\n".join(lines))
+    return _transcript_reply(f"\U0001f4dc Conversation `{key}` on crew '{crew}':", msgs)
 
 
 #: How each hit says it matched, when the meaning leg answered (RFC session

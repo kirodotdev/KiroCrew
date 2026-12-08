@@ -72,9 +72,7 @@ def verify_finding():
     return load_skill_script("security_conductor_verify_finding", SCRIPTS / "verify_finding.py")
 
 
-# --------------------------------------------------------------------------- #
 # verify_finding
-# --------------------------------------------------------------------------- #
 
 
 FAILING_TEST = "def test_the_guard_admits_what_it_must_refuse():\n    assert False\n"

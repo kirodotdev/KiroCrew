@@ -56,9 +56,7 @@ def _build(mod, home: pathlib.Path, work: pathlib.Path, select):
     return mod.build_bundle(crew, spec, cands, plan, work / "bundle")
 
 
-# ---------------------------------------------------------------------------
 # N1: selecting a parent must not ship an excluded child
-# ---------------------------------------------------------------------------
 def _nested_crew(tmp_path: pathlib.Path) -> pathlib.Path:
     return make_crew(
         tmp_path / "home",
@@ -138,9 +136,7 @@ def test_a_parents_own_files_beside_a_child_still_ship(tmp_path: pathlib.Path) -
     assert not (out / "skills" / "aws" / "ec2").exists()
 
 
-# ---------------------------------------------------------------------------
 # N2: a credential the scanner cannot read literally
-# ---------------------------------------------------------------------------
 def test_a_base64_encoded_labelled_secret_is_found() -> None:
     """The encoded form must be a finding, as the literal form already was.
 
@@ -183,9 +179,7 @@ def test_an_encoded_credential_blocks_the_skill_that_carries_it(tmp_path: pathli
     assert leaky.blocked
 
 
-# ---------------------------------------------------------------------------
 # N3: no per-component fence, no read
-# ---------------------------------------------------------------------------
 def _no_dir_fd(mod_loader):
     return mod_loader(
         mutate=(

@@ -17,6 +17,15 @@
       "guidable": true
     },
     {
+      "id": "about.remind-me-about-updates",
+      "label": "Remind me about updates",
+      "tab": "about",
+      "route": "/settings/about?highlight=key%3Adashboard.update_reminders",
+      "hint": "Shows the update popup, the system notification and the update button in the top bar. When off, they stay hidden and updates wait in Settings → About. A required update is always shown.",
+      "configKey": "dashboard.update_reminders",
+      "guidable": true
+    },
+    {
       "id": "about.update-apps-automatically",
       "label": "Update apps automatically",
       "tab": "about",
@@ -2010,6 +2019,14 @@
       "guidable": true
     },
     {
+      "id": "display.bot-status-mark",
+      "label": "Bot status mark",
+      "tab": "display",
+      "route": "/settings/display/theme?highlight=display.bot-status-mark",
+      "hint": "Moving dot circles the face while a Bot is on watch. Colored dot stays still, and its color shows what the Bot is doing: working, needs you, failed or on watch. Point at the dot to read its state. Saved on this browser only.",
+      "guidable": true
+    },
+    {
       "id": "display.color-the-thread-header",
       "label": "Color the thread header",
       "tab": "display",
@@ -2446,6 +2463,15 @@
       "tab": "kiro-account",
       "route": "/settings/kiro-account?highlight=kiro-account.kiro-sign-in",
       "description": "Log out of the Kiro sign-in your agents use, or sign in with another account.",
+      "guidable": true
+    },
+    {
+      "id": "memory.pinned-memory",
+      "label": "Pinned memory",
+      "tab": "memory",
+      "route": "/settings/memory?focus=settings&highlight=key%3Amemory.pinned_memory",
+      "description": "Keeps the memories you pin to a chat in front of its agent for the whole chat. Ask the agent in a chat to pin one.",
+      "configKey": "memory.pinned_memory",
       "guidable": true
     },
     {

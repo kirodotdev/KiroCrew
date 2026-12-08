@@ -103,22 +103,6 @@
     "src/apps/mochi/test/mochiPetEvents.test.tsx": [
       "fetchMock"
     ],
-    "src/apps/ops-mission-control/HandoverPanel.test.tsx": [
-      "copyToClipboard"
-    ],
-    "src/apps/ops-mission-control/OpsMissionControlPage.test.tsx": [
-      "copyToClipboard"
-    ],
-    "src/apps/ops-mission-control/OpsMissionControlPageCoverage.test.tsx": [
-      "opsApi.decideProposal",
-      "opsApi.dispatch",
-      "opsApi.incident",
-      "opsApi.transition"
-    ],
-    "src/apps/ops-mission-control/OpsSignalsPanelCoverage.test.tsx": [
-      "opsApi.claim",
-      "opsApi.signals"
-    ],
     "src/cards/ImportFilesBody.test.tsx": [
       "importFiles"
     ],
@@ -2071,9 +2055,6 @@
     "src/test/WorkspacePickerCoverage.test.tsx": [
       "api.browseDirs",
       "api.createWorkspace"
-    ],
-    "src/test/adoptionApiRows.test.tsx": [
-      "getApp"
     ],
     "src/test/agentSwitchNotice.pairedSurfaces.test.tsx": [
       "api.chatSlotModel",

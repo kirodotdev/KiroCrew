@@ -10,6 +10,8 @@ exercised. rfc-builtin-eval.md §3-§5, §7, §13.3.
 from __future__ import annotations
 
 import argparse
+import functools
+import importlib.util
 import json
 import os
 import shlex
@@ -38,6 +40,35 @@ def _bounded_subprocess_waits(_floor_monkeypatch):
     _floor_monkeypatch.setattr(tasks, "BUILD_TIMEOUT_SECS", default_timeout())
     _floor_monkeypatch.setattr(tasks, "CHECK_TIMEOUT_SECS", default_timeout())
     _floor_monkeypatch.setattr(tasks, "KILL_GRACE_SECS", 0)
+
+
+#: The case that needs the pinned Lean toolchain. CI never downloads it (950 MB), so
+#: the whole-suite checks leave this case out where it is not cached yet;
+#: test_eval_lean_case.py scores it with the real kernel where it is.
+LEAN_CASE = "L3-lean-hedge"
+
+
+@functools.lru_cache(maxsize=1)
+def _lean_cached() -> bool:
+    path = SUITE / "cases" / "long" / LEAN_CASE / "toolchain.py"
+    spec = importlib.util.spec_from_file_location("l3_toolchain", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    previous = sys.dont_write_bytecode
+    try:
+        sys.dont_write_bytecode = True
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = previous
+    try:
+        module.verified()
+    except (module.ToolchainError, OSError):
+        return False
+    return True
+
+
+def _checkable(cases: list[tasks.Case]) -> list[tasks.Case]:
+    return [c for c in cases if c.id != LEAN_CASE or _lean_cached()]
 
 
 S1 = SUITE / "cases" / "simple" / "S1-image-name-cap"
@@ -79,7 +110,7 @@ def test_every_shipped_case_loads():
 
 
 def test_every_shipped_case_bites_on_its_base_and_passes_on_its_reference():
-    assert tasks.check_cases(tasks.find_cases(SUITE, "all", [])) == []
+    assert tasks.check_cases(_checkable(tasks.find_cases(SUITE, "all", []))) == []
 
 
 def test_a_build_commit_starts_no_background_git_maintenance(tmp_path):
@@ -689,10 +720,14 @@ def test_the_two_eval_forms_do_not_mix(argv, error):
     assert (error in found and bool(found)) if error else found == ""
 
 
-def test_check_from_the_command_line(monkeypatch, capsys):
-    monkeypatch.chdir(SUITE.parents[1])
+def test_check_from_the_command_line(tmp_path, monkeypatch, capsys):
+    root = SUITE.parents[1]
+    if not _lean_cached():
+        root = tmp_path
+        shutil.copytree(SUITE, root / "evals" / "tasks", ignore=shutil.ignore_patterns(LEAN_CASE))
+    monkeypatch.chdir(root)
     assert cli_commands_eval._run_eval_tasks(_parse(["run", "--suite", "tasks", "--check"])) == 0
-    n = len(tasks.find_cases(SUITE, "all", []))
+    n = len(tasks.find_cases(root / "evals" / "tasks", "all", []))
     assert f"{n}/{n} cases bite and are solvable" in capsys.readouterr().out
 
 
@@ -1086,7 +1121,7 @@ def test_a_link_the_agent_leaves_in_the_run_output_does_not_break_the_batch(tmp_
 def test_running_the_checks_writes_no_bytecode_into_the_suite(tmp_path):
     suite = tmp_path / "suite"
     shutil.copytree(SUITE, suite, ignore=shutil.ignore_patterns("__pycache__"))
-    assert tasks.check_cases(tasks.find_cases(suite, "all", [])) == []
+    assert tasks.check_cases(_checkable(tasks.find_cases(suite, "all", []))) == []
     assert list(suite.rglob("__pycache__")) == []
 
 

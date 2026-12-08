@@ -65,6 +65,7 @@ import type { SubagentActivity } from '../../types'
 
 import { i18nT } from '../../i18n/t'
 import { UI_LOCATION_ATTR, uiLocation } from '../../uiLocations/uiLocation'
+import PinnedMemoryTab, { PINNED_MEMORY_VIEW, useChatPinnedMemoryShown } from './PinnedMemoryTab'
 import { AddMenuItem, NEW_MENU_DESC_KEY, NEW_MENU_LABEL_KEY, newMenuSections, type AddMenuKind, type SidePanelWithholdable } from './SidePanelAddMenu'
 import { DraggableTabItem, TabChip } from './SidePanelTabChip'
 import type { MarkdownPanelHandle } from '../../components/MarkdownPanel'
@@ -359,12 +360,19 @@ export default function SidePanel({
     return crewModeRoot(row) || !!crewRootOf(row)
   })
   const [hasDashboardDraft, setHasDashboardDraft] = useState(false)
+  // Pinned memory exists only while the preview is on and the chat pins one, or
+  // its read failed and says so. A stored tab stays stored, withheld, for when
+  // the chat pins again.
+  const hasPinnedMemory = useChatPinnedMemoryShown(slot)
   // A conductor mode chat withholds the Dashboard unless it holds an unsent
   // answer. A stored tab stays stored for when the chat leaves conductor mode.
-  const hiddenViews = useMemo<ReadonlySet<SidePanelWithholdable> | undefined>(
-    () => (crewMode && !hasDashboardDraft ? new Set<SidePanelWithholdable>([...(hostHiddenViews ?? []), 'command-center']) : hostHiddenViews),
-    [crewMode, hasDashboardDraft, hostHiddenViews],
-  )
+  const hiddenViews = useMemo<ReadonlySet<SidePanelWithholdable> | undefined>(() => {
+    const withheld: SidePanelWithholdable[] = [
+      ...(crewMode && !hasDashboardDraft ? ['command-center' as const] : []),
+      ...(hasPinnedMemory ? [] : [PINNED_MEMORY_VIEW]),
+    ]
+    return withheld.length ? new Set<SidePanelWithholdable>([...(hostHiddenViews ?? []), ...withheld]) : hostHiddenViews
+  }, [crewMode, hasDashboardDraft, hasPinnedMemory, hostHiddenViews])
   // A permanent panel has no close control and answers Escape with nothing —
   // the views' `onToggle` still needs a function, so it gets a no-op.
   const closable = !!onClose
@@ -1231,6 +1239,15 @@ export default function SidePanel({
                 <ErrorBoundary scope="crew-workers" fallback={<ErrorNotice className="m-3" message={i18nT('commandCenter.workers_error')} askAgent />}>
                   <CrewWorkersTab slot={slot ?? null} active={!panelHidden} onAct={onComposerInsert} />
                 </ErrorBoundary>
+              </div>
+            )
+          }
+          // The memories this chat pins, whole (`PinnedMemoryTab`).
+          if (t.kind === PINNED_MEMORY_VIEW) {
+            if (!isActive || panelHidden) return null
+            return (
+              <div key={`${t.id}:${slot}`} className="absolute inset-0">
+                <PinnedMemoryTab slot={slot ?? null} />
               </div>
             )
           }

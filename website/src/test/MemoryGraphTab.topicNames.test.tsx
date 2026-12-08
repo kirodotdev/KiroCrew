@@ -132,7 +132,7 @@ const motion = vi.hoisted(() => ({ reduced: false }))
 vi.mock('../hooks/useReducedMotion', () => ({ useReducedMotion: () => motion.reduced }))
 
 import { api } from '../api/client'
-import MemoryGraphTab from '../pages/overview/MemoryGraphTab'
+import MemoryGraphTab, { dropKeptTiles } from '../pages/overview/MemoryGraphTab'
 import { MemoryJumpContext } from '../pages/overview/memoryPage/memoryJump'
 
 const node = (id: string, kind: 'episode' | 'fact' | 'lesson', x: number, y: number, weight = 1) => ({
@@ -170,7 +170,8 @@ function cameraClock() {
   const start = performance.now()
   animationFrames.takeControl()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
-  vi.advanceTimersByTime(start + 1000)
+  // A whole-millisecond start keeps every frame time exact, so a PAINT_MS step between frames is never 99.999 ms.
+  vi.advanceTimersByTime(Math.ceil(start) + 1000)
   onTestFinished(() => { vi.useRealTimers(); animationFrames.release() })
   act(() => animationFrames.step(performance.now()))
   return {
@@ -184,6 +185,7 @@ function cameraClock() {
   }
 }
 beforeEach(() => {
+  dropKeptTiles()
   vi.clearAllMocks()
   cosmos.instances.length = 0
   motion.reduced = false
@@ -405,34 +407,45 @@ describe('topic names in the memories view', () => {
     expect(under(g, moved, nodes)).toEqual(['dd'])
   })
 
-  it.each([false, true])('names a topic on a new element when the clusters view opens into its memories (reduced %s)', async reduced => {
-    motion.reduced = reduced
+  it('names no topic before its first memory lands, then names it on one of its memories', async () => {
     const nodes = [mem('aa', 0, -50, 0), mem('bb', 0, 50, 0), mem('cc', 0, 0, 40)]
     serve(nodes, [topic(0, 0, 0, 'topic', 3, 60)])
-    // The memories arrive only once the clusters view and its name are on screen.
     let release = () => {}
     vi.mocked(api.memoryGraphNodes).mockImplementation((() => new Promise(r => { release = () => r({ status: 'ready', layout: 'L1', nodes, cursor: null }) })) as never)
     renderTab()
-    await waitFor(() => expect(names()).toHaveLength(1), LAZY_INIT)
-    const [atCentre] = names()
+    await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalled(), LAZY_INIT)
     const g = graph()
-    expect(g.positions.length).toBe(2)
-    // The test's clock is in control before the memories arrive, so no fade has begun.
+    // No disc and no name stand in for memories not read yet.
+    expect(g.positions.length).toBe(0)
+    expect(names()).toHaveLength(0)
     const clock = cameraClock()
     await act(async () => { release() })
-    for (let i = 0; i < 20 && g.positions.length !== 6; i++) await clock.frame(16)
+    for (let i = 0; i < 30 && names().length === 0; i++) await clock.frame(16)
     expect(g.positions.length).toBe(6)
-    // With motion the old name is still whole when the memories are drawn; under reduced
-    // motion that same frame already shows the end state.
-    if (reduced) {
-      expect(atCentre.isConnected ? opacityOf(atCentre) : 0).toBe(0)
-      expect(names()).toHaveLength(1)
-    } else expect([atCentre.isConnected, opacityOf(atCentre)]).toEqual([true, 1])
-    await crossFade(clock, atCentre, reduced)
     expect(names()).toHaveLength(1)
-    const [onMemory] = names()
-    expect(onMemory).not.toBe(atCentre)
-    expect(under(g, onMemory, nodes)).toEqual(['cc'])
+    expect(under(g, names()[0], nodes)).toEqual(['cc'])
+  })
+
+  it('names only the topics with a memory drawn while the rest of the store is still being read', async () => {
+    const west = [mem('wa', 0, -50, 0), mem('wb', 0, -45, 10)], east = [mem('ea', 1, 50, 0), mem('eb', 1, 45, -10)]
+    const nodes = [...west, ...east]
+    // A store over one page is read by tiles: every tile with an east memory waits.
+    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ ...overview(5000), clusters: [topic(0, -48, 5, 'west', 2), topic(1, 48, -5, 'east', 2)] } as never)
+    const held: (() => void)[] = []
+    const inBox = (box: number[]) => (r: Row) => r.x >= box[0] && r.x < box[2] && r.y >= box[1] && r.y < box[3]
+    vi.mocked(api.memoryGraphNodes).mockImplementation(((_s: string, box: number[]) => {
+      const page = { status: 'ready', layout: 'L1', cursor: null, nodes: nodes.filter(inBox(box)) }
+      return page.nodes.some(n => n.cluster === 1) ? new Promise(r => { held.push(() => r(page)) }) : Promise.resolve(page)
+    }) as never)
+    renderTab()
+    const g = await drawn(2)
+    const clock = cameraClock()
+    for (let i = 0; i < 30; i++) await clock.frame(16)
+    // The east topic's centre is on screen, but nothing of it is drawn: it has no name.
+    expect(names().map(el => under(g, el, nodes))).toEqual([[expect.stringMatching(/^w/)]])
+    await act(async () => { for (const r of held) r() })
+    for (let i = 0; i < 60 && names().length < 2; i++) await clock.frame(16)
+    expect(names().map(el => under(g, el, nodes)[0][0]).sort()).toEqual(['e', 'w'])
   })
 
   it('stands each topic name on a drawn memory of that topic when no title fits, and carries it with that memory on a small pan', async () => {
@@ -451,6 +464,34 @@ describe('topic names in the memories view', () => {
     expect(names().map(el => under(g, el, nodes))).toEqual([['cc']])
     const after = onScreen(g, nodes[2])
     expect([after.x - first.x, after.y - first.y].map(Math.round)).toEqual([18, 12])
+  })
+
+  it('a name a pan hid past the canvas edge takes no press; the press goes to what is under it', async () => {
+    const nodes = [...NODES.map(n => ({ ...n })), mem('dd', 0, 0, 0), mem('ee', 1, 24, 0)]
+    serve(nodes, [topic(0, 0, 0, 'topic', 4, 60), topic(1, 24, 0, 'other', 1, 10)])
+    renderTab()
+    const g = await drawn(5)
+    await zoomIn(g, 3)
+    const clock = cameraClock()
+    for (let i = 0; i < 60; i++) await clock.frame(16)
+    await clock.settle()
+    for (let i = 0; i < 30; i++) await clock.frame(16)
+    const shown = names()
+    finger('pointerdown', screen.getByTestId('memory-graph-canvas'), 300, 200)
+    for (let i = 1; i <= 16; i++) { finger('pointermove', window, 300 - 25 * i, 200); await clock.frame(16) }
+    const hidden = shown.find(el => el.style.filter === 'opacity(0)')!
+    expect(hidden).toBeTruthy()
+    // A point of the hidden name that is still on the canvas.
+    const [dx, dy] = hidden.style.translate.split(' ').map(parseFloat)
+    const x = Math.max(1, parseFloat(hidden.style.left) + dx + 1), y = Math.max(1, parseFloat(hidden.style.top) + dy + 1)
+    // Partly on the canvas: the press point lies inside its box.
+    expect(parseFloat(hidden.style.left) + dx + parseFloat(hidden.style.width)).toBeGreaterThan(x)
+    const canvas = screen.getByTestId('memory-graph-canvas').getBoundingClientRect()
+    const k = g.view.k
+    act(() => (g.config.onBackgroundClick as (e: MouseEvent) => void)(new MouseEvent('click', { clientX: canvas.left + x, clientY: canvas.top + y })))
+    for (let i = 0; i < 20; i++) await clock.frame(16)
+    expect(g.view.k).toBe(k)
+    finger('pointerup', window, -150, 200)
   })
 
   it('hides a name a pan carries past the canvas edge, and only that one, so no name shows cut', async () => {
