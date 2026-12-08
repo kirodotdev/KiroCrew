@@ -7572,6 +7572,10 @@ API instead of importing dashboard runner internals or fabricating a
 `Running: ...` title.
 
 **A browser site grant** (`browser_host_trust.py`). The `browser` tool's card
+(and, for an `upload`, the op route's own in-band card, under the same eligibility:
+no Dashboard card's turn, no operator `confirm_tools` pattern naming the tool, and
+the grant stored only after the step ran on that host, past the tab's re-check;
+`browser_card_ask`)
 offers the `trust_command` tier as a grant on ONE site: the host of the page the
 call acts on, with its port when the URL names one, for one op class
 (`browser_harness/op_classes.py`). `read` covers opening and reading that host's
