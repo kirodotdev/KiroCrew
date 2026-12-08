@@ -214,6 +214,19 @@ describe('preloadReloadBudget', () => {
     expect(s.m.get(RELOAD_COUNT_KEY)).toBe('2')
   })
 
+  it('keeps a proof given back when another chunk fails inside the cooldown', () => {
+    const s = memory()
+    s.m.set(RELOAD_COUNT_KEY, '2')
+    expect(takeReload(s.get, 100_000, { entry: entry('A'), chunk: chunk('P'), id: 'p1' })).toBe(true)
+    expect(s.m.get(RELOAD_COUNT_KEY)).toBe('3')
+    // p2 is the reload: P arrives (proof), then Q fails 2 s after p1's reload.
+    settleReloadBudget({ store: s.get, entry: entry('A'), page: 'p2', watchChunkLoaded: (_url, onLoaded) => onLoaded() })
+    expect(takeReload(s.get, 102_000, { entry: entry('A'), chunk: chunk('Q'), id: 'p2' })).toBe(false)
+    expect(s.m.get(RELOAD_COUNT_KEY)).toBe('0')
+    // Past the cooldown, the next failure still reloads.
+    expect(takeReload(s.get, 200_000, { entry: entry('A'), chunk: chunk('R'), id: 'p2' })).toBe(true)
+  })
+
   it('takes only a 2xx Resource Timing entry for the exact chunk as proof', () => {
     let callback: ((list: { getEntries: () => unknown[] }) => void) | null = null
     const disconnect = vi.fn()

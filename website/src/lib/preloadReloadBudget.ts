@@ -75,7 +75,16 @@ export function takeReload(store: GetStore, now: number, page: { entry: string |
   const proven = failed && typeof failed.proven === 'string' ? failed.proven : ''
   // The last failed chunk arrived in some page; unless it is this page failing
   // on that same chunk again, the reload that brought it worked.
-  if (proven && !(proven === page.id && failed?.chunk === page.chunk)) count = 0
+  if (proven && !(proven === page.id && failed?.chunk === page.chunk)) {
+    count = 0
+    // Saved before the record below drops the proof, so a cooldown return
+    // still leaves the budget given back.
+    try {
+      store().setItem(RELOAD_COUNT_KEY, '0')
+    } catch {
+      return false
+    }
+  }
   // Every failure replaces the record, so a proof never outlives the failure
   // that followed it, and `by` keeps this page from proving its own failure.
   try {
