@@ -1,2 +1,2 @@
-+183
++194
 The self-kill floor judges a `$KIROCREW_SCRATCH/...` kill with the session's real scratch path written in: a new module (`self_kill_scratch_var`: the `bound_scratch` context variable, the trusted-path check, the plain-kill word check and `substitute_scratch_reads`) and four lines in `argv_floor_self._self_kill_span` that call it. The host-stamped `scratch_binding` that feeds it is threaded outside this package (`acp`, `hook_runtime`, `llm_helpers_parts`).
