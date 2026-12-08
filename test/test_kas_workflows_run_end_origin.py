@@ -131,7 +131,7 @@ async def _observe_turn(state, slot, client, message: str, observed) -> None:
     client.stream_observe = MagicMock(side_effect=lambda *_a, **_kw: observed())
     client.stream = MagicMock(side_effect=lambda *_a, **_kw: _async_iter([_complete()]))
     client.stream_command = client.stream
-    # A card the turn shows is refused, as a person would refuse it.
+    # A permission request the turn shows is refused, as a person would refuse it.
     state.push_slots_update.side_effect = lambda: _answer_card(slot, "rejected")
     slot._empty_response_retries = 2
     with _quiet_sel():
