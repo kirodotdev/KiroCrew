@@ -431,7 +431,10 @@ def patrol_note(
     active loop is the patrol: it watches the session or PR the caller opened.
     """
     if not has_ledger:
-        return None if reason in (REASON_ACTIVE_LEDGER, REASON_ACTIVE_OTHER) else NO_LEDGER_NOTE
+        if reason in (REASON_ACTIVE_LEDGER, REASON_ACTIVE_OTHER):
+            return None
+        # A kept stop refuses the caller's own arm too, ledger or not.
+        return KEPT_STOP_NOTE if reason == REASON_USER_STOPPED else NO_LEDGER_NOTE
     if has_active_patrol(state, conductor_key):
         return None
     return KEPT_STOP_NOTE if reason == REASON_USER_STOPPED else ARM_YOURSELF_NOTE
@@ -474,7 +477,8 @@ async def ensure_patrol(
 
     A caller with no work ledger (*has_ledger* False, which the caller reads
     through the store's own route seam) gets nothing armed (``no-ledger``): the
-    watch would read nothing and fire on its timer for a day.
+    watch would read nothing and fire on its timer for a day. A person's stop on
+    its slot still answers ``user-stopped``: its own arm would be refused too.
 
     *attested_caller* is what :func:`attested_caller_slot` answered for the
     dispatch request, or "". It lets a crewmate's own thread take this patrol;
@@ -500,16 +504,19 @@ async def ensure_patrol(
                 except Exception:  # noqa: BLE001 - a store read must not fail the caller
                     ledger = False
                 return EXISTING, REASON_ACTIVE_LEDGER if ledger else REASON_ACTIVE_OTHER
-        if not has_ledger:
-            return UNSUPPORTED, REASON_NO_LEDGER
         if loop is not None:
+            # Before the ledger check: a person's stop is kept whether or not the
+            # caller holds a ledger, and the caller's own arm is refused over it.
             if not _stopped_row_is_replaceable(loop):
-                logger.warning(
-                    "conductor patrol not armed for %s: its loop was stopped by a person",
-                    conductor_key,
-                )
+                if has_ledger:
+                    logger.warning(
+                        "conductor patrol not armed for %s: its loop was stopped by a person",
+                        conductor_key,
+                    )
                 return REFUSED, REASON_USER_STOPPED
             rearm = True
+        if not has_ledger:
+            return UNSUPPORTED, REASON_NO_LEDGER
         from kiro_crew.autonudge import is_channel_key
         from kiro_crew.autonudge_authz import authorize_and_add_nudge
         from kiro_crew.autonudge_service.model import SERVICE_SHUTTING_DOWN_MESSAGE
