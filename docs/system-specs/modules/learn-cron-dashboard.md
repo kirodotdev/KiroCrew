@@ -7549,7 +7549,9 @@ surface: its default export and props (`mode`, `embedded`, `embedMode`, `popout`
 `utils/navIntent`. It composes three controllers (`pages/chat/useChatPageSessionController.ts`
 for the URL, deep links and slot activation, `useChatPageResourcesController.tsx`
 for the side panel and file opens, `useChatPageTranscriptController.tsx` for the
-scroll shell) and the owners under `pages/chat/page/`:
+scroll shell) and the owners under `pages/chat/page/` listed below. App session
+controls come from `hooks/composerSessionControls.ts`, which the Bots page's
+thread pane shares.
 
 | Owner | Responsibility |
 |---|---|
@@ -7562,7 +7564,7 @@ scroll shell) and the owners under `pages/chat/page/`:
 | `turnRecovery.ts` | Continue and the fixes an error row offers |
 | `transcriptRows.ts` | Turn grouping, the latched running flag, stable row keys and the app-bearing turn's anchor |
 | `transcriptJumps.ts` | Jumps that arrive from outside the transcript: search results, "Show in chat" and `?msg=` |
-| `composerChips.ts`, `sessionRosters.ts`, `sessionControls.ts`, `sessionAutomation.ts`, `followUpChips.ts`, `welcomeState.ts` | The composer's model / effort / project chips and pin-to-agent write; this machine's agent and model rosters; app session controls; the session's automation; follow-up chips; the welcome screen's suggestions |
+| `composerChips.ts`, `sessionRosters.ts`, `sessionAutomation.ts`, `followUpChips.ts`, `welcomeState.ts` | The composer's model / effort / project chips and pin-to-agent write; this machine's agent and model rosters; the session's automation; follow-up chips; the welcome screen's suggestions |
 | `notificationTs.ts` | `uniqueNotificationTs`, a notification id unique within the tab |
 | `composerDock.tsx`, `ChatPaneNotices.tsx`, `MobileTopBar.tsx` | The composer dock's above-band (its measurement is `pages/chat/composerDockMetrics.ts`, shared with `ChatPane`); the pane's notices; the phone bar's share of the single top bar |
 | `pageEnvironment.ts` | What the page reads before anything else (router, store, provider, viewport and keyboard inset, the shell's phone bar slots, the listed sessions, the active slot and its guide facts, the MCP App panel config), and the dashboard-config switches (split view, link previews, social share, Auto (decision model) send, Connections), composer file arrivals, pop-out state and the plan task id |
