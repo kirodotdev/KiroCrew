@@ -599,6 +599,22 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             assert "keep going?" not in text.lower()
             assert "goal_item_cap_reached" not in text
 
+    def test_the_conductor_sizes_the_wave_and_backfills_a_finished_line(
+        self, tmp_path, monkeypatch
+    ):
+        """The owner's ruling (2026-12-08): no default toward fewer workers. The
+        conductor counts the independent lines left against ``resource_status``, the
+        ledger's cap is the only hard bound, and a line that lands is replaced at once.
+        Red on the old rule: it said "Do not split by default" and "Unsure: do not
+        split", and lanes drained from 5 to 2 on an idle host.
+        """
+        prompt = " ".join(self._install(tmp_path, monkeypatch)["prompt"].split())
+        assert "Do not split by default" not in prompt
+        assert "do not split" not in prompt.lower()
+        assert "You decide how many workers run" in prompt
+        assert "start every line it has room for" in prompt
+        assert "open the next line in that same turn" in prompt
+
     def test_prompt_names_its_own_skill_and_not_the_deprecated_alias(self, tmp_path, monkeypatch):
         """The procedure lives in ``goal-conductor``. ``goal-ledger-conductor`` is a
         deprecation pointer kept for one release, so naming it here would send the
