@@ -42,14 +42,15 @@ def _started_ago(agent_root, agent_id: str, seconds: float):
     state = json.loads((folder / "state.json").read_text(encoding="utf-8"))
     state["started"] = time.time() - seconds
     (folder / "state.json").write_text(json.dumps(state), encoding="utf-8")
-    return folder
+    return folder, state["started"]
 
 
 def _run_that_streamed_early(agent_root, agent_id: str, *, ran_for: float, spoke_at: float):
     """A run started *ran_for* seconds ago whose only text streamed *spoke_at* s in."""
-    folder = _started_ago(agent_root, agent_id, ran_for)
+    folder, started = _started_ago(agent_root, agent_id, ran_for)
     assert write_result_chunk(agent_id, "Looking at the repository layout first.", fresh=True)
-    spoke = time.time() - ran_for + spoke_at
+    # From the persisted start, so the derived span is exactly *spoke_at*.
+    spoke = started + spoke_at
     os.utime(folder / "result.txt", (spoke, spoke))
     # A non-completed ending: the streamed file is left as it is (under the cap).
     write_finished_result(agent_id, None)
@@ -70,8 +71,8 @@ def test_a_timed_out_run_is_rebuilt_with_its_recorded_runtime(agent_root, ran_fo
     )
     (record,) = panel(keep=10, max_age_secs=DAY)
     assert record["outcome"] == "failed"
-    assert record["elapsed"] == pytest.approx(
-        ran_for, abs=2.0
+    assert (
+        record["elapsed"] == ran_for
     ), f"the card says the run took {record['elapsed']:.0f}s; its tombstone says {ran_for:.0f}s"
 
 
@@ -87,8 +88,8 @@ def test_a_stopped_run_is_rebuilt_with_its_recorded_runtime(agent_root):
     )
     (record,) = panel(keep=10, max_age_secs=DAY)
     assert record["stopped"] is True
-    assert record["elapsed"] == pytest.approx(
-        1200.0, abs=2.0
+    assert (
+        record["elapsed"] == 1200.0
     ), f"the card says the run took {record['elapsed']:.0f}s; its tombstone says 1200s"
 
 
@@ -99,8 +100,8 @@ def test_a_delivered_run_with_recorded_usage_keeps_it(agent_root):
     mark_delivered("dlv111", elapsed=300.0, credits=2.0)  # read 10 min after it ended
     (record,) = panel(keep=10, max_age_secs=DAY)
     assert record["outcome"] == "completed"
-    assert record["elapsed"] == pytest.approx(
-        300.0, abs=2.0
+    assert (
+        record["elapsed"] == 300.0
     ), f"the card says the run took {record['elapsed']:.0f}s; its tombstone says 300s"
 
 
@@ -116,8 +117,9 @@ def test_a_tombstone_recording_no_runtime_keeps_the_derived_span(agent_root, rec
         **recorded,
     )
     (record,) = panel(keep=10, max_age_secs=DAY)
+    # The tolerance covers only the file system's mtime resolution.
     assert record["elapsed"] == pytest.approx(
-        90.0, abs=2.0
+        90.0, abs=0.01
     ), f"the card says the run took {record['elapsed']:.0f}s; its last write was at 90s"
 
 
@@ -138,7 +140,7 @@ def test_a_later_write_without_usage_keeps_the_recorded_runtime(agent_root):
     _timed_out(agent_root, "ack111")
     mark_delivered("ack111")
     (record,) = panel(keep=10, max_age_secs=DAY)
-    assert record["elapsed"] == pytest.approx(1800.0, abs=2.0)
+    assert record["elapsed"] == 1800.0
     tombstone = json.loads((agent_root / "ack111" / "tombstone.json").read_text("utf-8"))
     assert tombstone["credits"] == 4.5
 
@@ -149,8 +151,8 @@ def test_a_restart_replacing_a_cleared_ending_keeps_the_recorded_runtime(agent_r
     assert clear_tombstone("clr111")
     write_tombstone("clr111", cause="gateway_restart", recovery_action="partial_result")
     (record,) = panel(keep=10, max_age_secs=DAY)
-    assert record["elapsed"] == pytest.approx(
-        1800.0, abs=2.0
+    assert (
+        record["elapsed"] == 1800.0
     ), f"the card says the run took {record['elapsed']:.0f}s; its ending recorded 1800s"
 
 
