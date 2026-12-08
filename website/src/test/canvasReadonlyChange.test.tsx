@@ -12,10 +12,10 @@ import type { Artifact } from '../types'
 import { copyToClipboard } from '../utils/clipboard'
 
 vi.mock('../components/canvas/CanvasEditor', () => ({ default: vi.fn(() => null) }))
-vi.mock('../utils/clipboard', () => ({ copyToClipboard: vi.fn().mockResolvedValue(true) }))
+vi.mock('../utils/clipboard', () => ({ copyToClipboard: vi.fn(async () => true) }))
 vi.mock('../api/client', () => ({ api: { updateArtifact: vi.fn(), artifact: vi.fn() } }))
 
-afterEach(() => { cleanup(); vi.clearAllMocks() })
+afterEach(() => { cleanup(); vi.resetAllMocks() })
 
 const initial: Canvas = {
   ...emptyCanvas(),
