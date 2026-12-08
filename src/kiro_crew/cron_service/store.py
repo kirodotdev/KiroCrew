@@ -477,8 +477,10 @@ def _read_job_records(path: Path) -> tuple[list[dict[str, Any]], bool]:
 
     * ``OSError`` — no file at all (every fresh install), permissions, or a
       directory where the file should be.
-    * ``UnicodeError`` — invalid UTF-8 on disk. The explicit encoding matches
-      :func:`~kiro_crew.atomic_write.atomic_write`, not the caller's locale.
+    * ``UnicodeError`` — bytes that are not JSON text. They are parsed as
+      :func:`decode_store` parses them for :meth:`CronService._load`
+      (``json.loads`` on bytes: UTF-8, a UTF-8 byte-order mark, or UTF-16/32,
+      never the caller's locale), so a store the scheduler loads reads here too.
     * ``ValueError`` / ``TypeError`` — unparseable JSON.
     * ``RecursionError`` — deeply nested JSON; it is a ``RuntimeError``, not a
       ``ValueError``, so a decode-error tuple would miss it.
@@ -495,11 +497,11 @@ def _read_job_records(path: Path) -> tuple[list[dict[str, Any]], bool]:
     store still aborts an import or snapshot merge.
     """
     try:
-        raw = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeError):
+        raw = path.read_bytes()
+    except OSError:
         # An ABSENT store is the fresh-install case: nothing to load is not a
         # fault. A path that is PRESENT but unusable — a directory, a broken
-        # symlink, unreadable bytes — is the opposite, since the scheduler
+        # symlink, a permission refusal — is the opposite, since the scheduler
         # loads nothing from it either and only that is worth reporting.
         # ``is_file()`` cannot draw this line: it is False for a directory and
         # for a broken symlink just as it is for a missing file. Use the
@@ -511,6 +513,7 @@ def _read_job_records(path: Path) -> tuple[list[dict[str, Any]], bool]:
             present = True
         return ([], not present)
     try:
+        # Bytes, as decode_store parses them: ValueError covers UnicodeDecodeError.
         data = json.loads(raw)
     except (ValueError, TypeError, RecursionError):
         return ([], False)
