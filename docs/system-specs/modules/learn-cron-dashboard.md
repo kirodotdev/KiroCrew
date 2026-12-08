@@ -4686,8 +4686,13 @@ answer before it is written (`wait_for_clear`), so the clear cannot drop it. The
 wait ends at the clear's answer. The steers the drop took besides the taken-back
 one are sent again only when kiro-cli reports the drop, so a steer sent between
 the two can reach the turn before them. A
-resend that fails leaves its steer pending for the teardown's requeue. Pinned by
-`test_steer_retract.py` and `test_steer_clear_handle.py`.
+resend that fails leaves its steer pending for the teardown's requeue. Cancelling
+a requeued steer's queue card hands its text back to the composer, so
+`api_chat_slot_queue_cancel` settles the steer's linked row as an Edit leaves one
+(`settle_cancelled_requeue`): `retracted`, action `edit`, content cleared. A
+linked row that is no longer `requeued` is left as it is. Pinned by
+`test_steer_retract.py`, `test_steer_clear_handle.py` and
+`test_queue_cancel_requeued_steer_row.py`.
 
 **A manual `/compact` takes no steer.** That turn runs the compaction, not a
 prompt, so a steer would reach nothing the model reads. `_begin_compact_command`
