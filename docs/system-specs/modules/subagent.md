@@ -5454,7 +5454,11 @@ is told, on the channel an orphan notice takes to it (`resumed_notice`, through
 `_pending_subagent_failures` with no transcript row, no owner DM and no
 notification), that the run continues under its new id, so it tracks that id
 and does not start the work again. The count and the old run's tombstone,
-`recovery_action: "resumed"`, `resumed_as: <new id>`, are in the API and logs only. Known
+`recovery_action: "resumed"`, `resumed_as: <new id>`, reach no person: they are in
+the API, the logs and the agent's own `spawn_status` reads. `GET /api/spawn/{id}` for the old id carries `resumed_as`, and `spawn_status` on it
+answers with the notice's own two lines (`resumed_lines`) in place of the
+`[ENDED WITH ERROR · …]` header, so an agent that reads the old id later still
+tracks the new one. Pinned by `test_spawn_status_resumed_run.py`. Known
 limits: a backend that writes a turn to disk only when it ends (the fake ACP
 backend in resume mode) leaves a first turn cut mid-way unresumable, so that run
 gets the notice; the old run's task-queue row still settles `unknown_side_effect`
