@@ -27,7 +27,9 @@ the other does not, and a ``/model`` pick made between them is kept.
 Only the Bot's own chat changes: other chats on the Bot's agent, the sessions the
 Bot dispatches and every other chat keep their own picks. A live session started
 on the old value is not touched mid-turn: the clear queues the reset a model pick
-queues, which the chat's next turn runs when the session is idle.
+queues, which the chat's next turn runs when the session is idle. A chat with no
+effort of its own queues the same reset on an effort change, as its live session
+started on the Bot's old level.
 """
 
 from __future__ import annotations
@@ -110,18 +112,28 @@ async def _clear_open(state: DashboardState, slot: _ChatSlot, fields: set[str], 
         if "reasoning_effort" in fields and (
             slot.reasoning_effort or (pending is not None and pending.reasoning_effort is not None)
         ):
-            restart = restart or slot.reasoning_effort not in ("", agent.reasoning_effort or "")
+            # A chat whose only level is a queued pick runs the Bot's old one.
+            restart = (
+                restart
+                or not slot.reasoning_effort
+                or slot.reasoning_effort != (agent.reasoning_effort or "")
+            )
             # The level the chat's spawn wrote stays in the workspace cli.json, so
             # its next spawn clears it (``effort_overlay_mark``).
             slot._effort_overlay_clear = slot._effort_overlay_clear or bool(slot.reasoning_effort)
             slot.reasoning_effort = ""
             slot._effort_pick_gen += 1
             cleared = True
-        if not cleared:
-            return
+        elif "reasoning_effort" in fields:
+            # A chat with no level of its own runs the Bot's, which its live session
+            # resolved from the factory at its start; the rebuilt factory reaches new
+            # sessions only, and the next turn re-checks only an inherited model.
+            restart = True
         if restart:
             # Lands at the next turn's start, never during one.
             arm_model_switch_reset(state, slot)
+        if not cleared:
+            return
         slot._dirty = True
         history_key = slot_history_key(slot)
     # Not forced: the slot is dirty, so the save writes it, and a forced full save
