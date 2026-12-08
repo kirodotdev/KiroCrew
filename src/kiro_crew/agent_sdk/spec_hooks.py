@@ -442,13 +442,17 @@ def envelope_named_tool_id(tool_id: str) -> bool:
     return parts is not None and parts[0] in ENVELOPE_NAMED_TOOL_BACKENDS
 
 
-def _reject(agent_id: str, event: object, value: object, reason: str) -> None:
+def _reject(
+    agent_id: str, event: object, value: object, reason: str, *, field: str | None = None
+) -> None:
     """Warn about, and SEL-audit, a spec hook that will not run.
 
     The same audit the kiro-cli merge writes for a hook it leaves out
     (``agent._sel_hook_rejected``, which redacts before it truncates), because what
     runs differs from what was authored either way. The conversion is cached by
     content, so an unchanged spec audits once, not once per turn.
+
+    *value* is the hook's command unless *field* names what was refused instead.
     """
     # circular import: agent imports hooks, which this module imports at load time.
     from kiro_crew.agent import _sel_hook_rejected
@@ -459,7 +463,11 @@ def _reject(agent_id: str, event: object, value: object, reason: str) -> None:
         _diagnostic(event),
         reason,
     )
-    _sel_hook_rejected(str(event), str(value), f"spec hook for {agent_id}: {reason}")
+    audited = f"spec hook for {agent_id}: {reason}"
+    if field is None:
+        _sel_hook_rejected(str(event), str(value), audited)
+    else:
+        _sel_hook_rejected(str(event), "", audited, field=field, value=str(value))
 
 
 class OverlongHookCommand(NamedTuple):
@@ -655,14 +663,14 @@ def _from_object_form(agent_id: str, hooks: dict, past_cap: list[str]) -> list[S
     for key, entries in hooks.items():
         event = _OBJECT_EVENT_TO_HOOK_EVENT.get(key) if isinstance(key, str) else None
         if event is None or not isinstance(entries, list):
-            _reject(agent_id, key, entries, "not a hook event list")
+            _reject(agent_id, key, entries, "not a hook event list", field="entries")
             continue
         for index, entry in enumerate(entries):
             if len(out) >= _MAX_SPEC_HOOKS:
                 past_cap.append(str(key))
                 continue
             if not isinstance(entry, dict):
-                _reject(agent_id, event, entry, "entry is not an object")
+                _reject(agent_id, event, entry, "entry is not an object", field="entry")
                 continue
             timeout_ms = entry.get("timeout_ms")
             timeout = (
@@ -1003,7 +1011,7 @@ def _audit_user_file_truncation(snapshot: str, dropped_files: int, hooks_truncat
     # circular import: agent imports hooks, which this module imports at load time.
     from kiro_crew.agent import _sel_hook_rejected
 
-    _sel_hook_rejected("user_hook_files", "caps", reason)
+    _sel_hook_rejected("user_hook_files", "", reason, field="caps")
 
 
 def merge_user_hook_files(provider: object, base_hooks: list[ScriptHook]) -> list[ScriptHook]:
@@ -1056,7 +1064,7 @@ def _convert(agent_id: str, spec: dict[str, Any]) -> tuple[tuple[ScriptHook, ...
     elif isinstance(value, list):
         hooks = _from_documents(agent_id, value, unconfirmable, past_cap=past_cap)
     else:
-        _reject(agent_id, "hooks", value, "hooks is neither an object nor an array")
+        _reject(agent_id, "hooks", value, "hooks is neither an object nor an array", field="hooks")
         hooks = []
     if past_cap:
         # Named, not just counted: a PreToolUse entry past the cap is a guard
@@ -1067,6 +1075,7 @@ def _convert(agent_id: str, spec: dict[str, Any]) -> tuple[tuple[ScriptHook, ...
             len(past_cap),
             f"only the first {_MAX_SPEC_HOOKS} spec hooks run; {len(past_cap)} more "
             f"are not read ({', '.join(sorted(set(past_cap)))})",
+            field="hooks",
         )
     result = (tuple(hooks), len(unconfirmable))
     if digest:
