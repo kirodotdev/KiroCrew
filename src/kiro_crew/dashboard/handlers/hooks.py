@@ -74,6 +74,7 @@ from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.execution_context import ExecutionContext, clear_session_execution
 from kiro_crew.executors import run_in_embed_pool, run_in_tool_gate_pool
 from kiro_crew.memory_startup import MemoryStartupUnavailable, wait_for_memory_preparation
+from kiro_crew.messaging.graphemes import joins_previous
 from kiro_crew.metrics.usage_attrs import ORIGIN_WEBHOOK, TRIGGER_WEBHOOK
 from kiro_crew.permission_floor import (
     OUTCOME_PENDING_APPROVAL,
@@ -94,6 +95,15 @@ _HOOK_ANSWER_WAIT_MAX = 300
 
 #: The most answer characters a ``wait`` response carries.
 _HOOK_ANSWER_MAX_CHARS = 20_000
+
+
+def _clip_clusters(text: str, limit: int) -> str:
+    """*text* cut to at most *limit* characters, never inside an emoji or combining cluster."""
+    cut = limit
+    while 0 < cut < len(text) and joins_previous(text, cut):
+        cut -= 1
+    return text[:cut]
+
 
 #: Run outcomes whose text is the agent's answer; any other carries none.
 _HOOK_ANSWER_OUTCOMES = frozenset({webhooks.OUTCOME_COMPLETED, webhooks.OUTCOME_DEGRADED})
@@ -1438,7 +1448,12 @@ async def _run_hook_agent(
             # with no handler, so a raising notifier lost the result AND skipped
             # the Slack attempt that might still have succeeded.
             try:
-                state.notify("hook", title, result_text[:2000], meta={"session_key": session_key})
+                state.notify(
+                    "hook",
+                    title,
+                    _clip_clusters(result_text, 2000),
+                    meta={"session_key": session_key},
+                )
                 destinations.append("notifications")
             except Exception:
                 logger.exception("Hook agent: notification delivery failed")
@@ -1447,7 +1462,7 @@ async def _run_hook_agent(
                     channel = await state.slack_client.open_dm(state.owner_id)
                     if channel:
                         await state.slack_client.post_message(
-                            channel, f"*{title}*\n{result_text[:3000]}"
+                            channel, f"*{title}*\n{_clip_clusters(result_text, 3000)}"
                         )
                         destinations.append("Slack DM")
                     else:
