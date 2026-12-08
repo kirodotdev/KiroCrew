@@ -129,6 +129,20 @@ class TestAMaskedCredentialLeafRefusesASecondHardLink:
 
         assert not {str(target), str(sibling)} & to_hide
 
+    def test_a_core_credential_linked_into_a_declared_directory_gets_a_file_mask(self, crew_home):
+        """The owning app's backend lifts its declared directory, so the directory mask does
+        not hide a core credential's second name inside it from that backend."""
+        key = crew_home / "token_signing.key"
+        key.write_bytes(b"not-a-real-value")
+        state = crew_home / "apps/md-notebook/data/state"
+        state.mkdir(parents=True)
+        alias = state / "backup-copy"
+        os.link(key, alias)
+
+        to_hide = {m.path for m in sandbox._refuse_aliased_masked_leaves()}
+
+        assert str(alias) in to_hide
+
     def test_only_regular_files_in_a_declared_directory_are_judged(self, crew_home):
         """A subdirectory or a link in a declared directory joins no list here."""
         store = crew_home / "apps/md-notebook/data/state"

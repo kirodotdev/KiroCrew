@@ -499,6 +499,17 @@ class _InodeAliases(NamedTuple):
     masked: list[str]
 
 
+def _declared_dirs_holding(target: str) -> tuple[str, ...]:
+    """The declared mask directory leaves *target* sits directly or deeper inside, in any
+    masked home."""
+    roots = _masked_crew_home_roots()
+    return tuple(
+        leaf
+        for leaf in sorted(credential_masks.declared_crew_dir_leaves())
+        if any(target.startswith(os.path.join(root, leaf) + os.sep) for root in roots)
+    )
+
+
 def _inode_aliases_under(root: str, target: str, info: os.stat_result) -> _InodeAliases:
     """Other names under *root* for *target*'s inode, split into unmasked and masked.
 
@@ -533,12 +544,15 @@ def _inode_aliases_under(root: str, target: str, info: os.stat_result) -> _Inode
     masked_leaves = {os.path.join(root, leaf) for leaf in _hidden_leaves()}
     # A declared directory is masked whole, at both of its spellings, so a second name
     # inside it is hidden already; a file mask on it would be gone before the launcher
-    # verifies it, and the launch would refuse with both names hidden.
+    # verifies it, and the launch would refuse with both names hidden. That holds only for
+    # the directory *target* itself sits in: the owning app's backend lifts its directory
+    # (``app_declared_mask_targets``), so another credential's second name there needs its
+    # own file mask, or that backend reads the other credential's bytes through it.
     masked_dirs = tuple(
         os.path.join(root, leaf) + os.sep
         for leaf in (
             *(leaf for leaf in _CREW_HIDDEN_LEAVES if "/" not in leaf),
-            *sorted(credential_masks.declared_crew_dir_leaves()),
+            *_declared_dirs_holding(target),
         )
     )
     found = _InodeAliases(unmasked=[], masked=[])
