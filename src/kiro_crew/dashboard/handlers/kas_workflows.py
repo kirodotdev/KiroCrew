@@ -879,8 +879,9 @@ async def _settle_idle_chat(state: Any, slot: Any, key: str) -> bool:
     turn refuses those bindings, where they change during the settle as the turn's
     binding check compares them (``_chat_binding``, which a model pick the settle
     lands leaves alone), and where the live session is stale against the PreToolUse
-    hooks while another turn holds it (``PROJECTION_BUSY``), since its agent batch
-    would let a step make calls those hooks never see.
+    hooks, or is a scheduled run's batch the launch re-projects as a person's turn,
+    while another turn holds it (``PROJECTION_BUSY``), since its agent batch would let
+    a step make calls those hooks never see.
     """
     from kiro_crew.agent_sdk.spec_hooks import PROJECTION_BUSY
     from kiro_crew.dashboard.chat_runner import (
@@ -908,6 +909,8 @@ async def _settle_idle_chat(state: Any, slot: Any, key: str) -> bool:
             crew_alias=resolved.crew_alias,
             agent_model=resolved.agent_model,
             is_slash=False,
+            # The dashboard owner's own act, as the route's claim marks it.
+            is_person=True,
             require_binding=require_binding,
         )
     except _ChatRebound:
@@ -936,6 +939,7 @@ async def _busy_chat_session_stale(state: Any, slot: Any, key: str) -> bool:
         kiro_agent=resolved.kiro_agent,
         crew_alias=resolved.crew_alias,
         agent_model=resolved.agent_model,
+        is_person=True,
     )
 
 

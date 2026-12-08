@@ -782,20 +782,25 @@ same change. No test pins the set, because a test may not read the turn's source
 
 #### On the live session before the claim
 
-What a turn does to the chat's live session before its claim is one function,
-`_settle_live_session` (`dashboard/chat_turn/live_session_settle.py`), which the turn
-and the route both call, so a step added there reaches the route in the same change.
-The route calls it on an idle chat, with the agent, crew identity and default model
-`_resolve_slot_bindings` answers: the first part of `_slot_session_start`, so a chat
-whose bindings a turn refuses before it touches the session (an app slot that names a
-Bot or whose agent stays unresolved, an unresolved Bot, a refused memory assignment)
-gets the no-session refusal, live session or not. A session the function resets is
-then claimed by the route as a chat with no session is (`_claim_chat_session`), and
-that claim starts or resumes a process whose agent batch is projected fresh. In the
-table, a turn holds the chat from the moment a send reserves it (`slot.running`),
-before that turn has taken any of the steps; the route then calls
-`_live_session_stale` from the same module instead, which reads rows 1, 3, 4 and 10
-and changes nothing.
+The steps in the table below are one function, `_settle_live_session`
+(`dashboard/chat_turn/live_session_settle.py`), which the turn and the route both
+call, so a step added there reaches the route in the same change. Not in it: the
+local grant check (`crew_api_grant_engine.refuse_turn`) and the app ownership check,
+which can also retire a live session before a turn's claim and which the route does
+not run, and the re-checks a turn makes under its claim (`reproject_person_turn`,
+`reproject_claimed_session`), which need a claim the route does not take on a live
+session. The route calls the function on an idle chat, with the agent, crew identity
+and default model `_resolve_slot_bindings` answers: the first part of
+`_slot_session_start`, so a chat whose bindings a turn refuses before it touches the
+session (an app slot that names a Bot or whose agent stays unresolved, an unresolved
+Bot, a refused memory assignment) gets the no-session refusal, live session or not.
+A session the function resets is then claimed by the route as a chat with no session
+is (`_claim_chat_session`), and that claim starts or resumes a process whose agent
+batch is projected fresh; where one of the three kept refusals of "Before the claim"
+applies, the launch gets the no-session refusal after that reset. In the table, a
+turn holds the chat from the moment a send reserves it (`slot.running`), before that
+turn has taken any of the steps; the route then calls `_live_session_stale` from the
+same module instead, which reads rows 1, 3, 4, 10 and 11 and changes nothing.
 
 | # | What a turn does, in order | What the launch route does |
 |---|---|---|
@@ -809,6 +814,7 @@ and changes nothing.
 | 8 | Checks that the chat's bindings did not change during the awaits (`_require_current_binding`, passed as `require_binding`) | Its own check, passed the same way, on the tuple the turn's check compares (`_chat_binding`), read before the resolution; a change is the no-session refusal. A model pick row 2 or row 5 lands is not a change |
 | 9 | Trims a goal conductor's or dispatched worker's chat over its mark (`_cap_conductor_context`) | The same function on an idle chat, as for a message that is not a slash command. Not read while a turn holds the chat: a turn running on the session keeps it untrimmed (the trim's discard refuses a busy session), and a turn only reserved can still trim it at its own settle, which stops a run started before |
 | 10 | Resets a session whose agent batch auto-approves what a PreToolUse hook now covers (`invalidate_stale_kas_session`); a busy one is left for the claim's re-check (`reproject_claimed_session`) | The same function on an idle chat; there a stale session another turn holds (another chat on the same session, a channel turn) is the no-session refusal, since the route takes no claim on a live session. While a turn of this chat holds it, the same check (`hook_projection_stale`) read by `_live_session_stale`; a stale session is the no-session refusal |
+| 11 | For a person's turn (`_is_person_turn`) on a `cron:` session a scheduled run started, resets it when the folder agent's consented hooks are missing from its batch and no sub-agent work is pending (`person_turn_reprojects`, through `_person_projection`); a busy one is left for the claim's re-projection (`reproject_person_turn`) | The same function on an idle chat, the launch counting as a person's turn; a session another turn holds is the no-session refusal, as in row 10. While a turn of this chat holds it, the same check read by `_live_session_stale`; a session it finds is the no-session refusal |
 
 #### Before the claim
 

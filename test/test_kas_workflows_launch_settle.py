@@ -23,6 +23,8 @@ from chat_test_helpers import _make_state
 from kas_workflow_helpers import ChatProvider, FakeRuntime, chat_resolves_as
 from test_kas_workflows_parity_routes import kas  # noqa: F401 -- the routes' fixture
 from test_kas_workflows_parity_routes import _app_with, _Chat, _kas_session, _launch, _own_start
+from test_project_hooks_consent import layout  # noqa: F401 -- a folder agent with hooks
+from test_project_hooks_consent import _project
 
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.capabilities import capabilities_for
@@ -445,3 +447,70 @@ async def test_a_launch_on_an_idle_chat_whose_stale_session_another_turn_holds_i
     # Then: the no-session refusal, the session left to the turn that holds it
     assert (status, body.get("error")) == (409, NO_SESSION), body
     assert [m for rt in agent.runtimes for m, _p in rt.calls] == [] and len(agent.runtimes) == 1
+
+
+class _CronTab(_Agent):
+    """A cron tab's sessions: the scheduled run's batch first, then the one a person's claim
+    projects, each with its folder and its record of what it was projected with."""
+
+    def __init__(self, batches: list) -> None:
+        super().__init__(frozenset())
+        self.batches = batches
+
+    def factory(self, session_key=None, agent=None, channel_id=None, **kwargs):
+        batch = self.batches[len(self.runtimes)]
+        provider = super().factory(session_key, agent, channel_id, **kwargs)
+        for name in (
+            "cwd",
+            "_session_key",
+            "kas_auto_approved_capabilities",
+            "kas_projected_agent",
+            "kas_registered_agents",
+            "kas_folder_hooks_projected",
+        ):
+            setattr(provider, name, getattr(batch, name))
+        return provider
+
+
+@pytest.mark.parametrize("running", [False, True], ids=["idle", "turn-reserved"])
+async def test_a_launch_in_a_cron_tab_on_the_scheduled_runs_batch_never_runs_on_it(
+    monkeypatch, layout, running  # noqa: F811 -- the folder fixture
+):
+    import kiro_crew.project_hooks_consent as consent
+    from kiro_crew.agent_sdk.kas_project_hooks import person_turn_claim
+
+    # Given: a cron tab on agent proj whose live session a scheduled run started, so its
+    # batch leaves out the hooks the person consented to for proj's folder, idle or with
+    # a turn only reserved
+    _home, _user, checkout = layout
+    consent.set_choice(checkout, True)
+    cron_key = "cron:job-1"
+    batches = []
+    for person in (False, True):
+        with person_turn_claim(person):
+            batches.append(await _project(checkout, cron_key))
+    assert [batch.kas_folder_hooks_projected for batch in batches] == [False, True]
+    tab = _CronTab(batches)
+    sessions = _sessions(tab)
+    _resolved_as(monkeypatch, "proj")
+    chat = _Chat(str(checkout), agent="proj", linked_session_key=cron_key, running=running)
+    try:
+        await asyncio.wait_for(
+            sessions.get_or_create(cron_key, agent="proj"), FALLBACK_TIMEOUT_SECS
+        )
+        sessions.release(cron_key)
+        scheduled = tab.runtimes[0]
+
+        # When: the person launches a run in it
+        status, body = await _launch(chat, sessions)
+    finally:
+        await sessions.close_all()
+
+    # Then: no step runs on the scheduled run's batch: on an idle tab the run starts on a
+    # session projected for the person, and with a turn reserved the launch is refused
+    assert scheduled.calls == []
+    if running:
+        assert (status, body.get("error")) == (409, NO_SESSION), body
+    else:
+        assert status == 200, body
+        assert [m for m, _p in tab.runtimes[1].calls] == [wire.METHOD_NEW, wire.METHOD_INVOKE]

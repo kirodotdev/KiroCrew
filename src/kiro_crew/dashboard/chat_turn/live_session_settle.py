@@ -36,6 +36,7 @@ if TYPE_CHECKING:
         _live_session_off_slot_backend,
     )
     from kiro_crew.dashboard.chat_turn.session_reset import _consume_pending_reset
+    from kiro_crew.dashboard.chat_turn.turn_admission import _subagents_pending
 
 
 class _LiveSessionSettle(NamedTuple):
@@ -43,8 +44,9 @@ class _LiveSessionSettle(NamedTuple):
 
     ``default_model`` is the default a chat that pins no model inherits now (``""``
     when it pins one or every tier defers to the backend). ``projection`` is
-    ``invalidate_stale_kas_session``'s answer for the live session: fresh, reset, or
-    stale and held by another turn.
+    ``invalidate_stale_kas_session``'s answer for the live session (fresh, reset, or
+    stale and held by another turn), or, when that is fresh, the same answer of the
+    person's re-projection of a scheduled run's batch (:func:`_person_projection`).
     """
 
     default_model: str
@@ -61,16 +63,18 @@ async def _settle_live_session(
     crew_alias: str,
     agent_model: str,
     is_slash: bool,
+    is_person: bool,
     require_binding: Callable[[], None],
 ) -> _LiveSessionSettle:
     """Settle *slot*'s live session before a claim of *session_key*, as the chat's turn does.
 
     The caller holds ``slot_switch_session_lock(session_key)``. *kiro_agent*,
     *crew_alias* and *agent_model* are the resolved bindings' agent, canonical crew
-    identity and default model, *cfg* the loaded config (None when unreadable) and
-    *is_slash* whether the message is a slash command. *require_binding* raises when
-    the chat's bindings changed during the awaits; it runs after the Kiro account
-    check, before the context cap.
+    identity and default model, *cfg* the loaded config (None when unreadable),
+    *is_slash* whether the message is a slash command and *is_person* whether a person
+    sent it here (``_is_person_turn``). *require_binding* raises when the chat's
+    bindings changed during the awaits; it runs after the Kiro account check, before
+    the context cap.
     """
     slot.model = _normalize_model(slot.model or "") or ""
     # The default a slot that pins nothing inherits, kept OUT of `slot.model`:
@@ -171,7 +175,50 @@ async def _settle_live_session(
     projection = await invalidate_stale_kas_session(
         state.sessions, session_key, kiro_agent or slot.agent or ""
     )
+    # A person's turn on a `cron:` session a scheduled run started gets a batch with
+    # the folder agent's consented hooks. An idle one is reset here, before the claim;
+    # a busy one is left for the claim's re-projection (`reproject_person_turn`).
+    from kiro_crew.agent_sdk.spec_hooks import PROJECTION_FRESH
+
+    if is_person and projection == PROJECTION_FRESH:
+        projection = await _person_projection(state, session_key, kiro_agent or slot.agent or "")
     return _LiveSessionSettle(default_model, projection)
+
+
+async def _person_projection(state: DashboardState, session_key: str, agent_id: str) -> str:
+    """Reset *session_key*'s idle session when a person's turn re-projects its batch.
+
+    :func:`_person_reprojects` decides. The answers are ``invalidate_stale_kas_session``'s:
+    fresh when nothing needs doing, reset, or busy when another turn holds the session
+    or the reset failed.
+    """
+    from kiro_crew.agent_sdk.spec_hooks import PROJECTION_BUSY, PROJECTION_FRESH, PROJECTION_RESET
+
+    provider = state.sessions.get_provider(session_key)
+    if provider is None or not await _person_reprojects(state, session_key, provider, agent_id):
+        return PROJECTION_FRESH
+    logger.info("%s: re-projecting the scheduled run's session for a person's turn", session_key)
+    try:
+        reset = await state.sessions.reset(session_key, skip_if_busy=True)
+    except Exception:  # noqa: BLE001 - the claim's re-projection still decides
+        logger.warning("person re-projection reset for %s failed", session_key, exc_info=True)
+        return PROJECTION_BUSY
+    return PROJECTION_RESET if reset else PROJECTION_BUSY
+
+
+async def _person_reprojects(
+    state: DashboardState, session_key: str, provider: object, agent_id: str
+) -> bool:
+    """Whether a person's turn re-projects *provider*'s batch, a scheduled run's ``cron:`` one.
+
+    ``kas_project_hooks.person_turn_reprojects``, with the chat's sub-agent work as the
+    pending work that keeps the batch (``_subagents_pending``).
+    """
+    from kiro_crew.agent_sdk.kas_project_hooks import person_turn_reprojects
+
+    return await person_turn_reprojects(
+        provider, agent_id, lambda: _subagents_pending(state, session_key)
+    )
 
 
 async def _live_session_stale(
@@ -182,14 +229,16 @@ async def _live_session_stale(
     kiro_agent: str | None,
     crew_alias: str,
     agent_model: str,
+    is_person: bool,
 ) -> bool:
     """Whether :func:`_settle_live_session` would reset *slot*'s live session now; nothing changes.
 
     The settle's resets that no owed flag records: a session on another model than the
-    chat inherits, on another harness or agent (:func:`_live_session_off_chat`), and a
+    chat inherits, on another harness or agent (:func:`_live_session_off_chat`), a
     session whose agent batch auto-approves what a PreToolUse hook now covers (the check
-    ``invalidate_stale_kas_session`` acts on). For a caller that may not reset a session
-    a turn holds or has reserved; the arguments are the settle's.
+    ``invalidate_stale_kas_session`` acts on), and for a person (*is_person*) a
+    scheduled run's batch :func:`_person_projection` resets. For a caller that may not
+    reset a session a turn holds or has reserved; the arguments are the settle's.
     """
     from kiro_crew.agent_sdk.spec_hooks import hook_projection_stale
 
@@ -208,7 +257,10 @@ async def _live_session_stale(
     provider = state.sessions.get_provider(session_key)
     if provider is None:
         return False
-    return await hook_projection_stale(provider, kiro_agent or slot.agent or "")
+    agent_id = kiro_agent or slot.agent or ""
+    if await hook_projection_stale(provider, agent_id):
+        return True
+    return is_person and await _person_reprojects(state, session_key, provider, agent_id)
 
 
 async def _chat_default_model(

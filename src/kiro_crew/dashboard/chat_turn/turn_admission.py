@@ -905,8 +905,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     state.broadcast_ws(
         "activity_event", {"slot": slot.key, "kind": "status", "text": "Creating session…"}
     )
+    _person_turn = _is_person_turn(turn)
     # The live session settled before the claim: model picks, owed resets, the Kiro
-    # account check, the context cap and the hook projection check.
+    # account check, the context cap and the hook projection checks.
     default_model = (
         await _settle_live_session(
             state,
@@ -917,6 +918,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             crew_alias=crew_alias,
             agent_model=agent_model,
             is_slash=is_slash,
+            is_person=_person_turn,
             require_binding=functools.partial(_require_current_binding, turn),
         )
     ).default_model
@@ -1077,8 +1079,6 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # starts projects the folder agent's hooks (``kas_project_hooks.PERSON_TURN``).
     from kiro_crew.agent_sdk.kas_project_hooks import person_turn_claim
     from kiro_crew.agent_sdk.spec_hooks_reproject import reproject_person_turn
-
-    _person_turn = _is_person_turn(turn)
 
     async def _claim_session(wait_if_busy: bool) -> tuple[Any, bool, bool]:
         with person_turn_claim(_person_turn):
