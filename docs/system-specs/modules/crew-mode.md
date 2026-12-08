@@ -2316,10 +2316,13 @@ row menu.
 
 The Bots page roster draws the same order: every starred Bot first, in
 `star_order`, under both sorts (`starredFirst` in
-`website/src/pages/members/rosterStarOrder.tsx`). The held order covers every
-row and the starred ones are drawn out of it, so a star or an unstar re-sorts
-no other row, and an unstarred Bot returns to its held place. At md and up a
-starred row drags among the starred rows of its own team group, and
+`website/src/pages/members/rosterStarOrder.tsx`). A small Starred label, the
+Starred filter's own word (`StarredRowsLabel`), heads each group's starred rows,
+so under the Name sort the list says why it does not start at A. The Starred
+filter lists only starred rows, so it draws no label. The held order
+covers every row and the starred ones are drawn out of it, so a star or an
+unstar re-sorts no other row, and an unstarred Bot returns to its held place. At
+md and up a starred row drags among the starred rows of its own team group, and
 Alt+ArrowUp / Alt+ArrowDown on a starred row moves
 it one place among the starred rows that group shows (a search can hide some),
 as on the Sessions sidebar's pinned rows; on any other row the chord stays the

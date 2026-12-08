@@ -94,6 +94,8 @@ beforeEach(() => {
   dnd.props = null
   dnd.rows.clear()
   ;(api.members as Mock).mockImplementation(() => Promise.resolve({ members: server.map((r) => ({ ...r })) }))
+  // A test that groups the roster under a team sets its own teams; clearAllMocks keeps them.
+  ;(api.teams.list as Mock).mockImplementation(() => Promise.resolve({ teams: [] }))
   // clearAllMocks keeps a queued one-shot answer (the failed move's rejection); a reset drops it.
   ;(api.updateKirocrewAgent as Mock).mockReset()
   ;(api.updateKirocrewAgent as Mock).mockImplementation((name: string, body: Record<string, unknown>) => {
@@ -120,6 +122,11 @@ const names = () =>
   Array.from(document.querySelectorAll<HTMLElement>('[data-member-row]')).map((el) => el.dataset.memberRow)
 const dockNames = () =>
   screen.queryAllByTestId(/^dock-mate-/).map((el) => el.getAttribute('data-testid')!.replace('dock-mate-', ''))
+/** The row right under each Starred label, top to bottom. */
+const labelledRows = () =>
+  screen.queryAllByTestId('member-starred-label').map(
+    (el) => el.nextElementSibling?.querySelector<HTMLElement>('[data-member-row]')?.dataset.memberRow,
+  )
 const rowButton = (name: string) => document.querySelector<HTMLButtonElement>(`[data-member-row="${name}"]`)!
 const writes = () => (api.updateKirocrewAgent as Mock).mock.calls
 const altArrow = (name: string, key: 'ArrowUp' | 'ArrowDown') => fireEvent.keyDown(rowButton(name), { key, altKey: true })
@@ -147,6 +154,34 @@ describe('Bots panel starred order', () => {
     await openFilters()
     fireEvent.click(screen.getByTestId('member-filter-starred'))
     expect(names()).toEqual(['dune', 'atlas', 'comet'])
+  })
+
+  it('a Starred label heads the starred rows under both sorts; none shows under the Starred filter or with no star', async () => {
+    const { unmount } = await renderPage()
+    expect(screen.getByTestId('member-starred-label')).toHaveTextContent('Starred')
+    expect(labelledRows()).toEqual(['dune'])
+    await openFilters()
+    fireEvent.click(screen.getByTestId('member-sort-name'))
+    expect(labelledRows()).toEqual(['dune'])
+    // The Starred filter lists only starred rows, so a label would say nothing.
+    await openFilters()
+    fireEvent.click(screen.getByTestId('member-filter-starred'))
+    expect(names()).toEqual(['dune', 'atlas', 'comet'])
+    expect(labelledRows()).toEqual([])
+    fireEvent.click(screen.getByTestId('member-filter-starred'))
+    expect(labelledRows()).toEqual(['dune'])
+    unmount()
+    await renderPage(ROSTER.map((r) => ({ ...r, starred: false, star_order: 0 })))
+    expect(labelledRows()).toEqual([])
+  })
+
+  it('each team group draws its own label over its starred rows', async () => {
+    ;(api.teams.list as Mock).mockImplementation(() =>
+      Promise.resolve({ teams: [{ id: 'team-a', name: 'Alpha', members: ['atlas', 'bolt'] }] }),
+    )
+    await renderPage()
+    expect(names()).toEqual(['atlas', 'bolt', 'dune', 'comet', 'ember'])
+    expect(labelledRows()).toEqual(['atlas', 'dune'])
   })
 
   it('Alt+ArrowDown moves a starred row through the dock\'s writes, and the dock shows the same order', async () => {

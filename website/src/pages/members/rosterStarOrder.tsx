@@ -9,9 +9,12 @@
  * `useStarredRowDrag`) or moved with Alt+ArrowUp / Alt+ArrowDown
  * (`useRosterStarOrder().step`), among the starred rows of its own group. A
  * move writes through the dock's write path (`useStarOrderReorder`), so the
- * dock and the panel show one order.
+ * dock and the panel show one order. A small Starred label heads each
+ * group's starred rows (`StarredRowsLabel`), except under the Starred
+ * filter, where every row is starred.
  */
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
 import { DndContext, DragOverlay, closestCenter, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core'
 import { useSortable } from '@dnd-kit/sortable'
 import { type MemberRosterRow } from '../../api/client'
@@ -20,6 +23,7 @@ import { OverlayPortal } from '../../components/overlayRoot'
 import { useDndSensors } from '../../hooks/useDndSensors'
 import { useStarOrderReorder } from '../../hooks/useStarOrderReorder'
 import { dockMateOrder } from '../../lib/dockMates'
+import { cn } from '../../lib/utils'
 
 /** The display order: every starred row of `roster` first, in the dock's
  *  order, then the other rows in `ordered`'s order. `roster` is in the
@@ -69,6 +73,22 @@ export function useRosterStarOrder(roster: readonly MemberRosterRow[]) {
 }
 
 export type RosterStarOrder = ReturnType<typeof useRosterStarOrder>
+
+/** The list entry over a group's starred rows. Under the Name sort the list
+ *  no longer starts at A, and this label says why. It is the Starred filter's
+ *  own word, so the filter and the label name one thing in every language. */
+export function StarredRowsLabel({ indented }: { indented: boolean }) {
+  const { t } = useTranslation()
+  return (
+    <li
+      className={cn('flex items-center gap-2 pr-3 pt-1.5 pb-1 select-none', indented ? 'pl-7' : 'pl-3.5')}
+      data-testid="member-starred-label"
+    >
+      <span className="text-[10.5px] font-semibold text-muted shrink-0">{t('pages.membersPage.filter_starred')}</span>
+      <span className="flex-1 min-w-0 h-px bg-border" aria-hidden="true" />
+    </li>
+  )
+}
 
 /** The drag surface over the roster's groups. Each group wraps its rows in a
  *  `SortableContext` of its starred names; a drop puts the dragged row in the

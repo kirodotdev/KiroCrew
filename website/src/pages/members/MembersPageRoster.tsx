@@ -40,7 +40,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { SearchFilterBar, FilterMenuButton, FilterChip, FILTER_CHIP_ROW_CLS, FilterMenuLabel, FilterMenuContent } from '../../components/SearchFilterBar'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../../components/ui/dropdown-menu'
 import { hasNoCrewmates, listedByDefault, parseSort, parseSourceFilter, parseStatusFilters, rosterPopulation, sortRoster, SORT_OPTIONS, SOURCE_FILTERS, STATUS_FILTERS, type MemberSort, type MemberSourceFilter, type MemberStatusFilter, type RosterQuery } from './rosterFilter'
-import { StarredReorder, starredFirst, useRosterStarOrder } from './rosterStarOrder'
+import { StarredReorder, StarredRowsLabel, starredFirst, useRosterStarOrder } from './rosterStarOrder'
 import { useStableCallbackProps } from '../chat/useStableCallbackProps'
 import ResizeHandle from '../../components/ResizeHandle'
 import { LIST_SHELL_CLS, LIST_HEADER_CLS, LIST_TITLE_CLS, LIST_BODY_CLS, ROW_STATUS_CLS } from '../../components/listShell'
@@ -516,18 +516,21 @@ export function MembersPageRosterColumn({
     return [...drawn, ...orderedMembers.filter((m) => listed.has(m.name) && !drawnNames.has(m.name))]
   }, [shownMembers, rosterGroups, orderedMembers])
   // Where each group's rows start among the drawn list entries, team headers
-  // included, for `MemberRow`'s `place`: a row whose place changes renders, so
-  // framer slides it.
+  // and Starred labels included, for `MemberRow`'s `place`: a row whose place
+  // changes renders, so framer slides it. The Starred filter lists only
+  // starred rows, so it draws no label.
   const groupStarts = useMemo(() => {
     const starts = new Map<string, number>()
     let next = 0
     for (const g of rosterGroups) {
       if (grouped) next += 1
+      const open = !(grouped && collapsedTeams.has(g.id))
+      if (open && !starredOnly && g.members.some((m) => m.starred)) next += 1
       starts.set(g.id, next)
-      if (!(grouped && collapsedTeams.has(g.id))) next += g.members.length
+      if (open) next += g.members.length
     }
     return starts
-  }, [rosterGroups, grouped, collapsedTeams])
+  }, [rosterGroups, grouped, collapsedTeams, starredOnly])
   // Each group's starred names, the same array while the names stay the same,
   // and one move handler for every starred row: `SortableContext` hands its
   // `items` to each row's `useSortable`, so a new array or handler on another
@@ -1011,7 +1014,8 @@ export function MembersPageRosterColumn({
                   muted "No team" group. With no teams the list is flat, as it was
                   before teams -- one anonymous group and no header. A collapsed
                   group hides its rows; the fold persists per team. A group's
-                  starred rows lead it and move among themselves only. */}
+                  starred rows lead it under a Starred label (none under the
+                  Starred filter) and move among themselves only. */}
               {rowsReady && rosterGroups.map((group) => {
                 const collapsed = grouped && collapsedTeams.has(group.id)
                 const starredNames = starredByGroup.get(group.id) ?? []
@@ -1031,6 +1035,7 @@ export function MembersPageRosterColumn({
                         onToggle={() => toggleTeamCollapsed(group.id)}
                       />
                     )}
+                    {!collapsed && !starredOnly && starredNames.length > 0 && <StarredRowsLabel indented={grouped} />}
                     {!collapsed && (
                       <SortableContext id={group.id} items={starredNames}>
                       {group.members.map((m, i) => (
