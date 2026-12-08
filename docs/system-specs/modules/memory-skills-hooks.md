@@ -2384,7 +2384,8 @@ tile; only Confidence below 0.5 is red.
 
 The page's Graph tab, after Memories, draws every fact, lesson and experience
 of the selected store from a layout the server builds and keeps
-(`memory_graph_layout.py`, `memory_graph_sidecar.py`, `memory_graph_service.py`;
+(`memory_graph_layout.py`, `memory_graph_sidecar.py` with its disc slot finder
+`memory_graph_slots.py`, `memory_graph_service.py`;
 routes `/api/memory/graph/{overview,nodes,search,select}?store=`, the same
 owner-gated resolver as the profile documents; a bot's lessons come from its own
 vector tier, never the Global lessons file). The layout lives in
