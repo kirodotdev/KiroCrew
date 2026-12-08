@@ -78,6 +78,22 @@
       "guidable": true
     },
     {
+      "id": "agent.model-strands",
+      "label": "Model (Strands)",
+      "tab": "agent",
+      "route": "/settings/agent?highlight=key%3Aagent.strands_model",
+      "configKey": "agent.strands_model",
+      "guidable": true
+    },
+    {
+      "id": "agent.provider-strands",
+      "label": "Provider (Strands)",
+      "tab": "agent",
+      "route": "/settings/agent?highlight=key%3Aagent.strands_provider",
+      "configKey": "agent.strands_provider",
+      "guidable": true
+    },
+    {
       "id": "browser.browser-isolation",
       "label": "Browser isolation",
       "tab": "browser",
@@ -1966,8 +1982,9 @@
       "id": "developer.model-for-the-small-model-judge",
       "label": "Model for the small-model judge",
       "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.model-for-the-small-model-judge",
+      "route": "/settings/developer/feature-previews?highlight=key%3Adecisions.nudge_wake.llm_model",
       "hint": "Only used when the judge above is the small model. Leave it on the judge agent's own model unless you want a cheaper one.",
+      "configKey": "decisions.nudge_wake.llm_model",
       "guidable": true
     },
     {
@@ -2002,8 +2019,9 @@
       "id": "developer.reply-threads-on-bot-chat-messages",
       "label": "Reply threads on bot chat messages",
       "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.reply-threads-on-bot-chat-messages",
+      "route": "/settings/developer/feature-previews?highlight=key%3Adashboard.crewmate_threads",
       "hint": "Let any message in a bot's chat carry its own reply thread, opened in the side panel while the chat stays visible. Off, the Reply in thread control is not offered and existing threads are hidden, not deleted.",
+      "configKey": "dashboard.crewmate_threads",
       "guidable": true
     },
     {
@@ -2071,7 +2089,8 @@
       "id": "developer.which-judge-answers",
       "label": "Which judge answers",
       "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.which-judge-answers",
+      "route": "/settings/developer/feature-previews?highlight=key%3Adecisions.nudge_wake.provider",
+      "configKey": "decisions.nudge_wake.provider",
       "guidable": true
     },
     {
@@ -2430,7 +2449,8 @@
       "id": "instances.crews-kept-loaded",
       "label": "Crews kept loaded",
       "tab": "instances",
-      "route": "/settings/instances?highlight=instances.crews-kept-loaded",
+      "route": "/settings/instances?highlight=key%3Ainstances.warm_set_cap",
+      "configKey": "instances.warm_set_cap",
       "guidable": true
     },
     {

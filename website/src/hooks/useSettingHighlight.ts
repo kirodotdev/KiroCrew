@@ -7,6 +7,7 @@ import { parsePathSegments } from '../components/subNavParams'
 import { i18nT } from '../i18n/t'
 import { inUntrustedContent } from '../guide/guideMarkers'
 import { useRenderedLocationIsCurrent } from './useRenderedLocationIsCurrent'
+import { attachUserScrollIntent, pollRowSettled } from '../utils/searchScroll'
 import type { SettingEntry } from '../components/commandPalette/settingsTypes'
 
 /**
@@ -298,6 +299,61 @@ function flashSetting(pending: Map<HTMLElement, ReturnType<typeof setTimeout>>, 
   }, HIGHLIGHT_HOLD_MS))
 }
 
+const nextFrame = (cb: () => void): number =>
+  typeof requestAnimationFrame === 'function' ? requestAnimationFrame(cb) : (setTimeout(cb, 16) as unknown as number)
+
+const dropFrame = (id: number): void => {
+  if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id)
+  else clearTimeout(id)
+}
+
+/** Where *el* sits in the page's layout; scrolling leaves it unchanged. */
+function layoutTop(el: HTMLElement): number {
+  let top = 0
+  for (let node: HTMLElement | null = el; node; node = node.offsetParent as HTMLElement | null) top += node.offsetTop
+  return top
+}
+
+/**
+ * Center *el*, then keep it centered while the page is still laying out. A
+ * panel opened for the link, or a card still loading above the row, can push
+ * the row down after the first scroll took its aim, leaving it below the fold.
+ * The poll re-centers only when the row's layout position moves, stops once it
+ * holds still (or at the poll's backstop), and gives way at once to the
+ * reader's own scrolling. Returns a cancel.
+ */
+export function centerWhileSettling(
+  el: HTMLElement,
+  clock: { raf?: (cb: () => void) => number; caf?: (id: number) => void; now?: () => number } = {},
+): () => void {
+  const { raf = nextFrame, caf = dropFrame, now } = clock
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  let aimed = layoutTop(el)
+  let detach: () => void = () => {}
+  // The poll does not cancel its own next frame, so an ended settle drops it
+  // here: nothing of it may outlive the page.
+  let frame: number | null = null
+  const stop = pollRowSettled({
+    measure: () => (el.isConnected ? layoutTop(el) : null),
+    step: () => {
+      const top = layoutTop(el)
+      if (Math.abs(top - aimed) < 1) return
+      aimed = top
+      // A correction snaps: re-issuing a smooth scroll restarts the glide
+      // (see glideOnceStep).
+      el.scrollIntoView({ block: 'center', behavior: 'auto' })
+    },
+    raf: cb => (frame = raf(cb)),
+    ...(now ? { now } : {}),
+    onEnd: () => {
+      if (frame !== null) caf(frame)
+      detach()
+    },
+  })
+  detach = attachUserScrollIntent(typeof window === 'undefined' ? undefined : window, () => stop())
+  return stop
+}
+
 /**
  * @param owns Whether the mounting page currently owns the URL's `highlight`.
  *   Default `true` (Settings, which is the only element under its route). A
@@ -314,6 +370,8 @@ export function useSettingHighlight(owns: boolean = true): void {
    * purpose: that effect re-runs as soon as it strips `?highlight`, so its own
    * cleanup would cancel every fade the moment the outline appeared. */
   const fades = useRef(new Map<HTMLElement, ReturnType<typeof setTimeout>>())
+  // The outlined row's running settle, kept outside the probe effect like `fades`.
+  const settle = useRef<(() => void) | null>(null)
 
   /* A probe must not resolve while history is on another entry than the one it
    * was armed for (a pane click that committed first, or a navigation still
@@ -324,6 +382,7 @@ export function useSettingHighlight(owns: boolean = true): void {
   useEffect(() => {
     const pending = fades.current
     return () => {
+      settle.current?.()
       for (const [el, timer] of pending) {
         clearTimeout(timer)
         clearHighlightStyles(el)
@@ -412,7 +471,8 @@ export function useSettingHighlight(owns: boolean = true): void {
           const el = findTarget()
           if (!el) return false
           observer?.disconnect()
-          el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+          settle.current?.()
+          settle.current = centerWhileSettling(el)
           flashSetting(fades.current, el)
 
           setParams(prev => {

@@ -37,6 +37,8 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   // Agent
   'agent.engine': ['agent engine', 'kas', 'kiro agent engine', 'engine version', 'switch engine'],
   'agent.kiro-memory': ['kiro memories', 'use my kiro memory', 'kiro cli memory', 'memories from kiro'],
+  'agent.model-strands': ['strands model', 'strands model id', 'model for strands'],
+  'agent.provider-strands': ['strands provider', 'strands model provider', 'set up strands'],
 
   // Browser
   'browser.browser-isolation': ['separate browser profile', 'isolated browser', 'sandboxed browser', 'browser profile', 'browser cookies'],
