@@ -1381,6 +1381,9 @@ class ContinuationCoordinator(ManagerComponent):
                     # a merged dispatch this is the turn that asked LAST; each
                     # individual ask is recorded at its own turn as `subagent/steered`.
                     _crew_log_asked=getattr(info, "_crew_log_followup_asked", None),
+                    # Dispatched by the root id, it is still another turn of THIS run:
+                    # its model, effort and silence are this run's, not the root's.
+                    _settings_from=info.id if conversation_id != info.id else "",
                 )
                 raised = False
                 err = "spawn_failed" if child is None else str(getattr(child, "error", "") or "")
