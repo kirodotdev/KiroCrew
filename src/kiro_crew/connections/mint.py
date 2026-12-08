@@ -991,6 +991,14 @@ def _challenge_for(client: Any, slug: str) -> str:
     return ""
 
 
+class _MintMcpOff(_MintServerFailed):
+    """kiro-cli turned MCP off for the session, so the server never starts.
+
+    A signed-out kiro-cli fails that governance read too, so the failure handler
+    still asks ``whoami`` for this one.
+    """
+
+
 async def _ready_and_challenged(client: Any, slug: str) -> str:
     """Start the mint session and return ``slug``'s approval URL, or "" for no challenge.
 
@@ -1000,7 +1008,10 @@ async def _ready_and_challenged(client: Any, slug: str) -> str:
     drained until the spec's server reports (ready, failed or a sign-in request)
     or the readiness deadline passes. Only a server that reports ready is an open
     endpoint; a failure ends as ``mint_server_failed``, a process that exits first
-    as ``mint_process_gone`` and silence as ``mint_timeouterror``. A server
+    as ``mint_process_gone`` and silence as ``mint_timeouterror``. kiro-cli's word
+    that it turned MCP off for the session ends the wait at once, as
+    ``mint_server_failed`` unless ``whoami`` then says kiro-cli is signed out: the
+    server would never report. A server
     missing from the spec never reports, and keeps the no-challenge answer at once.
     """
     deadline = time.monotonic() + _MINT_READY_TIMEOUT_SECONDS
@@ -1017,6 +1028,15 @@ async def _ready_and_challenged(client: Any, slug: str) -> str:
     if report.unreported((alias,)):
         if not client.is_process_alive():  # pid-owner-ok: the mint owns this process
             raise _MintProcessGone()
+        if report.governance_off:
+            # kiro-cli turned MCP off for this session, so the server never starts.
+            logger.warning(
+                "OAuth mint for %r: kiro-cli turned MCP off for this session "
+                "(it could not read the account's MCP governance setting, "
+                "or MCP is off for the account)",
+                slug,
+            )
+            raise _MintMcpOff()
         raise TimeoutError
     if alias in (report.payload() or {}).get("ready", ()):
         return ""
@@ -1328,11 +1348,12 @@ async def start_oauth_mint(
         # server's 401 can sit in the same stderr tail. Asked after the child is
         # released and outside the table lock, because ``whoami`` can take 30 s.
         # An error with a ``mint_reason`` came after kiro-cli started, and an
-        # unproven grant keeps its reason: neither is asked.
+        # unproven grant keeps its reason: neither is asked, except MCP turned
+        # off for the session, which a signed-out kiro-cli causes too.
         if (
             ready_wait_pending
             and reason not in ("mint_kiro_cli_missing", "mint_grant_unproven")
-            and getattr(exc, "mint_reason", None) is None
+            and (getattr(exc, "mint_reason", None) is None or isinstance(exc, _MintMcpOff))
         ):
             # Local import: ``kiro_prerequisite`` pulls in the sandbox plane.
             from kiro_crew.kiro_prerequisite import kiro_signed_out_confirmed

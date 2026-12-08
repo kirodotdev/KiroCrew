@@ -190,7 +190,8 @@ and outside the mint table's lock, and a True answer records
 `mint_timeouterror`. A disproved stored grant keeps `mint_grant_unproven` (see
 below), and the outcomes of the wait for the server's report,
 `mint_server_failed` and `mint_process_gone`, come after kiro-cli started:
-none of them is asked about. The
+none of them is asked about, except kiro-cli turning MCP off for the session
+(below). The
 card shows the same `mint_failure_kiro_cli_missing` sentence for the missing and
 the signed-out reason: Connect needs kiro-cli installed and signed in. The
 verdict comes from kiro-cli, never from the error's text: a remote server's own
@@ -331,7 +332,14 @@ route drains the session until the spec's server reports, inside the same
 counts as an open endpoint. A server that reports a failure, or asks for sign-in
 with no usable URL, ends `failed` with `reason=mint_server_failed`; a kiro-cli
 process that exits first ends `mint_process_gone`; a server that never reports
-ends `mint_timeouterror`. When a check has disproved the stored grant, each of
+ends `mint_timeouterror`. kiro-cli fails closed when it cannot read the account's
+MCP governance setting (its `GetProfile` call fails): it starts no MCP server for
+the session and says so in a `_kiro.dev/mcp/governance_disabled` frame. The wait
+ends on that frame (`McpSessionReport.governance_off`) with
+`mint_server_failed`, and the gateway log names the governance cause, instead of
+waiting out the deadline for a server that never starts. A signed-out kiro-cli
+fails that read too, so this one failure still asks `whoami`, and a True answer
+records `mint_kiro_cli_signed_out`. When a check has disproved the stored grant, each of
 those three ends `mint_grant_unproven` instead, so the card keeps its
 unproven-grant fence (see below). The route a Connect took is derivable from those
 fields; no separate label is emitted. A latency-tier vocabulary belongs to the

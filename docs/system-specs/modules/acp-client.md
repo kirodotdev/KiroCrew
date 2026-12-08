@@ -2997,7 +2997,12 @@ handled exactly as the drain handles them, until every enabled `mcpServers`
 name of the agent spec, and on kiro-cli every enabled `mcp.json` server the
 spec's opt-in mounts, has reported initialized, failed or awaiting
 authorization, or the host said it will not start it (disabled, or dropped by
-its MCP registry: `McpSessionReport.still_starting`), or the bound passes. The
+its MCP registry: `McpSessionReport.still_starting`), or the bound passes. On
+`AcpClient` the wait also ends when kiro-cli sends
+`_kiro.dev/mcp/governance_disabled` (`METHOD_MCP_GOVERNANCE_DISABLED`): it
+turned MCP off for the session, for example after its governance read failed,
+so no declared server will report. The report keeps that word as
+`McpSessionReport.governance_off` until the next session. The
 run's warning names the servers it lacks and how long it waited, measured,
 since a failed or dropped server ends the wait early. The names come from the
 spec snapshot the
