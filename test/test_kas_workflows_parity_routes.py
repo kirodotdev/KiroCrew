@@ -468,6 +468,8 @@ class _Chat(SimpleNamespace):
             "app_agent_owner": "",
             "_app": "",
             "_effort_overlay_clear": False,
+            # Times the chat dropped what it recorded about a session a reset ended.
+            "model_state_forgotten": 0,
         }
         fields.update(extra)
         super().__init__(key="chat-1", project=project, rows=[], memory_mode="", **fields)
@@ -480,6 +482,9 @@ class _Chat(SimpleNamespace):
 
     def latch_crew_log_previous(self, *_args, **_kwargs) -> None:
         pass
+
+    def forget_session_model_state(self) -> None:
+        self.model_state_forgotten += 1
 
 
 class _Sessions:

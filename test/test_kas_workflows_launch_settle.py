@@ -511,6 +511,9 @@ async def test_a_launch_in_a_cron_tab_on_the_scheduled_runs_batch_never_runs_on_
     assert scheduled.calls == []
     if running:
         assert (status, body.get("error")) == (409, NO_SESSION), body
+        assert chat.model_state_forgotten == 0
     else:
         assert status == 200, body
         assert [m for m, _p in tab.runtimes[1].calls] == [wire.METHOD_NEW, wire.METHOD_INVOKE]
+        # The chat dropped what it recorded about the session the reset ended.
+        assert chat.model_state_forgotten == 1

@@ -183,16 +183,20 @@ async def _settle_live_session(
     from kiro_crew.agent_sdk.spec_hooks import PROJECTION_FRESH
 
     if is_person and projection == PROJECTION_FRESH:
-        projection = await _person_projection(state, session_key, kiro_agent or slot.agent or "")
+        projection = await _person_projection(
+            state, slot, session_key, kiro_agent or slot.agent or ""
+        )
     return _LiveSessionSettle(default_model, projection)
 
 
-async def _person_projection(state: DashboardState, session_key: str, agent_id: str) -> str:
+async def _person_projection(
+    state: DashboardState, slot: _ChatSlot, session_key: str, agent_id: str
+) -> str:
     """Reset *session_key*'s idle session when a person's turn re-projects its batch.
 
     :func:`_person_reprojects` decides. The answers are ``invalidate_stale_kas_session``'s:
     fresh when nothing needs doing, reset, or busy when another turn holds the session
-    or the reset failed.
+    or the reset failed. A reset drops what *slot* recorded about the session it ended.
     """
     from kiro_crew.agent_sdk.spec_hooks import PROJECTION_BUSY, PROJECTION_FRESH, PROJECTION_RESET
 
@@ -205,7 +209,10 @@ async def _person_projection(state: DashboardState, session_key: str, agent_id: 
     except Exception:  # noqa: BLE001 - the claim's re-projection still decides
         logger.warning("person re-projection reset for %s failed", session_key, exc_info=True)
         return PROJECTION_BUSY
-    return PROJECTION_RESET if reset else PROJECTION_BUSY
+    if not reset:
+        return PROJECTION_BUSY
+    slot.forget_session_model_state()
+    return PROJECTION_RESET
 
 
 async def _person_reprojects(
