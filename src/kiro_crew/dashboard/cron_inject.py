@@ -1379,7 +1379,12 @@ def seed_minted_cron_tab(state: DashboardState, slot: Any, line: Mapping[str, An
     ):
         slot.folder_id = folder
     if line:
+        from kiro_crew.dashboard.transcript_binding import seed_project_line
+
         seed_tab_marks(state, slot, line)
+        # The project directory is on the same line, and the first save would
+        # write the tab's empty one over it; seeded as a restore seeds it.
+        seed_project_line(state, slot, dict(line))
 
 
 async def ensure_cron_slot(state: DashboardState, job: "CronJob") -> None:

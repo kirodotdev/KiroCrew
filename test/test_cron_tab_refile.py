@@ -269,6 +269,66 @@ class TestRemintKeepsTheStoredMarks:
         _assert_marked(state)
 
 
+def _pick_project(state: DashboardState, repo) -> None:
+    """Store a directory a person picked on the closed tab's line."""
+    state.conversation_log.update_metadata(
+        "cron:job42", {"project": str(repo), "project_picked": True}
+    )
+
+
+class TestRemintedTabKeepsTheProject:
+    @pytest.mark.asyncio
+    async def test_run_start_keeps_the_picked_project(self, tmp_path, monkeypatch) -> None:
+        from kiro_crew.dashboard.cron_inject import ensure_cron_slot
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        state = await asyncio.to_thread(_closed_tab, tmp_path, monkeypatch)
+        await asyncio.to_thread(_pick_project, state, repo)
+        await ensure_cron_slot(state, _job())
+        slot = state.get_slot("cron-job42")
+        assert slot is not None
+        assert slot.project == str(repo)
+        assert slot._project_picked is True
+        await asyncio.to_thread(_save_run, state, "run two")
+        meta = state.conversation_log.get_metadata("cron:job42")
+        assert meta.get("project") == str(repo)
+        assert meta.get("project_picked") is True
+
+    @pytest.mark.asyncio
+    async def test_to_chat_for_a_deleted_job_keeps_the_picked_project(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from kiro_crew.dashboard.handlers.cron import api_cron_to_chat
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        state = await asyncio.to_thread(_closed_tab, tmp_path, monkeypatch)
+        await asyncio.to_thread(_pick_project, state, repo)
+        app = web.Application()
+        app["state"] = state
+        app.router.add_post("/api/crons/{job_id}/to-chat", api_cron_to_chat)
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/api/crons/job42/to-chat")
+            assert resp.status == 200
+        assert await asyncio.to_thread(_flush, state)
+        meta = state.conversation_log.get_metadata("cron:job42")
+        assert meta.get("project") == str(repo)
+        assert meta.get("project_picked") is True
+
+    @pytest.mark.asyncio
+    async def test_a_tab_with_no_project_stays_without(self, tmp_path, monkeypatch) -> None:
+        from kiro_crew.dashboard.cron_inject import ensure_cron_slot
+
+        state = await asyncio.to_thread(_closed_tab, tmp_path, monkeypatch)
+        await ensure_cron_slot(state, _job())
+        slot = state.get_slot("cron-job42")
+        assert slot is not None
+        await asyncio.to_thread(_save_run, state, "run two")
+        meta = state.conversation_log.get_metadata("cron:job42")
+        assert not slot.project and not meta.get("project")
+
+
 class TestToChat:
     @pytest.mark.asyncio
     async def test_to_chat_hands_the_stored_folder_to_the_injection(
