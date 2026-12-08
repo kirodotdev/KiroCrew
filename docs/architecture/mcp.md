@@ -888,7 +888,10 @@ is stdio.
   for a local server as described above. Results
   are cached for `_PROBE_TTL_SECS` (1800s), after which status reads as
   "outdated" — with `probedAt` preserved, because *when it was last true* is
-  the most useful thing an outdated row can say.
+  the most useful thing an outdated row can say. A started server that then
+  fails is cached the same way, whether it exits, refuses `initialize` or
+  fails `tools/list`, so the row reads `error` (with the last good tool list
+  beside it) instead of the earlier `ok`.
 - The cache is keyed by server name, and each entry also records a fingerprint
   of the config it was probed under (`_probe_identity`: command, args as the
   probe spawns them, and non-secret env for a local server; url and header
@@ -1538,7 +1541,11 @@ nonce (`agent_spec_format.volatile_env_keys()`): a launcher that re-stamps one
 into such a file on every launch has not edited it, so no session start and no
 poll of the MCP declaration watch, which takes the same digest, rebuilds for
 it. The key itself, every other `env` value and the rest of the file still
-count. A server added to
+count. The launch digest the watch keeps per declared stdio server
+(`mcp_gateway.folder_use._launch_digest`, compared through
+`auto_share.changed_launch_names` and `edited_launch_names`) leaves that value
+out too, through the same helper, so a re-stamped nonce in an agent spec is not
+a changed launch and restarts no broker. A server added to
 `~/.kiro/settings/mcp.json` by hand or with `kiro-cli mcp add` while the gateway
 runs therefore reaches the next new chat without a sync or a restart; on KAS the
 projection would otherwise exclude it, because a stale spec does not declare it.
@@ -1710,7 +1717,26 @@ stored record -- the conversation the apply exists to keep -- and inside the
 scope that call is the record-keeping `evict_session` instead. A failed load
 restores the mark and refuses that turn with the restart remedy, so the next
 boundary retries; a close of an id the host does not hold is an error the evict
-ignores, which is what makes a half-done apply converge. The warm pool is marked too: a pre-spawned KAS session applies the
+ignores, which is what makes a half-done apply converge. The close drops the
+engine's last hold on each of the session's MCP connections, so every server the
+session has restarts, and most marks change nothing the session carries (an app
+update that rewrites an identical entry, a server toggled on another agent). So
+each start records on its handle a digest of the MCP set its request carried
+(`acp/mcp_projection_fingerprint.py`: the request's session-level `mcpServers`
+and its `_meta.kiro.customAgents`, plus the Crew-side state only a sent load
+applies: the projection before its Crew-only keys are stripped, the agent spec,
+the confidential clients' secrets by their secret-free digests, the vault
+identity and the member mount, and through the projection's settings stamp a
+digest of the mcp.json entries KAS reads itself on load; the per-session stub token and the stub start
+priority are normalized out, since both differ on every start without changing
+what a server runs). The apply composes its load first and hands `load_session`
+a `before_send` hook: an equal digest sends nothing, closes nothing and spends the
+mark (the composition's launch-snapshot holds pass to the kept handle and its
+stub claim is pushed again); a different one clears the old handle's digest,
+evicts the session and sends the load, and from then on the hook sends on every
+call, a fallback retry's recompose included. A handle with no recorded digest is evicted before the load, as it always
+was. Comparing the whole of both carriers rather than a list of fields means a
+field the digest does not know about makes it differ and reloads the session. The warm pool is marked too: a pre-spawned KAS session applies the
 change at its first turn rather than being drained -- and a fill IN FLIGHT,
 whose provider sits between its `start()` and its enqueue in neither snapshot,
 is reached through `SessionManager.mark_mcp_config_changed`, a generation
@@ -2327,8 +2353,9 @@ connection-private, mid-call respawn and prewarm -- through `_acquire_backend`:
   the daemon when it sends the rejection and released when that connection
   reaches EOF (a new stub keeps the socket inheritable across its exec so EOF is
   the backend exiting). Ceilings come from `mcp_gateway.host_budget_max_*`; `0`
-  derives processes from the available-memory sample the supervising gateway
-  passes on argv (never below `max_backends`) and descriptors from the daemon's
+  derives processes from the memory the supervising gateway passes on argv
+  (host total RAM clamped to a container memory limit, so the ceiling is the
+  same on every start; never below `max_backends`) and descriptors from the daemon's
   own `RLIMIT_NOFILE`, and leaves memory unbounded.
 - **`SpawnGate`** is one daemon-wide count of spawn+initialize windows in
   flight, in start order past that (`kiro_crew.start_priority.StartOrder`, the order the gateway's own start queues follow: a spawn a person's session start is waiting on first, FIFO within a priority, a background spawn passed at most four times).
@@ -3239,11 +3266,11 @@ Managed servers, registered by `agent._MANAGED_MCP_SERVERS` and installed into
 | `kirocrew-cron` | `kirocrew mcp-cron` (`mcp_cron.py` + `mcp_cron_*.py`) | `cron_add`, `cron_list`, `cron_update`, `cron_remove`, `cron_remove_all`, `cron_pause`, `cron_resume`, `cron_trigger`, `cron_secret_request` |
 | `kirocrew-core` | `kirocrew mcp-core` (`mcp_core.py` + `mcp_core_parts/` + `mcp_tools/`) | spawn/subagent, learn, task, messaging, artifact, workflow, knowledge and session-directive tools (see below) |
 | `kirocrew-computer` | `kirocrew mcp-computer` (`mcp_computer.py`) | `computer_list_apps`, `computer_launch_app`, `computer_get_state`, `computer_click`, `computer_drag`, `computer_type_text`, `computer_press_key`, `computer_set_value`, `computer_scroll`, `computer_perform_action`, `computer_end_turn` |
-| `kirocrew-dashboard` | `kirocrew mcp-dashboard` (`mcp_dashboard.py` + `mcp_dashboard_*.py`) | `chat_folder_tree`, `chat_folder_create`, `chat_folder_move`, `chat_folder_update`, `chat_folder_move_session`, `chat_folder_delete`, `chat_tag_list`, `chat_tag_create`, `chat_tag_update`, `chat_tag_assign`, `chat_tag_column_list`, `chat_tag_column_create`, `chat_tag_column_move`, `session_move_to_column`, `chat_session_pin`, `chat_session_pin_move`, `session_create`, `session_fork`, `session_stop`, `session_end_wait`, `session_retry`, `session_continue`, `session_set_model`, `session_reload`, `session_rename`, `session_generate_title`, `session_set_color`, `session_set_note`, `session_close`, `session_revive`, `session_history_list`, `session_send`, `session_broadcast`, `session_status`, `session_adopt`, `session_handoff`, `session_release`, `session_read_message`, `session_summary`, `session_queue`, `work_dispatch`, `session_run_queued` |
+| `kirocrew-dashboard` | `kirocrew mcp-dashboard` (`mcp_dashboard.py` + `mcp_dashboard_*.py`; its tool list in `mcp_dashboard_tool_list.py`) | `chat_folder_tree`, `chat_folder_create`, `chat_folder_move`, `chat_folder_update`, `chat_folder_move_session`, `chat_folder_delete`, `chat_tag_list`, `chat_tag_create`, `chat_tag_update`, `chat_tag_assign`, `chat_tag_column_list`, `chat_tag_column_create`, `chat_tag_column_move`, `session_move_to_column`, `chat_session_pin`, `chat_session_pin_move`, `session_create`, `session_fork`, `session_stop`, `session_end_wait`, `session_retry`, `session_continue`, `session_set_model`, `session_reload`, `session_rename`, `session_generate_title`, `session_set_color`, `session_set_note`, `session_close`, `session_revive`, `session_history_list`, `session_send`, `session_broadcast`, `session_status`, `session_adopt`, `session_handoff`, `session_release`, `session_read_message`, `session_summary`, `session_queue`, `work_dispatch`, `session_run_queued` |
 | `kirocrew-work` | `kirocrew mcp-work` (`mcp_work.py`) | `work_brief`, `work_report`, `work_ledger_read`, `work_ledger_rebuild`, `work_ask_record`, `work_ledger_record`, `accept_eval` |
 | `kirocrew-crew-log` | `kirocrew mcp-crew-log` (`mcp_crew_log.py`) | `crew_log_list`, `crew_log_read`, `crew_log_projection` |
 | `kirocrew-debug` | `kirocrew mcp-debug` (`mcp_debug.py`) | `debug_gateway`, `debug_refusals`, `debug_threads`, `debug_processes`, `debug_snapshots` |
-| `kirocrew-panel` | `kirocrew mcp-panel` (`mcp_panel.py`) | `panel_publish`, `panel_templates`, `dashboard_fields`, `dashboard_types`, `dashboard_write`, `dashboard_save`, `dashboard_templates`, `dashboard_preview`, `dashboard_apply`, `dashboard_rollback`, `dashboard_snapshot` |
+| `kirocrew-panel` | `kirocrew mcp-panel` (`mcp_panel.py`; its tool list in `mcp_panel_tool_list.py`) | `panel_publish`, `panel_templates`, `dashboard_fields`, `dashboard_types`, `dashboard_write`, `dashboard_save`, `dashboard_templates`, `dashboard_preview`, `dashboard_apply`, `dashboard_rollback`, `dashboard_snapshot` |
 | `kirocrew-guide` | `kirocrew mcp-guide` (`mcp_guide.py`) | `guide_list_actions`, `guide_start`, `guide_status`, `guide_cancel`, `list_change_kinds`, `find_setting`, `get_member_capabilities`, `diagnose_settings`, `propose_change`, `get_change_status`, `search_docs`, `find_ui` |
 | `kirocrew-mate` | `kirocrew mcp-mate` (`mcp_mate.py`) | `update_self`, `set_model`, `set_approval_mode`, `find_capabilities`, `request_capabilities`, `goal_read`, `set_goal`, `set_key_results`, `set_check_ins`, `offer_dashboard_page`, `key_result_progress`, `save_goal_report`, `save_notes`, `memory_list`, `propose_memory_changes` |
 | `kirocrew-secrets` | `kirocrew mcp-secrets` (`mcp_secrets.py`) | `call_api_with_secret` |
@@ -3255,7 +3282,10 @@ Tool Search like any other MCP server. The conductor and background templates
 (`agent_materialization/conductor_agents.py`, the knowledge, research and
 heartbeat agents) keep their own narrow server sets and do not mount it: they
 are driven by patrols and dispatch, not by a person at the dashboard, so they
-have no one to show a guide or card to. It is its own server because the server
+have no one to show a guide or card to. For the same reason a `subagent:` run on the
+KAS engine does not start it, nor `kirocrew-mate`
+(`kas_agents_session_hoist.SUBAGENT_REFUSED_SERVERS`): a sub-agent never talks to the
+person, and its guide and card tools refuse that caller. It is its own server because the server
 is the unit of assignment, authorization and governance: an operator or a policy
 can withhold the whole set at once. A fresh build references it from the shipped
 defaults; an existing default spec gains the `@kirocrew-guide` ref and the grants
@@ -3845,7 +3875,10 @@ alone (`CardChanges.isAddChange`); a real edit shows old → new, and a field th
 names its empty value (an inherited effort) keeps its old side. The decline
 button is a bare verb ("Decline", catalog key `components.changeCards.cancel`)
 unless the kind names its own (`decline` in `cardRegistry`), so it has the same
-short shape as the kind's accept label.
+short shape as the kind's accept label. The decline and dismiss buttons are the
+shared secondary `Btn` with only the 44px height (`min-h-11`) added (bordered,
+its label in the body text colour), so they read as live beside the filled
+accept button.
 
 `kiro_crew/change_card_catalog.py` keeps the evidence, undo and result code
 (`extract_evidence`, `build_undo`, `result_summary`) and the manual-change memory
@@ -3942,7 +3975,12 @@ answers `tools/list` from):
 
 - **Subagents:** `spawn_status`, `spawn_continue`, `spawn_steer`,
   `spawn_release`, `spawn_sub_agents`, `wait`
-- **Lessons:** `learn_update`
+- **Lessons:** `learn_update`, `pinned_memory` (the calling session's pinned
+  memory, sent whole after every compaction: `list`, `add`, `remove`; a
+  stateless shim over the strict internal `POST /api/pinned-memory`, which
+  answers only for the attested caller resolved by `require_strict_session_key`;
+  see [memory-skills-hooks](../system-specs/modules/memory-skills-hooks.md),
+  "Pinned memory")
 - **Questions:** `ask_question`
 - **The session's own MCP servers:** `mcp_server_wait` (one parked call that
   returns when a named server of the calling session has connected, or says why
@@ -4442,8 +4480,8 @@ of its responsibility:
 
 ### An app's tools follow the app's enablement
 
-Every first-party app's agent tools — Design Tweak's (whose pin row froze them when its
-wheel copy was deleted), Issue Radar's, Dev Fleet's and Ops Mission Control's — are
+Every first-party app's agent tools (Design Tweak's, Issue Radar's and Ops Mission
+Control's, whose pin rows froze them when their wheel copies were deleted, and Dev Fleet's) are
 declared in its manifest and listed by the `app_tools` domain;
 the `apps` domain that once held the hand-written ones is gone. `POST
 /api/app-tools/call` refuses a disabled app's call with `app_not_enabled`, on
@@ -4587,8 +4625,8 @@ An agent engine starts every MCP server of a session when the session starts, an
 holds the first prompt until each has answered `initialize` and `tools/list`.
 Whatever a server imports before those two answers is paid on every session
 start, once per server. So `kirocrew-core`, `kirocrew-cron`, `kirocrew-guide`,
-`kirocrew-mate` and `kirocrew-work` answer both before they import the code that runs
-their tools.
+`kirocrew-mate`, `kirocrew-work`, `kirocrew-panel` and `kirocrew-dashboard` answer both
+before they import the code that runs their tools.
 There is one listing path, for every launch mode:
 
 - **One builder per answer.** `mcp_shared_listing.initialize_result` builds the
@@ -4752,12 +4790,19 @@ did not declare. The caller is a port too: `ctx.caller` is `GatewayCaller`
 (`mcp_core`'s resolvers) in production and a fixed `Caller.strict(key)` /
 `Caller.unverified(...)` in tests.
 
-A new dashboard tool is one more row in the family function it belongs to
+A new dashboard tool is one entry in `mcp_dashboard_tool_list._LISTINGS`, one more row
+in the family function it belongs to
 (`_folder_tools`, `_tag_tools`, `_board_tools`, `_session_tools`), a body taking
 `(args, ctx)`, and its validation schema in `MCP_DASHBOARD_SCHEMAS`.
 `test_mcp_tool_registry.py` holds the rows to those three, and
 `test_mcp_call_site_auth_coverage.py` checks every declared route against the
 internal allowlists.
+
+Each tool's name, description and argument schema live in `mcp_dashboard_tool_list`,
+in the order `tools/list` advertises them, with the server's `SERVER` declaration; a
+row takes its three from there by name (`listed`). That module imports no handler, so
+the server lists before `mcp_dashboard` loads and the gateway can relay its list. It is
+not a facade owner.
 
 `mcp_dashboard.py` keeps the folder, tag and board rows, `TABLE` with its strict gate
 and `SESSION_CONTROL_TOOLS`, and the stdio entry point (`_call_tool`,
@@ -4801,12 +4846,13 @@ See [browser](../system-specs/modules/browser.md).
 dashboard?" from `src/kiro_crew/docs/ui-index.generated.json` plus, when the
 dashboard bundle is built, its auto tier `static/dist/ui-index.auto.json`, and
 nothing else (`kiro_crew/ui_index.py`). Like `search_docs` it is dispatched
-before the session lookup, reads packaged files only (cached per mtime and size
-of both, one entry, build data only), and never loads config, contacts the
-gateway, reads user state
-or opens a path a caller names: `lang` and `surface` are validated tags, and an
-unknown surface is refused. The search itself says what this build draws, not
-what the user's screen shows. Two bounded asks of the gateway add to it: which
+before the session lookup, takes every location it returns from packaged files
+(cached per mtime and size of both, one entry, build data only), and never
+contacts the gateway or opens a path a caller names: `lang` and `surface` are
+validated tags, and an unknown surface is refused. Apart from the installed
+apps' display names, read only for a question that acts on one named app (see
+"A named app" below), it never loads config or reads user state. The search
+itself says what this build draws, not what the user's screen shows. Two bounded asks of the gateway add to it: which
 language the user's dashboard renders, so labels match the screen (see "Labels
 in the dashboard's language" below), and, for a search's curated results, a
 `live` field (see "Live observation" below). Both need the strictly resolved
@@ -4816,6 +4862,32 @@ stay in `lang` and every result carries
 A placement in the app shell (the top bar's Search Everywhere trigger) has no
 route or parent path: find_ui returns `on_every_page: true` for it and keeps it
 under any `surface` filter.
+
+**A named app.** A question that does something to one app it names
+(`uninstall <app>`, `卸载 <app> 这个应用`) is searched as that action on an app:
+the name leaves the search, and the app comes back as `named_item`, which the
+guide's choose-the-app step outlines (`"pick"` in its `ui.show` params).
+`named_item` is the app's own display name whichever of its names the question
+used: the record's `displayName` for an installed app, the manifest's for a
+packaged one. The app's Library card carries that name, as its name or as its
+alias (`guidePickAlias`), in every locale, so a zh-CN question still binds the
+card an English tab draws. Only beside an app action word (uninstall, remove,
+delete, disable, enable, install, update, reinstall, and their zh-CN words) is a
+name taken out, so `open <app>` is still searched as words. The names, longest first, are the names an `app.json` gives
+its app, `displayName` and each locale's `l10n.<locale>.displayName` (the name
+the dashboard shows a reader in that locale), of the packaged built-in manifests
+(`apps/builtins/*/app.json`) and of the apps installed on this host, read on
+each such question through the listing the Apps page and the App Store use
+(`apps.manager.list_apps`), so an app that ships from its own repository is
+found by name once it is installed. A name shorter than three characters (two
+for a CJK name) is too likely to be an ordinary word and is not matched. An
+installed app whose manifest cannot be read has no name in that listing and is
+skipped; a listing that fails names no installed app and the search goes on. An installed
+app's name never takes words the index already answers to: when the name asked
+alone finds a location, a core page or control keeps them, and the question is
+searched as words. A packaged built-in's name is taken out whatever the index
+holds. No location comes from this read, and matching stays local and literal: no
+gateway, network or model call.
 
 `kiro_crew/ui_index.py` keeps the tool's surface -- `find_ui`, `browse_ui` and its
 areas, the guide bindings `authoritative_find` and `planned_find`, and
@@ -4874,7 +4946,8 @@ The inputs:
   already has is left to that page. Its route must not match a core route: it is
   served by the `/:builtinApp/*` arm. These are packaged files read at BUILD time,
   so find_ui still reads only the generated index. Apps a user installs at
-  runtime are not packaged and so not indexed (a follow-up). A manifest edit that
+  runtime are not packaged and so their pages are not indexed (a follow-up);
+  only their names are known, see "A named app" above. A manifest edit that
   changes an indexed page leaves the committed index stale, which `--check`
   reports; `test/test_find_ui_app_pages.py` also compares the committed index
   against the manifests, so a backend-only PR catches it too.
@@ -5084,7 +5157,7 @@ Selection and gate conditions become steps of their own, outermost first
 (after the page): one `gate` step per gate the path needs, then one `select`
 step per selection, then the reveal and menu steps, then the location. A gate
 is a condition in `UI_GATES` (`terminal_enabled` with no setting to name,
-`topbar_search_shown` turned on by `display.show-search-in-the-top-bar`) or a
+`topbar_search_shown` turned on by `general.show-search-in-the-top-bar`) or a
 preview flag, compiled to `preview_flag:<flag>` with the enabler from
 `PREVIEW_FLAG_ENABLERS`; its step is `{id, kind: "gate", gate, setting_id?}`
 and points at nothing. A selection is a condition in `UI_SELECTION_SCOPES`
@@ -6653,6 +6726,11 @@ publisher (`messaging/identity.py`, the same boundary that rewrites
 `session_pid_<pid>.txt`) covers each surface that drives a user turn, and
 `AcpSessionProvider.stream` covers the sessions no surface publishes for — which
 is where a subagent's turns live, the session type the token exists to protect.
+A KAS process spawned for a tool-less agent (`kirocrew-lite`) is the exception:
+it switched MCP off (`AcpRuntime._mcp_switched_off`), so no stub of any session on
+it ever registers, and `AcpSessionProvider.reclaim` and `rekey` send it no claim
+(`acp/session_provider_claim._starts_no_mcp_server`). `rekey` still moves the
+token's signed mapping, which is read with no daemon.
 
 **And replayed when the gateway spawns a daemon.** A turn can run for a long time,
 and a daemon restarted in the middle of it would leave every identity-bound tool
@@ -7401,8 +7479,10 @@ or abandoned mid-submission reports each unsubmitted task lost to its wave
 (`_close_unsubmitted`, one bounded attempt from the loop's thread) so the wave
 digest closes without the stuck-wave sweep.
 The loop registers it
-and, from its own 100 ms tick, runs the deferred's short `step()` whenever its
-`due_at()` has passed; the call is answered by the step that returns text. A
+and runs the deferred's short `step()` whenever its `due_at()` has passed. On
+POSIX the loop sleeps until the soonest `due_at()`, at most 1 s and at least
+100 ms, and a finished step wakes it at once; Windows has no wake pipe and
+keeps a 100 ms tick. The call is answered by the step that returns text. A
 `step` is one loopback round-trip (a keepalive POST, one pass over a wave's
 children, one wait slice), never a sleep, and runs with the call's caller
 identity installed as the worker had it. A `spawn_sub_agents` pass asks the
@@ -7625,8 +7705,7 @@ whichever caller's stub left last.
   the description: `cron_update` `clear_skip_dates: true`, `cron_secret_request`
   `withdraw: true`, `monitor_update` `judge: {"wake_when": "", "quiet_when": ""}`,
   `propose_change` `clear: true` (`folder.steering`) and `clear: [<field>]`
-  (`template.update`), `artifact_update` `clear_tags: true`,
-  `issue_radar_crew_record` `clear: ["labels_applied"]`.
+  (`template.update`) and `artifact_update` `clear_tags: true`.
 
 ## Troubleshooting
 

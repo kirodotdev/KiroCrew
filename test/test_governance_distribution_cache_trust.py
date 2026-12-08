@@ -43,9 +43,7 @@ from kiro_crew.platform import governance
 from kiro_crew.platform import policy_distribution as pd
 from kiro_crew.platform.context import PlatformCompositionError
 
-# ──────────────────────────────────────────────────────────────────────────
 # Keystone — the cache is a trust root
-# ──────────────────────────────────────────────────────────────────────────
 
 
 _CACHE_PATHS = [

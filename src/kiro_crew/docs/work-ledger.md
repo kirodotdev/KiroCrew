@@ -226,7 +226,8 @@ any choice that fits none, so a worker with a recommendation reports
 `question` without it. A wait on a build, service or other item
 carries no reason. It is refused on `progress` and `done`, and every report
 replaces it. When every open item waits on a person (`approval` or
-`needs_human`), the conductor relayed each with a current `ask` record
+`needs_human`, or a `human_approval` bar whose worker is done or that has no
+worker), the conductor relayed each with a current `ask` record
 (`work_ask_record`), and nothing on the ledger changed since the conductor's
 last turn, the conductor's `work-ledger` watch holds: no turns, no extension,
 and the goal popover says it is waiting on you. A worker's new report releases

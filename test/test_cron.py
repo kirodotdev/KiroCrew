@@ -29,6 +29,7 @@ from kiro_crew.cron import (
     cron_expr_matches,
     validate_cron_expr,
 )
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 
 class TestCronExprMatching:
@@ -233,7 +234,8 @@ class TestCronService:
         assert status["enabled"] == 1
 
     def test_load_corrupted(self, tmp_path: Path) -> None:
-        (tmp_path / "crons.json").write_text("not json")
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text("not json")
         svc = CronService(base_dir=tmp_path)
         svc._load()
         assert svc.list_jobs() == []
@@ -248,7 +250,8 @@ class TestCronService:
         ``json.JSONDecodeError`` — so a decode-error-only handler lets it
         escape into ``_sync`` and gateway startup.
         """
-        (tmp_path / "crons.json").write_bytes(b'{"jobs": [], "note": "\xff\xfe\xfd"}')
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_bytes(b'{"jobs": [], "note": "\xff\xfe\xfd"}')
         with caplog.at_level(logging.WARNING):
             svc = CronService(base_dir=tmp_path)
         assert svc.list_jobs() == []
@@ -263,7 +266,8 @@ class TestCronService:
         it escapes a decode-error tuple entirely.
         """
         depth = 100_000
-        (tmp_path / "crons.json").write_bytes(b"[" * depth + b"]" * depth)
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_bytes(b"[" * depth + b"]" * depth)
         with caplog.at_level(logging.WARNING):
             svc = CronService(base_dir=tmp_path)
         assert svc.list_jobs() == []
@@ -279,7 +283,8 @@ class TestCronService:
         guards its own read, but the constructor's ``_load()`` — and so gateway
         startup — does not.
         """
-        (tmp_path / "crons.json").mkdir()
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).mkdir()
         with caplog.at_level(logging.WARNING):
             svc = CronService(base_dir=tmp_path)
         assert svc.list_jobs() == []
@@ -298,7 +303,8 @@ class TestCronService:
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """An empty-but-valid store is not a fault either."""
-        (tmp_path / "crons.json").write_text('{"jobs": []}')
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text('{"jobs": []}')
         with caplog.at_level(logging.WARNING):
             svc = CronService(base_dir=tmp_path)
         assert svc.list_jobs() == []
@@ -327,7 +333,8 @@ class TestCronService:
         ``_save()`` serialises ``self._jobs`` wholesale, so one mutation after a
         failed load persists the empty list over a store that still held jobs.
         """
-        path = tmp_path / "crons.json"
+        path = tmp_path / _CRONS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
         body = {"version": 2, "jobs": [self._keeper_record()], "note": "XX"}
         path.write_bytes(json.dumps(body).encode("utf-8").replace(b"XX", b"\xff\xfe"))
         before = path.read_bytes()
@@ -345,7 +352,8 @@ class TestCronService:
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """Same guarantee for the ``RecursionError`` corruption class."""
-        path = tmp_path / "crons.json"
+        path = tmp_path / _CRONS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
         depth = 50_000
         head = json.dumps({"version": 2, "jobs": [self._keeper_record()]})[:-1]
         path.write_bytes((head + ',"deep":' + "[" * depth + "]" * depth + "}").encode("utf-8"))
@@ -370,7 +378,8 @@ class TestCronService:
         `_merge_job_result` runs after a job has already executed, so it catches
         and degrades: the run result is lost, which beats clobbering the store.
         """
-        path = tmp_path / "crons.json"
+        path = tmp_path / _CRONS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
         body = {"version": 2, "jobs": [self._keeper_record()], "note": "XX"}
         path.write_bytes(json.dumps(body).encode("utf-8").replace(b"XX", b"\xff\xfe"))
         before = path.read_bytes()
@@ -389,17 +398,18 @@ class TestCronService:
         Blocking this would be worse than the defect -- every fresh install
         would be unable to create its first cron job.
         """
-        assert not (tmp_path / "crons.json").exists()
+        assert not (tmp_path / _CRONS_FILE).exists()
         svc = CronService(base_dir=tmp_path)
         svc.add_job(name="first", message="m", every_secs=300)
 
-        assert (tmp_path / "crons.json").exists()
-        assert b'"first"' in (tmp_path / "crons.json").read_bytes()
+        assert (tmp_path / _CRONS_FILE).exists()
+        assert b'"first"' in (tmp_path / _CRONS_FILE).read_bytes()
         assert [j.name for j in CronService(base_dir=tmp_path).list_jobs()] == ["first"]
 
     def test_mutation_on_an_honestly_empty_store_still_saves(self, tmp_path: Path) -> None:
         """NC2, other half. ``{"jobs": []}`` loads fine, so it stays writable."""
-        (tmp_path / "crons.json").write_text('{"jobs": []}', encoding="utf-8")
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text('{"jobs": []}', encoding="utf-8")
         svc = CronService(base_dir=tmp_path)
         svc.add_job(name="first", message="m", every_secs=300)
 
@@ -434,7 +444,7 @@ class TestCronService:
         svc.add_job(name="durable", message="m", every_secs=300)
 
         assert observed["fsync"] is True
-        assert observed["fsync_dir"] == tmp_path
+        assert observed["fsync_dir"] == tmp_path / "cron-store"
         assert observed["best_effort"] is True
         assert calls == ["atomic_write", "fsync_dir"]
 
@@ -444,7 +454,8 @@ class TestCronService:
         A guard that survives the repair would leave the store permanently
         unwritable -- the same class of harm as blocking a fresh install.
         """
-        path = tmp_path / "crons.json"
+        path = tmp_path / _CRONS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'{"jobs": [], "note": "\xff\xfe"}')
         svc = CronService(base_dir=tmp_path)
         with pytest.raises(CronStoreUnreadable):
@@ -532,7 +543,8 @@ class TestCronService:
                 }
             ],
         }
-        (tmp_path / "crons.json").write_text(json.dumps(data))
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(json.dumps(data))
         svc = CronService(base_dir=tmp_path)
         svc._load()
         assert svc.list_jobs()[0].approval_mode == ""
@@ -568,7 +580,8 @@ class TestCronService:
                 }
             ],
         }
-        (tmp_path / "crons.json").write_text(json.dumps(data))
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(json.dumps(data))
         svc = CronService(base_dir=tmp_path)
         svc._load()
         assert svc.list_jobs()[0].model == ""
@@ -712,7 +725,8 @@ class TestLastResultTimestamp:
                 }
             ],
         }
-        (tmp_path / "crons.json").write_text(json.dumps(data))
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(json.dumps(data))
         svc = CronService(base_dir=tmp_path)
         svc._load()
         loaded = svc.list_jobs()[0]
@@ -736,7 +750,8 @@ class TestTimerRestoreOnLoad:
     """Verify that _load() restores timers for active jobs when running."""
 
     def _write_jobs(self, tmp_path: Path, jobs: list[dict]) -> None:
-        (tmp_path / "crons.json").write_text(json.dumps({"version": 1, "jobs": jobs}))
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(json.dumps({"version": 1, "jobs": jobs}))
 
     def _make_job(self, *, enabled: bool = True, job_id: str = "abc123") -> dict:
         return {

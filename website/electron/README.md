@@ -15,8 +15,14 @@ The app will:
 
 1. Reuse an existing gateway if one is already reachable and actually serving
    (`/api/ready` 200) — a gateway draining after `/api/shutdown` still answers
-   `/api/live`, so it is never adopted; the app waits for the port to clear
-   and spawns fresh instead. Before reusing a same-family gateway on a fixed-path
+   `/api/live`, so it is not adopted at once (a remote tunnel skips this
+   readiness check). The app waits for the draining gateway to release the
+   port and then spawns fresh; quitting cancels the wait, an incumbent the app
+   cannot verify ends the launch with an error, and a service that re-binds
+   the port is checked again as a new holder. If the wait times out with the
+   port still held, the app adopts the draining gateway anyway and leaves it to
+   liveness recovery, which reconnects or spawns fresh once it has exited.
+   Before reusing a same-family gateway on a fixed-path
    POSIX install, the app detects whether its sole listener is an older gateway
    from the current bundled backend path. If so, it warns that updated features
    may be unavailable and offers Continue or Quit, with instructions to stop the
@@ -93,7 +99,7 @@ Three rules keep this layout safe to change:
 
 - Consumers require only the facades, except the update owners `main.js`
   (`gateway-probe.js`, `install-splash.js`) and `ipc-registrar.js`
-  (`policy-channel.js`, `update-arm.js`, `gateway-arm.js`) require directly. Their export names, factory options,
+  (`policy-channel.js`, `update-arm.js`, `gateway-arm.js`, `found-notice.js`) require directly. Their export names, factory options,
   returned object shapes and module-scope constants are the contract. Many tests
   also read source text, so a pinned construct moves only together with its pin,
   and the pin reads the file that defines it: the facade for most, a runtime
@@ -212,7 +218,7 @@ Notes:
   upstream copy path so files inherit the Program Files ACL. Cross-volume or
   occupied destinations also retain the upstream copy-and-retry fallback. The
   Windows backend ships hash-based (unchecked)
-  bytecode for the measured gateway import closure, so first launch consumes
+  bytecode for the measured gateway import closure and the MCP stub's, so first launch consumes
   build-time caches rather than generating thousands of files under Defender.
   Unchecked rather than checked so the loader does not also re-read and re-hash
   every `.py` it imports, which cost a median 12.5 s per cold boot; macOS's
@@ -351,6 +357,16 @@ no token in its address, so the page address Chromium writes beside every
 console line in `chromium.log` carries no credential (`loadDashboardWithToken`
 in `token-retry.js`).
 
+When the session lapses while the page is open and its silent refresh cannot
+recover it, the main dashboard window asks the app once, through
+`window.desktopSignInAPI.signInAgain()`, before it shows the paste banner. The
+app mints with step 1 and exchanges the token on `/api/auth/me` in the window's
+own session, without reloading the page (`sign-in-again.js`). It asks once per
+expiry: a later 403 shows the banner until a request succeeds again or the
+banner is dismissed. The bridge takes no argument, answers
+only `{ tokenAccepted, ownerOk }`, runs behind the local-dashboard gate and is
+absent in windows on another machine's gateway, which keep the paste path.
+
 ### Menus
 
 | Location | Item | Action |
@@ -427,7 +443,7 @@ left as the user set it.
   system dropped comes back on the next launch (`close-hide-notice.js`). Right-click the tray icon and choose
   **Quit Kiro Crew** (**Quit Kiro Crew and Stop Background Sessions** while the app runs
   a gateway it started), or press Cmd+Q / Ctrl+Q, to quit. To make the close button quit instead,
-  turn off **Keep running in the background after closing the window** in Settings → Display → View →
+  turn off **Keep running in the background after closing the window** in Settings → General →
   Desktop app. The row appears in the main window only, local or remote
   gateway alike, because it controls that window's close button (connection
   windows always just close).

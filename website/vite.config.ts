@@ -1208,6 +1208,15 @@ export default defineConfig({
               test: /[\\/]node_modules[\\/]dompurify[\\/]/,
             },
             {
+              // Routed out for the same reason as dompurify above: the sidebar app
+              // menu (#7883) pushed the App chunk past its ceiling, and the terminal
+              // (`CliPanel`) imports xterm eagerly, so there is no lazy boundary to
+              // defeat. xterm and its addons were most of App's vendor bytes.
+              name: 'vendor-xterm',
+              priority: 30,
+              test: /[\\/]node_modules[\\/]@xterm[\\/]/,
+            },
+            {
               // The memory graph's WebGL renderer (cosmos.gl, luma.gl and their
               // own helpers) in one chunk of its own. Only the lazy Graph tab
               // imports it; left to automatic chunking its modules re-cut the

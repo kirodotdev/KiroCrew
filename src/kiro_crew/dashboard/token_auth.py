@@ -1723,6 +1723,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         LOCAL_AUTH_METADATA_PATH,
         LOCAL_AUTH_REVOKE_PATH,
         LOCAL_AUTH_TOKEN_PATH,
+        POD_HOST_SIGN_IN_PATHS,
         RELAY_VIEWER_TOKEN_PATH,
         SPA_FALLBACK_EXCLUDED_PREFIXES,
         TEAMS_WEBHOOK_PATH,
@@ -1820,6 +1821,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.internal_caller_pool import (  # noqa: F401
         MAX_INTERNAL_CALLER_WORKERS,
         internal_caller_executor,
+        peer_identity_executor,
     )
     from kiro_crew.mcp_gateway.socketsec import (  # noqa: F401
         PeerCredResult,

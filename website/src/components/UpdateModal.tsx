@@ -10,6 +10,7 @@ import { compareVersions } from '../utils/releaseVersion'
 import type { UpdateState } from '../hooks/useUpdateSubscription'
 import { editionOwnsUpdatePrompts, gatewayStopCommand } from '../hooks/useUpdateSubscription'
 import { useInstallDispatch } from '../hooks/useInstallDispatch'
+import { useUpdateReminders } from '../hooks/useUpdateReminders'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
@@ -148,8 +149,12 @@ export default function UpdateModal({ held = false }: { held?: boolean } = {}) {
   // An edition whose own update widget owns the prompts (editionOwnsUpdatePrompts)
   // gets no ready dialog: on its lane `downloaded` also answers an arm the widget
   // made, and the widget already says when that update installs.
+  // "Remind me about updates" turned off (Settings > About) keeps the ready
+  // dialog shut: the staged build waits in Settings > About. A locked dialog
+  // (a required update) opens either way, and so does one the lock opened.
+  const remindersOn = useUpdateReminders({ enabled: downloaded }).on
   const open = downloaded && !held && !editionOwnsUpdatePrompts(update)
-    && (locked || ((lockOpened || !update.replayed) && dismissed === null))
+    && (locked || ((lockOpened || (remindersOn && !update.replayed)) && dismissed === null))
 
   // Escape dismisses the modal (unless an install is in flight), matching the
   // backdrop-click affordance and keeping the overlay keyboard-accessible. It

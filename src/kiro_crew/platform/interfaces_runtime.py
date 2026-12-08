@@ -608,6 +608,24 @@ class BrowserCredentialProvider(Protocol):
     own 3xx (that host wrote the URL). Only a listed host's own 3xx URL comes plain;
     without this method, a host off the lists is never signed.
 
+    OPTIONAL ``sign_in_hop(hop_url) -> Optional[str]``, read with ``getattr`` and
+    used only beside ``sign_in_hosts`` and ``sign_in_for_origin``; absent, nothing
+    changes. The gateway asks it, in a worker thread bounded at 15 s, for one step
+    at the sign-in service: a main-frame ``GET`` to a sign-in host the background
+    signer did not sign, named by a sign-in host's own server redirect or reached by
+    the site's own move. Answer the callback URL that step would redirect to, or
+    ``None``; sign only a step your service would finish for the browser, and never
+    log the callback. The tab is redirected there only when it is ``https`` on one of
+    the step's hosts (for a site's own move, only that site) and passes the caller's
+    URL gate (``browser_harness.sign_in_hop``).
+
+    OPTIONAL ``sign_in_fetch(url, origin) -> Optional[str]``, read the same way and
+    used only beside ``sign_in_hop``: the body your sign-in host would answer the page
+    at *origin*'s own ``fetch`` or XHR ``GET`` of *url* with, or ``None``. The gateway
+    asks only when *url* carries one ``https`` ``redirect_uri`` on *origin*'s own host;
+    answer only a result issued to that host, and never log it. It is served ``200``,
+    readable by *origin* only.
+
     The agent must not be able to read whatever this provider reads from. The
     provider runs in the gateway, so its own files need no sandbox access; the
     edition keeps them HIDDEN with its own ``SandboxPolicy`` / ``SecurityOverlay``

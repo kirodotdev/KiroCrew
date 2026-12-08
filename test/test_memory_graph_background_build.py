@@ -104,7 +104,7 @@ async def test_a_read_in_flight_is_never_handed_a_layout_nobody_reconciled(env, 
     body = await _get(env, api.api_memory_graph_select, name, bbox=EVERYWHERE)
     assert body["count"] == 29
 
-    # The next read adopts the finished build and reconciles it.
+    # The next read reconciles the finished build and adopts it.
     monkeypatch.setattr(memory_graph_service.StoreGraph, "refresh", real)
     body = await _get(env, api.api_memory_graph_select, name, bbox=EVERYWHERE)
     assert body["count"] == 29
@@ -422,7 +422,7 @@ async def test_a_child_that_exits_between_two_looks_is_not_adopted_without_a_tie
     # A later hold by path sees it exited 0 and holds it for the read.
     assert graph.finish_if_exited(None, datetime.now(tz=timezone.utc)) is False
     assert graph._build is not None
-    # The next read adopts and reconciles it.
+    # The next read reconciles it and adopts it.
     await _get(env, api.api_memory_graph_overview, name)
     assert graph._build is None
     assert memory_graph_service.gl.FORGET_CLEARS_NAMES in graph.sidecar.meta()

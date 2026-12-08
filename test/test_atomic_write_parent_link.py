@@ -430,9 +430,7 @@ def test_plain_secret_write_under_the_data_home_still_works(owned_home):
     assert target.read_text() == SECRET
 
 
-# ---------------------------------------------------------------------------
 # anchored_parent: the path shape a pinned O_NOFOLLOW walk needs
-# ---------------------------------------------------------------------------
 
 
 @requires_symlinks

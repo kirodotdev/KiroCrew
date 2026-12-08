@@ -30,9 +30,7 @@ _isolated = work_ledger_projection_helpers._isolated
 recorded = work_ledger_projection_helpers.recorded
 
 
-# ---------------------------------------------------------------------------
 # _work_render reads last_entry_at directly, because the resume gate guarantees it
-# ---------------------------------------------------------------------------
 
 
 def test_work_render_surfaces_the_folded_last_entry_at() -> None:
@@ -70,9 +68,7 @@ def test_a_work_checkpoint_missing_last_entry_at_cannot_resume() -> None:
     assert projection._state_matches_fold("work", missing) is False
 
 
-# ---------------------------------------------------------------------------
 # last_entry_at is the board's NEWEST accepted stamp, not the last one folded
-# ---------------------------------------------------------------------------
 
 
 def _work_entry(*, seq: int, time_ms: int, actor: str, action: str, **fields: Any) -> schema.Entry:
@@ -154,9 +150,7 @@ def test_a_new_board_generation_starts_its_age_over() -> None:
     ), "a new generation's age is its own, not the purged board's"
 
 
-# ---------------------------------------------------------------------------
 # decided_at: the conductor's hand-back stamp survives the record
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

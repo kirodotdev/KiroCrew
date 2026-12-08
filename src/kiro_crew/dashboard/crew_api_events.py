@@ -167,11 +167,7 @@ async def _sse(
         counter.waits += 1
         counted = True
         cursor = page["latest_seq"] if since is None else since
-
-        def _after(name: str, after: int, limit: int) -> dict[str, Any] | None:
-            return stream.read(name, after, limit)
-
-        return await event_sse.serve(request, log, key, _after, page, cursor, heard)
+        return await event_sse.serve(request, log, key, stream.read, page, cursor, heard)
     except Resync as resync:
         return _resync_required(request, resync)
     except OSError as exc:

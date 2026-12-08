@@ -152,7 +152,8 @@ target, the same frame a Bot's Dashboard tab draws. The page comes from the
 shared built-in template catalog (`dashboard_templates/builtin/`, one catalog for
 Bots and sessions alike), and its read is
 `GET /api/chat/slots/{slot}/dashboard`, which answers the member route's body
-(`member_dashboard._serve`, `_render`, `_safe_body`, `_page_safe` redaction) for a
+(`member_dashboard._serve`, `_render`, `_safe_body`, `_page_safe` redaction, which
+asks the redactor once per distinct string of a value) for a
 store key derived from the slot (`instance.session_instance_key`, a digest under
 `session-dashboards/`). Every fold a field reads is read from that slot, so the
 page shows the work ledger and crew log that session wrote. The read is
@@ -782,7 +783,7 @@ code for a responsibility goes to its module:
 | Owner | Responsibility |
 |---|---|
 | `record_serialization.py` | What a route sends back: `_serialize`, the session title it shows, and the redactors (`_redact_text`, webapp and SEL audit metadata, `_redact_remote_response`) |
-| `route_plumbing.py` | The request plumbing every route shares: JSON and error responses (`_json_response` sends a stored `Infinity` / `NaN` as `null`, so a hand-edited `meta.json` never makes a reply invalid JSON), the owner gate (`_non_owner_refusal`), the capped JSON body read, the saving session's key and source, the app whose own token is saving (`creating_app`), `_audit`, the live-refresh broadcast, the off-loop store runner, folder-reference resolution and `_publish_governance_denied` |
+| `route_plumbing.py` | The request plumbing every route shares: JSON and error responses (`_json_response` sends a stored `Infinity` / `NaN` as `null`, so a hand-edited `meta.json` never makes a reply invalid JSON), the owner gate (`_non_owner_refusal`), the capped JSON body read, the saving session's key and source, the app whose own token is saving (`creating_app`), `_audit`, the live-refresh broadcast, the off-loop store runner (`_run_off_loop`) and folder-reference resolution (`_resolve_folder_ref_off_loop`), both on the artifact store's own four-worker `mc-artifacts` pool (`kiro_crew.artifact_store_pool.artifact_store_executor`, never `subprocess_executor`, where spawns and teardowns can hold every worker for minutes), and `_publish_governance_denied` |
 | `library_reads.py` | The read routes: `GET /api/artifacts` with its filters, search snippets and content and snippet caches, and an artifact's detail, asset, versions and event log |
 | `session_documents.py` | `GET /api/artifacts/session-docs` and `POST /api/artifacts/materialize` |
 | `dashboard_package_gate.py` | The `kind="dashboard"` write gate create and update consult: the binding refusals, the promote verdict and the stored-snapshot classification |
@@ -844,6 +845,18 @@ chat session and the batch submit (`useArtifactDetailPageCompanion.ts`); the
 sticky header and its More menu (`ArtifactDetailPageHeader.tsx`); and everything
 below the header (`ArtifactDetailPageBody.tsx`). Every other module imports the
 page, never an owner.
+
+The page offers Edit only on a current document of an editable kind whose read
+masked nothing. When the read set `content_redacted`, a Save would write the whole
+text with the placeholders over the text they hide, so the document stays
+read-only on the page, as a masked canvas does. Every other write that sends back
+what the read showed follows the same rule, on the generic header and on the canvas
+page alike: a past version whose read set `content_redacted` offers no Revert, a
+read that set `name_redacted` offers no rename, and one that set `tags_redacted`
+shows its tag chips with no add or remove, since a tag change sends the whole list.
+The read sets those two flags the way it sets `content_redacted`: only when masking
+changed the stored value. The type control sends only the kind, so it stays
+(`ArtifactDetailPage.maskedEdit.test.tsx`).
 
 ### Publish panel (`PublishHub`) — reading a publish outcome
 
@@ -1946,6 +1959,16 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   leaves an end where it is dropped on empty canvas (an attached end dragged off
   its shape included), attaches an end dropped on a shape, and snaps free ends
   to the grid unless Ctrl is held. A line with both ends free moves by its body.
+- A line can carry a text label, written as the standard JSON Canvas edge
+  `label` field (on `edges` and `freeLines` alike); a blank label is dropped on
+  read, and an untouched label is written back as the file has it. The editor
+  starts one from the line's toolbar, Enter on a selected line, or a double-click
+  on the line, draws it as
+  a pill on the line, and the whole typed edit is one undo step.
+- The arrow keys nudge the selected, unlocked shapes to the next grid snap point
+  (half a grid cell) in that direction; a section carries the shapes it holds, as
+  in a drag. A nudge is ignored while a pointer drag is active or a modifier key
+  (Ctrl/Cmd, Alt, Shift) is held.
 - A document written elsewhere reads too: `color` wins over a stale `swatch`,
   presets `"1"`-`"6"` become red, orange, yellow, green, teal and violet, a
   text node without `shape` is a rectangle, a missing `toEnd` is an arrow, and a
@@ -2282,6 +2305,7 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   fallback on `OSError` keeps serving the artifact) and the staging file is removed. The pinned POSIX `dir_fd` branch renames once.
   Cleanup of a leftover legacy staging file is best-effort: an `OSError` is logged
   at debug level and does not fail a save whose replacement already published.
+  A missing legacy file is the normal case and is not logged.
 - **Tolerant load** — `ArtifactStore._read_meta_file()` hands the parsed file to
   `decode_meta` in `kiro_crew.artifact_store.records`, which ignores unknown keys
   and supplies defaults for missing keys, so future schema additions don't break
@@ -2824,6 +2848,15 @@ adding a parallel watcher (see `kiro_crew.knowledge.artifact_ingest`):
     backlog from a long off-window drains across successive starts with the most
     recent artifacts first, instead of arriving as one unbounded burst of billed
     extraction calls. Unchanged artifacts do not consume budget.
+  - **A harness refusal ends the pass's ingests.** When the extraction pool
+    refuses (`KnowledgeHarnessUnavailable`, a signed-out Kiro CLI or KAS
+    included, or `KnowledgeSpecUnconfirmed`), no artifact can be extracted
+    until the harness is fixed. The pass logs one warning and counts every
+    later eligible artifact as deferred. The refused artifact's ingest job
+    fails with the refusal's text, as any refused ingest does, and no
+    `artifact_item_state` row is written for it, so the next start or Sync
+    tries them all again.
+    Any other failed ingest is logged and the pass goes on.
 - **Security.** Ingested text *and* the LLM-originated artifact name (used as
   the source/item title) are passed through `redact_credentials()` and
   `redact_exfiltration_urls()` before landing in the Knowledge store (per
@@ -2934,6 +2967,14 @@ new snapshot). The Crew API's `POST`, content-carrying `PATCH` and `DELETE` on
 `/v1/crew/artifacts` emit the same event under the same rules. Fire-and-forget.
 A Crew API change does not run the dashboard PATCH's `auto_sync` push: content an app
 wrote reaches a published copy only through a snapshot the owner's own surfaces take.
+A reconnect re-reads what a missed `artifact_update` frame would have refreshed:
+`refreshServerStateAfterReconnect` invalidates `['artifact', slug]` and
+`['artifact-versions', slug]` for each slug an artifact page has open (an active
+`['artifact-versions', slug]` read, which only that page makes), skipping a slug
+with an unsaved edit buffer as the frame does, plus `['artifact-events']` and
+`['artifact-comments']`, so an open artifact page shows a write that landed while
+the socket was down. Library cards that share the `['artifact', slug]` key are not
+re-read, so a reconnect does not re-download every visible card's content.
 
 **Live refresh — file-backed artifacts** — the funnel above only covers
 mutations that pass through a handler, so an agent (or any other tool) writing
@@ -3017,9 +3058,11 @@ chat**. Any other failure shows an `ErrorNotice` with **Try again**, never the
 chat that was open before.
 
 **Send to a session (frontend)** — the **More** menu's submenu
-(`ArtifactSendToSessionSubmenu`, driven by the page-owned
-`useArtifactSendToSession` so a New-session create outlives the menu closing) lists "New session" plus the ten most recent live
-sessions, leaving out artifact-bound companion chats.
+(`ArtifactSendToSessionSubmenu`; the page-owned `useArtifactSendToSession`
+keeps the New-session create, so it outlives the menu closing) lists "New session"
+plus the ten most recent live sessions, leaving out artifact-bound companion chats.
+The submenu reads that list itself while it is open, so another session's row
+write does not re-render the page.
 Picking one navigates there through the page's `sendNav` and appends a one-line
 reference (`Reference artifact "<name>" (slug \`<slug>\`; load it with
 artifact_get).`) to that session's composer draft with `mergeIntoDraft`, so an
@@ -3031,7 +3074,13 @@ selection composer, the comments sidebar's own boxes (add, reply, in-place
 edit), which report through `CommentsSidebar`'s `onDraftDirtyChange`, and the
 floating thread popover's reply and edit boxes, which report the same way through
 `CommentThreadPopover`'s; a confirmed discard closes the popover, and answering the
-prompt is not an outside click that dismisses it. A
+prompt is not an outside click that dismisses it. These boxes close only once
+the write lands: the host's add, reply and edit callbacks return a promise of
+whether it did, and a refused write keeps the typed text in its box beside the
+failure notice. Each box has one write on the wire at a time and holds its text
+read-only until that write answers, its send button spinning and marked busy
+at full strength rather than dimmed, and a write that lands after its box was
+cancelled never closes a box opened since. A
 confirmed discard takes effect at once: the sidebar's boxes reset (its
 `discardSignal`) and the selection toolbar remounts, closing its box. So after a
 new session is created, any draft still present was typed since, and the
@@ -3096,7 +3145,9 @@ the Redux slots snapshot (`slot.artifact === slug`), so no extra endpoint exists
 the WS `slots` event already carries the binding. The flow keeps it to at most
 one *active* bound session per slug by archiving before creating; the resolver
 tolerates more by picking the most recently active, so a race or a History-page
-resume degrades gracefully rather than erroring.
+resume degrades gracefully rather than erroring. The page selects only the
+bound rows (`shallowEqual`), so a write to any other session's row does not
+re-render it.
 
 **Create is one round trip** — the `POST /api/chat/slots` response carries the
 binding, so it is dispatched straight into the slots list (`addSlotOptimistic`)

@@ -19,6 +19,7 @@ import os
 import uuid
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.messaging.commands import empty_turn_notice_zh
 from kiro_crew.messaging.outbound_files import (
     ExtractLimits,
     OutboundFile,
@@ -104,6 +105,9 @@ class WeixinRenderer(Renderer):
         self._started = True
         self._typing_task = asyncio.create_task(self._hold_typing())
 
+    def localize_notice(self, notice: str) -> str:
+        return empty_turn_notice_zh(notice)
+
     async def on_text_chunk(self, text: str) -> None:
         self._materialize_chip()
         self._buf.append(text)
@@ -179,7 +183,7 @@ class WeixinRenderer(Renderer):
         if self.capabilities.files_outbound and self._uploads_allowed and self._upload_root:
             body, images = await self._extract_uploads(body)
         if not body and not images:
-            body = "…" if ok else _ERROR_TEXT
+            body = empty_turn_notice_zh(self.empty_turn_notice) or ("…" if ok else _ERROR_TEXT)
         # An answer that was nothing but pictures sends only the pictures.
         if body:
             await self._send(body)

@@ -11,11 +11,11 @@ CODE = "FR"
 CURRENCY = "EUR"
 
 _GROUP = "\u202f\u00a0 "
-_AMOUNT = re.compile(r"(\d[\d\u202f\u00a0 ]*?)(?:,(\d{1,2}))?[\u00a0 ]?€")
+_AMOUNT = re.compile(r"(\d[\d\u202f\u00a0 ]*?)(?:,(\d{1,2}))?(?:[\u00a0 ]?€| EUR)")
 
 
 def parse_amount(text: str) -> int:
-    """``1 234,56 €`` with U+202F, U+00A0 or a space between groups, as cents."""
+    """``1 234,56 €`` (or ``EUR``) with U+202F, U+00A0 or a space between groups, as cents."""
     match = _AMOUNT.fullmatch(text.strip())
     if not match:
         raise ValueError(f"not a French amount: {text!r}")

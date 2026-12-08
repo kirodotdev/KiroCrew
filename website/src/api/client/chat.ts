@@ -15,6 +15,7 @@ import { lookPreviewSlotDetail, lookPreviewSlots } from '../../utils/lookPreview
 import { resolveDefaultMemoryMode } from '../queryClient'
 import { TAB_ID } from '../tabId'
 import { takeSessionFolderNotice } from '../../lib/sessionFolderNotice'
+import { takeDefaultModeRefused } from '../../lib/defaultModeNotice'
 import { clearCrewSteerNotice, noteCrewSteerReceipt } from '../../lib/crewSteerNotice'
 import { activeLocale } from '../../i18n/format'
 import { ApiError } from '../apiError'
@@ -22,9 +23,37 @@ import { isEmbedCursor, mergeEmbedRead } from '../../app-sdk/embedIncrementalRea
 import { nextPromptAboveRead, notePromptAbove } from '../promptAbove'
 import type { ClientTransport } from './transport'
 
+/** `GET /api/chat/slots/{slot}/pinned-memory`: one memory the chat pins now. */
+export interface ChatPinnedMemoryEntry {
+  kind: string
+  id: string
+  /** Epoch seconds. */
+  pinned_at: number
+  /** The memory as it reads now: redacted, a fact by its value. */
+  text: string
+}
+
+export interface ChatPinnedMemory {
+  enabled: boolean
+  pins: ChatPinnedMemoryEntry[]
+}
+
 /** `GET /api/chat/slots/{slot}/history/search`: `files` keeps messages with an
  *  attached file, `images` those showing an image, `links` those with a web link. */
 export type ChatHistoryKind = '' | 'files' | 'images' | 'links' | 'videos' | 'pdfs' | 'html' | 'widgets' | 'pinned'
+
+/** `GET /api/chat/title-prompt`: the built-in instructions that
+ *  `dashboard.title_instructions` replaces, that setting's length cap, and the
+ *  first-title and refresh prompts, each split around its instructions slot. */
+export interface TitlePrompt {
+  default_instructions: string
+  max_chars: number
+  prompts: { before: string; after: string }[]
+}
+
+/** The one key of the `/api/chat/title-prompt` read. Its answer is worded in the
+ *  configured `dashboard.language`. */
+export const TITLE_PROMPT_QUERY_KEY = ['title-prompt'] as const
 
 export interface ChatHistorySearchParams {
   q?: string
@@ -226,6 +255,10 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
       fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/summary').then(j) as Promise<SessionSummary>,
     dashboardCard: (slot: string) =>
       fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/dashboard-card').then(j) as Promise<DynamicDashboardCard>,
+    /** The memories this chat pins now, whole, newest first (the side panel's
+     *  Pinned memory item). `enabled: false` while the preview is off. */
+    chatPinnedMemory: (slot: string) =>
+      fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/pinned-memory').then(j) as Promise<ChatPinnedMemory>,
     /** Summarize this session NOW, on the person's explicit request.
      *
      *  Same path as the GET, different verb: reading a summary must stay free of
@@ -412,7 +445,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     chatSlotPage: (slot: string, limit: number, before?: number): Promise<ChatSlotDetailResponse> => plainSlotDetail(slot, limit, before),
     /** Create a chat slot on this machine. A session on a connected crew is
      *  created on that crew and opened through its window, never here. */
-    createChatSlot: async (name?: string, agent?: string, model?: string, mode?: string, memory_mode?: string, title?: string, artifact?: string, folder_id?: string, agent_kind?: 'member' | 'template', no_session_folder?: boolean, app_agent_owner?: string, default_folder?: boolean, project_from_slot?: string, start_mode_default?: boolean, project?: string, previous_slot?: string) => {
+    createChatSlot: async (name?: string, agent?: string, model?: string, mode?: string, memory_mode?: string, title?: string, artifact?: string, folder_id?: string, agent_kind?: 'member' | 'template', no_session_folder?: boolean, app_agent_owner?: string, default_folder?: boolean, project_from_slot?: string, start_mode_default?: boolean, project?: string, previous_slot?: string, session_create_item?: { app: string; id: string }) => {
       const resolvedMemoryMode = memory_mode ?? await resolveDefaultMemoryMode(
         () => fetch('/api/dashboard/config').then(j),
       )
@@ -450,7 +483,10 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
         // The chat the person had open: with `dashboard.new_chat_previous_project` on,
         // the server opens this one in that chat's working directory.
         ...(previous_slot ? { previous_slot } : {}),
-      }).then(j).then(takeSessionFolderNotice) as Promise<ChatSlot>
+        // The Sessions New row the person picked: the server may record it so the
+        // app hears the session's first automatic title (`on_session_title_ready`).
+        ...(session_create_item ? { session_create_item } : {}),
+      }).then(j).then(takeDefaultModeRefused).then(takeSessionFolderNotice) as Promise<ChatSlot>
     },
     /** Create, or reopen, the person's chat a built-in app's page launches inside
      *  its manifest's `permissions.chatLaunch` (the gateway refuses anything else).
@@ -523,6 +559,8 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     yoloAck: () => fetch('/api/chat/yolo-ack').then(j) as Promise<{ acknowledged: boolean }>,
     /** Record (or, with `false`, clear) the owner's YOLO confirmation acknowledgement; a browser's own `mc-yolo-ack` is untouched. */
     setYoloAck: (acknowledged: boolean) => put('/api/chat/yolo-ack', { acknowledged }).then(j) as Promise<{ acknowledged: boolean }>,
+    /** Owner only. */
+    titlePrompt: () => fetch('/api/chat/title-prompt').then(j) as Promise<TitlePrompt>,
     generateTitle: (slot: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/generate-title').then(j),
     resolveNavLinks: (links: { url: string; context: string }[]) => post('/api/chat/nav/resolve-links', { links }).then(j) as Promise<{ summaries: string[] }>,
     renameSlot: (slot: string, title: string) => patch('/api/chat/slots/' + encodeURIComponent(slot) + '/title', { title }).then(j),

@@ -18,7 +18,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_infra_retries``, ``_last_turn_model_refused_loop_gen``,
 ``_last_turn_model_refused_loop_id``, ``_last_turn_structural_terminal``,
 ``_last_turn_structural_terminal_loop_gen``, ``_last_turn_structural_terminal_loop_id``,
-``_model_access_fallback_used``, ``_native_subagent_output``,
+``_model_access_fallback_used``, ``_model_access_swap_unserved``, ``_native_subagent_output``,
 ``_native_subagent_tracker``, ``_pending_steers``, ``_pending_subagent_failures``,
 ``_pending_synthesis``, ``_poisoned_reset_used``, ``_posttoken_retry_used``,
 ``_prestream_exhausted_cycles``, ``_prev_turn_ctx_session``, ``_prev_turn_ctx_used``, ``_prev_turn_ended_at``, ``_promise_only_retries``, ``_prompt_busy_retries``,
@@ -230,6 +230,13 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # it by its queue id in ``replays``), so a still-unentitled candidate
     # cannot trigger a second swap.
     self._model_access_fallback_used = False
+    # True from the replay a landed model-access swap queues until the next
+    # turn that sends a prompt reaches the throttle restore probe: that turn is
+    # the swap's own replay (the user's message, or an owed sub-agent
+    # completion requeued as a completion), and the probe must not move it
+    # back onto the model that just refused the account. A cancelled replay
+    # clears it (the MODEL_ACCESS refunds in ``recovery_replays``).
+    self._model_access_swap_unserved = False
     # One-shot guard for the post-token (text-only) transient retry: a turn
     # that has already streamed answer tokens may be re-prompted at most
     # ONCE on a transient 5xx (and only when no tool call fired). Reset on a

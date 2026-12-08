@@ -18,7 +18,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -30,8 +30,8 @@ from kiro_crew.dashboard.source_providers.contract import SourceProviderError
 # owned by the shared hardened runner (kiro_crew.github_runner) so every
 # gh/glab-spawning surface applies exactly the same trust policy and never
 # drifts. Bound under the historical private names because the source-provider
-# handler is their long-standing import location (issue_radar's glab resolution
-# and the provider tests reach them there).
+# handler is their long-standing import location (the provider tests reach them
+# there).
 from kiro_crew.github_runner import GH_ENV_PASSTHROUGH as _GH_ENV_PASSTHROUGH
 from kiro_crew.github_runner import (
     PROVIDER_EXECUTABLE_CANDIDATES as _PROVIDER_EXECUTABLE_CANDIDATES,
@@ -251,6 +251,23 @@ def _provider_needed_message(executable: str, feature: str) -> str:
         f"  {install}\n"
         f"  {executable} auth login"
     )
+
+
+@contextlib.contextmanager
+def _cli_needed_notice(provider: str, feature: str) -> Iterator[None]:
+    """Answer a missing gh/glab with *feature*'s short notice, not the pull-request guide.
+
+    Strict mode keeps that guide: only a root-owned or machine-wide CLI passes it.
+    """
+    try:
+        yield
+    except SourceProviderError as exc:
+        executable = {"github": "gh", "gitlab": "glab"}.get(provider)
+        if executable is None or exc.reason != "executable_not_found" or _strict_provider_bins():
+            raise
+        raise SourceProviderError(
+            _provider_needed_message(executable, feature), reason=exc.reason
+        ) from exc
 
 
 def _resolve_provider_executable(executable: str) -> str:

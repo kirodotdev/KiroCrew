@@ -340,8 +340,8 @@ one needs to approve that. Details:
 - **Your feature PR does not touch `CHANGELOG.md`.** The release PR writes the
   section covering everything that shipped.
 - **Never delete or edit a shipped section.** A release PR prepends one section and
-  leaves every earlier one byte-identical. This has already cost 322 lines of
-  released history once, which no test caught.
+  leaves every earlier one byte-identical; `scripts/check_changelog_history.py`
+  fails a PR that edits or drops one.
 - **A stable release must never ship a version carrying a prerelease suffix.**
 
 When, how, the heading shape and the format budget:

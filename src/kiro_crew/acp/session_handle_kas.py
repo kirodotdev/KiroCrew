@@ -14,7 +14,7 @@ Instance fields written: ``_compaction_failed_at``, ``_compaction_terminal_seen`
 ``kas_crew_answered``, ``kas_crew_answered_commands``, ``kas_hook_held``, ``kas_spec_denies``,
 ``kas_spec_shell_allowlist``, ``kas_spec_write_allowlist``, ``kas_spec_shell_readonly``,
 ``kas_crew_answered_paths``, ``kas_crew_answered_read_paths``, ``kas_projected_agent``,
-``kas_spec_unjudged_denies``, ``last_compaction_transient``.
+``kas_spec_unjudged_denies``, ``holds_engine_state``, ``last_compaction_transient``.
 
 Instance fields read: ``_bound_cwd``, ``_crew_agent``, ``_engine_fallback``, ``_listed_hooks``,
 ``_prompt_starts``, ``_runtime``, ``_session_id``, ``_session_key``, ``_turn_done``,
@@ -147,6 +147,8 @@ async def kas_command_call(
     methods = kiro.get("extensionMethods") if isinstance(kiro, dict) else None
     if not (isinstance(methods, list) and method in methods):
         return None
+    # Before the send: these verbs change what the engine holds for the session.
+    self.holds_engine_state = True
     try:
         req_id = await self._send_awaited(method, {**params, "sessionId": self._session_id})
         msg = await self._wait_for_response(req_id, timeout=_KAS_COMMAND_TIMEOUT_SECS)
@@ -233,8 +235,12 @@ async def _answer_kas_hooks_request(self: AcpSessionHandle, msg: JsonRpcMessage)
         task.add_done_callback(lambda _task: self._sync_silence_hold())
         return
     if msg.method == kas_wire.METHOD_HOOKS_LIST:
-        result = kas_wire.hooks_list_response(
-            params, session_key=self._session_key, listed=self._listed_hooks
+        # Off the loop: a scoped hook names the session's bot from the config.
+        result = await asyncio.to_thread(
+            kas_wire.hooks_list_response,
+            params,
+            session_key=self._session_key,
+            listed=self._listed_hooks,
         )
     else:
         result = kas_wire.hooks_session_start_response(params)

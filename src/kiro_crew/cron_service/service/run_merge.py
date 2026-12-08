@@ -40,6 +40,7 @@ from kiro_crew.cron_service.settlement import (
     pause_at_stored_limit,
 )
 from kiro_crew.cron_service.store import CronStoreBusy, CronStoreUnreadable, _read_job_records
+from kiro_crew.cron_service.store_location import CronStoreMigrationError
 from kiro_crew.process_identity import failure_name
 
 if TYPE_CHECKING:
@@ -240,7 +241,7 @@ def _flush_held_run_records(self: CronService) -> None:
         with self._file_lock():
             self._sync()
             self._save_held_run_records_locked()
-    except (CronStoreBusy, OSError) as exc:
+    except (CronStoreBusy, OSError, CronStoreMigrationError) as exc:
         logger.warning("Cron: held run records not saved at stop: %s", exc)
 
 
@@ -447,7 +448,7 @@ async def _merge_terminal_state_with_retry(
         )
     except TerminalSettlementPending as exc:
         failure = exc.reason or "terminal settlement remains pending"
-    except CronStoreBusy as exc:
+    except (CronStoreBusy, CronStoreMigrationError) as exc:
         if not scheduled:
             raise
         failure = failure_name(exc)

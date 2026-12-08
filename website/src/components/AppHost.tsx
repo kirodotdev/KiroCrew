@@ -221,6 +221,8 @@ function AppNotFound({ name }: { name: string }) {
   )
 }
 
+/** The button leads to the app's own page under Apps, where its Enable control is:
+ *  the Apps landing (Discover) has none, and a hidden builtin is not in Library. */
 function AppDisabled({ app }: { app: AppHostProps['app'] }) {
   const navigate = useNavigate()
   return (
@@ -230,7 +232,7 @@ function AppDisabled({ app }: { app: AppHostProps['app'] }) {
         <div className="text-center max-w-md">
           <PowerOff size={48} className="text-muted mx-auto mb-4 opacity-30" />
           <p className="text-sm text-muted mb-4">{i18nT('components.appHost.enable_this_app_from_apps_to_use_it')}</p>
-          <Btn onClick={() => navigate('/apps')}><ArrowLeft size={14} /> {i18nT('components.appHost.apps')}</Btn>
+          <Btn onClick={() => navigate(`/apps/detail/${encodeURIComponent(app.name)}`)}><ArrowLeft size={14} /> {i18nT('components.appHost.apps')}</Btn>
         </div>
       </div>
     </>

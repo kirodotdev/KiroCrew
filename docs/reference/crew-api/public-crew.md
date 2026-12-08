@@ -150,6 +150,7 @@ Response body fields (`application/json`), [GrantSelf](schemas.md#grantself):
 | `scopes` | array of string | yes |  |
 | `entitlements` | array of [Entitlement](schemas.md#entitlement) | no |  |
 | `bots` | object | no |  |
+| `chat_titles` | boolean or null | no | Whether this grant's chat rows carry titles; null without chats:list (amendment, 2026-12-06, proposed). |
 | `status` | `active`, `throttled`, `paused` | yes | After a revocation the token stops working and this object cannot be read (401 token_revoked). |
 | `pause` | object or null | no | Only when paused: who paused it, a reason a person can read, and when. The app uses it to tell the user why it stopped. |
 | `quota` | [Quota](schemas.md#quota) | no |  |

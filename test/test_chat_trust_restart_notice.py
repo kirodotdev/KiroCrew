@@ -165,6 +165,10 @@ class TestARestartKeepsTheMode:
             assert note["title"] == "Trust mode was kept after a restart"
             # Named by the live chat's own title, never by text from the record.
             assert f'"{slot.display_title}"' in note["body"]
+            assert note["i18n"] == {
+                "id": "trust_kept_after_restart",
+                "params": {"chat": slot.display_title},
+            }
             assert note["approval_mode"] == "trust"
             [row] = _rows_about_mode(after)
             assert row["content"].startswith("Trust mode is still on")
@@ -229,6 +233,30 @@ class TestARestartKeepsTheMode:
         after = await _boot(home)
         assert after.get_slot(KEY)._trust is False
         assert _notes_for(after) == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "kept", "copy_id"),
+    [
+        ("trust", True, "trust_kept_after_restart"),
+        ("trust_reads", True, "reads_kept_after_restart"),
+        ("trust", False, "trust_turned_off_by_restart"),
+        ("trust_reads", False, "reads_turned_off_by_restart"),
+    ],
+)
+def test_each_note_names_its_dashboard_copy(mode: str, kept: bool, copy_id: str) -> None:
+    """The copy's English, filled with the chat's title, is what the note stores."""
+    copy = chat_trust_restart.note_copy(mode, TITLE, kept=kept)
+    assert copy == {"id": copy_id, "params": {"chat": TITLE}}
+    catalog = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
+    notes = json.loads(catalog.read_text(encoding="utf-8"))["components"]["notifications"]
+    english = {k: v.replace("{{productName}}", "Kiro Crew") for k, v in notes["systemNote"].items()}
+    title = (chat_trust_restart.kept_note_title if kept else chat_trust_restart.note_title)(mode)
+    body = (chat_trust_restart.kept_note_body if kept else chat_trust_restart.note_body)(
+        mode, TITLE
+    )
+    assert english[f"{copy_id}_title"] == title
+    assert english[f"{copy_id}_body"].replace("{{chat}}", TITLE) == body
 
 
 class TestAUserStopEndsTheMode:
@@ -307,6 +335,7 @@ class TestARecordItCannotTrustKeepsNothing:
             assert after.get_slot(KEY)._trust is False
             [note] = _notes_for(after)
             assert note["title"] == "Trust mode was turned off by a restart"
+            assert note["i18n"]["id"] == "trust_turned_off_by_restart"
             [row] = _turned_off_rows(after)
             assert row["meta"]["approval_mode"] == "trust"
         finally:

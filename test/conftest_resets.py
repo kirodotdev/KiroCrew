@@ -1120,6 +1120,7 @@ def _isolate_context_store_caches(_floor_monkeypatch):
         return
     _floor_monkeypatch.setattr(context, "_memory_stores", dict(context._memory_stores))
     _floor_monkeypatch.setattr(context, "_lesson_stores", dict(context._lesson_stores))
+    _floor_monkeypatch.setattr(context, "_workspace_config_sub", None, raising=False)
 
 
 @per_test_guard

@@ -18,7 +18,7 @@ import { FieldHint, LinkPatternsEditor, type LinkPatternsDraft } from './ChatPan
 import {
   RESTORE_OPTIONS, restoreLabels, COMPACT_OPTIONS, compactLabels, ROLE_OPTIONS, roleLabels,
   TECH_OPTIONS, techLabels, SOFT_STOP_MIN, SOFT_STOP_MAX, SOFT_STOP_DEFAULT, TURN_LIMIT_MIN,
-  TURN_LIMIT_MAX, TURN_LIMIT_DEFAULT, TITLE_REFRESH_PATH, TITLE_REFRESH_MIN, TITLE_REFRESH_MAX,
+  TURN_LIMIT_MAX, TURN_LIMIT_DEFAULT, TITLE_REFRESH_PATH, TITLE_REFRESH_ENABLED_PATH, TITLE_REFRESH_MIN, TITLE_REFRESH_MAX,
   normalizeTitleRefresh, type CompletionKeepMode, COMPLETION_KEEP_OPTIONS, type VerbosityLevel,
   VERBOSITY_OPTIONS, MEMORY_MODE_OPTIONS, FOLDER_ROOT_EXAMPLE, memoryModeLabels, asMemoryMode,
   asVerbosity, completionKeepLabels, COMPLETION_KEEP_CHARS_MIN, COMPLETION_KEEP_CHARS_MAX,
@@ -36,6 +36,7 @@ import { KIRO_MODEL_SETTINGS_URL, KiroHarnessFallbackNote } from './KiroHarnessF
 import { DefaultSessionFolderSetting } from './DefaultSessionFolderSetting'
 import { SessionsPerCreatorSetting } from './SessionsPerCreatorSetting'
 import { OptimizerInstructionsSetting } from './OptimizerInstructionsSetting'
+import { TitleInstructionsSetting } from './TitleInstructionsSetting'
 import { ShowAllBotsSessionsRow } from './ShowAllBotsSessionsRow'
 import { FeatureTipsList } from './FeatureTipsList'
 import { usePlainDiff } from '../../hooks/usePlainDiff'
@@ -51,7 +52,11 @@ import { useProvider } from '../../providers'
 import { useModelsAuthRequired, useModelsDegradedReason } from '../../providers/modelListHealth'
 import { KiroCliSignInButton, useKiroCliCanRunHere, useKiroCliSignInInTerminal } from '../../components/KiroCliSignInInTerminal'
 import ErrorNotice from '../../components/ErrorNotice'
+import { useUIMode } from '../../hooks/useUIMode'
+import { SessionColorsSettings } from './SessionColorsSettings'
 import { parseWholeNumber } from '../../utils/wholeNumber'
+import { useAppSelector } from '../../store'
+import { GuideTrustRootProvider } from '../../guide/trustRoot'
 
 export type { LinkPatternRule, LinkPatternsDraft } from './ChatPanelLinkPatternsEditor'
 export { LinkPatternsEditor } from './ChatPanelLinkPatternsEditor'
@@ -60,6 +65,13 @@ export { LinkPatternsEditor } from './ChatPanelLinkPatternsEditor'
  *  under it, or the lead alone when that error carries no text. */
 const loadFailure = (lead: string, reason: string | undefined) =>
   reason ? { title: lead, message: reason, messagePlacement: 'below' as const } : { message: lead }
+
+/** `dashboard.default_approval_mode`'s values, in the picker's order, and their picker names. */
+const DEFAULT_APPROVAL_MODE_OPTIONS = ['normal', 'trust_reads']
+const defaultApprovalModeLabels = () => [
+  i18nT('components.approvalModePicker.normal_label'),
+  i18nT('components.approvalModePicker.reads_label'),
+]
 
 export function ChatPanel({ basePath }: { basePath?: string } = {}) {
   const qc = useQueryClient()
@@ -173,7 +185,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
   })
 
   // ── Since you left briefs (server-side; read on each qualifying return) ──
-  const warmTaskBrief = mcCfg?.dashboard?.warm_task_brief ?? true
+  const warmTaskBrief = mcCfg?.dashboard?.warm_task_brief ?? false
   const warmTaskBriefMut = useMutation({
     mutationFn: (v: boolean) => api.patchConfig('dashboard.warm_task_brief', v),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['kirocrewConfig'] }),
@@ -212,6 +224,23 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
   }
   /** What the title-refresh readout shows for 0, the built-in schedule. */
   const titleRefreshDefault = i18nT('pages.settings.chatPanel.title_refresh_default')
+  const titleRefreshEnabled = mcCfg?.dashboard?.title_refresh_enabled ?? true
+  const shownTitleRefreshEnabled = overlay.shown(TITLE_REFRESH_ENABLED_PATH, titleRefreshEnabled)
+  const titleRefreshEnabledMut = useMutation({
+    ...overlay.mutationOpts<boolean>({
+      queryKey: ['kirocrewConfig'],
+      mutationFn: (v: boolean) => api.patchConfig(TITLE_REFRESH_ENABLED_PATH, v),
+      path: () => TITLE_REFRESH_ENABLED_PATH,
+      displayValue: v => v,
+      applyToCache: (cached, v) => setConfigPathValue(cached as KirocrewConfigShape, TITLE_REFRESH_ENABLED_PATH, v),
+      onFailure: () => {
+        setPathSaveError(TITLE_REFRESH_ENABLED_PATH, i18nT('pages.settings.chatPanel.failed_to_save_title_refresh'))
+        setChatSaveFailTick(t => t + 1)
+      },
+      onSupersede: clearOwnPathError,
+    }),
+    scope: { id: TITLE_REFRESH_ENABLED_PATH },
+  })
 
   // "Other" reveals a free-text role. Typed locally and committed on blur /
   // Enter so a PATCH does not fire per keystroke; seeded from the server once
@@ -348,6 +377,8 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
     })
   }, [])
 
+  // The `approval_modes` policy denies Reads: the start-mode row is disabled.
+  const readsDenied = useAppSelector(s => s.dashboard.status?.disabled_approval_modes)?.includes('trust_reads') ?? false
   const setDash = (patch: Partial<DashboardConfig>) => {
     dashMut.mutate(patch)
   }
@@ -362,6 +393,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
   // still lives here — the 21-control Messages card is split across Transcript /
   // Side panel / Discovery, and the three one-control sections (Power, Context,
   // Subagents) fold into Advanced so the rail never lists a header per switch.
+  const { uiMode, setUIMode } = useUIMode()
   const railItems: SubNavItem[] = [
     { key: 'transcript', label: i18nT('pages.settings.chatPanel.transcript'), icon: <MessageSquare size={16} /> },
     { key: 'composer', label: i18nT('pages.settings.chatPanel.composer'), icon: <PenLine size={16} /> },
@@ -1069,6 +1101,12 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
         <>
         <SettingsSection title={i18nT('pages.settings.chatPanel.group_messages')}>
         <SettingsCard>
+          <SettingsButtonGroup label={i18nT('pages.settings.displayPanel.interface')} hint={i18nT('pages.settings.displayPanel.chat_bubbles_or_cli_style_line_by_line_output')} value={uiMode}
+            options={[
+              { value: 'chat', label: i18nT('pages.settings.displayPanel.interface_chat') },
+              { value: 'cli', label: i18nT('pages.settings.displayPanel.interface_cli') },
+            ]}
+            onChange={v => setUIMode(v as 'chat' | 'cli')} />
           <SettingsButtonGroup
             label={i18nT('pages.settings.chatPanel.text_streaming_style')}
             hint={i18nT('pages.settings.chatPanel.immediate_mode_shows_raw_chunks_as_they_arrive_s')}
@@ -1237,6 +1275,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
 
         case 'sessions':
           return (
+          <>
         <SettingsCard>
           <SettingsToggle label={i18nT('pages.settings.chatPanel.split_view_session_grid')} description={i18nT('pages.settings.chatPanel.opt_in_split_the_chat_into_resizable_session_pan', { mod: isMac ? '⌘' : 'Ctrl' })} checked={dashCfg.session_grid} onChange={v => setDash({ session_grid: v })} disabled={dashDisabled} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.dim_inactive_panes')} hint={i18nT('pages.settings.chatPanel.dim_inactive_panes_desc')} checked={chatCfg.dimInactivePanes} onChange={v => setChat('dimInactivePanes', v)} disabled={dashDisabled || !dashCfg.session_grid} />
@@ -1261,6 +1300,28 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
             disabled={dashDisabled || defaultModeMut.isPending}
             configKey="dashboard.default_memory_mode"
           />
+          {/* The mode the owner's plain New chat opens on. Trust is not offered
+              (rfc-default-approval-mode, section 6); a policy that denies Reads
+              disables the row, and its line says the policy blocks Reads and
+              what Normal does. A trust
+              root like the composer picker: no guide points at it or at its
+              portalled choices (the row itself is excluded by id, SENSITIVE_IDS). */}
+          <GuideTrustRootProvider>
+            <SettingsSelect
+              label={i18nT('pages.settings.chatPanel.default_approval_mode')}
+              description={readsDenied ? i18nT('pages.settings.chatPanel.default_approval_mode_reads_denied') : i18nT('pages.settings.chatPanel.default_approval_mode_reads')}
+              hint={i18nT('pages.settings.chatPanel.default_approval_mode_hint')}
+              value={!readsDenied && dashCfg.default_approval_mode === 'trust_reads' ? 'trust_reads' : 'normal'}
+              options={DEFAULT_APPROVAL_MODE_OPTIONS}
+              optionLabels={defaultApprovalModeLabels()}
+              onChange={v => setDash({ default_approval_mode: v === 'trust_reads' ? 'trust_reads' : 'normal' })}
+              disabled={dashDisabled || readsDenied}
+              // One save at a time: a pick made while an earlier one is still on
+              // its way could land first and leave the older choice stored.
+              busy={dashMut.isPending}
+              configKey="dashboard.default_approval_mode"
+            />
+          </GuideTrustRootProvider>
           {crewModeOffered && (
             <SettingsToggle label={i18nT('pages.settings.chatPanel.new_chat_crew_mode')} description={i18nT('pages.settings.chatPanel.new_chat_crew_mode_description')} hint={i18nT('pages.settings.chatPanel.new_chat_crew_mode_hint')} configKey="dashboard.new_chat_crew_mode" checked={dashCfg.new_chat_crew_mode ?? false} onChange={v => setDash({ new_chat_crew_mode: v })} disabled={dashDisabled} />
           )}
@@ -1310,22 +1371,38 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
             disabled={!mcQ.isSuccess || warmTaskBriefMut.isPending}
             configKey="dashboard.warm_task_brief"
           />
-          {/* 0 is the built-in schedule and reads as "Default", so + leaves it
-              for the minimum cadence, − at the minimum returns to it, and − at
-              Default is disabled: there is nothing below it. A plain +/− stepper
-              like Message Font Size, no typed input. */}
-          <SettingsStepper
-            label={i18nT('pages.settings.chatPanel.title_refresh_every_turns')}
-            description={i18nT('pages.settings.chatPanel.title_refresh_every_turns_desc')}
-            hint={i18nT('pages.settings.chatPanel.title_refresh_every_turns_hint')}
-            value={shownTitleRefresh === 0 ? titleRefreshDefault : shownTitleRefresh}
-            onIncrement={() => setTitleRefresh(shownTitleRefresh < TITLE_REFRESH_MIN ? TITLE_REFRESH_MIN : shownTitleRefresh + 1)}
-            onDecrement={() => setTitleRefresh(shownTitleRefresh <= TITLE_REFRESH_MIN ? 0 : shownTitleRefresh - 1)}
+          <SettingsToggle
+            label={i18nT('pages.settings.chatPanel.title_refresh_enabled')}
+            description={i18nT('pages.settings.chatPanel.title_refresh_enabled_desc')}
+            checked={shownTitleRefreshEnabled}
+            onChange={v => titleRefreshEnabledMut.mutate(v)}
             disabled={!mcQ.isSuccess}
-            decrementDisabled={shownTitleRefresh === 0}
-            reserveWidthFor={[titleRefreshDefault, TITLE_REFRESH_MAX]}
-            configKey="dashboard.title_refresh_every_turns"
+            configKey="dashboard.title_refresh_enabled"
           />
+          {/* 0 is the built-in schedule: the box shows "Default" for it, and
+              emptying the box returns to it. + leaves it for the minimum
+              cadence, − at the minimum returns to it, and − at Default is
+              disabled: there is nothing below it. */}
+          {shownTitleRefreshEnabled && (
+            <SettingsStepper
+              label={i18nT('pages.settings.chatPanel.title_refresh_every_turns')}
+              description={i18nT('pages.settings.chatPanel.title_refresh_every_turns_desc')}
+              hint={i18nT('pages.settings.chatPanel.title_refresh_every_turns_hint')}
+              value={shownTitleRefresh === 0 ? '' : shownTitleRefresh}
+              onIncrement={() => setTitleRefresh(shownTitleRefresh < TITLE_REFRESH_MIN ? TITLE_REFRESH_MIN : shownTitleRefresh + 1)}
+              onDecrement={() => setTitleRefresh(shownTitleRefresh <= TITLE_REFRESH_MIN ? 0 : shownTitleRefresh - 1)}
+              onSet={setTitleRefresh}
+              emptyValue={0}
+              placeholder={titleRefreshDefault}
+              min={0}
+              max={TITLE_REFRESH_MAX}
+              disabled={!mcQ.isSuccess}
+              decrementDisabled={shownTitleRefresh === 0}
+              reserveWidthFor={[titleRefreshDefault, TITLE_REFRESH_MAX]}
+              configKey="dashboard.title_refresh_every_turns"
+            />
+          )}
+          <TitleInstructionsSetting />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.session_card_source_links')} hint={i18nT('pages.settings.chatPanel.session_card_source_links_desc')} checked={dashCfg.session_card_source_links} onChange={v => setDash({ session_card_source_links: v })} disabled={dashDisabled} />
           <SettingsSelect label={i18nT('pages.settings.chatPanel.session_title_lines')} hint={i18nT('pages.settings.chatPanel.session_title_lines_desc')} value={String(chatCfg.sessionTitleLines)} options={[...CARD_LINE_OPTIONS]} onChange={v => { const n = Number(v); if (isCardLineCount(n)) setChat('sessionTitleLines', n) }} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.session_card_agent_name')} hint={i18nT('pages.settings.chatPanel.session_card_agent_name_desc')} checked={chatCfg.showAgentNameOnCards} onChange={v => setChat('showAgentNameOnCards', v)} />
@@ -1339,6 +1416,8 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
           <SettingsToggle label={i18nT('pages.settings.chatPanel.project_tags')} description={i18nT('pages.settings.chatPanel.project_tags_desc')} configKey="dashboard.project_tags_enabled" checked={dashCfg.project_tags_enabled ?? true} onChange={v => setDash({ project_tags_enabled: v })} disabled={dashDisabled} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.topic_tags')} description={i18nT('pages.settings.chatPanel.topic_tags_desc')} configKey="dashboard.topic_tags_enabled" checked={dashCfg.topic_tags_enabled ?? false} onChange={v => setDash({ topic_tags_enabled: v })} disabled={dashDisabled} />
         </SettingsCard>
+          <SessionColorsSettings firstCardIndex={1} />
+          </>
           )
 
         default:

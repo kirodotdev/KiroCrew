@@ -2,14 +2,14 @@
 
 Single source of the gh TRUST POLICY — binary validation, resolution order,
 and the child-environment key set — for every ``gh``-spawning surface: the
-dashboard's PR sidebar (``dashboard/handlers/source_providers.py``), Issue
-Radar (``apps/builtins/issue_radar/backend/github_client.py``), and the ``gh``
-an app runs through its context (``apps/github_cli_sdk.py``, ``ctx.github_cli``).
-Without one home each carries its own copy of the
+dashboard's PR sidebar (``dashboard/handlers/source_providers.py``), the app
+registry's private-source fetch (``apps/registry_pipeline/gh_credential.py``), and
+the ``gh`` an app runs through its context (``apps/github_cli_sdk.py``,
+``ctx.github_cli``). Without one home each carries its own copy of the
 hardened-runner pattern, so a hardening fix has to land in three places and a
 missed copy silently keeps the weaker guard.
 
-Spawning is shared for the sync app-side callers only: Issue Radar and the app
+Spawning is shared for the sync callers only: the registry fetch and the app
 ``gh`` seam route every spawn through :func:`run_gh` below, while the sidebar keeps its
 own async, sandbox-routed, output-bounded spawn (``_run_json``) and consumes
 only this module's validation/candidates/env-key policy. A spawn-level
@@ -63,8 +63,8 @@ class SetupError(RuntimeError):
     """``gh`` is missing or unusable on this host — a setup problem the user
     must fix (install / sign in / fix an override path), distinct from a
     transient API failure. Callers wrap this into their own error taxonomy
-    (``SourceProviderError``, Issue Radar's ``GhSetupError``, Sage's
-    ``GhSetupError``) so route-level handlers and UI treatment are untouched.
+    (``SourceProviderError``, for one) so route-level handlers and UI treatment are
+    untouched.
 
     ``reason`` is an optional fixed, credential-free word (for example
     ``executable_not_found`` or ``executable_untrusted``) an audit row can
@@ -136,7 +136,7 @@ PROVIDER_WINGET_ID = {
 WINDOWS_PROGRAM_ROOT_VARS = ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)")
 
 # Generic operator override for the gh binary, honored by every caller after
-# its own caller-specific override (KIROCREW_ISSUE_RADAR_GH / KIROCREW_SAGE_GH).
+# any caller-specific override of its own.
 GH_BIN_ENV = "KIROCREW_GH_BIN"
 PROVIDER_CLI_OVERRIDE_ENV = {
     "gh": GH_BIN_ENV,
@@ -224,9 +224,9 @@ def _user_bus_socket_candidates() -> tuple[str, ...]:
 def session_bus_address() -> str | None:
     """The explicit ``DBUS_SESSION_BUS_ADDRESS`` an allowlist-built provider CLI child gets.
 
-    Applied by the five builders that assemble a provider-CLI environment from an
-    allowlist (:func:`gh_env`, ``monitoring.provider_cli.provider_cli_env``, the
-    dashboard source-provider runner, Issue Radar's glab and az clients). A spawn
+    Applied by the builders that assemble a provider-CLI environment from an
+    allowlist (:func:`gh_env`, ``monitoring.provider_cli.provider_cli_env`` and the
+    dashboard source-provider runner). A spawn
     that inherits the scrubbed gateway environment instead keeps the gateway's own
     bus locators and is not in this class.
 
@@ -954,7 +954,7 @@ def validate_provider_executable(candidate: str, *, require_protected: bool = Fa
     (``~/.config/gh`` among them) but leaves the rest of the filesystem
     writable, while a provider child runs UNSANDBOXED with those credentials.
     A root agent can therefore overwrite a root-owned ``/usr/bin/gh`` and have
-    the next Issue Radar call execute it with the credentials the sandbox hid
+    the next provider call execute it with the credentials the sandbox hid
     from it — and this walk cannot tell that write from the operator's install,
     because both are root. Refusing the root gateway is what keeps the mask a
     boundary. Where there is no such boundary the refusal protects nothing:
@@ -1375,8 +1375,8 @@ def _audit_run(
     are best-effort — the spawn already happened and its ``invoked`` record
     landed, so a failed outcome write is logged at warning, never silently.
 
-    The operation name is namespaced from *caller* (``core:issue-radar`` →
-    ``issue_radar.gh_run``) so each surface keeps its historical SEL operation
+    The operation name is namespaced from *caller* (``core:app-registry`` →
+    ``app_registry.gh_run``) so each surface keeps its historical SEL operation
     identity while the emission point is shared. *source* is the row's source:
     ``builtin-app`` for a packaged caller, ``app_context`` for an app's
     ``ctx.github_cli`` (``apps/github_cli_sdk.py``).
@@ -1420,7 +1420,7 @@ def run_gh(
     receives exactly :func:`gh_env` (minimal, gh-scoped — this is what keeps
     unrelated gateway secrets away from a substituted or compromised gh), a
     bounded *timeout*, and SEL audit events tagged with *audit_caller*
-    (``core:issue-radar``, ``app:<name>``, …): a fail-closed
+    (``core:app-registry``, ``app:<name>``, …): a fail-closed
     ``invoked`` event before the spawn (audit unavailable ⇒ the call is
     refused with :class:`SetupError`), then a best-effort outcome event on
     success, non-zero exit, timeout, and spawn ``OSError``. ``pin_host`` is forwarded to :func:`gh_env`

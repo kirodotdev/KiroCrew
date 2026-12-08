@@ -27,6 +27,7 @@ import { MOVE_UNDO_MS } from '../components/MoveUndoBar'
 import useHeldWindow from '../hooks/useHeldWindow'
 import { fmtList } from '../i18n/format'
 import { i18nT } from '../i18n/t'
+import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { useFileMenuItems, type ContributedFileMenuItem } from '../apps/fileMenuContributions'
 import { findReport, reportForError, type ErrorReport } from '../utils/errorReport'
 import {
@@ -567,6 +568,10 @@ export function PierreWorkspaceTreeImpl({ projectDir, onFileOpen, onAddToContext
   // memo is keyed on the strings: a new object only when a label changes, which
   // is what re-plans the rows -- and nothing else, since the `paths` memo below
   // feeds `resetPaths`. The stylesheet does not depend on them (`./config`).
+  // The switch itself is subscribed to as well: a store-driven re-render that
+  // lands before the repaint would otherwise bail out, keeping the memos' new
+  // labels but dropping the effect that hands them to the model.
+  useLanguageGeneration()
   const rowEmpty = i18nT('components.workspaceTree.row_empty')
   const rowHiddenOnly = i18nT('components.workspaceTree.row_hidden_only')
   const rowLinked = i18nT('components.workspaceTree.row_linked')

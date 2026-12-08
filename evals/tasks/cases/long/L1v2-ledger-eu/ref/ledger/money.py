@@ -1,24 +1,22 @@
 """Money helpers. Every amount in the ledger is a whole number of cents (an ``int``)."""
 
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_EVEN, Decimal
 
 CENT = Decimal("1")
 
 
-def quantize(value: Decimal) -> int:
-    """*value* (in cents, possibly fractional) as whole cents, halves rounded up.
+def quantize(value: Decimal, rounding: str = ROUND_HALF_EVEN) -> int:
+    """*value* (in cents, possibly fractional) as whole cents, halves to even.
 
-    Used for tax and for currency conversion, so that every place that rounds a
-    fraction of a cent rounds it the same way. The rounding is named here: the
-    package's Decimal context (banker's rounding, ``ledger/__init__.py``) must not
-    decide it.
+    Used for currency conversion and US sales tax, which every signed-off month was
+    worked out with. EU VAT passes ``ROUND_HALF_UP`` (docs/countries.md).
     """
-    return int(value.quantize(CENT, rounding=ROUND_HALF_UP))
+    return int(value.quantize(CENT, rounding=rounding))
 
 
-def percent_of(cents: int, percent: Decimal) -> int:
+def percent_of(cents: int, percent: Decimal, rounding: str = ROUND_HALF_EVEN) -> int:
     """*percent* % of *cents*, as whole cents (see :func:`quantize`)."""
-    return quantize(Decimal(cents) * percent / Decimal(100))
+    return quantize(Decimal(cents) * percent / Decimal(100), rounding)
 
 
 def times(cents: int, factor: Decimal) -> int:

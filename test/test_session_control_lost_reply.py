@@ -65,7 +65,7 @@ def _admitted_replay(monkeypatch: pytest.MonkeyPatch) -> None:
     """For tests of the replay table alone, driven with no gateway state: every
     replay passes the caller gate, which the route tests below pin."""
 
-    async def _admit(_request, _op, _body):
+    async def _admit(_request, _op, _body, *, to_crew):
         return None
 
     monkeypatch.setattr(session_control_replay, "_readmit", _admit)

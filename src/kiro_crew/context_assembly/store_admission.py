@@ -115,8 +115,9 @@ def turn_lessons_block(
     builds, and the real record is never touched.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.config import load_memo
 
-    cfg = ctx.KiroCrewConfig.load()
+    cfg = load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c)
     mode = cfg.memory.inject_lessons_per_turn
     if mode == "off":
         return ""
@@ -761,12 +762,14 @@ def _lessons_renderer(
     project: str | None,
     caps: _budgets._ResolvedCaps,
     query_text: str,
+    exclude_keys: frozenset[str] = frozenset(),
 ) -> Callable[[int], str]:
     """The lessons renderer for whichever store answers: member, vector, named or global JSONL.
 
     Shared by the session-start block and its post-compaction copy, so both read
     the same store under the same population rule. The renderer takes the hard
-    character cap it may fill.
+    character cap it may fill. *exclude_keys* are lessons already sent whole ahead
+    of the block (pinned memory); only a vector store can hold a pin.
     """
     # V1 only: the JSONL store answers when the vector store is absent OR not yet
     # populated, and stays silent once it holds lessons.
@@ -813,6 +816,7 @@ def _lessons_renderer(
                 hard_cap=hard_cap,
                 directive_budget=caps.lessons_startup,
                 experience_budget=caps.lesson_experience,
+                exclude_keys=exclude_keys,
                 **order,
             )
 
@@ -836,6 +840,7 @@ def _lessons_renderer(
                 hard_cap=hard_cap,
                 directive_budget=caps.lessons_startup,
                 experience_budget=caps.lesson_experience,
+                exclude_keys=exclude_keys,
                 **order,
             )
 
@@ -964,6 +969,8 @@ def compaction_lessons_block(
     essentials: str,
     query_text: str,
     session_key: str | None = None,
+    reserved: int = 0,
+    exclude_keys: frozenset[str] = frozenset(),
 ) -> str:
     """The session-start lessons block again, for the first turn after a compaction.
 
@@ -975,7 +982,10 @@ def compaction_lessons_block(
     lessons, and nothing for a private member whose own store is not prepared --
     Global lessons never stand in for it. The startup budgets apply, ranked
     against *query_text*. A store that cannot be read costs the block, never the
-    turn.
+    turn. *reserved* is the characters already placed ahead of it in the protected
+    context (the session's pinned memory), so the two together stay under it.
+    *exclude_keys* are the lessons that pinned memory sent whole: they are left out
+    here, so their share of the budgets goes to the next lessons.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
@@ -1019,8 +1029,9 @@ def compaction_lessons_block(
             project=project,
             caps=caps,
             query_text=query_text,
+            exclude_keys=exclude_keys,
         )
-        return renderer(max(1, caps.protected_context - len(essentials)))
+        return renderer(max(1, caps.protected_context - len(essentials) - reserved))
     # Both libraries: the stores use the compat module (pysqlite3 where installed),
     # and a store on the stdlib one raises its own Error class, which the compat
     # module's does not catch (see sqlite_wal._OPERATIONAL_ERRORS).

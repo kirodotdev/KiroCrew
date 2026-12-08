@@ -20,6 +20,7 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.kas_record_retirement import shutdown_retiring_unused
 from kiro_crew.messaging import turn_ceiling
 from kiro_crew.metrics.sessions import (
     END_REASON_DESTROYED,
@@ -383,7 +384,7 @@ async def reset(
                     )
                 )
         try:
-            await session.provider.shutdown()
+            await shutdown_retiring_unused(owner._session_map, key, session.provider)
         except BaseException as exc:  # noqa: BLE001 - re-raised below, after the cancel
             # DEFERRED rather than propagated, and re-raised at the end of the method.
             # The cancel that ends this parent's children lives past the bottom of this
@@ -543,13 +544,24 @@ def _release_turn_ceiling(self: SessionLifecycleService, folded: str, requested:
         ceiling.reset(requested)
 
 
-async def remove(self: SessionLifecycleService, key: str) -> None:
-    """Shut down a session while preserving its session-map entry."""
+async def remove(
+    self: SessionLifecycleService, key: str, *, forget_unused_start: bool = False
+) -> None:
+    """Shut down a session while preserving its session-map entry.
+
+    ``forget_unused_start=True`` drops the resume sid of a popped session no turn ever
+    prompted, decided in the pop's lock hold, exactly as ``reset`` does.
+    """
     owner = self._owner
     requested_key = key
     key = owner._fold_key(key)
     async with owner._lock:
         session = owner._sessions.pop(key, None)
+        drop_sid = (
+            forget_unused_start
+            and session is not None
+            and session.first_turn is self._deps.constants().first_turn_fresh
+        )
         # Snapshot the runs this key owns in the SAME lock hold as the pop: every
         # await below is a window a cold start can register a successor under
         # this key in, and a selection made after one would name the
@@ -572,6 +584,9 @@ async def remove(self: SessionLifecycleService, key: str) -> None:
             # Same tick as the pop: see reset for why recording after the
             # teardown awaits would consume a successor's start.
             await record_session_ended(key, end_reason=END_REASON_REMOVED)
+    if drop_sid:
+        # Before the first await past the lock, for the reason ``reset`` gives.
+        owner._session_map.clear_sid(key)
     # OUTSIDE the ``if session`` guard, because a live provider is not what makes this
     # a parent end. A reset pops the session and keeps the conversation, so the tab
     # close that follows arrives with ``session is None`` while the children are still
@@ -581,7 +596,7 @@ async def remove(self: SessionLifecycleService, key: str) -> None:
     await self._cancel_parent_children(key, teardown_children, verb="remove")
     if session:
         await asyncio.to_thread(self._deps.get_unlink_session_queue(), session)
-        await session.provider.shutdown()
+        await shutdown_retiring_unused(owner._session_map, key, session.provider)
         # INSIDE the guard, unlike the cancel above, and the asymmetry is this verb's
         # own contract: ``remove`` on a key it never held must touch nothing
         # (`test_missing_key_teardown_persistence_matrix[remove]` pins zero
@@ -693,7 +708,7 @@ async def remove_if_unclaimed(self: SessionLifecycleService, key: str) -> bool:
         owner._session_map.clear_sid(key)
     await asyncio.to_thread(self._deps.get_unlink_session_queue(), session)
     try:
-        await session.provider.shutdown()
+        await shutdown_retiring_unused(owner._session_map, key, session.provider)
     finally:
         # See ``destroy``: the entry is already gone, so a shutdown that raises must
         # not carry the exception past the cancel and leave orphaned children behind.
@@ -847,7 +862,7 @@ async def destroy(
     try:
         if session:
             await asyncio.to_thread(self._deps.get_unlink_session_queue(), session)
-            await session.provider.shutdown()
+            await shutdown_retiring_unused(owner._session_map, key, session.provider)
     finally:
         # In the FINALLY, because the parent has already been removed by the time the
         # provider is asked to stop. A shutdown that raises must not carry the
@@ -989,7 +1004,7 @@ async def discard_conversation(
     try:
         if session:
             await asyncio.to_thread(self._deps.get_unlink_session_queue(), session)
-            await session.provider.shutdown()
+            await shutdown_retiring_unused(owner._session_map, key, session.provider)
             if getattr(session.provider, "_kas_shutdown_unconfirmed", False):
                 rt = getattr(session.provider, "_kas_unconfirmed_runtime", None)
                 sid = getattr(session.provider, "_kas_unconfirmed_session_id", None)

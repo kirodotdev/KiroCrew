@@ -27,6 +27,11 @@ export interface KiroCrewAgent {
   /** This agent's own default model. '' means inherit (kiro template pin, then
    *  the global fallback). Optional: older payloads predate the field. */
   model?: string
+  /** The model the agent sets itself, whichever tier set it: its crew `model`
+   *  pin, the user's `templates.<name>.model` or its template file's `model`.
+   *  '' means it follows the Default Model. Read-only and computed by the
+   *  server for `GET /api/agents` rows; absent on catalog rows. */
+  own_model?: string
   /** This agent's own default reasoning effort. '' means inherit the global
    *  default. Optional: older payloads predate the field. */
   reasoning_effort?: string

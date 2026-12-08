@@ -149,6 +149,8 @@ export interface MemberRosterRow {
    *  Sessions list while `dashboard.show_bot_sessions_in_list` is off (which lists
    *  every Bot's). Off by default; absent reads as off. */
   show_sessions_in_list?: boolean
+  /** Whether the config saves a member id for this row; a legacy built-in binding has none. */
+  has_member_id?: boolean
   /** The prompts the Bot's empty chat offers as buttons: up to four lines of at most
    *  120 characters, already checked by the gateway. Absent on an older gateway. */
   starters?: string[]
@@ -352,6 +354,9 @@ export type MemberUsage =
     input_tokens: number | null
     output_tokens: number | null
     last_used: string | null
+    /** What each model the counted rows name used, credit models first; `''` is a
+     *  blank model, and a `null` figure is Not reported, as in the totals. */
+    models: { model: string; credits: number | null; cost: number | null }[]
   }
   | { status: 'pending' }
 
@@ -682,6 +687,14 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
         } | null
         truncated: boolean
       }>,
+    // A Bot's own Soul (the editor's Soul section). Owner-only read and write;
+    // `member` is the exact Bot name (slugs are lossy). An empty `soul` clears it.
+    memberSoul: (slug: string, member: string) =>
+      fetch(
+        '/api/members/' + encodeURIComponent(slug) + '/soul?member=' + encodeURIComponent(member),
+      ).then(j) as Promise<{ soul: string; voice: boolean; max_chars: number }>,
+    saveMemberSoul: (slug: string, member: string, soul: string, voice: boolean) =>
+      put('/api/members/' + encodeURIComponent(slug) + '/soul', { member, soul, voice }).then(j) as Promise<{ ok: boolean }>,
     // A crewmate's goals (the Goals tab). Every write is an owner action and
     // answers the whole record; `member` is the exact crew name (slugs are lossy).
     memberGoals: (() => {

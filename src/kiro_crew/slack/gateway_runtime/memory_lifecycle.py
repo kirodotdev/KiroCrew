@@ -203,8 +203,8 @@ def _stop_memory_startup(self: GatewayOrchestrator) -> None:
     """Called off-loop; an in-flight initializer owns its own final close."""
     self._memory_repair_stop.set()
     # End the memory graph's build children now and remove their files. Only for
-    # promptness: a child this misses exits when its stdin pipe closes. Not on
-    # Windows, whose plain child finishes its one build.
+    # promptness: a child this misses exits when its stdin pipe closes, on Windows
+    # when this gateway's pid is gone.
     try:
         from kiro_crew.memory_graph_files import child_tied_to_gateway
 
@@ -639,8 +639,7 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
             if not self._memory_repair_stop.is_set():
                 logger.warning("Memory embedding repair deferred", exc_info=True)
         # Once the boot's migration and re-embedding are over, so a layout is not
-        # built from vectors about to change. Never on Windows, which builds a
-        # layout at its first open.
+        # built from vectors about to change.
         migrating = self._auto_migrate_task is not None and not self._auto_migrate_task.done()
         if child_tied_to_gateway() and not migrating and not reembed_progress().is_active():
             try:

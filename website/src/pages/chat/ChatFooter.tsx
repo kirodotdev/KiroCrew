@@ -307,15 +307,16 @@ export function turnSentHere(messages: ReadonlyArray<Pick<ChatMessage, 'role' | 
 }
 
 /** Every tool call in the slot's tool log (`selectSlotToolLog`, where each new
- *  call adds an entry not yet returned) has returned or was refused; false
+ *  call adds an entry not yet returned) has returned, was refused or belongs
+ *  to a turn that ended without its result (`turn_ended`); false
  *  while the log holds none. A call is judged by its newest entry per
  *  `tool_call_id`, the one a result lands on, and a full log is never trusted:
  *  it may have dropped a call still running. */
-export function allToolCallsReturned(log: ReadonlyArray<Pick<ToolActivity, 'type' | 'output' | 'output_partial' | 'rejected' | 'tool_call_id'>>): boolean {
+export function allToolCallsReturned(log: ReadonlyArray<Pick<ToolActivity, 'type' | 'output' | 'output_partial' | 'rejected' | 'turn_ended' | 'tool_call_id'>>): boolean {
   if (log.length >= TOOL_LOG_CAP) return false
   const calls = new Map<string | number, (typeof log)[number]>()
   log.forEach((e, i) => { if (e.type === 'tool') calls.set(e.tool_call_id || i, e) })
-  return calls.size > 0 && [...calls.values()].every(e => e.rejected || (toolReturned(e) && !e.output_partial))
+  return calls.size > 0 && [...calls.values()].every(e => e.rejected || e.turn_ended || (toolReturned(e) && !e.output_partial))
 }
 
 /** Whether this view may watch the turn for a stall. A turn already running

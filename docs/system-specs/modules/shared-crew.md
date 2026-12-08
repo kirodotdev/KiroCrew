@@ -722,7 +722,13 @@ the same reason); and `PATCH
 key segment starting `allow` or equal to `dm_policy`, so a new allow-list is covered
 by its name; `dashboard.entry_port` has no rule on that route, so the route refuses
 the owner too, 400 `field not editable`). Reading the Remote Control
-state stays open. The teammate's screens follow the same line: an owner-only control
+state stays open. Outside `is_owner_only_for_teammates`, which Kiro account the Crew
+runs as is the machine owner's too, since it decides the credit pool and Region every
+session uses: in their own handlers the Kiro sign-in starts and the sign-out (`POST
+/api/kas-login/device`, `/loopback`, `/logout`, `kas_login._require_machine_owner`)
+and the profile change refuse a teammate 403 `owner_only`, and the sign-in status
+read, poll and cancel stay open ([kas-auth](kas-auth.md)). The teammate's screens
+follow the same line: an owner-only control
 is hidden or replaced by an "Only the Crew's owner can …" notice
 (`useViewerIsNotOwner`), never offered and then refused: Secrets, Remote Control's
 Turn off, remote crew management, Channels' connection forms and `/terminal` show
@@ -732,7 +738,18 @@ team" and names an owner known only by machine name "Crew owner". The Kiro accou
 the Crew runs on is the same for every viewer, so wherever Settings > Kiro account or
 the account popup names it (the sign-in header and `AccountIdentity`), a teammate
 reads that the Crew runs on this account for everyone who uses it
-(`CrewAccountNote`); it does not say whose, since a teammate may sign the Crew in too.
+(`CrewAccountNote`); it does not say whose. Signing the Crew in to Kiro, switching its
+account and signing it out are the Crew's owner's, so there a teammate reads "Only the
+Crew's owner can sign this Crew in to Kiro or out of it." in place of the sign-in
+choices, Sign in again, Switch account and Sign out, and so do the lapsed sign-in notice,
+a failed turn's sign-in strip, the composer's sign-in prompt and the kiro-cli row. The
+lapsed notice and the lapsed card read `components.kasLogin.crew_ask_owner` ("Ask the
+Crew's owner to sign this Crew in again.") in place of their "Sign in again" line, and
+the kiro-cli relay row reads `components.kasLogin.crew_signed_out` in place of the
+turn's text and shows them no terminal commands. They
+read the same `chat_needs_sign_in` as the owner, since it is the Crew's state, but the
+first-run sign-in never holds them, the top bar and phone drawer offer them no Sign in
+to Kiro, and `sign_in_moves_to_engine` is the machine owner's.
 Once `/api/auth/me` says the tab is not the owner's, the nav's account circle
 (`AccountAvatar`) draws the teammate's own initials from its principal, or an empty
 person circle while it names no one. When that owner check fails, those places say
@@ -1118,7 +1135,9 @@ authors, so it holds after a restart; a steer the person took back is not counte
 where a line opens, after markdown marks, in any case, spacing or compatibility
 form) is rewritten to `[marker-removed]` (`markers.neutralize_sender_tag`): by
 `turn.user_turn` when `build_message` is passed `sender_tags=True`, over everything
-from the start of the user's range to the end of the turn (so a quick prompt's
+from the start of the user's range, or of the typed message when it starts earlier
+(`sender_tags_from`: an API request's earlier messages ahead of its last user
+message), to the end of the turn (so a quick prompt's
 argument and an `@prompt` turn's `Additional context from user:` text are covered),
 or the whole turn when there is no range or a hook rewrote it; and in the text put
 before the typed text (a cancelled turn's request, queued notices) before the line

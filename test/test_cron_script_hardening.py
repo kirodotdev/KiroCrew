@@ -42,11 +42,19 @@ class TestRunScriptSandboxedErrorPaths:
         script.write_text(code)
         return str(script)
 
-    def test_nonzero_exit_no_stdout(self, tmp_path):
-        """Line 333: subprocess fails with no stdout."""
+    @pytest.mark.parametrize(
+        "returncode, stdout, stderr, error",
+        [
+            # the subprocess fails with no stdout
+            pytest.param(1, "", "segfault", "segfault", id="nonzero_exit_no_stdout"),
+            # stdout is not valid JSON
+            pytest.param(0, "not json at all\n", "", "Bad output", id="bad_json_output"),
+        ],
+    )
+    def test_a_failed_run_is_an_error(self, tmp_path, returncode, stdout, stderr, error):
         mock_proc = MagicMock()
-        mock_proc.returncode = 1
-        mock_proc.communicate.return_value = ("", "segfault")
+        mock_proc.returncode = returncode
+        mock_proc.communicate.return_value = (stdout, stderr)
         with (
             patch("kiro_crew.cron_script.resolve_script_path", return_value=("/f.py", "run")),
             patch("kiro_crew.cron_script.wrap_argv", return_value=(["true"], None)),
@@ -54,7 +62,7 @@ class TestRunScriptSandboxedErrorPaths:
         ):
             result = run_script_sandboxed("/f.py:run", "j1", "")
         assert result["status"] == "error"
-        assert "segfault" in result.get("error", "")
+        assert error in result.get("error", "")
 
     @staticmethod
     def _exit_2(stderr_text):
@@ -88,20 +96,6 @@ class TestRunScriptSandboxedErrorPaths:
         error = self._exit_2(before + "START" + "L" * 1000)
         assert error.startswith("Script exited with code 2. The end of its error output:\nSTARTLLL")
         assert "LLL...\n\nNext: " in error
-
-    def test_bad_json_output(self, tmp_path):
-        """Lines 337-338: stdout is not valid JSON."""
-        mock_proc = MagicMock()
-        mock_proc.returncode = 0
-        mock_proc.communicate.return_value = ("not json at all\n", "")
-        with (
-            patch("kiro_crew.cron_script.resolve_script_path", return_value=("/f.py", "run")),
-            patch("kiro_crew.cron_script.wrap_argv", return_value=(["true"], None)),
-            patch("subprocess.Popen", return_value=mock_proc),
-        ):
-            result = run_script_sandboxed("/f.py:run", "j1", "")
-        assert result["status"] == "error"
-        assert "Bad output" in result.get("error", "")
 
     def test_bad_json_output_redacts_before_truncating(self, tmp_path):
         """A credential straddling the 200-char boundary must not leak its head.

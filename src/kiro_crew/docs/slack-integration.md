@@ -19,6 +19,13 @@ Each channel can have a different activation mode:
 
 Set per-channel: `!channel always` / `!channel mention` / `!channel observe` / `!channel review` / `!channel off`
 
+A channel's entry can also decide whether its replies post the model's thinking. Once
+the channel has an entry (any `!channel` mode above creates one),
+`kirocrew config set slack.channels.<id>.show_thinking true` (or `false`) wins over
+`slack.show_thinking` in that channel; a channel without the key follows
+`slack.show_thinking`. For a channel with no entry yet the command stops with
+`Unknown key` and changes nothing. It applies from the next message, with no restart.
+
 ## Owner Commands
 
 Only the owner (set via `KIROCREW_OWNER_ID`) can use these:
@@ -116,9 +123,9 @@ When Kiro Crew needs to run a tool (file write, bash command, etc.):
    `kirocrew gateway --approval interactive`, then restart the gateway): posts
    Approve / Trust session / Reject buttons
 3. In interactive mode, a prompt nobody clicks is auto-rejected after
-   `agent.tool_approval_timeout_secs` (default 600 seconds). The other five
-   channels that prompt at all wait five minutes, and four channels do not
-   prompt. See [Channel capabilities](channel-capabilities.md).
+   `agent.tool_approval_timeout_secs` (default 600 seconds). Discord reads the
+   same setting; the other four channels that prompt at all wait five minutes,
+   and four channels do not prompt. See [Channel capabilities](channel-capabilities.md).
 4. In interactive mode, "Trust session" approves all remaining tools for that session
 
 ### Trust one thread

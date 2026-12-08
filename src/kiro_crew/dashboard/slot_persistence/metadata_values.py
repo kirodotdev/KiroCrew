@@ -5,8 +5,10 @@ read takes back from it is checked here first: the title state is redacted for
 display and its provenance and refresh budget rebuilt, the compaction threshold and
 the turn time limit are clamped to their ranges, the dismissed source links are
 re-validated and capped, a retired mode comes back as plain chat, the model and
-effort are canonicalised and re-validated, and a fork child's parent key and fork
-point are bounded. ``metadata_codec``'s field table calls these from its readers;
+effort are canonicalised and re-validated, a fork child's parent key and fork
+point are bounded, the app-agent binding is held to its ``<app>/<agent>`` shape, and
+a remote-executor marker is kept even beside a broken binding (fail closed).
+``metadata_codec``'s field table calls these from its readers;
 ``channel_slots`` and the History resume reach the model restore through it too.
 """
 
@@ -367,3 +369,32 @@ def _restore_fork_lineage(slot: _ChatSlot, meta: dict) -> None:
         return
     slot.forked_from = forked_from
     slot.forked_from_created_at = bounded_transcript_created_at(meta.get("forked_from_created_at"))
+
+
+def _restore_app_agent_owner(slot: _ChatSlot, meta: Mapping[str, Any]) -> None:
+    """Restore ``app_agent_owner`` when it has the ``<app>/<agent>`` shape."""
+    # "<app>/<agent>": the app-owned agent binding a palette command stamped.
+    owner = meta.get("app_agent_owner")
+    if not isinstance(owner, str):
+        return
+    app, sep, agent = owner.partition("/")
+    if sep and app and agent and "/" not in agent:
+        slot.app_agent_owner = owner
+
+
+def _restore_executor(slot: _ChatSlot, meta: Mapping[str, Any]) -> None:
+    """Restore the remote-executor marker and the valid halves of its binding."""
+    # The marker is restored INDEPENDENTLY of its target fields. The line is a
+    # file, so a truncated write or a hand-edit can leave ``executor="remote"``
+    # without a valid instance_id / remote_slot. Dropping the marker then would
+    # fail OPEN: the session would come back local and run the crew's turn on
+    # THIS machine. Fail CLOSED instead: keep the marker, populate only the valid
+    # target fields, and let the incomplete-binding guards refuse the send.
+    if meta.get("executor") != "remote":
+        return
+    slot.executor = "remote"
+    instance_id, remote_slot = meta.get("instance_id"), meta.get("remote_slot")
+    if isinstance(instance_id, str) and instance_id:
+        slot.instance_id = instance_id
+    if isinstance(remote_slot, str) and remote_slot:
+        slot.remote_slot = remote_slot

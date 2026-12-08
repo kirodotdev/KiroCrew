@@ -50,9 +50,7 @@ def _manifest_of(name: str) -> Any:
     return get_app_manifest(name)
 
 
-# ---------------------------------------------------------------------------
 # The real Update sequence refuses an added permission
-# ---------------------------------------------------------------------------
 
 
 class TestARealUpdateThatAddsNetworkIsRefused:
@@ -163,9 +161,7 @@ class TestARealUpdateThatAddsNetworkIsRefused:
         assert (installed.version, installed.permissions.network) == ("1.0.0", False)
 
 
-# ---------------------------------------------------------------------------
 # A memory consent on the installed version holds the update
-# ---------------------------------------------------------------------------
 
 
 class TestAMemoryConsentHoldsTheUpdate:
@@ -252,9 +248,7 @@ class TestAMemoryConsentHoldsTheUpdate:
         assert _CAND.name not in auto_update.read_ledger()
 
 
-# ---------------------------------------------------------------------------
 # A stopping gateway
-# ---------------------------------------------------------------------------
 
 
 class TestAStoppingGatewayStartsNoUpdate:
@@ -327,9 +321,7 @@ class TestAStoppingGatewayStartsNoUpdate:
         assert state.notes == [] and auto_update.read_ledger() == {}
 
 
-# ---------------------------------------------------------------------------
 # A later boot in the same process
-# ---------------------------------------------------------------------------
 
 
 class TestALaterBootStartsClear:

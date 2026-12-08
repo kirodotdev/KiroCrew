@@ -138,6 +138,46 @@ describe('a gateway-written note', () => {
     expect(screen.getByText(copy[`${id}_body`].replace(`{{${name}}}`, String(value)))).toBeInTheDocument()
   })
 
+  // A chat's Trust or Read that a restart kept or turned off, named by the chat's title.
+  it.each([
+    'trust_kept_after_restart', 'reads_kept_after_restart', 'trust_turned_off_by_restart', 'reads_turned_off_by_restart',
+  ] as const)('renders the %s copy in the dashboard language', async (id) => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ title: 'English title', body: 'English body', i18n: { id, params: { chat: 'Nightly monitor loop' } } })} />)
+    const copy = zh.components.notifications.systemNote
+    const body = copy[`${id}_body`].replace('{{chat}}', 'Nightly monitor loop').replaceAll('{{productName}}', 'Kiro Crew')
+    expect(screen.getByText(copy[`${id}_title`])).toBeInTheDocument()
+    expect(screen.getByText(body.slice(0, 140))).toBeInTheDocument()
+  })
+
+  // Auto-approve that a restart kept: one shared title, a body for a grant with no end and one with time left.
+  it.each([
+    ['auto_approve_kept_until_stop', {}],
+    ['auto_approve_kept_timed', { minutes: 42 }],
+  ] as const)('renders the %s copy in the dashboard language', async (id, params) => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ kind: 'safety', title: 'English title', body: 'English body', i18n: { id, params } })} />)
+    const copy = zh.components.notifications.systemNote
+    const body = copy[`${id}_body`].replace('{{minutes}}', '42').replaceAll('{{productName}}', 'Kiro Crew')
+    expect(screen.getByText(copy.auto_approve_kept_title)).toBeInTheDocument()
+    expect(screen.getByText(body)).toBeInTheDocument()
+  })
+
+  // Auto-approve that a restart dropped: one shared title, a body per unit of the time it had left.
+  it.each([
+    ['auto_approve_dropped_hours', { source: 'dashboard', hours: 2 }],
+    ['auto_approve_dropped_minutes', { source: 'dashboard', minutes: 30 }],
+  ] as const)('renders the %s copy in the dashboard language', async (id, params) => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ kind: 'safety', title: 'English title', body: 'English body', i18n: { id, params } })} />)
+    const copy = zh.components.notifications.systemNote
+    const body = Object.entries(params)
+      .reduce((text, [name, value]) => text.replace(`{{${name}}}`, String(value)), copy[`${id}_body`])
+      .replaceAll('{{productName}}', 'Kiro Crew')
+    expect(screen.getByText(copy.auto_approve_dropped_title)).toBeInTheDocument()
+    expect(screen.getByText(body.slice(0, 140))).toBeInTheDocument()
+  })
+
   it.each(['not_a_copy', 'constructor'])('keeps the stored English for the id %s', async (id) => {
     await i18next.changeLanguage('zh-CN')
     renderWithProviders(<NotificationCard n={note({ title: 'Build finished', body: '42 rows', i18n: { id } })} />)

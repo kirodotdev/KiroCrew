@@ -1,9 +1,11 @@
 [01:22] maya: checkout is throwing 502s, paging api
-[01:23] dev (api): api-3 went first, 01:20:57 in its own log. we pushed 7.1.0 to api-3 as a canary at 01:18
+[01:23] dev (api): api-3 went first, its 5xx started 01:20:31. we pushed 7.1.0 to api-3 as a canary at 01:18
 [01:24] maya: so it's the canary. roll it back?
 [01:26] lee (db): db is refusing connections too, started 01:18:30, I think it's load from the api retries
+[01:27] priya (payments): charges timing out since 01:19:05, we're just waiting on the api
 [01:31] dev (api): rolled out to all hosts by accident, everything is failing now
-[01:40] sam (queue): order queue is way up but that's downstream, worker logs are +01:00 like the header says, crossed 1000 around 02:17 UTC
+[01:40] sam (queue): order queue is way up but that's downstream, crossed 1000 around 02:17 UTC
+[01:46] ken (auth): token checks timing out on our side too, a few thousand so far
 [01:58] dev (api): 7.1.1 going out now, should fix it
 [02:07] maya: api looks clean since ~02:06, last 502 I saw on api-3
 [02:15] lee (db): db fine since 01:52

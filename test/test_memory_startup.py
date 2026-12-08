@@ -1322,7 +1322,7 @@ class _HeldGraphBuild:
 def _graph_loop(env, monkeypatch, cached, tied=True):
     """A gateway whose paced memory loop runs one pass per call, with the
     embedding repair and Dreaming stubbed out and build children faked. *tied*:
-    whether this platform ties the build child to the gateway (False: Windows)."""
+    whether the build child is tied to the gateway (False: the plain child)."""
     from pathlib import Path
 
     from kiro_crew import memory_dream, memory_graph_files, memory_graph_service
@@ -1418,7 +1418,7 @@ async def test_the_memory_loop_starts_one_graph_build_per_pass_the_store_written
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tied", [True, False], ids=["posix", "windows"])
+@pytest.mark.parametrize("tied", [True, False], ids=["tied", "untied"])
 async def test_the_memory_loop_builds_a_bot_store_nothing_opened_without_opening_it(
     env, monkeypatch, tied
 ):
@@ -1434,7 +1434,7 @@ async def test_the_memory_loop_builds_a_bot_store_nothing_opened_without_opening
     try:
         await one_pass()
         await one_pass()
-        # Windows builds at the first open.
+        # Untied, the build waits for the first open.
         assert started == ([_db_of(tier)] if tied else [])
     finally:
         await asyncio.to_thread(gateway._stop_memory_startup)
@@ -1579,10 +1579,8 @@ async def test_the_memory_loop_skips_a_store_whose_recovery_failed(env, monkeypa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tied", [True, False], ids=["posix", "windows"])
-async def test_the_memory_loop_builds_before_the_first_open_only_off_windows(
-    env, monkeypatch, tied
-):
+@pytest.mark.parametrize("tied", [True, False], ids=["tied", "untied"])
+async def test_the_memory_loop_builds_before_the_first_open_only_when_tied(env, monkeypatch, tied):
     tier = env.tiers[""]
     assert tier.set_semantic("user.pet", "a cat", 0.9, "user_explicit") is None
     gateway, one_pass, started, asked, _re = _graph_loop(env, monkeypatch, (), tied)
@@ -1592,7 +1590,7 @@ async def test_the_memory_loop_builds_before_the_first_open_only_off_windows(
         if tied:
             assert asked == ["entries", "entries"] and started == [_db_of(tier)]
         else:
-            # Windows builds at the first open.
+            # Untied, the build waits for the first open.
             assert asked == [] and started == []
             assert sorted(_db_of(tier).parent.glob("*graph_layout*")) == []
     finally:
@@ -1600,8 +1598,8 @@ async def test_the_memory_loop_builds_before_the_first_open_only_off_windows(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tied", [True, False], ids=["posix", "windows"])
-async def test_the_stop_ends_a_build_only_off_windows(env, monkeypatch, tied):
+@pytest.mark.parametrize("tied", [True, False], ids=["tied", "untied"])
+async def test_the_stop_ends_a_build_only_when_tied(env, monkeypatch, tied):
     from kiro_crew import memory_graph_service
 
     tier = env.tiers[""]
@@ -1615,7 +1613,7 @@ async def test_the_stop_ends_a_build_only_off_windows(env, monkeypatch, tied):
 
     await asyncio.to_thread(gateway._stop_memory_startup)
 
-    # On Windows the plain child finishes its one build.
+    # Untied, the plain child finishes its one build.
     assert build.proc.killed is tied
     assert build.out.exists() is not tied
     memory_graph_service.forget_graphs()

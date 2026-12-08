@@ -62,13 +62,13 @@ from kiro_crew.workflows.agent_exec import (
     WorkflowEffortInvalid,
     WorkflowSpawnRefused,
     apply_step_effort,
-    persist_step_usage_row,
     step_backend_kwargs,
     step_effort_kwargs,
     step_gate_app_kwargs,
     step_on_event,
     step_session_name,
     step_text,
+    step_usage_row,
     vet_step_spawn,
 )
 from kiro_crew.workflows.shared_nodes import acquire_step_session
@@ -268,18 +268,18 @@ class _WorkflowSessionWorker:
         # started right before the turn so session reuse is not charged to it.
         _turn_t0 = time.monotonic()
         stop = StepStopWatch()
-        result = await _run_step(
-            self._provider, prompt, key=self._key, timeout=timeout, stop=stop, app=self._app
-        )
         # Per-turn usage row on the warm pool's REAL key (wf-pool:…), through the
         # same shared writer the cold path uses — surface/trigger "workflow".
-        await persist_step_usage_row(
+        async with step_usage_row(
             slot_key=self._key,
             model=self._model or "",
             provider=self._provider,
             agent=self._agent or "",
-            elapsed_ms=int((time.monotonic() - _turn_t0) * 1000),
-        )
+            turn_t0=_turn_t0,
+        ):
+            result = await _run_step(
+                self._provider, prompt, key=self._key, timeout=timeout, stop=stop, app=self._app
+            )
         stop.raise_if_interrupted()
         if self._memory_scope is not None:
             await self._memory_scope.validate()
@@ -560,17 +560,17 @@ def build_pooled_agent_fn(
             # Wall clock for this turn only (acp leaves TurnUsage.duration_ms at 0).
             _turn_t0 = time.monotonic()
             stop = StepStopWatch()
-            result = await _run_step(provider, prompt, key=key, stop=stop, app=app)
             # Per-turn usage row on this overflow session's REAL key
             # (wf-unpooled:… or the named session= key), through the same shared
             # writer the cold and pooled paths use — surface/trigger "workflow".
-            await persist_step_usage_row(
+            async with step_usage_row(
                 slot_key=key,
                 model=opts.get("model") or default_model or "",
                 provider=provider,
                 agent=opts.get("agent") or default_agent or "",
-                elapsed_ms=int((time.monotonic() - _turn_t0) * 1000),
-            )
+                turn_t0=_turn_t0,
+            ):
+                result = await _run_step(provider, prompt, key=key, stop=stop, app=app)
             stop.raise_if_interrupted()
             if memory_scope is not None:
                 await memory_scope.validate()

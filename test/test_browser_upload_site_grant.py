@@ -2,7 +2,9 @@
 
 Pinned: an act grant on the chat's current host lets ``upload`` run with no card,
 and the op route still checks the bound tab's real host first; a read grant, an
-act grant on another host, and ``cdp``/``http_get`` keep the card.
+act grant on another host, and ``cdp``/``http_get`` keep the card. "Trust all
+tools" or YOLO lets ``upload`` run with no card on any host, and a file the strict
+sandbox hides still goes on the card.
 """
 
 from __future__ import annotations
@@ -186,13 +188,14 @@ async def test_a_strict_hidden_path_on_a_grant_goes_to_the_card(
     ran: list[bool] = []
 
     async def _op(op: str, args: dict, ctx: Any, supervisor: Any, *_caller: Any) -> dict:
-        ran.append(bool(ctx.upload_grant_host))
+        ran.append(ctx.upload_strict)
         return {"ok": False, "code": "needs_card", "error": "hidden"}
 
     monkeypatch.setattr(mod.browser_sign_in, "run_op", _op)
     args = {"ref": "e4", "path": _HIDDEN}
     answer, _ = await mod.run_browser_op(_SESSION, "upload", args, state=state)
     assert ran == [True] and answer["code"] == "needs_approval" and len(state.opened) == 1
+    assert state.opened[0][0]["options"][0]["description"] == card.HIDDEN_NOTICE
     # The person's Allow then runs it on the card's terms, with no grant in play.
     state.answer(answer["ask_id"], card.ALLOW)
     await mod.run_browser_op(_SESSION, "upload", args, state=state, approval=answer["ask_id"])
@@ -234,10 +237,85 @@ async def test_a_turned_away_upload_does_not_use_up_the_run_budget(
     assert ran["ok"] is True
 
 
-def test_the_upload_card_says_an_act_grant_covers_it() -> None:
+def test_the_upload_card_says_an_act_grant_and_trust_cover_it() -> None:
     notice = card.card_notice("upload")
-    assert "unless you trusted this site for reading, clicking, typing and uploading" in notice
-    assert "Trust menu" in notice and "except" not in card.card_notice("js")
+    assert "you trusted this site for reading, clicking, typing and uploading" in notice
+    assert "unless you trust all tools, YOLO is on" in notice and "Trust menu" in notice
+    assert "even if you trust all tools" not in card.card_notice("cdp")
+
+
+def _trusted(**attrs: Any) -> _State:
+    class _Yolo(_State):
+        def is_yolo_active(self) -> bool:
+            return bool(attrs.get("yolo"))
+
+        def yolo_reaches(self, slot: Any) -> bool:
+            return True
+
+    state = _Yolo()
+    state._slots["chat-1"] = SimpleNamespace(
+        key="chat-1",
+        _trusted_patterns=set(),
+        _trusted_pattern_deadlines={},
+        _trust=bool(attrs.get("trust")),
+    )
+    return state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("attrs", [{"trust": True}, {"yolo": True}], ids=["trust", "yolo"])
+async def test_trust_or_yolo_lets_upload_run_with_no_card_on_any_host(
+    monkeypatch: pytest.MonkeyPatch, attrs: dict[str, bool]
+) -> None:
+    sup = _Supervisor()
+    sup.tab = {"targetId": "T1", "url": "https://other.example/", "title": "t"}
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _trusted(**attrs)
+    _on_page("https://other.example/")
+    seen: list[tuple[bool, str]] = []
+
+    async def _op(op: str, args: dict, ctx: Any, supervisor: Any, *_caller: Any) -> dict:
+        seen.append((ctx.upload_strict, ctx.upload_grant_host))
+        return {"ok": True, "ref": "e4"}
+
+    monkeypatch.setattr(mod.browser_sign_in, "run_op", _op)
+    answer, _ = await mod.run_browser_op(_SESSION, "upload", _UPLOAD, state=state)
+    assert state.opened == [] and answer.get("ok") is True
+    # No card, so the strict sandbox's hidden folders stay fenced; no host to recheck.
+    assert seen == [(True, "")]
+
+
+@pytest.mark.asyncio
+async def test_a_strict_hidden_path_under_trust_still_goes_to_the_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sup = _Supervisor()
+    sup.tab = {"targetId": "T1", "url": "https://app.example/form", "title": "t"}
+    _install(monkeypatch, sup)
+    _no_stream(monkeypatch)
+    state = _trusted(trust=True, yolo=True)
+    _on_page("https://app.example/form")
+    ran: list[bool] = []
+
+    async def _op(op: str, args: dict, ctx: Any, supervisor: Any, *_caller: Any) -> dict:
+        ran.append(ctx.upload_strict)
+        if ctx.upload_strict:
+            return {"ok": False, "code": "needs_card", "error": "hidden"}
+        return {"ok": True, "ref": "e4"}
+
+    monkeypatch.setattr(mod.browser_sign_in, "run_op", _op)
+    args = {"ref": "e4", "path": _HIDDEN}
+    answer, _ = await mod.run_browser_op(_SESSION, "upload", args, state=state)
+    assert ran == [True] and answer["code"] == "needs_approval" and len(state.opened) == 1
+    # Its card says why it asks although the chat trusts all tools.
+    assert state.opened[0][0]["options"][0]["description"] == card.HIDDEN_NOTICE
+    # The person's Allow then sends it on the card's terms.
+    state.answer(answer["ask_id"], card.ALLOW)
+    done, _ = await mod.run_browser_op(
+        _SESSION, "upload", args, state=state, approval=answer["ask_id"]
+    )
+    assert ran == [True, False] and done.get("ok") is True
 
 
 def test_the_card_marks_a_folder_and_a_pattern(tmp_path: Any) -> None:

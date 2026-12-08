@@ -5,7 +5,8 @@ effective rule regexes and the operator's glob patterns -- in the two passes its
 docstring describes, over the quote- and escape-normalized views of each segment
 (``_deny_segment_views``), beside the argv-structural floors of
 :mod:`kiro_crew.security.argv_floor`. :func:`is_denied_synthesized_target` judges a
-target the gate built itself. Each decision is written to the security event log: a
+target the gate built itself, and :func:`would_deny` gives :func:`is_denied`'s answer
+without auditing it. Each decision is written to the security event log: a
 denial (``_emit_deny_event``), a granted exception (``_emit_deny_exception_event``),
 an allowed feature-branch push (``_emit_push_allow_event``, offloaded by
 ``_schedule_push_allow_audit``) and dropped prompt-injection content
@@ -50,6 +51,9 @@ from .text_redaction import redact_and_truncate
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+#: Set while :func:`would_deny` decides, so the audit emitters write nothing.
+_AUDIT_MUTED: "ContextVar[bool]" = ContextVar("deny_gate_audit_muted", default=False)
+
 
 def _audit_clip(text: str) -> str:
     """*text* for an SEL row: scanned in full, then clipped to 200 characters.
@@ -70,6 +74,8 @@ def _schedule_push_allow_audit(command: str) -> None:
     no-blocking-call-on-event-loop guideline).  Falls back to an inline
     synchronous write when no event loop is running (sync/test contexts).
     """
+    if _AUDIT_MUTED.get():
+        return
     try:
         loop = asyncio.get_running_loop()
         loop.run_in_executor(maintenance_executor(), _emit_push_allow_event, command)
@@ -660,18 +666,23 @@ def _self_protection_floor_hit(
     # git-publish anti-obfuscation branches.  Gating them on a row lookup was the
     # trap this replaces -- ``.get(rule_id)`` returning None fell through to
     # ``continue``, so deleting the row silently disabled the floor.
-    for rule_id, predicate in (
+    floors = (
         ("self-protection-restart", _argv._is_self_restart),
         ("self-protection-update", _argv._is_self_update),
         ("self-protection-gateway-restart", _argv._is_self_gateway_restart),
         ("self-protection-stop", _argv._is_self_stop),
         ("self-protection-service-uninstall", _argv._is_self_service_uninstall),
+        ("self-protection-service-manager", _argv._is_self_service_manager_stop),
         ("self-protection-cloud", _argv._is_self_cloud_destructive),
         ("self-protection-skills-authority-retire", _argv._is_self_skills_authority_retire),
         ("self-protection-cron-remove", _argv._is_self_cron_remove),
-    ):
-        if predicate(lower):
-            return rule_id, None
+    )
+    # A Windows backslash path to the CLI (``.\kirocrew.exe restart``) is judged again with
+    # those backslashes read as ``/``, only once the line as written refused nothing.
+    for text in dict.fromkeys((lower, _argv._with_backslash_path_separators(lower))):
+        for rule_id, predicate in floors:
+            if predicate(text):
+                return rule_id, None
     return None
 
 
@@ -1142,6 +1153,21 @@ def is_denied(
     return None
 
 
+def would_deny(tool_name: str, *, denied_regexes: list[str] | None = None) -> str | None:
+    """:func:`is_denied`'s answer for *tool_name*, with nothing written to the audit log.
+
+    For a caller that needs only the decision, such as one classifying a denial the
+    enforcing call already decided and audited: a second :func:`is_denied` call would
+    write a second ``deny_event`` for that one denial. A deny exception is granted
+    here only if the log can be built, as :func:`is_denied` requires.
+    """
+    token = _AUDIT_MUTED.set(True)
+    try:
+        return is_denied(tool_name, denied_regexes=denied_regexes)
+    finally:
+        _AUDIT_MUTED.reset(token)
+
+
 def _deny_pattern_passes(
     tool_name: str,
     lower: str,
@@ -1434,6 +1460,8 @@ def _emit_deny_event(
     affect the deny decision (denials are inherently fail-closed; the
     block stands regardless of audit success).
     """
+    if _AUDIT_MUTED.get():
+        return
     try:
         sel = SecurityEventLog()
         # ``redact_and_truncate``, never a bare slice: it redacts over the FULL text
@@ -1487,9 +1515,14 @@ def _emit_deny_exception_event(
     inert-mention reading -- and recording both under one value makes the audit
     trail unable to answer "why was this allowed", which is the only question it
     exists for.  The default keeps the glob path's historical value.
+
+    While :func:`would_deny` decides, the log is built but nothing is written, so an
+    exception is granted only if the log can be built.
     """
     try:
         sel = SecurityEventLog()
+        if _AUDIT_MUTED.get():
+            return True
         sel.log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],

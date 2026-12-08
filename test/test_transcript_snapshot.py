@@ -388,7 +388,7 @@ class TestTransferSnapshot:
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
 
@@ -404,7 +404,7 @@ class TestTransferSnapshot:
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
         hook.on_call(1, lambda: slot.append("user", "late", "msg msg-u"))
@@ -420,7 +420,7 @@ class TestTransferSnapshot:
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
 
@@ -442,7 +442,7 @@ class TestTransferSnapshot:
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
 
@@ -458,7 +458,7 @@ class TestTransferSnapshot:
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
 
@@ -480,7 +480,7 @@ class TestTransferSnapshot:
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
 
@@ -499,7 +499,7 @@ class TestTransferSnapshot:
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
 
@@ -519,7 +519,7 @@ class TestTransferSnapshot:
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
 
@@ -535,7 +535,7 @@ class TestTransferSnapshot:
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
         hook.on_call(1, lambda: state.conversation_log.delete_session("dashboard:t-middelete"))
@@ -552,7 +552,7 @@ class TestTransferSnapshot:
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
         hook.on_every_call(lambda n: slot.append("user", f"late-{n}", "msg msg-u"))
@@ -579,7 +579,7 @@ class TestTransferSnapshot:
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
         hook.on_call(1, lambda: slot.append("user", "late", "msg msg-u"))
@@ -734,7 +734,7 @@ class TestTheLogLines:
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
         hook.on_call(1, lambda: slot.append("user", "late", "msg msg-u"))
@@ -778,7 +778,7 @@ class TestTheLogLines:
         hook = _ReadHook(
             monkeypatch,
             state.conversation_log,
-            "derive_messages_chained_with_keys",
+            "derive_messages_chained_full_with_keys",
             asyncio.get_running_loop(),
         )
         if during_read:

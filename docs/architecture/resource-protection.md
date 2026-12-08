@@ -522,6 +522,14 @@ and the same configured temp directory to the sandbox's mount-source roots when 
 did not list them.
 When a root is low, it counts the top-level directories there that hold `.cache/kirocrew`,
 which marks a leftover test home. The scan is bounded to 4,096 entries and deletes nothing.
+Every root that is a tmpfs, low or not, also gets an advisory line counting the top-level
+directories that look like a git checkout or worktree (they hold `.git`, a directory or a
+file) or a Python virtual environment (they hold `pyvenv.cfg`). An agent's temp variables
+point at its scratch directory on disk, but a command that names `/tmp` directly still writes
+there, and on a tmpfs that holds RAM until someone removes it. So on most Linux hosts the
+same bounded top-level scan runs on every doctor run. It counts rather than sizes, skips a
+top-level entry that is a link, does not look below the top level, and stays out of the
+doctor's issue list. Nothing stops the write itself.
 
 ### Availability and fallback
 
@@ -535,11 +543,15 @@ the gateway under an externally-configured cgroup or container limit.
 The user session half of that gate belongs to the user's login, not to the gateway process.
 On a host without lingering, logind stops the per-user manager and removes `/run/user/<uid>`
 and `user-<uid>.slice` when the last login session ends, while `XDG_RUNTIME_DIR` stays set in
-the gateway's environment. So `_probe_cgroup_scope` requires a bus socket that accepts a
-non-blocking `connect()` (a stale socket file, or a seccomp/LSM policy refusing the connect,
-is unavailable), and its cached answer is keyed on a stat-only fingerprint of the runtime
-directory, the bus sockets and the user slice, re-checked at every spawn, with a 60-second TTL
-behind it for a manager that died without removing its socket. A gateway that started inside
+the gateway's environment. So `_probe_cgroup_scope` requires the user manager's own socket,
+`systemd/private` in `XDG_RUNTIME_DIR` or beside a session bus socket named `bus`, to accept a
+non-blocking `connect()`; one beside that `bus` counts only when the bus answers too, since it is
+`systemd-run`'s only way there. A session bus that answers with no manager behind it (a gateway under
+its own `dbus-run-session` bus after the manager stopped) is unavailable, and so is a stale
+socket file or a seccomp/LSM policy refusing the connect. Its cached answer is keyed on a
+stat-only fingerprint of the runtime directory, those sockets and the user slice,
+re-checked at every spawn, with a 60-second TTL behind it for a manager that died without
+removing its socket. A gateway that started inside
 an SSH session therefore stops prepending `systemd-run` once the manager is gone, instead of
 failing every spawn with `Failed to connect to bus`, and takes the same no-scope path a
 gateway started after the logout takes; it bounds spawns again once the manager returns. Each
@@ -781,6 +793,17 @@ itself and the injection works as described above.
   `mc-sysmetrics` pool (`executors.system_metrics_executor`): a busy host can hold every
   worker of either one for longer than a proxy in front of the dashboard waits, and the
   route's lock already runs one collection at a time (`test/test_system_metrics_pool.py`).
+  The artifact routes' store calls (`artifacts_parts/route_plumbing._run_off_loop`, which
+  runs their reads, writes and listings, and its folder-reference resolver) run on their
+  own four-worker `mc-artifacts` pool (`artifact_store_pool.artifact_store_executor`), and
+  the peer checks internal calls over the dashboard or agent Unix socket take (the
+  dashboard socket's tenancy walk and session-token check in `token_auth_callers`, for a
+  call that declares `X-Session-Key`; the agent socket's capability and session-token
+  checks in `agent_ipc`) run on the four-worker `mc-peerid` pool
+  (`internal_caller_pool.peer_identity_executor`): queued on `subprocess_executor`, an
+  `/api/session-keepalive` ping or an `/api/artifacts/{slug}` read would wait behind spawns
+  and teardowns for minutes (`test/test_dashboard_reads_off_subprocess_pool.py`,
+  `test/test_dashboard_peer_auth.py`).
   The Subagents panel's reconnect replay (the crew-log fold, or the run-folder scan with
   the log off) stays off both the default executor and `discovery_executor`, on its own
   two-worker `mc-replay` pool (`subagent_replay_scope.replay_executor`): every tab starts

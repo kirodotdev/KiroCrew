@@ -42,7 +42,7 @@ const CDP_QUESTIONS = [{
   question: 'cdp Storage.getCookies {}',
   header: 'Browser cdp',
   options: [
-    { label: 'Allow', description: "This step can read every site's cookies and control every tab. It asks every time, even if you trust all tools." },
+    { label: 'Allow', description: "This step can read every site's cookies and control every tab. It asks each time unless you trust all tools or YOLO is on." },
     { label: 'Deny' },
   ],
   multiSelect: false,

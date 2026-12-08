@@ -37,7 +37,7 @@ import { useSecondClock } from '../../hooks/useSecondClock'
 import {
   isTerminal, isRemoving, isRegistered, needsSignin, connectWaiting, isSsoLaunch, cancelCopy, signinSkipped, type SizeTier,
   tierLabel, tierWhy, gatewayIsDown, failureSentence, type SigninNotice, HOURS_PER_MONTH, SIZE_FLAG,
-  launchCardDismissable,
+  launchCardClosable,
 } from './remoteCrewPanelModel'
 
 /** One selectable size card. Shared by the arm64 ladder and the x86 lane so the
@@ -822,7 +822,7 @@ export function LaunchProgressCard({
   onSkipSignin, skippingSignin, onDismiss,
 }: {
   job: LaunchJob
-  /** Close the card of a launch that needs nothing more; absent, no close button. */
+  /** Close the card of a launch that needs nothing more, or of a failed one; absent, no close button. */
   onDismiss?: (id: string) => void
   onCancel: (id: string) => void
   onRestartSignin: (id: string) => void
@@ -837,6 +837,7 @@ export function LaunchProgressCard({
 }) {
   const terminal = isTerminal(job)
   const skipped = signinSkipped(job)
+  const [logShown, setLogShown] = useState(false)
   // Only a launch that has not registered its crew yet: on a registered crew
   // the sign-in is a retry, and its Cancel already keeps the crew.
   const canSkip = !terminal && !skipped && !isRegistered(job)
@@ -898,7 +899,7 @@ export function LaunchProgressCard({
         {!terminal && (
           <CancelLaunchBtn className="ml-auto" job={job} onCancel={onCancel} cancelling={cancelling} />
         )}
-        {onDismiss && launchCardDismissable(job) && (
+        {onDismiss && launchCardClosable(job) && (
           <Btn
             className="ml-auto"
             onClick={() => onDismiss(job.id)}
@@ -952,7 +953,8 @@ export function LaunchProgressCard({
                   `detail`), and `job.error` renders through the ErrorNotice below.
                   Painting it red here too would show one failure twice. */}
               {step.detail ? <div className="text-[12px] text-muted mt-0.5 whitespace-pre-wrap">{step.detail}</div> : null}
-              {isRunningProvision(step) && <ProvisionElapsed job={job} className="text-[12px] text-muted mt-0.5" />}
+              {/* A cancelled job's active provision step is its removal, which the launch's time does not describe. */}
+              {job.status !== 'cancelled' && isRunningProvision(step) && <ProvisionElapsed job={job} className="text-[12px] text-muted mt-0.5" />}
               {step.key === 'signin' && canSkip && (
                 <Btn className="mt-1.5" onClick={() => onSkipSignin(job.id)} disabled={skippingSignin} data-testid="signin-skip">
                   <SkipForward className="lucide-inline" aria-hidden="true" />{' '}
@@ -989,8 +991,27 @@ export function LaunchProgressCard({
       {job.error ? <ErrorNotice message={job.error} className="mt-3" /> : null}
       {/* AWS's own text (ARNs, account id) stays folded under the plain sentence. */}
       {job.error && job.error_detail ? <div className="mt-1"><RawTunnelError text={job.error_detail} /></div> : null}
+      {/* What the machine printed before it was removed: a failed card's only copy. */}
+      {job.status === 'failed' && job.failure_log ? (
+        <div className="mt-2">
+          <Btn onClick={() => setLogShown(v => !v)} aria-expanded={logShown} data-testid="launch-failure-log-toggle">
+            {logShown
+              ? i18nT('pages.settings.remoteCrewPanel.hide_failure_log')
+              : i18nT('pages.settings.remoteCrewPanel.show_failure_log')}
+          </Btn>
+          {logShown && (
+            <pre
+              className="mt-2 max-h-72 overflow-auto rounded-md border border-border bg-bg-elevated p-2 text-[11px] whitespace-pre-wrap break-words"
+              data-testid="launch-failure-log"
+            >
+              {job.failure_log}
+            </pre>
+          )}
+        </div>
+      ) : null}
       {/* A cancelled launch has nothing left to run once its removal ends. */}
-      {(job.status !== 'cancelled' || isRemoving(job)) && (
+      {/* A failed launch runs nothing any more, so "it keeps going" would be false there. */}
+      {job.status !== 'failed' && (job.status !== 'cancelled' || isRemoving(job)) && (
         <p className="mt-3 text-[12px] text-muted">
           {job.status === 'done'
             ? unsigned

@@ -31,6 +31,8 @@ agent, which is not read from a file, sets it ``true``.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 from collections.abc import Iterable, Mapping
@@ -45,6 +47,7 @@ from kiro_crew.mcp_cleanup import (  # noqa: F401 - include_mcp_json is re-expor
     mcp_entry_is_muted,
     mcp_server_muted_in_any_store,
 )
+from kiro_crew.validation_parts.input_bounds import KIRO_CLI_MCP_TIMEOUT_MS
 
 if TYPE_CHECKING:
     from kiro_crew.acp.session_mcp import NativeSettingsUnreadable
@@ -56,9 +59,6 @@ CREW_SETTINGS_MCP_KEY = "_crewSettingsMcp"
 
 logger = logging.getLogger(__name__)
 
-#: kiro-cli's per-server timeout when none is set (``default_timeout``), in ms.
-#: KAS reads ``timeout`` in ms too and defaults it to 60 000.
-KIRO_CLI_MCP_TIMEOUT_MS = 120_000
 #: KAS clamps a larger ``timeout`` to this (``MAX_MCP_TIMEOUT_MS``).
 KAS_MAX_MCP_TIMEOUT_MS = 600_000
 #: A remote server's floor when none is set: KAS's own sign-in wait
@@ -379,6 +379,13 @@ def stamp_settings_mcp(
     stamp = {
         "timeout": _default_timeout_ms(work_dir),
         "fileServers": {name: _glob_disabled_tools(entry) for name, entry in files.items()},
+        # The whole entries KAS reads from these files itself, as a digest: a live
+        # MCP re-inject compares the stamp (``acp.mcp_projection_fingerprint``), and
+        # a change in a file the engine reads on load must make it differ. A digest,
+        # never the entries, because an entry's env may hold a secret.
+        "filesDigest": hashlib.sha256(
+            json.dumps(files, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+        ).hexdigest(),
         "declared": sorted(n for n in declared if isinstance(n, str)),
         "legacy": legacy_mcp_json,
         "optedIn": opted_in,

@@ -198,6 +198,8 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
             list(state.missing_components) if state.installed == MISSING else []
         ),
         "install_command": state.install_command,
+        # Text for an install no one command performs; MISSING-only, never copyable.
+        "install_instructions": state.install_instructions if state.installed == MISSING else "",
         # The release a resolving binary runs when it is not the verified one
         # (``BackendInstallState.found_version``); MISSING-only, like the
         # components it explains, so the panel shows "Wrong version" for it.

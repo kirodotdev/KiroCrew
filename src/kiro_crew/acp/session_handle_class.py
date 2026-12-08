@@ -404,6 +404,11 @@ class AcpSessionHandle:
         # after that turn timed out or was cancelled, whether the prompt reached
         # the backend.
         self.prompts_written: int = 0
+        # Whether the engine may hold state for this session that Kiro Crew did not
+        # write itself: set before a prompt or a KAS command goes out, and on a load
+        # that replayed turns. ``kas_record_retirement`` deletes the engine record of
+        # a session that ends with it still False.
+        self.holds_engine_state: bool = False
         self.native_context_documents: dict[str, str] = {}
         self.native_context_documents_fit: Callable[[], bool] | None = None
         # Whether THIS session's array carries the member session-control entry.
@@ -443,6 +448,10 @@ class AcpSessionHandle:
         # session's on the shared runtime. Empty when the gateway injected no
         # stubs. Never logged: it is a bearer name for this session's identity.
         self.stub_session_token: str = ""
+        # The MCP set the start request carried
+        # (``acp.mcp_projection_fingerprint``); "" when unknown, which a live
+        # re-inject treats as changed.
+        self.mcp_projection_fingerprint: str = ""
         # Watchdog windows are snapshotted here (construction time) so the
         # dispatch loop never reads config; the liveness oracle carries the
         # per-session evidence state (tracked child, counter samples).
@@ -955,6 +964,9 @@ class AcpSessionHandle:
         # The notice when the kiro-cli a relay KAS runs under is outside its tested
         # range (``KasHarness.untested_version_notice``); "" otherwise.
         self.kas_untested_version_notice: str = ""
+        # The notice when the kiro-cli a relay KAS runs under ships a KAS that does
+        # not name Kiro Crew as its client (``KasHarness.client_origin_notice``).
+        self.kas_client_origin_notice: str = ""
         # The notice that this chat runs on kiro-cli because the build default's
         # first move to Crew's engine failed (``KasHarness.engine_fallback_notice``).
         self.kas_engine_fallback_notice: str = ""

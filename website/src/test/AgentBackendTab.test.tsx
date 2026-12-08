@@ -537,6 +537,31 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
     expect(panel().queryByRole('link', { name: /Download Node\.js/ })).toBeNull()
   })
 
+  it('shows install steps no one command performs as text, with no Copy command', async () => {
+    // Google Antigravity installs from an archive download, so the gateway
+    // sends steps to read; under Copy command they copied into nothing a shell runs.
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'antigravity']))
+    const steps = 'Download agy-acp-server-1.4.4-linux-x86_64.zip and unpack it.'
+    acpBackendsMock.mockResolvedValue({
+      backends: [
+        probeRow('kiro', card()),
+        probeRow('antigravity', {
+          installed: 'missing',
+          missing_components: ['agy_acp_server', 'localharness_external'],
+          install_instructions: steps,
+          ...card(),
+        }),
+      ],
+    })
+    wrap()
+    const name = acpBackendName({ id: 'antigravity', policy_id: 'antigravity' })
+    await waitFor(() => expect(rowLabel(name).textContent).toContain('Not installed'))
+    highlight(name)
+    await waitFor(() => expect(detail().textContent).toContain(steps))
+    expect(detail().textContent).toContain('agy_acp_server')
+    expect(panel().queryByRole('button', { name: 'Copy command' })).toBeNull()
+  })
+
   it('says "In use" visibly on the row, not only to a screen reader', async () => {
     // The configured harness has no Use button, so the row is the one place a
     // sighted reader learns which agent is running. The word is on the row itself,
