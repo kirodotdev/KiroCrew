@@ -306,7 +306,7 @@ function writeShape(s: Shape): Obj {
     ...(s.underline ? { underline: true } : {}),
     ...(s.strike ? { strike: true } : {}),
     ...(s.align ? { align: s.align } : {}),
-    ...(s.valign ? { valign: s.valign } : {}),
+    ...valignOf(s.kind, s.valign),
     ...(s.locked ? { locked: true } : {}),
   }
 }

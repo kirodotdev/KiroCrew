@@ -27,6 +27,11 @@ describe('text at the top of a shape', () => {
     expect(p.canvas.shapes.map(s => s.valign)).toEqual(['top', undefined])
   })
 
+  it('does not save a top position on a kind that cannot hold it', () => {
+    const raw = serializeCanvas({ ...emptyCanvas(), shapes: [shape('s', 'sticky', 0, 0, { valign: 'top' })] })
+    expect(JSON.parse(raw).nodes[0]).not.toHaveProperty('valign')
+  })
+
   describe('in the editor', () => {
     let last: Canvas
     function Harness({ initial }: { initial: Canvas }) {
@@ -36,27 +41,39 @@ describe('text at the top of a shape', () => {
     }
     const at = (x: number, y: number) => ({ clientX: x + 120, clientY: y + 100, button: 0, pointerId: 1 })
 
-    it('the Alignment menu moves the text to the top and back, in the drawn layout', () => {
+    it('the Vertical rows of the Alignment menu move the text to the top and back, in the drawn layout', () => {
       render(<Harness initial={{ ...emptyCanvas(), shapes: [shape('a', 'rect', 0, 0)] }} />)
       expect(screen.getByTestId('canvas-shape').style.alignItems).toBe('center')
       act(() => { fireEvent.pointerDown(screen.getByTestId('canvas-editor'), at(100, 60)) })
       act(() => { fireEvent.pointerUp(window, at(100, 60)) })
       fireEvent.click(screen.getByRole('button', { name: 'Alignment' }))
-      fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Text at top' }))
+      expect(screen.getByRole('menuitemradio', { name: 'Middle' }).getAttribute('aria-checked')).toBe('true')
+      fireEvent.click(screen.getByRole('menuitemradio', { name: 'Top' }))
       expect(last.shapes[0].valign).toBe('top')
       expect(screen.getByTestId('canvas-shape').style.alignItems).toBe('flex-start')
       fireEvent.click(screen.getByRole('button', { name: 'Alignment' }))
-      expect(screen.getByRole('menuitemcheckbox', { name: 'Text at top' }).getAttribute('aria-checked')).toBe('true')
-      fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Text at top' }))
+      expect(screen.getByRole('menuitemradio', { name: 'Top' }).getAttribute('aria-checked')).toBe('true')
+      fireEvent.click(screen.getByRole('menuitemradio', { name: 'Middle' }))
+      expect(screen.getByTestId('canvas-shape').style.alignItems).toBe('center')
       expect(last.shapes[0]).not.toHaveProperty('valign')
     })
 
-    it('offers no Text at top item for a sticky, whose text is already at the top', () => {
+    it('offers no Vertical rows for a sticky, whose text is already at the top', () => {
       render(<Harness initial={{ ...emptyCanvas(), shapes: [shape('s', 'sticky', 0, 0)] }} />)
       act(() => { fireEvent.pointerDown(screen.getByTestId('canvas-editor'), at(100, 60)) })
       act(() => { fireEvent.pointerUp(window, at(100, 60)) })
       fireEvent.click(screen.getByRole('button', { name: 'Alignment' }))
-      expect(screen.queryByRole('menuitemcheckbox', { name: 'Text at top' })).toBeNull()
+      expect(screen.queryByRole('menuitemradio', { name: 'Top' })).toBeNull()
+    })
+
+    it('a mixed selection highlights neither row, and Top sets every selected shape', () => {
+      render(<Harness initial={{ ...emptyCanvas(), shapes: [shape('a', 'rect', 0, 0, { valign: 'top' }), shape('b', 'rect', 0, 300)] }} />)
+      fireEvent.keyDown(screen.getByTestId('canvas-editor'), { key: 'a', ctrlKey: true })
+      fireEvent.click(screen.getByRole('button', { name: 'Alignment' }))
+      expect(screen.getByRole('menuitemradio', { name: 'Top' }).getAttribute('aria-checked')).toBe('false')
+      expect(screen.getByRole('menuitemradio', { name: 'Middle' }).getAttribute('aria-checked')).toBe('false')
+      fireEvent.click(screen.getByRole('menuitemradio', { name: 'Top' }))
+      expect(last.shapes.map(s => s.valign)).toEqual(['top', 'top'])
     })
   })
 })

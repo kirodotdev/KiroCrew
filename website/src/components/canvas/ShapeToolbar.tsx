@@ -3,7 +3,7 @@
  * with the shape type, the fill and colour, the outline and its weight, and delete.
  */
 
-import { AlignCenter, ArrowUpToLine, Check, AlignLeft, AlignRight, Ban, Bold, ChevronDown, Circle, Diamond, Ellipsis, Menu as LinesIcon, Slash, Square, SquareDashed, SquareSlash, StickyNote, Strikethrough, Trash2 } from 'lucide-react'
+import { AlignCenter, AlignLeft, AlignRight, AlignVerticalJustifyCenter, AlignVerticalJustifyStart, Ban, Bold, ChevronDown, Circle, Diamond, Ellipsis, Menu as LinesIcon, Slash, Square, SquareDashed, SquareSlash, StickyNote, Strikethrough, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -226,19 +226,18 @@ export default function ShapeToolbar({ shapes, onColor, onFill, onKind, onWeight
                 {aligns.map(a => (
                   <Item key={a.align} label={a.label} selected={align === a.align} onClick={() => { onAlign(a.align); close() }}>{a.icon}</Item>
                 ))}
-                {topable.length > 0 && (() => {
-                  const all = topable.every(s => s.valign === 'top')
-                  return (
-                    <>
-                      <div className="-mx-1 my-1 border-t border-border" role="separator" />
-                      <button type="button" role="menuitemcheckbox" aria-checked={all} aria-label={t('components.canvas.text_top')}
-                        onClick={() => { onTextTop(!all); close() }}
-                        className="flex items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-left text-[13px] hover:bg-bg-hover">
-                        <ArrowUpToLine size={16} /><span className="flex-1">{t('components.canvas.text_top')}</span>{all && <Check size={14} />}
-                      </button>
-                    </>
-                  )
-                })()}
+                {topable.length > 0 && (
+                  <>
+                    <div className="-mx-1 my-1 border-t border-border" role="separator" />
+                    <div className="px-2.5 pb-0.5 pt-1 text-[11px] font-medium uppercase tracking-wide text-muted">{t('components.canvas.vertical')}</div>
+                    <Item label={t('components.canvas.vertical_middle')} selected={topable.every(s => s.valign !== 'top')} onClick={() => { onTextTop(false); close() }}>
+                      <AlignVerticalJustifyCenter size={16} />
+                    </Item>
+                    <Item label={t('components.canvas.vertical_top')} selected={topable.every(s => s.valign === 'top')} onClick={() => { onTextTop(true); close() }}>
+                      <AlignVerticalJustifyStart size={16} />
+                    </Item>
+                  </>
+                )}
               </>
             )}
           </Menu>
