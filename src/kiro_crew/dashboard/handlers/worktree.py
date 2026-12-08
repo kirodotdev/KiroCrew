@@ -211,8 +211,8 @@ def _repo_lock(root: str) -> LoopBoundLock:
     if lock is None:
         if len(_REPO_LOCKS) >= _MAX_REPO_LOCKS:
             # Drop idle entries so a long-lived gateway that has seen many repos
-            # does not accumulate locks forever. Held locks are kept.
-            for key in [k for k, v in _REPO_LOCKS.items() if not v.locked()]:
+            # does not accumulate locks forever. Locks held or waited on are kept.
+            for key in [k for k, v in _REPO_LOCKS.items() if v.idle()]:
                 del _REPO_LOCKS[key]
         lock = _REPO_LOCKS[root] = LoopBoundLock()
     return lock
