@@ -786,6 +786,9 @@ _FOLDS: Final[dict[str, _Fold]] = {
         affects=WORKER_TYPES,
         copy_state=_worker_copy,
         count_rows=_worker_rows,
+        # A ``reset`` close between turns leaves the row as its turns put it, so a
+        # savepoint that stored such a row as ``closed`` is retired.
+        state_version=_FOLD_STATE_VERSION_BASE + 1,
         mode="lazy",
         lazy_reason=(
             "a part of ``workers``, read only when that fold is read: every session's "
