@@ -43,8 +43,10 @@ event loop.
   cross-process safety is handled by its ``fcntl.flock`` store lock.
 * Timer (re)arming after a mutation is owned by CronService itself (via
   ``_arm_timer`` / ``call_soon_threadsafe``): no caller has to drain an arm.
-* If a cron job is executing when ``remove_all()`` is called (e.g. on disable),
-  the running job completes its current iteration but won't be scheduled again.
+* If a cron job is executing when ``remove_all_async()`` or ``remove_job_async()``
+  removes it, that run is ended and delivers nothing. The synchronous
+  ``remove_all()`` and ``remove_job()`` run off the gateway loop and leave a run in
+  flight to finish; it is not scheduled again.
 """
 from __future__ import annotations
 
@@ -54,6 +56,7 @@ from pathlib import Path
 from typing import Any, Callable, TypeVar
 
 from kiro_crew.cron_script import resolve_script_path
+from kiro_crew.cron_service.removed_runs import end_removed_runs
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -750,6 +753,8 @@ class CronSDK:
         result = await self._cron.remove_job_async(
             job_id, actor=self._owner_prefix, source="cron_sdk"
         )
+        if result:
+            await end_removed_runs(self._cron, [job_id])
         self._audit_remove(job_id)
         return result
 
@@ -900,6 +905,7 @@ class CronSDK:
         the cross-process orphan window), with the same all-or-nothing
         guarantee and ``CronStoreBusy`` propagation."""
         removed = await self._cron.remove_jobs_by_owner(self._owner_prefix)
+        await end_removed_runs(self._cron, removed)
         self._audit_remove_all(removed)
         return len(removed)
 
