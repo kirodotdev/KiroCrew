@@ -553,7 +553,8 @@ finished one and one with no live process hold nothing.
   left for a later try.
 - A reconnect marker message (`Reconnect workflow runs (reconnect <token>)`) runs
   `reattach` from a chat turn and writes one line per run in the chat; the model is
-  sent nothing. `schedule_reattach` runs it in the background on an ordinary chat
+  sent nothing. While the switch is off its turn only spends the token
+  (`spend_reconnect`, "The dashboard", below). `schedule_reattach` runs it in the background on an ordinary chat
   turn. `due_reconnects` names the chats due an automatic reconnect: at most one per
   chat every 120 s and three tries per loss; with `only` it names, and marks tried,
   only the chats given. The automatic reconnects (the crash pass, boot recovery)
@@ -691,7 +692,10 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   start a run, so a run the model starts finds its chat (the launch route names
   the session itself, with the same three readers). The reconnect marker is answered by `reconnect_from_turn` and the
   observe marker by `observe_from_turn`, with no model prompt; an ordinary turn schedules
-  `schedule_reattach` while the switch is on. In a chat's own turn a KAS plan handoff waits on the person's
+  `schedule_reattach` while the switch is on. The switch is read again when the
+  reconnect marker runs: one that waited in the queue while the switch went off, or
+  the backend changed, spends its token, reattaches and resumes nothing, and shows the
+  routes' own refusal (`handlers.kas_workflows.switched_off_text`). In a chat's own turn a KAS plan handoff waits on the person's
   card in every approval mode, for the person window rather than the approval
   window, and a steer sent during an observe turn is queued as the chat's next turn.
 - `GET .../runs/{workflow_id}/steps/{node_id}/transcript` serves `step_transcript`

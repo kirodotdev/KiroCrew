@@ -116,6 +116,17 @@ def _take_reconnect(self: KasWorkflowRouter, slot_key: str, token: str) -> bool:
     return True
 
 
+def spend_reconnect(self: KasWorkflowRouter, slot_key: str, message: str) -> None:
+    """Spend the token of *slot_key*'s reconnect *message*, reattaching nothing.
+
+    For a reconnect message whose turn runs while ``agent.kas_workflows`` is off:
+    the routes refuse a reconnect then, so the message only uses up its token.
+    """
+    token = self.reconnect_token(message)
+    if token is not None:
+        self._take_reconnect(slot_key, token)
+
+
 async def _reask_plans(
     self: KasWorkflowRouter, runtime: Any, workflow_id: str, sessions: list[str], cwd: str
 ) -> bool:

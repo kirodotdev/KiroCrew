@@ -1178,6 +1178,7 @@ class KasWorkflowRouter:
     _undriven_live = _r_recovery._undriven_live
     prepare_reconnect = _r_recovery.prepare_reconnect
     _take_reconnect = _r_recovery._take_reconnect
+    spend_reconnect = _r_recovery.spend_reconnect
     _reask_plans = _r_recovery._reask_plans
     schedule_reattach = _r_recovery.schedule_reattach
     due_reconnects = _r_recovery.due_reconnects

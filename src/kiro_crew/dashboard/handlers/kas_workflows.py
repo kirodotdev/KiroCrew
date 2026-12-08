@@ -63,7 +63,7 @@ async def _refusal(request: web.Request, operation: str) -> web.Response | None:
     """
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
-    from kiro_crew.kas_workflows.engine import backend_brings_kas_workflows, kas_workflows_enabled
+    from kiro_crew.kas_workflows.engine import kas_workflows_enabled
 
     if request.get("app"):
         error = "app tokens cannot use Kiro Workflows routes"
@@ -77,24 +77,35 @@ async def _refusal(request: web.Request, operation: str) -> web.Response | None:
         return None
     # Switch off. Read-only-held-run mode only on a Kiro Agent backend that still
     # holds at least one run; otherwise refuse everything (origin/main shape).
-    if backend_brings_kas_workflows(getattr(config.agent, "acp_backend", "")):
+    refused = switched_off_text(config)
+    if refused == _OFF_WITH_HELD_RUNS:
+        if operation in _READ_ONLY_WHEN_HELD:
+            return None
+        if operation == "workflow.kas.control" and request.match_info.get("action") == "cancel":
+            return None
+    return _error(refused, "engine_not_kas", 409)
+
+
+#: What a route answers with the switch off on a Kiro Agent backend that holds a run.
+_OFF_WITH_HELD_RUNS = "Kiro Workflows is turned off, so this run can be viewed but not controlled"
+
+
+def switched_off_text(config: Any) -> str:
+    """The sentence every route answers while :func:`_refusal`'s gate is off, for *config*.
+
+    The held-run sentence on a Kiro Agent backend whose router still holds a run,
+    otherwise the unavailable one. A chat turn whose reconnect message waited in
+    the queue until the switch went off shows the same sentence.
+    """
+    from kiro_crew.kas_workflows.engine import backend_brings_kas_workflows
+
+    agent = getattr(config, "agent", None)
+    if backend_brings_kas_workflows(getattr(agent, "acp_backend", "")):
         from kiro_crew.kas_workflows.router import get_router
 
         if get_router().rows():
-            if operation in _READ_ONLY_WHEN_HELD:
-                return None
-            if operation == "workflow.kas.control" and request.match_info.get("action") == "cancel":
-                return None
-            return _error(
-                "Kiro Workflows is turned off, so this run can be viewed but not controlled",
-                "engine_not_kas",
-                409,
-            )
-    return _error(
-        "Kiro Agent is not the selected agent, so its workflows are unavailable",
-        "engine_not_kas",
-        409,
-    )
+            return _OFF_WITH_HELD_RUNS
+    return "Kiro Agent is not the selected agent, so its workflows are unavailable"
 
 
 _INVALID_CWD = (

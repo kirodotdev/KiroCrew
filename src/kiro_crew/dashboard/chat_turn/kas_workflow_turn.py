@@ -28,7 +28,8 @@ async def _turn_kas_workflows(
     """Wire the claimed turn to the Kiro Workflows router; ``_Flow.END`` when it answered.
 
     A reconnect message, and an observe turn the router refuses, are answered here
-    with a row and no prompt. Any other turn goes on (None), and while
+    with a row and no prompt; a reconnect message reattaches only while
+    ``agent.kas_workflows`` is on when it runs. Any other turn goes on (None), and while
     ``agent.kas_workflows`` is on an interrupted run of its chat is re-attached in
     the background. *reconnect* says the message is a reconnect message, and
     *observes_run_parent* that an observe turn reads a run on the session this claim
@@ -53,7 +54,17 @@ async def _turn_kas_workflows(
     except Exception:  # noqa: BLE001 -- never costs the turn
         logger.debug("KAS workflow chat not noted", exc_info=True)
     if reconnect:
-        _reconnect_reply = await reconnect_kas_workflow_from_turn(slot.key, message, client)
+        if kas_workflows_enabled(loaded_cfg):
+            _reconnect_reply = await reconnect_kas_workflow_from_turn(slot.key, message, client)
+        else:
+            # The switch went off, or the backend changed, while the message
+            # waited in the queue: the routes refuse a reconnect then, so the
+            # message spends its token, reattaches and resumes nothing, and the
+            # row is the routes' own answer.
+            from kiro_crew.dashboard.handlers.kas_workflows import switched_off_text
+
+            get_kas_workflow_router().spend_reconnect(slot.key, message)
+            _reconnect_reply = switched_off_text(loaded_cfg)
         slot.append("assistant", _reconnect_reply or "", "msg msg-a")
         state.push_slots_update()
         return _Flow.END
