@@ -70,6 +70,25 @@ class TestMinimalEnvHonorsWindowsCaseInsensitivity:
         assert registry.minimal_env().get("PROGRAMDATA") == r"C:\ProgramData"
         assert registry.anonymous_git_env().get("PROGRAMDATA") == r"C:\ProgramData"
 
+    def test_git_for_windows_home_hints_reach_the_owner_clone_env(self, monkeypatch) -> None:
+        """With `HOME` unset, Git for Windows finds its home through `HOMEDRIVE` plus
+        `HOMEPATH` before `USERPROFILE`; dropping them points an owner clone at another
+        folder's global config and `~/.ssh` than the operator's own git reads."""
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(
+            registry.os,
+            "environ",
+            {
+                "HOMEDRIVE": "H:",
+                "HOMEPATH": "\\",
+                "USERPROFILE": r"C:\Users\me",
+                "HTTPS_PROXY": "http://proxy.example:8080",
+            },
+        )
+        env = registry.minimal_env()
+        assert (env.get("HOMEDRIVE"), env.get("HOMEPATH")) == ("H:", "\\")
+        assert "HTTPS_PROXY" not in env
+
     def test_folding_did_not_admit_secrets(self, monkeypatch) -> None:
         """The fold widens CASE, never the key set."""
         monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
