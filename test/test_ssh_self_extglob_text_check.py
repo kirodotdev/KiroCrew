@@ -132,6 +132,8 @@ _KNOWN_OVER_REFUSED = (
     "test -x /usr/bin/@(ss|x)h || echo no",
     "grep -c '!(' README.md",
     "echo '!(foo)'",
+    "d=`(cd /tmp && pwd)`; echo $d",
+    "func }(){ echo hi; }",
     "python3 - <<'EOF'\nimport re\nprint(re.sub(r'@(\\w+)', r'\\1', '@(ss)'))\nEOF",
     "shopt -s extglob\n@(ss|x)h -p 22 example.com id",
 )
