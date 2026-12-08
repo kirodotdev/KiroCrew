@@ -4027,7 +4027,8 @@ paths:
         The user's own credential has no grant of its own and gets 404; all grants are listed by the Owner operation
         GET /v1/crew/owner/grants. For a grant made through local authorization, `status` is active or paused,
         and a paused grant's `pause` holds `by` user and `at`, without `reason` (proposed in the pause amendments
-        of PATCH /v1/crew/owner/grants/{grant_id}, 2026-12-04).
+        of PATCH /v1/crew/owner/grants/{grant_id}, 2026-12-04). Its `entitlements` are those the owner gave in the
+        decision and has not taken back (proposed amendment, 2026-12-07).
 components:
   securitySchemes:
     delegatedCredential:
@@ -4038,7 +4039,9 @@ components:
         authorization, where a client on the same machine runs authorization code + PKCE against this gateway on
         a loopback redirect and the gateway signs the token with a local key. The token carries the claims scope
         (what the user consented to) and ent (the app''s entitlements, an array of strings, see x-crew-entitlements;
-        a grant from local authorization starts with only the scopes that need no entitlement). The gateway checks
+        a grant from local authorization holds an entitlement only when the app asked for it in the entitlements
+        parameter of GET /oauth/authorize and the owner gave it, and the gateway keeps only those the grant still
+        holds on each request: proposed amendment, 2026-12-07). The gateway checks
         ent before scope: a missing entitlement is 403 entitlement_required, an entitlement without the scope is
         403 insufficient_scope. How credentials are issued, refreshed and revoked is out of scope for this API.'
     firstPartySession:

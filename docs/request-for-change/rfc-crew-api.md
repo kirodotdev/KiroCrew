@@ -71,7 +71,9 @@ A delegated credential has two issuers, and both put the same claims in the toke
 2. **Local authorization**, for a client on the same machine: it runs authorization code + PKCE
    against the local gateway with a loopback redirect, and the gateway signs the token with a
    local key. This is an official phase 1 path, not a development shortcut. A grant from local
-   authorization starts with only the scopes that need no entitlement.
+   authorization holds an entitlement only when the app asked for it with the `entitlements`
+   parameter of `GET /oauth/authorize` and the owner gave it in the decision on that request
+   (proposed amendment, 2026-12-07).
 
 ### 2. Three tiers
 
@@ -304,8 +306,20 @@ entitlement is 403 `entitlement_required`, and an entitlement without the scope 
 | `bots.create` | Request the scope `bots:create`, and ship a capability bundle that creates a Bot with private memory |
 | `quota.elevated` | Use the elevated quota tier |
 
-In phase 1 the only entitlements are local-development ones, which an owner sets for apps they
-registered on their own Kiro Crew. Review by Kiro starts in phase 2.
+**Local entitlements (proposed amendment, 2026-12-07).** Waiting for a maintainer's sign-off; it
+replaces the sentence "In phase 1 the only entitlements are local-development ones, which an owner
+sets for apps they registered on their own Kiro Crew."
+
+In phase 1 the only entitlements are local ones. An app on the user's machine asks for them,
+space separated, in the `entitlements` parameter of `GET /oauth/authorize`; a scope that needs one
+may be asked only together with it. The owner gives all, some or none of them in the
+`entitlements` field of the decision on that request, and gives none when the field is left out;
+one the app did not ask for is 422 `entitlement_not_requested`. A scope that needs an entitlement
+is given only with it. The owner can take one back with `PATCH /v1/crew/owner/grants/{id}`, and
+the app's next call that needs it is 403 `entitlement_required`; adding one there is 422
+`entitlement_not_held`. The access token carries the entitlements as `ent`, and the gateway keeps
+only those the grant still holds on each request. Local authorization gives `memory.global` and
+`quota.elevated` to no app yet. Review by Kiro starts in phase 2.
 
 #### 3.3 The Responses subset
 
@@ -407,6 +421,7 @@ concurrency or wake limit was hit).
 | 413 | `invalid_request_error` | `payload_too_large` | Input too large |
 | 422 | `invalid_request_error` | `idempotency_key_reused` | The same `Idempotency-Key` with a different body |
 | 422 | `capability_error` | `capability_unavailable` | The agent or this Kiro Crew cannot do it |
+| 422 | `invalid_request_error` | `entitlement_not_requested`, `entitlement_not_held` | Owner tier only, proposed amendment, 2026-12-07: a decision gives an entitlement the app did not ask for, or an update adds one the grant does not hold |
 | 429 | `rate_limit_error` | `rate_limited` | Too many requests; with `Retry-After` |
 | 429 | `rate_limit_error` | `concurrency_limit` | A concurrency limit was hit; `limit` says which: `turns` (running and queued turns are full) or `event_streams` (too many event streams). With `Retry-After` |
 | 429 | `rate_limit_error` | `quota_exhausted` | The grant's credit quota is used up; `Retry-After` runs until the quota resets |
