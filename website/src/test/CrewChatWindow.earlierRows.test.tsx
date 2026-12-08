@@ -160,6 +160,21 @@ describe('CrewChatWindow loads earlier messages of a long peer session', () => {
     expect(screen.getByTestId('load-earlier-messages')).toHaveTextContent(i18nT('pages.chat.earlierMessagesBar.load_earlier_messages'))
   })
 
+  it('reopens a widened session at its cached window, and the next press reads wider still', async () => {
+    renderWindow()
+    fireEvent.click(await screen.findByTestId('load-earlier-messages', undefined, PEER_ROW_WAIT))
+    await screen.findByText(firstRowOfWindow(wider), undefined, PEER_ROW_WAIT)
+    act(() => { closeCrewWindow() })
+    mocks.crewPeerGet.mockClear()
+    act(() => { openCrewWindow({ instanceId: 'cd-1', key: 'k1' }) })
+    const bar = await screen.findByTestId('load-earlier-messages', undefined, PEER_ROW_WAIT)
+    expect(screen.getByText(firstRowOfWindow(wider))).toBeInTheDocument()
+    expect(detailReads()).toEqual(detailReads().map(() => `api/chat/slots/k1?limit=${wider}`))
+    fireEvent.click(bar)
+    expect(await screen.findByText(firstRowOfWindow(EMBED_PAGE_LIMIT_MAX), undefined, PEER_ROW_WAIT)).toBeInTheDocument()
+    expect(detailReads()).toContain(`api/chat/slots/k1?limit=${EMBED_PAGE_LIMIT_MAX}`)
+  })
+
   it('offers no bar when the peer holds nothing older', async () => {
     olderRows = false
     renderWindow()

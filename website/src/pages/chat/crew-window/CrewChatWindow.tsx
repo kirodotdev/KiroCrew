@@ -161,11 +161,14 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   })
   // The newest `limit` rows. "Load earlier messages" widens it a page at a
   // time, as the app chat embed does, remembered against the session it was
-  // made for so another session opens at one page. The read takes the limit
-  // from a ref, so every refresh (feed frame, settle) keeps the wider window.
+  // made for. A session without one starts at the window its cached rows
+  // already hold (a reopened window, a switch back), so a press never asks
+  // for fewer rows than are on screen. The read takes the limit from a ref,
+  // so every refresh (feed frame, settle) keeps the wider window.
   const session = instanceId + '\u0000' + key
   const [widened, setWidened] = useState<{ session: string; limit: number } | null>(null)
-  const limit = widened?.session === session ? widened.limit : EMBED_PAGE_LIMIT
+  const cachedLimit = queryClient.getQueryData<{ readLimit?: number }>(detailKeyQ)?.readLimit ?? EMBED_PAGE_LIMIT
+  const limit = widened?.session === session ? widened.limit : cachedLimit
   const limitRef = useRef(limit)
   limitRef.current = limit
   const detailQ = useQuery({
