@@ -357,7 +357,8 @@ export type ReadProgress = {
  *  server placing new vectors, as while a store is still embedding), which the
  *  read waits out; otherwise another build. */
 export class LayoutMoved extends Error {
-  constructor(readonly placement = false) { super() }
+  /** `catching`: the read's overview reported the server's catch-up running. */
+  constructor(readonly placement = false, readonly catching = false) { super() }
 }
 /** How long a read waits out a layout that keeps being placed anew before it fails. */
 export const PLACEMENT_WAIT_MS = 60_000
@@ -370,7 +371,11 @@ export class CatchUpFailed extends Error {}
 export const catchingUp = (o: GraphOverview | null | undefined): o is GraphOverview & { catchup: GraphCatchUp } =>
   !!o && o.status === 'ready' && !!o.catchup && !o.catchup.failed
 
-type ReadOpts = { reconcile?: boolean; onProgress?: (p: ReadProgress) => void; signal?: AbortSignal; now?: () => number; wait?: (ms: number) => Promise<void> }
+type ReadOpts = {
+  reconcile?: boolean; onProgress?: (p: ReadProgress) => void; signal?: AbortSignal; now?: () => number; wait?: (ms: number) => Promise<void>
+  /** A read started again: it asks the server for no pass of its own (`poll`). */
+  quiet?: boolean
+}
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
@@ -405,23 +410,33 @@ async function poll(ask: () => Promise<GraphOverview>, opts: ReadOpts, wait: (ms
 export type PictureRead = { picture: Picture; overview: GraphOverview; details: GraphNodeRow[]; gaveUp: boolean }
 
 /** Read the store's whole picture: the overview (asked again while the server
- *  builds), then every dot, in tiles read four at a time, every page at the
- *  overview's own layout. Also gives the overview it was read under (for the
- *  names) and, for a store of one page, its rows with their titles. A rebuild
- *  adopted during the read starts it again, at most twice. A page of the same
- *  build placed anew starts it again after BUILD_POLL_MS, for up to
- *  PLACEMENT_WAIT_MS: a store still being embedded is placed anew as it goes,
- *  and its picture is read once the placement holds for one whole read. */
+ *  builds), then every dot, in tiles read four at a time, every page of the
+ *  overview's own layout, placement included. Also gives the overview it was read
+ *  under (for the names) and, for a store of one page, its rows with their titles.
+ *  A rebuild adopted during the read starts it again, at most twice. A page of the
+ *  same build placed anew starts it again, asking the server for no pass of its own
+ *  and no reconcile: while the server reports its catch-up running, the read stops
+ *  reading pages and polls the overview until the catch-up ends (no budget spent,
+ *  no error: the drawn picture stays meanwhile); with none running, after
+ *  BUILD_POLL_MS, for up to PLACEMENT_WAIT_MS, and only then it fails
+ *  (drafts: part3-catchup-read.md). */
 export async function readPicture(store: string, opts: ReadOpts = {}): Promise<PictureRead> {
   const wait = opts.wait ?? sleep, now = opts.now ?? Date.now
   let rebuilds = 0, placedSince: number | null = null
+  let attempt = opts
   for (;;) {
     try {
-      return await readOnce(store, opts)
+      return await readOnce(store, attempt)
     } catch (err) {
       if (!(err instanceof LayoutMoved)) throw err
+      attempt = { ...opts, reconcile: false, quiet: true }
       if (!err.placement) {
         if (++rebuilds > 2) throw err
+        continue
+      }
+      if (err.catching) {
+        placedSince = null
+        await waitOutCatchUp(store, opts, wait)
         continue
       }
       placedSince ??= now()
@@ -432,12 +447,30 @@ export async function readPicture(store: string, opts: ReadOpts = {}): Promise<P
   }
 }
 
+/** The server's catch-up, waited out by polls that ask for no pass (`poll`): its
+ *  stage shows meanwhile. Ends when an overview reports none running (ended or
+ *  failed), or is not ready. shortcut: no time cap, since the page itself asks for
+ *  no pass while it waits and a pass is finite; cap it if a pass is ever seen to run
+ *  without end. */
+async function waitOutCatchUp(store: string, opts: ReadOpts, wait: (ms: number) => Promise<void>): Promise<void> {
+  for (;;) {
+    await wait(BUILD_POLL_MS)
+    if (opts.signal?.aborted) throw new DOMException('aborted', 'AbortError')
+    const o = await poll(() => api.memoryGraphOverview(store, { poll: true }), opts, wait)
+    if (!catchingUp(o)) return
+    const { done, total } = o.catchup
+    opts.onProgress?.({ build: typeof done === 'number' && typeof total === 'number' && total > 0 ? Math.min(done / total, 1) : null, built: true, pages: 0, total: 0, catchup: o.catchup })
+  }
+}
+
 async function readOnce(store: string, opts: ReadOpts): Promise<PictureRead> {
   const wait = opts.wait ?? sleep
   const progress: ReadProgress = { build: null, built: false, pages: 0, total: 0 }
   const tell = () => opts.onProgress?.({ ...progress })
   // A person's Refresh asks the server to reconcile first, whatever its stamps say.
-  let o: GraphOverview = opts.reconcile ? await api.memoryGraphOverview(store, { reconcile: true }) : await api.memoryGraphOverview(store)
+  let o: GraphOverview = opts.reconcile ? await api.memoryGraphOverview(store, { reconcile: true })
+    : opts.quiet ? await api.memoryGraphOverview(store, { poll: true }) : await api.memoryGraphOverview(store)
+  const quiet = opts.quiet ? { poll: true } : {}
   while (o.status === 'building') {
     progress.built = true
     // The build's own share (memory_graph_progress.share), when its status file is usable.
@@ -498,13 +531,13 @@ async function readOnce(store: string, opts: ReadOpts): Promise<PictureRead> {
       // A read given up (the page reset it) asks for nothing more.
       if (opts.signal?.aborted) throw new DOMException('aborted', 'AbortError')
       const page: { status: string; nodes: GraphDotRow[]; cursor: string | null; layout?: string } = whole
-        ? await api.memoryGraphNodes(store, tile.box, { cursor })
-        : await api.memoryGraphDots(store, tile.box, { cursor, signal: opts.signal })
+        ? await api.memoryGraphNodes(store, tile.box, { cursor, ...quiet })
+        : await api.memoryGraphDots(store, tile.box, { cursor, signal: opts.signal, ...quiet })
       if (whole) details.push(...(page.nodes as GraphNodeRow[]))
       if (page.status !== 'ready' || layoutBuild(page.layout) !== build) throw new LayoutMoved()
       // Pages of two placements can each miss a memory the newer one moved
       // between their tiles: every page is of the overview's own placement.
-      if (page.layout !== o.layout) throw new LayoutMoved(true)
+      if (page.layout !== o.layout) throw new LayoutMoved(true, catchingUp(o))
       for (const r of page.nodes) rows.set(r.id, r)
       cursor = page.cursor
       // The count is of memories read, never past the overview's total.

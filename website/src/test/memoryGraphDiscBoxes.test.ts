@@ -151,11 +151,15 @@ describe('a picture of discs that grew', () => {
   it('a read that spans a placement draws every dot inside its disc, and no two rims touch', async () => {
     // The overview names the radii before a row placed on a grown slot of disc 0 (6
     // from its centre, past its radius 4) arrives with the tiles.
-    vi.mocked(api.memoryGraphOverview).mockResolvedValue({ status: 'ready', layout: 'B1.0', revision: 'R1', bounds: [-10, -5, 10, 5], totals: { fact: 3 },
-      clusters: [{ id: 0, x: -5, y: 0, r: 4, count: 1, label: null }, { id: 1, x: 5, y: 0, r: 4, count: 1, label: null }] } as never)
+    // The first overview names the placement before; the tiles come back at the next one, so
+    // the read starts again (a read is of one placement) and takes the next one whole.
+    const first = { status: 'ready', layout: 'B1.0', revision: 'R1', bounds: [-10, -5, 10, 5], totals: { fact: 3 },
+      clusters: [{ id: 0, x: -5, y: 0, r: 4, count: 1, label: null }, { id: 1, x: 5, y: 0, r: 4, count: 1, label: null }] }
+    vi.mocked(api.memoryGraphOverview).mockResolvedValueOnce(first as never).mockResolvedValue({ ...first, layout: 'B1.1' } as never)
     const dot = (i: number, x: number, cluster: number) => ({ id: gid(i), kind: 'fact', x, y: 0, cluster, weight: 1, label: '', ref: '', record: { kind: 'fact', id: '' } })
     vi.mocked(api.memoryGraphNodes).mockResolvedValue({ status: 'ready', layout: 'B1.1', cursor: null, nodes: [dot(1, -5, 0), dot(2, 1, 0), dot(3, 5, 1)] } as never)
-    const { picture: read } = await readPicture('s', 'u')
+    const { picture: read } = await readPicture('s', { wait: () => Promise.resolve() })
+    expect(read.layout).toBe('B1.1')
     const rows = pictureRows(read), o = pictureOverview(read, null), radii = reach(read)
     // Packed and asked for as wide as its farthest dot; named and inked at the server's radius.
     expect([...radii]).toEqual([6, 4])

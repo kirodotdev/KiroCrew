@@ -26,7 +26,7 @@ import {
 } from './graphPicture'
 import { graphBuildSteps } from './graphBuildSteps'
 import type { GraphLoadSteps } from './GraphLoading'
-import { layoutBuild } from './nodeCache'
+import { layoutBuild, sameBuild } from './nodeCache'
 import { dropPicture, loadPicture, savePicture } from './pictureStore'
 
 /** What is drawn for a store. Never changed in place: `commit` sets a new one.
@@ -128,8 +128,21 @@ const swapCount = (key: string) => swaps.get(key) ?? 0
 const jobs = new Map<string, Job>()
 /** The server's catch-up of a key's layout, while the last overview seen reports
  *  one running: shown beside the age, and asked again every `CATCH_UP_POLL_MS`.
- *  It never changes the picture: new places show at the next Refresh or open. */
+ *  While it runs the picture stays as drawn; when it ends at a new placement of
+ *  the same build, one unseen read moves the picture to it (`noteCatchUp`). */
 const catchups = new Map<string, GraphCatchUp>()
+/** Stores whose catch-up ended while a read ran: read once more when it ends. */
+const finalDue = new Set<string>()
+/** The clock each store's hook reads by, for a read the hook did not start. */
+const clocks = new Map<string, () => number>()
+function followFinal(key: string): void {
+  if (jobs.has(key)) { finalDue.add(key); return }
+  start(key, clocks.get(key) ?? Date.now, false)
+}
+/** A read ended, either way: one the catch-up's end waited for runs now. */
+function afterRead(key: string): void {
+  if (finalDue.delete(key)) followFinal(key)
+}
 const CATCH_UP_POLL_MS = 1000
 /** A catch-up nobody waits on that failed is the system's own work: the picture
  *  stays as drawn, with its age, and no notice shows. The page asks the overview
@@ -154,7 +167,12 @@ function retryCatchUp(key: string): void {
  *  again quietly, `retryCatchUp`). */
 function noteCatchUp(key: string, o: Parameters<typeof catchingUp>[0]): void {
   if (catchingUp(o)) { catchups.set(key, { ...o.catchup }); return }
-  catchups.delete(key)
+  const ended = catchups.delete(key)
+  // A catch-up the page saw running has ended: the drawn picture moves to the final
+  // placement of its build by itself, with an unseen read (a newer build stays a
+  // Refresh that is due). One read per store: if one runs, it is read after it ends.
+  const e = pictures.get(key)
+  if (ended && o?.status === 'ready' && e && o.layout !== e.picture.layout && sameBuild(o.layout, e.picture.layout)) followFinal(key)
   if (o?.status === 'ready' && o.catchup?.failed && pictures.has(key)) { retryCatchUp(key); return }
   const r = catchUpRetries.get(key)
   if (r?.timer) clearTimeout(r.timer)
@@ -221,7 +239,7 @@ const notify = () => { for (const l of listeners) l() }
 
 /** Tests: forget every picture this page holds. */
 export function __resetGraphPicturesForTests(): void {
-  stopJobs(); checking.clear(); pictures.clear(); generations.clear(); goneIds.clear(); unchecked.clear(); afterDrop.clear(); failures.clear(); namesFailures.clear(); looked.clear(); stale.clear(); due.clear(); naming.clear(); lastOverview.clear(); forgets.clear(); swaps.clear(); drops.clear(); catchups.clear(); for (const r of catchUpRetries.values()) if (r.timer) clearTimeout(r.timer); catchUpRetries.clear()
+  stopJobs(); checking.clear(); pictures.clear(); generations.clear(); goneIds.clear(); unchecked.clear(); afterDrop.clear(); failures.clear(); namesFailures.clear(); looked.clear(); stale.clear(); due.clear(); naming.clear(); lastOverview.clear(); forgets.clear(); swaps.clear(); drops.clear(); catchups.clear(); finalDue.clear(); clocks.clear(); for (const r of catchUpRetries.values()) if (r.timer) clearTimeout(r.timer); catchUpRetries.clear()
 }
 registerModuleStateReset(__resetGraphPicturesForTests)
 
@@ -300,12 +318,14 @@ function start(store: string, now: () => number, asked: boolean, reconcile = fal
     noteCatchUp(key, overview)
     void savePicture(took.picture as Picture)
     notify()
+    afterRead(key)
   }, (error: unknown) => {
     if (jobs.get(key) !== job) return
     jobs.delete(key)
-    if (refused(error)) { dropRefused(store, error); return }
+    if (refused(error)) { finalDue.delete(key); dropRefused(store, error); return }
     failures.set(key, error)
     notify()
+    afterRead(key)
   })
 }
 
@@ -524,6 +544,7 @@ export function useGraphPicture(store: string, opts: { now?: () => number; shown
   const now = opts.now ?? Date.now
   const tabShown = opts.shown ?? true
   const key = store
+  clocks.set(key, now)
   const [, bump] = useReducer((n: number) => n + 1, 0)
   useEffect(() => { listeners.add(bump); return () => { listeners.delete(bump) } }, [])
 

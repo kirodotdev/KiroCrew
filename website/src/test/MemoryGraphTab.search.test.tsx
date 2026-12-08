@@ -610,11 +610,12 @@ describe('the touch select switch', () => {
     renderTab()
     await drawn()
     const buttons = ['Select an area', 'Fit to view', 'Zoom in', 'Zoom out'].map(name => screen.getByRole('button', { name }))
-    // One 2x2 group, in this order, and the group is the whole stack: nothing around it takes a touch.
+    // One column, in this order, and the group is the whole stack: nothing around it takes a touch.
     const group = buttons[0].parentElement!
     expect(Array.from(group.children)).toEqual(buttons)
     const classes = group.className.split(' ')
-    for (const c of ['grid', 'grid-cols-2', 'gap-0', 'p-0', 'absolute']) expect(classes).toContain(c)
+    for (const c of ['flex-col', 'gap-0', 'p-0', 'absolute']) expect(classes).toContain(c)
+    expect(classes.some(c => c.startsWith('grid'))).toBe(false)
     // 44 px a side, touching each other: a tap between two buttons lands on one.
     for (const button of buttons) expect(button.className).toContain('h-11 w-11')
   })
@@ -963,11 +964,13 @@ describe('the canvas on a short screen', () => {
     expect(CONTROLS_BOX({ width: 400, height: 240 }, true).height).toBeLessThanOrEqual(240)
   })
 
-  it('keeps labels off the touch controls corner: a 2x2 of 44 px buttons and their border, 12 px in', () => {
+  it('keeps labels off the touch controls corner: one column of four 44 px buttons and their border, 12 px in', () => {
     const box = CONTROLS_BOX({ width: 400, height: 240 }, true)
-    const side = 12 + 2 * 44 + 2
-    expect(box.x).toBeLessThanOrEqual(400 - side)
-    expect(box.y).toBeLessThanOrEqual(240 - side)
+    const across = 12 + 44 + 2, down = 12 + 4 * 44 + 2
+    expect(box.x).toBeLessThanOrEqual(400 - across)
+    expect(box.y).toBeLessThanOrEqual(240 - down)
+    // No wider than the 2x2 block's box was: the column covers no more dots across.
+    expect(box.width).toBeLessThan(12 + 2 * 44 + 2)
     expect(box.x + box.width).toBeGreaterThanOrEqual(400)
     expect(box.y + box.height).toBeGreaterThanOrEqual(240)
   })

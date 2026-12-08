@@ -515,6 +515,13 @@ async def test_a_store_written_all_the_time_keeps_its_names_and_refresh_ends(
         body = json.loads(await _send(env, api.api_memory_graph_overview, poll="1"))
         # The names are the layout file's, whatever the writes.
         assert any(c["label"] and c["id"] >= 0 for c in body["clusters"]), "names shown"
+        # A picture read started again after a placement moved asks for no pass either.
+        written()
+        await _send(env, api.api_memory_graph_nodes, bbox=EVERYWHERE, fields="dots", poll="1")
+        written()
+        await _send(env, api.api_memory_graph_nodes, bbox=EVERYWHERE, poll="1")
+    # Any pass one of them asked for has run by now.
+    await settle(tier._db_path)
     assert len(passes) == opened
     # That memory is forgotten while the page polls: its text is in no reply,
     # and its topic goes unnamed until the pass removes it.

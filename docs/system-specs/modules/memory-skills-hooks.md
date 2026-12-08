@@ -2320,8 +2320,9 @@ something leaves it off. A box over empty canvas leaves it on, so the finger can
 Pressing it again or Escape also turns it off. While it is
 on the button is filled and the canvas border takes the accent colour, both with
 no transition on a touch screen, so the switch reads off in the frame the finger
-lifts; it adds no text. On a touch screen the four buttons are one 2x2 group of 44 px targets (the
-switch and fit on top, zoom in and zoom out below) that touch each other, so a
+lifts; it adds no text. On a touch screen the four buttons are one column of 44 px targets
+(switch, fit, zoom in, zoom out, top to bottom; `CONTROLS_BOX` keeps a 70 x 202 px
+corner clear of labels for it) that touch each other, so a
 tap between two buttons lands on one, and nothing outside the group's border
 takes a touch; the glyphs keep their mouse size. With a mouse there is no switch,
 and fit sits above a vertical zoom group at the usual size.
@@ -2777,9 +2778,15 @@ page with its titles. Every page is of the overview's own layout, placement
 included: pages of two placements of one build can each miss a memory the newer
 placement moved between their tiles. A page of another build starts the read
 again (at most twice); a page of the same build placed anew (the server placing
-new vectors, as while a store is still being embedded) starts it again after
-1 s, for up to a minute (`PLACEMENT_WAIT_MS`), and only then is the read a
-failure. Meanwhile the read shows its own stage, `Reading memories` with the
+new vectors, as while a store is still being embedded) starts it again. While
+the read's overview reports the server's catch-up running, the read reads no
+pages: it polls the overview each second until no catch-up runs, then starts
+again, with no time bound and no error, the drawn picture staying meanwhile.
+With none running it starts again after 1 s, for up to a minute
+(`PLACEMENT_WAIT_MS`), and only then is the read a failure. A read started
+again asks for no pass of its own (`poll=1` on the overview and on the nodes
+route, which then serves the file as it is) and does not reconcile: only a
+Refresh's first attempt does. Meanwhile the read shows its own stage, `Reading memories` with the
 memories read of the overview's total, from 0 again on each new read (the bar
 never goes back). A box's titles (`readDetails`) are read again from the first
 page, at most twice, when its pages are of two layouts. The picture is kept in the browser's IndexedDB
@@ -2903,8 +2910,12 @@ memories`, `done of total`, tabular figures), and below the phone breakpoint
 the stage and count as its name and title; it is
 polled each second (`CATCH_UP_POLL_MS`, `poll=1`; a failed poll is asked again).
 Refresh sits at the title row's end, so neither that switch nor a growing count
-moves it. When it ends the age comes back and nothing on the page moves: its places show at the next
-Refresh or open. The names an answer carries are taken as they are (an empty set
+moves it. When it ends the age comes back. If the poll that saw it end names a
+new placement of the drawn picture's own build, one unseen read moves the
+picture to it by itself, keeping the view and the selection as any same-build
+swap does; if a read is running then, that read ends first (landed or failed)
+and the unseen read follows it. Another build is not swapped in: Refresh is
+marked due. The names an answer carries are taken as they are (an empty set
 is "no topic named"). Refresh polls (asking for no pass) until
 `pass_done` reaches its `pass_asked`, whatever other readers or writes do, for at
 most `REFRESH_WAIT_MS` (60 s), after which it logs one console line and reads the

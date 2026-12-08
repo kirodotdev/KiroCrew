@@ -327,7 +327,12 @@ async def api_memory_graph_nodes(request: web.Request) -> web.Response:
     except (FacetError, ValueError) as exc:
         return _bad(str(exc))
     cursor = request.query.get("cursor") or None
-    graph, _tier, status, refusal = await _ready_graph(request)
+    # ``poll=1``: a picture read started again after a placement moved, which
+    # asks for no pass of its own, so the page's own reads never keep a
+    # catch-up going on a store written all the time.
+    graph, _tier, status, refusal = await _ready_graph(
+        request, ask=request.query.get("poll") != "1"
+    )
     if refusal is not None:
         return refusal
     if status != STATUS_READY:

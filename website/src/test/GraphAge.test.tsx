@@ -32,10 +32,10 @@ describe('GraphAge: the server\'s catch-up takes the age\'s place in the title r
     expect(screen.getAllByRole('progressbar')).toHaveLength(1)
   })
 
-  it('brings the age back when the catch-up ends, Refresh the same element at the row\'s end throughout', () => {
+  it('brings the age back when the catch-up ends, Refresh the same element, whole, throughout', () => {
     const { rerender } = render(age({ steps: catchUp('99,998 of 99,999'), bar: 0.99 }))
     const refresh = screen.getByTestId('memory-graph-refresh')
-    expect(refresh.className).toContain('ml-auto')
+    expect(refresh.className.split(' ')).toContain('shrink-0')
     rerender(age({ steps: null }))
     expect(screen.getByTestId('memory-graph-refresh')).toBe(refresh)
     expect(screen.queryByTestId('memory-graph-catch-up')).toBeNull()
@@ -43,24 +43,30 @@ describe('GraphAge: the server\'s catch-up takes the age\'s place in the title r
     expect(screen.queryByRole('progressbar')).toBeNull()
   })
 
-  it('keeps the bar under the row for a read a person asked for, catch-up stage and all', () => {
+  it('shows a read a person asked for in the slot with its 2 px bar, catch-up stage and all, and no stage list', () => {
     render(age({ refreshing: true, steps: catchUp('512 of 99,999'), bar: 0.2 }))
     expect(screen.queryByTestId('memory-graph-catch-up')).toBeNull()
-    expect(screen.getByText(/^Updated/)).toBeTruthy()
-    expect(screen.getByTestId('memory-graph-build')).toBeTruthy()
+    expect(screen.getByTestId('memory-graph-age-stage').textContent).toBe('Laying out 99,999 memories')
+    expect(screen.getByTestId('memory-graph-age-count').textContent).toBe('512 of 99,999')
+    expect(screen.queryByTestId('memory-graph-build')).toBeNull()
+    const bar = screen.getByRole('progressbar')
+    expect(bar.closest('.absolute')!.className.split(' ')).toEqual(expect.arrayContaining(['bottom-0', '[&_[role=progressbar]]:h-0.5']))
   })
 
-  it('takes its own row under the title on a phone in every state, so the controls under it never move', () => {
-    const ROW = 'max-md:basis-full'
+  it('keeps one row of one height in every state: no line is added under it', () => {
     const { rerender } = render(age({ savedAt: SAVED_AT }))
     const group = screen.getByTestId('memory-graph-age')
-    expect(group.className.split(' ')).toContain(ROW)
-    // An older picture ("Updated 1 min. ago") and a catch-up in the age's place keep the same row.
+    const classes = () => group.className.split(' ')
+    expect(classes()).toEqual(expect.arrayContaining(['min-w-0', 'max-w-full']))
+    expect(classes()).not.toContain('flex-col')
+    // An older picture, a catch-up in the age's place and a read keep the same element.
     rerender(age({ savedAt: SAVED_AT - 90_000 }))
     expect(screen.getByTestId('memory-graph-age')).toBe(group)
-    expect(group.className.split(' ')).toContain(ROW)
     rerender(age({ steps: catchUp('512 of 99,999'), bar: 0.01 }))
     expect(screen.getByTestId('memory-graph-age')).toBe(group)
-    expect(group.className.split(' ')).toContain(ROW)
+    rerender(age({ refreshing: true, steps: catchUp('512 of 99,999'), bar: 0.01 }))
+    expect(screen.getByTestId('memory-graph-age')).toBe(group)
+    expect(group.children).toHaveLength(3)
+    expect(classes()).not.toContain('flex-col')
   })
 })

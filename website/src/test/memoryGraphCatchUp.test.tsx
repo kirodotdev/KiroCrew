@@ -1,8 +1,9 @@
 /**
  * The memory graph while the server catches its layout up, and while the first
  * open reads the memories: each wait shows a real stage with real counts in the
- * strings the build already uses, and nothing on an open page moves when a
- * catch-up ends; Refresh waits for it and swaps once.
+ * strings the build already uses. A catch-up that ends with its layout where it
+ * was moves nothing; one that ends at a new placement of the same build moves
+ * the page to it by itself, once; Refresh waits for it and swaps once.
  *
  * No IndexedDB here: the browser's store answers nothing, so the first read runs.
  */
@@ -96,6 +97,8 @@ describe('the graph while it waits', () => {
     await waitFor(() => expect(result.current.picture?.ids).toEqual([A, B]))
     expect(result.current.due).toBe(false)
     await waitFor(() => expect(result.current.due).toBe(true), SLOW)
+    // Another build is never swapped in by itself: it stays a Refresh that is due.
+    expect(api.memoryGraphNodes).toHaveBeenCalledTimes(1)
   })
 
   it.each([undefined, 'changed', 'B1.7'])('a reply naming %s does not make Refresh due', async layout => {
@@ -378,6 +381,86 @@ describe('the graph while it waits', () => {
     expect(result.current.picture).toBeNull()
     expect(result.current.error).toBe(refusal)
   }, 8000)
+
+  describe('a read that meets a catch-up placing the layout anew (drafts: part3-catchup-read.md)', () => {
+    const catching = (layout: string) => ({ ...OVERVIEW, layout, catchup: { done: 1, total: 4 } })
+    const at = (layout: string, nodes: unknown[]) => ({ ...page(nodes), layout })
+
+    it('a Refresh started again by a page of another placement reconciles once: the read after it asks for no pass', async () => {
+      // Refresh's own pass is covered at once; its first page is already of B1.1.
+      vi.mocked(api.memoryGraphOverview)
+        .mockResolvedValueOnce(OVERVIEW as never)
+        .mockResolvedValue({ ...OVERVIEW, layout: 'B1.1' } as never)
+      vi.mocked(api.memoryGraphNodes).mockResolvedValue(at('B1.1', [NODE(A, 0), NODE(B, 0.5)]) as never)
+      const read = await readPicture('s', { reconcile: true, wait: async () => {} })
+      expect(read.picture.layout).toBe('B1.1')
+      expect(vi.mocked(api.memoryGraphOverview).mock.calls.map(c => c[1])).toEqual([{ reconcile: true }, { poll: true }])
+      expect(vi.mocked(api.memoryGraphNodes).mock.calls.map(c => c[2]?.poll)).toEqual([undefined, true])
+    })
+
+    it('a read nobody asked for: no error and no budget spent however long the catch-up runs; it polls with no pass of its own, then gives one placement', async () => {
+      // The server moves to B1.1 under the first read's pages, and catches up for 100 s.
+      let cur = 'B1.0', polls = 0
+      vi.mocked(api.memoryGraphOverview).mockImplementation((async (_s: string, o?: { poll?: boolean }) => {
+        if (!o?.poll) { const seen = cur; cur = 'B1.1'; return catching(seen) }
+        if (++polls < 100) return catching(cur)
+        cur = 'B1.9'
+        return { ...OVERVIEW, layout: cur }
+      }) as never)
+      vi.mocked(api.memoryGraphNodes).mockImplementation((async () => at(cur, [NODE(A, 0), NODE(B, 0.5)])) as never)
+      let clock = 0
+      const read = await readPicture('s', { now: () => clock, wait: async ms => { clock += ms } })
+      expect(clock).toBeGreaterThan(60_000)
+      expect(read.picture.layout).toBe('B1.9')
+      const asks = vi.mocked(api.memoryGraphOverview).mock.calls
+      // Every ask after the first is a poll.
+      expect(asks[0][1]).toBeUndefined()
+      expect(asks.slice(1).every(c => c[1]?.poll === true)).toBe(true)
+      // While the catch-up ran, no page was read: one page before it, one after.
+      const pages = vi.mocked(api.memoryGraphNodes).mock.calls
+      expect(pages).toHaveLength(2)
+      expect(pages[0][2]?.poll).toBeUndefined()
+      expect(pages[1][2]?.poll).toBe(true)
+    })
+
+    it('a catch-up the page saw end with a new placement of the same build: the page reads it unseen and moves to it', async () => {
+      vi.mocked(api.memoryGraphOverview)
+        .mockResolvedValueOnce(catching('B1.0') as never)
+        .mockResolvedValue({ ...OVERVIEW, layout: 'B1.1' } as never)
+      vi.mocked(api.memoryGraphNodes)
+        .mockResolvedValueOnce(at('B1.0', [NODE(A, 0), NODE(B, 0.5)]) as never)
+        .mockResolvedValue(at('B1.1', [NODE(A, 0.25), NODE(B, 0.75)]) as never)
+      const { result } = renderHook(() => useGraphPicture('s'), { wrapper: wrapper() })
+      await waitFor(() => expect(result.current.picture?.layout).toBe('B1.0'))
+      await waitFor(() => expect(result.current.picture?.layout).toBe('B1.1'), SLOW)
+      expect(Array.from(result.current.picture!.xs)).toEqual([0.25, 0.75])
+      expect(result.current.refreshing).toBe(false)
+      expect(result.current.error).toBeNull()
+      expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2)
+    })
+
+    it.each(['lands', 'fails'])('a catch-up that ends while a Refresh runs: the page reads the final placement after that read %s', async how => {
+      let ended = false, polled = false
+      vi.mocked(api.memoryGraphOverview).mockImplementation((async (_s: string, o?: { poll?: boolean }) => {
+        if (o?.poll) { polled = true; ended = true }
+        return ended ? { ...OVERVIEW, layout: 'B1.1' } : catching('B1.0')
+      }) as never)
+      vi.mocked(api.memoryGraphNodes).mockResolvedValueOnce(at('B1.0', [NODE(A, 0), NODE(B, 0.5)]) as never)
+      const { result } = renderHook(() => useGraphPicture('s'), { wrapper: wrapper() })
+      await waitFor(() => expect(result.current.picture?.layout).toBe('B1.0'))
+      let answer!: (v: unknown) => void, fail!: (e: unknown) => void
+      vi.mocked(api.memoryGraphNodes).mockReturnValueOnce(new Promise((r, j) => { answer = r; fail = j }) as never)
+      act(() => result.current.refresh())
+      await waitFor(() => expect(api.memoryGraphNodes).toHaveBeenCalledTimes(2))
+      // The catch-up ends under the Refresh: its poll answers the final placement.
+      await waitFor(() => expect(polled).toBe(true), SLOW)
+      vi.mocked(api.memoryGraphNodes).mockResolvedValue(at('B1.1', [NODE(A, 0.25), NODE(B, 0.75)]) as never)
+      await act(async () => { if (how === 'lands') answer(at('B1.0', [NODE(A, 0), NODE(B, 0.5)])); else fail(new Error('network')) })
+      await waitFor(() => expect(result.current.picture?.layout).toBe('B1.1'), SLOW)
+      expect(Array.from(result.current.picture!.xs)).toEqual([0.25, 0.75])
+      expect(api.memoryGraphNodes).toHaveBeenCalledTimes(3)
+    })
+  })
 
   it('an answer that names no topic is no topic named', () => {
     const p = { layout: 'B1.0' } as never
