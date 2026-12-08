@@ -602,11 +602,10 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
     def test_the_conductor_sizes_the_wave_and_backfills_a_finished_line(
         self, tmp_path, monkeypatch
     ):
-        """The owner's ruling (2026-12-08): no default toward fewer workers. The
-        conductor counts the independent lines left against ``resource_status``, the
-        ledger's cap is the only hard bound, and a line that lands is replaced at once.
-        Red on the old rule: it said "Do not split by default" and "Unsure: do not
-        split", and lanes drained from 5 to 2 on an idle host.
+        """The prompt has no default toward fewer workers. The conductor counts the
+        independent lines left against ``resource_status``, the ledger's cap is the
+        only hard bound, and a line that lands is replaced at once. A prompt that says
+        "Do not split by default" or "Unsure: do not split" fails here.
         """
         prompt = " ".join(self._install(tmp_path, monkeypatch)["prompt"].split())
         assert "Do not split by default" not in prompt
