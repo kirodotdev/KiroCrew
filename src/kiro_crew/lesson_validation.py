@@ -9,6 +9,12 @@ from collections.abc import Callable, Sequence
 
 from kiro_crew import context_omissions, injection_receipts
 from kiro_crew.cjk_script import is_cjk_char, script_runs
+from kiro_crew.lesson_tiers import (  # noqa: F401 - re-exported for existing importers
+    LESSON_APPLIES_ALWAYS,
+    LESSON_APPLIES_ON_TOPIC,
+    LESSON_APPLIES_UNSTATED,
+    LESSON_APPLIES_VALUES,
+)
 from kiro_crew.model_registry import MODEL_ID_LITERAL_PATTERN
 from kiro_crew.sentence_marks import SPACED_SENTENCE_ENDS, SPACELESS_SENTENCE_ENDS
 
@@ -129,20 +135,6 @@ def oversized_lesson_value_reason(value: object) -> str | None:
         return oversized_lesson_reason(value.get("rule"), value.get("negative"))
     return oversized_lesson_reason(value)
 
-
-#: A lesson whose author stated it is a standing rule: it applies to the session
-#: regardless of what the user's current message is about.
-LESSON_APPLIES_ALWAYS = "always"
-#: A lesson whose author stated it is a past finding: worth having when the task
-#: touches it, not something to carry into every unrelated conversation.
-LESSON_APPLIES_ON_TOPIC = "on_topic"
-#: A row whose author never stated which of the two it is. Every lesson written
-#: before this field existed is in this class, and so is a row whose stored value
-#: is not one of the two literals above. Readers give it the DIRECTIVE tier's
-#: treatment, because demoting a real standing rule is the costlier mistake.
-LESSON_APPLIES_UNSTATED = "unstated"
-
-LESSON_APPLIES_VALUES = (LESSON_APPLIES_ALWAYS, LESSON_APPLIES_ON_TOPIC)
 
 #: The one instruction every model-facing write surface gives for choosing the
 #: tier: the ``learn_add`` schema description and the consolidation extraction
