@@ -640,7 +640,10 @@ async def _run_turn(
             # transports on its boot path, so this edge only exists at call
             # time. Same reason as the ``surface_dispatcher_session`` import
             # below.
-            from kiro_crew.dashboard.channel_slots import project_channel_turn_live
+            from kiro_crew.dashboard.channel_slots import (
+                project_channel_row_live,
+                project_channel_turn_live,
+            )
 
             # Decided HERE, on the loop, because a resumed dashboard session's
             # restriction lives on its live slot (or, with the tab closed, in
@@ -671,11 +674,13 @@ async def _run_turn(
                             session_key,
                             exc_info=True,
                         )
+                # A whitespace-only reply is no reply, as Discord's ledger reads it.
+                reply_text = accumulated if accumulated.strip() else ""
                 # BOTH sinks and BOTH halves: a persist-side scrub is too late.
                 safe_text, safe_reply = await asyncio.to_thread(
                     lambda: (
                         _redact_at_write_boundary("user", row_text),
-                        _redact_at_write_boundary("assistant", accumulated),
+                        _redact_at_write_boundary("assistant", reply_text),
                     )
                 )
                 mirror_mids = project_channel_turn_live(
@@ -685,6 +690,23 @@ async def _run_turn(
                     safe_reply,
                     broadcast_user=True,
                 )
+                # A turn that closed with no reply text records the driver's
+                # empty-turn verdict behind the user's row, the sentence the
+                # renderer posted in the chat, as Discord's ledger does. A
+                # stream that never closed sends the renderer no DONE, so the
+                # chat shows its error placeholder instead and no notice row is
+                # written for it.
+                _notice = getattr(driver, "empty_turn_notice", "") or ""
+                notice_row: tuple[str, str, str, str | None] | None = None
+                if _notice and not reply_text and getattr(driver, "completion_observed", False):
+                    notice_mid = (
+                        project_channel_row_live(
+                            self.dashboard_state, session_key, "notice", _notice, "msg msg-info"
+                        )
+                        if mirror_mids is not None
+                        else None
+                    )
+                    notice_row = ("notice", _notice, "msg msg-info", notice_mid)
                 await asyncio.to_thread(
                     self._persist_turn,
                     session_key,
@@ -694,6 +716,7 @@ async def _run_turn(
                     agent=agent,
                     mirror_mids=mirror_mids,
                     auto_title_pending=_will_auto_title,
+                    extra_row=notice_row,
                 )
         except Exception:
             logger.warning("Telegram: persist_turn failed session=%s", session_key, exc_info=True)
@@ -950,8 +973,14 @@ def _persist_turn(
     agent: str | None = None,
     mirror_mids: tuple[str, str] | None = None,
     auto_title_pending: bool = False,
+    extra_row: tuple[str, str, str, str | None] | None = None,
 ) -> None:
     """Persist one atomic turn, deduplicating rows already projected live.
+
+    ``extra_row`` is the turn's outcome row when it produced no reply text,
+    ``(role, text, cls, mid)``: the driver's empty-turn notice, written after
+    the user's row under the id the live window minted (``None`` for a plain
+    append), so the transcript never ends on an unanswered message.
 
     ``auto_title_pending`` says a generated name is on its way for this
     conversation, so the deterministic fallback below is skipped: auto-title's
@@ -1010,6 +1039,16 @@ def _persist_turn(
                     reply_text,
                     agent=agent,
                     mid=mint_row_mid(),
+                )
+        if extra_row is not None:
+            role, row_text, cls, extra_mid = extra_row
+            if extra_mid:
+                self.conv_log.append_if_absent(
+                    session_key, role, row_text, agent=agent, cls=cls, mid=extra_mid
+                )
+            else:
+                self.conv_log.append(
+                    session_key, role, row_text, agent=agent, cls=cls, mid=mint_row_mid()
                 )
         if is_new and not auto_title_pending and not auto_title.is_titled(session_key):
             title = (user_text or "").strip().replace("\n", " ")[:40] or "Telegram"
