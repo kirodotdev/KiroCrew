@@ -7415,7 +7415,11 @@ in this order of authority: task rows (`taskq.TaskStore`), slot state
 `_wait_state`, the recovery retry counters, children running for the slot), and
 ACP handle liveness (`awaiting_permission`, the in-flight tool and its dispatch
 age, `parked_for_secs`, the `_ingress_seq` / text-chunk / transcript progress
-markers). Each slot is exactly one of `running`, `queued`, `waiting_children`,
+markers, and the latest of the in-flight call's dispatch, its last attributable
+frame (`ToolCallState.last_activity_ts`) and the session's last
+`/api/session-keepalive` touch (`_keepalive_ts`), the activity the in-band
+watchdog itself reads, so a call that streams output or pings is progressing).
+Each slot is exactly one of `running`, `queued`, `waiting_children`,
 `waiting_permission`, `waiting_dependency`, `waiting_input`, `recovering`,
 `stalled`, with evidence and age. Only `stalled` is a defect: a slot whose
 progress markers have not moved for `STALL_AFTER_SECS` (600s) with no wait

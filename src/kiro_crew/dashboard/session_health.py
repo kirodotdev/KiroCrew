@@ -13,9 +13,9 @@ the runtime already keeps, in this order of authority:
    permission future is open, a question is pending, a ``wait`` tool is
    parked, a recovery retry is in flight, children are running for it.
 3. **ACP handle liveness** (``AcpSessionHandle``): ``awaiting_permission``,
-   the in-flight tool call and its dispatch time, the consumer park, and the
-   notification ingress counter -- the progress evidence the in-band watchdog
-   itself reads.
+   the in-flight tool call, its dispatch time and last attributable frame, the
+   last keepalive touch, the consumer park, and the notification ingress
+   counter -- the progress evidence the in-band watchdog itself reads.
 
 Each running slot is classified as exactly one of ``running``, ``queued``,
 ``waiting_children``, ``waiting_permission``, ``waiting_dependency``,
@@ -410,6 +410,13 @@ def snapshot_slot(
     ingress = None
     text_chunks = None
     dispatch_ts = None
+    # The instants the watchdog itself reads as this turn's own activity: the
+    # in-flight call's last attributable frame (``ToolCallState.last_activity_ts``,
+    # restarted by every frame naming the call and by a tool heartbeat) and the
+    # session's last ``/api/session-keepalive`` touch a blocking Kiro Crew tool
+    # sent (``_keepalive_ts``), read whether or not a call is in flight. A call
+    # that streams output or pings is progressing.
+    activity_stamps: list[Any] = []
     if handle is not None:
         snap.handle_present = True
         active = _getattr_soft(handle, "is_turn_active", False)
@@ -425,6 +432,8 @@ def snapshot_slot(
             dispatch_ts = _getattr_soft(inflight, "dispatch_ts", None)
             if isinstance(dispatch_ts, (int, float)):
                 snap.inflight_dispatch_age_secs = max(0.0, mono_now - float(dispatch_ts))
+            activity_stamps.append(_getattr_soft(inflight, "last_activity_ts", None))
+        activity_stamps.append(_getattr_soft(handle, "_keepalive_ts", None))
         parked = _getattr_soft(handle, "parked_for_secs", None)
         try:
             snap.parked_for_secs = float(parked()) if callable(parked) else 0.0
@@ -446,9 +455,15 @@ def snapshot_slot(
         snap.last_message_ts,
         ingress if isinstance(ingress, int) else None,
         text_chunks if isinstance(text_chunks, int) else None,
-        dispatch_ts if isinstance(dispatch_ts, (int, float)) else None,
+        _latest_activity(dispatch_ts, *activity_stamps),
     )
     return snap
+
+
+def _latest_activity(*stamps: Any) -> float | None:
+    """The latest numeric monotonic stamp of *stamps* (None when none is numeric)."""
+    nums = [float(s) for s in stamps if isinstance(s, (int, float)) and not isinstance(s, bool)]
+    return max(nums) if nums else None
 
 
 @dataclass
