@@ -62,8 +62,9 @@ item, for its own worker, when **all three** hold:
    `owner/name`), `edition_check`, `file`, `git_commit` (a local branch
    carries a commit past `base`) or `human_approval`. There is
    deliberately no "run this command" kind; never invent a condition. Read
-   `<this skill's dir>/references/work-items.md` before you write an
-   acceptance, and `references/acceptance-kinds.md` before a kind new to this goal.
+   `references/work-items.md` before you write an acceptance,
+   `references/acceptance-kinds.md` before a kind new to this goal, and
+   `references/session-environments.md` when your files are remote.
 3. **Long-running** — judged per line, after the count: long enough that the
    user would plausibly want to open it and steer it while it runs. A shorter
    line rides in its closest line's seed; two long lines never merge.
@@ -94,8 +95,6 @@ item.**
 
 A work item's input is the outside world and its output is one assertable
 change to the outside world.
-
-Worked example: `references/work-items.md`.
 
 ### Worker debate
 
