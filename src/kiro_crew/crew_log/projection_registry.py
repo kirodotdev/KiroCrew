@@ -704,11 +704,12 @@ _FOLDS: Final[dict[str, _Fold]] = {
         _workstreams_render,
         bind_slot=_workstreams_bind_slot,
         affects=WORKSTREAMS_TYPES,
-        # Four past the base: ``charged`` joined the state, then each item's
+        # Five past the base: ``charged`` joined the state, then each item's
         # ``reason`` and ``answered``, then ``asked``, then ``answered`` came to mean
-        # answered since the newer of the report and the ``ask``; an older savepoint
-        # lacks them or reads the old meaning, so it rebuilds.
-        state_version=_FOLD_STATE_VERSION_BASE + 4,
+        # answered since the newer of the report and the ``ask``, then a report
+        # ``mirror`` stopped minting a board; an older savepoint lacks them, reads the
+        # old meaning or holds that board, so it rebuilds.
+        state_version=_FOLD_STATE_VERSION_BASE + 5,
         copy_state=_workstreams_copy,
         count_rows=_workstreams_rows,
     ),

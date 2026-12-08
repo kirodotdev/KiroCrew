@@ -671,6 +671,11 @@ def _workstreams_step(state: dict[str, Any], entry: Entry) -> None:
         state["cursor"] = _as_str(entry.data.get("slot"))[:TEXT_LIMIT]
         return
     if entry.type == WORK_ENTRY_TYPE:
+        if entry.data.get("mirror") is True:
+            # A report this session filed as a WORKER on its parent's board, copied into
+            # its own log (``work/recorded.mirror``). The parent's log holds the board's
+            # copy, so the report belongs to that board's fold, not to a board here.
+            return
         _workstreams_advanced(state, entry)
         _workstreams_work(state, entry)
         return
