@@ -94,6 +94,17 @@ DENIED = [
     'pkill -F "$KIROCREW_SCRATCH/pid"',
     'kill $(cat "$KIROCREW_SCRATCH/pid")',
     'pgrep -f "$KIROCREW_SCRATCH/x" | xargs -I{} kill {}',
+    # An option that prints the process's arguments next to its pid: the words reach kill.
+    'kill $(pgrep -af "$KIROCREW_SCRATCH/worker.py")',
+    'kill $(pgrep -fa "$KIROCREW_SCRATCH/worker.py")',
+    'kill $(pgrep -a -f "$KIROCREW_SCRATCH/worker.py")',
+    'kill $(pgrep -lf "$KIROCREW_SCRATCH/worker.py")',
+    'kill $(pgrep -fl "$KIROCREW_SCRATCH/worker.py")',
+    'kill $(pgrep -l -f "$KIROCREW_SCRATCH/worker.py")',
+    'pgrep -a -f "$KIROCREW_SCRATCH/worker.py" | xargs kill',
+    'pgrep -af "$KIROCREW_SCRATCH/worker.py" | xargs kill',
+    'pgrep --list-full -f "$KIROCREW_SCRATCH/worker.py" | xargs kill',
+    'P=$(pgrep --list-name -f "$KIROCREW_SCRATCH/worker.py"); kill $P',
     # A binding of a variable the shell itself reads changes how the kill runs.
     "for IFS in /; do killall -r $KIROCREW_SCRATCH/x; done",
     "for IFS in /; do killall --regexp $KIROCREW_SCRATCH/x; done",

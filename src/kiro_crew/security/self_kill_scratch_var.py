@@ -61,7 +61,9 @@ _SIGNAL = r"-(?:\d+|(?:SIG)?(?:HUP|INT|QUIT|KILL|TERM|USR1|USR2|STOP|CONT))"
 _OPTIONS = {
     "kill": re.compile(_SIGNAL + r"|-s"),
     "pkill": re.compile(_SIGNAL + r"|-[fxnoe]+|--(?:full|exact|newest|oldest|echo|signal)"),
-    "pgrep": re.compile(r"-[fxnoal]+|--(?:full|exact|newest|oldest|list-name|list-full)"),
+    # No ``-a``/``-l`` (or long forms): they print the process's arguments next to its
+    # pid, and the printed words would then reach ``kill`` as arguments.
+    "pgrep": re.compile(r"-[fxno]+|--(?:full|exact|newest|oldest)"),
     "killall": re.compile(_SIGNAL + r"|-[reqwI]+|-s|--(?:regexp|exact|quiet|wait)"),
     "xargs": re.compile(r"-r|--no-run-if-empty"),
 }
