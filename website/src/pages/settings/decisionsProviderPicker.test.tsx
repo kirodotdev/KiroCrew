@@ -6,7 +6,8 @@
 // the gateway while it downloads, installs and runs a local model.
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { act, render, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react'
-import { defaultScheduler, notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { defaultScheduler, notifyManager, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import type { ReactNode } from 'react'
 import { namedCeiling } from '../../test/namedCeiling'
 
 import { api } from '../../api/client'
@@ -146,6 +147,7 @@ const HOSTED_KEY_FIELD_DRAWS = namedCeiling('HOSTED_KEY_FIELD_DRAWS', 5000)
 async function mountPreparing(
   provider: DecisionsProviderData,
   later: () => Promise<DecisionsLocalRuntimeData>,
+  observer: ReactNode = null,
 ) {
   const first = deferred<DecisionsLocalRuntimeData>()
   const providerRead = vi.spyOn(api, 'getDecisionsProvider').mockResolvedValue(provider)
@@ -157,6 +159,7 @@ async function mountPreparing(
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <QueryClientProvider client={client}>
+      {observer}
       <DecisionsProviderPicker frozen={false} />
     </QueryClientProvider>,
   )
@@ -166,7 +169,7 @@ async function mountPreparing(
   // React Query hands results to React on a setTimeout(0); on the fake clock one
   // queued mid-step lands a millisecond past the step, so run them as microtasks.
   notifyManager.setScheduler(queueMicrotask)
-  return { providerRead, status, first }
+  return { client, providerRead, status, first }
 }
 
 /** Run `action` and let everything it settles render. */
@@ -418,6 +421,38 @@ describe('DecisionsProviderPicker', () => {
     // Running is settled, so the poll stops however long the card stays open.
     await stepPoll(3)
     expect(status).toHaveBeenCalledTimes(2)
+  })
+
+  it('re-reads consent once when a local preset becomes ready, including after a restart', async () => {
+    const consent = vi.fn().mockResolvedValue({ enabled: true })
+    const ConsentReader = () => {
+      useQuery({ queryKey: ['decisionsConsent'], queryFn: consent, staleTime: Infinity })
+      return null
+    }
+    const answers: DecisionsLocalRuntimeData[] = [
+      { runtime: { ...IDLE, preset: 'laya', state: 'running', port: 8104 }, installed: ['laya'] },
+      { runtime: { ...IDLE, preset: 'laya', state: 'starting', port: 8104 }, installed: ['laya'] },
+      { runtime: { ...IDLE, preset: 'laya', state: 'running', port: 8104 }, installed: ['laya'] },
+    ]
+    const { client, status, first } = await mountPreparing(
+      providerOf('laya', { preset: 'laya', state: 'starting', port: 8104 }),
+      () => Promise.resolve(answers.shift()!),
+      <ConsentReader />,
+    )
+    expect(consent).toHaveBeenCalledTimes(1)
+    await settle(() => first.resolve({ runtime: { ...IDLE, preset: 'laya', state: 'starting', port: 8104 }, installed: [] }))
+    await stepPoll()
+    expect(consent).toHaveBeenCalledTimes(2)
+    await stepPoll(3)
+    expect(consent).toHaveBeenCalledTimes(2)
+
+    await act(async () => {
+      await client.refetchQueries({ queryKey: [...DECISIONS_PROVIDER_QUERY_KEY, 'runtime'] })
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(status).toHaveBeenCalledTimes(3)
+    await stepPoll()
+    expect(consent).toHaveBeenCalledTimes(3)
   })
 
   it('keeps the provider read when the status route answers something malformed', async () => {

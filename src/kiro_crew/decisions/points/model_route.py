@@ -72,6 +72,7 @@ from kiro_crew.decisions import log as _log
 from kiro_crew.decisions.points import build_history, clip_message, history_budget, prior_turns
 from kiro_crew.decisions.pool import off_loop
 from kiro_crew.decisions.types import Answer, Choice, Question
+from kiro_crew.start_priority import StartPriority
 
 logger = logging.getLogger(__name__)
 
@@ -677,6 +678,9 @@ async def routed_model(
     track: bool = True,
     rate_of: Callable[[str], float | None] | None = None,
     scopes: Sequence[str] = (),
+    backend: str | None = None,
+    work_dir: str | None = None,
+    start_priority: StartPriority = StartPriority.BACKGROUND,
 ) -> dict[str, Any] | None:
     """The model this turn should run on, or ``None`` to leave it alone.
 
@@ -706,6 +710,13 @@ async def routed_model(
     *scopes* are keystone scopes this request needs beyond the point's own,
     checked by the gate against the keystone read that authorizes the send
     (``gate.REQUEST_SCOPES``); a chat turn passes none.
+
+    *backend* is the asking session's backend (``llm_helpers.known_backend``), which
+    the gate's small-model lane runs on or refuses. *work_dir* is the asking
+    session's working folder; a provider-setting harness project layer there
+    refuses before a judge session is acquired. *start_priority* carries whether
+    a person waits on that lane's shared-runtime session start. The outcome carries
+    ``lane``, the lane the gate resolved, read off its receipt.
 
     Never raises except :class:`asyncio.CancelledError`, which ``decide``
     propagates: cancellation is the turn going away, not a decision failure.
@@ -740,6 +751,7 @@ async def routed_model(
             "history_chars": trace.get("history_chars", 0),
             "truncated": trace.get("truncated", 0),
         }
+        receipt: dict[str, Any] = {}
         answers = await core.decide(
             POINT,
             state,
@@ -749,6 +761,10 @@ async def routed_model(
             extra=extra,
             scopes=scopes,
             unclipped=text,
+            receipt=receipt,
+            backend=backend,
+            work_dir=work_dir,
+            start_priority=start_priority,
         )
     except asyncio.CancelledError:
         raise
@@ -758,6 +774,7 @@ async def routed_model(
         logger.debug("model.route: keeping the session's own model", exc_info=True)
         return None
     latency_ms = int((time.monotonic() - started) * 1000)
+    lane = str(receipt.get("lane") or "")
     answered = tier = read_tier(answers)
     if not tier:
         return None
@@ -782,6 +799,7 @@ async def routed_model(
             tier=tier,
             latency_ms=latency_ms,
             error=ERROR_UNKNOWN_MODEL,
+            lane=lane,
         )
         return None
     routed: dict[str, Any] = {
@@ -793,6 +811,7 @@ async def routed_model(
         "latency_ms": latency_ms,
         "history_chars": trace.get("history_chars", 0),
         "truncated": trace.get("truncated", 0),
+        "lane": lane,
     }
     if chosen and tier in derived_tiers:
         routed["source"] = SOURCE_DERIVED
@@ -811,6 +830,10 @@ def build_outcome(routed: Mapping[str, Any]) -> dict[str, Any]:
     ``latency_ms`` is deliberately NOT here: it is a core row field
     (:func:`~kiro_crew.decisions.log.build_row`), so the row carries it at top
     level and an ``extra`` naming it would be dropped.
+
+    ``lane`` names the lane that answered, ``jev`` or ``llm``, as the gate's receipt
+    reported it. Only rows written before the field existed lack it, and those were
+    on the endpoint lane.
     """
     row = {
         "turn_id": routed.get("turn_id"),
@@ -831,6 +854,8 @@ def build_outcome(routed: Mapping[str, Any]) -> dict[str, Any]:
     # Present only when derivation was on and had no price to derive from.
     if routed.get("derive"):
         row["derive"] = str(routed.get("derive"))
+    if routed.get("lane"):
+        row["lane"] = str(routed.get("lane"))
     # Present only on an APPLY: an unpinned tier switches nothing, so a row saying
     # "not applied" there would name a failure where the shipped state is no pin.
     if "applied" in routed:
@@ -895,6 +920,7 @@ def record_error(
     latency_ms: int,
     error: str,
     p: float | None = None,
+    lane: str = "",
 ) -> None:
     """One row for a tier that arrived and could not be applied. Never raises.
 
@@ -905,11 +931,14 @@ def record_error(
 
     *p* is the refused answer's own probability, recorded when the category is
     about the ANSWER rather than about a model id: a reader tells the two window
-    rules apart by whether that number clears the floor.
+    rules apart by whether that number clears the floor. *lane* is the lane that
+    answered, written when known, as :func:`build_outcome` gives it.
     """
     extra: dict[str, Any] = {"turn_id": turn_id, "tier": tier}
     if p is not None:
         extra["p"] = p
+    if lane:
+        extra["lane"] = lane
     try:
         _log.append(
             _log.build_row(
@@ -1003,6 +1032,8 @@ async def routed_spawn_model(
     run_id: str = "",
     config: Any | None = None,
     rate_of: Callable[[str], float | None] | None = None,
+    backend: str | None = None,
+    work_dir: str | None = None,
 ) -> tuple[str, str]:
     """``(model, tier)`` for an UNPINNED sub-agent start, or ``("", "")`` to leave it.
 
@@ -1027,6 +1058,8 @@ async def routed_spawn_model(
         config=config,
         track=False,
         rate_of=rate_of,
+        backend=backend,
+        work_dir=work_dir,
         # The task is a TOOL-CALL ARGUMENT (the agent wrote it into ``spawn_run``),
         # not text the owner typed, so it may leave the machine only under the
         # keystone's ``tool_args`` scope, checked by the gate against the very
@@ -1052,6 +1085,7 @@ async def routed_spawn_model(
             latency_ms=int(routed.get("latency_ms") or 0),
             error=ERROR_WINDOW_REFUSED,
             p=routed.get("p"),
+            lane=str(routed.get("lane") or ""),
         )
         return "", tier
     outcome = dict(routed)

@@ -448,6 +448,21 @@ export function DecisionsProviderPicker({
     refetchInterval: q =>
       q.state.status === 'error' || RUNTIME_BUSY.has(q.state.data?.runtime?.state ?? '') ? RUNTIME_POLL_MS : false,
   })
+  // A local preset that reaches running can turn the consent read's point rows
+  // active, so ask again once for each busy-to-running transition.
+  const polledRuntimeState = runtimeQ.data?.runtime?.state ?? ''
+  const polledRuntimeKey =
+    polledRuntimeState === 'running' ? `${runtimeQ.data?.runtime?.preset ?? ''}:${polledRuntimeState}` : null
+  const consentAskedRunning = useRef(polledRuntimeKey)
+  useEffect(() => {
+    if (RUNTIME_BUSY.has(polledRuntimeState)) {
+      consentAskedRunning.current = null
+      return
+    }
+    if (polledRuntimeKey === null || polledRuntimeKey === consentAskedRunning.current) return
+    consentAskedRunning.current = polledRuntimeKey
+    void qc.invalidateQueries({ queryKey: ['decisionsConsent'] })
+  }, [polledRuntimeKey, polledRuntimeState, qc])
   // Total memory only: a server holds its weights resident, so what the machine
   // HAS decides whether a model fits, not what happens to be free this minute.
   // `null`, not `undefined`, for "no figure": react-query refuses an undefined result.

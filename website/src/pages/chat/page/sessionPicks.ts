@@ -12,7 +12,7 @@ import { api } from '../../../api/client'
 import { decidePermissionRow } from '../../../lib/decidePermissionRow'
 import { useFilteredDropdown } from '../../../hooks/useFilteredDropdown'
 import { useModelPickerHiddenModelsQuery, useModelPickerConfigured, shouldSeparateModelEffort, filterInteractiveModels, effortToCarry, switchGroupedModel } from '../../../hooks/useInteractiveModels'
-import { jevRouteOffered, withJevRoute, JEV_ROUTE_MODEL } from '../../../lib/jevRoute'
+import { JEV_ROUTE_DESCRIPTION_KEY, jevRouteJudge, jevRouteOffered, withJevRoute, JEV_ROUTE_MODEL } from '../../../lib/jevRoute'
 import { agentSwitchErrorNotice, agentSwitchFailureNotice, modelSwitchDeferredMessage } from '../../../utils/agentSwitchFeedback'
 import { focusComposer } from '../composerFocus'
 import { i18nT } from '../../../i18n/t'
@@ -65,9 +65,9 @@ export function useModelPickerModels({
   const codexPairModels = shouldSeparateModelEffort(
     selectionCapabilitiesQ.data?.model_effort_pair_ids, effectiveModels,
   )
-  // Whether the picker may offer `Auto (decision model)` (see `lib/jevRoute.ts`): the fleet's
-  // answer AND the owner's keystone consent, both required. Two reads the page
-  // already makes for other reasons, so the row costs no new request.
+  // Whether the picker may offer `Auto (decision model)` (see `lib/jevRoute.ts`):
+  // the fleet answer and a lane the active slot's backend can run. These are reads
+  // the page already makes for other reasons, so the row costs no new request.
   const jevDashCfgQ = useQuery<{ decisions_enabled?: boolean }>({
     queryKey: ['dashboardConfig'],
     queryFn: fetchDashboardConfig,
@@ -82,8 +82,14 @@ export function useModelPickerModels({
   })
   // The slot answer is the third gate: without one the entry has nowhere to land.
   // It returns as soon as a slot exists.
-  const jevRouteOn = jevRouteOffered(jevDashCfgQ.data, jevConsentQ.data, !!activeSlot)
-  const jevRouteLabel = i18nT('pages.chatPage.model_auto_jev_description')
+  const jevRouteOn = jevRouteOffered(
+    jevDashCfgQ.data,
+    jevConsentQ.data,
+    !!activeSlot,
+    selectionCapabilitiesQ.data?.backend,
+  )
+  const modelJevRouteJudge = jevRouteJudge(jevConsentQ.data)
+  const jevRouteLabel = i18nT(JEV_ROUTE_DESCRIPTION_KEY[modelJevRouteJudge])
   const modelPickerModels = useMemo(
     () => {
       const pickerSlot = slots.find(slot => slot.key === activeSlot)
@@ -94,9 +100,10 @@ export function useModelPickerModels({
         ], codexPairModels),
         jevRouteOn,
         jevRouteLabel,
+        modelJevRouteJudge,
       )
     },
-    [effectiveModels, hiddenModelIds, slots, activeSlot, jevRouteOn, jevRouteLabel, codexPairModels],
+    [effectiveModels, hiddenModelIds, slots, activeSlot, jevRouteOn, jevRouteLabel, modelJevRouteJudge, codexPairModels],
   )
   const { open: modelDropdown, setOpen: setModelDropdown, filter: modelFilter, setFilter: setModelFilter, dropdownRef: modelDropdownRef, inputRef: modelInputRef, filtered: filteredModels } = useFilteredDropdown(modelPickerModels)
   // Whether the composer held focus when the picker was opened from its chip
@@ -108,7 +115,7 @@ export function useModelPickerModels({
   // would raise the keyboard (`focusComposer` already skips touch).
   const modelPickerReturnsFocusRef = useRef(false)
   return {
-    selectionCapabilitiesQ, selectionCapabilities, hiddenModelsQ, modelPickerConfigured, availableModels, codexPairModels, jevRouteOn, modelDropdown, setModelDropdown, modelFilter, setModelFilter,
+    selectionCapabilitiesQ, selectionCapabilities, hiddenModelsQ, modelPickerConfigured, availableModels, codexPairModels, jevRouteOn, modelJevRouteJudge, modelDropdown, setModelDropdown, modelFilter, setModelFilter,
     modelDropdownRef, modelInputRef, filteredModels, modelPickerReturnsFocusRef,
   }
 }

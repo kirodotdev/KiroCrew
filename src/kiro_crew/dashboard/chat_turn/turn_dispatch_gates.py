@@ -580,6 +580,7 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
             _jev_route_text,
             session_key,
             prompt=full_message,
+            start_priority=turn._turn_priority,
             retried=bool(regenerate_hint),
         )
 

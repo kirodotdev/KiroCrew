@@ -390,7 +390,11 @@ class TestSageMakerGet:
 
 
 def _ceiling(monkeypatch, *allowed_hosts):
-    """A ceiling whose ``endpoints`` list names *allowed_hosts* (globs); None asks which hosts."""
+    """A ceiling whose ``endpoints`` list names *allowed_hosts*; returns endpoint probes.
+
+    The card's point rows ask with a point and ``audit=False`` only to draw a row's
+    status, so they are not recorded as endpoint probes.
+    """
     from fnmatch import fnmatchcase
 
     from kiro_crew.decisions import capability
@@ -399,7 +403,8 @@ def _ceiling(monkeypatch, *allowed_hosts):
     asked: list[str] = []
 
     def targets(*_a, point=None, model=None, endpoint=None, audit=True):
-        if audit or point is None:  # Not the card's own read of each point's row.
+        if endpoint is not None and (audit or point is None):
+            # Not the card's own read of each point's row.
             asked.append(endpoint)
         hosts = url_policy_hosts(endpoint)
         return not all(any(fnmatchcase(h, g) for g in allowed_hosts) for h in hosts)

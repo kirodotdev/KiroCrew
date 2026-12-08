@@ -34,9 +34,11 @@ import logging
 import math
 import re
 import uuid
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, NamedTuple
 
 from kiro_crew.decisions.types import Answer, Answers, Choice, Noul, Question, Score, is_model_id
+from kiro_crew.platform.interfaces import DecisionRefused
+from kiro_crew.start_priority import StartPriority
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +47,7 @@ logger = logging.getLogger(__name__)
 #: :func:`render_prompt` states the whole instruction on each call.
 JUDGE_AGENT_NAME = "kirocrew-lite"
 
-#: What an empty ``decisions.nudge_wake.llm_model`` resolves to: INHERIT the
+#: What a point's empty ``llm_model`` resolves to: INHERIT the
 #: agent's background role model (``agent.role_models.background``). A real word
 #: rather than a placeholder, so the decision log records what the operator picked.
 JUDGE_MODEL_DEFAULT = "auto"
@@ -54,9 +56,35 @@ JUDGE_MODEL_DEFAULT = "auto"
 #: anything of this size is a runaway generation, not an answer.
 _MAX_RESPONSE_CHARS = 64 * 1024
 
-#: The feature a judge call is audited and billed under: the SEL source of any
-#: refused tool request, and ``bg:wake_judge`` in the usage store.
-_SEL_SOURCE = "wake_judge"
+
+class JudgeSource(NamedTuple):
+    """Which decision point a call answers for, as the call's own records name it."""
+
+    #: The feature the call is audited and billed under: the SEL source of any
+    #: refused tool request, and ``bg:<sel_source>`` in the usage store.
+    sel_source: str
+    #: The config key the call's model came from, named when that model is refused.
+    model_key: str
+    #: The asking session's backend (``""`` is kiro-cli), or ``None`` for a point
+    #: that does not need one. A named backend must be the backend of the session
+    #: the call acquires, checked on that session before anything is sent.
+    backend: str | None = None
+    #: The asking session's working folder. An owner-gated point passes it with the
+    #: backend so a harness project layer cannot move the judge to another provider.
+    work_dir: str | None = None
+    #: Revalidates an owner-gated point after session acquisition and before send.
+    confirm_authority: Callable[[], Awaitable[None]] | None = None
+    #: Refuses an abandoned owner-gated point at the prompt write.
+    prompt_gate: Callable[[], None] | None = None
+    #: The caller's evidence for who waits on the shared-runtime session start.
+    start_priority: StartPriority = StartPriority.BACKGROUND
+    #: False only for the wake judge: refusing it fires the full wake turn it exists
+    #: to suppress. Every other background judge is refused while memory is critical.
+    memory_gate: bool = True
+
+
+#: The wake judge's source, and the default for a caller that names none.
+WAKE_JUDGE_SOURCE = JudgeSource("wake_judge", "decisions.nudge_wake.llm_model", memory_gate=False)
 
 #: How long one call's turn may stream. The gate's LLM budget never exceeds this,
 #: so it ends only a call the gate already stopped waiting for.
@@ -92,13 +120,36 @@ class LlmRunnerMissing(RuntimeError):
     """No runner is registered, so this lane cannot make a model call."""
 
 
+#: :class:`LlmBackendMismatch` reasons: the asking backend differs from the
+#: background backend or from the acquired session's, or it is unreadable.
+REFUSED_BACKEND_MISMATCH = "backend-mismatch"
+REFUSED_BACKEND_UNKNOWN = "backend-unknown"
+#: The asking harness loads a project layer that can select another provider.
+REFUSED_PROJECT_PROVIDER = "project-provider"
+#: An owner-gated point lost its keystone or fleet authority before dispatch.
+REFUSED_AUTHORITY_WITHDRAWN = "authority-withdrawn"
+#: An owner-gated point's backend serves no shared background runtime, so the call
+#: would start and destroy a session in front of every turn.
+REFUSED_NO_SHARED_RUNTIME = "no-shared-runtime"
+#: A memory-gated background call is refused while host memory is critical.
+REFUSED_MEMORY_CRITICAL = "memory-critical"
+
+
+class LlmBackendMismatch(DecisionRefused):
+    """The acquired session is not on the asking session's backend, or either is unreadable.
+
+    A refusal, not a failure: nothing was sent, and the row reads ``refused:<reason>``.
+    """
+
+
 #: A prompt in, the model's raw text out. The one thing this module needs from the
 #: session layer, and the whole of it.
 Runner = Callable[[str], Awaitable[str]]
 
-#: A model id in, a runner for THAT model out. A factory rather than a bound
-#: runner, because ``decisions.nudge_wake.llm_model`` can change between decisions.
-RunnerFactory = Callable[[str], Runner]
+#: A model id and the asking point's :class:`JudgeSource` in, a runner for THAT
+#: model, billed under that source, out. A factory rather than a bound runner,
+#: because a point's ``llm_model`` can change between decisions.
+RunnerFactory = Callable[[str, JudgeSource], Runner]
 
 _runner: Runner | None = None
 _runner_factory: RunnerFactory | None = None
@@ -158,12 +209,45 @@ def _settle(call: "asyncio.Task[str]") -> None:
         call.exception()
 
 
+def _confirm_backend(backend: str | None) -> Callable[[Any], Awaitable[None]] | None:
+    """A check that the acquired session runs on *backend*, or ``None`` to check nothing.
+
+    Read on the session handed over rather than on the configuration, because the
+    session acquired is what the prompt is sent on.
+    """
+    if backend is None:
+        return None
+
+    async def _confirm(session: Any) -> None:
+        from kiro_crew.llm_helpers import known_backend
+
+        if known_backend(session) != backend:
+            raise LlmBackendMismatch(REFUSED_BACKEND_MISMATCH)
+
+    return _confirm
+
+
+def _confirm_session(source: JudgeSource) -> Callable[[Any], Awaitable[None]] | None:
+    """Check the acquired session's backend and any owner-gated authority."""
+    confirm_backend = _confirm_backend(source.backend)
+    if confirm_backend is None and source.confirm_authority is None:
+        return None
+
+    async def _confirm(session: Any) -> None:
+        if confirm_backend is not None:
+            await confirm_backend(session)
+        if source.confirm_authority is not None:
+            await source.confirm_authority()
+
+    return _confirm
+
+
 async def _call_on_own_session(
     sessions: Any,
     prompt: str,
     model: str,
     *,
-    surface: str = f"bg:{_SEL_SOURCE}",
+    surface: str = f"bg:{WAKE_JUDGE_SOURCE.sel_source}",
 ) -> str:
     """One call on a session of its own, for a backend with no shared runtime.
 
@@ -219,7 +303,7 @@ async def _call_on_own_session(
             logger.debug("decisions: judge session destroy failed", exc_info=True)
 
 
-def _has_shared_runtime(sessions: Any) -> bool:
+def has_shared_runtime(sessions: Any) -> bool:
     """Whether *sessions* serves background calls on a shared multiplexed runtime.
 
     The rule ``get_bg_session`` itself dispatches on. Unreadable reads as no, which
@@ -234,31 +318,78 @@ def _has_shared_runtime(sessions: Any) -> bool:
         return False
 
 
-def build_session_runner(sessions: Any, *, model: str = "") -> Runner:
+def _project_provider_layer(backend: str, work_dir: str | None) -> bool:
+    """Whether *backend* has a project layer that can move its model provider.
+
+    These are the harnesses whose project configuration can select a model or its
+    provider independently of the session model Kiro Crew knows. Codex refuses any
+    project layer because the chat runtime can use a different config home from the
+    gateway. The other harnesses use their own project discovery. An absent or invalid
+    folder fails closed for these harnesses. Blocking filesystem and config reads;
+    callers run it through :func:`asyncio.to_thread`.
+    """
+    from pathlib import Path
+
+    from kiro_crew.agent_sdk.backends import (
+        ACP_BACKEND_CODEX,
+        ACP_BACKEND_OPENCODE,
+        ACP_BACKEND_STRANDS,
+    )
+
+    affected = frozenset({ACP_BACKEND_CODEX, ACP_BACKEND_OPENCODE, ACP_BACKEND_STRANDS})
+    if backend not in affected:
+        return False
+    if not isinstance(work_dir, str) or not work_dir or not Path(work_dir).is_dir():
+        return True
+    try:
+        if backend == ACP_BACKEND_CODEX:
+            from kiro_crew.acp.harness import codex
+
+            project_files = codex._codex_project_config_files(work_dir)
+            return any(config_file.is_file() for config_file in project_files)
+        if backend == ACP_BACKEND_OPENCODE:
+            from kiro_crew.agent_sdk import project_config_gate
+
+            return project_config_gate.project_config_digest(work_dir, backend) is not None
+
+        from kiro_crew.acp.harness import strands
+
+        project, _pin = strands._strands_user_project()
+        return bool(project)
+    except Exception:
+        logger.debug("decisions: project provider layer unreadable", exc_info=True)
+        return True
+
+
+def build_session_runner(
+    sessions: Any, *, model: str = "", source: JudgeSource = WAKE_JUDGE_SOURCE
+) -> Runner:
     """A :data:`Runner` over the shared background runtime, where there is one.
 
     On a backend with a shared runtime (kiro-cli, KAS, codex), each call is one
     ``run_bg_oneliner`` on the warm ``kirocrew-lite`` runtime: text only, tool
     requests rejected and audited. A session of its own there would wait out the
     MCP drain's 6 s ceiling, which alone overruns the lane's 8 s floor. Other
-    backends use :func:`_call_on_own_session`.
+    backends use :func:`_call_on_own_session`, except for a *source* that names a
+    backend, which those refuse (``no-shared-runtime``).
 
     A shared-runtime call is awaited SHIELDED, so the gate's budget ends the wait,
     never the call: cancelling ``run_bg_oneliner`` while it acquires its session
     kills a shared respawn or leaks a sent ``session/new``. An abandoned call runs
     to its end under :data:`_RUN_CEILING_SECS` and its answer is dropped.
 
-    *model* comes from the agent-writable ``decisions.nudge_wake.llm_model``, so it
-    is validated: a non-model-id, or :data:`JUDGE_MODEL_DEFAULT`, means the agent's
-    own model applies.
+    *model* comes from the asking point's agent-writable ``llm_model``, so it is
+    validated: a non-model-id, or :data:`JUDGE_MODEL_DEFAULT`, means the agent's
+    own model applies. *source* names that point, and its ``backend`` is the one
+    the acquired session must run on.
     """
     resolved = model.strip() if isinstance(model, str) else ""
     if resolved and not is_model_id(resolved):
         # The CLASS of the problem, never the value: that field is agent-writable
         # and its content does not belong in a log line.
         logger.warning(
-            "decisions: decisions.nudge_wake.llm_model is not a model id; "
-            "the judge agent's own model is used instead"
+            "decisions: %s is not a model id; the judge agent's own model is used instead",
+            source.model_key,
         )
         resolved = ""
     if resolved == JUDGE_MODEL_DEFAULT:
@@ -270,9 +401,30 @@ def build_session_runner(sessions: Any, *, model: str = "") -> Runner:
         # The session layer stays off this package's import graph, for the reason
         # `gate._oracle` documents: the package is reached from hot paths, and a
         # machine that decides without ever running a judge should not pay for it.
-        from kiro_crew.llm_helpers import run_bg_oneliner
+        from kiro_crew.llm_helpers import (
+            BackgroundAdmissionRefused,
+            _background_spawn_backend,
+            run_bg_oneliner,
+        )
 
-        if not _has_shared_runtime(sessions):
+        if source.backend is not None:
+            # A project layer may choose another provider than the one Crew names.
+            # Refuse before acquiring the folderless judge session, which would
+            # otherwise send this chat's text to that background provider.
+            if await asyncio.to_thread(_project_provider_layer, source.backend, source.work_dir):
+                raise LlmBackendMismatch(REFUSED_PROJECT_PROVIDER)
+            # Refused before any session is acquired: a session on another backend
+            # than the background runtime's is a steady state, and acquiring one per
+            # routed turn only to refuse it costs the turn. The check that
+            # guarantees the backend is the one on the acquired session.
+            if _background_spawn_backend(sessions) != source.backend:
+                raise LlmBackendMismatch(REFUSED_BACKEND_MISMATCH)
+            # A session of its own would start and destroy an agent process in
+            # front of a turn the owner is waiting on, inside the same budget.
+            if not has_shared_runtime(sessions):
+                raise DecisionRefused(REFUSED_NO_SHARED_RUNTIME)
+
+        if not has_shared_runtime(sessions):
             return await _call_on_own_session(sessions, prompt, resolved)
         # The output bound counts each chunk as it arrives, so a runaway generation
         # is refused before it is held in full; the parser keeps its own check.
@@ -283,18 +435,22 @@ def build_session_runner(sessions: Any, *, model: str = "") -> Runner:
                 sessions,
                 prompt,
                 model=resolved or _background_role_model() or None,
-                sel_source=_SEL_SOURCE,
+                sel_source=source.sel_source,
                 timeout=_RUN_CEILING_SECS,
                 max_output_bytes=_MAX_RESPONSE_CHARS,
                 retry_rejected_model=False,
-                # A refused judge fails open and fires the full wake turn it would
-                # have suppressed, so the helpers' memory gate must not refuse it.
-                memory_gate=False,
+                memory_gate=source.memory_gate,
+                confirm_session=_confirm_session(source),
+                prompt_gate=source.prompt_gate,
+                start_priority=source.start_priority,
             )
         )
         _unawaited_calls.add(call)
         call.add_done_callback(_settle)
-        return await asyncio.shield(call)
+        try:
+            return await asyncio.shield(call)
+        except BackgroundAdmissionRefused:
+            raise DecisionRefused(REFUSED_MEMORY_CRITICAL) from None
 
     return _run
 
@@ -635,16 +791,23 @@ class LlmProvider:
     timeout, its one retry and the fallback.
     """
 
-    def __init__(self, runner: Runner | None = None, *, model: str = "") -> None:
+    def __init__(
+        self,
+        runner: Runner | None = None,
+        *,
+        model: str = "",
+        source: JudgeSource = WAKE_JUDGE_SOURCE,
+    ) -> None:
         #: Injected for tests and for a caller that already holds one; ``None``
         #: resolves the registered runner at ASK time rather than at construction,
         #: so the gate can build an oracle before the gateway has registered one.
         self._runner = runner
-        #: The model the gate resolved for THIS decision, from
-        #: ``decisions.nudge_wake.llm_model``. Carried rather than read here so the
-        #: id the gate scrubbed and logged is the id actually asked for, and empty
-        #: means inherit the agent's own.
+        #: The model the gate resolved for THIS decision, from the asking point's
+        #: ``llm_model``. Carried rather than read here so the id the gate scrubbed
+        #: and logged is the id actually asked for, and empty means inherit the
+        #: agent's own.
         self._model = model
+        self._source = source
 
     async def ask(self, state: dict | str, questions: list[Question]) -> Answers:
         """One model call carrying every question. Raises on any failure.
@@ -658,7 +821,7 @@ class LlmProvider:
         # configured model, and the only one present in production.
         runner = self._runner or _runner
         if runner is None and _runner_factory is not None:
-            runner = _runner_factory(self._model)
+            runner = _runner_factory(self._model, self._source)
         if runner is None:
             raise LlmRunnerMissing("no judge runner is registered")
         prompt = render_prompt(state, questions)

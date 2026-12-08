@@ -53,6 +53,7 @@ class TestDefaults:
             "history_budget_chars",
             "model_route",
             "model_route_derive",
+            "model_route_judge",
             "nudge_wake",
             "provider",
         }
@@ -85,6 +86,8 @@ class TestDefaults:
         assert nested == {
             "provider": {"endpoint", "api_key", "model", "timeout_ms"},
             "nudge_wake": {"provider", "llm_model", "quiet_streak_floor"},
+            # Which lane rates a chat turn; what a turn can be routed TO is the tier map.
+            "model_route_judge": {"provider"},
         }
 
     def test_the_provider_defaults_are_the_documented_ones(self):
@@ -155,6 +158,7 @@ class TestMigrationFromThePreviewSpelling:
             "history_budget_chars",
             "model_route",
             "model_route_derive",
+            "model_route_judge",
             "nudge_wake",
             "provider",
         }

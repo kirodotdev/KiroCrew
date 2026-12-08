@@ -185,7 +185,7 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "The running turn's own request and its newest assistant text and tool "
         "activity, sent to the third-party judge that decides whether a message "
         "typed into that turn interrupts it or waits for the next one. Unlike "
-        "`decisions/gate.py`, which scans the same request and refuses the whole "
+        "`decisions/scrub.py`, which scans the same request and refuses the whole "
         "call on a hit, this module EMITS its redacted bytes: the cleaned excerpt "
         "is what leaves the machine, because refusing on it would turn 'the reply "
         "quoted an env file' into 'the seam stopped deciding'. Both scanners run, "

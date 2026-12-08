@@ -878,7 +878,7 @@ def test_client_is_pinned_to_that_host_whatever_the_environment_says(monkeypatch
 def _capture_targets(monkeypatch) -> list:
     seen: list = []
 
-    def fake_targets_denied(_surface, *, point, model, endpoint):
+    def fake_targets_denied(_surface, *, point, model, endpoint, audit=True):
         seen.append(endpoint)
         return False
 

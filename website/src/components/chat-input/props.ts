@@ -10,6 +10,7 @@ import type { PromptHistoryItem } from '../composerPromptHistory'
 import type { ApprovalModeRemote } from '../ApprovalModePicker'
 import type { MemorySource } from '../../lib/agentMemorySource'
 import type { ComposerSpotDraftState } from './AppComposerSpots'
+import type { JevRouteJudge } from '../../lib/jevRoute'
 
 /* The composer's public prop contract. `components/ChatInput.tsx` takes it
    and re-exports `ComposerBusyMode`; the owners under this directory take the
@@ -234,12 +235,13 @@ export interface ChatInputProps {
    * as the Default Model. Yields to `modelIsJevRouted`. */
   modelIsAgentSet?: boolean
   /**
-   * True when THIS turn's model is Jev's to pick: the slot names no model
+   * True when THIS turn's model is selected by `model.route`: the slot names no model
    * (`auto`, or the empty string a freshly dispatched slot carries) and the Jev
    * preview is on, so `model.route` puts the turn in a tier and runs it on that
    * tier's model.
    *
-   * The chip then names the POLICY (`Auto (decision model)`) in place of `modelName`, rather
+   * The chip then names the routing lane's POLICY (`Auto (small model)` or
+   * `Auto (decision model)`) in place of `modelName`, rather
    * than an id with a marker beside it. A routed session's model changes from turn
    * to turn, so naming one makes a chip that reads like a pin and is stale by the
    * next reply; the model a given turn actually ran on is on that turn's routing
@@ -249,13 +251,15 @@ export interface ChatInputProps {
    *
    * Hosts compute it from the SAME `jevRouteOffered()` the picker's row is drawn
    * from (`lib/jevRoute.ts`) against the slot's raw `model`, which is what the
-   * routing gate reads. One condition, so the chip cannot say Auto for a turn that
-   * routed, nor Auto (decision model) for one that did not.
+   * routing gate reads. One condition, so the chip cannot hide routing for a
+   * routed turn or claim it for one that did not route.
    *
    * Wins over `modelIsInheritedDefault`: both describe a slot that pinned nothing,
    * and this one names WHO picks instead, which is the more specific fact and the
    * one that costs money. */
   modelIsJevRouted?: boolean
+  /** The routing lane whose judge the routed chip names. */
+  modelJevRouteJudge?: JevRouteJudge
   /**
    * The session's harness when it is not this install's own: selection-
    * capabilities' `models_backend` (config spelling, e.g. `'claude'`), which the

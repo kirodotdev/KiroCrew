@@ -1,7 +1,7 @@
 import { useRef, useEffect } from 'react'
 import { Check, LoaderCircle } from 'lucide-react'
 
-import { JEV_ROUTE_MODEL } from '../lib/jevRoute'
+import { JEV_ROUTE_LABEL_KEY, JEV_ROUTE_MODEL, type JevRouteItem } from '../lib/jevRoute'
 import { isPricedMultiplier } from '../providers/modelList'
 import type { ModelInfo } from '../providers/types'
 import { fmtNumber } from '../i18n/format'
@@ -17,7 +17,9 @@ import { i18nT } from '../i18n/t'
  * only the shapes are pinned.
  */
 export type ModelItem =
-  Pick<ModelInfo, 'name'> & Partial<Pick<ModelInfo, 'displayName' | 'description' | 'rateMultiplier'>>
+  Pick<ModelInfo, 'name'>
+  & Partial<Pick<ModelInfo, 'displayName' | 'description' | 'rateMultiplier'>>
+  & JevRouteItem
 
 /** The multiplier Auto is pinned at, and the baseline the badges are relative to. */
 const BASELINE = 1
@@ -41,8 +43,9 @@ const BASELINE = 1
  * reason Auto's description is: a string baked in at fetch time would freeze the
  * language in the React Query cache.
  */
-function rowLabel(name: string): string {
-  return name === JEV_ROUTE_MODEL ? i18nT('components.modelDropdownList.auto_jev') : name
+function rowLabel(model: ModelItem): string {
+  if (model.name !== JEV_ROUTE_MODEL) return model.name
+  return i18nT(JEV_ROUTE_LABEL_KEY[model.routeJudge === 'llm' ? 'llm' : 'jev'])
 }
 
 /**
@@ -172,7 +175,7 @@ export default function ModelDropdownList({ models, activeModel, onSelect, loadi
                   label bound (ADVERTISED_LABEL_MAX_CHARS) must not grow a row
                   past that. */}
               <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
-                <span data-model-name data-model-id={m.name} className={`min-w-0 text-[13px] ${named ? 'break-words' : 'font-mono break-all'} line-clamp-2 font-semibold ${active ? 'text-accent' : 'text-text'}`}>{named ? m.displayName : rowLabel(m.name)}</span>
+                <span data-model-name data-model-id={m.name} className={`min-w-0 text-[13px] ${named ? 'break-words' : 'font-mono break-all'} line-clamp-2 font-semibold ${active ? 'text-accent' : 'text-text'}`}>{named ? m.displayName : rowLabel(m)}</span>
                 {named && <span data-model-id-hint className="min-w-0 text-[11px] font-mono text-muted break-all">{m.name}</span>}
                 {active && <span className="text-accent text-[12px]"><Check className="lucide-inline" /></span>}
               </span>

@@ -200,7 +200,7 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
         "chat_names.py": "_changed: decides whether a new chat may have a name; a refusal",
         "credential_cut.py": (
             "_spans: where the text of a decision request may be cut is placed by the keys the "
-            "gate's own check finds, and that check runs in full (decisions/gate.py)"
+            "gate's own check finds, and that check runs in full (decisions/scrub.py)"
         ),
         "dashboard/crew_api_bot_wake_view.py": (
             "_reply_of: the start of an app wake turn's reply, kept for the Bot page's "
@@ -279,7 +279,7 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
             "stand down runs in full, since a trailing pass runs in its first caller's "
             "context and a teammate who joined it reads the same rows"
         ),
-        "decisions/gate.py": (
+        "decisions/scrub.py": (
             "scrub_reason: the refusal check every decision request takes before it is "
             "sent, and that a watching loop runs on each evidence item: the decision model "
             "is not the owner, and a chat turn's points run inside its seam"

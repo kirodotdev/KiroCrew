@@ -121,7 +121,11 @@ Object.defineProperty(window, 'matchMedia', {
 })
 
 import ChatPage from '../pages/ChatPage'
+import { namedCeiling } from './namedCeiling'
 import { api } from '../api/client'
+
+/** Ceiling for the lazy side panel to mount and hand over its Submit. */
+const SIDE_PANEL_MOUNTS = () => namedCeiling('SIDE_PANEL_MOUNTS', 5000)
 
 type Busy = { subagentsRunning: boolean; turnRunning: boolean }
 
@@ -171,7 +175,8 @@ async function renderChat(opts: Busy) {
     )
   })
   const input = await screen.findByLabelText('Message input') as HTMLTextAreaElement
-  await waitFor(() => expect(panel.submit).toBeTruthy())
+  // The side panel is a lazy chunk; the first test in a busy run loads it cold.
+  await waitFor(() => expect(panel.submit).toBeTruthy(), SIDE_PANEL_MOUNTS())
   return { store, input, qc }
 }
 
@@ -313,7 +318,12 @@ describe('comment Submit follows the busy-send mode', { timeout: 20_000 }, () =>
     setMode('auto')
     cfg.decisions = true
     let grant!: () => void
-    vi.mocked(api.getDecisionsConsent).mockImplementationOnce(() => new Promise(resolve => { grant = () => resolve({ permits: true }) }))
+    // Only the gateway-wide read (no session key) carries the Auto mode; the
+    // pickers' per-session reads answer at once.
+    const held = new Promise<{ permits: boolean }>(resolve => { grant = () => resolve({ permits: true }) })
+    vi.mocked(api.getDecisionsConsent).mockImplementation(sessionKey => (
+      sessionKey ? Promise.resolve({ permits: true }) : held
+    ) as ReturnType<typeof api.getDecisionsConsent>)
     const { input } = await renderChat({ subagentsRunning: false, turnRunning: true })
     fireEvent.change(input, { target: { value: 'draft' } })
     await waitFor(() => expect(screen.getByTestId('busy-send-button').getAttribute('data-mode')).toBe('steer'))

@@ -147,12 +147,26 @@ export const DECISIONS_NUDGE_WAKE_PROVIDER_PATH = 'decisions.nudge_wake.provider
 export const DECISIONS_NUDGE_WAKE_MODEL_PATH = 'decisions.nudge_wake.llm_model'
 
 /**
+ * Config path of the routing judge's provider choice: which oracle puts a chat turn
+ * in its tier at `model.route`. A SIBLING of the tier map rather than a key inside
+ * it, because that map is `{tier: model_id}` and every reader walks it as one.
+ */
+export const DECISIONS_MODEL_ROUTE_JUDGE_PROVIDER_PATH = 'decisions.model_route_judge.provider'
+
+/**
  * The judge's CLOSED provider domain, in the order the panel draws it
  * (`JUDGE_PROVIDERS` in `config/sections.py`). `auto` first because it is the
  * shipped default and the one choice that needs no knowledge of either provider:
  * Jev when this card's consent stands for it, the small model otherwise.
  */
 export const DECISIONS_NUDGE_WAKE_PROVIDERS = ['auto', 'jev', 'llm'] as const
+
+/**
+ * The routing judge's picker options. `auto` is `jev` at this point, so it is shown
+ * as the default, not offered: two entries with one behaviour would be a false choice.
+ * The config still accepts `auto` (the shipped default).
+ */
+export const DECISIONS_MODEL_ROUTE_JUDGE_PROVIDERS = ['jev', 'llm'] as const
 
 /**
  * The lane value the judge row carries when the SMALL MODEL is the one that would
@@ -648,25 +662,38 @@ export function readModelRouteDerive(config: unknown): boolean {
 }
 
 /**
- * The judge point's two settings out of a `GET /api/config/kirocrew` body.
+ * The wake judge's two settings out of a `GET /api/config/kirocrew` body.
  *
  * `provider` falls back to the shipped `auto`, and an unknown word reads as `auto`
- * too, because that is what the backend's own normalizer does with it — a picker
- * showing a fourth value the gate will never honour would be lying about the lane
- * that answers. `llmModel` reads as `''` for INHERIT, on the same terms as a
- * `model_route` tier: a concrete id in a default fails on the first prompt for every
- * account not entitled to it.
+ * too, because that is what the backend's own normalizer does with it. `llmModel`
+ * reads as `''` for INHERIT, on the same terms as a `model_route` tier.
  */
 export function readNudgeWake(config: unknown): { provider: string; llmModel: string } {
+  const lane = readLaneSection(config, 'nudge_wake')
+  const rawModel = lane?.llm_model
+  return {
+    provider: readLaneProvider(lane),
+    llmModel: typeof rawModel === 'string' ? rawModel : '',
+  }
+}
+
+/** The routing judge's provider setting out of `decisions.model_route_judge`. */
+export function readModelRouteJudge(config: unknown): { provider: string } {
+  return { provider: readLaneProvider(readLaneSection(config, 'model_route_judge')) }
+}
+
+function readLaneSection(
+  config: unknown,
+  section: 'nudge_wake' | 'model_route_judge',
+): Record<string, unknown> | null {
   const root = asRecord(config)
   const decisions = root ? asRecord(root.decisions) : null
-  const nudgeWake = decisions ? asRecord(decisions.nudge_wake) : null
-  const rawProvider = nudgeWake?.provider
-  const provider =
-    typeof rawProvider === 'string' &&
-    (DECISIONS_NUDGE_WAKE_PROVIDERS as readonly string[]).includes(rawProvider)
-      ? rawProvider
-      : 'auto'
-  const rawModel = nudgeWake?.llm_model
-  return { provider, llmModel: typeof rawModel === 'string' ? rawModel : '' }
+  return decisions ? asRecord(decisions[section]) : null
+}
+
+function readLaneProvider(lane: Record<string, unknown> | null): string {
+  // Normalized as the backend normalizes the word, so ` LLM ` reads as the lane it runs.
+  const rawProvider = lane?.provider
+  const word = typeof rawProvider === 'string' ? rawProvider.trim().toLowerCase() : ''
+  return (DECISIONS_NUDGE_WAKE_PROVIDERS as readonly string[]).includes(word) ? word : 'auto'
 }

@@ -14,7 +14,7 @@ import { useAnchoredTriggerRect } from '../hooks/useAnchoredTriggerRect'
 import { useAvailableModelsQuery } from '../hooks/useAvailableModels'
 import { effortToCarry, filterInteractiveModels, legacyCodexEffort, modelWithoutEffort, shouldSeparateModelEffort, switchGroupedModel, useModelPickerConfigured, useModelPickerHiddenModelsQuery } from '../hooks/useInteractiveModels'
 import { effortInForce, effortOffOnAuto, modelSupportsEffort, selectionCapabilitiesFailed } from '../lib/effort'
-import { JEV_ROUTE_MODEL, jevRouteOffered, withJevRoute } from '../lib/jevRoute'
+import { JEV_ROUTE_DESCRIPTION_KEY, JEV_ROUTE_MODEL, jevRouteJudge, jevRouteOffered, withJevRoute } from '../lib/jevRoute'
 import { useListboxKeyboard } from '../hooks/useListboxKeyboard'
 import { useDefaultEffort } from '../hooks/useDefaultEffort'
 import { useImeGuard } from '../hooks/useImeGuard'
@@ -116,18 +116,23 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
   const hiddenModelIds = hiddenModelsQ.data
   const modelPickerConfigured = useModelPickerConfigured()
   const availableModels = effectiveModels
-  // Same two reads and the same fail-closed rule as ChatPage: a split pane is
-  // another view of the same sessions, so it offers the same row or the picker
-  // would disagree with itself about whether routing is available. The dashboard
-  // config comes from ChatPane.tsx's EXISTING observer (widened there) rather
-  // than a second one on the same key.
+  // Same reads and the same fail-closed rule as ChatPage: a split pane is another
+  // view of the same sessions, so it offers the same row or the picker would disagree
+  // with itself about whether routing is available. The dashboard config comes from
+  // ChatPane.tsx's existing observer rather than a second one on the same key.
   const jevConsentQ = useQuery({
     queryKey: ['decisionsConsent'],
     queryFn: () => api.getDecisionsConsent(),
     retry: false,
   })
-  const jevRouteOn = jevRouteOffered(dashCfg, jevConsentQ.data, !!paneSlot)
-  const jevRouteLabel = i18nT('pages.chatPage.model_auto_jev_description')
+  const jevRouteOn = jevRouteOffered(
+    dashCfg,
+    jevConsentQ.data,
+    !!paneSlot,
+    selectionCapabilitiesQ.data?.backend,
+  )
+  const modelJevRouteJudge = jevRouteJudge(jevConsentQ.data)
+  const jevRouteLabel = i18nT(JEV_ROUTE_DESCRIPTION_KEY[modelJevRouteJudge])
   const modelPickerModels = useMemo(
     () => withJevRoute(
       filterInteractiveModels(effectiveModels, hiddenModelIds, [
@@ -136,8 +141,9 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
       ], codexPairModels),
       jevRouteOn,
       jevRouteLabel,
+      modelJevRouteJudge,
     ),
-    [effectiveModels, hiddenModelIds, paneSlot?.model, paneSlot?.served_model, jevRouteOn, jevRouteLabel, codexPairModels],
+    [effectiveModels, hiddenModelIds, paneSlot?.model, paneSlot?.served_model, jevRouteOn, jevRouteLabel, modelJevRouteJudge, codexPairModels],
   )
   const modelDD = useFilteredDropdown(modelPickerModels)
   const [attachModelList, modelListEdges, remeasureModelList] = useScrollEdgesY<HTMLDivElement>()
@@ -243,7 +249,7 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
 
   return {
     installedAgents, displayAgents, agentChoices, defaultAgent, paneAgentName, queryClient, navigate, defaultAgentFailed, toggleDefaultAgent, agentDD, templatesOnly,
-    selectionCapabilitiesQ, ownModelsQuery, ownModelsFailed, codexPairModels, hiddenModelsQ, modelPickerConfigured, jevRouteOn, modelDD,
+    selectionCapabilitiesQ, ownModelsQuery, ownModelsFailed, codexPairModels, hiddenModelsQ, modelPickerConfigured, jevRouteOn, modelJevRouteJudge, modelDD,
     attachModelList, modelListEdges, agentBtnRect, anchorAgentBtn, modelBtnRect, anchorModelBtn, shownModel,
     effortSupported, effortLevelsOverride, effortAutoNote, defaultEffort, effectiveEffort, effortNotOffered, chipDefault, modelMarker, kiroCliSignedOut, paneRunsHere, activeSlotRunsHere,
     projectLocked, projectPickerOpen, setProjectPickerOpen, projectBtnRect, anchorProjectBtn,

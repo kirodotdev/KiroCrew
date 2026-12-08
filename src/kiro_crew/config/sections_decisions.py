@@ -184,6 +184,60 @@ class NudgeWakeConfig:
 
 
 @dataclass
+class ModelRouteJudgeConfig:
+    """Which lane answers the tier question at ``model.route``.
+
+    A sibling of ``decisions.model_route`` rather than a key inside it: that section
+    is a ``{tier: model_id}`` map that hand-edited configs and the dashboard PATCH
+    carry, and a ``provider`` key there would read as a fourth tier.
+
+    No ``enabled``, for the reason :class:`NudgeWakeConfig` gives. The endpoint lane
+    needs the keystone's consent for the configured endpoint. The ``llm`` lane
+    needs the keystone's switch ON, read as the owner's act rather than as consent
+    to a destination: this file is agent-writable, so ``provider = llm`` alone is
+    not an owner's act, and a routed turn can run on a dearer model. It also runs
+    only on the asking session's own backend and inherits the background role's
+    model. ``auto`` is the endpoint lane only; it never falls to the small model.
+    What bounds the spend once armed is the tier map in ``decisions.model_route``:
+    this section changes WHO answers the tier question, never WHAT a turn can be
+    routed to.
+
+    Hot-applied: the gate reads the live snapshot per call.
+    """
+
+    provider: str = field(
+        default=JUDGE_PROVIDER_AUTO,
+        metadata=_meta(
+            "Routing judge provider",
+            "Which judge puts a chat turn in a difficulty tier at model.route: 'jev' "
+            "(the System One model this card's consent switch covers), 'llm' (a "
+            "small text-only model on the provider the session already uses, no "
+            "extra key needed), or 'auto', which is 'jev'. Anything else reads as "
+            "'auto'. Either lane runs only with this card's switch on: 'jev' also "
+            "needs its consent, and 'llm' needs the switch as your say-so, because "
+            "an agent can write this file. The switch needs a decision model chosen, "
+            "and it also turns on the other decision points for that model. 'llm' "
+            "runs only where the background agent has a shared runtime, inherits "
+            "the background role's model, and never routes a session on another "
+            "agent backend than the background one. The turn waits for the small "
+            "model before the prompt is sent, for 8 to 60 seconds at most (the "
+            "decision timeout, held to that range). It only picks a tier: the model "
+            "each tier runs on is the map above.",
+        ),
+    )
+
+    @classmethod
+    def from_raw(cls, section: object) -> "ModelRouteJudgeConfig":
+        """Normalize an unknown provider to ``auto`` rather than reject it."""
+        if not isinstance(section, dict):
+            return cls()
+        reader = SectionReader(cls, section)
+        raw_provider = section.get("provider")
+        provider = raw_provider.strip().lower() if isinstance(raw_provider, str) else ""
+        return cls(provider=provider if provider in JUDGE_PROVIDERS else reader.default("provider"))
+
+
+@dataclass
 class DecisionProviderConfig:
     """Where the System One provider lives and what one call may cost."""
 
@@ -246,7 +300,8 @@ class DecisionsConfig:
     same placement as ``computer_use.json`` and ``aws_service_consent.json``. This
     section carries only the knobs that grant nothing on their own: the sampling
     share, the prior-conversation budget (0 by default, so raising it is a choice),
-    the tier-to-model map ``model.route`` reads, and the provider. There is no
+    the tier-to-model map ``model.route`` reads, the lane each two-lane point
+    (``nudge.wake``, ``model.route``) answers on, and the provider. There is no
     per-point arm and no shadow mode. The shipped points are listed in
     ``DECISION_POINT_NAMES`` (``decisions/gate.py``); each module under
     ``decisions/points/`` owns how its point is reached -- for example a
@@ -339,6 +394,17 @@ class DecisionsConfig:
             "already use, so picking it here is what runs it.",
         ),
     )
+    model_route_judge: ModelRouteJudgeConfig = field(
+        default_factory=ModelRouteJudgeConfig,
+        metadata=_meta(
+            "Routing judge",
+            "Which judge answers the difficulty question at model.route. Both lanes "
+            "need this card's main switch: the decision model lane also needs its "
+            "consent, and the small-model lane runs on the provider and background "
+            "role model the session already uses. Either judge only picks a tier: "
+            "the model a tier runs on is the map above.",
+        ),
+    )
 
     @classmethod
     def from_raw(cls, section: object) -> "DecisionsConfig":
@@ -422,4 +488,5 @@ class DecisionsConfig:
             model_route_derive=reader.read("model_route_derive", _safe_bool),
             provider=provider,
             nudge_wake=NudgeWakeConfig.from_raw(section.get("nudge_wake")),
+            model_route_judge=ModelRouteJudgeConfig.from_raw(section.get("model_route_judge")),
         )

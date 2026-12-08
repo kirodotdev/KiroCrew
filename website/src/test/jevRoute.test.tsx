@@ -1,16 +1,11 @@
 /**
  * When the picker offers `Auto (decision model)`, and when it reads as selected.
  *
- * Both gates are asserted as FAIL-CLOSED, which is the whole point of the module:
- * the fleet's `decisions_enabled` and the owner's `permits` are different answers,
- * and offering the row on either alone puts a paid third-party call one click away
- * from someone who did not agree to one. Neither read is an enforcement point — the
- * gate re-checks both — so these tests pin presentation, not security.
- *
- * The owner's side is `permits`, never the keystone's bare `enabled`: `permits` is
- * the answer the GATE will give, because it also holds the consented endpoint
- * against the one config names now and folds in the governance denial. A surface
- * reading `enabled` offers a control that routes nothing whenever those differ.
+ * Both authorization paths are asserted as fail-closed. The endpoint lane uses the
+ * owner's `permits`; the small-model lane uses the server's effective `model.route`
+ * point status. The fleet's `decisions_enabled` answer and a live slot still bind
+ * both. These reads are presentation, not enforcement; the gate and runner re-check
+ * authorization before routing.
  *
  * The selected-state half matters just as much: a routed slot stores `model: 'auto'`,
  * so a picker highlighting on the model alone would tick the Auto row and name a
@@ -23,10 +18,12 @@ import { render, screen, cleanup } from '@testing-library/react'
 import { describe, it, expect, afterEach } from 'vitest'
 
 import ModelDropdownList from '../components/ModelDropdownList'
+import { ModelChip } from '../components/chat-input/ContextShelf'
 
 import {
   isUnpinnedModel,
   JEV_ROUTE_MODEL,
+  jevRouteJudge,
   jevRouteOffered,
   jevRouteShownModel,
   withJevRoute,
@@ -36,22 +33,129 @@ const LIST = [{ name: 'auto', description: '' }, { name: 'claude-opus-5', descri
 const LABEL = 'let Jev judge each turn'
 
 describe('jevRouteOffered', () => {
-  it('needs the fleet answer AND the owner consent', () => {
-    expect(jevRouteOffered({ decisions_enabled: true }, { permits: true }, true)).toBe(true)
+  const llmPoint = (status: string, lane: string, backend?: string) => ({
+    id: 'model.route',
+    status,
+    lane,
+    ...(backend === undefined ? {} : { backend }),
   })
 
-  it('is refused when either one is missing, false, or not yet read', () => {
+  it('offers the endpoint lane when the fleet and endpoint permit it', () => {
+    expect(
+      jevRouteOffered(
+        { decisions_enabled: true },
+        { permits: true },
+        true,
+      ),
+    ).toBe(true)
+  })
+
+  it('offers an active small-model lane on the slot backend', () => {
+    expect(
+      jevRouteOffered(
+        { decisions_enabled: true },
+        { permits: false, points: [llmPoint('active', 'llm', 'kas')] },
+        true,
+        'kas',
+      ),
+    ).toBe(true)
+  })
+
+  it('refuses an active small-model lane on another or unknown slot backend', () => {
+    const consent = {
+      permits: false,
+      points: [llmPoint('active', 'llm', 'kas')],
+    }
+    expect(jevRouteOffered({ decisions_enabled: true }, consent, true, 'claude')).toBe(false)
+    expect(jevRouteOffered({ decisions_enabled: true }, consent, true, undefined)).toBe(false)
+  })
+
+  it('refuses an off small-model lane even with endpoint consent', () => {
+    expect(
+      jevRouteOffered(
+        { decisions_enabled: true },
+        { permits: true, points: [llmPoint('off', 'llm')] },
+        true,
+      ),
+    ).toBe(false)
+  })
+
+  it('uses endpoint consent when model.route names the endpoint lane', () => {
+    for (const permits of [true, false]) {
+      expect(
+        jevRouteOffered(
+          { decisions_enabled: true },
+          { permits, points: [llmPoint('active', 'jev')] },
+          true,
+        ),
+      ).toBe(permits)
+    }
+  })
+
+  it('refuses an off or needs_scope endpoint-lane row even with endpoint consent', () => {
+    for (const status of ['off', 'needs_scope', '']) {
+      expect(
+        jevRouteOffered(
+          { decisions_enabled: true },
+          { permits: true, points: [llmPoint(status, 'jev')] },
+          true,
+        ),
+      ).toBe(false)
+    }
+  })
+
+  it('keeps the consent-only check when model.route carries no lane', () => {
+    expect(
+      jevRouteOffered(
+        { decisions_enabled: true },
+        { permits: true, points: [{ id: 'model.route', status: 'off' }] },
+        true,
+      ),
+    ).toBe(true)
+  })
+
+  it('refuses an off, unrelated, or absent model.route row without endpoint consent', () => {
+    for (const points of [
+      [llmPoint('off', 'llm')],
+      [{ id: 'skills.select', status: 'active', lane: 'llm' }],
+      [],
+    ]) {
+      expect(
+        jevRouteOffered(
+          { decisions_enabled: true },
+          { permits: false, points },
+          true,
+        ),
+      ).toBe(false)
+    }
+  })
+
+  it('is refused when the fleet or lane authorization is missing, false, or not yet read', () => {
     // An absent field is an older gateway or a read that has not landed; neither
     // is permission.
-    for (const cfg of [undefined, {}, { decisions_enabled: false }]) {
-      expect(jevRouteOffered(cfg, { permits: true }, true)).toBe(false)
-    }
-    for (const consent of [undefined, {}, { permits: false }]) {
+    for (const consent of [
+      undefined,
+      {},
+      { permits: false },
+    ]) {
       expect(jevRouteOffered({ decisions_enabled: true }, consent, true)).toBe(false)
+    }
+    for (const cfg of [undefined, {}, { decisions_enabled: false }]) {
+      expect(
+        jevRouteOffered(cfg, { permits: true }, true),
+      ).toBe(false)
+      expect(
+        jevRouteOffered(
+          cfg,
+          { permits: false, points: [llmPoint('active', 'llm', 'kas')] },
+          true,
+          'kas',
+        ),
+      ).toBe(false)
     }
   })
 
-  it('is refused for a keystone consented to a DIFFERENT provider endpoint', () => {
+  it('is refused for a keystone consented to a different provider endpoint', () => {
     // The redirected-config state: the owner did consent, so `enabled` is true, but
     // the address recorded is not the one config names now and the gate refuses. A
     // surface reading `enabled` would offer the row and let the chip claim a routed
@@ -59,20 +163,30 @@ describe('jevRouteOffered', () => {
     expect(
       jevRouteOffered(
         { decisions_enabled: true },
-        { enabled: true, permits: false } as { permits?: boolean },
+        { enabled: true, permits: false } as {
+          permits?: boolean
+        },
         true,
       ),
     ).toBe(false)
   })
 
-  it('reads only an exact `true` on either side', () => {
+  it('reads only an exact `true` for the boolean answers', () => {
     // The gateway emits a real boolean and the gate accepts nothing else, so a
     // hand-edited "true" must not read as consent here either.
-    expect(jevRouteOffered({ decisions_enabled: 1 as never }, { permits: true }, true)).toBe(
-      false,
-    )
     expect(
-      jevRouteOffered({ decisions_enabled: true }, { permits: 'true' as never }, true),
+      jevRouteOffered(
+        { decisions_enabled: 1 as never },
+        { permits: true },
+        true,
+      ),
+    ).toBe(false)
+    expect(
+      jevRouteOffered(
+        { decisions_enabled: true },
+        { permits: 'true' as never },
+        true,
+      ),
     ).toBe(false)
   })
 })
@@ -143,8 +257,14 @@ describe('a picker with no live slot', () => {
     expect(jevRouteOffered(cfg, consent, true)).toBe(true)
     for (const rel of ['../pages/ChatPage.tsx', '../components/useChatPanePickers.ts']) {
       const source = rel === '../pages/ChatPage.tsx' ? chatPageSource() : readFileSync(join(__dirname, rel), 'utf-8')
-      const line = source.split('\n').find(l => l.includes('jevRouteOffered('))
-      expect(line, `${rel} offers Auto (decision model) without asking for a slot`).toMatch(/Slot\)/)
+      const offer = source.match(/jevRouteOffered\([\s\S]{0,300}?\)/)?.[0] || ''
+      expect(offer, `${rel} offers Auto (decision model) without asking for a slot`).toMatch(/Slot,/)
+      expect(offer, `${rel} offers routing without the slot backend`).toContain(
+        'selectionCapabilitiesQ.data?.backend',
+      )
+      expect(source, `${rel} does not pass a slot key to the consent read`).toContain(
+        'getDecisionsConsent()',
+      )
     }
     // Held as nothing rather than as a resolved id: the create-value guard in
     // ChatPage.newSessionModel.test.ts admits only an explicit pick or an empty
@@ -158,7 +278,7 @@ describe('a picker with no live slot', () => {
 
 describe('withJevRoute', () => {
   it('prepends the row beside Auto, which is its sibling', () => {
-    const list = withJevRoute(LIST, true, LABEL)
+    const list = withJevRoute(LIST, true, LABEL, 'jev')
     expect(list.map(m => m.name)).toEqual([JEV_ROUTE_MODEL, 'auto', 'claude-opus-5'])
     expect(list[0].description).toBe(LABEL)
   })
@@ -167,12 +287,12 @@ describe('withJevRoute', () => {
     // Identity, not just equality: the caller passes the list through
     // unconditionally, and a fresh array every render would defeat the memo on
     // React Query's cached value.
-    expect(withJevRoute(LIST, false, LABEL)).toBe(LIST)
+    expect(withJevRoute(LIST, false, LABEL, 'jev')).toBe(LIST)
   })
 
   it('does not add the row twice', () => {
-    const once = withJevRoute(LIST, true, LABEL)
-    expect(withJevRoute(once, true, LABEL)).toBe(once)
+    const once = withJevRoute(LIST, true, LABEL, 'jev')
+    expect(withJevRoute(once, true, LABEL, 'jev')).toBe(once)
   })
 
   it('is not a provider model id', () => {
@@ -206,12 +326,47 @@ describe('jevRouteShownModel', () => {
 describe('the picker row', () => {
   afterEach(cleanup)
 
+  it.each([
+    ['llm', 'Auto (small model)', 'Let the small model on your provider judge each turn and run it on the model for that tier'],
+    ['jev', 'Auto (decision model)', 'Let the decision model judge each turn and run it on the model for that tier'],
+  ] as const)('names the %s lane judge on the row and chip', (lane, label, description) => {
+    const judge = jevRouteJudge({
+      points: [{ id: 'model.route', status: 'active', lane }],
+    })
+    const routeDescription = judge === 'llm'
+      ? 'Let the small model on your provider judge each turn and run it on the model for that tier'
+      : 'Let the decision model judge each turn and run it on the model for that tier'
+    render(
+      <>
+        <ModelDropdownList
+          models={withJevRoute(LIST, true, routeDescription, judge)}
+          activeModel={JEV_ROUTE_MODEL}
+          onSelect={() => {}}
+        />
+        <ModelChip
+          modelName="auto"
+          modelIsJevRouted
+          modelJevRouteJudge={judge}
+          effortIsDefault={false}
+          isRunning={false}
+          shelfTiny={false}
+          composerControl={() => null}
+          modelChipPressedFromComposerRef={{ current: false }}
+          onModelClick={() => {}}
+        />
+      </>,
+    )
+    expect(screen.getAllByText(label)).toHaveLength(2)
+    expect(screen.getByText(description)).toBeInTheDocument()
+    expect(screen.getByTestId('composer-model-chip')).toHaveAttribute('aria-label', description)
+  })
+
   it('shows a label, never the wire id', () => {
     // The id exists so the gateway can recognise the choice; showing it would put
     // an internal spelling where a user expects a name.
     render(
       <ModelDropdownList
-        models={withJevRoute(LIST, true, LABEL)}
+        models={withJevRoute(LIST, true, LABEL, 'jev')}
         activeModel={JEV_ROUTE_MODEL}
         onSelect={() => {}}
       />,
@@ -229,7 +384,7 @@ describe('the picker row', () => {
   it('carries the id as an attribute, so a selector is not locale-dependent', () => {
     const { container } = render(
       <ModelDropdownList
-        models={withJevRoute(LIST, true, LABEL)}
+        models={withJevRoute(LIST, true, LABEL, 'jev')}
         activeModel={JEV_ROUTE_MODEL}
         onSelect={() => {}}
       />,

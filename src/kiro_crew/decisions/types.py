@@ -11,6 +11,7 @@ a guarantee of correctness or a selection threshold.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Union
 
@@ -146,3 +147,61 @@ class Answer:
 
 
 Answers = dict[str, Answer]
+
+
+def _probability(value: object) -> bool:
+    """Whether *value* is a real number in 0..1 (a bool is not a probability)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return math.isfinite(value) and 0.0 <= value <= 1.0
+
+
+def _answers_are_valid(answers: Answers, questions: list[Question]) -> bool:
+    """Whether every question got exactly one answer inside its own domain."""
+    if not isinstance(answers, dict):
+        return False
+    by_id = {question.id: question for question in questions}
+    if set(answers) != set(by_id):
+        return False
+    for question_id, question in by_id.items():
+        answer = answers[question_id]
+        if not isinstance(answer, Answer) or answer.id != question_id:
+            return False
+        if not _probability(answer.p):
+            return False
+        if not _value_in_domain(answer.value, question):
+            return False
+    return True
+
+
+def _value_in_domain(value: object, question: object) -> bool:
+    """Whether *value* lies in *question*'s own domain, by question type.
+
+    One branch per type, so a type with no ``options`` never reaches the
+    ``Choice`` check, and a question of any other class is out of domain rather
+    than an exception: this runs outside ``decide``'s ``try``, so a raise here
+    would reach the caller instead of becoming the ``None`` a refusal is.
+    """
+    if isinstance(question, Choice):
+        return isinstance(value, str) and value in question.options
+    if isinstance(question, Noul):
+        return _probability(value)
+    if isinstance(question, Box):
+        return _is_box(value)
+    if isinstance(question, Score):
+        levels = len(question.levels)
+        if not SCORE_MIN_LEVELS <= levels <= SCORE_MAX_LEVELS:
+            return False
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        return math.isfinite(value) and 0.0 <= value <= levels - 1
+    return False
+
+
+def _is_box(value: object) -> bool:
+    """Whether *value* is ``{left, top, right, bottom}`` fractions with a positive area."""
+    if not isinstance(value, dict) or set(value) != {"left", "top", "right", "bottom"}:
+        return False
+    if not all(_probability(value[edge]) for edge in value):
+        return False
+    return bool(value["left"] < value["right"] and value["top"] < value["bottom"])

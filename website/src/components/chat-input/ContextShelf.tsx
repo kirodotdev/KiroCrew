@@ -30,6 +30,7 @@ import { harnessManagedNoteBackend, type useAutoCompactThreshold } from './autoC
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { useGuidePredicate } from '../../guide/guidePredicates'
 import { appRegistryPrefetchHandlers } from '../appRegistryPrefetch'
+import { JEV_ROUTE_DESCRIPTION_KEY, JEV_ROUTE_LABEL_KEY } from '../../lib/jevRoute'
 
 /* The context shelf under the composer: its measured width (which collapses
    the chips to icons) and the controls that stand on it -- app session
@@ -455,10 +456,11 @@ export function ContextUsageControl({ contextPct, contextUnknown = false, contex
 /** The model chip. It names the level in force beside the model; the level is
  *  CHANGED inside the model picker the chip opens (model and effort are one
  *  control, docs/decisions/2026-06-14-chat-composer-model-and-effort-are-one-control.md). */
-export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault, modelIsAutoChosen, modelIsAgentSet, reasoningEffort, effortIsDefault, effortNotOffered = '', hasEffort, harnessBackend, isRunning, shelfTiny, composerControl, modelChipPressedFromComposerRef, onModelClick }: {
+export function ModelChip({ modelName, modelIsJevRouted, modelJevRouteJudge, modelIsInheritedDefault, modelIsAutoChosen, modelIsAgentSet, reasoningEffort, effortIsDefault, effortNotOffered = '', hasEffort, harnessBackend, isRunning, shelfTiny, composerControl, modelChipPressedFromComposerRef, onModelClick }: {
   modelName: string
   harnessBackend?: string
   modelIsJevRouted?: boolean
+  modelJevRouteJudge?: ChatInputProps['modelJevRouteJudge']
   modelIsInheritedDefault?: boolean
   modelIsAutoChosen?: boolean
   modelIsAgentSet?: boolean
@@ -497,8 +499,11 @@ export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault
   const effortSuffix = hasEffort
     ? ` · ${i18nT('components.reasoningEffortDropdown.reasoning_effort')}: ${effortShown}`
     : ''
+  const routeJudge = modelJevRouteJudge === 'llm' ? 'llm' : 'jev'
+  const routeDescriptionKey = JEV_ROUTE_DESCRIPTION_KEY[routeJudge]
+  const routeLabelKey = JEV_ROUTE_LABEL_KEY[routeJudge]
   const modelChipName = modelIsJevRouted
-    ? i18nT('pages.chatPage.model_auto_jev_description')
+    ? i18nT(routeDescriptionKey)
     : modelIsAgentSet
       ? i18nT('components.chatInput.model_set_by_agent', { name: modelName })
       : modelIsInheritedDefault
@@ -565,7 +570,7 @@ export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault
         `<provider>/<model>` names the model only at its end. */}
     <span className="truncate max-w-[180px] [direction:rtl] text-left">
       {modelIsJevRouted ? (
-        <bdi dir="ltr">{i18nT('components.modelDropdownList.auto_jev')}</bdi>
+        <bdi dir="ltr">{i18nT(routeLabelKey)}</bdi>
       ) : (
         // The model id is opaque data (a provider/model string), not prose:
         // the render-scan i18n gate skips [data-i18n-opaque] so it is not read

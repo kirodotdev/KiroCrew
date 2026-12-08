@@ -142,13 +142,15 @@ export const DECISIONS_SETTING_IDS: ReadonlySet<string> = new Set([
   // them from one component labelled by scope, so the extractor cannot see them -- but
   // they are the card's rows and the fleet ceiling withdraws them with it.
   ...POINT_SWITCH_SETTINGS.keys(),
-  // The judge provider and model selects in `DecisionsPointPanel.tsx`, the card's
-  // detail half. The point panel only mounts when the card is rendered, so the
-  // ceiling that withdraws the card also withdraws these -- a search hit here would
-  // navigate to a section where neither the card nor the point panel is present.
-  // `settingsSearchGovernance.test.ts` asserts the extractor finds them in that file.
+  // The wake judge's provider and model selects and the routing judge's provider
+  // select in `DecisionsPointPanel.tsx`, the card's detail half. The point panel
+  // only mounts when the card is rendered, so the ceiling that withdraws the card
+  // also withdraws these. A search hit here would navigate to a section where neither
+  // the card nor the point panel is present. `settingsSearchGovernance.test.ts`
+  // asserts the extractor finds them in that file.
   'developer.which-judge-answers',
   'developer.model-for-the-small-model-judge',
+  'developer.which-judge-rates-the-turn',
 ])
 
 /**

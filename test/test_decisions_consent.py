@@ -395,6 +395,24 @@ class TestWrite:
         assert held == [True, True]
 
 
+def test_the_warning_scope_cache_reset_clears_in_place_before_and_after_a_test():
+    """The registered per-test guard clears the set ``gate`` re-exports, in place."""
+    from conftest_resets_decisions import _fresh_decision_provider_error_warnings
+
+    from kiro_crew.decisions import scopes
+
+    warned = scopes._unscoped_warned
+    warned.add("before")
+    guard = _fresh_decision_provider_error_warnings()
+    next(guard)
+    assert warned == set()
+
+    warned.add("during")
+    next(guard, None)
+    assert warned == set()
+    assert scopes._unscoped_warned is warned
+
+
 # The dashboard handler
 
 
@@ -406,10 +424,18 @@ def _stream(data: bytes):
     return stream
 
 
-def _request(*, app: str = "", user: str = "owner-1", owner: str = "owner-1", body=None):
+def _request(
+    *,
+    app: str = "",
+    user: str = "owner-1",
+    owner: str = "owner-1",
+    body=None,
+    session_key: str | None = None,
+):
     """A request shaped like a real DASHBOARD OWNER call (see test_aws_consent.py)."""
     req = MagicMock()
     req.path = "/api/decisions/consent"
+    req.query = {"session_key": session_key} if session_key is not None else {}
     store = {"app": app, "user": user}
     req.get = lambda key, default=None: store.get(key, default)
     req.__contains__ = lambda _self, key: key in store
@@ -1649,8 +1675,11 @@ class TestPointProjection:
         # point somebody scopes inherits the exemption silently. Pinning the lane that
         # the scope governs makes the judge answer the same question every other row
         # answers, and its small-model lane is asserted in ``test_decisions_judge_llm``.
+        # ``model.route`` reads the same patched section and lands on Jev too.
         monkeypatch.setattr(
-            _gate_module(), "_judge_config", lambda config=None: SimpleNamespace(provider="jev")
+            _gate_module(),
+            "_lane_config",
+            lambda config=None, point=None: SimpleNamespace(provider="jev"),
         )
 
         async def _get():
