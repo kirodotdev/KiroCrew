@@ -27,6 +27,8 @@ _SLACK_TEXT_LIMIT = 3000
 # Slack allows 50 blocks per message; the remove handler appends a context
 # note, so a list shows header + 47 rows + "and N more" at most.
 _MAX_LIST_ROWS = 47
+# Slack's cap on a plain_text_input initial_value.
+_MODAL_INPUT_MAX = 3000
 
 
 def _more_row(hidden: int) -> dict:
@@ -648,7 +650,12 @@ def review_draft_blocks(draft_text: str, draft_key: str) -> list[dict]:
 
 
 def review_edit_modal(draft_text: str, draft_key: str) -> dict:
-    """Modal for editing a review-mode draft before posting."""
+    """Modal for editing a review-mode draft before posting.
+
+    Slack caps ``initial_value`` at 3000 characters, so a longer draft is cut and
+    the input says so: the edit posts what the input holds.
+    """
+    cut = len(draft_text) > _MODAL_INPUT_MAX
     return {
         "type": "modal",
         "callback_id": "mc_review_edit_submit",
@@ -661,11 +668,22 @@ def review_edit_modal(draft_text: str, draft_key: str) -> dict:
                 "type": "input",
                 "block_id": "mc_review_edit_block",
                 "label": {"type": "plain_text", "text": "Response"},
+                **(
+                    {
+                        "hint": {
+                            "type": "plain_text",
+                            "text": f"The draft is {len(draft_text)} characters long; only the "
+                            f"first {_MODAL_INPUT_MAX} are shown, and the rest is dropped on post.",
+                        }
+                    }
+                    if cut
+                    else {}
+                ),
                 "element": {
                     "type": "plain_text_input",
                     "action_id": "mc_review_edit_input",
                     "multiline": True,
-                    "initial_value": draft_text[:3000],
+                    "initial_value": draft_text[:_MODAL_INPUT_MAX],
                 },
             }
         ],

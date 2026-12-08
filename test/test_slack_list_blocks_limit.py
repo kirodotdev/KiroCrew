@@ -15,3 +15,12 @@ def test_long_list_leaves_room_for_the_removal_note(build):
 @pytest.mark.parametrize("build", [allowlist_list_block, channel_list_block])
 def test_short_list_has_no_more_row(build):
     assert len(build(["U1", "U2"])) == 3
+
+
+def test_review_edit_modal_warns_when_the_draft_is_cut():
+    from kiro_crew.slack.blocks import review_edit_modal
+
+    long = review_edit_modal("x" * 3500, "C|1.0|k")["blocks"][0]
+    assert len(long["element"]["initial_value"]) == 3000
+    assert "3500" in long["hint"]["text"]
+    assert "hint" not in review_edit_modal("short", "C|1.0|k")["blocks"][0]
