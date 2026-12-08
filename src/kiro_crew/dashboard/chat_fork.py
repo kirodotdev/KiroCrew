@@ -775,6 +775,10 @@ def _shape_fork_child(
     # fetch racing the fork) must not share a revision with the inherited list,
     # or a delayed empty frame could become a client's next toggle base.
     new_slot.bump_tags_revision()
+    # And the auto-tag once-flag that goes with them: the parent's attempt already
+    # ran, and a project tag the person removed there must not come back on the
+    # fork's first message (``chat_auto_tag.maybe_auto_tag``'s once-guard).
+    new_slot._auto_tagged = getattr(slot, "_auto_tagged", False) is True
     # Inherit the sidebar color so the fork stays in its parent's color group;
     # either one can still be recolored on its own.
     new_slot.color_index = slot.color_index
