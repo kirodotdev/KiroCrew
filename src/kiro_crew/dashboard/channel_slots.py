@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 import weakref
 from itertools import islice
@@ -281,13 +282,12 @@ def _close_time(meta: dict[str, Any], file_mtime: float | None) -> float | None:
     the closing save set. ``None`` means the instant is unknowable — the
     caller must treat the close as standing.
     """
-    raw = meta.get("closed_at")
-    if raw is not None:
-        try:
-            return float(raw)
-        except (TypeError, ValueError):
-            pass
-    return file_mtime
+    raw: Any = meta.get("closed_at")  # float(None) raises TypeError: falls back
+    try:
+        value = float(raw)  # a bool reads as 0/1, so it is refused below
+    except (TypeError, ValueError):
+        return file_mtime
+    return value if math.isfinite(value) and not isinstance(raw, bool) else file_mtime
 
 
 def _close_stands(
