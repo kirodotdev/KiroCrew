@@ -126,7 +126,7 @@ def origin_counts(lessons: int, demoted: int) -> dict:
                 "refused_not_live": 1,
             },
             200,
-            None,
+            3,
         ),
     ],
 )
@@ -141,20 +141,23 @@ def test_each_meta_family_is_parsed(home, capsys, stage, counts, base, changed) 
         rows[prefix + "rules_version"] = "2"
     _write_meta(rows)
     _write_receipts(home, [_receipt(DAY, f"dashboard:{i}") for i in range(3)])
-    card = _card(_run(capsys, json=True), stage)
+    data = _run(capsys, json=True)
+    card = _card(data, "dream:exact_copy" if stage == "dream" else stage)
     assert (card["base"], card["changed"], card["days"], card["sessions"]) == (base, changed, 1, 3)
     assert card["policy"] == (None if stage == "dream" else 2)
     if stage != "lesson_tier_policy":
         assert card["quotes"] is None
     assert card["status"] == msr.STATUS_WAITING
+    assert card["rate"] == round(changed / base, 4)
     if stage == "dream":
-        assert card["rate"] is None
-        assert card["detail"] == {**counts, "proposals": 5}
+        # One card per kind, each with only its own counters.
+        assert card["detail"] == {"proposed_exact_copy": 3}
+        family = _card(data, "dream:numbered_family")
+        assert (family["changed"], family["verdict_reason"]) == (2, "changes no row: labels only")
         out = _run(capsys, stage=stage)
-        row = next(line for line in out.splitlines() if line.startswith("dream "))
-        assert row.split()[6:12] == ["200", "-", "-", "-", "-", "wait"]
-    else:
-        assert card["rate"] == round(changed / base, 4)
+        row = next(line for line in out.splitlines() if line.startswith("dream:exact_copy "))
+        assert row.split()[6:12] == ["200", "3", "2%", "-", "-", "wait"]
+        assert "lesson_origin_gate" not in out
 
 
 @pytest.mark.parametrize("other_mode", ["enforce", "propose", "off"])
@@ -367,12 +370,12 @@ def test_enough_data_needs_both_bars(home: Path, capsys, stage, mode, counts) ->
     prefix = next(s.source for s in msr.STAGES if s.name == stage)
     _write_meta({f"{prefix}counts:{d}": counts for d in days})
     _write_receipts(home, [_receipt(days[i % 14], f"dashboard:{i}") for i in range(200)])
-    card = _card(_run(capsys, json=True), stage)
+    card = _card(_run(capsys, json=True), "dream:exact_copy" if stage == "dream" else stage)
     assert card["status"] == msr.STATUS_ENOUGH
     if stage == "dream":
-        assert card["changed"] is None
-        assert card["rate"] is None
-        assert card["detail"]["proposals"] == 0
+        assert card["changed"] == 0
+        assert card["rate"] == 0.0
+        assert card["detail"] == {}
 
 
 def test_every_session_start_line_counts_even_for_one_session_key(home: Path, capsys) -> None:
@@ -404,13 +407,13 @@ def test_meta_prefixes_match_the_owning_modules() -> None:
 
 def test_missing_sources_print_no_data(home: Path, capsys) -> None:
     out = _run(capsys)
-    for stage in msr.STAGE_NAMES:
+    for stage in msr.card_names():
         line = next(row for row in out.splitlines() if row.startswith(stage + " "))
         assert line.endswith("off (no data)")
     data = json.loads(_run(capsys, json=True))
     assert all(c["data"] is False for c in data["stages"])
     assert {c["stage"]: c["status"] for c in data["stages"]} == {
-        stage: "off" for stage in msr.STAGE_NAMES
+        stage: "off" for stage in msr.card_names()
     }
 
 
@@ -439,7 +442,7 @@ def test_json_shape(home: Path, capsys) -> None:
     assert set(data) == {"store", "since", "bar", "outcomes", "stages"}
     assert data["bar"] == {"days": 14, "sessions": 200, "miss": 0.01}
     assert data["outcomes"] == {"recall": 0, "learn_add": 0}
-    assert [c["stage"] for c in data["stages"]] == list(msr.STAGE_NAMES)
+    assert [c["stage"] for c in data["stages"]] == msr.card_names()
     assert set(data["stages"][0]) == {
         "stage",
         "source",

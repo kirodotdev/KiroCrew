@@ -808,7 +808,6 @@ async def test_pending_list_verdict_caps_tree_depth(loader):
     assert "script_validation" not in entry or entry["script_validation"] is None
 
 
-# ---------------------------------------------------------------------------
 # Parity property: the badge's predict-the-refusal contract.
 #
 # The list verdict exists to predict what the approve path will refuse. The
@@ -827,7 +826,6 @@ async def test_pending_list_verdict_caps_tree_depth(loader):
 # neither exercised by a mutation here nor explicitly classified as not
 # predictable from a poll. A new refusal class therefore cannot ship an
 # under-predicting badge silently — it fails until someone classifies it.
-# ---------------------------------------------------------------------------
 
 
 def _predicts(reason):

@@ -3,7 +3,8 @@
 Driven through a real ``_run_chat`` with a scripted provider, the harness of
 ``test_chat_runner_coverage``: the observe message makes the turn read
 ``stream_observe()`` instead of sending a prompt, its text lands in the chat,
-and an observe turn that read nothing is not retried as an empty response.
+an observe turn that read nothing is not retried as an empty response, and what
+a turn tells the model once waits for the chat's next prompt.
 """
 
 from __future__ import annotations
@@ -480,3 +481,167 @@ async def test_an_ordinary_turn_reattaches_only_while_the_switch_is_on(
     await _drive(state, slot, "hello")
 
     assert seen == reattached
+
+
+# ── What an observe turn leaves for the chat's next prompt ──
+#
+# An observe turn sends no prompt, so what a turn tells the model once (how a
+# change card ended, an Undo of a Bot's change to itself, the memories sent into a
+# Bot, the work a person's message interrupted) is left for the chat's next turn
+# that sends one.
+
+
+def _observe_then_prompt(tmp_path):
+    """A Kiro Agent chat whose observe turn reads a reply, and the prompts it sends."""
+    state, client = _runner_state(tmp_path)
+    state.sessions.get_or_create.return_value = (client, False, False)
+    _kas_client(client)
+    sent: list[str] = []
+
+    def _observe(*_a, **_kw):
+        return _async_iter(
+            [LLMEvent(kind=EVENT_TEXT_CHUNK, text="The run found three issues."), _complete()]
+        )
+
+    def _stream(prompt, *_a, **_kw):
+        sent.append(str(prompt))
+        return _async_iter([LLMEvent(kind=EVENT_TEXT_CHUNK, text="Fix the first."), _complete()])
+
+    client.stream_observe = MagicMock(side_effect=_observe)
+    client.stream = MagicMock(side_effect=_stream)
+    client.stream_command = MagicMock(side_effect=_stream)
+    return state, sent
+
+
+async def _observe_then_ask(state, slot, router) -> None:
+    """A run's end observe turn, then the person's next message, each run to its end."""
+    observe = router.prepare_observe(slot.key, "investigate", "completed", "acp-parent")
+    await _drive(state, slot, observe)
+    assert any("three issues" in t for t in _texts(slot, "assistant"))
+    await _drive(state, slot, "what should we fix first?")
+
+
+@pytest.fixture
+def self_changes():
+    from kiro_crew.dashboard import member_self_changes
+
+    member_self_changes.reset()
+    yield member_self_changes
+    member_self_changes.reset()
+
+
+@pytest.mark.asyncio
+async def test_a_change_cards_outcome_is_told_by_the_prompt_after_an_observe_turn(tmp_path, router):
+    from kiro_crew import change_card_catalog as catalog
+    from kiro_crew.dashboard.change_cards import CardStore
+
+    # Given: a chat whose change card the person cancelled while the chat was idle
+    state, sent = _observe_then_prompt(tmp_path)
+    slot = _slot()
+    store = state._change_card_store = CardStore(None)
+    params, before = {"path": "chat.verbosity", "value": "ultra-brief"}, {"value": "standard"}
+    card = store.propose(
+        slot_key=slot.key,
+        session_key=f"dashboard:{slot.key}",
+        kind="setting.change",
+        params=params,
+        reason="you asked for shorter answers",
+        preview=catalog.build_preview("setting.change", params, before, {}),
+        before=before,
+        context={},
+    )
+    store.cancel(card, revision=1)
+
+    # When: a run's end observe turn runs, then the person sends a message
+    await _observe_then_ask(state, slot, router)
+
+    # Then: that message's prompt tells the model how the card ended
+    (prompt,) = sent
+    assert "[CHANGE CARD RESULTS -- how the change cards you proposed ended" in prompt
+    assert "cancelled" in prompt
+
+
+@pytest.mark.asyncio
+async def test_an_undo_of_a_bots_own_change_is_told_by_the_prompt_after_an_observe_turn(
+    tmp_path, router, self_changes
+):
+    # Given: a Bot's chat in which the person pressed Undo on a change the Bot made
+    # to itself while the chat was idle
+    state, sent = _observe_then_prompt(tmp_path)
+    slot = _slot()
+    change = self_changes.record(
+        member="scout",
+        slug="scout",
+        slot_key=slot.key,
+        memory_store="",
+        changed=["description"],
+        before={"description": "Keeps the lights on."},
+        after={"description": "Runs the night shift."},
+    )
+    self_changes.mark_undone(change["id"])
+
+    # When: a run's end observe turn runs, then the person sends a message
+    await _observe_then_ask(state, slot, router)
+
+    # Then: that message's prompt tells the Bot the change was taken back
+    (prompt,) = sent
+    assert "the user pressed Undo on a change you made to yourself" in prompt
+
+
+@pytest.mark.asyncio
+async def test_memories_sent_to_a_bot_are_told_by_the_prompt_after_an_observe_turn(
+    tmp_path, router, monkeypatch
+):
+    from kiro_crew import memory_copy_job
+    from kiro_crew.dashboard import memory_send_notice
+
+    # Given: a Bot's chat the person sent two memories into while it was idle, both
+    # still in its memory
+    state, sent = _observe_then_prompt(tmp_path)
+    slot = _slot()
+    monkeypatch.setattr(memory_send_notice, "_thread_slot_key", lambda _member: slot.key)
+    monkeypatch.setattr(
+        "kiro_crew.shared_crew.memory_changes.slot_for_session",
+        lambda _state, key: slot if key == slot.key else None,
+    )
+
+    async def _receivers_memory(_state, _store):
+        return object()
+
+    monkeypatch.setattr(memory_send_notice, "_tier", _receivers_memory)
+    monkeypatch.setattr(memory_copy_job, "live_copies", lambda _tier, _job_id: 2)
+    job = {"copied": 2, "target_store": "member-scout", "job_id": "job-1"}
+    told = await memory_send_notice.post(state, {"to": "scout"}, job)
+    assert told["outcome"] == "posted"
+
+    # When: a run's end observe turn runs, then the person sends a message
+    await _observe_then_ask(state, slot, router)
+
+    # Then: that message's prompt tells the Bot the memories arrived
+    (prompt,) = sent
+    assert "[MEMORY RECEIVED -- the user reviewed and sent memories" in prompt
+    assert "- 2 added from Global memory" in prompt
+
+
+@pytest.mark.asyncio
+async def test_the_work_a_message_interrupted_is_told_by_the_prompt_after_an_observe_turn(
+    tmp_path, router
+):
+    from kiro_crew.dashboard import responsive_chat
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    # Given: a chat whose person's message interrupted a turn that was still working,
+    # and whose answer did not land, so that work is still owed to its next prompt
+    state, sent = _observe_then_prompt(tmp_path)
+    slot = _slot()
+    owed = responsive_chat.turn_state(slot)
+    owed.session_key = effective_session_key(slot)
+    owed.recovery = [{"role": "assistant", "content": "Reading the failing test's log."}]
+
+    # When: a run's end observe turn runs, then the person sends a message
+    await _observe_then_ask(state, slot, router)
+
+    # Then: that message's prompt tells the model what the interrupted turn was doing
+    (prompt,) = sent
+    assert "The work you were doing before this message" in prompt
+    assert "Reading the failing test's log." in prompt

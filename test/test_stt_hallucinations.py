@@ -236,6 +236,4 @@ class TestFilterHallucinationsVisibility:
         assert [r for r in caplog.records if r.name == "kiro_crew.stt.hallucinations"] == []
 
 
-# ---------------------------------------------------------------------------
 # Install path
-# ---------------------------------------------------------------------------

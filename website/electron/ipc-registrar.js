@@ -20,6 +20,7 @@ const { requiredUpdateChannelFor } = require("./runtime/update/policy-channel");
 const { makeUpdaterLogger } = require("./update-logger");
 const { createUpdateArm } = require("./runtime/update/update-arm");
 const { createGatewayArm } = require("./runtime/update/gateway-arm");
+const { createUpdateFoundNotice, setUpdateReminders } = require("./runtime/update/found-notice");
 const { detectWsl2 } = require("./wsl-detection");
 const { crashNoticeSummary } = require("./crash-collector");
 const { PREFIX: PANE_ASSETS_PREFIX, purgeableOrigin } = require("./pane-asset-journal");
@@ -1736,28 +1737,15 @@ function createIpcRegistrar({
         getRequiredChannel,
         getAutoDownloadPreference: () =>
           store.get("autoDownloadUpdates", true) !== false,
-        notifyUpdateFound: (version, { autoDownload = false } = {}) => {
-          if (!version || store.get("lastNudgedVersion", "") === version) return;
-          store.set("lastNudgedVersion", version);
-          try {
-            const notification = new Notification({
-              title: `${app.name} update available`,
-              body: autoDownload
-                ? `Version ${version} is downloading and will install the next time you quit. `
-                  + "Manage in Settings > About."
-                : `Version ${version} is ready. Open Settings > About to download and install.`,
-            });
-            notification.on("click", () => {
-              // Reveal through the façade so a pending fullscreen/tray hide is
-              // cancelled before restore/show/focus; otherwise the click can
-              // appear to work and then immediately hide the window again.
-              windows.showMainWindow({ focus: true });
-            });
-            notification.show();
-          } catch {
-            // Native notifications are optional; discovery still succeeds.
-          }
-        },
+        notifyUpdateFound: createUpdateFoundNotice({
+          app,
+          store,
+          Notification,
+          // Reveal through the façade so a pending fullscreen/tray hide is
+          // cancelled before restore/show/focus; otherwise the click can
+          // appear to work and then immediately hide the window again.
+          showMainWindow: () => windows.showMainWindow({ focus: true }),
+        }),
         stopGateway: () => gateway.stopForUpdate(),
         // WHY this hook precedes stopGateway: it closes the watchdog race before
         // the intentional shutdown and disarms probing throughout bundle swap.
@@ -1982,6 +1970,8 @@ function createIpcRegistrar({
       if (enabled) updater.check();
       return { ok: true, info: updaterInfo() };
     });
+    // The dashboard's "Remind me about updates" switch; see found-notice.js.
+    ipcMain.handle("update:set-reminders", (_event, enabled) => setUpdateReminders(store, enabled));
 
     updaterRegistered = true;
     return updater;
@@ -1989,6 +1979,7 @@ function createIpcRegistrar({
 
   return Object.freeze({
     registerShell,
+    assertLocalDashboard,
     bindGlobalHotkey,
     unregisterGlobalHotkey,
     registerUpdater,

@@ -537,6 +537,7 @@ export function useMembersPageSidePanel({
 
   return {
     panelDefaultW, profileCardW, activeMemberKey, tabsCtl, projectDir, hiddenViews, openMemberSideChat,
+    activeThreadRunning: activeLiveSlot?.running === true,
     openCrewWorkLog, openCrewView, sessionRoster, retryThreadsFlag, threadsFlagFailed, threadsFlagRetrying,
     threadsOn, openThreadMid, threadsQuery, closeReplyThread, threadHooks, setShownTabId,
     dashboardVisitedFor, closeOverlay, sidePanelOnScreen,
@@ -582,7 +583,7 @@ export function MembersPageSidePanel({
   const { activeView, crewmateLabel } = rosterView
   const { activeSlot, activeThreadFailed, confirmedSlot, connected } = thread
   const {
-    panelDefaultW, activeMemberKey, tabsCtl, projectDir, hiddenViews, threadsOn, openThreadMid,
+    panelDefaultW, activeMemberKey, tabsCtl, projectDir, hiddenViews, threadsOn, openThreadMid, activeThreadRunning,
     closeReplyThread, setShownTabId, dashboardVisitedFor, closeOverlay, sidePanelOnScreen, sidePanelHiddenNow,
     openFile, openWorkingTreeDiff, saveFile, submitComments, dashboardPreviewLink, leaveDashboardPreview, showActionError,
     requestCloseOverlay, drivingSessions, openPanelSession, setOpenPanelSession, openSessionGuarded, slotsLoaded,
@@ -648,6 +649,9 @@ export function MembersPageSidePanel({
           onSend={confirmedSlot && active.dashboard_card_send === true
             ? (text: string) => sendCardReply(confirmedSlot, text)
             : undefined}
+          // The Dashboard's Refresh shows progress until the turn it sent ends: the
+          // thread's own running flag, not its sub-agents' or dispatched sessions'.
+          running={activeThreadRunning}
           // Badge click opens the Profile tab, where the one-click-send switch is.
           // Guard against an unsaved schedule form in the already-open card:
           // openProfile() increments the nonce which re-mounts the panel.

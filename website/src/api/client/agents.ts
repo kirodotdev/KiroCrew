@@ -687,6 +687,14 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
         } | null
         truncated: boolean
       }>,
+    // A Bot's own Soul (the editor's Soul section). Owner-only read and write;
+    // `member` is the exact Bot name (slugs are lossy). An empty `soul` clears it.
+    memberSoul: (slug: string, member: string) =>
+      fetch(
+        '/api/members/' + encodeURIComponent(slug) + '/soul?member=' + encodeURIComponent(member),
+      ).then(j) as Promise<{ soul: string; voice: boolean; max_chars: number }>,
+    saveMemberSoul: (slug: string, member: string, soul: string, voice: boolean) =>
+      put('/api/members/' + encodeURIComponent(slug) + '/soul', { member, soul, voice }).then(j) as Promise<{ ok: boolean }>,
     // A crewmate's goals (the Goals tab). Every write is an owner action and
     // answers the whole record; `member` is the exact crew name (slugs are lossy).
     memberGoals: (() => {

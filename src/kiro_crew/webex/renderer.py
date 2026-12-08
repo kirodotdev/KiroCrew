@@ -448,7 +448,7 @@ class WebexRenderer(Renderer):
         uploads: list[Any] = []
         if self._uploads_enabled():
             body, uploads = await self._extract_uploads(body)
-        content = webex_display_safe(body) or ("…" if ok else _ERROR_TEXT)
+        content = webex_display_safe(body) or self.empty_turn_notice or ("…" if ok else _ERROR_TEXT)
         if self._steered:
             content = f"{content}\n\n{_STEER_NOTE}"
         # Byte-aware (Webex caps messages in UTF-8 bytes and tail-truncates the

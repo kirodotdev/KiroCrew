@@ -122,6 +122,7 @@ from kiro_crew.kas_workflows.router_base import (  # noqa: F401
     RECONNECT_REASON,
     STALE_RUNNING_PAUSE_REASON,
     DashboardHooks,
+    IdentityReader,
     KasRuntime,
     KasWorkflowError,
     ModeReader,
@@ -269,6 +270,9 @@ class KasWorkflowRouter:
         self._parent_slot: dict[str, str] = {}
         #: Each chat's approval-mode reader, from its turns (note_chat_session).
         self._slot_mode: dict[str, ModeReader] = {}
+        #: Each chat's ``(agent, app)`` reader, from every note_chat_session call:
+        #: its steps' tool gate judges them as its turn would (``policy.step_gate``).
+        self._slot_identity: dict[str, IdentityReader] = {}
         #: The chat mode each held approval was last decided under (recheck_pending).
         self._decided_under: dict[str, str | None] = {}
         #: Runs whose step tree was read with ``inspect`` (or is being read).
@@ -1181,7 +1185,12 @@ class KasWorkflowRouter:
     # ── Chat-started runs ──
 
     def note_chat_session(
-        self, slot_key: str, provider: Any, mode: ModeReader | None = None
+        self,
+        slot_key: str,
+        provider: Any,
+        mode: ModeReader | None = None,
+        *,
+        identity: IdentityReader,
     ) -> None:
         """Remember which chat *provider*'s KAS session belongs to, its mode, and *provider*.
 
@@ -1190,9 +1199,15 @@ class KasWorkflowRouter:
         A session the chat held before stays the chat's, so a run started under
         it still finds its chat. *mode* reads the chat's approval mode at the
         moment a step asks, so a mode change in the picker reaches the next step
-        without another turn. Cheap and synchronous: dict writes, or nothing off
-        Kiro Agent.
+        without another turn. *identity* reads the chat's ``(agent, app)`` the
+        same way, as its turn passes them to the tool gate; every step of its
+        runs is judged under them. Cheap and synchronous: dict writes, or nothing
+        off Kiro Agent.
         """
+        self._slot_identity.pop(slot_key, None)
+        self._slot_identity[slot_key] = identity
+        while len(self._slot_identity) > MAX_PARENT_SESSIONS:
+            self._slot_identity.pop(next(iter(self._slot_identity)))
         if mode is not None:
             self._slot_mode.pop(slot_key, None)
             self._slot_mode[slot_key] = mode

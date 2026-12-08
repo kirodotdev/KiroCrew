@@ -19,13 +19,11 @@ import pathlib
 from .test_producer import load_build, source_defining
 
 
-# ---------------------------------------------------------------------------
 # Round-12 GPT F1: a short encoded credential must not slip under the b64 floor
 #
 # The standalone decoder is the packager's REAL scan path (the canonical redactor
 # is not importable in the deployment venv), and a credential shorter than an AWS
 # secret access key still base64-encodes to a run under 40 chars.
-# ---------------------------------------------------------------------------
 def _b64(s: str) -> str:
     return base64.b64encode(s.encode("utf-8")).decode("ascii").rstrip("=")
 
@@ -57,12 +55,10 @@ def test_MUTATION_the_old_40_char_floor_would_skip_the_short_run() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
 # Round-12 GPT F2: a credential-store filename must be refused by name
 #
 # A ``.git-credentials`` file carries a generic ``user:password@host`` that the
 # content patterns do not reliably match, so the name gate is the real defense.
-# ---------------------------------------------------------------------------
 def test_a_git_credentials_file_is_refused_by_name() -> None:
     """The name alone refuses it, before any content read."""
     mod = load_build()

@@ -2184,8 +2184,9 @@ canonical taxonomy parser — never re-implemented). Resolution is:
 `resolve_task_bound_profile(agent)` reads only the `task` bind for one agent,
 with no app or surface fallback (an unloaded store denies). A caller that already
 resolved the active profile uses it to narrow that by a second agent's own
-profile without re-applying the surface default; the one caller is a Bot
-stub's app callback (`mcp_gateway/app_call.py`).
+profile without re-applying the surface default; its callers are a Bot stub's
+app callback (`mcp_gateway/app_call.py`) and a workflow step's tool gate
+(`kas_workflows/policy.py`).
 
 **`identity_proven` is true for ANY non-empty session key**, so an unattended
 surface that *does* carry a key — `cron:<job>`, `subagent:<id>`, `taskrunner` —
@@ -2332,7 +2333,12 @@ Profiles hot-reload via an mtime fingerprint (`ProfileStore`); a schema-invalid
 profile falls back to deny-all (Validation rule 5), **not** the ceiling — unless
 the policy declares a top-level `fallback` profile (see *Configurable fallback*
 below), which is substituted instead. `extends` is monotonic narrowing
-(`compose_profiles`).
+(`compose_profiles`). The substitute carries why it was substituted
+(`Profile.fallback_reason`: the file, and that it could not be read, is not a valid
+profile, or `extends` a parent that is missing or itself extends one), and a refusal
+it makes reads `profile denies: <that reason>` instead of the empty allow-set's
+`'<item>' not in allow-set`, so the refusal points at the file to fix rather than at
+an allow list.
 
 **Configurable fallback (policy-only).** By default the substitute for an unusable
 profile is the most-restrictive deny-all. A policy MAY declare a top-level
@@ -2775,7 +2781,11 @@ read-your-writes should add it deliberately, with its own tests.
   lists only the name refuses it; an unnamed list permits every
   hook, a refused PreToolUse hook still
   blocks the tool, and a listed hook still meets the shell deny list and the
-  sandbox; `hook_event_governance.hook_refusal`); inbound
+  sandbox; `hook_event_governance.hook_refusal`). Whether a KAS sub-agent with
+  `preToolUse` hooks is registered asks the same decision for each of its hooks
+  under its own name through `hook_refusal_without_audit`, which writes no
+  decision row per hook and reads an answer that cannot be had as a refusal in
+  every edition; inbound
   webhook sources in `webhook_sources.source_refusal` (the `webhooks` scope,
   members `agent` for `POST /api/hooks/agent` and, through
   `webhook_sources.app_source_refusal`, the name of each app whose manifest

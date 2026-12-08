@@ -511,6 +511,11 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         )
         if birth_refusal is not None:
             return birth_refusal
+    # The Sessions New row such a create names, so its app hears the session's first
+    # automatic title; kept only when plausible, and otherwise ignored.
+    from kiro_crew.dashboard.app_title_notice import record_title_notice, title_notice_claim
+
+    notice_claim = await title_notice_claim(body) if birth_project else None
     # A New chat asking to open in the directory of the chat the person last had open
     # (``dashboard.new_chat_previous_project``), read after the folder check, which can
     # drop a default folder and its pin. With the setting off nothing below is probed.
@@ -1052,6 +1057,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             # The person picked the row that named it, so it counts as their pick.
             slot.project = birth_project
             slot._project_picked = True
+        record_title_notice(slot, notice_claim, birth_project, minted=is_new_slot and not joined)
         if carry.project and is_new_slot and not slot.project:
             # Picked only when the person picked it on the chat it came from.
             slot.project, slot._project_picked = carry.project, carry.picked

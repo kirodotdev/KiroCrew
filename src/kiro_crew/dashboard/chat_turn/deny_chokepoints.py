@@ -67,11 +67,12 @@ _STEER_NOTICE_BOUND_SECS = STEER_NOTICE_BOUND_SECS
 
 
 async def _steer_repeat_loop_notice(client: Any, notice: str) -> bool:
-    """Steer a repeat-loop notice into the running turn, best-effort and bounded.
+    """Steer a host notice (a repeat-loop notice, pinned memory) into the running turn.
 
-    Same capability gate and bound as :func:`_steer_policy_notice`, but the
-    notice is advice, not a deny correction: it never joins the turn's refusal
-    ledger, so an unconfirmed one cannot schedule a recovery continuation.
+    Best-effort and bounded. Same capability gate and bound as
+    :func:`_steer_policy_notice`, but the notice is advice, not a deny correction:
+    it never joins the turn's refusal ledger, so an unconfirmed one cannot schedule
+    a recovery continuation. Crew writes the text, so it goes as automation.
     """
     if not notice or not getattr(client, "supports_refusal_steer", False):
         return False

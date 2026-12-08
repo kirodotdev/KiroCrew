@@ -99,7 +99,7 @@ Three rules keep this layout safe to change:
 
 - Consumers require only the facades, except the update owners `main.js`
   (`gateway-probe.js`, `install-splash.js`) and `ipc-registrar.js`
-  (`policy-channel.js`, `update-arm.js`, `gateway-arm.js`) require directly. Their export names, factory options,
+  (`policy-channel.js`, `update-arm.js`, `gateway-arm.js`, `found-notice.js`) require directly. Their export names, factory options,
   returned object shapes and module-scope constants are the contract. Many tests
   also read source text, so a pinned construct moves only together with its pin,
   and the pin reads the file that defines it: the facade for most, a runtime
@@ -356,6 +356,16 @@ session, whose response sets the session cookie. The dashboard then loads with
 no token in its address, so the page address Chromium writes beside every
 console line in `chromium.log` carries no credential (`loadDashboardWithToken`
 in `token-retry.js`).
+
+When the session lapses while the page is open and its silent refresh cannot
+recover it, the main dashboard window asks the app once, through
+`window.desktopSignInAPI.signInAgain()`, before it shows the paste banner. The
+app mints with step 1 and exchanges the token on `/api/auth/me` in the window's
+own session, without reloading the page (`sign-in-again.js`). It asks once per
+expiry: a later 403 shows the banner until a request succeeds again or the
+banner is dismissed. The bridge takes no argument, answers
+only `{ tokenAccepted, ownerOk }`, runs behind the local-dashboard gate and is
+absent in windows on another machine's gateway, which keep the paste path.
 
 ### Menus
 

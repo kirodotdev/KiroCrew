@@ -820,7 +820,7 @@ async def run_gatewayd(
             max_procs=0,
             max_rss_mb=0,
             max_fds=0,
-            available_mb=None,
+            memory_mb=None,
             max_backends=max_backends,
         )
     admission = Admission(

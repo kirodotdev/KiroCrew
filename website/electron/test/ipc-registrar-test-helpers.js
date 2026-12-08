@@ -589,6 +589,7 @@ const UPDATE_HANDLES = [
   "update:relaunch",
   "update:set-auto-download",
   "update:set-channel",
+  "update:set-reminders",
 ].sort();
 
 module.exports = {

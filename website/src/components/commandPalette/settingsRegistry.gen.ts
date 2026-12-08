@@ -26,6 +26,16 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Release notes"
   },
   {
+    "id": "about.remind-me-about-updates",
+    "label": "Remind me about updates",
+    "labelKey": "pages.settings.aboutPanel.remind_me_about_updates",
+    "hint": "Shows the update popup, the system notification and the update button in the top bar. When off, they stay hidden and updates wait in Settings → About. A required update is always shown.",
+    "tab": "about",
+    "type": "toggle",
+    "occurrence": 1,
+    "configKey": "dashboard.update_reminders"
+  },
+  {
     "id": "about.update-apps-automatically",
     "label": "Update apps automatically",
     "labelKey": "pages.settings.appUpdates.mode_label",
@@ -2989,6 +2999,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "display.bot-status-mark",
+    "label": "Bot status mark",
+    "labelKey": "pages.settings.displayPanel.bot_indicator",
+    "hint": "Moving dot circles the face while a Bot is on watch. Colored dot stays still, and its color shows what the Bot is doing: working, needs you, failed or on watch. Point at the dot to read its state. Saved on this browser only.",
+    "tab": "display",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "params": {
+      "sub": "theme"
+    }
+  },
+  {
     "id": "display.color-the-thread-header",
     "label": "Color the thread header",
     "labelKey": "pages.settings.displayPanel.color_thread_header",
@@ -3632,6 +3654,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "settingId": "kiro-sign-in",
     "label": "Sign out or switch Kiro account",
     "description": "Log out of the Kiro sign-in your agents use, or sign in with another account."
+  },
+  {
+    "id": "memory.pinned-memory",
+    "labelKey": "pages.overview.memoryTab.pinned_memory",
+    "tab": "memory",
+    "params": {
+      "focus": "settings"
+    },
+    "type": "toggle",
+    "occurrence": 1,
+    "configKey": "memory.pinned_memory",
+    "label": "Pinned memory",
+    "description": "Keeps the memories you pin to a chat in front of its agent for the whole chat. Ask the agent in a chat to pin one."
   },
   {
     "id": "notifications.sound-category-approval",

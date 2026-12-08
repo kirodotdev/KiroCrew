@@ -11,7 +11,8 @@ the caller runs, and building it starts nothing. So is the gateway's provenance 
 of an executable the caller already found (seam level 46), which only refuses, and,
 for an app that runs a provider CLI (``glab``, ``az``) itself, the gateway's list of
 the places to look for one and the session-bus pin it gives such a child's
-environment (seam level 52), neither of which runs anything.
+environment (seam level 52), neither of which runs anything. The ``aws`` CLI's lookup
+(seam level 60) answers the same place the gateway's own ``aws`` spawns start from.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from kiro_crew import constants, env, github_runner, platform_compat, provider_c
 __all__ = [
     "agent_template_host_values",
     "apply_session_bus_address",
+    "aws_executable",
     "find_node_tool",
     "isolated_python_argv",
     "node_bin_dirs",
@@ -70,6 +72,23 @@ def uv_executable() -> str | None:
     """
     found = env.resolve_uv()
     return found if isinstance(found, str) and found else None
+
+
+def aws_executable() -> str | None:
+    """The absolute path of the ``aws`` CLI the gateway would run, or ``None`` (level 60).
+
+    ``kiro_crew.deploy.engine.resolve_aws_bin``, the one ``aws`` lookup every gateway
+    spawn of it shares: the caller's ``PATH`` first, then the well-known install
+    directories, where a hit only those directories find must pass the gateway's
+    executable provenance check, so a shim planted in a user-writable install
+    directory is refused. Where that lookup falls back to the bare name (nothing
+    found, or every candidate refused), and for a hit through a relative ``PATH``
+    entry, this answers ``None``: treat it as "not installed". It runs nothing.
+    """
+    from kiro_crew.deploy import engine
+
+    found = engine.resolve_aws_bin()
+    return found if isinstance(found, str) and os.path.isabs(found) else None
 
 
 def nvm_version_bin_dirs() -> tuple[str, ...]:

@@ -138,9 +138,7 @@ def _hang(child: str, under_item: str, in_board: str, *, depth: int = 1) -> list
     ]
 
 
-# --------------------------------------------------------------------------- #
 # 1. The third key kind
-# --------------------------------------------------------------------------- #
 
 
 def test_the_fold_is_registered_under_the_third_key_kind() -> None:
@@ -346,9 +344,7 @@ def test_a_tree_read_refuses_a_fold_of_another_key_kind() -> None:
     assert dropped == 0
 
 
-# --------------------------------------------------------------------------- #
 # 2. The measured row cost
-# --------------------------------------------------------------------------- #
 
 
 def _state_bytes(state: dict[str, Any]) -> int:
@@ -474,9 +470,7 @@ def test_the_measured_tables_are_kept_apart_by_key_kind() -> None:
     assert not set(projection._TREE_FOLD_ROW_BYTES) & set(projection._SLOT_FOLD_ROW_BYTES)
 
 
-# --------------------------------------------------------------------------- #
 # 3. The placement, through the item indirection
-# --------------------------------------------------------------------------- #
 
 
 def test_an_empty_tree_states_its_shape() -> None:
@@ -739,9 +733,7 @@ def test_an_entry_naming_no_board_places_nothing_and_is_counted() -> None:
     assert value["dropped"] == 1
 
 
-# --------------------------------------------------------------------------- #
 # Generations, clamps and bounds
-# --------------------------------------------------------------------------- #
 
 
 def test_a_new_generation_from_the_conductor_replaces_the_boards_header() -> None:

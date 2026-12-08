@@ -261,6 +261,19 @@ class TestModelRegistry:
         # unknown -> None
         assert mr.supports_effort("nonexistent") is None
 
+    def test_ergo_is_text_only_and_has_a_1m_window(self):
+        # The model card lists text input only, and the kiro catalog gives a 1M
+        # window. KAS's model select carries no window, so this row is what the
+        # KAS picker and context meter read.
+        assert mr.supports_image("amazon-ergo") is False
+        assert mr.supports_image("claude-opus-4.7") is None
+        assert mr.supports_image("nonexistent") is None
+        assert mr.supports_effort("amazon-ergo") is True
+        assert mr.model_window("amazon-ergo") == 1_000_000
+        assert mr.window_source("amazon-ergo") == "registry"
+        assert mr.has_known_window("amazon-ergo") is True
+        assert mr.to_acp_id("amazon-ergo") == "amazon-ergo"
+
     def test_released_at_resolves_ids_and_is_none_when_undated(self):
         assert mr.released_at("opus-4.8-1m") == "2026-05-28"
         # acp-first fold: kiro's distinct Opus 4.6 keeps its own date.

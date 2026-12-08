@@ -28,6 +28,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   // both listed; "auto-update on restart" is the name both switches shipped under.
   'about.install-app-updates-automatically': ['auto update', 'auto-update', 'automatic updates', 'auto update on restart', 'auto-update on restart', 'auto download', 'app updates', 'turn off auto update', 'stop automatic updates'],
   'about.release-notes': ['release notes', 'releases', 'changelog', 'change log', "what's new", 'whats new', 'what changed'],
+  'about.remind-me-about-updates': ['update reminders', 'update reminder', 'update notifications', 'update popup', 'update pill', 'update available', 'stop update reminders', 'turn off update reminders', 'hide update', 'mute updates', 'stop asking me to update'],
   'about.update-apps-automatically': ['update installed apps', 'auto update apps', 'auto-update apps', 'automatic app updates', 'keep apps up to date', 'update my apps', 'app store updates', 'stop apps updating'],
   'about.update-channel': ['stable', 'insider', 'nightly', 'release channel', 'beta', 'preview builds', 'switch to nightly'],
   'about.update-the-gateway-automatically': ['auto update', 'auto-update', 'automatic updates', 'gateway updates', 'auto update on restart', 'auto-update on restart', 'install updates', 'update check', 'turn off auto update', 'stop automatic updates', 'disable updates', 'update installed restart'],
@@ -363,6 +364,9 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'display.use-command-bar': ['cmd k', 'ctrl k', 'command palette', 'quick open'],
   'display.zoom-level': ['magnification', 'scale', 'bigger', 'smaller', 'bigger text', 'smaller text', 'accessibility', 'zoom in', 'zoom out'],
 
+  // Display: the Bot status mark on avatars.
+  'display.bot-status-mark': ['spinning dot', 'orbit dot', 'bot animation', 'avatar dot', 'status dot color', 'stop the moving dot'],
+
   // Instances
   'instances.auto-connect-crews': ['connect remote crews on start', 'auto connect remote crew', 'reconnect crews'],
   'instances.crews-kept-loaded': ['warm crews', 'how many crews stay loaded', 'loaded remote crews'],
@@ -372,6 +376,9 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   // Agent Harness. fuzzyMatch is literal, so the spaced, hyphenated and joined
   // spellings of "log out" are separate entries.
   'kiro-account.kiro-sign-in': ['log out', 'logout', 'log-out', 'signout', 'sign-out', 'account', 'change account', 'another account', 'login', 'log in', 'credits', 'balance', 'usage', 'plan', 'not signed in to kiro', 'kiro sign-in', 'company sso', 'sign out', 'switch account', 'builder id', 'kiro login'],
+
+  // Memory
+  'memory.pinned-memory': ['pin memories', 'pinned memories', 'pin a memory to a chat', 'keep memories after compaction', 'turn on pinned memory'],
 
   // Notifications
   'notifications.mark-sessions-unread-only-when-they-need-you': ['unread only when needed', 'fewer unread chats', 'unread badge rules'],

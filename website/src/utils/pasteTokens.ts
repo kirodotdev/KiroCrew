@@ -433,9 +433,9 @@ export function recollapsePastes(content: string, blocks: PasteBlock[], from = 0
  * repeated paste sent with different files cannot have its FIFO entry consumed
  * by the wrong send.
  *
- * Falls back to `readStoredPasteForSend` for messages that have no in-memory
- * counterpart (e.g. after page reload or chat switch) — the localStorage side
- * table populated by `saveStoredPaste`, for a row whose `sendId` saved it — and
+ * Falls back to the localStorage side table populated by `saveStoredPaste`
+ * (read once per merge) for messages that have no in-memory counterpart (e.g.
+ * after page reload or chat switch), for a row whose `sendId` saved it, and
  * finally to self-contained re-collapse from the row's own `meta.pastes`.
  *
  * Why: the backend only sees/stores the LLM-facing expanded text. Without
@@ -463,6 +463,8 @@ export function mergePreservedPastes<M extends { role: string; content: string; 
   // stays FIFO-matchable and a later id-less row with identical expanded
   // content would inherit this send's pastes/files (a cross-row leak).
   const byId = new Map<string, PreservedEntry>()
+  // One read of the side table for the whole merge, not one per user row.
+  const storedForSend = storedPasteForSendLookup()
   for (const m of existing) {
     const pastes = (m.meta?.pastes as PasteBlock[] | undefined) || []
     if (m.role === 'user' && pastes.length) {
@@ -507,7 +509,7 @@ export function mergePreservedPastes<M extends { role: string; content: string; 
   if (
     !queue.length &&
     !byId.size &&
-    !incoming.some(m => m.role === 'user' && readStoredPasteForSend(m.content.trimEnd(), m.meta?.sendId)) &&
+    !incoming.some(m => m.role === 'user' && storedForSend(m.content.trimEnd(), m.meta?.sendId)) &&
     !incoming.some(needsSelfCollapse)
   ) {
     return incoming
@@ -598,7 +600,7 @@ export function mergePreservedPastes<M extends { role: string; content: string; 
           consumeHeld()
           return { ...m, content: held.content, meta: newMeta }
         }
-        const storedForWire = readStoredPasteForSend(m.content.trimEnd(), sid)
+        const storedForWire = storedForSend(m.content.trimEnd(), sid)
         if (storedForWire) {
           consumeHeld()
           const sideMeta: Record<string, unknown> = { ...m.meta, pastes: storedForWire.pastes }
@@ -642,7 +644,7 @@ export function mergePreservedPastes<M extends { role: string; content: string; 
       }
     }
     // 3) localStorage side table, for a row whose sendId saved the entry
-    const stored = readStoredPasteForSend(m.content.trimEnd(), m.meta?.sendId)
+    const stored = storedForSend(m.content.trimEnd(), m.meta?.sendId)
     if (stored) {
       const newMeta: Record<string, unknown> = { ...m.meta, pastes: stored.pastes }
       if (stored.files && stored.files.length) newMeta.files = stored.files
@@ -939,7 +941,18 @@ export function readStoredPaste(expandedContent: string): StoredPaste | null {
 
 /** The stored paste for a row whose text matches AND whose `sendId` saved it. */
 export function readStoredPasteForSend(expandedContent: string, sendId: unknown): StoredPaste | null {
-  if (typeof sendId !== 'string' || !sendId) return null
-  const stored = readStoredPaste(expandedContent)
-  return stored && Array.isArray(stored.sendIds) && stored.sendIds.includes(sendId) ? stored : null
+  return storedPasteForSendLookup()(expandedContent, sendId)
+}
+
+/** `readStoredPasteForSend` over a single read of the side table, taken at the
+ *  first lookup that needs it. For a caller that looks up many rows in one go
+ *  and writes nothing between them: each read parses the whole stored blob. */
+function storedPasteForSendLookup(): (expandedContent: string, sendId: unknown) => StoredPaste | null {
+  let store: Store | undefined
+  return (expandedContent, sendId) => {
+    if (typeof sendId !== 'string' || !sendId || !expandedContent) return null
+    store ??= readStore()
+    const stored = store[expandedContent]
+    return stored && Array.isArray(stored.sendIds) && stored.sendIds.includes(sendId) ? stored : null
+  }
 }

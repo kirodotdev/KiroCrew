@@ -43,17 +43,29 @@ followed a render: the keys a ``memory_recall`` delivered, and the stored lesson
 the same per-day, total and byte caps, each kind with its own budget, counted over
 a rolling ``SHADOW_SAMPLE_WINDOW_SECS`` instead of a window that closes, so a stage
 turned on later still sees its outcomes.
+
+A build that served lessons no receipt will name stamps its store in its own file
+under ``unreceipted/`` beside the shards (:func:`note_served_without_receipt`,
+:func:`stamp_unreceipted`): a build outside any collection (a channel, cron,
+heartbeat, hook or CLI turn, under :func:`open_probe`), an incognito chat's build
+(``collect(recorded=False)``) and an incognito ``memory_recall``. A stamp is the
+store name and a UTC instant, no lesson and no session; it is written only while
+``memory.dream`` is ``propose``, at most once per store every
+``UNRECEIPTED_EVERY_SECS``. Dreaming reads it (:func:`unreceipted_at`) as
+receipts that cannot prove a lesson unused.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import threading
+import time
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Final
@@ -127,18 +139,123 @@ _SINK: ContextVar[dict[str, dict[str, Any]] | None] = ContextVar(
 )
 
 
+#: Private sink keys, outside :data:`KINDS` so no line or reader sees them: a
+#: collection whose receipt will not be written, and a build's own probe sink.
+_UNRECORDED: Final = "_unrecorded"
+_PROBE: Final = "_probe"
+
+
 @contextmanager
-def collect() -> Iterator[dict[str, dict[str, Any]]]:
+def collect(*, recorded: bool = True) -> Iterator[dict[str, dict[str, Any]]]:
     """Gather every tier rendered while the block runs, keyed by kind.
 
     The yielded mapping is filled in place; read it after the block exits.
+    *recorded* is ``False`` when no receipt line will be written for it (an
+    incognito session), so a build that serves lessons inside it stamps
+    :func:`stamp_unreceipted`.
     """
-    sink: dict[str, dict[str, Any]] = {}
+    sink: dict[str, dict[str, Any]] = {} if recorded else {_UNRECORDED: {}}
     token = _SINK.set(sink)
     try:
         yield sink
     finally:
         _SINK.reset(token)
+
+
+def open_probe() -> Token[dict[str, dict[str, Any]] | None] | None:
+    """Open a probe sink for a build no collection surrounds; ``None`` when one does.
+
+    Pass the result to :func:`close_probe`. The probe gathers the build's tiers
+    only so :func:`note_served_without_receipt` can tell whether it served lessons.
+    """
+    if _SINK.get() is not None:
+        return None
+    return _SINK.set({_PROBE: {}})
+
+
+def close_probe(token: Token[dict[str, dict[str, Any]] | None] | None) -> None:
+    """Close the probe :func:`open_probe` opened; a no-op for ``None``."""
+    if token is not None:
+        _SINK.reset(token)
+
+
+def note_served_without_receipt(store: str | None) -> None:
+    """Stamp *store* when this build served lessons that no receipt will name.
+
+    That is a build under :func:`open_probe` or inside ``collect(recorded=False)``
+    whose lesson, experience or per-turn block named a row. Never raises.
+    """
+    sink = _SINK.get()
+    if sink is None or (_PROBE not in sink and _UNRECORDED not in sink):
+        return
+    if any((sink.get(kind) or {}).get("ids") for kind in _BLOCK_KINDS):
+        stamp_unreceipted(store)
+
+
+_UNRECEIPTED_DIR: Final = "unreceipted"
+#: At most one :func:`stamp_unreceipted` attempt per store this often.
+UNRECEIPTED_EVERY_SECS: Final = 600
+#: Monotonic time of each store's last stamp attempt in this process.
+_UNRECEIPTED_LAST: dict[str, float] = {}
+
+
+def stamp_unreceipted(store: str | None) -> None:
+    """Record that *store* served lessons no receipt names, as of now. Never raises.
+
+    Writes the UTC instant to the store's own file under ``unreceipted/`` beside the
+    shards (:func:`_unreceipted_path`), only while ``memory.dream`` is ``propose``,
+    at most once per store every :data:`UNRECEIPTED_EVERY_SECS`. One file per store,
+    replaced atomically, so two processes stamping different stores never drop each
+    other's stamp. A skipped stamp leaves the previous one at most that much older,
+    so a hold can end up to that much early against a 30-day span.
+    """
+    name = store or "default"
+    try:
+        from kiro_crew.memory_dream import MODE_PROPOSE, configured_mode
+
+        # Read first, so a build while Dreaming is off never uses up the window.
+        if configured_mode() != MODE_PROPOSE:
+            return
+        tick = time.monotonic()
+        with _STAGE_LOG_LOCK:
+            last = _UNRECEIPTED_LAST.get(name)
+            if last is not None and tick - last < UNRECEIPTED_EVERY_SECS:
+                return
+            _UNRECEIPTED_LAST[name] = tick
+        from kiro_crew.atomic_write import atomic_write
+
+        path = _unreceipted_path(_receipt_dir(), name)
+        if not path.parent.exists():
+            mkdirs_owner_only(path.parent)
+        atomic_write(path, datetime.now(timezone.utc).isoformat(), mode=0o600)
+    except Exception:  # noqa: BLE001 -- an observation must never fail the turn
+        logger.debug("injection receipt: could not stamp %s as unreceipted", name, exc_info=True)
+
+
+def _unreceipted_path(receipt_dir: Path, store: str) -> Path:
+    """The stamp file of *store*: its name when that is a plain file name, else a hash."""
+    plain = store.replace("-", "").replace("_", "").replace(".", "").isalnum()
+    stem = (
+        store
+        if plain and not store.startswith(".")
+        else ("h-" + hashlib.sha256(store.encode("utf-8")).hexdigest()[:24])
+    )
+    return receipt_dir / _UNRECEIPTED_DIR / stem
+
+
+def unreceipted_at(receipt_dir: Path, store: str | None) -> datetime | None:
+    """*store*'s last :func:`stamp_unreceipted` instant in *receipt_dir*, or ``None``.
+
+    ``None`` when the store has no stamp. Raises :class:`OSError` or
+    :class:`ValueError` when its file exists but cannot be read as an instant, so
+    the caller can treat it as unknown.
+    """
+    try:
+        text = _unreceipted_path(receipt_dir, store or "default").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    at = datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
 
 
 def replay(records: dict[str, dict[str, Any]]) -> None:

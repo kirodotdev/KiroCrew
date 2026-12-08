@@ -156,10 +156,12 @@ async def test_inspections_in_flight_are_capped(monkeypatch):
 
 
 async def _held(router, rt, params) -> dict:
+    name_chat_session(router)
     sink = router.sink_for(rt)
+    tree = [{"type": "step", "id": "a", "label": "Do"}]
     sink.on_notification(
         wire.NOTIFY_RUN_START,
-        {"workflowId": "w0", "nodeTree": [{"type": "step", "id": "a", "label": "Do"}]},
+        {"workflowId": "w0", "parentSessionId": "acp-parent", "nodeTree": tree},
     )
     sink.on_notification(
         wire.NOTIFY_NODE_START,

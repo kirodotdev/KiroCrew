@@ -1330,6 +1330,19 @@ class DashboardConfig:
             "no Settings control reads it, so it carries no schema properties.",
         ),
     )
+    # Default TRUE: every install has shown these reminders. A config that never
+    # mentions the key must keep showing them.
+    update_reminders: bool = field(
+        default=True,
+        metadata=_meta(
+            "Remind Me About Updates",
+            "Show update reminders in the dashboard and the desktop app: the update "
+            "popup, the desktop app's system notification and the update pill in the "
+            "top bar. Off hides all three; Settings > About still shows that an update "
+            "exists and every update action. An update the install requires (it is "
+            "below the minimum version) is shown either way.",
+        ),
+    )
     translucent_panels: str = field(
         default="",
         metadata=_meta(

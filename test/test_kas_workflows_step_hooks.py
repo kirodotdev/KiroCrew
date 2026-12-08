@@ -137,7 +137,9 @@ async def _step_router(folder, agent: str | None):
         cwd=str(folder),
         client=SimpleNamespace(runtime=FakeRuntime(), session_id="acp-parent"),
     )
-    router.note_chat_session("chat-1", provider, mode=lambda: ("trust", "trust"))
+    router.note_chat_session(
+        "chat-1", provider, mode=lambda: ("trust", "trust"), identity=lambda: ("", "")
+    )
     rt = FakeRuntime()
     sink = router.sink_for(rt)
     step: dict[str, Any] = {"type": "step", "id": "a", "label": "Do"}
