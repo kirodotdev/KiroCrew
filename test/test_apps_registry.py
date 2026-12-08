@@ -198,7 +198,7 @@ class TestApplyTrustFields:
             "trustRepository": "https://evil.example/spoof",
         }
         (out,) = registry._apply_trust_fields([entry])
-        assert out["trustRepository"] == "https://clone.example.test/Owner/App"
+        assert out["trustRepository"] == "https://clone.example.test/Owner/App.git"
 
     def test_clone_target_normalization_strips_userinfo_preserves_port_and_path(self):
         target = "HTTPS://User:SeCrEt@EXAMPLE.COM:08443/Owner/Repo.git/"
@@ -378,7 +378,7 @@ class TestApplyTrustFields:
 
         (out,) = registry._apply_trust_fields([entry])
 
-        assert out["trustRepository"] == "https://clone.example.test/Owner/App"
+        assert out["trustRepository"] == "https://clone.example.test/Owner/App.git"
         assert out["gitUrl"] == "HTTPS://Clone.Example.test/Owner/App.git"
         assert out["repo"] == "https://display.example.test/Owner/App"
         assert secret not in str(out)
@@ -474,7 +474,7 @@ class TestApplyTrustFields:
         )
 
         assert out["trustRepository"] == (
-            "https://clone.example.test/Owner/current-app"
+            "https://clone.example.test/Owner/current-app.git"
         )
 
     def test_local_installed_row_does_not_inherit_same_named_registry_target(self):
@@ -1005,7 +1005,7 @@ class TestCatalogAppsIncludesExternalRegistries:
         assert calls == [], "the seed already answers, so no fetch may be paid"
         assert "seeded-app" in rows
         assert rows["seeded-app"]["trustRepository"] == (
-            "https://clone.example.test/owner/seeded-app"
+            "https://clone.example.test/owner/seeded-app.git"
         )
 
 
