@@ -465,3 +465,91 @@ def test_the_shared_merged_reader_reads_an_unreadable_file_as_absent_unless_stri
         }
         with pytest.raises(PermissionError):
             read_merged_config_files(config_path(), strict=True)
+
+
+_WITHHELD = "@kirocrew-core/learn_list"
+_OPERATOR_DENY = {"capability": "shell", "effect": "deny"}
+
+
+def _withhold_core_grants(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ceiling that withholds every ``@kirocrew-core`` grant, with KAS blocks written."""
+    import kiro_crew.agent as agent_mod
+    from kiro_crew.agent_materialization import auto_approve
+    from kiro_crew.platform import governance
+
+    def _ceiling(ref: str) -> bool:
+        return not ref.startswith("@kirocrew-core")
+
+    monkeypatch.setattr(agent_mod, "_may_auto_approve", _ceiling)
+    monkeypatch.setattr(governance, "may_skip_gate_now", _ceiling)
+    monkeypatch.setattr(auto_approve, "_spec_permissions_accepted", lambda: True)
+
+
+def test_the_kept_research_spec_keeps_the_operators_deny_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its installer writes it with ``kas_policy="inherit_narrowing"``, and so does the re-filter.
+
+    Mutation pin: deriving the block from the filtered grants alone, as for a spec
+    Kiro Crew generates, drops the deny, so KAS asks where the operator forbade.
+    """
+    import kiro_crew.agent as agent_mod
+
+    _withhold_core_grants(monkeypatch)
+    with _agent_env(tmp_path, {}):
+        research = _write(
+            tmp_path / "kiro_agents" / "kirocrew-research.json",
+            {
+                "name": "kirocrew-research",
+                "prompt": "p",
+                "tools": ["fs_read"],
+                "allowedTools": ["fs_read", _WITHHELD],
+                "permissions": {"rules": [_OPERATOR_DENY]},
+            },
+        )
+        assert agent_mod._refilter_kept_owned_specs() is True
+
+    after = json.loads(research.read_text(encoding="utf-8"))
+    assert after["allowedTools"] == ["fs_read"]
+    assert after["permissions"]["rules"][0] == _OPERATOR_DENY
+
+
+@pytest.mark.parametrize("managed", [True, False], ids=["managed", "user-file"])
+def test_the_kept_dashboard_author_spec_stays_its_installers_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, managed: bool
+) -> None:
+    """The managed spec is re-filtered with its ownership digest; a user's file is not touched.
+
+    Mutation pin: writing the managed spec without ``begin_managed_write`` and
+    ``finalize_managed_write`` leaves bytes the recorded digest does not reproduce,
+    so its installer refuses it as foreign on every later rebuild.
+    """
+    import kiro_crew.agent as agent_mod
+    from kiro_crew import agent_state
+    from kiro_crew.agent_materialization import worker_agent
+
+    _withhold_core_grants(monkeypatch)
+    spec = {
+        "name": "kirocrew-dashboard-author",
+        "prompt": "p",
+        "tools": ["fs_read"],
+        "allowedTools": ["fs_read", _WITHHELD],
+    }
+    with _agent_env(tmp_path, {}):
+        path = _write(tmp_path / "kiro_agents" / "kirocrew-dashboard-author.json", spec)
+        before = path.read_bytes()
+        if managed:
+            agent_state.set_managed_digest(
+                worker_agent._MANAGED_OWNED_NAME,
+                worker_agent.dashboard_author_ownership_digest(spec),
+            )
+        assert agent_mod._refilter_kept_owned_specs() is True
+        after = json.loads(path.read_text(encoding="utf-8"))
+        confirmed = worker_agent._is_confirmed_managed_dashboard_author(after)
+
+    if managed:
+        assert after["allowedTools"] == ["fs_read"]
+        assert confirmed
+    else:
+        assert path.read_bytes() == before
+        assert not confirmed
