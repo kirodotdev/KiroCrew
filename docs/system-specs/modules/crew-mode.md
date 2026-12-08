@@ -4328,9 +4328,11 @@ there, and every change card still pending there, titled by the card. The
 person answers with a row a human send path marks
 (`history.HUMAN_TURN_META_KEY`: a typed message, an `[OPTIONS]` chip pressed in
 the chat, a steer, but not a steer the person took back,
-`history_schema.is_retracted_steer_row`) or by pressing a change card in that thread (applied,
+`history_schema.is_retracted_steer_row`), with a note a follow-up note chip wrote
+(`meta.optionAction: "note"`, which also tells the feed to read the list again, since
+it writes no crew-log entry), or by pressing a change card in that thread (applied,
 partial, failed on apply, or declined; its `finished_at` is the answer's time):
-either ends the walk, so every question asked before it clears. It reads the
+any of these ends the walk, so every question asked before it clears. It reads the
 same rows and parser the sidebar's question badge reads
 (`slot.sidebar_messages`, the bounded tail a restored thread holds before its
 window loads) and the change-card store, so a gateway wake, which writes no row
