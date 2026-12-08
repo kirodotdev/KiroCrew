@@ -3,10 +3,10 @@
 The session watchdog ends a turn whose tool stalled with ``error: tool stall`` (or
 ``stale_recover`` when the stalled prompt's cancel went unanswered) only after it has
 cancelled the session, cleaned the shell tree and waited the cancel grace: up to about
-23 s in which the chat shows a stuck tool, which is when a person presses Stop. The
-stop-reason recovery then queues a continue-nudge at the head of the queue, so the
-stopped turn runs again once the Stop settles. The generic ``error:`` arm beside them
-skips its re-queue when a Stop was pressed (#48592), as the process-death handler does.
+23 s in which the chat shows a stuck tool, which is when a person presses Stop. A
+continue-nudge queued then would run the stopped turn again once the Stop settles, so
+the stop-reason recovery skips it, as the generic ``error:`` arm and the process-death
+handler do.
 """
 
 from __future__ import annotations
