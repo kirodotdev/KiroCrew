@@ -114,5 +114,112 @@
  * granted by `permissions.awsCli`), with paid calls only under the person's recorded
  * consent. The dashboard shows the grant at the trust prompt; a page gains nothing at
  * that level.
+ *
+ * Level 34 adds the live-target routes under `/api/gateway/live-target`: the cutover,
+ * which a page calls with the owner's session through an exact `permissions.api` entry,
+ * and the pointer state and removal lease, which answer an app token holding the
+ * route's exact entry. The dashboard client gains no name at that level.
+ *
+ * Level 35 adds the backend's `ctx.workflows`, granted by `permissions.workflows`: the
+ * app runs the Dynamic Workflows it ships as itself, and reads and cancels only its own
+ * runs. The dashboard lists the workflows at the trust prompt and holds an added one on
+ * the app's page; a page gains nothing at that level.
+ *
+ * Level 36 adds `permissions.members` with the backend's `ctx.members` (Bots of the app's
+ * own, created, run and retired, never anyone else's), shown at the trust prompt and held
+ * on the app's page when an update adds it; a page gains nothing at that level.
+ *
+ * Level 37 adds the backend's pause and revival of its own AutoNudge loops and the read
+ * of its worker's auto-approve grant. The dashboard gains nothing at that level.
+ * Level 38 adds the backend's bounded turn pool (`ctx.turns.pool()`): one session per
+ * task, in a work dir inside the app's data, at its own model and effort, with a
+ * redacted tool feed. The dashboard gains nothing at that level.
+ *
+ * Level 39 adds the backend's `ctx.aws_profiles` (the deploy profile registry, read and
+ * edited under its own lock) and `ctx.artifact_library` (the person's artifact library,
+ * read-only), granted by `permissions.hostData`. The dashboard lists the entries at the
+ * trust prompt and holds an added one on the app's page; a page gains nothing at that
+ * level.
+ *
+ * Level 40 adds the backend's `ctx.chat_launch.prepare`, which readies the chat a
+ * page's `createChat` then opens: its declared folder, and the check of a pooled turn
+ * the gateway recorded as the app's own. `createChat` gains `resume`, that checked
+ * record's id, which the create alone applies to the new chat it makes.
+ *
+ * Level 41 adds the backend's `ctx.host_exports`: redacted copies of the person's data
+ * (the snapshot, the chat sessions, kiro-cli's conversations) the gateway makes into the
+ * app's own folder, granted by three more `permissions.hostData` entries the trust prompt
+ * lists; a page gains nothing at that level.
+ *
+ * Level 42 adds `ChatPanel`'s `hide` prop, which names the parts of the
+ * panel's chat an app can remove (the follow-up option chips).
+ *
+ * Level 43 adds the backend pool's tool allowlist and step and credit caps; a page gains
+ * nothing at that level.
+ *
+ * Level 44 adds the backend pool's unattended tasks, granted by `permissions.unattended`,
+ * which the trust prompt shows and the app's page holds when an update adds it; a page
+ * gains nothing at that level.
+ *
+ * Level 45 adds `ChatPanel`'s `onStatus` prop, which tells the app whether the panel's
+ * chat is opening, shown (with the `meta.mid` of each row it drew), failed or gone.
+ *
+ * Level 46 adds two backend SDK reads (a no-follow read of a file's first bytes that
+ * refuses a hardlinked file, and the host's refuse-only provenance check of an
+ * executable); the dashboard gains nothing at that level.
+ *
+ * Level 47 adds the same `onStatus` to `ChatEmbed`.
+ *
+ * Level 48 adds the backend SDK's `stricter_sandbox_mode`, the stricter of two sandbox
+ * tiers; the dashboard gains nothing at that level.
+ *
+ * Level 49 adds the checkout pin and build state to `pod status --json` and the service
+ * unit and home to each `pod ls --json` row; the dashboard gains nothing at that level.
+ *
+ * Level 50 adds the backend's `ctx.slack`, granted by `permissions.slack`, which the trust
+ * prompt shows and the app's page holds when an update adds it: the app's own messages in
+ * a Slack channel the owner configured, and replies under a thread it started; a page
+ * gains nothing at that level.
+ *
+ * Level 51 adds `harden_bucket` on the backend's `ctx.aws_cli`: the host locks down a
+ * bucket the app just created, with steps and settings of its own; the dashboard gains
+ * nothing at that level.
+ *
+ * Level 52 adds two backend SDK reads for an app that runs its own provider CLI (where
+ * the host looks for one, and the session-bus pin its environment takes) and four state
+ * fields on the backend's chat slot status; the dashboard gains nothing at that level.
+ *
+ * Level 53 adds a former built-in's legacy entries to the backend's chat slot crew log
+ * read (the core entry types its pin row names, written by the gateway before the seam);
+ * the dashboard gains nothing at that level.
+ *
+ * Level 54 adds the backend's `ctx.sealed_record`, one record per app that every sandbox
+ * seals read-only and only the host writes, and the backend SDK's read of it; the
+ * dashboard gains nothing at that level.
+ *
+ * Level 55 adds five backend SDK reads for an app that pulls and rebuilds a checkout
+ * (the dependency sync's venv checks, the path of the sync module it runs in its own
+ * sandboxed spawn, and whether the host runs an edition dashboard); the dashboard gains
+ * nothing at that level.
+ *
+ * Level 56 adds `--expect-checkout` on `pod down`, a stop that refuses unless the pod is
+ * pinned to the named checkout; the dashboard gains nothing at that level.
+ *
+ * Level 57 adds the backend's `ctx.checkout_start_reservation`, an in-process start held
+ * against removal leases; the dashboard gains nothing at that level.
+ * Level 58 adds the backend's `ctx.slack.link_thread`, which links a thread the app posted
+ * to a chat slot it owns so a reply there reaches that chat; a page gains nothing at that
+ * level.
+ * Level 59 adds the manifest's `ownerCeilings`: the owner edits an app's declared ceiling
+ * file on the app's page in core (`/apps/detail/<name>#owner-ceilings`), and the app's own
+ * page only shows it and links there; a page gains no SDK export at that level.
+ * Level 60 adds the backend SDK's `is_sensitive_write_path` and `aws_executable`; the
+ * dashboard gains nothing at that level.
+ * Level 61 adds the backend SDK's names for the classes the backend's AWS CLI and
+ * artifact library seams raise; the dashboard gains nothing at that level.
+ * Level 62 adds the backend SDK's `copy_file_nofollow`; the dashboard gains nothing at
+ * that level.
+ * Level 63 adds `agent` on the backend's `ctx.members.create`, a Bot made on one of the
+ * app's own agents; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 33
+export const APP_SDK_LEVEL = 63

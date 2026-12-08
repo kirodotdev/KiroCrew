@@ -571,7 +571,9 @@ def plan_to_chat_context(run: Project) -> str:
     ]
     parts.append("## Tasks JSON\n")
     parts.append("```json")
-    parts.append(json.dumps(tasks_json, indent=2))
+    # Non-ASCII text stays as written: the person reads this block, and escaped
+    # they would read `\u00e9` for `é` beside the same step written plainly above.
+    parts.append(json.dumps(tasks_json, indent=2, ensure_ascii=False))
     parts.append("```\n")
     parts.append(
         "Discuss the plan naturally. When you suggest changes, always include "

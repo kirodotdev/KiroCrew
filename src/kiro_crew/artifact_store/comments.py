@@ -100,6 +100,34 @@ def prune_oldest_threads(
     return [c for c in comments if thread_key(c) not in drop]
 
 
+def oldest_own_unit(
+    comments: _List[ArtifactComment], *, grant: str, keep_id: str
+) -> set[str] | None:
+    """The ids of the oldest comment *grant* wrote that can go alone, or ``None``.
+
+    A comment an app wrote (``created_by_grant``) may push out only that app's own
+    comments, never one a person, an agent or a provider wrote. So the unit is a
+    reply carrying *grant*, or a root carrying *grant* together with its replies when
+    every one of them carries *grant* too: removing a root removes its thread, and a
+    thread holding anyone else's reply is not the app's to remove. Ranked by list
+    position (append order is age); the comment *keep_id* is never chosen.
+    """
+
+    def thread_key(c: ArtifactComment) -> str:
+        return c.thread_id or c.id
+
+    for c in comments:
+        if c.id == keep_id or c.created_by_grant != grant:
+            continue
+        is_root = not c.parent_id or thread_key(c) == c.id
+        if not is_root:
+            return {c.id}
+        members = [m for m in comments if m.id != c.id and thread_key(m) == c.id]
+        if all(m.created_by_grant == grant and m.id != keep_id for m in members):
+            return {c.id, *(m.id for m in members)}
+    return None
+
+
 def merge_remote(
     existing: _List[ArtifactComment], remote_comments: _List[ArtifactComment]
 ) -> tuple[_List[ArtifactComment], bool]:

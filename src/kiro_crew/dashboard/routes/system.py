@@ -21,6 +21,7 @@ from kiro_crew.apps.routes import register_app_routes
 from kiro_crew.constants import env_flag_enabled
 from kiro_crew.dashboard import handlers
 from kiro_crew.dashboard.handlers import agent_plugins_list
+from kiro_crew.dashboard.handlers import gateway_cutover as gateway_cutover_handlers
 from kiro_crew.dashboard.handlers import redaction as redaction_handlers
 from kiro_crew.dashboard.handlers import restart_gate as restart_gate_handlers
 from kiro_crew.dashboard.handlers.remote_control import (
@@ -100,6 +101,10 @@ def register(app: web.Application) -> None:
     # The idle check `kirocrew restart --when-idle` asks before restarting.
     # Host-only: a strict internal path, re-asserted by the handler.
     app.router.add_post("/api/restart/when-idle", restart_gate_handlers.api_restart_when_idle)
+    # The live-target cutover and the pointer state and removal lease beside it
+    # (handlers/gateway_cutover.py). The cutover is the machine owner's alone; the
+    # other two answer only an app token holding the route's exact entry.
+    gateway_cutover_handlers.register(app)
     # Only expose the simulation endpoint in dev/debug environments. Both are local
     # developer switches, which an LTS build ignores (RFC D3).
     _is_dev_env = os.environ.get("KIROCREW_HOME", "").endswith("-dev")

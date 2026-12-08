@@ -721,8 +721,33 @@ def test_the_verdict_is_read_only_off_a_kas_request(kas):
     assert event.kas_auto_approval == ("classifier" if kas else "")
 
 
-def test_no_released_engine_is_known_to_check_auto_approvals():
-    assert kas_pin.KAS_CHECKS_AUTO_APPROVALS_MIN_ENGINE_VERSION is None
+@pytest.mark.parametrize(
+    "version, offered",
+    [
+        ("0.66.126", False),
+        ("0.66.126-node22.23.4", False),
+        ("0.65.200", False),
+        ("0.66.127", True),
+        ("0.66.127-node22.23.4", True),
+        ("0.66.127-node22.23.4-al2.2", True),
+        ("0.66.157", True),
+        ("0.67.0", True),
+    ],
+)
+def test_the_first_engine_that_checks_auto_approvals_is_0_66_127(version, offered):
+    """0.66.127 is the first stable release carrying the client check; an older one
+    ignores ``checksAutoApprovals`` and would run the calls it approves itself."""
+    assert _REAL_GATE(version) is offered
+
+
+def test_the_stock_pins_offer_approve_for_me():
+    """A floor above the pins would hide the mode on every stock install."""
+    assert _REAL_GATE(kas_pin.KAS_PIN_VERSION) is True
+    assert _REAL_GATE(kas_pin.KAS_PIN_AL2_VERSION) is True
+
+
+def test_no_floor_offers_it_on_no_engine(monkeypatch):
+    monkeypatch.setattr(kas_pin, "KAS_CHECKS_AUTO_APPROVALS_MIN_ENGINE_VERSION", None)
     assert _REAL_GATE("9.9.9") is False
 
 

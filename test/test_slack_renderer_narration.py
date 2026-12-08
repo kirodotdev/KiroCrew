@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from image_destination_helpers import md_image_dest
 from redaction_structured_cases import github_classic
 from test_slack_renderer import _Provider, _RecSlack
@@ -20,6 +21,8 @@ from kiro_crew.acp.types import (
     AcpEvent,
 )
 from kiro_crew.messaging import TurnDriver
+from kiro_crew.messaging.driver import STOP_REASON_MAX_TURN_REQUESTS, empty_turn_notice
+from kiro_crew.messaging.empty_turn_copy import STEP_LIMIT_TURN_NOTICE, UNFINISHED_TURN_NOTICE
 from kiro_crew.slack.renderer import _STATUS_WORKING, SlackRenderer
 
 
@@ -193,19 +196,30 @@ class TestNarrationFoldsIntoSteps:
         updates = [kw["text"] for m, kw in rec.calls if m == "update_message"]
         assert updates and updates[-1].strip() == "I will wait for CI to finish.", rec.calls
 
-    def test_an_unfinished_turn_ending_on_a_tool_keeps_its_last_text(self):
-        from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE
-
+    @pytest.mark.parametrize(
+        ("stop_reason", "notice"),
+        [
+            ("timeout", UNFINISHED_TURN_NOTICE),
+            (STOP_REASON_MAX_TURN_REQUESTS, STEP_LIMIT_TURN_NOTICE),
+            (
+                "error: tool stall",
+                empty_turn_notice(
+                    "", completed=True, stop_reason="error: tool stall", productive=True
+                ),
+            ),
+        ],
+        ids=["time-limit", "request-cap", "error"],
+    )
+    def test_a_cut_off_turn_ending_on_a_tool_keeps_its_last_text(self, stop_reason, notice):
+        """The driver's after-text notice follows the last text; it does not replace it."""
         _, streamed, _ = self._run(
             [
                 AcpEvent(kind=EVENT_TEXT_CHUNK, text="Two of three checks pass so far."),
                 AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="a", title="pytest"),
-                AcpEvent(kind=EVENT_COMPLETE, stop_reason="timeout"),
+                AcpEvent(kind=EVENT_COMPLETE, stop_reason=stop_reason),
             ]
         )
-        assert "".join(streamed) == (
-            f"Two of three checks pass so far.\n\n{UNFINISHED_TURN_NOTICE}"
-        ), streamed
+        assert "".join(streamed) == f"Two of three checks pass so far.\n\n{notice}", streamed
 
     def test_the_options_stamp_records_the_whole_turn(self):
         # The stamp is the transcript row of an OPTIONS turn, so it carries

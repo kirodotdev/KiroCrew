@@ -259,7 +259,7 @@ class TestAuthOwnership:
         async def record_response(request_id, result):
             sent.append((request_id, result))
 
-        async def fake_answer():
+        async def fake_answer(*, bundle=False):
             return rendered
 
         with (
@@ -283,7 +283,7 @@ class TestAuthOwnership:
         async def record_error(request_id, code, message):
             sent.append((request_id, code, message))
 
-        async def refuse():
+        async def refuse(*, bundle=False):
             raise HostAuthCallbackError("not signed in to Kiro Crew")
 
         with (
@@ -309,7 +309,7 @@ class TestAuthOwnership:
         async def record_error(request_id, code, message):
             errors.append(request_id)
 
-        async def answer():
+        async def answer(*, bundle=False):
             if not signed_in:
                 raise HostAuthCallbackError("not signed in to Kiro Crew")
             return {"accessToken": "t", "expiresAt": "2099-01-01T00:00:00+00:00"}
@@ -728,7 +728,8 @@ class TestKasInvocation:
 
         With the operator's toggle on and the spawn agent's ``tools`` naming
         ``tool_search``, the handshake carries ``enabled: true`` plus the
-        thresholds -- and no overlay file is written for this host.
+        thresholds -- and no overlay file is written for this host. Native
+        memory is disabled beside it as the process default.
         """
         settings = await self._handshake_settings(
             tmp_path,
@@ -738,6 +739,7 @@ class TestKasInvocation:
         )
         assert settings == {
             "codeIntelligence": {"enabled": True},
+            "memory": {"mode": "disabled", "reflection": False},
             "toolSearch": {"enabled": True, "minPct": 5, "minTokens": 50_000},
         }
         assert not (tmp_path / "ws-ts" / ".kiro" / "settings" / "cli.json").exists()
@@ -787,30 +789,13 @@ class TestKasInvocation:
     async def test_no_tool_search_value_sends_only_the_constants_settings(
         self, kas_stub, tmp_path, monkeypatch
     ):
-        """No toggle threaded in: the settings channel is the harness constant's."""
+        """No toggle threaded in: the harness constant's settings, and native memory disabled."""
         settings = await self._handshake_settings(
             tmp_path, monkeypatch, tools=["fs_read", "tool_search"], tool_search=None
-        )
-        assert settings == {"codeIntelligence": {"enabled": True}}
-
-    @pytest.mark.asyncio
-    async def test_orchestrator_memory_on_disables_native_memory_beside_tool_search(
-        self, kas_stub, tmp_path, monkeypatch
-    ):
-        """With the preview on, the process default is disabled, and Tool Search stays."""
-        from kiro_crew.acp import kas_memory
-
-        monkeypatch.setattr(kas_memory, "orchestrator_memory_enabled", lambda: True)
-        settings = await self._handshake_settings(
-            tmp_path,
-            monkeypatch,
-            tools=["fs_read", "tool_search"],
-            tool_search=ToolSearchSettings(True, 5, 50_000),
         )
         assert settings == {
             "codeIntelligence": {"enabled": True},
             "memory": {"mode": "disabled", "reflection": False},
-            "toolSearch": {"enabled": True, "minPct": 5, "minTokens": 50_000},
         }
 
     @pytest.mark.asyncio
@@ -842,7 +827,7 @@ class TestKasInvocation:
         async def has_identity():
             return True
 
-        async def fake_answer():
+        async def fake_answer(*, bundle=False):
             return rendered
 
         runtime = AcpRuntime(
@@ -875,7 +860,7 @@ class TestKasInvocation:
         async def no_identity():
             return False
 
-        async def must_not_run():
+        async def must_not_run(*, bundle=False):
             raise AssertionError("vault answerer reached on a cli-owned spawn")
 
         runtime = AcpRuntime(
@@ -920,7 +905,7 @@ class TestKasInvocation:
         async def vault():
             return vault_identity
 
-        async def fake_answer():
+        async def fake_answer(*, bundle=False):
             return {"accessToken": "t", "expiresAt": "2099-01-01T00:00:00+00:00"}
 
         runtime = AcpRuntime(

@@ -39,6 +39,7 @@ from kiro_crew.atomic_write import (
     replace_with_retry,
     retry_read_sharing_window,
 )
+from kiro_crew.config import write_provenance
 from kiro_crew.config.loader import config_dir
 from kiro_crew.dashboard.boot_id import current_boot_id
 from kiro_crew.dashboard.revocation_gen import (
@@ -874,12 +875,19 @@ class RefreshStateManager:
             # the strength of this return: without it the consumed JTI is only in
             # the page cache, and a power-off leaves a store where the refresh
             # token this request burned validates AGAIN on the next start.
+            # The Linux launcher masks this file and pins the inode its pre-spawn pass
+            # saw, so a save landing between the pass and the pin refused the spawn. The
+            # staged inode is the one the rename below publishes, so it is recorded as
+            # the gateway's own write before either rename (``config.write_provenance``).
             atomic_write(
                 staged,
                 payload,
                 fsync=True,
                 restrict_to_owner=True,
                 restrict_on_error="warn",
+                on_staged=(
+                    write_provenance.staging_hook(self._state_path) if os.name == "posix" else None
+                ),
             )
             try:
                 replace_with_retry(staged, self._state_path)
@@ -1378,5 +1386,55 @@ def cookie_jar_needs_pruning(cookies: Mapping[str, str]) -> bool:
     accumulation approaches the limit — see ``COOKIE_JAR_PRUNE_THRESHOLD_BYTES``
     for why small jars are deliberately left alone.
     """
-    total = sum(len(name) + len(value) + 2 for name, value in cookies.items())
-    return total > COOKIE_JAR_PRUNE_THRESHOLD_BYTES
+    return _cookie_jar_bytes(cookies) > COOKIE_JAR_PRUNE_THRESHOLD_BYTES
+
+
+def _cookie_jar_bytes(cookies: Mapping[str, str]) -> int:
+    return sum(len(name) + len(value) + 2 for name, value in cookies.items())
+
+
+def _cookie_token_issued_at(value: str) -> float:
+    """The ``iat`` a cookie's token payload carries, or 0 when it has none.
+
+    Read without the key: another port's token is signed with that gateway's
+    key, and this answer only orders cookies for pruning, never trusts one.
+    """
+    try:
+        return float(json.loads(_b64url_decode(value.split(".", 1)[0]))["iat"])
+    except Exception:
+        return 0.0
+
+
+def prunable_foreign_port_cookies(
+    cookies: Mapping[str, str], current_port: str | int, refresh_path: str = REFRESH_COOKIE_PATH
+) -> list[tuple[str, str]]:
+    """The :func:`foreign_port_cookies` a successful auth should expire now.
+
+    None while the jar is under ``COOKIE_JAR_PRUNE_THRESHOLD_BYTES``. Above it,
+    whole ports are dropped until the jar is back under it, the port whose
+    newest token was issued longest ago first. "Another port" is not "a dead
+    port": a hub page with embedded panes holds its live siblings' cookies in
+    this same jar, and a live gateway keeps re-issuing its tokens while a dead
+    one's only age, so dead ports usually go before live ones (best effort: a
+    sibling idle for hours can sort before a port that died minutes ago). A
+    payload with no readable ``iat`` sorts first. Foreign ports keep going
+    until the jar is under the threshold or none remain, as before.
+    """
+    if not cookie_jar_needs_pruning(cookies):
+        return []
+    by_port: dict[str, list[tuple[str, str]]] = {}
+    for name, path in foreign_port_cookies(cookies, current_port, refresh_path):
+        by_port.setdefault(name.rsplit("_", 1)[1], []).append((name, path))
+    newest = {
+        port: max(_cookie_token_issued_at(cookies[name]) for name, _path in pairs)
+        for port, pairs in by_port.items()
+    }
+    size = _cookie_jar_bytes(cookies)
+    stale: list[tuple[str, str]] = []
+    for port in sorted(by_port, key=lambda p: (newest[p], p)):
+        if size <= COOKIE_JAR_PRUNE_THRESHOLD_BYTES:
+            break
+        for name, path in by_port[port]:
+            stale.append((name, path))
+            size -= len(name) + len(cookies[name]) + 2
+    return stale

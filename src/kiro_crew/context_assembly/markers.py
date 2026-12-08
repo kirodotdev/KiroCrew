@@ -96,6 +96,14 @@ UNTRUSTED_BROWSER_PAGE_FENCE_CLOSE = ">>>END_UNTRUSTED_BROWSER_PAGE"
 _BROWSER_PAGE_FENCE_OPEN_RE = _fence_marker_regex(UNTRUSTED_BROWSER_PAGE_FENCE_OPEN)
 _BROWSER_PAGE_FENCE_CLOSE_RE = _fence_marker_regex(UNTRUSTED_BROWSER_PAGE_FENCE_CLOSE)
 
+# Delimiters that wrap the message a person asked about with a chat channel's
+# message command (Discord's "Ask Kiro about this"). Another member, a bot or a
+# webhook can have written it, so it is re-sent as data inside this fence.
+UNTRUSTED_QUOTED_MESSAGE_FENCE_OPEN = "<<<UNTRUSTED_QUOTED_MESSAGE"
+UNTRUSTED_QUOTED_MESSAGE_FENCE_CLOSE = ">>>END_UNTRUSTED_QUOTED_MESSAGE"
+_QUOTED_MESSAGE_FENCE_OPEN_RE = _fence_marker_regex(UNTRUSTED_QUOTED_MESSAGE_FENCE_OPEN)
+_QUOTED_MESSAGE_FENCE_CLOSE_RE = _fence_marker_regex(UNTRUSTED_QUOTED_MESSAGE_FENCE_CLOSE)
+
 # Delimiters that wrap the origin thread's text in a Slack code channel's first
 # turn (``slack.code_channels.routing._seed_context``). Anyone in that thread
 # could have written the text. Matched head-anchored on the normalized view (the
@@ -118,6 +126,8 @@ _UNTRUSTED_FENCE_RES: tuple[re.Pattern[str], ...] = (
     _CRON_RESULT_FENCE_OPEN_RE,
     _BROWSER_PAGE_FENCE_CLOSE_RE,
     _BROWSER_PAGE_FENCE_OPEN_RE,
+    _QUOTED_MESSAGE_FENCE_CLOSE_RE,
+    _QUOTED_MESSAGE_FENCE_OPEN_RE,
 )
 
 
@@ -125,7 +135,7 @@ def _neutralize_fence_markers(text: str) -> str:
     """Replace Unicode-normalized variants of every untrusted fence in *text*.
 
     Covers the Slack code-channel seed, thread-parent, calendar-event, todo-text,
-    previous-run-result and browser-page fences, open and close. The
+    previous-run-result, browser-page and quoted-message fences, open and close. The
     shared marker matcher supplies NFKC, default-ignorable removal, and
     original-coordinate spans; the replacement remains fence-specific.
     """
@@ -377,6 +387,66 @@ def neutralize_background_context_frame(text: str) -> str:
     return _apply_marker_spans(text, _marker_spans(text, _BACKGROUND_CONTEXT_FRAME_RES))
 
 
+# The sender tag ``shared_crew.attribution.sender_line`` puts on its own line before
+# a dashboard message: ``[from: <name> (<login>)]``. Not in ``_STRUCTURAL_MARKER_RES``,
+# for the member-marker reason: the genuine tag rides the user turn that scrub
+# covers. On a Crew others can write in, the text people wrote is scrubbed of it
+# instead (``turn.user_turn`` from the user's range on, ``prompt_assembly`` on the
+# replayed text put before it), so only the tag Crew stamps reads as one. Matched
+# where a line opens, after markdown list, quote or emphasis marks, as the genuine
+# tag stands; ``see the [from: x] note`` mid-line is prose. The marks before it are
+# unbounded, so no run of spaces hides it, and the scan stays linear: only a line
+# start can begin a match and the mark class holds no line break or ``[``.
+# shortcut: a look-alike after other text on the same line is left, since it does
+# not stand where the genuine tag does; widen only if one is seen.
+_SENDER_TAG_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"(?<![^\n\r\x85\u2028\u2029])[-*+>#_~| \t\x0b\x0c]*\[\s*FROM\s*:",
+        re.IGNORECASE,
+    ),
+)
+
+
+#: Every line boundary ``str.splitlines`` knows, as ``\n``: one character for one,
+#: so offsets into the copy are offsets into the original.
+_LINE_BOUNDARIES_AS_NEWLINE = str.maketrans(
+    dict.fromkeys("\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029", "\n")
+)
+
+
+def sender_tag_spans(text: str) -> list[tuple[int, int]]:
+    """Spans of every look-alike sender tag in *text*, in original coordinates.
+
+    Read on a copy whose line boundaries are all ``\\n`` and with controls left out
+    of the view, so a control can neither hide the tag nor, as a line break the
+    view drops, move it off a line start.
+    """
+    return _marker_spans(
+        text.translate(_LINE_BOUNDARIES_AS_NEWLINE), _SENDER_TAG_RES, drop_controls=True
+    )
+
+
+def neutralize_sender_tag(text: str) -> str:
+    """*text* with every look-alike ``[from: ...]`` sender tag neutralized."""
+    return _apply_marker_spans(text, sender_tag_spans(text))
+
+
+#: The ``Role: `` label a session replay puts before each row (``replay.replay_text``).
+_REPLAY_ROLE_LABEL_RE = re.compile(r"^[A-Z][a-z]*: ?", re.MULTILINE)
+
+
+def neutralize_replay_sender_tag(text: str) -> str:
+    """*text*, a session replay of ``Role: content`` rows, with every look-alike tag neutralized.
+
+    Each row's label reads as line breaks in a same-length view, so a tag on a
+    row's first line stands at a line start, and only the tag is rewritten: the
+    label stays. A ``Word: `` line inside a row reads the same way, which only
+    widens what is rewritten.
+    """
+    view = _REPLAY_ROLE_LABEL_RE.sub(lambda m: "\n" * len(m.group()), text)
+    return _apply_marker_spans(text, sender_tag_spans(view))
+
+
 # The fence ``dashboard.mate_user_actions.terminal_line`` mints around a command the
 # user ran from a crewmate's card or code block. Only the closer is scrubbed: a copy
 # of the opener inside the fence is data, and ``<<< command`` is a bash here-string.
@@ -416,6 +486,24 @@ _MEMORY_FRAME_RES: tuple[re.Pattern[str], ...] = (
 def neutralize_memory_frame(text: str) -> str:
     """*text* with every look-alike memory or provider-document frame neutralized."""
     return _apply_marker_spans(text, _marker_spans(text, _MEMORY_FRAME_RES, drop_controls=True))
+
+
+# The frame ``pinned_memory.render`` mints around a session's pinned memory:
+# ``[Kiro Crew pinned memory]`` ... ``[End of pinned memory]``. Not in
+# ``_STRUCTURAL_MARKER_RES``, for the member-marker reason: the post-compaction block
+# holds the genuine frame. Each entry's text is scrubbed of these before the frame is
+# minted, so an entry cannot close the block early and speak from outside it.
+_PINNED_MEMORY_FRAME_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\[\s*KIRO\s*CREW\s*PINNED\s*MEMORY\s*\]", re.IGNORECASE),
+    re.compile(r"\[\s*END\s*OF\s*PINNED\s*MEMORY\s*\]", re.IGNORECASE),
+)
+
+
+def neutralize_pinned_memory_frame(text: str) -> str:
+    """*text* with every look-alike pinned-memory frame neutralized."""
+    return _apply_marker_spans(
+        text, _marker_spans(text, _PINNED_MEMORY_FRAME_RES, drop_controls=True)
+    )
 
 
 # The frame the webhook intake (``dashboard.handlers.hooks_webhook_intake``) mints

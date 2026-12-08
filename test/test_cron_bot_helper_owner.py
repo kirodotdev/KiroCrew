@@ -8,6 +8,7 @@ test's data home; only the transport attestation of the caller's session is stub
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -78,8 +79,12 @@ async def _tool(state, name: str, arguments: dict[str, Any], key: str) -> str:  
 @pytest.mark.asyncio
 async def test_the_bot_s_thread_owns_and_manages_a_job_its_helper_created(state) -> None:
     radar = _bot("radar")
-    bind_session_execution(BOT_KEY, radar)
-    bind_session_execution(HELPER_KEY, radar.with_template(MATE_WORKER_AGENT, MATE_WORKER_AGENT))
+    await asyncio.to_thread(bind_session_execution, BOT_KEY, radar)
+    await asyncio.to_thread(
+        bind_session_execution,
+        HELPER_KEY,
+        radar.with_template(MATE_WORKER_AGENT, MATE_WORKER_AGENT),
+    )
 
     added = await _tool(
         state, "cron_add", {"name": "watch", "message": "go", "every": 3600}, HELPER_KEY
@@ -100,9 +105,9 @@ async def test_the_bot_s_thread_owns_and_manages_a_job_its_helper_created(state)
 @pytest.mark.asyncio
 async def test_a_session_the_bot_started_as_another_crewmate_keeps_its_own_job(state) -> None:
     """The job of a session the thread started as another Bot stays that session's."""
-    bind_session_execution(BOT_KEY, _bot("radar"))
+    await asyncio.to_thread(bind_session_execution, BOT_KEY, _bot("radar"))
     scout = _bot("scout")
-    bind_session_execution(HELPER_KEY, scout)
+    await asyncio.to_thread(bind_session_execution, HELPER_KEY, scout)
 
     added = await _tool(
         state, "cron_add", {"name": "watch", "message": "go", "every": 3600}, HELPER_KEY

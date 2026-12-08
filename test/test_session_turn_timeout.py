@@ -770,7 +770,7 @@ class TestCronReopen:
     ) -> None:
         from kiro_crew.dashboard.cron_inject import ensure_cron_slot
 
-        state = self._closed_tab(tmp_path, monkeypatch)
+        state = await asyncio.to_thread(self._closed_tab, tmp_path, monkeypatch)
         await ensure_cron_slot(state, _cron_job())
         slot = state.get_slot("cron-j1")
         assert slot is not None and slot.linked_session_key == "cron:j1"
@@ -784,14 +784,14 @@ class TestCronReopen:
         from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
         from kiro_crew.dashboard.cron_inject import _bind_cron_slot, restore_cron_turn_timeout
 
-        state = self._closed_tab(tmp_path, monkeypatch)
+        state = await asyncio.to_thread(self._closed_tab, tmp_path, monkeypatch)
         log = state.conversation_log
         assert log is not None
         slot = _bind_cron_slot(state, _cron_job(), log.read_messages("cron:j1"), [])
         assert slot is not None
         assert slot.turn_timeout_secs is None and slot._turn_timeout_hydrated is False
         slot.append("assistant", "run two", "")
-        assert _save_slot_to_history(state, slot, force=True)
+        assert await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
         assert log.get_metadata("cron:j1")["turn_timeout_secs"] == 28800
         await restore_cron_turn_timeout(state, "j1")
         assert slot.turn_timeout_secs == 28800
@@ -802,7 +802,7 @@ class TestCronReopen:
     ) -> None:
         from kiro_crew.dashboard.cron_inject import _bind_cron_slot, restore_cron_turn_timeout
 
-        state = self._closed_tab(tmp_path, monkeypatch)
+        state = await asyncio.to_thread(self._closed_tab, tmp_path, monkeypatch)
         log = state.conversation_log
         assert log is not None
         slot = _bind_cron_slot(state, _cron_job(), log.read_messages("cron:j1"), [])

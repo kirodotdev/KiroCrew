@@ -26,6 +26,26 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Release notes"
   },
   {
+    "id": "about.remind-me-about-updates",
+    "label": "Remind me about updates",
+    "labelKey": "pages.settings.aboutPanel.remind_me_about_updates",
+    "hint": "Shows the update popup, the system notification and the update button in the top bar. When off, they stay hidden and updates wait in Settings → About. A required update is always shown.",
+    "tab": "about",
+    "type": "toggle",
+    "occurrence": 1,
+    "configKey": "dashboard.update_reminders"
+  },
+  {
+    "id": "about.update-apps-automatically",
+    "label": "Update apps automatically",
+    "labelKey": "pages.settings.appUpdates.mode_label",
+    "description": "Checks every 6 hours and installs new versions once the app is idle. Updates that ask for new permissions wait for you.",
+    "tab": "about",
+    "type": "toggle",
+    "occurrence": 1,
+    "configKey": "app_updates.mode"
+  },
+  {
     "id": "about.update-channel",
     "labelKey": "pages.settings.aboutPanel.update_channel",
     "tab": "about",
@@ -68,11 +88,31 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Kiro Memory",
     "labelKey": "pages.developer.agentBackendTab.orchestrator_memory_label",
     "description": "Use existing Kiro memories in personal chats. Changes apply when an agent session starts; start a new chat to use the updated setting.",
-    "hint": "Uses Kiro Memory alongside Kiro Crew’s existing memory to access memories saved by other Kiro clients. These memories are read-only here. Kiro Crew’s learning behavior and each Bot’s separate memory are unchanged.",
+    "hint": "Uses Kiro Memory alongside Kiro Crew’s existing memory to access memories saved by other Kiro clients. These memories are read-only here. Kiro Crew’s learning behavior and each Bot’s separate memory are unchanged. While this is off, Kiro Agent chats here use no Kiro memories, whatever memory setting other Kiro clients have.",
     "tab": "agent",
     "type": "toggle",
     "occurrence": 1,
     "configKey": "agent.orchestrator_memory"
+  },
+  {
+    "id": "agent.model-strands",
+    "label": "Model (Strands)",
+    "labelKey": "pages.developer.strandsSetup.model_label",
+    "labelSuffix": "Strands",
+    "tab": "agent",
+    "type": "input",
+    "occurrence": 1,
+    "configKey": "agent.strands_model"
+  },
+  {
+    "id": "agent.provider-strands",
+    "label": "Provider (Strands)",
+    "labelKey": "pages.developer.strandsSetup.provider_label",
+    "labelSuffix": "Strands",
+    "tab": "agent",
+    "type": "select",
+    "occurrence": 1,
+    "configKey": "agent.strands_provider"
   },
   {
     "id": "browser.browser-isolation",
@@ -1150,6 +1190,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.folder_suggestions_auto_apply"
   },
   {
+    "id": "chat.approval-mode-for-new-chats",
+    "label": "Approval Mode for New Chats",
+    "labelKey": "pages.settings.chatPanel.default_approval_mode",
+    "hint": "Applies to chats you start from the dashboard. Crewmates, channels, schedules and agents keep their own settings.",
+    "tab": "chat",
+    "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    },
+    "configKey": "dashboard.default_approval_mode"
+  },
+  {
     "id": "chat.auto-compact-threshold",
     "label": "Auto-Compact Threshold",
     "labelKey": "pages.settings.chatPanel.auto_compact_threshold",
@@ -1226,6 +1279,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.color-the-thread-header",
+    "label": "Color the thread header",
+    "labelKey": "pages.settings.displayPanel.color_thread_header",
+    "hint": "Tint the chat's title bar with the session color. Off keeps only the color dot.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    }
+  },
+  {
     "id": "chat.compact-empty-folders",
     "label": "Compact Empty Folders",
     "labelKey": "pages.settings.chatPanel.compact_empty_folders",
@@ -1236,6 +1301,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "sessions"
     }
+  },
+  {
+    "id": "chat.compact-idle-chats-before-cache-expiry",
+    "label": "Compact Idle Chats Before Cache Expiry",
+    "labelKey": "pages.settings.chatPanel.idle_compaction",
+    "description": "Summarizes a long chat that you leave idle, so your next message in it costs less. Each summary costs about as much as one or two replies in that chat, even if you never return.",
+    "hint": "After each reply, a chat's history stays in a cache, a short-term copy that makes your next message cheaper. That copy lasts 5 minutes to 1 hour, depending on the Agent Harness. If that time is not known for the Agent Harness, its chats are not summarized. If a dashboard chat stays idle until just before the copy expires, it is summarized once. Your next message then sends the short summary instead of the full history. Only chats whose context is at least Idle Compaction Minimum Context full are summarized. The summary keeps less detail from early in the chat. Each summary is an extra model call and costs about as much as one or two replies in that chat, even if you never return. When the cost of a reply is known, it shows below the reply. The total cost is lower only for long chats that you return to. If you return just after a summary starts, you wait for it to finish, up to the Compaction Time Limit plus about 20 seconds (5 minutes by default).",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "advanced"
+    },
+    "configKey": "session.idle_compaction"
   },
   {
     "id": "chat.compaction-time-limit-seconds",
@@ -1324,6 +1403,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.default-for-new-sessions",
+    "params": {
+      "sub": "sessions"
+    },
+    "labelKey": "pages.settings.displayPanel.default_for_new_sessions",
+    "tab": "chat",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "label": "Default for New Sessions",
+    "description": "None, auto-cycle, or pick a fixed color."
+  },
+  {
     "id": "chat.default-memory-mode",
     "label": "Default Memory Mode",
     "labelKey": "settings.chat.defaultMemoryMode.label",
@@ -1393,6 +1484,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "hint": "In split view, fade every pane that does not have keyboard focus. When off, all panes stay at full brightness and the accent border marks the focused one.",
     "tab": "chat",
     "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    }
+  },
+  {
+    "id": "chat.display-mode",
+    "label": "Display Mode",
+    "labelKey": "pages.settings.displayPanel.display_mode",
+    "hint": "How the session color is applied to the row.",
+    "tab": "chat",
+    "type": "buttonGroup",
     "occurrence": 1,
     "params": {
       "sub": "sessions"
@@ -1495,6 +1598,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.highlight-recent-sessions",
+    "label": "Highlight recent sessions",
+    "labelKey": "pages.settings.displayPanel.highlight_recent_sessions",
+    "hint": "Highlight the N most-recently-active sessions with a graded accent stripe (0 = off). Saved to your Kiro Crew config.",
+    "tab": "chat",
+    "type": "stepper",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    }
+  },
+  {
     "id": "chat.history-expanded",
     "label": "History Expanded",
     "labelKey": "pages.settings.chatPanel.history_expanded",
@@ -1507,6 +1622,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.idle-compaction-minimum-context",
+    "label": "Idle Compaction Minimum Context (%)",
+    "labelKey": "pages.settings.chatPanel.idle_compaction_min_context",
+    "tab": "chat",
+    "type": "input",
+    "occurrence": 1,
+    "params": {
+      "sub": "advanced"
+    },
+    "configKey": "session.idle_compaction_min_context_pct"
+  },
+  {
     "id": "chat.include-subfolder-contents-in-folder-counts",
     "label": "Include Subfolder Contents in Folder Counts",
     "labelKey": "pages.settings.chatPanel.folder_count_includes_subfolders",
@@ -1516,6 +1643,30 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "sessions"
+    }
+  },
+  {
+    "id": "chat.intensity",
+    "label": "Intensity",
+    "labelKey": "pages.settings.displayPanel.intensity",
+    "hint": "How visible the color tint is on sidebar rows.",
+    "tab": "chat",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    }
+  },
+  {
+    "id": "chat.interface",
+    "label": "Interface",
+    "labelKey": "pages.settings.displayPanel.interface",
+    "hint": "Chat bubbles or CLI-style line-by-line output",
+    "tab": "chat",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "params": {
+      "sub": "transcript"
     }
   },
   {
@@ -1645,7 +1796,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.optimize-prompt-effort",
     "label": "Optimize Prompt Effort",
     "labelKey": "pages.settings.chatPanel.optimize_prompt_effort",
-    "hint": "The reasoning effort “Optimize prompt” runs at. 'Same as Background' uses your Background Effort under Model. Applies only on reasoning-capable models.",
+    "hint": "The reasoning effort “Optimize prompt” runs at. Unset, it uses the Background Effort; if that is Model default, the model’s own effort applies, and your Default Reasoning Effort is not used. Applies only on reasoning-capable models.",
     "tab": "chat",
     "type": "select",
     "occurrence": 1,
@@ -1654,12 +1805,48 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.optimize-prompt-instructions",
+    "label": "Optimize Prompt Instructions",
+    "labelKey": "pages.settings.chatPanel.optimize_prompt_instructions",
+    "hint": "The rules and examples “Optimize prompt” follows when it rewrites a draft. Edit them to change how it rewrites. The framing shown under See the full prompt stays fixed: it keeps paste placeholders and @ mentions intact.",
+    "tab": "chat",
+    "type": "input",
+    "occurrence": 1,
+    "params": {
+      "sub": "composer"
+    },
+    "configKey": "agent.optimizer_instructions"
+  },
+  {
     "id": "chat.optimize-prompt-model",
     "label": "Optimize Prompt Model",
     "labelKey": "pages.settings.chatPanel.optimize_prompt_model",
-    "hint": "The model “Optimize prompt” runs on. 'Same as Background' runs it on the model your background work uses; pick a model to run only Optimize prompt on it.",
+    "hint": "The model “Optimize prompt” runs on. Unset, it runs on the Background Model, or on your Default Model while the Background Model is Auto. Pick a model to run only Optimize prompt on it.",
     "tab": "chat",
     "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "composer"
+    }
+  },
+  {
+    "id": "chat.palette",
+    "label": "Palette",
+    "labelKey": "pages.settings.displayPanel.palette",
+    "hint": "Choose a color palette for your sidebar sessions.",
+    "tab": "chat",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    }
+  },
+  {
+    "id": "chat.paste-code-as-a-code-block",
+    "label": "Paste Code as a Code Block",
+    "labelKey": "pages.settings.chatPanel.paste_code_as_code_block",
+    "tab": "chat",
+    "type": "toggle",
     "occurrence": 1,
     "params": {
       "sub": "composer"
@@ -1824,6 +2011,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.refresh-auto-titles",
+    "label": "Refresh auto titles",
+    "labelKey": "pages.settings.chatPanel.title_refresh_enabled",
+    "description": "Re-checks an auto-generated title as the chat goes on. Off keeps the title made from your first message. A title that is only a link, a ticket key or a cut-off first message is still fixed once, after the first turn.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    },
+    "configKey": "dashboard.title_refresh_enabled"
+  },
+  {
     "id": "chat.response-verbosity",
     "label": "Response Verbosity",
     "labelKey": "pages.settings.chatPanel.response_verbosity",
@@ -1936,18 +2136,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "chat.show-all-bots-in-my-sessions",
-    "label": "Show all bots in my Sessions",
-    "labelKey": "pages.membersPage.bot_sessions_all_switch",
-    "tab": "chat",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "sessions"
-    },
-    "configKey": "dashboard.show_bot_sessions_in_list"
-  },
-  {
     "id": "chat.show-context-percentage",
     "label": "Show Context Percentage",
     "labelKey": "pages.settings.chatPanel.show_context_percentage",
@@ -1972,6 +2160,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.show-every-bot-s-sessions-in-sessions",
+    "label": "Show every bot's sessions in Sessions",
+    "labelKey": "pages.membersPage.bot_sessions_all_switch",
+    "description": "Sessions your bots open for their work also show on the Sessions page, each in its bot's folder.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    },
+    "configKey": "dashboard.show_bot_sessions_in_list"
+  },
+  {
     "id": "chat.show-full-titles-while-scrolling",
     "label": "Show Full Titles While Scrolling",
     "labelKey": "pages.settings.chatPanel.full_titles_on_scroll",
@@ -1982,6 +2183,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "sessions"
     }
+  },
+  {
+    "id": "chat.show-linked-items-expanded-on-session-cards",
+    "label": "Show linked items expanded on session cards",
+    "labelKey": "pages.settings.displayPanel.expand_linked_items",
+    "hint": "Each session card starts with its linked pull requests and issues shown under it. Pressing the count on a card still folds or opens that card.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    },
+    "configKey": "dashboard.expand_linked_items"
   },
   {
     "id": "chat.show-optimize-prompt",
@@ -2029,6 +2243,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "transcript"
     }
+  },
+  {
+    "id": "chat.show-unread-dot-on-session-cards",
+    "label": "Show unread dot on session cards",
+    "labelKey": "pages.settings.displayPanel.show_unread_dot",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    },
+    "configKey": "dashboard.show_unread_dot"
   },
   {
     "id": "chat.simplified-tool-call-names",
@@ -2215,6 +2441,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.title-instructions",
+    "label": "Title Instructions",
+    "labelKey": "pages.settings.chatPanel.title_instructions",
+    "hint": "How an auto-generated title should read, in your own words, for example “Start with the repo name, then a verb”. It replaces only the built-in style, for a dashboard chat's first title and every refresh and for the name of a Slack or Telegram conversation. A title longer than 12 words (24 characters in Chinese, Japanese or Thai; 40 in a Slack or Telegram conversation) or written as a sentence is not used, and one longer than 80 characters is cut. The rules shown under See the full prompt stay fixed, and a title you renamed yourself never changes.",
+    "tab": "chat",
+    "type": "input",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    },
+    "configKey": "dashboard.title_instructions"
+  },
+  {
     "id": "chat.title-lines-on-session-cards",
     "label": "Title Lines on Session Cards",
     "labelKey": "pages.settings.chatPanel.session_title_lines",
@@ -2276,6 +2515,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "advanced"
     },
     "configKey": "agent.chat_turn_timeout_secs"
+  },
+  {
+    "id": "chat.use-the-previous-chat-s-working-directory-for-new-chats",
+    "label": "Use the Previous Chat's Working Directory for New Chats",
+    "labelKey": "pages.settings.chatPanel.new_chat_previous_project",
+    "description": "New opens in the working directory of the chat you last had open.",
+    "hint": "A folder you pick that is linked to a project keeps its project, and a default sidebar folder linked to a different project leaves the new chat out. With New Session Folders on, the new chat reuses that directory instead of a fresh folder. A chat with a Bot, or one an agent, an app, a schedule or a messaging channel started, lends nothing.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sessions"
+    },
+    "configKey": "dashboard.new_chat_previous_project"
   },
   {
     "id": "chat.what-enter-does-while-the-agent-is-working",
@@ -2672,6 +2925,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "agent.session_control"
   },
   {
+    "id": "developer.let-dev-fleet-test-machines-use-this-computer-s-sign-in",
+    "label": "Let Dev Fleet test machines use this computer's sign-in",
+    "labelKey": "pages.developer.featurePreviewsTab.pod_host_sign_in",
+    "description": "Test machines from the Dev Fleet app sign in as you, so you don't sign in on each one. Their chats count against your plan. Your long-term sign-in stays on this computer.",
+    "hint": "Dev Fleet is the app that starts test copies of Kiro Crew. Test machines that run the Kiro CLI, or that have their own sign-in, keep signing in as before. A company sign-in is never used. Off: each machine signs in on its own.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.mark-out-of-date-dashboard-fields",
     "label": "Mark out-of-date Dashboard fields",
     "labelKey": "pages.developer.featurePreviewsTab.dashboard_stale_fields",
@@ -2707,7 +2973,8 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    }
+    },
+    "configKey": "decisions.nudge_wake.llm_model"
   },
   {
     "id": "developer.phone-widgets",
@@ -2759,7 +3026,8 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    }
+    },
+    "configKey": "dashboard.crewmate_threads"
   },
   {
     "id": "developer.run-a-local-gateway",
@@ -2859,7 +3127,8 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "feature-previews"
-    }
+    },
+    "configKey": "decisions.nudge_wake.provider"
   },
   {
     "id": "developer.worker-status-under-the-reply",
@@ -2875,6 +3144,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "display.bot-status-mark",
+    "label": "Bot status mark",
+    "labelKey": "pages.settings.displayPanel.bot_indicator",
+    "hint": "Moving dot circles the face while a Bot is on watch. Colored dot stays still, and its color shows what the Bot is doing: working, needs you, failed or on watch. Point at the dot to read its state. Saved on this browser only.",
+    "tab": "display",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "params": {
+      "sub": "appearance"
+    }
+  },
+  {
     "id": "display.command-completion",
     "label": "Command completion",
     "labelKey": "pages.settings.displayPanel.terminal_completion",
@@ -2886,6 +3167,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "terminal"
     },
     "configKey": "dashboard.terminal.completion.enabled"
+  },
+  {
+    "id": "display.contrast",
+    "label": "Contrast",
+    "labelKey": "pages.settings.displayPanel.contrast",
+    "hint": "Normal keeps your chosen theme. Follow system paints the High Contrast theme while your operating system asks for more contrast. Always high uses it all the time. Your chosen theme comes back when you switch it off.",
+    "tab": "display",
+    "type": "buttonGroup",
+    "occurrence": 1,
+    "params": {
+      "sub": "appearance"
+    }
   },
   {
     "id": "display.copy-on-select",
@@ -2932,7 +3225,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "params": {
-      "sub": "zoom"
+      "sub": "appearance"
     }
   },
   {
@@ -2944,21 +3237,9 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "input",
     "occurrence": 1,
     "params": {
-      "sub": "theme"
+      "sub": "appearance"
     },
     "configKey": "dashboard.theme_schedule_dark"
-  },
-  {
-    "id": "display.default-for-new-sessions",
-    "params": {
-      "sub": "sidebar"
-    },
-    "labelKey": "pages.settings.displayPanel.default_for_new_sessions",
-    "tab": "display",
-    "type": "buttonGroup",
-    "occurrence": 1,
-    "label": "Default for New Sessions",
-    "description": "None, auto-cycle, or pick a fixed color."
   },
   {
     "id": "display.default-shell",
@@ -2973,18 +3254,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "terminal"
     },
     "configKey": "dashboard.terminal.shell"
-  },
-  {
-    "id": "display.display-mode",
-    "label": "Display Mode",
-    "labelKey": "pages.settings.displayPanel.display_mode",
-    "hint": "How the session color is applied to the row.",
-    "tab": "display",
-    "type": "buttonGroup",
-    "occurrence": 1,
-    "params": {
-      "sub": "sidebar"
-    }
   },
   {
     "id": "display.editor",
@@ -3008,21 +3277,8 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "params": {
-      "sub": "zoom"
+      "sub": "appearance"
     }
-  },
-  {
-    "id": "display.explore",
-    "label": "Explore",
-    "labelKey": "pages.settings.displayPanel.milestones",
-    "hint": "Show Explore in the top bar and a Try today card on a new chat.",
-    "tab": "display",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "view"
-    },
-    "configKey": "dashboard.milestones_enabled"
   },
   {
     "id": "display.external-terminal-app",
@@ -3057,7 +3313,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "buttonGroup",
     "occurrence": 1,
     "params": {
-      "sub": "zoom"
+      "sub": "appearance"
     }
   },
   {
@@ -3073,67 +3329,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "display.highlight-recent-sessions",
-    "label": "Highlight recent sessions",
-    "labelKey": "pages.settings.displayPanel.highlight_recent_sessions",
-    "hint": "Highlight the N most-recently-active sessions with a graded accent stripe (0 = off). Saved to your Kiro Crew config.",
-    "tab": "display",
-    "type": "stepper",
-    "occurrence": 1,
-    "params": {
-      "sub": "sidebar"
-    }
-  },
-  {
-    "id": "display.intensity",
-    "label": "Intensity",
-    "labelKey": "pages.settings.displayPanel.intensity",
-    "hint": "How visible the color tint is on sidebar rows.",
-    "tab": "display",
-    "type": "buttonGroup",
-    "occurrence": 1,
-    "params": {
-      "sub": "sidebar"
-    }
-  },
-  {
-    "id": "display.interface",
-    "label": "Interface",
-    "labelKey": "pages.settings.displayPanel.interface",
-    "hint": "Chat bubbles or CLI-style line-by-line output",
-    "tab": "display",
-    "type": "buttonGroup",
-    "occurrence": 1,
-    "params": {
-      "sub": "view"
-    }
-  },
-  {
-    "id": "display.keep-running-in-the-background-after-closing-the-window",
-    "label": "Keep running in the background after closing the window",
-    "labelKey": "pages.settings.displayPanel.keep_running_when_window_closed",
-    "hint": "Closing the window hides Kiro Crew and keeps your sessions and jobs running. Turn this off to make the close button quit the app. A gateway this app started stops with it, and a gateway it only connects to keeps running.",
-    "tab": "display",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "view"
-    },
-    "settingId": "display.keep-running-in-the-background-after-closing-the-window"
-  },
-  {
-    "id": "display.language",
-    "label": "Language",
-    "labelKey": "settings.display.language.label",
-    "hint": "Language for the dashboard interface.",
-    "tab": "display",
-    "type": "select",
-    "occurrence": 1,
-    "params": {
-      "sub": "view"
-    }
-  },
-  {
     "id": "display.latitude",
     "label": "Latitude",
     "labelKey": "pages.settings.displayPanel.theme_schedule_latitude",
@@ -3142,7 +3337,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "input",
     "occurrence": 1,
     "params": {
-      "sub": "theme"
+      "sub": "appearance"
     }
   },
   {
@@ -3154,7 +3349,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "input",
     "occurrence": 1,
     "params": {
-      "sub": "theme"
+      "sub": "appearance"
     },
     "configKey": "dashboard.theme_schedule_light"
   },
@@ -3167,32 +3362,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "input",
     "occurrence": 1,
     "params": {
-      "sub": "theme"
+      "sub": "appearance"
     }
-  },
-  {
-    "id": "display.minimize-to-tray",
-    "label": "Minimize to tray",
-    "labelKey": "pages.settings.displayPanel.minimize_to_tray",
-    "hint": "Minimizing the window hides it in the system tray instead of the taskbar. Click the tray icon to open it again.",
-    "tab": "display",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "view"
-    },
-    "settingId": "display.minimize-to-tray"
   },
   {
     "id": "display.mode",
     "label": "Mode",
     "labelKey": "pages.settings.displayPanel.mode",
-    "hint": "Light or dark appearance for the dashboard",
     "tab": "display",
     "type": "buttonGroup",
     "occurrence": 1,
     "params": {
-      "sub": "theme"
+      "sub": "appearance"
     }
   },
   {
@@ -3203,19 +3384,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "params": {
-      "sub": "theme"
-    }
-  },
-  {
-    "id": "display.palette",
-    "label": "Palette",
-    "labelKey": "pages.settings.displayPanel.palette",
-    "hint": "Choose a color palette for your sidebar sessions.",
-    "tab": "display",
-    "type": "buttonGroup",
-    "occurrence": 1,
-    "params": {
-      "sub": "sidebar"
+      "sub": "appearance"
     }
   },
   {
@@ -3226,19 +3395,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "params": {
-      "sub": "theme"
-    }
-  },
-  {
-    "id": "display.reopen-where-i-left-off",
-    "label": "Reopen where I left off",
-    "labelKey": "pages.settings.displayPanel.reopen_last_page",
-    "hint": "Opening the installed app from its icon returns to the last page you had open on this device, such as one crewmate's chat, instead of Sessions. A link or notification that names a page still opens that page.",
-    "tab": "display",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "view"
+      "sub": "appearance"
     }
   },
   {
@@ -3256,18 +3413,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.terminal.reuse_current"
   },
   {
-    "id": "display.reverse-trackpad-swipe",
-    "label": "Reverse trackpad swipe",
-    "labelKey": "pages.settings.displayPanel.reverse_trackpad_swipe",
-    "hint": "Turn this on if a two-finger swipe moves the side panel the opposite way to your fingers. This happens in Chrome and Firefox when macOS Natural scrolling is off, because those browsers do not tell the page how it is set. Safari and the desktop app detect it on their own, so there this switch changes nothing.",
-    "tab": "display",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "view"
-    }
-  },
-  {
     "id": "display.show-channels",
     "label": "Show Channels",
     "labelKey": "pages.settings.displayPanel.channels",
@@ -3276,7 +3421,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "params": {
-      "sub": "view"
+      "sub": "dock"
     },
     "configKey": "dashboard.channels_enabled"
   },
@@ -3289,32 +3434,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "params": {
-      "sub": "view"
-    }
-  },
-  {
-    "id": "display.show-linked-items-expanded-on-session-cards",
-    "label": "Show linked items expanded on session cards",
-    "labelKey": "pages.settings.displayPanel.expand_linked_items",
-    "hint": "Each session card starts with its linked pull requests and issues shown under it. Pressing the count on a card still folds or opens that card.",
-    "tab": "display",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "sidebar"
-    },
-    "configKey": "dashboard.expand_linked_items"
-  },
-  {
-    "id": "display.show-search-in-the-top-bar",
-    "label": "Show search in the top bar",
-    "labelKey": "pages.settings.displayPanel.show_topbar_search",
-    "hint": "Show the search box in the middle of the top bar. Off, the controls on either side get its space, so the CPU, MEM and DSK readings stay visible in narrower windows. The search shortcut still opens search. While keyboard shortcuts are off, the box stays shown.",
-    "tab": "display",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "view"
+      "sub": "dock"
     }
   },
   {
@@ -3326,34 +3446,9 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "params": {
-      "sub": "view"
+      "sub": "dock"
     },
     "configKey": "taskrunner.enabled"
-  },
-  {
-    "id": "display.show-tray-icon",
-    "label": "Show tray icon",
-    "labelKey": "pages.settings.displayPanel.show_tray_icon",
-    "hint": "Shows Kiro Crew in the system tray, or the menu bar on macOS, so you can open its window or quit from there.",
-    "tab": "display",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "view"
-    },
-    "settingId": "display.show-tray-icon"
-  },
-  {
-    "id": "display.show-unread-dot-on-session-cards",
-    "label": "Show unread dot on session cards",
-    "labelKey": "pages.settings.displayPanel.show_unread_dot",
-    "tab": "display",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "sidebar"
-    },
-    "configKey": "dashboard.show_unread_dot"
   },
   {
     "id": "display.sounds",
@@ -3363,7 +3458,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "toggle",
     "occurrence": 1,
     "params": {
-      "sub": "theme"
+      "sub": "appearance"
     }
   },
   {
@@ -3387,57 +3482,32 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "buttonGroup",
     "occurrence": 1,
     "params": {
-      "sub": "theme"
+      "sub": "appearance"
     }
   },
   {
     "id": "display.theme",
-    "label": "Theme",
+    "params": {
+      "sub": "appearance"
+    },
     "labelKey": "pages.settings.displayPanel.theme",
-    "hint": "Select a theme for the dashboard",
     "tab": "display",
-    "type": "select",
+    "type": "buttonGroup",
     "occurrence": 1,
-    "params": {
-      "sub": "theme"
-    }
-  },
-  {
-    "id": "display.touch-screen-layout",
-    "label": "Touch screen layout",
-    "labelKey": "pages.settings.displayPanel.touch_layout",
-    "hint": "Use this if your browser has no Request desktop site option. Automatic follows the browser's mobile or desktop site mode. The desktop layout applies from 768px up; below that the phone layout stays. Saved on this browser only.",
-    "tab": "display",
-    "type": "select",
-    "occurrence": 1,
-    "params": {
-      "sub": "view"
-    }
+    "label": "Theme",
+    "description": "Select a theme for the dashboard"
   },
   {
     "id": "display.translucent-panels",
     "label": "Translucent panels",
     "labelKey": "pages.settings.displayPanel.translucent_panels",
-    "hint": "Show the top bar, the tab bar, the message box, the suggestion chips and the search fields as frosted glass over the content that scrolls under them. Off, they are solid cards.",
+    "description": "Let content show through the top bar and the message box, like frosted glass.",
     "tab": "display",
     "type": "toggle",
     "occurrence": 1,
     "params": {
-      "sub": "view"
+      "sub": "appearance"
     }
-  },
-  {
-    "id": "display.use-command-bar",
-    "label": "Use Command Bar",
-    "labelKey": "pages.settings.displayPanel.command_bar",
-    "description": "Cmd+K or Ctrl+K opens the Command Bar: type a command to jump to an app, a setting or a session. Off, the shortcut opens the search palette, which also searches knowledge, skills and prompts.",
-    "tab": "display",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "view"
-    },
-    "configKey": "dashboard.command_bar_enabled"
   },
   {
     "id": "display.zoom-level",
@@ -3447,8 +3517,103 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "stepper",
     "occurrence": 1,
     "params": {
-      "sub": "zoom"
+      "sub": "appearance"
     }
+  },
+  {
+    "id": "general.explore",
+    "label": "Explore",
+    "labelKey": "pages.settings.displayPanel.milestones",
+    "hint": "Show Explore in the top bar and a Try today card on a new chat.",
+    "tab": "general",
+    "type": "toggle",
+    "occurrence": 1,
+    "configKey": "dashboard.milestones_enabled"
+  },
+  {
+    "id": "general.keep-running-in-the-background-after-closing-the-window",
+    "label": "Keep running in the background after closing the window",
+    "labelKey": "pages.settings.displayPanel.keep_running_when_window_closed",
+    "hint": "Closing the window hides Kiro Crew and keeps your sessions and jobs running. Turn this off to make the close button quit the app. A gateway this app started stops with it, and a gateway it only connects to keeps running.",
+    "tab": "general",
+    "type": "toggle",
+    "occurrence": 1,
+    "settingId": "display.keep-running-in-the-background-after-closing-the-window"
+  },
+  {
+    "id": "general.language",
+    "label": "Language",
+    "labelKey": "settings.display.language.label",
+    "hint": "Language for the dashboard interface.",
+    "tab": "general",
+    "type": "select",
+    "occurrence": 1
+  },
+  {
+    "id": "general.minimize-to-tray",
+    "label": "Minimize to tray",
+    "labelKey": "pages.settings.displayPanel.minimize_to_tray",
+    "hint": "Minimizing the window hides it in the system tray instead of the taskbar. Click the tray icon to open it again.",
+    "tab": "general",
+    "type": "toggle",
+    "occurrence": 1,
+    "settingId": "display.minimize-to-tray"
+  },
+  {
+    "id": "general.reopen-where-i-left-off",
+    "label": "Reopen where I left off",
+    "labelKey": "pages.settings.displayPanel.reopen_last_page",
+    "hint": "Opening the installed app from its icon returns to the last page you had open on this device, such as one crewmate's chat, instead of Sessions. A link or notification that names a page still opens that page.",
+    "tab": "general",
+    "type": "toggle",
+    "occurrence": 1
+  },
+  {
+    "id": "general.reverse-trackpad-swipe",
+    "label": "Reverse trackpad swipe",
+    "labelKey": "pages.settings.displayPanel.reverse_trackpad_swipe",
+    "hint": "Turn this on if a two-finger swipe moves the side panel the opposite way to your fingers. This happens in Chrome and Firefox when macOS Natural scrolling is off, because those browsers do not tell the page how it is set. Safari and the desktop app detect it on their own, so there this switch changes nothing.",
+    "tab": "general",
+    "type": "toggle",
+    "occurrence": 1
+  },
+  {
+    "id": "general.show-search-in-the-top-bar",
+    "label": "Show search in the top bar",
+    "labelKey": "pages.settings.displayPanel.show_topbar_search",
+    "hint": "Show the search box in the middle of the top bar. Off, the controls on either side get its space, so the CPU, MEM and DSK readings stay visible in narrower windows. The search shortcut still opens search. While keyboard shortcuts are off, the box stays shown.",
+    "tab": "general",
+    "type": "toggle",
+    "occurrence": 1
+  },
+  {
+    "id": "general.show-tray-icon",
+    "label": "Show tray icon",
+    "labelKey": "pages.settings.displayPanel.show_tray_icon",
+    "hint": "Shows Kiro Crew in the system tray, or the menu bar on macOS, so you can open its window or quit from there.",
+    "tab": "general",
+    "type": "toggle",
+    "occurrence": 1,
+    "settingId": "display.show-tray-icon"
+  },
+  {
+    "id": "general.touch-screen-layout",
+    "label": "Touch screen layout",
+    "labelKey": "pages.settings.displayPanel.touch_layout",
+    "hint": "Use this if your browser has no Request desktop site option. Automatic follows the browser's mobile or desktop site mode. The desktop layout applies from 768px up; below that the phone layout stays. Saved on this browser only.",
+    "tab": "general",
+    "type": "select",
+    "occurrence": 1
+  },
+  {
+    "id": "general.use-command-bar",
+    "label": "Use Command Bar",
+    "labelKey": "pages.settings.displayPanel.command_bar",
+    "description": "Cmd+K or Ctrl+K opens the Command Bar: type a command to jump to an app, a setting or a session. Off, the shortcut opens the search palette, which also searches knowledge, skills and prompts.",
+    "tab": "general",
+    "type": "toggle",
+    "occurrence": 1,
+    "configKey": "dashboard.command_bar_enabled"
   },
   {
     "id": "instances.auto-connect-crews",
@@ -3465,7 +3630,8 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.settings.remoteCrewPanel.warm_cap",
     "tab": "instances",
     "type": "stepper",
-    "occurrence": 1
+    "occurrence": 1,
+    "configKey": "instances.warm_set_cap"
   },
   {
     "id": "instances.enable-remote-crew-management",
@@ -3496,6 +3662,32 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Log out of the Kiro sign-in your agents use, or sign in with another account."
   },
   {
+    "id": "memory.pinned-memory",
+    "labelKey": "pages.overview.memoryTab.pinned_memory",
+    "tab": "memory",
+    "params": {
+      "focus": "settings"
+    },
+    "type": "toggle",
+    "occurrence": 1,
+    "configKey": "memory.pinned_memory",
+    "label": "Pinned memory",
+    "description": "Keeps the memories you pin to a chat in front of its agent for the whole chat. Ask the agent in a chat to pin one."
+  },
+  {
+    "id": "memory.weekly-note-in-the-bell",
+    "label": "Weekly note in the bell",
+    "labelKey": "pages.overview.memoryFailuresCard.notice_label",
+    "description": "Once a week, when a tool failure keeps coming back, the bell tells you. Off by default.",
+    "tab": "memory",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "focus": "failures"
+    },
+    "configKey": "memory.repeated_failures_notice"
+  },
+  {
     "id": "notifications.sound-category-approval",
     "params": {
       "sub": "percategory"
@@ -3505,7 +3697,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "label": "Approvals and questions",
-    "description": "When the agent needs a tool approval or an answer"
+    "description": "When the agent needs a tool approval or an answer, or a turn stops on an error"
   },
   {
     "id": "notifications.sound-category-turn",
@@ -3517,7 +3709,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "type": "select",
     "occurrence": 1,
     "label": "Conversation handoffs",
-    "description": "When a conversation finishes and hands control back to you. Agent questions use the “Approvals and questions” sound instead."
+    "description": "When a conversation finishes and hands control back to you. A turn that stops on a question or an error uses the “Approvals and questions” sound instead."
   },
   {
     "id": "notifications.sound-category-cron",

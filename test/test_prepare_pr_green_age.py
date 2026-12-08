@@ -28,6 +28,8 @@ import pytest
 import source_corpus
 from skill_script_helpers import load_skill_script, skill_text
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 ROOT = Path(__file__).resolve().parents[1]
 _SKILL_DIR = ROOT / "src" / "kiro_crew" / "builtin_skills" / "kirocrew-dev" / "kirocrew-prepare-pr"
 SCRIPT = _SKILL_DIR / "scripts" / "green_age.py"
@@ -48,6 +50,7 @@ def _git(cwd: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         errors="replace",
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert proc.returncode == 0, f"git {' '.join(args)} failed: {proc.stderr}"
     return proc.stdout.strip()
@@ -1265,13 +1268,15 @@ def test_the_tested_base_is_the_merge_base_not_a_caller_supplied_sha(
 
 def test_pr_mode_takes_the_changed_files_from_the_host(mod, monkeypatch, pair, capsys) -> None:
     """--pr reads the PR's files, so the verdict does not depend on the checkout."""
-    pair.branch_changes({"docs/readme.md": "local only\n"})
+    pr_head = pair.branch_changes({"docs/readme.md": "local only\n"})
     pair.base_gains({"src/kiro_crew/ledger/kinds.py": "KINDS = ('a',)\n"})
 
     real_run = mod.run
     seen: list[list[str]] = []
 
     def fake_run(args):
+        if args[:3] == ["gh", "api", "repos/{owner}/{repo}/pulls/42"]:
+            return 0, pr_head + "\n", ""
         if args[:2] == ["gh", "api"]:
             seen.append(list(args))
             return 0, "src/kiro_crew/ledger/store.py\n", ""
@@ -1297,13 +1302,15 @@ def test_pr_mode_reads_the_old_path_of_a_file_this_pr_renamed(mod, monkeypatch, 
     _seed(pair, {callee: _CALLEE_BODY})
     _git(pair.work, "switch", "-q", "-c", "feature")
     _git(pair.work, "mv", callee, ".github/workflows/platform.yml")
-    _commit(pair.work, "this PR renames the called workflow")
+    pr_head = _commit(pair.work, "this PR renames the called workflow")
     pair.base_gains({".github/workflows/nightly.yml": f"jobs:\n  t:\n    uses: ./{callee}\n"})
 
     real_run = mod.run
     jq_programs: list[str] = []
 
     def fake_run(args):
+        if args[:3] == ["gh", "api", "repos/{owner}/{repo}/pulls/42"]:
+            return 0, pr_head + "\n", ""
         if args[:2] == ["gh", "api"]:
             jq_programs.append(args[args.index("--jq") + 1])
             # What that jq prints for the PR: each filename, then each previous_filename.

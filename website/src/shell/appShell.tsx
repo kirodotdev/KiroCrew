@@ -55,6 +55,9 @@ import { PREVIEW_EXPAND_EVENT } from '../components/WebPreviewPanel'
 import { useMobileConnect } from '../components/mobileConnect'
 import { useMayLeaveForNavigation } from '../components/NavigationLeaveGuard'
 import { useMotionValue, useTransform } from 'framer-motion'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
+import { escapeFromAnotherDialog } from '../components/chat-input/escapeOwners'
+import { isEditableElement } from '../utils/editableTarget'
 import { useDrawerSwipe, animateDrawer, registerDrawerTargets, takeOverDrawer, safeAreaLeft } from '../hooks/useDrawerSwipe'
 import { useTopbarCollapse } from '../lib/useTopbarCollapse'
 import { usePersistedBool } from '../hooks/usePersistedBool'
@@ -69,6 +72,7 @@ import AppIcon from '../components/AppIcon'
 import AppNavStateIcon from './nav/AppNavStateIcon'
 import { useUpdateFlow } from './updates/updateFlow'
 import { useUpdateSubscription, usePolicyGovernedNotification } from '../hooks/useUpdateSubscription'
+import { useUpdateRemindersMirror, useUpdateRemindersShown } from '../hooks/useUpdateReminders'
 import { useBottomTerminalOpen, useTerminalPosition } from '../hooks/useBottomTerminal'
 import { useTerminalRestoreProbe } from './boot/terminalRestore'
 import { useTerminalPoppedOut } from '../utils/terminalPopout'
@@ -80,6 +84,7 @@ import { shortcutEntry } from '../lib/shortcutRegistry'
 import { ariaKeyshortcutsFor, useKeyboardLayout, useShortcutsEnabled } from '../hooks/useNavShortcutHint'
 import type { MobileRosterBarState } from '../components/MobileNavRailContext'
 import { i18nT } from '../i18n/t'
+import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { useGuideRevealScope } from '../guide/GuideRevealScope'
 import { useGuideGate, useGuidePredicate } from '../guide/guidePredicates'
 import { appNavTarget } from '../appNav'
@@ -155,6 +160,10 @@ const APP_LIST_RETURN_FLOOR_MS = 2000
 function ShellTabTitle({ isChat, isPopout, panelLabel, instanceName, tabProduct, totalAttention, locationKey }: {
   isChat: boolean; isPopout: boolean; panelLabel: string; instanceName: string; tabProduct: string; totalAttention: number; locationKey: string
 }) {
+  // The language switch is subscribed to: a store-driven re-render that lands
+  // before the repaint would otherwise bail out, keeping the new labels but
+  // dropping the effects that hand them on.
+  useLanguageGeneration()
   // A slot whose title is its key or the backend placeholder has no real title
   // yet (same rule as the chat popout).
   const activeSessionTitle = useAppSelector(s => {
@@ -950,7 +959,7 @@ export function useAppShell() {
     }
   }, [connected, refreshAppNav])
 
-  const { appBadges, discoverBadges, railAppBadges, railAppRunStates } = useRailBadges(approvalCount)
+  const { appBadges, discoverBadges, railAppBadges, railAppRunStates, railAppPermissionsWaiting, railAppStatus } = useRailBadges(approvalCount)
   // Settings > Display > View > "Show Discover in the sidebar": off puts
   // Discover's nav id in this browser's sidebar hidden set. While it is off the
   // rails draw no Discover row and its updates badge rides the Library row.
@@ -981,7 +990,16 @@ export function useAppShell() {
   const [topbarSearchSetting] = usePersistedBool('mc-topbar-search', true)
   const paletteChordLive = usePaletteShortcutsEnabled()
   const topbarSearch = topbarSearchSetting || !paletteChordLive
-  const metrics = useMetricsReadout(isMobile, updateAvailable, topbarLevels.right)
+  // "Remind me about updates" (Settings > About). Both readers sit below the
+  // shell's own switch reads, so they join that `['kirocrewConfig']` request
+  // and the boot order keeps its place for it.
+  // Whether the top bar draws the update pill, and so makes room for it: an
+  // update exists and the switch has not hidden it. The nav dot and the update
+  // dialogs keep reading `updateAvailable`.
+  const updatePillShown = useUpdateRemindersShown() && updateAvailable
+  // Hand the desktop shell the switch, so its system notification follows it.
+  useUpdateRemindersMirror()
+  const metrics = useMetricsReadout(isMobile, updatePillShown, topbarLevels.right)
   const { capsuleCollapsed, setCapsuleCollapsed, capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef } = metrics
 
   // Guide facts the shell knows: the gate a guide pauses on (it never flips
@@ -1065,13 +1083,21 @@ export function useAppShell() {
   useEffect(() => { if (isMobile) closeMobileNavDrawer() }, [location.pathname]) // eslint-disable-line react-hooks/exhaustive-deps
   // Escape closes the open drawer — the keyboard's dismissal path. The scrim's
   // click-to-dismiss is pointer-only (it is aria-hidden and unfocusable, so a
-  // full-screen tab stop never appears in the tab order).
-  useEffect(() => {
-    if (!isMobile || mobileNavPhase !== 'open') return
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') closeMobileNavDrawer() }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [isMobile, mobileNavPhase, closeMobileNavDrawer])
+  // full-screen tab stop never appears in the tab order). It answers through the
+  // Escape stack (#25202), ranked with the flyouts, so a menu opened inside the
+  // drawer closes first, and a layer under the drawer (an optimize in flight)
+  // never also hears the press. A text field inside the drawer (a folder
+  // rename) keeps its own Escape, and so do a dialog, IME composition and a
+  // Radix menu (a row's right-click menu), which answers Escape from its own
+  // document listener that a take here would not stop.
+  useEscapeLayer(isMobile && mobileNavPhase === 'open', e => {
+    if (e.isComposing || escapeFromAnotherDialog(e, null)) return 'yield'
+    const t = e.target
+    if (t instanceof Element && t.closest('[data-escape-owner], [role="menu"]')) return 'yield'
+    if (isEditableElement(t) && t instanceof Node && mobileNavPanelRef.current?.contains(t)) return 'yield'
+    closeMobileNavDrawer()
+    return 'take'
+  }, ESCAPE_PRIORITY.flyout)
   // Reset mobile nav state when leaving mobile viewport
   // Leaving mobile: drop the panel with no slide (no drawer exists on desktop).
   useEffect(() => { if (!isMobile) { setMobileNavPhase('closed'); takeOverDrawer(mobileNavX) } }, [isMobile, mobileNavX])
@@ -1136,7 +1162,7 @@ export function useAppShell() {
 
   return {
     tabTitle,
-    isEmbed, isPopout, initialPopoutPath, appPopoutRoute, dispatch, connected, gatewayConnecting, updateAvailable, settingsDotLabel, authRequired, terminalEnabled,
+    isEmbed, isPopout, initialPopoutPath, appPopoutRoute, dispatch, connected, gatewayConnecting, updateAvailable, updatePillShown, settingsDotLabel, authRequired, terminalEnabled,
     gatewayStatusMsg, gatewayStatusAnnounce, relayCrewWindow, relayCrewPane, relayPaneHeader, relayRetrying, offlineCoverKind,
     focusModeChord, focusModeExitMsg, focusModeExitMsgVisible, focusChromeInert,
     terminalPoppedOut, bottomTerminalOpen, mobileConnect, mobileConnectOpen, setMobileConnectOpen,
@@ -1148,7 +1174,7 @@ export function useAppShell() {
     shellEntered, setShellEntered, mobileNavMounted, mobileNavX, mobileNavPanelRef, mobileNavScrimRef, shellRef,
     mobileNavScrim, closeMobileNavDrawer, setMembersBar, advertisedNavItems, sortedAppGroup, activeAppDragId,
     appDndSensors, handleAppDragStart, handleAppDragEnd, handleAppDragCancel, APPS_NAV_LIMIT, appsExpanded,
-    toggleAppsExpanded, slotOwners, commandBarOn, quickSearchLauncher, appBadges, discoverBadges, discoverInRail, railAppBadges, railAppRunStates, shortcutsOpen,
+    toggleAppsExpanded, slotOwners, commandBarOn, quickSearchLauncher, appBadges, discoverBadges, discoverInRail, railAppBadges, railAppRunStates, railAppPermissionsWaiting, railAppStatus, shortcutsOpen,
     setShortcutsOpen, toggleShortcutsModal, commandPalette, agentSwitchNotice, kiroUsageOpen, setKiroUsageOpen,
     kiroUsageState, usageSegmentHidden, kiroSignInPrompt, openKiroSignIn, metrics, capsuleCollapsed, setCapsuleCollapsed,
     capsuleLayoutPulse, pulseCapsuleLayout, sysMetrics, metricsProbeRef, metricsGroupRef,

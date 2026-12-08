@@ -32,6 +32,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from kiro_crew.messaging.approval import INPUT_HIDDEN
 from kiro_crew.messaging.commands import YOLO_SCOPE_NOTE
 
 #: Adaptive Card schema version. See the module docstring for why not 1.6.
@@ -86,6 +87,7 @@ def approval_card(
     request_id: str,
     nonce: str,
     identity: str = "",
+    tool_input: str | None = "",
 ) -> dict[str, Any]:
     """The Approve / Approve + auto-approve / Deny card for one tool request.
 
@@ -104,12 +106,22 @@ def approval_card(
     *identity* is the renderer's MCP server and tool line
     (:func:`kiro_crew.messaging.renderer.mcp_identity_line`), already escaped, shown
     under the question; ``""`` adds no block.
+
+    *tool_input* is the tool's arguments as
+    :func:`kiro_crew.messaging.approval.approval_input_text` shows them: a monospace
+    ``TextRun``, which renders no markdown, so ``**x**`` or ``[a](b)`` stays literal.
+    ``None`` puts the :data:`INPUT_HIDDEN` line in its place; ``""`` adds no block.
     """
     body = [_text_block(f"Run `{title}`?", weight="bolder")]
     if identity:
         body.append(_text_block(identity))
     if purpose:
         body.append(_text_block(purpose))
+    if tool_input is None:
+        body.append(_text_block(INPUT_HIDDEN))
+    elif tool_input:
+        run = {"type": "TextRun", "text": tool_input, "fontType": "Monospace"}
+        body.append({"type": "RichTextBlock", "inlines": [run]})
     # The middle button's scope, stated BEFORE the press. "Auto-approve" on a button
     # inside one chat reads as scoped to that chat, and the grant is process-wide --
     # so without this line a user over-grants on every prompt and only finds out from

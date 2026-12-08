@@ -312,6 +312,8 @@ interface RenderOpts {
   /** Browser URL to mount at — the token / prefill effects read it directly
    *  off `window.location`, not off the router. */
   url?: string
+  /** Router address to mount on; `/chat/chat-1` (a `?sid=chat-1` link) by default. */
+  route?: string
 }
 
 /** Where a deep link out of the page landed — ChatPage renders nothing
@@ -327,11 +329,16 @@ function RouteProbe() {
  *  slot-activation effect fetches the slot detail on mount and replaces the
  *  transcript with the response, so a preloaded list is discarded before the
  *  first paint. */
+let linkAccepted = false
+
 function renderChatPage(messages: ChatMessage[], opts: RenderOpts = {}) {
-  const { chat = {}, detailPages, url } = opts
+  const { chat = {}, detailPages, url, route = '/chat/chat-1' } = opts
   if (url) window.history.replaceState({}, '', url)
-  // What main.tsx's boot does before the first render.
-  captureUrlToken()
+  // What main.tsx's boot does before the first render. Only a test that marks
+  // its link verified gets a gateway that accepts the token.
+  const accepted = linkAccepted
+  linkAccepted = false
+  captureUrlToken(window, async () => accepted)
   apiMocks.chatSlots = vi.fn().mockResolvedValue([SLOT])
   if (detailPages) {
     const detail = vi.fn()
@@ -368,7 +375,7 @@ function renderChatPage(messages: ChatMessage[], opts: RenderOpts = {}) {
     <QueryClientProvider client={qc}>
       <Provider store={store}>
         <ThemeProvider>
-          <MemoryRouter initialEntries={['/chat/chat-1']}>
+          <MemoryRouter initialEntries={[route]}>
             <Routes>
               <Route path="/chat/:slug?" element={<ChatPage mode="" />} />
               <Route path="*" element={<RouteProbe />} />
@@ -1150,6 +1157,8 @@ describe('ChatPage URL prompt hand-off', () => {
   /** Base64url payload token, the shape the channel redirect issues. */
   const tokenFor = (payload: Record<string, unknown>) =>
     `${btoa(JSON.stringify(payload)).replace(/\+/g, '-').replace(/\//g, '_')}.sig`
+  /** The gateway accepts the next rendered link's token (`/api/auth/me` token_accepted). */
+  const markVerified = () => { linkAccepted = true }
 
   /** A prefill hand-off is consumed (and deleted) by the slot-restore effect as
    *  soon as it names the active slot, so the WRITE is what these tests read. */
@@ -1169,6 +1178,7 @@ describe('ChatPage URL prompt hand-off', () => {
 
   it('creates a session and links it back to the originating thread', async () => {
     const token = tokenFor({ prompt: 'look into this', channel: 'C123', thread_ts: '1700.5' })
+    markVerified()
     apiMocks.createChatSlot = vi.fn().mockResolvedValue({ key: 'chat-9', title: 'chat-9' })
     renderChatPage([], { url: `/chat?token=${token}` })
 
@@ -1179,6 +1189,7 @@ describe('ChatPage URL prompt hand-off', () => {
   it('says why when the channel is served by another agent and leaves the prompt unsent', async () => {
     const { ApiError: RealApiError } = await vi.importActual<typeof import('../api/apiError')>('../api/apiError')
     const token = tokenFor({ prompt: 'look into this', channel: 'C123', thread_ts: '1700.5' })
+    markVerified()
     apiMocks.createChatSlot = vi.fn().mockResolvedValue({ key: 'chat-9', title: 'chat-9' })
     apiMocks.slackLink = vi.fn().mockRejectedValue(new RealApiError(
       409, 'refused', JSON.stringify({ error: 'refused', code: 'channel_agent_mismatch', agent: 'restricted-agent' })))
@@ -1190,6 +1201,7 @@ describe('ChatPage URL prompt hand-off', () => {
 
   it('keeps text typed during the token create in the old session instead of losing it to the prompt', async () => {
     const token = tokenFor({ prompt: 'look into this', channel: 'C123', thread_ts: '1700.5' })
+    markVerified()
     let resolveCreate: (v: { key: string; title: string }) => void = () => {}
     apiMocks.createChatSlot = vi.fn().mockImplementation(() => new Promise(r => { resolveCreate = r }))
     renderChatPage([], { url: `/chat?token=${token}` })
@@ -1259,8 +1271,9 @@ describe('ChatPage URL prompt hand-off', () => {
 
 /** `renderMessage` is memoized, and a switch BACK to an already-loaded chat is the
  *  one path that restores the paging cursor while leaving every one of its deps
- *  untouched. Activating another slot leaves the URL slug behind, so ChatPage's own
- *  slug effect switches straight back: `switchSlot.pending` installs the target's
+ *  untouched. Activating a slot the list does not hold drops it, so ChatPage's own
+ *  pick switches straight back (mounted on bare `/chat`: an offline `/chat/chat-1`
+ *  is a `?sid=chat-1` link still waiting to resolve, which holds that pick): `switchSlot.pending` installs the target's
  *  CACHED array — a new reference, so the renderer is rebuilt while the cursor is
  *  still null — and `fulfilled` then restores the cursor while `sameTranscript`
  *  skips the `messages` write. With the cursor flag missing from the dep list the
@@ -1272,7 +1285,7 @@ describe('ChatPage fork affordance — cursor recovery on a switch back', () => 
   /** What the memoized renderer currently believes, read off the row it produced. */
   const row = () => screen.getAllByTestId('assistant-msg').slice(-1)[0]
 
-  /** Activate another slot through the real reducers. ChatPage's slug effect then
+  /** Activate another slot through the real reducers. ChatPage's own pick then
    *  drives the switch back on its own, which is the sequence under test. */
   const activateOtherSlot = (store: { dispatch: (a: unknown) => void }) => {
     act(() => { store.dispatch({ type: 'chat/switchSlot/pending', meta: { arg: 'chat-2', requestId: 'r-to-b' } }) })
@@ -1286,14 +1299,14 @@ describe('ChatPage fork affordance — cursor recovery on a switch back', () => 
   }
 
   it('re-opens Fork once the cursor lands on a switch back to an identical transcript', async () => {
-    const { store } = renderChatPage([A()], { chat: { slotMessages: {} } })
+    const { store } = renderChatPage([A()], { chat: { slotMessages: {} }, route: '/chat' })
     await waitFor(() => expect(shown()).toContain('alpha transcript'))
     expect(store.getState().chat.slotCursorKey).toBe('chat-1')
     expect(row().getAttribute('data-fork-index')).not.toBe('none')
 
     activateOtherSlot(store)
 
-    // The slug effect's switch back has landed: cursor valid, nothing left to page.
+    // The pick's switch back has landed: cursor valid, nothing left to page.
     await waitFor(() => {
       expect(store.getState().chat.activeSlot).toBe('chat-1')
       expect(store.getState().chat.slotCursorKey).toBe('chat-1')
@@ -1309,7 +1322,7 @@ describe('ChatPage fork affordance — cursor recovery on a switch back', () => 
   it('keeps Fork shut while the cursor genuinely still names the chat we left', async () => {
     // Opposite direction, so the fix cannot buy an operable Fork by making the trust
     // predicate unconditional: a frozen fetch holds the switch back genuinely in flight.
-    const { store } = renderChatPage([A()], { chat: { slotMessages: {} } })
+    const { store } = renderChatPage([A()], { chat: { slotMessages: {} }, route: '/chat' })
     await waitFor(() => expect(shown()).toContain('alpha transcript'))
 
     apiMocks.chatSlotDetail = vi.fn(() => new Promise(() => {}))

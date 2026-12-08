@@ -134,7 +134,7 @@ test("the notice says the app keeps running, how to quit, and where the setting 
   assert.equal(mac.title, "Kiro Crew is still running");
   assert.match(mac.body, /the Dock/);
   // Named in words, so the way there does not depend on a click action.
-  assert.match(mac.body, /Settings → Display → View → Desktop app/);
+  assert.match(mac.body, /Settings → General → Desktop app/);
   const other = closeHideNotice({ appName: "Kiro Crew", isMac: false, stopsGateway: true });
   assert.equal(other.title, "Kiro Crew and its background sessions are still running");
   assert.match(other.body, /the tray icon/);
@@ -160,7 +160,7 @@ test("the notice opens the close-button row, the route the settings registry gen
     "utf8",
   ));
   const row = registry.settings.find(
-    (entry) => entry && entry.id === "display.keep-running-in-the-background-after-closing-the-window",
+    (entry) => entry && entry.id === "general.keep-running-in-the-background-after-closing-the-window",
   );
   assert.ok(row, "the close-button row is registered");
   assert.equal(CLOSE_ACTION_SETTING_ROUTE, row.route);

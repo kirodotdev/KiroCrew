@@ -9,6 +9,8 @@
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Provider } from 'react-redux'
+import { createTestStore } from '../../test/helpers'
 import type { ReactNode } from 'react'
 
 const crewWorkerRecap = vi.fn()
@@ -28,9 +30,16 @@ vi.mock('./CrewProfilePanel', () => ({
   default: ({ sessionsBody }: { sessionsBody: ReactNode }) => <div>{sessionsBody}</div>,
 }))
 vi.mock('./CrewNotesTab', () => ({ default: () => null }))
-vi.mock('./CrewGoals', () => ({ default: () => null, useMemberGoals: () => ({}) }))
+vi.mock('./CrewGoals', () => ({ default: () => null, CrewSpendSections: () => null, spendSummary: () => '', useMemberGoals: () => ({}) }))
 vi.mock('./CrewProfileSettings', () => ({ default: () => null }))
 vi.mock('../../components/CrewWakeSection', () => ({ default: () => null }))
+vi.mock('./CrewBotPauseControl', () => ({ default: () => null, CrewBotPausedLine: () => null, }))
+// The page's one pause read (the card's Pause pill, its paused line and the
+// Usage card's Paused since); the store mounted here is empty.
+vi.mock('../chat/command-center/CrewWorkerList', async (orig) => ({
+  ...await orig<typeof import('../chat/command-center/CrewWorkerList')>(),
+  useCrewWorkerSummary: () => ({ rootPaused: false, pausedAt: '' }),
+}))
 
 import { MembersPageProfileCard } from './MembersPageProfile'
 
@@ -71,7 +80,7 @@ function mountCard(slots: Slot[], openSessionGuarded = vi.fn(), openSessionInPan
     onGoalsDraftChange: vi.fn(),
   } as unknown as MembersPageProfileCardProps
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  render(<QueryClientProvider client={qc}><MembersPageProfileCard {...props} /></QueryClientProvider>)
+  render(<QueryClientProvider client={qc}><Provider store={createTestStore()}><MembersPageProfileCard {...props} /></Provider></QueryClientProvider>)
   return { openSessionGuarded, openSessionInPanel, navigate: props.navigate as unknown as ReturnType<typeof vi.fn> }
 }
 

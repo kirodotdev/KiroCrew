@@ -262,12 +262,31 @@ def _user_slice_controllers_path() -> str:
 
 
 def _user_bus_socket_paths() -> tuple[str, ...]:
-    """Filesystem sockets ``systemd-run --user`` may dial, most specific first.
+    """Every socket of each route ``systemd-run --user`` can take to a user manager.
 
-    ``DBUS_SESSION_BUS_ADDRESS``'s ``unix:path=`` entries, then the two sockets
-    systemd derives from ``XDG_RUNTIME_DIR``: the user manager's private socket
-    (``systemd-run --scope`` tries it first) and the session bus. Abstract and
-    non-unix transports are skipped -- they have no path to stat or dial here.
+    ``systemd-run --scope`` dials ``$XDG_RUNTIME_DIR/systemd/private`` and falls
+    back to the session bus (``DBUS_SESSION_BUS_ADDRESS``), but only a user
+    manager can admit the scope. A bus that answers is not one: a gateway under
+    its own ``dbus-run-session`` bus keeps that bus after the manager stops, and a
+    plain ``dbus-daemon --session`` can listen with no manager behind it. Only the
+    manager creates ``<runtime dir>/systemd/private`` (its own bus is
+    ``<runtime dir>/bus``), so there are two kinds of route:
+
+    * ``$XDG_RUNTIME_DIR/systemd/private``, first and on its own: systemd-run
+      dials it directly.
+    * For each ``DBUS_SESSION_BUS_ADDRESS`` ``unix:path=<dir>/bus`` entry whose
+      ``<dir>`` is not ``XDG_RUNTIME_DIR``, ``<dir>/systemd/private`` followed by
+      ``<dir>/bus``. systemd-run never dials that ``systemd/private``; it proves
+      the manager runs there, and the bus is systemd-run's way to it, so the
+      route needs both. A ``<dir>`` equal to ``XDG_RUNTIME_DIR`` adds nothing:
+      its manager socket is the first route.
+
+    The tuple is flat, in that order, so the probe's stat fingerprint covers
+    every socket the probe dials; :func:`_user_bus_reachable` reads the routes
+    back from each path's shape. A bus socket with any other name (a
+    ``dbus-run-session`` socket) has no manager beside it and is skipped, and so
+    are abstract and non-unix transports -- they have no path to stat or dial
+    here.
 
     A D-Bus address value may percent-escape any byte (the spec's escaping is
     ``%XX`` over the raw bytes), so it is decoded before use; probing the
@@ -275,7 +294,9 @@ def _user_bus_socket_paths() -> tuple[str, ...]:
     decoded value carrying a NUL cannot name any filesystem socket and would
     make ``os.stat`` raise ``ValueError`` on the spawn path, so it is skipped.
     """
-    paths: list[str] = []
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "")
+    direct = os.path.join(runtime_dir, "systemd", "private") if runtime_dir else ""
+    paths: list[str] = [direct] if direct else []
     for entry in os.environ.get("DBUS_SESSION_BUS_ADDRESS", "").split(";"):
         transport, _, params = entry.partition(":")
         if transport != "unix":
@@ -286,11 +307,10 @@ def _user_bus_socket_paths() -> tuple[str, ...]:
                 continue
             decoded = urllib.parse.unquote_to_bytes(value)
             if decoded and b"\0" not in decoded:
-                paths.append(os.fsdecode(decoded))
-    runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "")
-    if runtime_dir:
-        paths.append(os.path.join(runtime_dir, "systemd", "private"))
-        paths.append(os.path.join(runtime_dir, "bus"))
+                bus = os.fsdecode(decoded)
+                manager = os.path.join(os.path.dirname(bus), "systemd", "private")
+                if os.path.basename(bus) == "bus" and manager != direct:
+                    paths.extend((manager, bus))
     return tuple(dict.fromkeys(paths))
 
 
@@ -325,31 +345,52 @@ def _cgroup_scope_session_fingerprint() -> tuple[object, ...]:
 
 
 def _user_bus_reachable() -> tuple[bool, str]:
-    """True when some :func:`_user_bus_socket_paths` socket accepts a connection.
+    """True when every socket of some :func:`_user_bus_socket_paths` route answers.
 
-    A socket FILE is not a bus: a manager that died leaves it behind (refused),
+    The routes are read back from the flat tuple by shape: the
+    ``XDG_RUNTIME_DIR`` ``systemd/private`` is a route on its own, and each
+    ``<dir>/bus`` is a route together with the ``<dir>/systemd/private`` listed
+    before it. That manager socket is dialed with its bus and never counts
+    alone: systemd-run reaches that manager only through the bus, so a live
+    manager socket beside a dead bus still fails every spawn.
+
+    A socket FILE is not a manager: one that died leaves it behind (refused),
     and a seccomp or LSM policy can refuse ``connect()`` outright (EPERM) --
     either way ``systemd-run`` dies with ``Failed to connect to bus`` before it
     execs the command it wraps. The connect is NON-BLOCKING, so a listener with
     a full backlog answers EAGAIN instead of stalling the caller; that still
     proves something is listening and counts as reachable. The connection is
     closed at once, before any D-Bus authentication, which the bus treats as an
-    ordinary client hang-up.
+    ordinary client hang-up. When no route answers, the reason lists every
+    socket that failed with its error.
     """
     paths = _user_bus_socket_paths()
     if not paths:
         return (False, "no XDG_RUNTIME_DIR (no systemd user session)")
-    failures: list[str] = []
-    for path in paths:
+
+    def _connect_error(path: str) -> int:
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
                 sock.setblocking(False)
                 err = sock.connect_ex(path)
         except OSError as exc:
             err = exc.errno or errno.EIO
-        if err in (0, errno.EAGAIN, errno.EINPROGRESS):
+        return 0 if err in (0, errno.EAGAIN, errno.EINPROGRESS) else err
+
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR", "")
+    direct = os.path.join(runtime_dir, "systemd", "private") if runtime_dir else ""
+    failures: list[str] = []
+    for path in paths:
+        if path == direct:
+            route: tuple[str, ...] = (path,)
+        elif os.path.basename(path) == "bus":
+            route = (os.path.join(os.path.dirname(path), "systemd", "private"), path)
+        else:
+            continue  # a bus route's manager socket, dialed with that bus
+        failed = [f"{p}: {os.strerror(err)}" for p in route if (err := _connect_error(p))]
+        if not failed:
             return (True, "ok")
-        failures.append(f"{path}: {os.strerror(err)}")
+        failures.extend(failed)
     return (False, f"user bus unreachable ({'; '.join(failures)}): {_CGROUP_LINGER_REMEDY}")
 
 
@@ -358,7 +399,7 @@ def _probe_cgroup_scope() -> tuple[bool, str]:
 
     Requires, on Linux: a pure cgroup-v2 mount, the ``pids`` and ``memory``
     controllers delegated to our user slice, a ``systemd-run`` binary, and a
-    REACHABLE user bus. Any missing piece → not available.
+    REACHABLE user manager. Any missing piece → not available.
 
     The answer follows the user's login rather than the process: it is
     recomputed whenever :func:`_cgroup_scope_session_fingerprint` changes and at

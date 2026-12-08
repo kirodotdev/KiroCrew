@@ -3,7 +3,7 @@ import { motion } from 'framer-motion'
 import type { ChatNavigationData } from '../../../hooks/useChatNavigation'
 import type { UseVirtualChatReturn, VirtualItem } from '../../../hooks/virtualizer/types'
 import type { ChatSlot, ChatMessage } from '../../../types'
-import type { PinnedPromptState } from '../../../utils/pinnedPrompt'
+import { PROMPT_ABOVE_IDX, type PinnedPromptState } from '../../../utils/pinnedPrompt'
 import type { TurnItem, DisplayItem } from '../types'
 import { isHiddenInvisibleAssistantRow } from '../../../utils/invisibleText'
 import { ChatTranscriptSkeleton } from '../../../components/ChatTranscriptSkeleton'
@@ -271,7 +271,7 @@ export default function ChatTranscriptView({
         {liveFoot}
         {/* Footer */}
         {thinkingTipController}
-        <ChatFooter statusLabel={environmentStart} running={slotRunning} stopping={slotStopping} state={slotState} lastRole={lastRole} streamTick={streamTick} regenerating={regenerating} stopState={currentSlot?.stop_state} sendUnconfirmed={sendUnconfirmed} browserSessionKey={activeSlot} activityKey={footerActivityKey} sentHere={footerSentHere} toolsReturned={footerToolsReturned} waitingOnUser={!!currentSlot?.pending_approval || !!currentSlot?.needs_input} thinkingTipRow={thinkingTipRow} />
+        <ChatFooter statusLabel={environmentStart} admissionQueued={!!currentSlot?.admission_queued} running={slotRunning} stopping={slotStopping} state={slotState} lastRole={lastRole} streamTick={streamTick} regenerating={regenerating} stopState={currentSlot?.stop_state} sendUnconfirmed={sendUnconfirmed} browserSessionKey={activeSlot} activityKey={footerActivityKey} sentHere={footerSentHere} toolsReturned={footerToolsReturned} waitingOnUser={!!currentSlot?.pending_approval || !!currentSlot?.needs_input} thinkingTipRow={thinkingTipRow} />
         {/* The warm catch-up being prepared outside a turn: the gateway's
             caption inside a reply bubble, where the welcome then lands. */}
         <PreparingReplyBubble caption={preparingCaption(currentSlot)} shown={!!currentSlot?.preparing && !slotRunning} testId="chat-preparing-catch-up" />
@@ -337,13 +337,16 @@ export default function ChatTranscriptView({
           // height of scroll after it: the card rests at its clamp while the
           // strip, hanging under the bubble, is still sliding under it, so a
           // marker keyed on the fold alone dropped the strip out from under
-          // the pointer for that last stretch. Once the strip is under the card
+          // the pointer for that last stretch. It reads `strip` instead while the
+          // row's pinned mark, above the strip, is already under the card: the
+          // strip shows and the mark stays hidden. Once the strip is under the card
           // or behind the header the marker is empty and the strip hides with
           // its row again, or Tab would stop on controls nobody can see.
-          const pinnedStandin = !!(pinned && (pinned.ts != null
+          // A prompt older than the list (PROMPT_ABOVE_IDX) has no row to stand in for.
+          const pinnedStandin = !!(pinned && pinned.idx !== PROMPT_ABOVE_IDX && (pinned.ts != null
             ? (item.kind === 'single' && item.msg.ts === pinned.ts)
             : pinned.idx === displayIdx))
-          return <div key={vi.key} ref={virt.measureRef(vi.index)} data-display-index={displayIdx} data-image-turn="" className={`px-4 mx-auto w-full py-1 empty:hidden`} data-pinned-standin={pinnedStandin ? (pinned?.stripUncovered ? 'folding' : '') : undefined} style={{
+          return <div key={vi.key} ref={virt.measureRef(vi.index)} data-display-index={displayIdx} data-image-turn="" className={`px-4 mx-auto w-full py-1 empty:hidden`} data-pinned-standin={pinnedStandin ? (pinned?.stripUncovered ? (pinned?.markCovered ? 'strip' : 'folding') : '') : undefined} style={{
             maxWidth: 'var(--mc-content-width, 900px)',
             // The pinned banner is styled as this row's own bubble and sits
             // at the exact position and width the bubble had when its top

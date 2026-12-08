@@ -72,10 +72,14 @@ class TestActionableEvents:
             "retire",
             "destroy",
             "ask",
+            "release",
         }
         assert not lw.is_actionable_event("steer", "done")
         # ``retire`` is written during the conductor's own read, which shows it.
         assert not lw.is_actionable_event("retire", "done")
+        # ``release`` (a deleted worker's item left unbound) arms no new wake: the
+        # conductor reads the unbound item on its next patrol.
+        assert not lw.is_actionable_event("release", "done")
 
     def test_the_waking_set_is_a_subset_of_the_stores_worker_statuses(self):
         """A status the store refuses could never reach the gate."""
@@ -1339,6 +1343,31 @@ class TestWorkerLoopHeld:
         assert lw.worker_loop_held(None, "chat-1") is False
 
 
+class TestWorkerLoopWillFire:
+    """``ledger_wake.worker_loop_will_fire``: ``worker_looping`` less the person-wait hold."""
+
+    def test_a_loop_in_its_person_wait_hold_will_not_fire_but_still_loops(self):
+        held = _Loop("chat-1", waiting_on_person=True)
+        assert lw.worker_loop_will_fire(_Service(held), "dashboard_chat-1") is False
+        assert lw.worker_looping(_Service(held), "dashboard_chat-1") is True
+
+    def test_a_held_loop_under_one_spelling_does_not_hide_one_that_fires(self):
+        held = _Loop("dashboard_chat-1", waiting_on_person=True)
+        fires = _Loop("chat-1")
+        assert lw.worker_loop_will_fire(_Service(held, fires), "dashboard_chat-1") is True
+        both_held = _Service(held, _Loop("chat-1", waiting_on_person=True))
+        assert lw.worker_loop_will_fire(both_held, "dashboard_chat-1") is False
+
+    def test_a_loop_that_can_fire_answers_as_worker_looping_does(self):
+        assert lw.worker_loop_will_fire(_Service(_Loop("chat-1")), "chat-1") is True
+        stalled = _Loop("chat-1", approval_stalled=True)
+        assert lw.worker_loop_will_fire(_Service(stalled), "chat-1") is False
+        stopped = _Loop("chat-1", active=False)
+        assert lw.worker_loop_will_fire(_Service(stopped), "chat-1") is False
+        assert lw.worker_loop_will_fire(_Service(), "chat-1") is False
+        assert lw.worker_loop_will_fire(None, "chat-1") is False
+
+
 class _Loop:
     def __init__(self, slot_key: str, **fields) -> None:
         self.slot_key = slot_key
@@ -1348,6 +1377,7 @@ class _Loop:
         self.max_runtime_secs = fields.pop("max_runtime_secs", 0)
         self.created_ts = fields.pop("created_ts", 0.0)
         self.approval_stalled = fields.pop("approval_stalled", False)
+        self.waiting_on_person = fields.pop("waiting_on_person", False)
         assert not fields
 
 
@@ -1763,3 +1793,29 @@ def test_a_bot_conductor_gets_the_same_once_per_reason_filter(monkeypatch, condu
     clock.advance(60)
     work_ledger.apply_worker_report(conductor, item, status="progress", summary="p2")
     assert briefs() == [], "a second progress is neither a repeat wake nor a new stall"
+
+
+def test_last_activity_reads_the_newest_event_on_disk(monkeypatch):
+    """The patrol backstop's measure, read from a real ledger: create, report, close.
+
+    Every item write stamps its event, so each one moves the answer, a closed item's
+    close included. No ledger answers ``None``.
+    """
+    from datetime import datetime
+
+    from kiro_crew.probes import work_ledger as probe
+
+    stamp = {"now": "2029-12-31T00:00:00+00:00"}
+    monkeypatch.setattr(work_ledger, "_now_iso", lambda: stamp["now"])
+    assert probe.last_activity_ts(CONDUCTOR) is None
+    _open_ledger()
+    first = _create()
+    assert probe.last_activity_ts(CONDUCTOR) == datetime.fromisoformat(stamp["now"]).timestamp()
+
+    stamp["now"] = "2030-01-01T00:00:00+00:00"
+    _report(first, "progress")
+    assert probe.last_activity_ts(CONDUCTOR) == datetime.fromisoformat(stamp["now"]).timestamp()
+
+    stamp["now"] = "2030-01-02T00:00:00+00:00"
+    work_ledger.apply_conductor_action(CONDUCTOR, "close", item_id=first, state="abandoned")
+    assert probe.last_activity_ts(CONDUCTOR) == datetime.fromisoformat(stamp["now"]).timestamp()

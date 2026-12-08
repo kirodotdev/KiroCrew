@@ -10,12 +10,12 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import test_slack_code_channel_board as suite
 import test_slack_code_channel_board_live as live
+from code_channel_tree_helpers import channel_tree
 
 from kiro_crew.slack.code_channels import binding as cc_binding
 from kiro_crew.slack.code_channels import board as board_pkg
@@ -382,7 +382,7 @@ def test_worker_activity_refreshes_nothing_in_an_off_channel(tmp_path, repo, mon
     h = _Harness(tmp_path, snapshot=model.BoardSnapshot(rows=(_row(title="Fix login"),)))
     binding = suite._FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
-    (Path(rec.worktree) / "README.md").write_text("a worker edited this\n")  # a new diff
+    (channel_tree(rec) / "README.md").write_text("a worker edited this\n")  # a new diff
     before = len(h.client.calls)
     monkeypatch.setattr(
         cc_binding,

@@ -39,7 +39,8 @@
   "permissions": {
     "api": [
       "/api/apps/aws-control",
-      "/api/apps/aws-control/*"
+      "/api/apps/aws-control/*",
+      "=/api/aws/consent"
     ],
     "storage": true,
     "network": true,
@@ -64,6 +65,14 @@
       "sts get-caller-identity",
       "configure get",
       "--version"
+    ],
+    "hostData": [
+      "awsProfiles.read",
+      "awsProfiles.edit",
+      "artifacts.read",
+      "export.snapshot",
+      "export.sessions",
+      "export.conversations"
     ]
   },
   "tags": [

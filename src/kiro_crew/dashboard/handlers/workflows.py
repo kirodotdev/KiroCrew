@@ -1199,7 +1199,7 @@ async def api_workflow_run_update_preview(request: web.Request) -> web.Response:
         return _error("could not read saved workflow", "workflow_definition_read_failed", 500)
     if not out.get("ok"):
         return _run_update_refusal(out)
-    from kiro_crew.dashboard.change_cards_readers import workflow_source_diff
+    from kiro_crew.dashboard.change_cards import workflow_source_diff
 
     diff = ""
     if out["target"] is not None and not out["unchanged"] and not out["format_mismatch"]:

@@ -14,6 +14,7 @@ import { Card, Btn } from '../../components/ui'
 import { useConnected } from '../../hooks/useConnected'
 import { offlineProps } from '../../utils/offline'
 import ErrorNotice from '../../components/ErrorNotice'
+import { CopyCommand } from '../../components/agentHarness/CopyCommand'
 import { parseErrorCode, parseErrorField, reportForError, type ErrorReport } from '../../utils/errorReport'
 import { i18nT } from '../../i18n/t'
 import {
@@ -60,6 +61,11 @@ export function PrereqCard({
   // `transient`, but no moment clears a disabled cap.
   const preflightSandboxRemedy = preflightNoSandbox && preflightQuery.error instanceof ApiError
     ? parseErrorField(preflightQuery.error.body, 'remedy')
+    : undefined
+  // An AppArmor denial comes with its fix, spelled by the gateway for this launch
+  // (an AppImage has no `kirocrew` on PATH), so the alert offers it to copy.
+  const preflightFixCommand = preflightSandboxRemedy === 'apparmor_userns' && preflightQuery.error instanceof ApiError
+    ? parseErrorField(preflightQuery.error.body, 'fix_command')
     : undefined
   // Found but refused is not "not installed": the install command would put the
   // same refused file back, so the plugin row says why it was refused instead.
@@ -160,8 +166,11 @@ export function PrereqCard({
                 ? i18nT('pages.settings.remoteCrewPanel.aws_check_sandbox_busy')
                 : preflightSandboxKind === 'foreign_sandbox'
                   ? i18nT('pages.settings.remoteCrewPanel.aws_check_outer_sandbox')
-                  : i18nT('pages.settings.remoteCrewPanel.aws_check_no_sandbox')
+                  : preflightFixCommand
+                    ? i18nT('pages.settings.remoteCrewPanel.aws_check_apparmor_userns')
+                    : i18nT('pages.settings.remoteCrewPanel.aws_check_no_sandbox')
             : errMsg(preflightQuery.error, i18nT('pages.settings.remoteCrewPanel.credentials_bad'))}
+          footer={preflightFixCommand ? <CopyCommand><code>{preflightFixCommand}</code></CopyCommand> : undefined}
           report={preflightNoSandbox ? reportForError(preflightQuery.error) : undefined}
           askAgent
         />
@@ -265,7 +274,7 @@ export function LaunchFormCard({
   identityQuery, identityChosen, identityUnknownCause, identityRadioShown, identityMode,
   identityStartUrl, identityStartUrlOk, identityRegion, identityRegionOk, onIdentity,
   launchBuiltin, launchReady, alreadyLaunched, launching, setupRunning, launchFailed,
-  launchFailedNothingCreated, launchFailedCrewListed, identityResolving, identityUnknown,
+  launchFailedNothingCreated, launchFailedCrewListed, launchCancelled, identityResolving, identityUnknown,
   identityOk, regionOk, blockingOk, blockingCheck, signinOnLaunch, setSigninOnLaunch,
 }: {
   profile: string
@@ -302,6 +311,8 @@ export function LaunchFormCard({
   launchFailed: boolean
   launchFailedNothingCreated: boolean
   launchFailedCrewListed: boolean
+  /** The launch these settings went out with was cancelled. */
+  launchCancelled: boolean
   identityResolving: boolean
   identityUnknown: boolean
   identityOk: boolean
@@ -560,6 +571,8 @@ export function LaunchFormCard({
         <span className="text-[12px] text-muted">
           {setupRunning && !launching
             ? i18nT('pages.settings.remoteCrewPanel.launch_wait_for_setup')
+            : launchCancelled && !launching
+            ? i18nT('pages.settings.remoteCrewPanel.launch_cancelled_same_settings')
             : alreadyLaunched && !launching
             ? i18nT('pages.settings.remoteCrewPanel.launched_same_settings')
             : signinOnLaunch && identityResolving

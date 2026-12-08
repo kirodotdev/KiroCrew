@@ -30,6 +30,7 @@ from typing import (  # noqa: F401
 from kiro_crew import (  # noqa: F401
     context_omissions,
     injection_receipts,
+    mcp_apps_kas,
     mcp_apps_render,
     memory_usage,
     model_registry,
@@ -89,8 +90,6 @@ from kiro_crew.acp_backends import (
     ACP_BACKENDS_COMPACT,
     ACP_BACKENDS_LOCAL_CLEAR,
     ACP_BACKENDS_LOCAL_HARNESS_COMMANDS,
-    Routing,
-    routing_for,
 )
 from kiro_crew.agent_discovery import (
     agent_welcome_message,
@@ -177,7 +176,11 @@ from kiro_crew.dashboard.chat_turn.eager_spawn import (
     schedule_eager_spawn,
     stop_eager_spawns,
 )
-from kiro_crew.dashboard.chat_turn.elicitation_prompt import _on_elicitation_request
+from kiro_crew.dashboard.chat_turn.elicitation_prompt import (  # noqa: F401
+    ELICITATION_AUDIT_TOOL,
+    _on_elicitation_request,
+    _put_elicitation,
+)
 from kiro_crew.dashboard.chat_turn.file_change_shapes import (  # noqa: F401
     _client_cwd,
     _snapshot_tool_writes,
@@ -218,14 +221,17 @@ from kiro_crew.dashboard.chat_turn.queue_cycle import (
     note_message_failed_before_start,
 )
 from kiro_crew.dashboard.chat_turn.queue_drain import (  # noqa: F401
+    _REPLAYS_COMPLETION_KEY,
     _RESTORED_DRAIN_IDS,
     _STARTED_QUEUE_IDS,
+    _STARTED_TURN_CONSUMPTION,
     _arm_queued_delivery_settlement,
     _drain_parked_queues,
     _start_next_queued_turn,
     drain_idle_parent_queue_for_stall,
     idle_slot_admits_drain,
     read_tab_notices,
+    settle_drained_subagent_notices,
     subagents_hold_user_messages,
 )
 from kiro_crew.dashboard.chat_turn.recipient import (  # noqa: F401
@@ -303,7 +309,11 @@ from kiro_crew.dashboard.chat_turn.tool_approval import (  # noqa: F401
     _persistable_session_policy,
     _slot_is_trusted,
 )
-from kiro_crew.dashboard.chat_turn.tool_results import _on_child_tool_finished, _on_tool_result
+from kiro_crew.dashboard.chat_turn.tool_results import (
+    _on_child_tool_finished,
+    _on_tool_result,
+    _render_subagent_app,
+)
 from kiro_crew.dashboard.chat_turn.tool_rows import (
     _MAX_TCID_SOURCES,
     _on_tool_call,
@@ -371,11 +381,14 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     chat_done_payload,
     effective_session_key,
     expire_slack_options,
+    mark_signout_retained,
     mirror_is_paused,
     run_to_completion,
+    signout_hold_active,
     teardown_hold_active,
     variant_from_row,
 )
+from kiro_crew.dashboard.crew_api_app_turn import grant_of as _grant_of
 from kiro_crew.dashboard.handlers import (
     MAX_PROMPT_BYTES,
     _find_prompt,
@@ -462,6 +475,7 @@ from kiro_crew.llm_helpers import (  # noqa: F401
     connection_recovery_open,
     fallback_rewound_transient_budget,
     first_advertised_fallback,
+    is_prompt_busy,
     probe_fallback_restore,
     provider_last_turn_usage,
     reactive_model_candidate,
@@ -804,7 +818,7 @@ def _hands_off_queue_on_exit(
 
         card_mark = (
             card_send.card_turn(effective_session_key(slot))
-            if kwargs.get("_card_origin") is True
+            if kwargs.get("_card_origin") is True or _grant_of(slot)
             else None
         )
         if card_mark is not None:
@@ -927,6 +941,9 @@ async def _run_chat(
     _synthetic_payload: bool = False,
     # Text the person did not write: it goes out as injected context (_segment_user_span).
     _text_injected: bool = False,
+    # The words typed beside an @mention whose prompt body is context: the only
+    # text of the turn that goes out as the person's (``_ChatTurn._mention_typed_words``).
+    _typed_beside_mention: str | None = None,
     # The recovery replays this dispatch IS: the families whose recorded queue id
     # the drained entry carries (``RecoveryReplays.claim``). Identity travels as a
     # parameter because the message TEXT cannot carry it -- the drain redacts
@@ -947,6 +964,10 @@ async def _run_chat(
     # completion (marked by ``_queue_recovery``), not runner-written text such as
     # a continuation or a retry prompt. Only the queue drain sets it.
     _replays_completion: bool = False,
+    # The drained recovery replays a person's request: the sender line its first
+    # attempt stamped, kept out of the requeued text. Only the queue drain sets
+    # it, from an entry key ``_queue_recovery`` wrote.
+    _recovery_sender: str = "",
     # The drained entry is a steer that may already have been delivered
     # (``STEER_POSSIBLY_DELIVERED_META``): the model input, and only it, is led
     # by ``STEER_POSSIBLY_DELIVERED_NOTE``.
@@ -1057,6 +1078,10 @@ async def _run_chat(
     # crew log's whole premise is that a reader takes it as fact. Empty means no
     # dispatch claimed it, which the crew log records as ``user``.
     _turn_actor: str = "",
+    # Sound-only server provenance for a queued batch or a peer session's
+    # ``session_send``. ``None`` lets the structural actor decide; a queue drain
+    # passes True or False because its per-entry all() outranks the batch actor.
+    _sound_automation: bool | None = None,
     # The agent started this turn itself between prompts (``agent_started``): the
     # turn sends no prompt and reads the session's pending turn instead. Set only
     # by ``agent_started._on_agent_turn``, with an empty *message*.
@@ -1066,8 +1091,12 @@ async def _run_chat(
     _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None" = None,
     monitor_completion: MonitorCompletionHook | None = None,
     _current_message: dict | None = None,
+    # The queue entries this turn was drained from, put back on a sign-in failure.
+    _queued_entries: "tuple[dict, ...]" = (),
 ) -> None:
     """Stream LLM response into *slot*.  Survives browser disconnect."""
+    # An app wrote a grant's prompt, so nothing marks it as the person's words or act.
+    _app_wrote = bool(_grant_of(slot))
     turn = _ChatTurn(
         state=state,
         slot=slot,
@@ -1077,14 +1106,16 @@ async def _run_chat(
         _attachments=_attachments,
         _attachment_meta=_attachment_meta,
         _synthetic_payload=_synthetic_payload,
-        _text_injected=_text_injected,
+        _text_injected=_text_injected or _app_wrote,
+        _typed_beside_mention=_typed_beside_mention,
         _replay=_replay,
         _synthetic_recovery_turn=_synthetic_recovery_turn,
         _replays_completion=_replays_completion,
+        _recovery_sender=_recovery_sender,
         _steer_possibly_delivered=_steer_possibly_delivered,
         _responsive_human=_responsive_human,
         _responsive_protected=_responsive_protected,
-        _directive_user_origin=_directive_user_origin,
+        _directive_user_origin=_directive_user_origin and not _app_wrote,
         _turn_provenance_restored=_turn_provenance_restored,
         _turn_start_background=_turn_start_background,
         _directive_self_wake=_directive_self_wake,
@@ -1092,23 +1123,28 @@ async def _run_chat(
         _directive_loop_gen=_directive_loop_gen,
         _recovered_wake=_recovered_wake,
         _skill_trigger_text=_skill_trigger_text,
-        _directive_channel_origin=_directive_channel_origin,
+        _directive_channel_origin=_directive_channel_origin and not _app_wrote,
         _directive_source_channels=_directive_source_channels,
-        _directive_owner_origin=_directive_owner_origin,
-        _commands_off=_commands_off,
-        _expansions_off=_expansions_off,
+        _directive_owner_origin=_directive_owner_origin and not _app_wrote,
+        # Nor is its first word a dashboard command, nor do its mentions name the
+        # owner's prompts or skills.
+        _commands_off=_commands_off or _app_wrote,
+        _expansions_off=_expansions_off or _app_wrote,
         _recovery_echo_owed=_recovery_echo_owed,
-        _card_origin=_card_origin,
+        _card_origin=_card_origin or _app_wrote,
         _prompt_on_channel=_prompt_on_channel,
         _mirror_reply_only=_mirror_reply_only,
         _slack_voice=_slack_voice,
-        _turn_actor=_turn_actor,
+        _turn_actor=_turn_actor or ("app" if _app_wrote and not _directive_self_wake else ""),
+        _sound_automation=_sound_automation,
         regenerate_hint=regenerate_hint,
         _on_consumed=_on_consumed,
         _on_irreversibly_consumed=_on_irreversibly_consumed,
         monitor_completion=monitor_completion,
         _current_message=_current_message,
         _agent_started=_agent_started,
+        _queued_entries=_queued_entries,
+        _message_is_typed=_message_is_typed and not _app_wrote,
     )
     # Bench timing (KIROCREW_TURN_TIMING): top-level user prompts only, the
     # same population as the TTFT histogram.
@@ -1200,6 +1236,7 @@ async def _run_chat(
         if (
             not is_slash
             and _message_is_typed
+            and not turn._text_injected
             and turn._directive_user_origin
             and not turn._turn_provenance_restored
             and not turn._turn_actor
@@ -1208,7 +1245,8 @@ async def _run_chat(
             and turn._prompt_depth == 0
         ):
             # Require human-send provenance: generated app dispatches can have
-            # no actor or synthetic flag, but are not the person's words.
+            # no actor or synthetic flag, but are not the person's words. Nor is
+            # text marked injected, such as a launch the person sent unseen.
             # Hand over only what they typed, before `@prompt`/`$skill` expansion
             # and any runner-authored prepend that could name an unsigned server.
             note = getattr(client, "note_user_message", None)
@@ -1397,6 +1435,10 @@ async def _run_chat(
             elif event.kind == EVENT_CLEAR_STATUS:
                 _clear_is_ours = await _on_clear_status(turn, event)
                 if _clear_is_ours:
+                    from kiro_crew.dashboard import stop_report_hold
+
+                    # The sub-agent reports a Stop held go with the cleared conversation.
+                    stop_report_hold.drop(state, slot)
                     await _keep_cleared_turns(turn)
                 _replay_pending = turn._replay_pending
             elif event.kind == EVENT_AGENT_SWITCHED:
@@ -1420,6 +1462,10 @@ async def _run_chat(
             elif event.kind == EVENT_SUBAGENT_ACTIVITY:
                 await _on_subagent_activity(turn, event)
                 await _on_child_tool_finished(turn, event)
+                # Last: an MCP App the finished call names gets a row of its own.
+                # Its awaits (record load, view fetch, claim) are ones a Stop can
+                # cut, so it runs after the call's audit and hooks above.
+                await _render_subagent_app(turn, event)
             elif event.kind == EVENT_COMPLETE:
                 await _settle_echo_hold(turn)
                 _flow = await _on_complete(turn, event)
@@ -1486,12 +1532,9 @@ async def _run_chat(
         # "prompt already in progress" into friendly prose that no longer
         # contains the marker, so a string-only check silently loses the
         # reset-and-requeue path for every producer that formats before raising.
-        # The fallback still covers history-restored / unformatted messages.
-        _retry_eligible = (
-            isinstance(exc, AcpPromptBusy)
-            or "already in progress" in _msg
-            or acp_error_is_pipe_death(exc)
-        )
+        # The fallback still covers history-restored / unformatted messages, and
+        # is_prompt_busy skips it for a KAS gateway error, whose text is the gateway's.
+        _retry_eligible = is_prompt_busy(exc) or acp_error_is_pipe_death(exc)
 
         if _agent_started:
             # Every arm below retries, rebuilds or replays the prompt a turn

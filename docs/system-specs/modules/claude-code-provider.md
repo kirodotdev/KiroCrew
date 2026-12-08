@@ -169,10 +169,20 @@ whole. When every id is a `tool_use` in one of the session's subagent transcript
 `projects/<project>/<sid>/subagents/**/*.jsonl` under the config root named in *A
 disposable session's transcript*, the turn ends as `end_turn` on all three prompt
 APIs and the gateway logs the ids at INFO. An id found nowhere there, the parent's
-own unfinished call among them, keeps the error. The read runs off the event loop
-over the newest 64 transcripts and the last 1 MiB of each, so a call outside that
-window keeps the error too. The failed tool rows the adapter sends for those calls
-are shown as sent. Tests: `test_claude_background_incomplete_tool_calls.py`.
+own unfinished call among them, keeps the error. Any number of ids is read: a
+Workflow of a few long-running agents names hundreds. The read runs off the event
+loop over the 1,024 newest transcripts of the tree (the walk stops after the
+directory that takes it past 16,384 entries and follows no symlink: a linked
+session or `subagents` directory, or a linked transcript, is not read), each
+streamed from its first row, because a long
+agent's call can sit anywhere in its file. Only newline-ended rows are read, so a
+row still being written is not counted. The read stops as soon as every id is
+found, and after 256 MiB read across the session's transcripts
+(`_MAX_SCAN_BYTES`); a row over 16 MiB is passed over. A call outside those bounds
+keeps the error too, and an error naming the turn's own call, which is never found,
+reads up to that cap before it is raised.
+The failed tool rows the adapter sends for those calls are shown as sent. Tests:
+`test_claude_background_incomplete_tool_calls.py`.
 
 ### What Crew gates on this harness, and what a pre-approval skips
 
@@ -216,6 +226,100 @@ request its sub-agent sends takes the gate (see "Native subagents" below). `Work
 carries none for the same reason (not run live here), and `SendMessage` and
 `TaskStop` only message or stop work that is already running.
 
+Claude's file tools ask before they touch a host credential path. Every seed carries a
+`permissions.ask` rule for `Read` and for `Edit` on each
+`security.sandbox_credential_targets()` entry, as itself and as everything under it
+(`_claude_credential_ask_rules` in `acp/client_claude_session.py`), after the scheduler
+rules, so such a call reaches Crew's sensitive-path floor in every permission mode,
+`auto` included, and is refused there. In `default`, `plan` and `acceptEdits` a
+credential-path read inside the work dir, or one an allow rule approves, which Claude
+Code would otherwise run unasked, is refused by the same floor; under `dontAsk` Claude
+Code refuses it itself. Claude Code applies the `Edit` rules to `Write` as well, and a
+`NotebookEdit` needs its file read first, which asks (measured on claude-agent-acp
+0.107.0 with Claude Code 2.1.323). The rules are built once per launch, off the loop,
+as the seed step starts (`_prepare_claude_credential_asks`). A build that raises or
+outlasts its bound leaves the session without them, with a warning, and the session
+still starts; its seed then differs from a sibling's that has them, so the two cannot
+share one file. The exclusion path's inline settings carry them with the rest of the
+payload, and the session envelope adds them to a session whose seed Crew does not
+govern (declined, refused or not shared) that mounts file tools; on an adapter below
+`CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION`, which may ignore the envelope, such a session
+gets none, as with the scheduler rules. Both copies ride the command line: the SDK
+passes `settings` to the CLI as one argument, which Linux caps at 128 KiB and Windows
+caps, with the rest of the line, at 32,767 characters. Settings past
+`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` go without Crew's copy of these rules, with a
+warning, so the spawn does not fail with `E2BIG`. The budget counts the bytes the frame
+sends: a lone surrogate, such as a held project server name Kiro Crew cannot pass on,
+counts as the U+FFFD written in its place, so measuring it never stops a start before the
+bad-name refusal or the whole-file hold decides it. On Windows the rule set is larger
+than that budget, so there only a seed Crew governs carries them. Another open Crew
+session's seed that the exclusion leaves out, recorded in this data home, carries the
+same rules; those equal to the session's own count as Crew's copy, not the project's
+(`_project_settings_restrictions_for`), both for the budget and for the pre-prompt
+re-read. A session whose own build failed, or a seed another data home wrote, has its
+copy read as the project's: carried inline, so on Windows such a session can fail to
+start. A Side Chat's seed carries them, so its seed matches a sibling's, while its
+envelope and its inline settings carry its own deny rules for the same paths instead.
+Pinned by `test/test_claude_credential_ask_rules.py`.
+
+Claude's file-edit tools also ask before they write one of Crew's static write-protected
+home rows. Every seed carries, after the credential-path rules, a `permissions.ask` rule
+for `Edit` on each `security.write_protected_home_targets()` entry, as itself and as
+everything under it (`_claude_write_ask_rules` in `acp/client_claude_file_asks.py`): the
+`_WRITE_PROTECTED_HOME_PATHS` rows, anchored as `sandbox_credential_targets` anchors
+them, kiro-cli's rows under `KIRO_HOME` as well. After those come one rule per entry of
+`native_allow_stores.PROJECT_ALLOW_STORES` and `project_mcp_files.PROJECT_MCP_FILES`, by
+name under any folder from the root (`Edit(//**/<name>)`, a directory entry as
+`Edit(//**/<dir>/**)`), separators written as `/`. So in every permission mode a Claude
+`Edit` or `Write` of one reaches Crew's write floor and is refused there. In `auto`, a
+Claude `Edit` or `Write` of the user's Claude settings, another harness's configuration,
+a kiro-cli agent spec or MCP file, or Crew's own protected files, and any such call in a
+work dir under such a row, is refused, as on `default` and on every other harness. So is,
+in `auto`, a Claude `Edit` or `Write` of a project's own Claude settings, another
+harness's project configuration or a project MCP file, in any folder, and any such call
+in a work dir under such a folder; pinned by `TestProjectConfigAskRules` and
+`TestProjectConfigRulesMatchTheFloor`. Reading them still works: these rows get no
+`Read` rule. The rules are built separately
+from the credential-path rules (`_prepare_claude_write_asks`, with its own bound), so a
+build that raises or outlasts its bound leaves the session without them, with one
+warning, and keeps the credential-path rules, and the reverse. They ride where the
+credential-path rules ride, and a sibling Crew seed's copy counts as Crew's the same
+way. The command-line copy drops these first: past the budget the credential-path rules
+stay when they alone fit, with one warning, and otherwise neither does. A Side Chat's
+seed carries them and its inline settings do not; the envelope adds none to a zero-tool
+session, which mounts no file tool. Pinned
+by `test/test_claude_write_protected_ask_rules.py`.
+
+**The envelope names the flag as the delivery.** Every session envelope sends
+`settingsDelivery: "argv"` (`harness.claude.name_settings_delivery`), so the SDK passes
+`settings` in the CLI's `--settings` flag on every adapter release, the delivery the
+budget above is sized for. claude-agent-acp 0.114.0 otherwise sends them in the SDK's
+initialize request over stdin and starts the CLI with `--initialize-fields=settings`,
+which Claude Code refuses beside a `--settings` flag ("--initialize-fields=settings
+cannot be used with --settings."). A launcher that `CLAUDE_CODE_EXECUTABLE` names and
+that adds its own `--settings` then fails every session at startup. The adapter spreads
+the client's options over its own choice (its `cliDelivery` function, which both its v1
+and v2 agents read). 0.113.0 chooses that request only for the CLI it ships and the flag
+for one `CLAUDE_CODE_EXECUTABLE` names. The SDK that 0.107.x ships reads no such option
+and uses the flag, so the key changes nothing there.
+
+- Settings past `_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` go without the key: one argument
+  that long can fail the spawn, so the adapter's own choice stands, which on 0.114.0 is
+  stdin and has no such limit. Behind such a launcher that session is still refused.
+- A model probe or a parking load builds no session envelope. When its project MCP hold
+  sends `settings.disabledMcpjsonServers` (`project_mcp_holds._apply_session_hold`), the
+  hold names the delivery the same way. A probe that sends no settings sends no key, so
+  settings the adapter adds by itself (`CLAUDE_MODEL_CONFIG`, a provider route) travel
+  as the adapter chooses.
+- Only settings are named: MCP servers travel as each adapter release sends them (the
+  `--mcp-config` flag on 0.107.x, on 0.113.0 the initialize request for the CLI it ships
+  and the flag for one `CLAUDE_CODE_EXECUTABLE` names, the initialize request on 0.114.0).
+- Crew does not reconcile its `--settings` with one a launcher adds: Claude Code is
+  handed both, on every adapter release, and which it applies is the launcher's to
+  arrange.
+
+This does not move the tested range. Pinned by `test/test_claude_settings_delivery.py`.
+
 **What escapes is a call that was already pre-approved, because it never asks.** The
 SDK evaluates permissions in a fixed order and `allow` rules sit at step 5, ahead of
 the callback at step 6. Anthropic's documentation states the consequence in bold:
@@ -233,8 +337,8 @@ own `settings.local.json`, it loads the `user` source alone (see "A project-owne
 settings file" below). What Crew does write is a session-scoped
 `.claude/settings.local.json`, and only while it can prove the file still holds the
 bytes it wrote; that seed carries deny rules translated from the spec's
-`disabledTools` and the scheduler ask rules above, and never merges into a foreign
-project settings file.
+`disabledTools`, and the scheduler, credential-path and write-protected ask rules above,
+and never merges into a foreign project settings file.
 
 A session can OPEN it further, and only on purpose. `KIROCREW_CC_PERMISSION_MODE=auto`
 resolves through `agent_sdk.backends.resolve_cc_permission_mode` and is seeded as
@@ -465,7 +569,9 @@ nor a mode that approves on its own did. That row is an after-the-fact
 record, not a gate. Only the literal value
 `auto` resolves, a backend that seeds no settings file resolves to nothing, and with
 no opt-in no `defaultMode` is written at all. Such a session starts in the mode the
-user's own settings name (a resumed one in the mode its transcript was left in), and
+user's own settings name or, when none names one, in the adapter's own default, which
+on claude-agent-acp 0.113.0 is `auto` when the session's model offers it and `default`
+otherwise (a resumed one in the mode its transcript was left in), and
 by default keeps it unless it takes the exclusion path or is a Side Chat.
 `KIROCREW_CC_PIN_INHERITED_MODE` (`resolve_cc_pin_inherited_mode`, off by default)
 turns on the broader pin: `_pin_claude_starting_mode` then moves a session that
@@ -474,7 +580,7 @@ the first prompt, on an adapter at or above `CLAUDE_ACP_SETTING_SOURCES_MIN_VERS
 ("A project-owned settings file" below). Crew never seeds `bypassPermissions`:
 `resolve_cc_permission_mode` resolves only `auto` and warns on anything else. That mode
 can only arrive from settings Crew did not write or from a resumed transcript; the
-settings case is the disclosed inherited-settings gap below. The gate half of the `auto` trade (a host check before the call runs) is not implemented.
+settings case is the disclosed inherited-settings gap below. Apart from the file tools' credential-path and write-protected floors ("What Crew gates on this harness" above), the gate half of the `auto` trade (a host check before every call runs) is not implemented.
 
 This is documented, intended Claude Code behaviour, not a defect introduced by making
 the harness selectable — the harness was already implemented and reachable by any
@@ -756,6 +862,28 @@ harness's own config, a server Crew did not place, a mismatched name) keeps the 
 identity, so it stays title-only and `_foreign_mcp_identity` never refuses the user's
 own servers. Pinned by `test/test_claude_mcp_identity.py`.
 
+For a session directive's out-of-band record, the call's tool name comes from
+the trusted `_meta.kiro` pair first, then from Claude's
+`_meta.claudeCode.toolName` stamp. A Claude stamp must name a directive as
+`mcp__kirocrew-core__<tool>`. A built-in or another server in the stamp
+prevents the call from resolving by title. The legacy fused wire title is
+a fallback when there is no stamp. In claude-agent-acp 0.109.1 the wire
+title became `kirocrew-core: <tool>`, and the stamp still carries the fused
+name. This resolution selects a record by the call's input digest. Applying
+a marker from a tool result still requires the trusted core MCP pair.
+Dashboard and messaging can use a separate refinement delivered before the
+result to replace the selector or refresh it with the complete arguments.
+
+The row of such a call, and its task label on a channel, show the tool's
+declared title ("List sessions") on either wire title. The row carries no
+stamp, so the title derivation reads the title: `mcpIdentityFromTitle`
+(`website/src/utils/toolCallTitle.ts`) and its mirror `mcp_identity_from_title`
+(`tool_call_title.py`) read the fused form as an MCP name, and read
+`<server>: <tool>` only when `data/mcp_tool_titles.json` declares that tool on
+that server. A sentence can have that shape, so any other pair keeps its
+title: another server's tool reads `github: list_prs` as the adapter wrote it.
+Pinned by the `server: tool` cases of `test/fixtures/tool_call_titles.json`.
+
 ### Session-scoped Claude settings
 
 `_write_claude_local_settings` writes `<work_dir>/.claude/settings.local.json` before
@@ -870,7 +998,14 @@ move-aside plus atomic replacement; a concurrent user replacement is detected an
 left in place. Teardown runs ownership check, durable revocation, and deletion in
 one shielded worker-thread transaction. If revocation or deletion cannot complete,
 the old seed is restored or re-recorded so a later session can repair it rather
-than leaving an unowned permission mode on disk.
+than leaving an unowned permission mode on disk. When the session's seed write
+created the `.claude` folder itself, it records the folder's `(st_dev, st_ino)`, and
+the same thread then removes that folder if it is still the one it created and is
+empty, so a session run in a repository leaves no new entry at its root. A folder
+that was already there, one made in its place, one that still holds anything (the
+seed a sharer or a user edit kept included), or a link in its place stays. A sibling
+session whose seed create finds the folder removed in that window makes it again, as
+its own, and retries the create.
 
 That transaction runs from `shutdown`, and not every provider is torn down through
 `shutdown`. A provider the session layer abandons — a start that was cancelled or
@@ -973,7 +1108,8 @@ hand remains their own action on their own machine — the same disclosed bounda
 the owner path has always had.
 
 Two supporting invariants keep every interleaving honest. Every durable provenance
-mutation reports whether the sidecar agrees, and the client changes its mirrored
+mutation reports whether the sidecar agrees (a sidecar that is there but cannot be
+read fails the mutation, never merged as empty), and the client changes its mirrored
 session flag only after that result succeeds — with one deliberate asymmetry: when
 a user has replaced Crew's seed, authorship (the half `_permission_surface_governed`
 reads) drops the moment the bytes are observed foreign, whether or not the durable
@@ -1052,7 +1188,8 @@ whether it carried `settingSources` (`_claude_project_memory_loaded`, cleared be
 the next envelope and at `_reset_state`); `ClaudeAcpClient.loads_project_memory`
 answers True only for an envelope that carried none, and `AcpProvider` passes that to
 context assembly, which then leaves out an `AGENTS.md` the project's `CLAUDE.md`
-links to or directly imports
+links to or directly imports, from the steering load and from a member's essential
+snapshot alike
 ([memory-skills-hooks](memory-skills-hooks.md), the steering-resources paragraph).
 
 What the project tiers REFUSE is carried, not dropped. Leaving a tier out must drop its
@@ -1136,13 +1273,16 @@ its process before the reader takes another frame (`_claude_settled_report_needs
 above), so the session does not go on running classifier approvals that get no row.
 
 With `KIROCREW_CC_PIN_INHERITED_MODE` on (`resolve_cc_pin_inherited_mode`; off by
-default, because it moves sessions out of a mode the user chose), the pin also runs on
+default, because it moves sessions out of a mode the user chose or the adapter's own
+default), the pin also runs on
 every other claude session that carries Crew's MCP array, after `session/new` and after
 `session/load`; a session without that array is left as it started. Which session
 carries it is read from the array its start sent (`_mcp_mount_servers`), not projected
 again, so the pin reads no spec or settings file on the event loop. A session that
 requested no mode has a seed that names no `defaultMode`, so a new one starts in the
-mode the user's own settings name (a `~/.claude` `defaultMode: auto`, for example). A
+mode the user's own settings name (a `~/.claude` `defaultMode: auto`, for example) or,
+when none names one, in the adapter's own default (`auto` when the session's model
+offers it, on claude-agent-acp 0.113.0). A
 loaded one starts in the mode its transcript was left in, whatever was requested. The
 same read-back moves `auto`, `bypassPermissions` or an unreported mode to `default` and
 keeps every other mode, except that a reported mode that is the one Crew requested (the
@@ -1228,7 +1368,11 @@ is **not implemented here** — see the known gap below.
 Claude Code runs a subagent for its Agent (Task) tool inside the session's own
 process. `AcpClient` declares `clientCapabilities.subagents` on this backend
 (`client_native_children.CLAUDE_CLIENT_CAPABILITIES`), so claude-agent-acp
-(measured on 0.94.0 and 0.107.0) sends the child form:
+(measured on 0.94.0, 0.107.0 and 0.113.0) sends the child form. On 0.113.0 the turn
+that starts a child does not wait for it: Claude Code starts the child in the
+background, the prompt's answer comes first, and the child's frames and its end
+arrive after, read as an agent-started turn
+(`test/fixtures/acp_frames/claude/worker-native-tool-limits-live.jsonl`).
 
 - `subagent_update` on the parent session: the child's `sessionId`, a `title` (the
   agent type), a `description`, and a `state` (`running`, `requires_action`, or
@@ -1709,7 +1853,8 @@ opted-in saved prompts join either list.
 The composer also names its chat (`?slot=`), and the menu then adds what that chat's
 live claude session advertised: the transport keeps the session's last
 `available_commands_update` (`LLMProvider.advertised_commands`, recorded for
-`ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS` only), so the project and user
+`ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS`, and for KAS's slash gate alone under
+`ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS`, whose rows the menu leaves out), so the project and user
 `.claude/commands` files and skills appear with the adapter's own description, both
 strings scrubbed like every other one the harness reports back (`_scrub_observed`:
 credentials, inside URLs too). Each update replaces the list, and it is tied to
@@ -1736,14 +1881,18 @@ cannot reach it: an allow rule pre-approves only a tool that exists. It is start
 with `tools` empty, so none of Claude Code's built-ins (Bash, Write, WebFetch, ...)
 is mounted, `strictMcpConfig`, so the user's, the project's and installed plugins'
 MCP servers stay out, and bypass off. Its wire array must be empty as well
-(`refuse_claude_zero_tool_mounts`; a non-empty one is not sent). The adapter that
+(`refuse_claude_zero_tool_mounts`; a non-empty one is not sent). A Bot's own chat on
+such a spec is no exception: `_member_mount_withheld` withholds session control, the
+crew panel and the goal tools from it, so it starts as a plain chat with no tools,
+cannot set goals by chat, and reads `member_dispatch_mounted` False, so the context
+builder teaches no session tool. The adapter that
 answered the handshake must be at or above the session-options floor
 (`CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION`, an unreadable version counting as below
 it), or the session is stopped before its first prompt; it is not mode-pinned,
 because it has nothing a mode could approve. This is why claude is in
 `ACP_BACKENDS_HONOR_ZERO_TOOL_BAN` although its routing is not enforced, and why the
 knowledge pool runs on claude instead of falling back to kiro-cli. Measured on
-claude-agent-acp 0.107.0, the installers' pin: `test/fixtures/acp_frames/claude/zero-tools-refused-live.jsonl`
+claude-agent-acp 0.113.0, the installers' pin: `test/fixtures/acp_frames/claude/zero-tools-refused-live.jsonl`
 (a project allow rule for Bash, Write and WebFetch in force; no `tool_call`, no
 permission request, nothing on disk).
 
@@ -1782,7 +1931,7 @@ to its not-started state, so both callers take their kill-and-respawn fallback. 
 context crosses either reset.
 
 Membership rests on a live capture (`acp_frames/claude/new-conversation-live.jsonl`,
-claude-agent-acp 0.107.0): two `session/new` on one process, then `session/close` for
+claude-agent-acp 0.113.0): two `session/new` on one process, then `session/close` for
 the first answered `{}`, after which the first id answered `Resource not found` and the
 second still answered. Each session runs its own Claude Code process under the
 adapter, and the closed one's had exited. Every other backend on its own `AcpClient`
@@ -1801,11 +1950,14 @@ A `spawn_run` sub-agent (session key `subagent:<id>`) is started with
 `strictMcpConfig` too (`_claude_session_meta`). Its wire array already carries the
 servers its spec's `tools` allowlist grants; without the option the harness also
 added the user's, the project's and plugins' servers, including ones the spec leaves
-out. A Bot's own chat (its conductor agent, `kirocrew-mate-conductor`, with a session
-key) is started with `strictMcpConfig` as well: it runs only Crew's servers, which
-the wire array carries. So is a chat on a conductor whose spec Crew rebuilds to its
-own servers (`template_mcp_additions.INSTALLER_MERGED_TEMPLATES`: the conductor, the
-pipeline and security conductors and the ledger alias). Ordinary chats, the team
+out. A warm-pool child starts with no session key, so a kept sub-agent run on the
+Claude default backend never takes one (pool decision `bypass_subagent_mcp`). A Bot's
+own chat (its conductor agent, `kirocrew-mate-conductor`) is started with
+`strictMcpConfig` as well: it runs only Crew's servers, which the wire array carries.
+So is a chat on a conductor whose spec Crew rebuilds to its own servers
+(`template_mcp_additions.INSTALLER_MERGED_TEMPLATES`: the conductor, the pipeline and
+security conductors and the ledger alias). Both key on the agent alone, so a
+warm-pool child of such an agent is strict from its start. Ordinary chats, the team
 lead's, and member chats on another agent keep the adapter's default.
 
 ### An incognito or temporary chat
@@ -1853,7 +2005,9 @@ With no `CLAUDE_CONFIG_DIR` set by the core, the adapter and the SDK read the
 user's real `~/.claude`. Project-scope `settings.local.json` outranks it for
 `defaultMode`, but Crew's seed names one only when the session requested a mode, so
 with no request a `defaultMode` there that approves on its own (`auto`,
-`bypassPermissions`) is the mode the session starts in and, by default, keeps.
+`bypassPermissions`) is the mode the session starts in and, by default, keeps. With no
+`defaultMode` in any of them, the session starts in the adapter's own default, which on
+claude-agent-acp 0.113.0 is `auto` when the session's model offers it.
 `KIROCREW_CC_PIN_INHERITED_MODE` closes that mode half of the gap: with it on, a
 session that carries Crew's tools and requested no mode is moved to `default` before
 its first prompt, on an adapter at or above `CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION`
@@ -1918,7 +2072,7 @@ clears the adapter's flag layer, which hands effort back to the CLI's own per-mo
 resolution. That is what a cold start with no slot level runs, so `clear_effort`
 writes `default` (`EFFORT_CONFIG_OPTION_CLEAR_VALUES`) instead of asking the
 dashboard to reset the session. `test/fixtures/acp_frames/claude/effort-clear-live.jsonl`
-is the evidence: `high` and then `default` written on one 0.107.0 session, each read
+is the evidence: `high` and then `default` written on one 0.113.0 session, each read
 back. A session that did not advertise `default`, or refused the write, keeps the
 reset, with the slot's level put back first. So does a session with an inherited
 level (`agent.reasoning_effort`, a crew pin or a role effort, handed over by the
@@ -1977,6 +2131,43 @@ switch that reads on is never blocked.
 409s, the 502 of both switches and each description shape;
 `ModelEffortDropdown.fastMode.test.tsx`, `ChatPane.pickerMenus.test.tsx` and
 `ChatPage.composerDock.test.tsx` pin the disabled switch and its hint.
+
+### The Auto mode switch
+
+A claude session confirmed in `auto` (`_claude_confirmed_mode`: a requested `auto`
+Crew applied, or one the session started in from the user's own Claude settings or the
+adapter's own default; a
+session on the shared runtime keeps no confirmed mode and gets none) gets an Auto
+mode switch in the model picker, below the Fast mode switch, that reads on and only
+turns off. `AcpProvider.auto_mode_enabled` answers `True` for such a session,
+`False` once the user turned it off in this session
+(`ClaudeAcpClient.claude_auto_mode_turned_off`, the `_claude_auto_mode_turned_off`
+mark `leave_claude_auto_mode` sets after an answered move and every session start
+clears in `_track_claude_starting_mode`), and `None` otherwise (another harness, a
+session never in `auto`). So `selection-capabilities` carries `auto_mode: true` while
+it is on, `auto_mode: false` after the move, and nothing otherwise; the picker keeps
+the row in place after the move, off and disabled, its hint saying calls are now
+approved here and the switch cannot be turned back on in this chat, until the session
+restarts. `POST
+/api/chat/slots/{slot}/auto-mode` with `{"enabled": false}` is the ultracode route's
+writer (`slot_effort._write_session_switch`): it refuses with 409
+`auto_mode_not_offered` when the session is not in `auto` and `turn_in_flight` while a
+turn runs or another holder has the session's turn lease, which the move holds until
+`session/set_mode` is answered, so a message sent meanwhile waits for it, and answers
+`{"ok": true, "auto_mode": false}`; a repeat `{"enabled": false}` on a session already
+off sends nothing and answers the same. The move is
+`ClaudeAcpClient.leave_claude_auto_mode`, the model switch's move to `default`
+(`_set_claude_pinned_mode_or_stop`): a refused or unanswered move stops the session
+and the route answers 502 `auto_mode_refused`. It updates only the confirmed mode,
+never `_permission_mode` or the settings seed, so later unasked calls are recorded as
+`claude_unattributed`, not `claude_classifier`, and a restart or resume starts in the
+operator's mode again, which shows the switch on again. `{"enabled": true}` is refused
+with 400 `auto_mode_on_not_offered` before the session is read: the dashboard never moves
+a live session into `auto`, `acceptEdits`, `bypassPermissions`, `dontAsk` or `plan`
+([2026-11-12](../../decisions/2026-11-12-a-claude-code-chat-in-auto-mode-can-be-moved-to-default-between-replies.md)).
+`test_claude_auto_mode_switch.py` pins the read's three states, the move, the repeat,
+each refusal and the wait for the turn lease; `ModelEffortDropdown.autoMode.test.tsx`
+and `ChatPane.pickerMenus.test.tsx` pin the switch at both render sites.
 
 ## Model registry
 

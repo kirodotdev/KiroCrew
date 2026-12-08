@@ -95,6 +95,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
     "admission": (
         ("_start_subagent_dispatch_after_memory_ready", "async method", "(self) -> 'None'"),
         ("_register_child_liveness", "method", "(self) -> 'None'"),
+        ("_register_session_key_probe", "method", "(self) -> 'None'"),
         (
             "_start_adaptive_controller",
             "method",
@@ -252,7 +253,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "_deliver_cron_to_channel",
             "async method",
             "(self, origin_key: 'str', text: 'str', *, actor_key: 'str',"
-            " pin: 'tuple[str, str] | None' = None) -> 'bool'",
+            " pin: 'tuple[str, str] | None' = None, markdown: 'bool' = False) -> 'bool'",
         ),
         ("_cron_job_is_silent", "method", "(self, parent_key: 'str') -> 'bool'"),
         ("_cron_dm_user", "method", "(self, job: 'CronJob') -> 'str'"),
@@ -548,7 +549,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_deliver_channel_reply",
             "async method",
-            "(self, parent_key: 'str', text: 'str', *, resolved_link: 'tuple[ChannelLink, bool] | None' = None, caller: 'str' = 'subagent') -> 'bool'",
+            "(self, parent_key: 'str', text: 'str', *, resolved_link: 'tuple[ChannelLink, bool] | None' = None, caller: 'str' = 'subagent', markdown: 'bool' = False) -> 'bool'",
         ),
         ("_cron_outbound_thread", "method", "(self, parent_key: 'str') -> 'str | None'"),
         ("_persist_slot_title", "async method", "(self, slot: \"'_ChatSlot'\") -> 'None'"),
@@ -656,14 +657,16 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
     ),
     "cron_turn": (
         (
-            "_cron_run_sequence",
-            "async method",
-            "(self, job: 'CronJob', cap: '_CronCapture') -> 'str | None'",
-        ),
-        (
             "_cron_run_single",
             "async method",
             "(self, job: 'CronJob', cap: '_CronCapture', *, retry: 'Callable[[CronJob], Awaitable[str | None]]') -> 'str | None'",
+        ),
+    ),
+    "cron_turn_sequence": (
+        (
+            "_cron_run_sequence",
+            "async method",
+            "(self, job: 'CronJob', cap: '_CronCapture') -> 'str | None'",
         ),
     ),
     "cron_delivery": (
@@ -719,7 +722,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_cron_single_failure",
             "async method",
-            "(self, job: 'CronJob', exc: 'Exception', session_key: 'str', _gate_counted: 'bool', _job_owns_failure: 'bool', _hand_over_streak: 'bool', *, _auth_expiry: 'bool' = False) -> 'None'",
+            "(self, job: 'CronJob', exc: 'Exception', session_key: 'str', _gate_counted: 'bool', _job_owns_failure: 'bool', _hand_over_streak: 'bool', *, _auth_expiry: 'bool' = False, _rerun_exc: 'Exception | None' = None) -> 'None'",
         ),
     ),
     "orchestrator_init": (
@@ -1324,7 +1327,9 @@ def test_a_fresh_facade_import_loads_every_owner(tmp_path: Path) -> None:
 #: it, so each set is exact; a set changes in the commit that points the token's
 #: guards at its new home (``slack-gateway.md``, Composition).
 _GUARDED_TOKEN_HOMES: dict[str, frozenset[str]] = {
-    "persist_token_record": frozenset({"cron_turn", "gateway", "heartbeat_turns"}),
+    "persist_token_record": frozenset(
+        {"cron_turn", "cron_turn_sequence", "gateway", "heartbeat_turns"}
+    ),
     ".read_messages": frozenset({"nudge_wiring"}),
     "begin_turn": frozenset({"nudge_channel_fire"}),
     "os._exit": frozenset({"exit_path"}),
@@ -1342,7 +1347,14 @@ _GUARDED_TOKEN_HOMES: dict[str, frozenset[str]] = {
     "clear_marker": frozenset({"exit_path"}),
     "init_socket_mode": frozenset({"service_boot"}),
     "build_message": frozenset(
-        {"cron_fire", "cron_turn", "heartbeat_turns", "nudge_channel_fire", "subagent_injection"}
+        {
+            "cron_fire",
+            "cron_turn",
+            "cron_turn_sequence",
+            "heartbeat_turns",
+            "nudge_channel_fire",
+            "subagent_injection",
+        }
     ),
     "VectorMemoryStore": frozenset({"gateway", "service_boot"}),
     "configure_default_ladder": frozenset({"subagent_wiring"}),

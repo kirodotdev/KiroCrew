@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from kind_label_helpers import label_answer
 
 
 def _draining(mock_log):
@@ -594,6 +595,98 @@ def test_the_store_is_closed_when_a_key_fails(fake_vector_store):
     fake_vector_store.return_value.close.assert_called_once_with()
 
 
+def _peer_run(consolidate_now, live, counts):
+    """Run ``kirocrew consolidate test_session`` with a peer's lease read as *live*.
+
+    *live* gives one liveness answer per lease read and *counts* one tail count
+    per read; returns the exit code.
+    """
+    from kiro_crew.cli import _consolidate_cmd
+
+    exit_code = 0
+    with (
+        patch("kiro_crew.cli.sel"),
+        patch("kiro_crew.cli.SkillsLoader"),
+        patch("kiro_crew.cli.SessionManager"),
+        patch("kiro_crew.cli.MemoryStore"),
+        patch("kiro_crew.cli.KiroCrewConfig"),
+        patch("kiro_crew.cli.build_provider_factory"),
+        patch("kiro_crew.cli._PEER_LEASE_POLL_SECS", 0),
+        patch("kiro_crew.cli._lease_holder_is_live", side_effect=live),
+        patch("kiro_crew.cli.ConversationLog") as log,
+        patch("kiro_crew.cli.HistoryConsolidator") as consolidator,
+    ):
+        log.return_value.unconsolidated_count.side_effect = counts
+        log.return_value.get_metadata.return_value = {"consolidation_lease_pid": 4242}
+        consolidator.return_value.consolidate_now = consolidate_now
+        try:
+            _consolidate_cmd(argparse.Namespace(session_key="test_session", consolidate_all=False))
+        except SystemExit as exc:
+            exit_code = exc.code
+    return exit_code
+
+
+@pytest.mark.usefixtures("fake_vector_store")
+def test_a_session_a_peer_consolidated_exits_0(capsys):
+    """A pass refused while another process held the lease, which then drained
+    the session, is nothing left to do, not a failure."""
+    consolidate_now = AsyncMock(return_value=False)
+    code = _peer_run(consolidate_now, live=[True, True, False], counts=[3, 0])
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "another Kiro Crew process is consolidating this session" in captured.out
+    assert "test_session: consolidated by another Kiro Crew process" in captured.out
+    assert captured.err == ""
+    consolidate_now.assert_awaited_once()
+
+
+@pytest.mark.usefixtures("fake_vector_store")
+def test_a_peer_that_finished_before_the_lease_read_still_exits_0(capsys):
+    consolidate_now = AsyncMock(return_value=False)
+    code = _peer_run(consolidate_now, live=[False], counts=[3, 0])
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "waiting" not in captured.out
+    assert "test_session: consolidated by another Kiro Crew process" in captured.out
+    assert captured.err == ""
+
+
+@pytest.mark.usefixtures("fake_vector_store")
+def test_a_remainder_a_peer_left_gets_one_more_pass(capsys):
+    consolidate_now = AsyncMock(side_effect=[False, True])
+    code = _peer_run(consolidate_now, live=[True, False], counts=[5, 2, 0])
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "test_session: done ✓" in captured.out
+    assert consolidate_now.await_count == 2
+
+
+@pytest.mark.usefixtures("fake_vector_store")
+def test_a_retry_that_loses_to_a_peer_which_drains_the_rest_exits_0(capsys):
+    consolidate_now = AsyncMock(side_effect=[False, False])
+    code = _peer_run(consolidate_now, live=[True, False, True, False], counts=[5, 2, 0])
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "test_session: consolidated by another Kiro Crew process" in captured.out
+    assert captured.err == ""
+    assert consolidate_now.await_count == 2
+
+
+@pytest.mark.usefixtures("fake_vector_store")
+def test_a_refusal_with_no_peer_and_a_tail_still_exits_1(capsys):
+    consolidate_now = AsyncMock(return_value=False)
+    code = _peer_run(consolidate_now, live=[False], counts=[3, 3])
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "test_session: no completed pass recorded" in captured.err
+    consolidate_now.assert_awaited_once()
+
+
 def _consolidate_with_reply(key: str, reply: dict) -> None:
     """Run ``kirocrew consolidate <key>`` over a two-row transcript; the model answers *reply*."""
     from kiro_crew import history as history_mod
@@ -605,11 +698,15 @@ def _consolidate_with_reply(key: str, reply: dict) -> None:
     with history_mod.allow_on_loop_persist():
         log.append(key, "user", "Always run the linter before you commit.")
         log.append(key, "assistant", "Understood.")
+
+    async def answer(prompt: str, **_: object) -> dict:
+        return label_answer(prompt) or reply
+
     with (
         patch("kiro_crew.cli.sel"),
         patch("kiro_crew.cli.SessionManager"),
         patch("kiro_crew.cli.build_provider_factory"),
-        patch.object(HistoryConsolidator, "_call_llm", AsyncMock(return_value=reply)),
+        patch.object(HistoryConsolidator, "_call_llm", AsyncMock(side_effect=answer)),
     ):
         _consolidate_cmd(argparse.Namespace(session_key=key, consolidate_all=False))
 

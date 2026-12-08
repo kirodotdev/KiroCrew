@@ -80,12 +80,9 @@ class TestAMaskedCredentialLeafRefusesASecondHardLink:
             "readable under it inside the sandbox"
         )
 
-    #: A file inside each built-in's declared mask directory: the Ops provider-token store and
-    #: the Notes PAT. Neither is on the core list; the directory declaration covers them.
-    _DECLARED_DIR_FILES = (
-        "apps/ops-mission-control/data/secrets/secrets.json",
-        "apps/md-notebook/data/state/pat",
-    )
+    #: A file inside a built-in's declared mask directory: the Notes PAT. It is not on the
+    #: core list; the directory declaration covers it.
+    _DECLARED_DIR_FILES = ("apps/md-notebook/data/state/pat",)
 
     @pytest.mark.parametrize("leaf", _DECLARED_DIR_FILES)
     def test_a_file_in_a_declared_directory_with_a_second_name_is_MASKED(self, crew_home, leaf):
@@ -134,15 +131,15 @@ class TestAMaskedCredentialLeafRefusesASecondHardLink:
 
     def test_only_regular_files_in_a_declared_directory_are_judged(self, crew_home):
         """A subdirectory or a link in a declared directory joins no list here."""
-        store = crew_home / "apps/ops-mission-control/data/secrets"
+        store = crew_home / "apps/md-notebook/data/state"
         store.mkdir(parents=True)
-        (store / "secrets.json").write_bytes(b"{}")
+        (store / "pat").write_bytes(b"{}")
         (store / "nested").mkdir()
-        (store / "pointer").symlink_to(store / "secrets.json")
+        (store / "pointer").symlink_to(store / "pat")
 
         files = sandbox_aliases._declared_dir_files()
 
-        assert "apps/ops-mission-control/data/secrets/secrets.json" in files
+        assert "apps/md-notebook/data/state/pat" in files
         assert not {f for f in files if f.endswith(("/nested", "/pointer"))}
 
     @pytest.mark.parametrize("leaf", sorted(sandbox._CREW_HARDLINK_REFUSED_LEAVES))

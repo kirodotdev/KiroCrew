@@ -15,15 +15,45 @@ import { lookPreviewSlotDetail, lookPreviewSlots } from '../../utils/lookPreview
 import { resolveDefaultMemoryMode } from '../queryClient'
 import { TAB_ID } from '../tabId'
 import { takeSessionFolderNotice } from '../../lib/sessionFolderNotice'
+import { takeDefaultModeRefused } from '../../lib/defaultModeNotice'
 import { clearCrewSteerNotice, noteCrewSteerReceipt } from '../../lib/crewSteerNotice'
 import { activeLocale } from '../../i18n/format'
 import { ApiError } from '../apiError'
 import { isEmbedCursor, mergeEmbedRead } from '../../app-sdk/embedIncrementalRead'
+import { nextPromptAboveRead, notePromptAbove } from '../promptAbove'
 import type { ClientTransport } from './transport'
+
+/** `GET /api/chat/slots/{slot}/pinned-memory`: one memory the chat pins now. */
+export interface ChatPinnedMemoryEntry {
+  kind: string
+  id: string
+  /** Epoch seconds. */
+  pinned_at: number
+  /** The memory as it reads now: redacted, a fact by its value. */
+  text: string
+}
+
+export interface ChatPinnedMemory {
+  enabled: boolean
+  pins: ChatPinnedMemoryEntry[]
+}
 
 /** `GET /api/chat/slots/{slot}/history/search`: `files` keeps messages with an
  *  attached file, `images` those showing an image, `links` those with a web link. */
 export type ChatHistoryKind = '' | 'files' | 'images' | 'links' | 'videos' | 'pdfs' | 'html' | 'widgets' | 'pinned'
+
+/** `GET /api/chat/title-prompt`: the built-in instructions that
+ *  `dashboard.title_instructions` replaces, that setting's length cap, and the
+ *  first-title and refresh prompts, each split around its instructions slot. */
+export interface TitlePrompt {
+  default_instructions: string
+  max_chars: number
+  prompts: { before: string; after: string }[]
+}
+
+/** The one key of the `/api/chat/title-prompt` read. Its answer is worded in the
+ *  configured `dashboard.language`. */
+export const TITLE_PROMPT_QUERY_KEY = ['title-prompt'] as const
 
 export interface ChatHistorySearchParams {
   q?: string
@@ -106,6 +136,11 @@ export interface SendRaceFields {
   sendNow?: boolean
   idempotencyKey?: string
 }
+
+/** The one `launch_origin` a send can carry: its text was written by software, not
+ *  typed by the person, so the gateway sends it as context and a picture it names
+ *  stays a path. A send the person typed carries none. */
+export type LaunchOrigin = 'software'
 
 /**
  * Resolve the theme-consent token to transmit for an installed pack's chat.
@@ -196,11 +231,18 @@ async function readNewestPage(slot: string, limit: number, read: SlotDetailRead)
 }
 
 export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetch: fetch, sessionKeyHeader: _sk, sendResponseAuthRecovery }: ClientTransport) {
-  const plainSlotDetail = (slot: string, limit?: number, before?: number, signal?: AbortSignal): Promise<ChatSlotDetailResponse> => {
+  // A bounded page also asks for the newest prompt above it (`prompt_above=1`)
+  // and records the answer for the pinned-prompt banner (api/promptAbove). The
+  // whole-history read has nothing above it, so it does not ask.
+  const plainSlotDetail = async (slot: string, limit?: number, before?: number, signal?: AbortSignal): Promise<ChatSlotDetailResponse> => {
     const p = new URLSearchParams()
     if (limit) p.set('limit', String(limit))
     if (before !== undefined) p.set('before', String(before))
-    return fetch(chatSlotDetailPath(slot) + '?' + p, { signal }).then(j)
+    if (limit) p.set('prompt_above', '1')
+    const seq = nextPromptAboveRead()
+    const page: ChatSlotDetailResponse = await fetch(chatSlotDetailPath(slot) + '?' + p, { signal }).then(j)
+    notePromptAbove(slot, page, seq)
+    return page
   }
   const summaries = {
     /** Intent summary for the chat summary panel.
@@ -213,6 +255,10 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
       fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/summary').then(j) as Promise<SessionSummary>,
     dashboardCard: (slot: string) =>
       fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/dashboard-card').then(j) as Promise<DynamicDashboardCard>,
+    /** The memories this chat pins now, whole, newest first (the side panel's
+     *  Pinned memory item). `enabled: false` while the preview is off. */
+    chatPinnedMemory: (slot: string) =>
+      fetch('/api/chat/slots/' + encodeURIComponent(slot) + '/pinned-memory').then(j) as Promise<ChatPinnedMemory>,
     /** Summarize this session NOW, on the person's explicit request.
      *
      *  Same path as the GET, different verb: reading a summary must stay free of
@@ -283,11 +329,15 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
       fetch('/api/chat/slots/' + encodeURIComponent(root) + '/crew-workers/' + encodeURIComponent(worker) + '/recap').then(j),
     /** Pause all: stop the root's turn and every running crew member's, hold the
      *  crew until Resume all (`POST .../crew-workers/pause`). */
-    crewPause: (root: string): Promise<{ ok: boolean; paused: boolean; stopped: string[] }> =>
+    crewPause: (root: string): Promise<{ ok: boolean; paused: boolean; stopped: string[]; not_stopped: string[] }> =>
       post('/api/chat/slots/' + encodeURIComponent(root) + '/crew-workers/pause').then(j),
     /** Resume all: continue exactly what the pause stopped (`POST .../crew-workers/resume`). */
     crewResume: (root: string): Promise<{ ok: boolean; paused: boolean; resumed: Record<string, string>; failed?: string[] }> =>
       post('/api/chat/slots/' + encodeURIComponent(root) + '/crew-workers/resume').then(j),
+    /** Write a note chip's label into *slot* as the person's note, starting no turn
+     *  (`POST .../note` with `optionAction: "note"`, which marks the row as a chip pick). */
+    postOptionNote: (slot: string, label: string): Promise<{ ok: boolean; appended: boolean; visibleDeferred: boolean }> =>
+      post('/api/chat/slots/' + encodeURIComponent(slot) + '/note', { content: label, source: 'follow-up chip', optionAction: 'note' }).then(j),
     /** One Crew Mode root's timeline: a lane per session, bars from recorded
      *  transcript rows only (`GET /api/chat/slots/{root}/crew-timeline`). */
     crewTimeline: (root: string): Promise<CrewTimeline> =>
@@ -368,12 +418,18 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
       // Only the newest bounded page is incremental: an older page (`before`) or
       // the whole-history read has no cursor to echo.
       if (before !== undefined || !limit) return plainSlotDetail(slot, limit, before, signal)
-      return readNewestPage(slot, limit, async (query, etag) => {
+      const seq = nextPromptAboveRead()
+      const page = await readNewestPage(slot, limit, async (query, etag) => {
         // `page_bytes=1`: a cursor page is cut by the server's byte budget like a
         // plain one. Safe here because this store pages older with
         // `before=next_before`; the app-sdk embed does not, so it never sends it.
         const q = new URLSearchParams(query)
-        if (q.has('cursor') || q.has('digest')) q.set('page_bytes', '1')
+        // The page reads also ask for the prompt above them; a narrower probe
+        // (a hover preview, a one-row check) is not a page the banner reads.
+        if (q.has('cursor') || q.has('digest')) {
+          q.set('page_bytes', '1')
+          q.set('prompt_above', '1')
+        }
         const r = await fetch(chatSlotDetailPath(slot) + '?' + q, {
           signal, ...(etag ? { headers: { 'If-None-Match': etag } } : {}),
         })
@@ -381,13 +437,15 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
         const page: ChatSlotDetailResponse = await j(r)
         return { page, etag: r.headers?.get('etag') ?? null }
       })
+      notePromptAbove(slot, page, seq)
+      return page
     },
     /** A slot-detail page read past the held newest page, so a one-off scan cannot
      *  change how the transcript's own refreshes read. */
     chatSlotPage: (slot: string, limit: number, before?: number): Promise<ChatSlotDetailResponse> => plainSlotDetail(slot, limit, before),
     /** Create a chat slot on this machine. A session on a connected crew is
      *  created on that crew and opened through its window, never here. */
-    createChatSlot: async (name?: string, agent?: string, model?: string, mode?: string, memory_mode?: string, title?: string, artifact?: string, folder_id?: string, agent_kind?: 'member' | 'template', no_session_folder?: boolean, app_agent_owner?: string, default_folder?: boolean, project_from_slot?: string, start_mode_default?: boolean, project?: string) => {
+    createChatSlot: async (name?: string, agent?: string, model?: string, mode?: string, memory_mode?: string, title?: string, artifact?: string, folder_id?: string, agent_kind?: 'member' | 'template', no_session_folder?: boolean, app_agent_owner?: string, default_folder?: boolean, project_from_slot?: string, start_mode_default?: boolean, project?: string, previous_slot?: string, session_create_item?: { app: string; id: string }) => {
       const resolvedMemoryMode = memory_mode ?? await resolveDefaultMemoryMode(
         () => fetch('/api/dashboard/config').then(j),
       )
@@ -422,7 +480,13 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
         // The new chat's project, judged and applied by the server before the chat
         // is first published; a refused directory makes no chat at all.
         ...(project ? { project } : {}),
-      }).then(j).then(takeSessionFolderNotice) as Promise<ChatSlot>
+        // The chat the person had open: with `dashboard.new_chat_previous_project` on,
+        // the server opens this one in that chat's working directory.
+        ...(previous_slot ? { previous_slot } : {}),
+        // The Sessions New row the person picked: the server may record it so the
+        // app hears the session's first automatic title (`on_session_title_ready`).
+        ...(session_create_item ? { session_create_item } : {}),
+      }).then(j).then(takeDefaultModeRefused).then(takeSessionFolderNotice) as Promise<ChatSlot>
     },
     /** Create, or reopen, the person's chat a built-in app's page launches inside
      *  its manifest's `permissions.chatLaunch` (the gateway refuses anything else).
@@ -495,6 +559,8 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     yoloAck: () => fetch('/api/chat/yolo-ack').then(j) as Promise<{ acknowledged: boolean }>,
     /** Record (or, with `false`, clear) the owner's YOLO confirmation acknowledgement; a browser's own `mc-yolo-ack` is untouched. */
     setYoloAck: (acknowledged: boolean) => put('/api/chat/yolo-ack', { acknowledged }).then(j) as Promise<{ acknowledged: boolean }>,
+    /** Owner only. */
+    titlePrompt: () => fetch('/api/chat/title-prompt').then(j) as Promise<TitlePrompt>,
     generateTitle: (slot: string) => post('/api/chat/slots/' + encodeURIComponent(slot) + '/generate-title').then(j),
     resolveNavLinks: (links: { url: string; context: string }[]) => post('/api/chat/nav/resolve-links', { links }).then(j) as Promise<{ summaries: string[] }>,
     renameSlot: (slot: string, title: string) => patch('/api/chat/slots/' + encodeURIComponent(slot) + '/title', { title }).then(j),
@@ -548,9 +614,10 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
   }
 
   const send = {
-    sendChat: (message: string, slot?: string, colorTheme?: string, signal?: AbortSignal, meta?: Record<string, unknown>, steer?: boolean | 'auto', responsive?: boolean, race?: SendRaceFields, origin?: 'dashboard_card') => {
+    sendChat: (message: string, slot?: string, colorTheme?: string, signal?: AbortSignal, meta?: Record<string, unknown>, steer?: boolean | 'auto', responsive?: boolean, race?: SendRaceFields, origin?: 'dashboard_card', launchOrigin?: LaunchOrigin) => {
       // `origin: 'dashboard_card'` is sent only by a Dashboard-tab button's one-click reply
       // (`pages/members/sendCardReply`); the gateway re-checks it and refuses what a card may not do.
+      // `launch_origin` (see `LaunchOrigin`) can only make the text context, never the person's.
       // theme_consent_sha is the WIRE TOKEN (two-tier consent). The client just
       // TRANSMITS the raw stored grant (see themeConsentSha) — the server verifies
       // content-binding, injecting the persona only when this token equals sha256
@@ -594,7 +661,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
       // gateway never steers it), and the per-send Idempotency-Key a retry
       // reuses so the host answers it once.
       const raceHeaders: Record<string, string> = race?.idempotencyKey ? { 'Idempotency-Key': race.idempotencyKey } : {}
-      return fetch('/api/chat?ws=1', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Guide-Tab': TAB_ID, 'X-UI-Lang': activeLocale(), ..._sk, ...raceHeaders }, body: JSON.stringify({ message, slot, ...(colorTheme ? { color_theme: colorTheme } : {}), ...(themeConsent ? { theme_consent_sha: themeConsent } : {}), ...(meta ? { meta } : {}), ...(steer && !race?.sendNow ? { steer: steer === 'auto' ? 'auto' : true } : {}), ...(responsive ? { responsive: true } : {}), ...(race?.baseRevision !== undefined ? { base_revision: race.baseRevision } : {}), ...(race?.sendNow ? { send_now: true } : {}), ...(origin ? { origin } : {}) }), signal }).then(sendResponseAuthRecovery)
+      return fetch('/api/chat?ws=1', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Guide-Tab': TAB_ID, 'X-UI-Lang': activeLocale(), ..._sk, ...raceHeaders }, body: JSON.stringify({ message, slot, ...(colorTheme ? { color_theme: colorTheme } : {}), ...(themeConsent ? { theme_consent_sha: themeConsent } : {}), ...(meta ? { meta } : {}), ...(steer && !race?.sendNow ? { steer: steer === 'auto' ? 'auto' : true } : {}), ...(responsive ? { responsive: true } : {}), ...(race?.baseRevision !== undefined ? { base_revision: race.baseRevision } : {}), ...(race?.sendNow ? { send_now: true } : {}), ...(origin ? { origin } : {}), ...(launchOrigin ? { launch_origin: launchOrigin } : {}) }), signal }).then(sendResponseAuthRecovery)
     },
   }
 

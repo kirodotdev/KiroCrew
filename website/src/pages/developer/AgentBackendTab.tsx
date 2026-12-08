@@ -22,7 +22,7 @@ import { KiroAccountStatusLine } from './KiroAccountStatusLine'
 import { CrewmateHarnessLine } from './CrewmateHarnessLine'
 import { KasBundleCard, KasEngineDeepLink } from './KasBundleCard'
 import { OrchestratorMemoryDeepLink, OrchestratorMemoryToggle } from './OrchestratorMemoryToggle'
-import { StrandsSetupCard } from './StrandsSetupCard'
+import { StrandsSetupCard, StrandsSetupDeepLink } from './StrandsSetupCard'
 import { DeepSeekKeyCard } from './DeepSeekKeyCard'
 import { MCP_SERVERS_HREF } from '../connections/connectionsLinks'
 import { KIRO_SIGN_IN_BACKEND } from './kiroSignInLink'
@@ -1341,6 +1341,7 @@ export function AgentBackendTab() {
           and captures, where there is no URL to read. */}
       {inRouter && <OrchestratorMemoryDeepLink onOpen={() => highlightRow(KAS)} />}
       {inRouter && <KasEngineDeepLink onOpen={() => highlightRow(KAS)} />}
+      {inRouter && <StrandsSetupDeepLink onOpen={() => highlightRow(STRANDS)} />}
       {/* A stored Kiro CLI pick that sessions run on KAS: kiro-cli now serves its
           v3 (KAS) engine, and the server resolves the pick there
           (`agent_sdk.backends.KIRO_SELECTION_BACKEND`). The list below already

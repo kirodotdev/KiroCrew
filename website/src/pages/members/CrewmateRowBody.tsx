@@ -29,11 +29,12 @@
  *    or a question, leading the `ok` unread dot, each a named image plus an
  *    `aria-hidden` word, so colour alone never carries a state.
  */
-import { Goal, Square, TriangleAlert } from 'lucide-react'
+import { Goal, Pause, Square, TriangleAlert } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { MemberRosterRow } from '../../api/client'
 import { crewDisplayName } from '../../components/AgentSelector'
 import CrewMonitoredAvatar from '../../components/crew/CrewMonitoredAvatar'
+import { useCrewStatusDot } from '../../hooks/useCrewStatusDot'
 import { ROW_STATUS_CLS, ROW_TITLE_CLS } from '../../components/listShell'
 import { cn } from '../../lib/utils'
 import { TeamParticipantChips } from '../chat/shared-crew/ParticipantChips'
@@ -68,6 +69,9 @@ export default function CrewmateRowBody({
   const needsYouLabel = t('pages.membersPage.filter_status_needs_you')
   const goalLabel = t('pages.membersPage.row_goal')
   const watchLabel = t('pages.membersPage.loop_on')
+  // The still status dot (Settings > Display) sits on this same corner and
+  // already says "working" in green, so the presence dot steps aside for it.
+  const [statusDot] = useCrewStatusDot()
   return (
     <>
       {/* `flex`, not the blockified default: a block holding the inline-flex
@@ -90,11 +94,12 @@ export default function CrewmateRowBody({
           running={signals.running}
           automation={automation}
           watch={signals.patrolling}
+          surface={surface}
           indicatorTestId={`${testIdPrefix}-loop-indicator`}
           size={size}
           working="subtle"
         />
-        {signals.running && (
+        {signals.running && !statusDot && (
           <span
             className={cn(
               'absolute -right-0.5 -bottom-0.5 w-2.5 h-2.5 rounded-full border-2 bg-ok',
@@ -152,6 +157,19 @@ export default function CrewmateRowBody({
             >
               <TriangleAlert size={10} className="lucide-inline" aria-hidden="true" />
               {t('pages.membersPage.agent_missing')}
+            </span>
+          )}
+          {/* Paused from its Profile card: where the Stopped chip sits, a word
+              beside the glyph so colour alone never says it. */}
+          {m.paused && (
+            <span
+              className="inline-flex items-center gap-0.5 shrink-0 font-medium crew-tone-paused"
+              title={t('pages.membersPage.bot_paused_row_label')}
+              data-testid={`${testIdPrefix}-paused-indicator`}
+            >
+              <Pause size={9} fill="currentColor" className="lucide-inline" aria-hidden="true" />
+              <span aria-hidden="true">{t('pages.membersPage.bot_paused')}</span>
+              <span className="sr-only">{t('pages.membersPage.bot_paused_row_label')}</span>
             </span>
           )}
           {m.last_message_stopped && (

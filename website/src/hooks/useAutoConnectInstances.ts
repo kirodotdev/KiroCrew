@@ -45,6 +45,7 @@ import { useCallback, useEffect, useRef } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type InstanceView } from '../api/client'
 import { hasDashboardPane } from '../utils/remoteCrew'
+import { isInstancesDisabledError } from '../utils/instancesDisabled'
 import { useAppDispatch, useAppSelector } from '../store'
 import { type WarmConn } from '../store/instancesSlice'
 import { isEmbeddedPane } from '../lib/embedded'
@@ -192,10 +193,15 @@ export function useAutoConnectInstances() {
   // out on the STALE cache would skip exactly the dead tunnel we want back.
   // Invalidate first: the refetch resolves, Trigger 1's dataUpdatedAt effect
   // then fans out on fresh status. (No refetch in flight? invalidate is a cheap
-  // no-op beyond one request.)
+  // no-op beyond one request.) Not while the feature is off: there is nothing
+  // to connect, the answer holds until the setting or the gateway changes, and
+  // each ask writes a denied row to the security event log.
   useEffect(() => {
     if (embedded) return
-    const refresh = () => { void queryClient.invalidateQueries({ queryKey: ['instances'] }) }
+    const refresh = () => {
+      if (isInstancesDisabledError(queryClient.getQueryState(['instances'])?.error)) return
+      void queryClient.invalidateQueries({ queryKey: ['instances'] })
+    }
     const onFocus = () => refresh()
     const onVisible = () => { if (document.visibilityState === 'visible') refresh() }
     window.addEventListener('focus', onFocus)

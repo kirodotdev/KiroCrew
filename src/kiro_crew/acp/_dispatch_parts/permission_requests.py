@@ -507,7 +507,7 @@ def identified_mcp_call(event: AcpEvent) -> tuple[str, str] | None:
 
     The second is the ``_meta`` identity the frame carried, cached and inherited the same
     way (``mcp_identity_trusted``). It exists because rawInput is NOT a universal
-    channel: goose sends ``rawInput`` as ``{"": "{}"}`` and states the identity in
+    channel: goose's ``rawInput`` is the tool's own arguments and it states the identity in
     ``_meta.goose.toolCall`` instead, so a reader that only knew rawInput found no
     identity on a harness that had published one. Same trust class either way -- both are
     harness-resolved and unreachable by the model -- which is why the fallback is a
@@ -804,7 +804,9 @@ def _args_name_another_call(own: object, cached: object) -> bool:
     key the other side lacks is no evidence of another call. Nor is a ``command``
     that is the cached one as a single shell-quoted word: codex-acp strips the
     ``bash -lc`` off the approval's command but leaves a script that needed mixed
-    quoting quoted, and that word is the very script ``bash -lc`` runs.
+    quoting quoted, and that word is the very script ``bash -lc`` runs. On Windows
+    it leaves the PowerShell that runs the script on the approval's command
+    (:func:`_is_cached_command`).
     shortcut: a reused id whose arguments share no key with the cached ones is not
     caught here, nor is a non-string value (a seeded path list); closing those needs
     a gateway-minted call id.
@@ -817,8 +819,34 @@ def _args_name_another_call(own: object, cached: object) -> bool:
         isinstance(v, str)
         and isinstance(cached.get(k), str)
         and cached[k] != v
-        and not (k == "command" and _shell_words(v) == [cached[k]])
+        and not (k == "command" and _is_cached_command(v, cached[k]))
         for k, v in own.items()
+    )
+
+
+#: The flags codex puts between the PowerShell it starts and ``-Command``.
+_POWERSHELL_WRAPPER_FLAGS = frozenset({"-nologo", "-noprofile"})
+
+
+def _is_cached_command(own: str, cached: str) -> bool:
+    """Whether an approval's ``command`` is the *cached* script in the shell that runs it.
+
+    Two spellings, both the harness's own: the script as one shell-quoted word, and
+    on Windows the PowerShell codex starts for it, ``"<...>\\powershell.exe"
+    -Command "<script>"`` (measured on codex-acp 2.12.1, which strips ``bash -lc``
+    but not this). The last word must be the cached script itself, so a reused id
+    that names another script is still refused.
+    """
+    words = _shell_words(own)
+    if not words or words[-1] != cached:
+        return False
+    if len(words) == 1:
+        return True
+    shell = words[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return (
+        shell.removesuffix(".exe") in ("powershell", "pwsh")
+        and words[-2].lower() == "-command"
+        and all(flag.lower() in _POWERSHELL_WRAPPER_FLAGS for flag in words[1:-2])
     )
 
 
@@ -1470,7 +1498,7 @@ def build_permission_event(
         _harness_builtin_tool = CLAUDE_READ_ONLY_BUILTINS.get(
             harness_tool_name_cache.get(_ck, ""), ""
         )
-        # claude states ``search`` for Grep and Glob (captured live, 0.107.0),
+        # claude states ``search`` for Grep and Glob (captured live, 0.113.0),
         # a kind the READ_ONLY gate does not take. The stamped name proves the
         # call is that search, so the kind is read as ``read`` for those two
         # alone; every other kind is kept as stated.

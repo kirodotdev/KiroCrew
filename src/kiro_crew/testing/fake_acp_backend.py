@@ -92,6 +92,17 @@ schemas, followed by a ``config_option_update`` carrying a large select. A
 real engine sends both whenever its servers or options change, idle sessions
 included; this is how a load test gets those frames at a realistic size.
 
+With ``KIROCREW_FAKE_ACP_RESUME`` set to a non-empty value (off by default, or
+by launching ``kiro_crew.testing.fake_acp_backend_resume``, which sets it) the
+fake can resume a session, including one a replaced process created: it
+advertises ``loadSession: true``, mints ``sess_<uuid>`` ids, keeps each session
+as ``<KIRO_HOME or ~/.kiro>/sessions/cli/<sid>.json`` plus a ``<sid>.jsonl`` of
+its turns (the two files the host's ``session_files_resumable`` looks for on
+kiro-cli; a KAS-routed spawn reads the same files in ``session/load``), and
+answers ``session/load`` by replaying each turn with ``_meta.kiro.replay: true``
+-- the marker the host counts for ``require_replay``. An unknown id is an error.
+With it unset nothing changes: ``loadSession`` stays ``false``.
+
 With ``KIROCREW_FAKE_ACP_SCRIPT`` naming a JSON file, a chat prompt the script
 answers gets the script's reply instead of any of the above
 (:mod:`kiro_crew.testing.scripted_replies` documents the file).
@@ -258,6 +269,12 @@ _SCRIPT_TOOL_IDS = itertools.count(1)
 #: limit of the transports that read these frames.
 _SCRIPT_CHUNK_CHARS = 256 * 1024
 _SESSION_IDS = itertools.count(1)
+#: Opt-in session resume (module docstring), OFF unless this is non-empty. An
+#: env var the backend reads, plus a launcher module that sets it, because a
+#: ``pod_up`` throwaway instance takes only ``KIROCREW_KIRO_BIN`` as an override.
+RESUME_ENV = "KIROCREW_FAKE_ACP_RESUME"
+#: The turn being answered, ``{"sid", "prompt", "reply"}``; ``None`` between turns.
+_TURN: dict[str, Any] | None = None  # process-cache-ok: every session/prompt resets it first
 _SESSION_ID = "fake-1"
 _SESSIONS: dict[str, tuple[list[dict[str, Any]], str]] = {}
 #: ``_meta.kiro.customAgents`` as each session/new declared them, by session id:
@@ -269,15 +286,19 @@ _SESSION_AGENTS: dict[str, list[dict[str, Any]]] = {}
 #: ``sess_<uuid>`` id and creates ``<dir>/<id>/``, every ``session/prompt``
 #: builds the request a model would see -- the whole conversation so far, not
 #: just the new prompt -- and appends it to ``<dir>/<id>/messages.jsonl`` and to
-#: the append-only ``<dir>/requests.jsonl``, and ``_kiro/session/delete`` removes
-#: ``<dir>/<id>/`` (KAS's delete drops the record; kiro-cli's terminate does not,
-#: so terminate leaves it). Tests read ``requests.jsonl`` to see what each turn
+#: the append-only ``<dir>/requests.jsonl`` (each line names the serving process
+#: by ``process``, an id no later process reuses, beside its ``pid``), and
+#: ``_kiro/session/delete`` removes ``<dir>/<id>/`` (KAS's delete drops the
+#: record; kiro-cli's terminate does not, so terminate leaves it). Tests read ``requests.jsonl`` to see what each turn
 #: would have sent and the directory to see which records outlived their session.
 NATIVE_STORE_ENV = "KIROCREW_FAKE_ACP_STORE_DIR"
 NATIVE_REQUEST_LOG = "requests.jsonl"
 _NATIVE_SID_RE = re.compile(r"^sess_[0-9a-f-]{36}$")
 #: The conversation each session has had, by session id, for the request above.
 _HISTORY: dict[str, list[str]] = {}
+#: An id unique to this process, written on each request line. Unlike the pid,
+#: no later process carries the same value.
+_PROCESS_ID = uuid.uuid4().hex
 
 
 def _native_store() -> str:
@@ -308,6 +329,7 @@ def _native_prompt(store: str, session_id: str, text: str) -> None:
         {
             "sid": session_id,
             "pid": os.getpid(),
+            "process": _PROCESS_ID,
             "turn": len(history),
             "cwd": (_SESSIONS.get(session_id) or ([], ""))[1],
             "request_chars": len(request),
@@ -394,6 +416,8 @@ def _send(obj: dict[str, Any]) -> None:
 
 
 def _result(req_id: Any, result: dict[str, Any]) -> None:
+    if _TURN is not None:
+        _resume_record_turn(result)
     _send({"jsonrpc": "2.0", "id": req_id, "result": result})
 
 
@@ -401,11 +425,88 @@ def _notify(method: str, params: dict[str, Any]) -> None:
     _send({"jsonrpc": "2.0", "method": method, "params": params})
 
 
+def _resume_on() -> bool:
+    return bool(os.environ.get(RESUME_ENV, ""))
+
+
+def _resume_dir() -> str:
+    """Where kiro-cli keeps ``<sid>.json`` / ``<sid>.jsonl`` (``KIRO_HOME`` aware)."""
+    home = os.environ.get("KIRO_HOME") or os.path.join(os.path.expanduser("~"), ".kiro")
+    return os.path.join(home, "sessions", "cli")
+
+
+def _resume_new(session_id: str, cwd: str) -> None:
+    os.makedirs(_resume_dir(), exist_ok=True)
+    with open(os.path.join(_resume_dir(), f"{session_id}.json"), "w", encoding="utf-8") as fh:
+        json.dump({"id": session_id, "cwd": cwd}, fh)
+
+
+def _resume_save_cursor(session_id: str, script: Any) -> None:
+    """Keep how far the ordered script has run in ``<sid>.json``, for a later process."""
+    path = os.path.join(_resume_dir(), f"{session_id}.json")
+    with open(path, encoding="utf-8") as fh:
+        record = json.load(fh)
+    # shortcut: reads the script's private cursor, the one place that knows it.
+    record["cursor"] = script._cursor.get(session_id, 0)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(record, fh)
+
+
+def _resume_turns(session_id: str) -> list[dict[str, str]]:
+    try:
+        with open(os.path.join(_resume_dir(), f"{session_id}.jsonl"), encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+    except OSError:
+        return []
+
+
+def _resume_load(req_id: Any, params: dict[str, Any]) -> None:
+    """``session/load``: replay every stored turn, then answer like kiro-cli."""
+    session_id = str(params.get("sessionId", ""))
+    path = os.path.join(_resume_dir(), f"{session_id}.json")
+    if not _NATIVE_SID_RE.fullmatch(session_id) or not os.path.isfile(path):
+        _error(req_id, message=f"Session not found: {session_id}")
+        return
+    _SESSIONS[session_id] = (params.get("mcpServers") or [], params.get("cwd") or "")
+    _SESSION_AGENTS[session_id] = _custom_agents(params)
+    script = _script()
+    if script is not None:
+        with open(path, encoding="utf-8") as fh:
+            script._cursor[session_id] = int(json.load(fh).get("cursor", 0))
+    replay = {"kiro": {"replay": True}}
+    for turn in _resume_turns(session_id):
+        for kind, key in (("user_message_chunk", "prompt"), ("agent_message_chunk", "reply")):
+            _update(
+                session_id,
+                {
+                    "sessionUpdate": kind,
+                    "content": {"type": "text", "text": turn.get(key, "")},
+                    "_meta": replay,
+                },
+            )
+    _result(req_id, {"modes": {}})
+    _report_mcp_ready(session_id)
+
+
+def _resume_record_turn(result: dict[str, Any]) -> None:
+    """Append the finished turn to the session's ``.jsonl`` (resume mode only)."""
+    global _TURN
+    turn, _TURN = _TURN, None
+    if turn is None or "stopReason" not in result:
+        return
+    with open(os.path.join(_resume_dir(), f"{turn['sid']}.jsonl"), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"prompt": turn["prompt"], "reply": "".join(turn["reply"])}) + "\n")
+
+
 def _update(session_id: str, update: dict[str, Any]) -> None:
+    if _TURN is not None and update.get("sessionUpdate") == "agent_message_chunk":
+        _TURN["reply"].append(str((update.get("content") or {}).get("text", "")))
     _notify("session/update", {"sessionId": session_id, "update": update})
 
 
 def _error(req_id: Any, code: int = ERROR_CODE, message: str = ERROR_MESSAGE) -> None:
+    global _TURN
+    _TURN = None  # a failed turn is not kept
     _send({"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}})
 
 
@@ -954,7 +1055,7 @@ def _send_scripted(req_id: Any, session_id: str, reply: Any) -> None:
 
 
 def _handle(msg: dict[str, Any]) -> None:
-    global _SESSION_ID
+    global _SESSION_ID, _TURN
 
     method = msg.get("method")
     if method is None:
@@ -971,14 +1072,14 @@ def _handle(msg: dict[str, Any]) -> None:
             req_id,
             {
                 "protocolVersion": PROTOCOL_VERSION,
-                "agentCapabilities": {"loadSession": False},
+                "agentCapabilities": {"loadSession": _resume_on()},
             },
         )
     elif method == "session/new":
         # Warm reset creates the new handle before destroying the old one.
         # Reusing an ID makes old.destroy() remove the new runtime event queue.
         store = _native_store()
-        if store:
+        if store or _resume_on():
             _SESSION_ID = f"sess_{uuid.uuid4()}"
         else:
             _SESSION_ID = f"fake-{next(_SESSION_IDS)}"
@@ -987,8 +1088,12 @@ def _handle(msg: dict[str, Any]) -> None:
         _SESSION_AGENTS[_SESSION_ID] = _custom_agents(params)
         if store:
             _native_new(store, _SESSION_ID, params.get("cwd") or "")
+        if _resume_on():
+            _resume_new(_SESSION_ID, params.get("cwd") or "")
         _result(req_id, {"sessionId": _SESSION_ID})
         _report_mcp_ready(_SESSION_ID)
+    elif method == "session/load" and _resume_on():
+        _resume_load(req_id, msg.get("params") or {})
     elif method in ("_kiro.dev/session/terminate", "_kiro/session/delete"):
         params = msg.get("params") or {}
         _SESSIONS.pop(str(params.get("sessionId", "")), None)
@@ -1021,6 +1126,9 @@ def _handle(msg: dict[str, Any]) -> None:
             return
         servers, cwd = session
         text = _prompt_text(params)
+        _TURN = None
+        if _resume_on() and not text.lstrip().startswith(NAMING_PROMPT_OPENING):
+            _TURN = {"sid": session_id, "prompt": text, "reply": []}
         store = _native_store()
         if store:
             _native_prompt(store, session_id, text)
@@ -1052,6 +1160,8 @@ def _handle(msg: dict[str, Any]) -> None:
             return
         script = _script()
         scripted = script.reply_for(session_id, text) if script is not None else None
+        if script is not None and _resume_on():
+            _resume_save_cursor(session_id, script)
         if scripted is not None:
             _send_scripted(req_id, session_id, scripted)
             return

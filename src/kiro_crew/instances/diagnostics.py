@@ -30,6 +30,7 @@ from kiro_crew.config.paths import CONFIG_DIR_NAME, LEGACY_CONFIG_DIR_NAME
 # `_send_over_ssm` is imported rather than re-spelled so this rung's SSM dispatch
 # cannot drift from the mint path's on the inner/outer timeout pair -- the same
 # reason `_build_ssh_argv` is shared with the SSH rung rather than rebuilt here.
+from kiro_crew.instances.ssh_tunnel_manager_child_text import _SSH_MACHINE_STOPPED_SIGNALS
 from kiro_crew.instances.ssm_token_mint import (
     NOT_INSTALLED_REASON,
     USER_UNKNOWN_REASON,
@@ -132,6 +133,12 @@ _REASONS = {
     "with SSM (agent running, instance profile granting AmazonSSMManagedInstanceCore).",
 }
 
+# ``ssh_unreachable`` when the host's ProxyCommand said its machine is stopped,
+# read with the signal Connect uses, so both name the same next step.
+_MACHINE_STOPPED_REASON = (
+    "The host's ProxyCommand says the remote machine is stopped. Start it, then Connect."
+)
+
 # ``ssm_target_missing`` for an asg:/param: target. The id came from the lookup,
 # so the remedy is never to type a fixed id over the resolver.
 _RESOLVED_TARGET_MISSING = (
@@ -202,9 +209,12 @@ def _status_curl(port: str) -> str:
     """The ``curl`` of :func:`_remote_status_probe_command` for a *port* the remote shell reads.
 
     *port* is an int's digits, or a shell variable the caller's snippet set to digits.
+    ``--noproxy '*'`` for the reason ``loopback_http`` turns proxies off: ``curl`` reads
+    the remote's ``http_proxy``, and ``no_proxy=localhost`` does not cover ``127.0.0.1``,
+    so the probe would grade the proxy's answer instead of the remote gateway's.
     """
     return (
-        f"curl -s -o /dev/null -w '%{{http_code}}' --max-time 5 "
+        f"curl --noproxy '*' -s -o /dev/null -w '%{{http_code}}' --max-time 5 "
         f"http://{_LOOPBACK}:{port}/api/status"
     )
 
@@ -224,8 +234,9 @@ def _dashboard_is_listening(output: str | None) -> bool:
 
 async def _probe_ssh(
     ssh_host: str, connect_timeout_secs: float = _DEFAULT_PROBE_CONNECT_TIMEOUT_SECS
-) -> bool:
-    """Return True if ``ssh <host> true`` succeeds (host reachable + auth ok).
+) -> tuple[bool, str]:
+    """Whether ``ssh <host> true`` succeeds (host reachable + auth ok), and ssh's
+    stderr when ssh itself failed -- see :func:`_run_ok`.
 
     ``connect_timeout_secs`` bounds the ssh ``ConnectTimeout`` option (on
     OpenSSH >= 8.6 this also covers the banner/KEX exchange, where a slow
@@ -278,8 +289,10 @@ async def _probe_local_forward(local_port: int) -> bool:
     return True
 
 
-async def _run_ok(argv: list[str], timeout: float) -> bool:
-    """Run the ssh *argv*, return True iff it exits 0 within *timeout*.
+async def _run_ok(argv: list[str], timeout: float) -> tuple[bool, str]:
+    """Run the ssh *argv*: whether it exits 0 within *timeout*, and its stderr
+    when it exits 255 (ssh's own failure status, where a ``ProxyCommand``'s
+    words land), else ``""``.
 
     Spawned through :func:`ssh_spawn_argv_env` like every other ssh child, so a
     ``ProxyCommand`` host probes the same under a GUI-launched gateway as the
@@ -294,19 +307,21 @@ async def _run_ok(argv: list[str], timeout: float) -> bool:
         env,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
     )
     try:
-        await asyncio.wait_for(proc.wait(), timeout=timeout)
+        _, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
         await kill_and_reap(proc)
-        return False
+        return False, ""
     except asyncio.CancelledError:
         # A cancelled diagnosis (an instance edit, a gateway shutdown) must not
         # leave its ssh child dialing on with no owner.
         await kill_and_reap(proc)
         raise
-    return proc.returncode == 0
+    if proc.returncode == 255:
+        return False, stderr_b.decode("utf-8", "replace")
+    return proc.returncode == 0, ""
 
 
 async def _run_stdout(argv: list[str], timeout: float) -> str | None:
@@ -360,16 +375,19 @@ async def diagnose_instance(
     probes: list[dict] = []
 
     try:
-        ssh_ok = await _probe_ssh(ssh_host, connect_timeout_secs)
+        ssh_ok, ssh_stderr = await _probe_ssh(ssh_host, connect_timeout_secs)
     except OSError:
         probes.append({"name": "ssh", "ok": False})
         return DiagnosisResult(SSH_CLIENT_MISSING, _REASONS[SSH_CLIENT_MISSING], probes)
     probes.append({"name": "ssh", "ok": ssh_ok})
     if not ssh_ok:
+        low = ssh_stderr.lower()
+        if any(phrase in low for phrase in _SSH_MACHINE_STOPPED_SIGNALS):
+            return DiagnosisResult(SSH_UNREACHABLE, _MACHINE_STOPPED_REASON, probes)
         reason = _REASONS[SSH_UNREACHABLE]
         refused = await asyncio.to_thread(refused_plugin_message)
         if refused:
-            # This step sees no ssh stderr, so the plugin is only a possible cause.
+            # Nothing here reads a plugin refusal in ssh's stderr, so it is only a possible cause.
             reason += (
                 " If this host's ssh config runs session-manager-plugin in a ProxyCommand,"
                 f" this is the cause: {refused}"

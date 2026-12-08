@@ -447,10 +447,8 @@ def test_an_in_s_filesystem_wait_is_sampled_stably_and_reads_as_blocked(
     assert not thread.is_alive(), "the FIFO blocker thread survived teardown"
 
 
-# ---------------------------------------------------------------------------
 # The wiring itself: the ``realpath`` runs in ``subprocess_pool``'s child, reached
 # from the calling thread, and every fault path fails closed.  kirodotdev/KiroCrew#10255.
-# ---------------------------------------------------------------------------
 
 
 def _hog_the_gil(stop: threading.Event) -> None:

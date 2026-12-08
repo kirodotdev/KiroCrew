@@ -62,6 +62,12 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
 
+      # The npm section of THIRD-PARTY-NOTICES is generated from the packages
+      # npm ci just installed: a dependency change that did not regenerate it
+      # fails here.
+      - name: Verify the npm notices match the installed packages
+        run: python scripts/npm_notices.py --check
+
       - name: Stage frontend into package
         run: |
           rm -rf src/kiro_crew/static/dist

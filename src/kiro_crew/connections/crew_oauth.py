@@ -474,6 +474,30 @@ def routed_slug(name: str, entry: Any, provider_for_server: Any, backend: str | 
     return slug if _chat_backend_bridged() or holds_grant(slug) is True else ""
 
 
+def bridge_serves_entry(name: str, entry: Any, provider_for_server: Any) -> bool:
+    """Whether Crew's sign-in could serve this entry once it holds the grant. Blocking.
+
+    :func:`routed_slug`'s per-entry checks, without custody, a backend or a held
+    grant, so a dashboard row offers the preview only where the bridge would serve
+    the entry. The owner record is left to the row's own ``ownerSignIn``.
+    """
+    from kiro_crew.connections.owner_servers import is_signable_name, remote_url
+
+    if not isinstance(entry, dict) or has_credential_header(entry.get("headers")):
+        return False
+    if name in SUPPORTED_SLUGS and not _left_to_owner(name, entry):
+        provider = (
+            _dcr_provider(name, entry) if name in DCR_SLUGS else provider_for_server(name, entry)
+        )
+        return provider is not None
+    return (
+        remote_url(entry) is not None
+        and entry.get("type") != "sse"
+        and is_signable_name(name, entry)
+        and not _card_claims(name, entry)
+    )
+
+
 def bridges_chat_sessions() -> bool:
     """Whether an ordinary chat session may be bridged. Blocking.
 
@@ -864,7 +888,16 @@ class SignIn:
         site = web.TCPSite(self._runner, "127.0.0.1", port)
         try:
             await site.start()
-        except OSError:
+        except OSError as exc:
+            # errno 10013 (WSAEACCES) or 13 is a refused bind, as a Windows excluded
+            # port range gives, with no holder; the row reason stays "busy", so the log
+            # is where the two cases differ.
+            logger.warning(
+                "Crew OAuth loopback bind refused for %s: port %d, errno=%s",
+                self.slug,
+                port,
+                exc.errno,
+            )
             await self._runner.cleanup()
             self._runner = None
             raise CrewOAuthError("callback_port_busy") from None

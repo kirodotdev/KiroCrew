@@ -183,6 +183,10 @@ def test_probe_distinguishes_a_platform_with_no_wheel(monkeypatch):
     # The platform is NAMED, because "reinstall the extra" is unactionable advice
     # for someone whose install is the thing that found no wheel.
     assert engine_mod.platform.system() in result.detail
+    # What works comes first: a desktop app cannot build a package into itself,
+    # so the detail names another provider and turning voice off.
+    assert "Amazon Transcribe" in result.detail
+    assert "turn speech-to-text off" in result.detail
 
 
 def test_probe_reports_an_installed_but_unloadable_recogniser_separately(monkeypatch):

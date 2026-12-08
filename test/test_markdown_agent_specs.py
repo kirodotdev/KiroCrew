@@ -23,6 +23,7 @@ Every test writes under ``tmp_path`` and pins the agents directory it uses.
 
 from __future__ import annotations
 
+import glob
 import json
 import os
 import re
@@ -353,11 +354,15 @@ class TestParser:
         real_scandir = os.scandir
 
         def failing(path: Any = ".") -> Any:
-            if isinstance(path, (str, os.PathLike)) and os.fspath(path) == os.fspath(tmp_path):
+            # ``Path()`` drops the trailing separator CPython 3.14's glob lists it with.
+            if isinstance(path, (str, os.PathLike)) and Path(path) == tmp_path:
                 raise OSError(5, "input/output error")
             return real_scandir(path)
 
         monkeypatch.setattr(os, "scandir", failing)
+        if sys.version_info[:2] == (3, 13):
+            # 3.13's glob kept the ``os.scandir`` it imported; 3.12 and 3.14 look it up.
+            monkeypatch.setattr(getattr(glob, "_StringGlobber"), "scandir", staticmethod(failing))
         assert iter_agent_spec_files(tmp_path) == []
         with pytest.raises(OSError, match="input/output error"):
             iter_agent_spec_files_strict(tmp_path)

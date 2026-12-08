@@ -281,3 +281,55 @@ def test_the_mount_check_leaves_per_chat_stubs_out():
 
     assert broker_stub_roster([_stub_element("tok", per_chat=True)]).servers == {}
     assert broker_stub_roster([_stub_element("tok", per_chat=False)]).servers != {}
+
+
+@pytest.mark.parametrize(
+    "declared, attested",
+    [({}, True), ({"PYTHONPATH": "/srv/overlay"}, False)],
+    ids=["inherited-image-env", "declared-overlay"],
+)
+def test_a_confined_control_plane_is_judged_on_the_gateways_launch_env(
+    tmp_path, monkeypatch, declared, attested
+):
+    """A confined chat keeps Kiro Crew's own control plane on the gateway when the
+    launch gatewayd would start is the managed one. That launch drops every
+    ``LD_*`` / ``DYLD_*`` / ``PYTHON*`` key the stub inherited, so the
+    ``PYTHON_VERSION`` / ``PYTHON_SHA256`` an official Python container image sets
+    in every process must not route the server into the chat, where the sandbox
+    hides the gateway credential it needs. A declared overlay reaches that launch
+    and still refuses.
+    """
+    import base64
+    import json
+    import os
+
+    from kiro_crew.agent import managed_mcp_spec_entry
+    from kiro_crew.mcp_gateway import stub as stub_mod
+
+    managed = managed_mcp_spec_entry("kirocrew-core", include_opt_in=True)
+    for key in list(os.environ):
+        if key.upper().startswith(("LD_", "DYLD_", "PYTHON")):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("PYTHON_VERSION", "3.12.16")
+    monkeypatch.setenv("PYTHON_SHA256", "b5796915dc45ff745cfb4e990a7e7c93d6f5463")
+    monkeypatch.chdir(tmp_path)
+    env_file = tmp_path / "env.json"
+    env_file.write_text(json.dumps(declared), encoding="utf-8")
+    args = stub_mod._parse_args(
+        [
+            "--server",
+            "kirocrew-core",
+            "--agent",
+            "kirocrew-conductor",
+            "--target-command",
+            managed["command"],
+            "--target-args-b64="
+            + base64.b64encode(json.dumps(list(managed["args"])).encode()).decode(),
+            "--work-dir",
+            str(tmp_path),
+            "--env-file",
+            str(env_file),
+        ]
+    )
+
+    assert stub_mod._attested_control_plane(args) is attested

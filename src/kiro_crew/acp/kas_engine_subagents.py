@@ -154,7 +154,9 @@ def engine_subagents_on(
     on: a person's dashboard chat (``dashboard:`` / ``dashboard_`` keys, a crew
     member's, a member dispatch and a Crew panel included), a cron run (``cron:`` /
     ``cron_``) and a messaging channel's chat. Never a conductor's chat, a Bot's own
-    thread among them (:func:`hands_work_to_sessions`), never a Kiro Crew sub-agent
+    thread among them (:func:`hands_work_to_sessions`), never an app's turn for one
+    of its own Bots (``members.is_member_app_turn_key``), which starts no other work
+    (``mate_worker_app_turns``), never a Kiro Crew sub-agent
     run, a workflow, a task runner or a heartbeat session, and never while the
     chat-runtime-sharing preview is on: a chat whose agent can start native
     sub-agents keeps its own process
@@ -163,6 +165,7 @@ def engine_subagents_on(
     *member_dispatch* and *crew_panel* do not narrow it.
     """
     from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_enabled
+    from kiro_crew.members import is_member_app_turn_key
 
     del member_dispatch, crew_panel
     return (
@@ -170,6 +173,7 @@ def engine_subagents_on(
         and bool(agent)
         and not hands_work_to_sessions(agent)
         and _is_chat_key(session_key)
+        and not is_member_app_turn_key(session_key)
         and not chat_runtime_sharing_enabled(cfg)
     )
 
@@ -697,38 +701,15 @@ def _only_held_tools_settings(raw: Any) -> bool:
 def parent_refuses_helper(parent: dict[str, Any]) -> bool:
     """Whether the session agent's projected entry already denies starting the helper.
 
-    A ``deny`` whose capability KAS expands to ``subagent``
-    (``kas_permissions.META_CAPABILITY_EXPANSION``: ``subagent``, ``builtin``,
-    ``all``) and whose ``match`` covers ``kirocrew-helper`` while its ``exclude``
-    does not, both read as KAS compiles them (``kas_skill_scope._rule_matches`` and
-    ``_cedar_like``: ``*`` is any run, every other character is itself, an absent or
-    empty ``match`` is every name). Mounted, such a chat would keep that deny and
-    lose ``spawn_sub_agents`` too, with no in-turn sub-agent tool left, so it stays
-    on Kiro Crew's own sub-agents instead. Read before the mount, so Kiro Crew's own
-    deny on its agents (``kas_subagent_targets.deny_own_agents``) is not among them.
+    Mounted, a chat whose entry does (``kas_subagent_rules.refuses_agent``) would keep that deny
+    and lose ``spawn_sub_agents`` too, with no in-turn sub-agent tool left, so it
+    stays on Kiro Crew's own sub-agents instead. Read before the mount, so Kiro
+    Crew's own deny on its agents (``kas_subagent_targets.deny_own_agents``) is not
+    among them.
     """
-    from kiro_crew.acp.kas_permissions import META_CAPABILITY_EXPANSION
-    from kiro_crew.acp.kas_skill_scope import _cedar_like, _rule_matches
+    from kiro_crew.acp.kas_subagent_rules import refuses_agent
 
-    held = parent.get("permissions")
-    rules = held.get("rules") if isinstance(held, dict) else None
-    for rule in rules if isinstance(rules, list) else ():
-        if not isinstance(rule, dict) or rule.get("effect") != "deny":
-            continue
-        capability = rule.get("capability")
-        if not isinstance(capability, str):
-            continue
-        if "subagent" not in META_CAPABILITY_EXPANSION.get(capability, (capability,)):
-            continue
-        match = rule.get("match")
-        listed = [p for p in match if isinstance(p, str)] if isinstance(match, list) else []
-        exclude = rule.get("exclude")
-        spared = [p for p in exclude if isinstance(p, str)] if isinstance(exclude, list) else []
-        if any(_rule_matches(KAS_HELPER_AGENT, p) for p in listed or ["*"]) and not any(
-            _cedar_like(KAS_HELPER_AGENT, p) for p in spared
-        ):
-            return True
-    return False
+    return refuses_agent(parent, KAS_HELPER_AGENT)
 
 
 def with_engine_subagents(

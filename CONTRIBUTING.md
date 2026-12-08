@@ -86,7 +86,7 @@ cloned.
 
 ```bash
 # With push access: clone this repository
-git clone https://github.com/kirodotdev/KiroCrew.git
+git clone --filter=blob:none https://github.com/kirodotdev/KiroCrew.git
 cd KiroCrew
 git remote add upstream https://github.com/kirodotdev/KiroCrew.git
 ```
@@ -95,10 +95,17 @@ Without push access, fork first:
 
 ```bash
 # Fork the repo on GitHub, then clone your fork
-git clone https://github.com/<your-username>/KiroCrew.git
+git clone --filter=blob:none https://github.com/<your-username>/KiroCrew.git
 cd KiroCrew
 git remote add upstream https://github.com/kirodotdev/KiroCrew.git
 ```
+
+`--filter=blob:none` makes a blobless clone: it downloads about 140 MiB instead
+of the full ~7 GiB history, keeps every commit, and fetches an old file version
+only when a command needs it. Two tools fail on such a checkout, because neither
+fetches a missing file on demand: `kirocrew update` (update the clone with
+`git pull` instead) and Dev Fleet's release worktree. If you need either, clone
+without the flag.
 
 Then, either way:
 
@@ -502,4 +509,8 @@ own licenses, recorded in [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES).
 
 Contributions are accepted under the same license as the project. If your change
 adds or updates a third-party dependency, say so in the pull request, because it
-affects what has to be recorded in the notices file.
+affects what has to be recorded in the notices file. The notices file's npm
+section is generated from the dashboard's production packages: after a change to
+`website/package-lock.json`, run `npm ci` in `website/`, then
+`python3 scripts/npm_notices.py`, and commit the result. CI fails when the section
+is stale.

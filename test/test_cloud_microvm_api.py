@@ -873,11 +873,15 @@ class TestDeleteSecret:
         assert logged == ["could not delete a crew secret: RuntimeError"]
 
 
+#: The staging leaf's other name, which stays masked beside core's own.
+_LEGACY_STAGING_LEAF = "aws-control-staging"
+
+
 class TestCredentialsAreStagedUnderTheMaskedRoot:
     """A same-UID sandboxed agent can read a 0600 file in the shared temp dir.
 
     So the control secret and the run-hook payload are written under the
-    ``aws-control-staging`` root, which every agent sandbox masks, and only the
+    ``transfer-staging`` root, which every agent sandbox masks, and only the
     one AWS CLI child is granted that directory.
     """
 
@@ -901,9 +905,26 @@ class TestCredentialsAreStagedUnderTheMaskedRoot:
         return seen
 
     def _root(self):
-        from kiro_crew.apps.builtins.aws_control.backend.storage import staging_root
+        """Core's own staging root, the leaf every agent sandbox masks."""
+        from kiro_crew import sandbox_leaves
+        from kiro_crew.config.paths import data_home
+        from kiro_crew.deploy.transfer_staging import STAGING_DIR_LEAF
 
-        return staging_root().resolve()
+        assert STAGING_DIR_LEAF in sandbox_leaves._CREW_HIDDEN_LEAVES
+        return (data_home() / STAGING_DIR_LEAF).resolve()
+
+    def test_the_staging_leafs_other_name_stays_masked_and_unused(self, monkeypatch):
+        """The leaf the AWS Control app's own copies stage under keeps its mask, and core
+        never stages under it."""
+        from kiro_crew import sandbox_leaves
+        from kiro_crew.config.paths import data_home
+
+        assert _LEGACY_STAGING_LEAF in sandbox_leaves._CREW_HIDDEN_LEAVES
+        seen = self._capture(monkeypatch, {"ARN": "arn:secret"})
+        api.put_secret("kirocrew/crew/c/CONTROL_SECRET", "v4lue", region="us-east-1")
+        (call,) = seen
+        legacy = (data_home() / _LEGACY_STAGING_LEAF).resolve()
+        assert legacy not in pathlib.Path(call["path"]).resolve().parents
 
     def test_the_secret_is_staged_under_the_masked_root(self, monkeypatch):
         seen = self._capture(monkeypatch, {"ARN": "arn:secret"})

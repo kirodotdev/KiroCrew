@@ -59,6 +59,7 @@ from channel_turn_fakes import (
     compaction_status,
     complete,
     permission,
+    record_spec_reads_and_reclaim,
     steer_consumed,
     text,
     thinking,
@@ -1095,6 +1096,85 @@ def test_a_resumed_session_runs_under_its_persisted_agent(tmp_path) -> None:
     _answer(_turns(sessions, ctx=ctx, conv_log=_Log()), asker=_asker(resumed=True))
     assert sessions.calls("get_or_create")[0][2]["agent"] == "the-dashboard-agent"
     assert ctx.builds[0]["agent"] == "the-dashboard-agent"
+
+
+@pytest.fixture()
+def crew_bot(monkeypatch):
+    """A config with one Crew Bot, ``drivebot``, on its template ``bot-template``."""
+    from kiro_crew.config import live, loader
+    from kiro_crew.config.sections import KiroCrewAgentConfig
+
+    loader._invalidate_config_cache()
+    cfg = loader.KiroCrewConfig.load()
+    cfg.agents["drivebot"] = KiroCrewAgentConfig(kiro_agent="bot-template")
+    monkeypatch.setattr(live, "snapshot", lambda: cfg)
+
+
+@pytest.mark.parametrize(
+    ("header", "started"),
+    [
+        pytest.param({"agent": "drivebot"}, ("bot-template", "drivebot"), id="bot-chat"),
+        pytest.param(
+            {"agent": "drivebot", "agent_kind": "template"}, ("drivebot", None), id="template-pick"
+        ),
+    ],
+)
+def test_a_resumed_crew_bot_chat_starts_on_the_bot_template(
+    monkeypatch, crew_bot, header, started
+) -> None:
+    from kiro_crew import execution_context
+
+    class _Log:
+        def get_metadata(self, session_key: str) -> dict[str, Any]:
+            return header
+
+    monkeypatch.setattr(execution_context, "read_session_execution", lambda key: None)
+    asked = record_spec_reads_and_reclaim(monkeypatch)
+    sessions = FakeSessions()
+    ctx = RecordingCtxBuilder()
+    asker = _asker("dashboard:chat-1", resumed=True)
+    _answer(_turns(sessions, ctx=ctx, conv_log=_Log()), asker=asker)
+    # The claim and the staleness check's re-claim start the same agent; every read asks it.
+    calls = sessions.calls("get_or_create")
+    assert [(kw["agent"], kw.get("crew_agent")) for _, _, kw in calls] == [started] * 2
+    assert asked == [started[0]] * 2
+    assert ctx.builds[0]["agent"] == "drivebot"
+
+
+@pytest.mark.parametrize(
+    ("key", "read"),
+    [
+        # Even a record that picked this very Bot: *agent* is already its recorded template.
+        pytest.param("dashboard:c1", "record", id="record"),
+        pytest.param("dashboard:c1", "raises", id="raises"),
+        # A channel's own history ran as its own agent there, never as the dashboard runs it.
+        pytest.param("telegram:42", "none", id="telegram-history"),
+        pytest.param("discord:ROOM:u1", "none", id="discord-history"),
+    ],
+)
+def test_a_recorded_unreadable_or_channel_born_resumed_chat_starts_as_selected(
+    monkeypatch, crew_bot, key, read
+) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew import execution_context
+    from kiro_crew.messaging.session_resume import resumed_bot_allocation
+
+    class _Log:
+        def get_metadata(self, session_key: str) -> dict[str, Any]:
+            return {"agent": "drivebot"}
+
+    def _read(session_key: str) -> object:
+        if read == "raises":
+            raise ValueError("malformed")
+        if read == "record":
+            return SimpleNamespace(
+                selection_kind="member", selection_name="drivebot", member_id=None
+            )
+        return None
+
+    monkeypatch.setattr(execution_context, "read_session_execution", _read)
+    assert resumed_bot_allocation(_Log(), key, "drivebot") == {}
 
 
 # ── delivery-aware accounting and the unclosed-stream seal ───────────────────

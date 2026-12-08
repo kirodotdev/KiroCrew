@@ -537,12 +537,29 @@ def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-def _read_installed(name: str, *, manifest: AppManifest | None = None) -> InstalledApp | None:
+def _read_installed(
+    name: str,
+    *,
+    manifest: AppManifest | Callable[[], AppManifest | None] | None = None,
+    check_consent: bool = True,
+) -> InstalledApp | None:
     """Read installed.json for an app, or None if not installed.
 
     *manifest* is the live manifest the caller already read. A permission
     check passes it so the pending decision uses the same manifest that
-    showed the grant, rather than a second read that could differ.
+    showed the grant, rather than a second read that could differ. It may
+    also be a reader from :func:`_manifest_reader`, which the consent check
+    calls only when it needs the manifest and the caller then reuses, or one
+    that only stats it (``staged_app_grants``, ``held_back_app_grants``); with
+    that one, as with ``check_consent=False``, ``sessionApprovalConsentPending``
+    is only the value decoded from the file.
+
+    ``check_consent=False`` skips the consent check, and with it the manifest
+    read that check can make, so ``sessionApprovalConsentPending`` is only the
+    value decoded from the file, not the effective one (a record with no key
+    reads False). Only ``builtin_owns_installed``, the frame-sources scan and the
+    app-loop disabled check pass it; they never read that flag. The owner's
+    disable still applies.
     """
     meta_path = app_dir(name) / INSTALLED_META_FILENAME
     if not meta_path.is_file():
@@ -553,7 +570,7 @@ def _read_installed(name: str, *, manifest: AppManifest | None = None) -> Instal
     except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
         logger.warning("Failed to read %s: %s", meta_path, exc)
         return None
-    if _session_approval_consent_unrecorded(name, data, manifest=manifest):
+    if check_consent and _session_approval_consent_unrecorded(name, data, manifest=manifest):
         meta.sessionApprovalConsentPending = True
     if meta.enabled and protected_app_state.owner_disabled(name):
         # The owner's disable stands outside the app's tree; this file can be
@@ -567,7 +584,10 @@ MEMBER_THREADS_CONSENT_KEY = "memberThreadsConsented"
 
 
 def _session_approval_consent_unrecorded(
-    name: str, data: Any, *, manifest: AppManifest | None = None
+    name: str,
+    data: Any,
+    *,
+    manifest: AppManifest | Callable[[], AppManifest | None] | None = None,
 ) -> bool:
     """Whether a record predates the consent marker while its manifest needs one.
 
@@ -590,14 +610,21 @@ def _session_approval_consent_unrecorded(
             return False
         if data.get(MEMBER_THREADS_CONSENT_KEY) is True:
             return False
-        if manifest is None:
-            manifest = get_app_manifest(name)
-        return bool(
-            manifest and manifest.permissions.sessionApproval and manifest.permissions.memberThreads
-        )
+        live = _live_manifest(name, manifest)
+        return bool(live and live.permissions.sessionApproval and live.permissions.memberThreads)
+    live = _live_manifest(name, manifest)
+    return bool(live and live.permissions.sessionApproval)
+
+
+def _live_manifest(
+    name: str, manifest: AppManifest | Callable[[], AppManifest | None] | None
+) -> AppManifest | None:
+    """The manifest a caller passed, read through its reader, or read now."""
     if manifest is None:
-        manifest = get_app_manifest(name)
-    return bool(manifest and manifest.permissions.sessionApproval)
+        return get_app_manifest(name)
+    if callable(manifest):
+        return manifest()
+    return manifest
 
 
 def _credential_free_source_metadata(value: str) -> str:
@@ -1439,7 +1466,14 @@ def staged_app_grants(
     declared = read_declared()
     if declared is None:
         return []
-    meta = _read_installed(name)
+
+    # The store alone decides what is approved, so the record's consent check gets a
+    # reader that makes only the stat get_app_manifest() would make where it parses.
+    def stat_only() -> None:
+        # Keeps main's exception when app.json cannot be stat-ed; open and parse are skipped.
+        (app_dir(name) / APP_MANIFEST_FILENAME).is_file()
+
+    meta = _read_installed(name, manifest=stat_only)
     if meta is None:
         # The moved-aside tree first, then the live one: an update that ends
         # between the two checks has put the live tree back by the second.
@@ -1455,7 +1489,7 @@ def staged_app_grants(
             # No set file beside a record that never stored one. The record
             # must still be the one read, with still no file, or an update
             # (in this process or another) moved the tree in between.
-            if _read_installed(name) != meta:
+            if _read_installed(name, manifest=stat_only) != meta:
                 return []
             granted = list(declared)
         else:
@@ -1490,7 +1524,15 @@ def held_back_app_grants(name: str, family: str, declared: Sequence[str]) -> lis
     live = get_app_manifest(name)
     if live is None or [e for e in getattr(live.permissions, family) if e] != list(declared):
         return None
-    meta = _read_installed(name)
+
+    # The store alone decides what is held back, so the record's consent check gets a
+    # reader that makes only the stat get_app_manifest() would make where it parses;
+    # meta's consent flag is then the decoded value, which nothing here reads.
+    def stat_only() -> None:
+        # Keeps main's exception when app.json cannot be stat-ed; open and parse are skipped.
+        (app_dir(name) / APP_MANIFEST_FILENAME).is_file()
+
+    meta = _read_installed(name, manifest=stat_only)
     if meta is None:
         return []
     held = _held_back_entries(_effective_approved_grants(name, meta), {family: list(declared)})
@@ -1520,16 +1562,28 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
     For the hook-context builders, which start from a ``get_app``/``list_apps``
     row; the live manifest and record are re-read through ``staged_app_grants``.
     """
+    # Deferred, the second one off the MCP servers' listing path, which imports this module.
     from kiro_crew.apps import browser_recipes  # noqa: PLC0415
+    from kiro_crew.apps import members_grant, slack_grant, unattended_grant  # noqa: PLC0415
+    from kiro_crew.apps.host_data_grants import GRANT_KEY as HOST_DATA_KEY  # noqa: PLC0415
 
     name = str(app_info.get("name", ""))
     manifest = app_info.get("manifest") or {}
     permissions = dict(manifest.get("permissions") or {})
     for family in STAGED_GRANT_FAMILIES:
-        if family not in permissions or family in WORKER_AUTO_APPROVE_GRANT_FAMILIES:
-            # ``permissions.workerAutoApprove`` is a flag, not an entry list: it stays
-            # as declared, because every grant re-reads the owner's approval itself
-            # (``worker_auto_approve.app_holds_worker_auto_approve``).
+        if (
+            family not in permissions
+            or family in WORKER_AUTO_APPROVE_GRANT_FAMILIES
+            or family in members_grant.MEMBERS_GRANT_FAMILIES
+            or family in (unattended_grant.GRANT_FAMILY, slack_grant.GRANT_FAMILY)
+            or family == HOST_DATA_KEY
+        ):
+            # ``permissions.workerAutoApprove``, ``members``, ``unattended`` and ``slack``
+            # are flags, not entry lists, and ``permissions.hostData`` builds its seams from
+            # what is declared: each stays as declared, because every use re-reads the owner's
+            # approval (``app_holds_worker_auto_approve``, ``app_members_sdk.grant_refusal``,
+            # ``FlagGrant.refusal``, ``host_data_grants.grant_refusal``), so an entry the
+            # owner approves after an update works with no restart.
             continue
 
         if family == browser_recipes.GRANT_FAMILY:
@@ -1671,6 +1725,27 @@ def get_app_manifest(name: str) -> AppManifest | None:
         return AppManifest.from_json_file(manifest_path)
     except Exception:
         return None
+
+
+def _manifest_reader(name: str) -> Callable[[], AppManifest | None]:
+    """A reader of *name*'s manifest for one call, keeping the first one it parses.
+
+    A caller hands it to ``_read_installed`` and then calls it itself, so the
+    record's consent check and the caller share one read, and only when the record
+    was read first. A missing or unparseable manifest is not kept, so a later use
+    reads again, as two separate reads would. Make one per call: nothing outlives it.
+    """
+    kept: list[AppManifest] = []
+
+    def read() -> AppManifest | None:
+        if not kept:
+            manifest = get_app_manifest(name)
+            if manifest is None:
+                return None
+            kept.append(manifest)
+        return kept[0]
+
+    return read
 
 
 # Scan and central publication are one ordered operation. Lifecycle changes for

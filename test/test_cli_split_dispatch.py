@@ -94,6 +94,7 @@ _NAMESPACE_HANDLERS = [
     (("cron", "list"), "kiro_crew.cli_commands", "_cron"),
     (("spawn", "list"), "kiro_crew.cli_commands", "_spawn"),
     (("learn", "list"), "kiro_crew.cli_commands", "_learn"),
+    (("skills", "list"), "kiro_crew.cli_skills", "_skills"),
     (("artifact", "list"), "kiro_crew.cli_commands", "_artifact"),
     (("memory", "list"), "kiro_crew.cli_commands", "_memory_cmd"),
     (("security", "audit"), "kiro_crew.cli_commands", "_security"),
@@ -139,6 +140,26 @@ def test_a_command_hands_its_namespace_to_its_handler(
     ]
 
 
+def test_skills_does_not_fall_through_into_artifact(
+    booted: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`skills` and `artifact` are separate branches: each runs only its own handler."""
+    skills_calls: list[Call] = []
+    artifact_calls: list[Call] = []
+    monkeypatch.setattr(
+        importlib.import_module("kiro_crew.cli_skills"), "_skills", _recorder(skills_calls)
+    )
+    monkeypatch.setattr(
+        importlib.import_module("kiro_crew.cli_commands"), "_artifact", _recorder(artifact_calls)
+    )
+    _run(monkeypatch, "skills", "list")
+    assert [_command_of(call) for call in skills_calls] == ["skills"]
+    assert artifact_calls == []
+    _run(monkeypatch, "artifact", "list")
+    assert [_command_of(call) for call in artifact_calls] == ["artifact"]
+    assert len(skills_calls) == 1
+
+
 # Commands whose handler the facade binds, and which take the parsed namespace.
 _FACADE_HANDLERS = [
     (("consolidate",), "_consolidate_cmd"),
@@ -163,6 +184,7 @@ _STATUS_HANDLERS = [
     (("perf", "sample"), None, "perf_cmd", set()),
     (("bench", "list"), None, "bench_cmd", set()),
     (("desktop", "metrics"), None, "desktop_cmd", set()),
+    (("security", "report"), "kiro_crew.cli_security_report", "security_report_cmd", set()),
     (("snapshot",), "kiro_crew.snapshot", "snapshot_main", {"parsed"}),
     (("restore",), "kiro_crew.snapshot", "restore_main", {"parsed"}),
 ]
@@ -279,6 +301,17 @@ def test_doctor_runs_even_when_the_platform_cannot_compose(
     assert "repair_legacy_member_stores" not in booted
 
 
+@pytest.mark.parametrize(
+    ("action", "repaired"), [("report", False), ("verify", True)], ids=["report", "verify"]
+)
+def test_only_security_report_skips_the_member_store_repair(
+    booted: list[str], monkeypatch: pytest.MonkeyPatch, action: str, repaired: bool
+) -> None:
+    monkeypatch.setattr("kiro_crew.cli_commands._security", lambda args: None)
+    _run(monkeypatch, "security", action)
+    assert ("repair_legacy_member_stores" in booted) is repaired
+
+
 def test_an_unexpected_boot_error_does_not_stop_a_standalone_command(
     booted: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -336,6 +369,30 @@ def test_computer_forwards_its_remaining_arguments(
     monkeypatch.setattr(computer_cli, "run_computer", _recorder(calls))
     _run(monkeypatch, "computer", "doctor", "--json")
     assert calls == [((["doctor", "--json"],), {})]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("--crew", "frontdesk", "--out", "bundle"),
+        ("plan", "--crew", "frontdesk", "--out", "work", "--allow", "plan.json"),
+        ("--help",),
+        (),
+    ],
+    ids=["default-verb", "plan", "help", "bare"],
+)
+def test_crew_bundle_hands_every_argument_to_the_bundle_builder(
+    booted: list[str], monkeypatch: pytest.MonkeyPatch, argv: tuple[str, ...]
+) -> None:
+    """The builder's own parser reads the whole line, option-first and ``--help`` included,
+    and its status is the exit status."""
+    calls: list[Call] = []
+    builder = importlib.import_module("kiro_crew.crew_packaging.build")
+    monkeypatch.setattr(builder, "main", _recorder(calls, result=2))
+    with pytest.raises(SystemExit) as exited:
+        _run(monkeypatch, "crew-bundle", *argv)
+    assert exited.value.code == 2
+    assert calls == [((list(argv),), {"prog": "kirocrew crew-bundle"})]
 
 
 @pytest.mark.parametrize(

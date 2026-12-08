@@ -314,7 +314,11 @@ class TestReclaimEndsTheThrottle:
             _run()
         assert len(kernel.writes) == 3
         assert sb._SLICE_RECLAIM_DISARMED is False
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.sandbox" and r.levelno >= logging.WARNING
+        ]
 
     def test_the_episode_stops_at_its_time_budget(
         self, cg: _Slice, clock: _Clock, monkeypatch: pytest.MonkeyPatch

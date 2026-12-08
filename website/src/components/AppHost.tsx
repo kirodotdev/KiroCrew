@@ -28,7 +28,7 @@ import { errMessage } from '../utils/thunkError'
 import { i18nT } from '../i18n/t'
 import { appDisplayName, appDescription } from './appstore/appManifest'
 import { withBase } from '@/lib/basePath'
-import { useAppSlotPush } from '../utils/appSlotPush'
+import { grantedEvents, useAppSlotPush } from '../utils/appSlotPush'
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -40,6 +40,9 @@ export interface AppHostProps {
     frameSourcesGrant?: { approved: string[]; staged: string[] }
     /** `permissions.browser` verbs the owner approved; published to the page as `info.permissions.browser`. */
     browserGrant?: { approved: string[] }
+    /** The owner-approved grant set; absent when none is stored, which grants
+     *  every declared entry. */
+    approvedGrants?: { events?: string[] }
     name: string
     version?: string
     displayName?: string
@@ -218,6 +221,8 @@ function AppNotFound({ name }: { name: string }) {
   )
 }
 
+/** The button leads to the app's own page under Apps, where its Enable control is:
+ *  the Apps landing (Discover) has none, and a hidden builtin is not in Library. */
 function AppDisabled({ app }: { app: AppHostProps['app'] }) {
   const navigate = useNavigate()
   return (
@@ -227,7 +232,7 @@ function AppDisabled({ app }: { app: AppHostProps['app'] }) {
         <div className="text-center max-w-md">
           <PowerOff size={48} className="text-muted mx-auto mb-4 opacity-30" />
           <p className="text-sm text-muted mb-4">{i18nT('components.appHost.enable_this_app_from_apps_to_use_it')}</p>
-          <Btn onClick={() => navigate('/apps')}><ArrowLeft size={14} /> {i18nT('components.appHost.apps')}</Btn>
+          <Btn onClick={() => navigate(`/apps/detail/${encodeURIComponent(app.name)}`)}><ArrowLeft size={14} /> {i18nT('components.appHost.apps')}</Btn>
         </div>
       </div>
     </>
@@ -276,6 +281,26 @@ function AppNoUI({ app }: { app: AppHostProps['app'] }) {
   )
 }
 
+/** Terminal commands the person types verbatim, so they stay out of the catalog. */
+const startupApproveCommand = (name: string) => `kirocrew app startup ${name}`
+const startupRevokeCommand = (name: string) => `kirocrew app startup ${name} --revoke`
+
+/**
+ * Whether the gateway refuses `bundlePath` because the app's files no longer match
+ * its startup approval (`routes_static.handle_app_ui_file`). Read once after an
+ * import fails; any other answer, or no answer, keeps the import's own error.
+ */
+async function refusedByStartupApproval(bundlePath: string): Promise<boolean> {
+  try {
+    const res = await fetch(bundlePath)
+    if (res.status !== 409) return false
+    const body: unknown = await res.json()
+    return (body as { code?: unknown } | null)?.code === 'app_startup_approval_required'
+  } catch {
+    return false
+  }
+}
+
 /** Shown in place of an app whose bundle the gateway replaced after this page imported it. */
 function ReplacedBundleNotice() {
   return (
@@ -311,11 +336,14 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
   // edits confined to a chunk would stay stale. A page reload re-fetches every
   // module (the app's assets are revalidated on each load, and served no-store
   // in dev mode), guaranteeing the latest bytes across the whole graph.
+  // An automatic update (`unattended`) leaves a mounted app running: nobody asked
+  // for it, and both the reload and the notice would end what the page is doing.
+  // appBundleFreshness still records it, so the next mount loads the new files.
   useEffect(() => {
     if (suppressReload) return
     const handler = (e: Event) => {
-      const detail = (e as CustomEvent).detail as { app?: string } | undefined
-      if (detail?.app !== app.name) return
+      const detail = (e as CustomEvent).detail as { app?: string; unattended?: boolean } | undefined
+      if (detail?.app !== app.name || detail.unattended === true) return
       if (holdReloadRef.current) setReplacedWhileHeld(true)
       else window.location.reload()
     }
@@ -377,13 +405,17 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
       noteAppBundleImport(app.name)
       // A startup mount never reloads the page, so a missing registry chunk must
       // not either: it fails here instead and `onFailure` contains it.
-      return importAppBundle(bundlePath, { demanded: !suppressReload }).catch(err => {
+      return importAppBundle(bundlePath, { demanded: !suppressReload }).catch(async err => {
         // eslint-disable-next-line no-console -- surface bundle load failures for debugging
         console.error('[AppHost] Failed to load %s from %s:', app.name, bundlePath, err)
         if (onFailure) {
           onFailure(err)
           return { default: () => null }
         }
+        // A rejected import() carries no status or body, so the gateway's refusal
+        // of an app whose files changed since its startup approval (a 409 with a
+        // remedy) would reach the person as a bare import error.
+        const approvalRefused = await refusedByStartupApproval(bundlePath)
         // Return a module with a default export that shows the error
         return {
           default: () => (
@@ -396,7 +428,17 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
                   askAgent
                   testId="app-host-load-error"
                   className="mb-4 text-left"
-                  message={errMessage(err) || String(err)}
+                  message={approvalRefused
+                    ? i18nT('components.appHost.startup_approval_changed', {
+                      approve: startupApproveCommand(app.name),
+                      revoke: startupRevokeCommand(app.name),
+                    })
+                    : errMessage(err) || String(err)}
+                  footer={approvalRefused
+                    // An approval reaches a tab only on its next load, and a failed
+                    // module import can stay in this document's module map.
+                    ? <Btn onClick={() => window.location.reload()}><RefreshCw size={14} /> {i18nT('components.appHost.reload_page')}</Btn>
+                    : undefined}
                 />
                 <Btn onClick={() => navigate('/apps')}><ArrowLeft size={14} /> {i18nT('components.appHost.apps')}</Btn>
               </div>
@@ -419,8 +461,11 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
   }, [])
 
   const navigateFn = useCallback((path: string) => navigate(path), [navigate])
-  // Own-slot change signals from the dashboard socket (appSlotPush.ts).
-  const slotPush = useAppSlotPush(app.name)
+  // Signals only the slots the app's APPROVED event declarations admit.
+  const slotPush = useAppSlotPush(
+    app.name,
+    grantedEvents(allowedEvents, app.approvedGrants ? (app.approvedGrants.events ?? []) : null),
+  )
 
   // Kept explicit rather than relying on the SDK's default, which is byte-identical:
   // `AppHostCoverage` asserts this bridge's behaviour at the surface that owns it,

@@ -317,6 +317,32 @@ def test_as_of_is_judged_by_the_check_recall_applies_now(store, monkeypatch):
     assert "2026-03-03T00:00:00+00:00" in seen
 
 
+def test_as_of_reads_the_validity_of_every_ranked_row_in_one_query(store):
+    """Narrowing a ranked list by ``as_of`` costs one metadata read, not one per row."""
+    from kiro_crew import memory_recall_filters as recall_filters
+
+    for index in range(30):
+        _fact(
+            store,
+            f"project.item{index}",
+            f"item {index} is tracked",
+            "2026-01-05T00:00:00+00:00",
+            metadata={"valid_from": "2026-01-01", "valid_until": "2026-03-10"},
+        )
+    rows = [dict(row) for row in store.db.execute(f"SELECT * FROM {store._sem_rel}")]
+    assert len(rows) == 30
+    reads: list[str] = []
+    store.db.set_trace_callback(
+        lambda sql: reads.append(sql) if "memory_record_meta" in sql else None
+    )
+    try:
+        kept = recall_filters.narrow(store, rows, "fact", _at("2026-03-03"))
+    finally:
+        store.db.set_trace_callback(None)
+    assert sorted(row["key"] for row in kept) == sorted(row["key"] for row in rows)
+    assert len(reads) == 1
+
+
 # ---- wire hand-off ---------------------------------------------------------------------
 
 
@@ -377,10 +403,13 @@ def test_the_tool_adds_no_warning_line_to_a_clean_call(seen):
     assert "Warning" not in learn.memory_recall("memory_recall", {"query": "a", "kind": "fact"})
 
 
-def test_the_tool_schema_lists_the_optional_filters_and_requires_only_query():
+def test_the_tool_schema_lists_the_optional_filters_and_open():
     schema = next(t for t in learn.schemas() if t["name"] == "memory_recall")["inputSchema"]
-    assert set(schema["properties"]) == {"query", "kind", "since", "until", "as_of"}
-    assert schema["required"] == ["query"]
+    assert set(schema["properties"]) == {"query", "mode", "id", "kind", "since", "until", "as_of"}
+    # ``open`` takes an id, not a query, so the handler checks query per mode.
+    assert "required" not in schema
+    assert learn.memory_recall("memory_recall", {}).startswith("Error: query must")
+    assert learn.memory_recall("memory_recall", {"mode": "open"}).startswith("Error: open needs")
 
 
 @pytest.mark.asyncio

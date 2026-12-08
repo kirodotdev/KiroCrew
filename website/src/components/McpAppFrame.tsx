@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Maximize2, Minimize2, Shrink, Expand } from 'lucide-react'
 import { IconButton, IconButtonGroup } from './ui'
+import { RemountOnHostMove } from './AdoptPaneHost'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
 import { useTheme } from '../hooks/useTheme'
 import { coversPaneProps } from '../hooks/paneVisibility'
@@ -372,8 +373,18 @@ function OverlayChrome({
  * are callable). Every other not-yet-supported request is rejected with a
  * JSON-RPC method-not-found error. Every inbound message is authenticated by
  * `event.source === iframe.contentWindow` before it is acted on.
+ *
+ * MOVES: in a kept host that moves (the chat's side panel across a fold), the
+ * browser reloads the iframe in its new place, and the navigation guard below
+ * would read that second `load` as the app navigating away and retire the
+ * bridge. So the frame remounts on each move (`RemountOnHostMove`): the app
+ * starts over with a fresh bridge, as it does when its surface mounts it anew.
  */
 export default function McpAppFrame({ payload }: { payload: McpAppRenderPayload }) {
+  return <RemountOnHostMove><McpAppBridgeFrame payload={payload} /></RemountOnHostMove>
+}
+
+function McpAppBridgeFrame({ payload }: { payload: McpAppRenderPayload }) {
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const wrapperRef = useRef<HTMLDivElement>(null)
   const [height, setHeight] = useState(DEFAULT_HEIGHT)
@@ -523,6 +534,8 @@ export default function McpAppFrame({ payload }: { payload: McpAppRenderPayload 
   // not be able to accumulate unbounded in-flight HTTP/socket/backend work.
   // Stable label for log lines emitted by the app (the message handler has []
   // deps, so it must read through a ref rather than close over `payload`).
+  // The name a reader and assistive tech get: the sub-agent, when its call made the app.
+  const appTitle = `${payload.sub_agent ? `${payload.sub_agent} › ` : ''}${payload.server} / ${payload.tool}`
   const labelRef = useRef<string>(`${payload.server}/${payload.tool}`)
   labelRef.current = `${payload.server}/${payload.tool}`
   const inFlightRef = useRef<number>(0)
@@ -1071,7 +1084,7 @@ export default function McpAppFrame({ payload }: { payload: McpAppRenderPayload 
           ? {
               role: 'dialog',
               'aria-modal': true,
-              'aria-label': `${payload.server} / ${payload.tool}`,
+              'aria-label': appTitle,
               tabIndex: -1,
               // Contain keystrokes while the sheet is open, matching the dialog
               // convention already used elsewhere (see ConnectRepoModal). This is
@@ -1090,6 +1103,12 @@ export default function McpAppFrame({ payload }: { payload: McpAppRenderPayload 
       >
         <div className="flex items-center justify-between px-3 py-1.5 border-b border-border bg-bg-elevated">
           <span className="text-[12px] font-mono text-muted truncate">
+            {payload.sub_agent && (
+              <>
+                <span>{payload.sub_agent}</span>
+                <span className="mx-1 opacity-60">›</span>
+              </>
+            )}
             <span className="text-text">{payload.server}</span>
             <span className="mx-1 opacity-60">/</span>
             {payload.tool}
@@ -1154,7 +1173,7 @@ export default function McpAppFrame({ payload }: { payload: McpAppRenderPayload 
           // visual offset with no perspective set. Same remedy as
           // ArtifactBody / WidgetFrame / ArtifactThumbs; keep them in step.
           style={{ height: displayHeight, transform: 'translateZ(0)' }}
-          title={`${payload.server} / ${payload.tool}`}
+          title={appTitle}
         />
       </div>
     </>

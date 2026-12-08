@@ -1,4 +1,4 @@
-import { memo, useState, useRef, useEffect, useCallback, useMemo, type ReactNode } from 'react'
+import { memo, useState, useRef, useEffect, useCallback, useMemo, type ReactNode, type RefObject } from 'react'
 import { parseSessionSeed } from '../../lib/crewSeed'
 import { MessageByline, OtherSenderBubble, SpeakerHeading, useSeedSender } from './shared-crew/MessageByline'
 import { QueuedSendLabel } from './shared-crew/QueuedSendLabel'
@@ -18,7 +18,7 @@ import { useReducedMotion } from '../../hooks/useReducedMotion'
 import { useReturnInsertsNewline } from '../../hooks/useComposerSendMode'
 import { applySearchHighlights, clearSearchHighlights } from '../../utils/domHighlight'
 import { containedSelectionRange } from '../../utils/selectionContainment'
-import { type PasteBlock, expandAll as expandPasteTokens } from '../../utils/pasteTokens'
+import { type PasteBlock, expandAll as expandPasteTokens, formatToken } from '../../utils/pasteTokens'
 
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
@@ -27,9 +27,14 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { Btn } from '../../components/ui'
 import SteerDecisionLine from './SteerDecisionLine'
 import EditSkillPicker, { type EditFieldBinding, type EditSkillPickerTarget } from './EditSkillPicker'
+import EditResendCodeView, { type EditResendCodeViewHandle } from './EditResendCodeView'
+import { draftHasCode } from './editDraftParts'
+import { isMacOSPlatform } from '../../utils/platform'
 import QuoteCard from './QuoteCard'
+import PinnedMark from './PinnedMark'
 import { QuoteJumpCtx } from '../../components/markdown/contexts'
 import MessageContextMenu, { type MessageMenuItem } from './MessageContextMenu'
+import { useMenuOpensDialog } from '../../hooks/useMenuOpensDialog'
 import MessageActionMenuItems, { NO_ACTIONS, useMessageActionsFor } from '../../messageActions/MessageActionMenuItems'
 import { prependQuote, quoteBlock, readMessageQuote, stripQuoteBlock, type MessageQuote } from '../../chat-core/composer/messageQuote'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '../../components/ui/dropdown-menu'
@@ -38,6 +43,7 @@ import { useRowDisclosure } from './rowDisclosure'
 import { revealComposer } from './composerFocus'
 import type { SteerRetractAction, SteerRetractRefusalNotice } from '../../hooks/useSteerRetract'
 import { useChatSetting } from '../../hooks/useChatSetting'
+import { useSteerLabelKey } from '../../hooks/useSteerWaitingLabel'
 // Steer bubbles play a one-shot entrance (slide-in + ring pulse) when they land.
 // The chat transcript is virtualized, so a row can remount when scrolled away and
 // back; without this guard the entrance would replay every time. Module-level set
@@ -121,6 +127,8 @@ interface UserMessageProps {
   mode?: string
   pinned?: boolean
   onTogglePin?: () => void
+  /** Open the session's Pins tab from the row's pinned mark. Absent: the mark is a plain label. */
+  onShowPins?: () => void
   /** Open (or start) the reply thread on this message. Only a crewmate's chat offers it. */
   onReplyInThread?: () => void
   /** Whether the slot currently has a running turn. Gates the pending-steer
@@ -145,6 +153,11 @@ interface UserMessageProps {
    *  send while the member works is a steer), the badge would label every
    *  such send with the mechanics the surface exists to hide. */
   hideSteerBadge?: boolean
+  /** The slot whose turn a pending mid-turn message waits on, for a host that
+   *  has the slot but must not turn on the row's slot-keyed controls (copy link,
+   *  queued label) by passing `slotKey`. Display only: it picks the pending
+   *  row's label. Defaults to `slotKey`. */
+  steerSlot?: string
   /** Bubble colour. `default` is the single-chat page's neutral `bg-card`
    *  surface. `accent` fills the bubble with the theme accent and sets its text
    *  to `--accent-fg` — the iMessage pairing a crewmate's chat uses (#17839),
@@ -191,15 +204,19 @@ interface UserMessageProps {
   steerActionRequestFailed?: boolean
 }
 
-const UserMessage = memo(function UserMessage({ content, meta, timestamp: timestampProp, timestampTitle, renderContent, canEdit, messageIndex, messageTs, onEditResend, doubleClickToEdit = false, slotKey, slotTitle, editSkillPicker, sessions, onSessionOpen, mode, pinned, onTogglePin, onReplyInThread, slotRunning, showQueuedSend, continuesRun, hideSteerBadge, tone = 'default', editRequest, onEditConsumed, onQuoteMessage, onJumpToQuote, onJumpToQuotedText, onSteerAction, steerActionPending, steerActionRefusal, steerActionRequestFailed }: UserMessageProps) {
+const UserMessage = memo(function UserMessage({ content, meta, timestamp: timestampProp, timestampTitle, renderContent, canEdit, messageIndex, messageTs, onEditResend, doubleClickToEdit = false, slotKey, slotTitle, editSkillPicker, sessions, onSessionOpen, mode, pinned, onTogglePin, onShowPins, onReplyInThread, slotRunning, showQueuedSend, continuesRun, hideSteerBadge, steerSlot, tone = 'default', editRequest, onEditConsumed, onQuoteMessage, onJumpToQuote, onJumpToQuotedText, onSteerAction, steerActionPending, steerActionRefusal, steerActionRequestFailed }: UserMessageProps) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // Settings -> Chat -> Show Timestamps, read here so every surface that draws
   // this bubble follows it, as AssistantMessage does.
   const timestamp = useChatSetting('showTimestamps') ? timestampProp : undefined
   const [editing, setEditing] = useState(false)
+  const moreLayer = useMenuOpensDialog()
   const ime = useImeGuard()
   const returnInsertsNewline = useReturnInsertsNewline()
   const [draft, setDraft] = useState(content)
+  // Set while the open draft holds code: the editor shows code parts.
+  const [codeEdit, setCodeEdit] = useState(false)
+  const codeViewRef = useRef<EditResendCodeViewHandle>(null)
   // Outcome of the last Copy / Copy-link press, shown on the icon for 1.5s.
   // `failed` is the refused clipboard write (permission, insecure context):
   // previously the icon simply never flipped, so the person could not tell
@@ -292,6 +309,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
   // confirmed badge: "Steering…" and "runs as its own message" are the same
   // steer/queue vocabulary the steer-only surface exists to hide.
   const pendingSteer = !hideSteerBadge && steerMeta && !!slotRunning && (steerState === 'written' || (steerOptimistic && !steerState))
+  const steerLabelKey = useSteerLabelKey(steerSlot ?? slotKey, pendingSteer)
   // `superseded` keeps the requeued label: the shared turn grouping skips that
   // row, and a surface that still draws it shows what main showed.
   const requeuedSteer = !hideSteerBadge && steerMeta
@@ -394,6 +412,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
     const body = carriedQuote ? stripQuoteBlock(content, carriedQuote) : content
     const initial = pastes.length ? expandPasteTokens(body, pastes) : body
     setDraft(initial)
+    setCodeEdit(draftHasCode(initial))
     setEditing(true)
   }, [content, meta, carriedQuote])
 
@@ -406,8 +425,10 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
     lastEditRequestRef.current = editRequest
     if (editing) {
       // Already open with a draft in progress — restart would overwrite it
-      // with the original content. Just refocus, no re-fetch.
-      taRef.current?.focus()
+      // with the original content. Just refocus, no re-fetch: the text box,
+      // or in the code view the field last focused there.
+      if (taRef.current) taRef.current.focus()
+      else codeViewRef.current?.focus()
       onEditConsumed?.()
     } else if (canEdit && onEditResend) {
       startEdit()
@@ -483,11 +504,11 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
     chips.forEach(chip => {
       const seq = Number(chip.getAttribute('data-paste-seq'))
       const block = bySeq.get(seq)
-      if (block) chip.replaceWith(document.createTextNode(block.content))
+      if (block) chip.replaceWith(document.createTextNode(formatToken(block)))
     })
     const tmp = document.createElement('div')
     tmp.appendChild(frag)
-    const text = tmp.textContent ?? ''
+    const text = expandPasteTokens(tmp.textContent ?? '', pastes)
     if (!text) return
     e.clipboardData.setData('text/plain', text)
     e.preventDefault()
@@ -611,7 +632,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
             transition={{ duration: 0.28, ease: 'easeOut' }}
             onAnimationComplete={() => setCollapseDone(true)}
           >
-            <div className={`message-bubble mc-message-font-scope msg-content px-4 py-2 leading-relaxed rounded-xl overflow-hidden min-w-0 w-fit max-w-full ${tone === 'accent' ? 'user-bubble user-bubble-accent bg-accent text-accent-fg' : 'user-bubble bg-card text-card-fg'}`} style={{ overflowWrap: 'anywhere', wordBreak: 'break-word', fontSize: 'var(--mc-message-font-size, 14px)' }}>
+            <div className={`message-bubble mc-message-font-scope msg-content px-4 py-2 leading-relaxed rounded-xl flow-root overflow-clip min-w-0 w-fit max-w-full ${tone === 'accent' ? 'user-bubble user-bubble-accent bg-accent text-accent-fg' : 'user-bubble bg-card text-card-fg'}`} style={{ overflowWrap: 'anywhere', wordBreak: 'break-word', fontSize: 'var(--mc-message-font-size, 14px)' }}>
               {renderContent(lastBubbleBodyRef.current, meta, messageTs || ((meta as { clientTs?: string })?.clientTs))}
             </div>
           </motion.div>
@@ -631,28 +652,49 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
   if (editing) {
     // One field for both paths: with `editSkillPicker` the `$` menu supplies
     // its change and focus handlers, without it the draft is all there is.
-    const renderEditField = (bind: EditFieldBinding) => (
-      <textarea
-        ref={taRef}
-        rows={1}
-        aria-label={i18nT('pages.chat.userMessage.edit_message')}
-        // focus-cue-ok: the cue is the wrapping .edit-grow frame above, which
-        // paints a 2px accent outline for the whole edit session; a second
-        // ring on the textarea would double-paint the one control.
-        className="bg-transparent text-card-fg resize-none overflow-hidden focus:outline-hidden leading-relaxed"
-        style={{ fontSize: 'var(--mc-message-font-size, 14px)' }}
-        value={draft}
-        onChange={bind.onChange}
-        {...ime.bindComposition<HTMLTextAreaElement>({ onFocus: bind.onFocus, onBlur: bind.onBlur })}
-        onKeyDown={e => {
-          // Rule 1: textarea — claim the key, so a declined (IME) Enter is
-          // still consumed instead of inserting a newline into the draft.
-          // An open `$` menu takes Enter and Escape first (its document
-          // capture listener), so a pick never sends and never cancels.
-          if (e.key === 'Enter' && !e.shiftKey && !returnInsertsNewline) { if (ime.claimEnter(e)) submit() }
-          if (e.key === 'Escape') { ime.reset(); cancel() }
-        }}
-      />
+    // The code view draws one per text part, each with its own value and ref.
+    const editField = (value: string, onValue: (next: string) => void, ref: RefObject<HTMLTextAreaElement>) => {
+      const renderField = (bind: EditFieldBinding) => (
+        <textarea
+          ref={ref}
+          rows={1}
+          aria-label={i18nT('pages.chat.userMessage.edit_message')}
+          // focus-cue-ok: the cue is the wrapping .edit-grow frame above, which
+          // paints a 2px accent outline for the whole edit session; a second
+          // ring on the textarea would double-paint the one control.
+          className="bg-transparent text-card-fg resize-none overflow-hidden focus:outline-hidden leading-relaxed"
+          style={{ fontSize: 'var(--mc-message-font-size, 14px)' }}
+          value={value}
+          onChange={bind.onChange}
+          {...ime.bindComposition<HTMLTextAreaElement>({ onFocus: bind.onFocus, onBlur: bind.onBlur })}
+          onKeyDown={e => {
+            // Rule 1: textarea — claim the key, so a declined (IME) Enter is
+            // still consumed instead of inserting a newline into the draft.
+            // An open `$` menu takes Enter and Escape first (its document
+            // capture listener), so a pick never sends and never cancels.
+            if (e.key === 'Enter' && !e.shiftKey && !returnInsertsNewline) { if (ime.claimEnter(e)) submit() }
+            if (e.key === 'Escape') { ime.reset(); cancel() }
+          }}
+        />
+      )
+      return editSkillPicker
+        ? <EditSkillPicker target={editSkillPicker} value={value} onValueChange={onValue} textareaRef={ref} anchorRef={editBubbleRef} renderField={renderField} />
+        : renderField({ onChange: e => onValue(e.target.value) })
+    }
+    const sendTitle = codeEdit
+      ? i18nT('pages.chat.userMessage.send_enter_code', { shortcut: isMacOSPlatform() ? '⌘Enter' : 'Ctrl+Enter' })
+      : i18nT('pages.chat.userMessage.send_enter')
+    const editActions = (
+      <>
+        {/* Send rewinds: say what it costs, beside the button that does it. */}
+        <span className="text-[12px] leading-4 text-muted">{i18nT('pages.chat.userMessage.edit_replaces_below')}</span>
+        <button onClick={cancel} className="px-3 py-1 text-[13px] leading-5 text-muted hover:text-text rounded border border-border hover:bg-bg-hover transition-colors" title={i18nT('pages.chat.userMessage.cancel_esc')}>
+          {i18nT('pages.chat.userMessage.cancel')}
+        </button>
+        <button onClick={submit} className="flex items-center gap-1 px-3 py-1 text-[13px] leading-5 bg-accent text-accent-fg rounded hover:bg-accent/80 transition-colors" title={sendTitle}>
+          <Send size={10} /> {i18nT('pages.chat.userMessage.send')}
+        </button>
+      </>
     )
     return sideOf(() => (
       // `data-message-editing`: usePinnedPrompt reads this off the row it is about
@@ -660,7 +702,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
       // the card copies only a bubble, so an edit opened before the row reached
       // the fold would otherwise continue inside an invisible textarea, with its
       // Send out of reach. The editor stays visible; the banner is simply absent.
-      <div data-role="user" data-message-editing="" className="group/msg flex flex-col items-end max-w-full">
+      <div data-role="user" data-message-editing={codeEdit ? 'code' : ''} className={`group/msg flex flex-col items-end max-w-full ${codeEdit ? 'w-full' : ''}`}>
         {/* Offscreen heading: the transcript is a flat run of bubbles, so a
             screen reader arriving mid-conversation has nothing to navigate by
             and no cue to who is speaking — the right/left alignment that says
@@ -669,33 +711,37 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
             through a conversation. Offscreen because the visual design already
             carries the speaker. */}
         <SpeakerHeading meta={meta} slotKey={slotKey} relayedFrom={seed || relay ? (senderTitle || seedFrom || undefined) : undefined} />
-        {/* `edit-grow` is a CSS grid auto-sizer: a hidden ::after mirror (fed by
-            data-replicated-value) drives the grid track so the textarea grows
-            with its own content — width AND height — exactly like the read-only
-            bubble it replaces, capped at the content column (Settings → Chat →
-            Content Width, via the row's --mc-content-width). No JS measurement. */}
-        <div
-          ref={editBubbleRef}
-          className="edit-grow user-bubble px-4 py-2 leading-relaxed rounded-xl bg-card text-card-fg overflow-hidden min-w-0 w-fit max-w-full outline-solid outline-2 -outline-offset-2 outline-accent/60 focus-within:outline-accent"
-          data-replicated-value={draft}
-          style={{ overflowWrap: 'anywhere', wordBreak: 'break-word', fontSize: 'var(--mc-message-font-size, 14px)' }}
-        >
-          {editSkillPicker
-            ? <EditSkillPicker target={editSkillPicker} value={draft} onValueChange={setDraft} textareaRef={taRef} anchorRef={editBubbleRef} renderField={renderEditField} />
-            : renderEditField({ onChange: e => setDraft(e.target.value) })}
-        </div>
-        {/* Actions sit BELOW the bubble (like the read-only action row) so they
-            never impose a min-width floor on the auto-sized bubble. */}
-        <div className="flex justify-end items-center gap-2 mt-1">
-          {/* Send rewinds: say what it costs, beside the button that does it. */}
-          <span className="text-[12px] leading-4 text-muted">{i18nT('pages.chat.userMessage.edit_replaces_below')}</span>
-          <button onClick={cancel} className="px-3 py-1 text-[13px] leading-5 text-muted hover:text-text rounded border border-border hover:bg-bg-hover transition-colors" title={i18nT('pages.chat.userMessage.cancel_esc')}>
-            {i18nT('pages.chat.userMessage.cancel')}
-          </button>
-          <button onClick={submit} className="flex items-center gap-1 px-3 py-1 text-[13px] leading-5 bg-accent text-accent-fg rounded hover:bg-accent/80 transition-colors" title={i18nT('pages.chat.userMessage.send_enter')}>
-            <Send size={10} /> {i18nT('pages.chat.userMessage.send')}
-          </button>
-        </div>
+        {codeEdit ? (
+          <EditResendCodeView
+            ref={codeViewRef}
+            draft={draft}
+            onDraftChange={setDraft}
+            bubbleRef={editBubbleRef}
+            renderTextField={editField}
+            plainField={editField(draft, setDraft, taRef)}
+            onSubmit={submit}
+            actions={editActions}
+          />
+        ) : (
+          <>
+            {/* `edit-grow` is a CSS grid auto-sizer: a hidden ::after mirror (fed by
+                data-replicated-value) drives the grid track so the textarea grows
+                with its own content — width AND height — exactly like the read-only
+                bubble it replaces, capped at the content column (Settings → Chat →
+                Content Width, via the row's --mc-content-width). No JS measurement. */}
+            <div
+              ref={editBubbleRef}
+              className="edit-grow user-bubble px-4 py-2 leading-relaxed rounded-xl bg-card text-card-fg overflow-hidden min-w-0 w-fit max-w-full outline-solid outline-2 -outline-offset-2 outline-accent/60 focus-within:outline-accent"
+              data-replicated-value={draft}
+              style={{ overflowWrap: 'anywhere', wordBreak: 'break-word', fontSize: 'var(--mc-message-font-size, 14px)' }}
+            >
+              {editField(draft, setDraft, taRef)}
+            </div>
+            {/* Actions sit BELOW the bubble (like the read-only action row) so they
+                never impose a min-width floor on the auto-sized bubble. */}
+            <div className="flex justify-end items-center gap-2 mt-1">{editActions}</div>
+          </>
+        )}
       </div>
     ))
   }
@@ -763,7 +809,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
   const appActions = compactRow && !standIn && quotableContent.trim().length > 0 ? userRoleActions : NO_ACTIONS
   const moreHasItems = quoteInMore || canCopyLink || canPin || editInMore || appActions.length > 0
   const menuItems: MessageMenuItem[] = onQuoteMessage ? [
-    ...(quoteOffered ? [{ id: 'quote', label: i18nT('pages.chat.userMessage.quote_message'), icon: <Quote size={14} />, onSelect: quoteShown }] : []),
+    ...(quoteOffered ? [{ id: 'quote', label: i18nT('pages.chat.userMessage.quote_message'), icon: <Quote size={14} />, onSelect: quoteShown, movesFocus: true }] : []),
     // "Copy text", the words the reply's menus use, so the same action reads
     // the same on both rows (UX review).
     { id: 'copy', label: i18nT('pages.chat.assistantMessage.copy_text'), icon: <Copy size={14} />, onSelect: copyMessage, separatorBefore: quoteOffered },
@@ -782,6 +828,9 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
     // the transcript row clamps to --mc-content-width, so Settings → Chat →
     // Content Width governs it exactly as it governs agent output (#8398), while
     // `w-fit` keeps a short message hugging its text.
+    // `flow-root overflow-clip`, not `overflow-hidden`: the same clip and
+    // margin containment without a scroll container, so a code block's sticky
+    // header (CodeBlock) sticks to the transcript's scroller.
     // A carried quote gives the bubble a FIXED floor (16rem), because the card
     // inside takes no intrinsic width (see QuoteCard) and a quoted "why?" would
     // otherwise draw a 60px card. Fixed, not a percentage: every box between
@@ -791,7 +840,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
     // Disable is safe: the keyboard-accessible edit path is the aria-labelled
     // pencil button in the action row below, not this bubble.
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions
-    <div ref={userRef} data-hl-scope="" onCopy={handleCopy} onDoubleClick={dblClickEdits ? handleDoubleClick : undefined} onAnimationEnd={landedFlash ? endLandedFlash : undefined} data-landed-from-steer={landedFlash ? '' : undefined} className={`message-bubble mc-message-font-scope msg-content px-4 py-2 leading-relaxed rounded-xl overflow-hidden min-w-0 w-fit max-w-full ${carriedQuote ? 'min-w-64' : ''} ${landedFlash ? 'animate-steer-landed' : ''} ${isSteer ? 'bg-accent-subtle text-text' : outlined ? 'user-bubble user-bubble-other text-text ring-1 ring-inset ring-border-strong forced-colors:border' : tone === 'accent' ? 'user-bubble user-bubble-accent bg-accent text-accent-fg' : 'user-bubble bg-card text-card-fg'}`} style={{ overflowWrap: 'anywhere', wordBreak: 'break-word', fontSize: 'var(--mc-message-font-size, 14px)' }}>
+    <div ref={userRef} data-hl-scope="" onCopy={handleCopy} onDoubleClick={dblClickEdits ? handleDoubleClick : undefined} onAnimationEnd={landedFlash ? endLandedFlash : undefined} data-landed-from-steer={landedFlash ? '' : undefined} className={`message-bubble mc-message-font-scope msg-content px-4 py-2 leading-relaxed rounded-xl flow-root overflow-clip min-w-0 w-fit max-w-full ${carriedQuote ? 'min-w-64' : ''} ${landedFlash ? 'animate-steer-landed' : ''} ${isSteer ? 'bg-accent-subtle text-text' : outlined ? 'user-bubble user-bubble-other text-text ring-1 ring-inset ring-border-strong forced-colors:border' : tone === 'accent' ? 'user-bubble user-bubble-accent bg-accent text-accent-fg' : 'user-bubble bg-card text-card-fg'}`} style={{ overflowWrap: 'anywhere', wordBreak: 'break-word', fontSize: 'var(--mc-message-font-size, 14px)' }}>
       {/* `messageTs` FIRST, `clientTs` only as a fallback. The opposite order is
           correct for the audio key above, which wants the optimistic bubble's own
           identity, but this value is COMPARED against server-clock slot mint
@@ -881,8 +930,8 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
           (<br>). Container pre-wrap is avoided because react-markdown emits
           literal "\n" text nodes between block elements; under pre-wrap those
           render as visible blank lines and inflate the gaps between list
-          items and paragraphs. Assistant markdown keeps standard
-          CommonMark soft-break-collapse. */}
+          items and paragraphs. Agent replies pass `softBreaks` too
+          (AssistantMessage), so both sides keep their lines. */}
       {isSteer ? (
         <>
           {/* Injected into the RUNNING turn — badge + accent bubble + one-shot
@@ -938,7 +987,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
           {/* Shared Crew: who sent this, when it was someone other than the viewer. */}
           <MessageByline meta={meta} slotKey={slotKey} continuesRun={continuesRun} />
           {/* Shared Crew: the host is holding this send for capacity. */}
-          {showQueuedSend && slotKey && <QueuedSendLabel slotKey={slotKey} />}
+          {showQueuedSend && slotKey && <QueuedSendLabel slotKey={slotKey} meta={meta} />}
           {pendingSend && (
             /* The plain send's counterpart to the steer line below: same slot,
                same muted weight, same pulse for a wait still open (a late echo
@@ -967,7 +1016,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
                   <span className="inline-flex items-center gap-1 animate-pulse" role={steerActionPending ? 'status' : undefined}>
                     {steerActionPending
                       ? <><SteerActionIcon action={steerActionPending} /> {i18nT(STEER_IN_FLIGHT_KEY[steerActionPending])}</>
-                      : <><Target size={12} className="shrink-0" /> {i18nT('pages.chat.userMessage.steering')}</>}
+                      : <><Target size={12} className="shrink-0" /> {i18nT(steerLabelKey)}</>}
                   </span>
                   {!steerActionPending && <InfoTip text={i18nT('pages.chat.userMessage.redirecting_the_running_turn_not_yet_confirmed')} />}
                 </span>
@@ -1042,6 +1091,9 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
           {bubbleWithMenu(other || held)}
         </>
       )}
+      {/* Directly under the bubble, above the hover-revealed strip, as the
+          reply's mark sits above its footer. */}
+      {pinned && <PinnedMark onShowPins={onShowPins} />}
       {/* Where the pointer cannot hover the footer is always visible and its
           descendant overrides grow every action to a 40px touch target (20px
           icon + 10px padding); hover-capable pointers keep the reveal-on-hover
@@ -1113,9 +1165,9 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
                 <MoreHorizontal size={14} />
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-[210px]">
+            <DropdownMenuContent align="end" className="min-w-[210px]" onCloseAutoFocus={moreLayer.onCloseAutoFocus}>
               {quoteInMore && (
-                <DropdownMenuItem data-testid="quote-message-menu-item" onSelect={quoteShown}>
+                <DropdownMenuItem data-testid="quote-message-menu-item" onSelect={() => moreLayer.openLayer(quoteShown)}>
                   {/* Layout and the touch floor live on this span: the primitive owns its own classes (shadcn/no-restyle). */}
                   <span className="flex items-center gap-2 [@media(hover:none)]:min-h-7">
                     <Quote className="lucide-inline shrink-0" /><span>{i18nT('pages.chat.userMessage.quote_message')}</span>

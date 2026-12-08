@@ -100,8 +100,9 @@ logger = logging.getLogger("kiro_crew.acp.client")
 
 
 #: The ACP subagents form claude-agent-acp sends a client that declares
-#: ``subagents`` (measured on 0.94.0 and 0.107.0): the child's lifecycle, on the
-#: session that started it.
+#: ``subagents`` (measured on 0.94.0, 0.107.0 and 0.113.0): the child's lifecycle, on
+#: the session that started it. On 0.113.0 the turn that starts a child does not
+#: wait for it: the prompt's answer comes first, and the child's frames follow.
 UPDATE_SUBAGENT_UPDATE = "subagent_update"
 #: The prompt a child was handed, on the child's own session. Its ``messageId`` is
 #: the parent's Agent ``toolCallId`` for the first delegation.

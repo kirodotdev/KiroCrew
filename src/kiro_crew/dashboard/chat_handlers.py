@@ -105,9 +105,12 @@ from kiro_crew.dashboard.chat_api import resume as _owner_resume
 from kiro_crew.dashboard.chat_api import resume_identity as _owner_resume_identity
 from kiro_crew.dashboard.chat_api import resume_live as _owner_resume_live
 from kiro_crew.dashboard.chat_api import resume_window as _owner_resume_window
+from kiro_crew.dashboard.chat_api import send_binding as _owner_send_binding
 from kiro_crew.dashboard.chat_api import send_decision as _owner_send_decision
+from kiro_crew.dashboard.chat_api import send_gates as _owner_send_gates
 from kiro_crew.dashboard.chat_api import session_relaunch as _owner_session_relaunch
 from kiro_crew.dashboard.chat_api import slot_approval as _owner_slot_approval
+from kiro_crew.dashboard.chat_api import slot_birth_project as _owner_slot_birth_project
 from kiro_crew.dashboard.chat_api import slot_create as _owner_slot_create
 from kiro_crew.dashboard.chat_api import slot_detail as _owner_slot_detail
 from kiro_crew.dashboard.chat_api import slot_discard as _owner_slot_discard
@@ -130,6 +133,7 @@ from kiro_crew.dashboard.chat_api.agent_switch import (  # noqa: F401
     _crew_mode_lock_refusal,
     _has_user_message,
     _MemberMemoryRequiresNewConversation,
+    _transcript_has_user_message,
     agent_switch_outcome,
     api_chat_slot_agent,
     clear_slot_model_binding,
@@ -153,12 +157,7 @@ from kiro_crew.dashboard.chat_api.app_admission import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_api.chat_send import (  # noqa: F401
     _api_chat_send,
-    _committed_if_accepted,
-    _composer_locked_answer,
-    _send_binds_agent,
     _send_harness_command,
-    _send_id_of,
-    _settle_send_race,
     _sweep_stale_permissions,
     api_chat,
 )
@@ -225,6 +224,7 @@ from kiro_crew.dashboard.chat_api.project_lists import (  # noqa: F401
     _add_favorite_project,
     _favorite_projects_path,
     _favorites_unreadable_response,
+    _hidden_from_display,
     _load_favorite_projects,
     _load_recent_projects,
     _probe_favorite_candidate,
@@ -265,9 +265,16 @@ from kiro_crew.dashboard.chat_api.resume_live import (  # noqa: F401
 from kiro_crew.dashboard.chat_api.resume_window import (  # noqa: F401
     _reconcile_slot_window,
 )
+from kiro_crew.dashboard.chat_api.send_binding import _send_binds_agent  # noqa: F401
 from kiro_crew.dashboard.chat_api.send_decision import (  # noqa: F401
     decided_message_handling,
     steer_is_auto,
+)
+from kiro_crew.dashboard.chat_api.send_gates import (  # noqa: F401
+    _committed_if_accepted,
+    _composer_locked_answer,
+    _send_id_of,
+    _settle_send_race,
 )
 from kiro_crew.dashboard.chat_api.session_relaunch import (  # noqa: F401
     _report_reload_respawn,
@@ -303,10 +310,18 @@ from kiro_crew.dashboard.chat_api.slot_approval import (  # noqa: F401
     bare_approval_decide_allowed,
     deny_session_approval_caller,
 )
-from kiro_crew.dashboard.chat_api.slot_create import (  # noqa: F401
-    _app_hides_own_mode,
+from kiro_crew.dashboard.chat_api.slot_birth_project import (  # noqa: F401
+    PreviousChatCarry,
     _birth_default_project,
     _birth_project,
+    _birth_spawn_backend,
+    _previous_chat_carry,
+    _previous_chat_lends_project,
+    _previous_chat_source,
+    _resolved_birth_project,
+)
+from kiro_crew.dashboard.chat_api.slot_create import (  # noqa: F401
+    _app_hides_own_mode,
     _check_new_slot_assignment,
     _created_slot_row,
     _default_template_stamp,
@@ -314,7 +329,6 @@ from kiro_crew.dashboard.chat_api.slot_create import (  # noqa: F401
     _persist_app_agent_owner,
     _persist_birth_line,
     _resolved_birth_bindings,
-    _resolved_birth_project,
     _retract_failed_newborn,
     api_chat_slot_create,
 )
@@ -350,6 +364,7 @@ from kiro_crew.dashboard.chat_api.slot_effort import (  # noqa: F401
     _restart_for_approve_for_me,
     _write_session_switch,
     api_chat_slot_approve_for_me,
+    api_chat_slot_auto_mode,
     api_chat_slot_fast_mode,
     api_chat_slot_reasoning_effort,
     api_chat_slot_selection_capabilities,
@@ -360,12 +375,14 @@ from kiro_crew.dashboard.chat_api.slot_effort import (  # noqa: F401
 from kiro_crew.dashboard.chat_api.slot_guards import (  # noqa: F401
     _CommitToken,
     _record_explicit_agent_selection,
+    _replay_gap_open,
     _reset_slot_session_or_warn,
     _send_writes_persona,
     _slot_replaced_while_queued,
     _subagents_attached_detail,
     _subagents_attached_response,
     _switch_target_busy,
+    _take_turn_lease,
 )
 from kiro_crew.dashboard.chat_api.slot_lifecycle import (  # noqa: F401
     _RESOURCE_SUBSCRIPTION_RETIRE_SECS,
@@ -474,6 +491,7 @@ from kiro_crew.dashboard.chat_api.turn_stop import (  # noqa: F401
 from kiro_crew.dashboard.chat_auto_tag import maybe_auto_tag  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import (  # noqa: F401
     CHAT_BANNER_META_KEY,
+    SOUND_AUTOMATION_META_KEY,
     STEER_REQUEUED,
     STEER_STEERED,
     TURN_ACTOR_META_KEY,
@@ -528,6 +546,7 @@ from kiro_crew.dashboard.chat_persistence import (  # noqa: F401
     remember_unknown_row_fields,
     save_slot_off_loop,
 )
+from kiro_crew.dashboard.chat_regenerate import PERSON_REQUEST_META_KEY
 from kiro_crew.dashboard.chat_runner import (  # noqa: F401
     _arm_pending_reset_retry,
     _context_usage_payload,
@@ -593,6 +612,7 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     restore_replacement_if_handover_did_not_land,
+    signout_hold_active,
     slot_history_key,
     slot_transcript_key,
     subagents_attached_async,
@@ -605,6 +625,7 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     transcripts_share_file,
 )
+from kiro_crew.dashboard.chat_utils_injected_rows import MENTION_TYPED_WORDS_META_KEY
 from kiro_crew.dashboard.default_session_folder import (  # noqa: F401
     resolve_default_session_folder,
 )
@@ -646,6 +667,8 @@ from kiro_crew.dashboard.slot_buffers import (  # noqa: F401
     MAX_SOURCE_LABEL_LEN,
     MERGED_FROM_MAX_CREATED_AT_CHARS,
     MERGED_FROM_META_KEY,
+    OPTION_ACTION_META_KEY,
+    OPTION_ACTION_NOTE,
     SOURCE_LABEL_CTRL_RE,
     DeferredHoldFull,
     DeferredHoldOutcome,
@@ -718,6 +741,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     _MAX_DISMISSED_SOURCE_LINKS,
     TURN_OPENING_INJECT_KINDS,
     DashboardState,
+    SlotOrigin,
     _ChatSlot,
     _mark_permission_resolved,
     _normalize_slot_key,
@@ -872,6 +896,10 @@ _SESSION_RELOAD_NOTICE = (
 #: Slack thread, which the fallback title reads as Slack mrkdwn.
 #: ``TEXT_INJECTED_META_KEY`` is the gateway's record that a row's text is not the
 #: person's, which Regenerate reads; a caller-supplied one would mislabel typed text.
+#: ``PERSON_REQUEST_META_KEY`` gives such a row's regenerate the person's authority
+#: over session directives (``chat_regenerate``), so only the API route writes it.
+#: ``MENTION_TYPED_WORDS_META_KEY`` is the gateway's record, on a retry's queue
+#: entry, of where the person's words start in an @mention's expansion.
 #: ``steer``, ``steerState`` and ``requeued_steer_row_mid`` are the gateway's
 #: record of a steer's lifecycle (``chat_delivery``, ``chat_turn/steer_queue``).
 #: A row stamped ``steerState: superseded`` is hidden from the transcript
@@ -883,6 +911,8 @@ RESERVED_ROW_META_KEYS = frozenset(
         "decisions_strip",
         HUMAN_TURN_META_KEY,
         TURN_ACTOR_META_KEY,
+        # Server-only sound provenance: a client must not mark its own send quiet.
+        SOUND_AUTOMATION_META_KEY,
         "slack_sender",
         "slack_request",
         CHAT_BANNER_META_KEY,
@@ -893,6 +923,8 @@ RESERVED_ROW_META_KEYS = frozenset(
         CARD_ORIGIN_META_KEY,
         SLACK_TEXT_META_KEY,
         TEXT_INJECTED_META_KEY,
+        PERSON_REQUEST_META_KEY,
+        MENTION_TYPED_WORDS_META_KEY,
         "steer",
         "steerState",
         # Redirects a pin or link on a superseded row (`_retire_superseded_steer_row`).
@@ -1546,6 +1578,7 @@ _facade_compose(
         _owner_app_admission,
         _owner_chat_send,
         _owner_send_decision,
+        _owner_send_gates,
         _owner_conductor_close,
         _owner_continue_turn,
         _owner_crew_steer,
@@ -1558,8 +1591,10 @@ _facade_compose(
         _owner_resume_identity,
         _owner_resume_live,
         _owner_resume_window,
+        _owner_send_binding,
         _owner_session_relaunch,
         _owner_slot_approval,
+        _owner_slot_birth_project,
         _owner_slot_create,
         _owner_slot_detail,
         _owner_slot_discard,

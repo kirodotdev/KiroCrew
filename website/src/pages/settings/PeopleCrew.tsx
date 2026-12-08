@@ -25,6 +25,7 @@ import { personSource, principalInitials, principalName, waitingInvites, type Pe
 import { SettingsCard, SettingsSection } from '../../components/settings'
 import { Badge, Btn, Input } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
+import TruncatedText from '../../components/TruncatedText'
 import Modal from '../../components/Modal'
 import { sharedCrewKeys } from '../../hooks/sharedCrew/sharedCrewSocket'
 import { fmtDateTime, fmtNumber } from '../../i18n/format'
@@ -163,7 +164,7 @@ function PersonLine({ row, usageAvailable, invite, ssmInvite, canManage, fallbac
       <Avatar row={row} />
       <div className="flex flex-col gap-0.5 min-w-0 flex-1">
         <div className="flex items-center gap-2 min-w-0 flex-wrap">
-          <span className="text-sm font-medium text-text-strong truncate max-w-full" title={name}>{name}</span>
+          <TruncatedText full={name} className="text-sm font-medium text-text-strong max-w-full" />
           {row.is_viewer && row.is_owner
             ? <Badge variant="muted">{i18nT('sharedCrew.you_host')}</Badge>
             : row.is_viewer

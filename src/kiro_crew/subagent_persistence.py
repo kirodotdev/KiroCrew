@@ -233,12 +233,18 @@ def _record_app(state: dict) -> str:
     return ""
 
 
-def classify_persisted_ending(agent_dir: Path) -> tuple[str, str, bool]:
+def classify_persisted_ending(
+    agent_dir: Path,
+    tombstone_read: tuple[dict | None, bool] | None = None,
+) -> tuple[str, str, bool]:
     """How a run on disk ended, as ``(outcome, error, stopped)``.
 
     The ONE classification site, shared by the panel list and the single-card
     read, so one folder cannot read "completed" in a list and "Orphaned:
     delivered" when opened. Takes the resolved folder so callers resolve it once.
+    A caller that already read the tombstone passes that ``_read_tombstone_at``
+    pair as *tombstone_read*, so the file is opened once and every field the
+    caller uses comes from the same version of it.
 
     The tombstone's ``outcome`` wins over its ``cause``: a user stop is
     ``stopped`` there, while ``cause`` alone would report it as a failure.
@@ -249,7 +255,9 @@ def classify_persisted_ending(agent_dir: Path) -> tuple[str, str, bool]:
     ``completed`` would show a green card for a run the restart killed. A
     tombstone PRESENT but unreadable is reported as an unknown cause.
     """
-    tombstone, present = _read_tombstone_at(agent_dir / "tombstone.json")
+    if tombstone_read is None:
+        tombstone_read = _read_tombstone_at(agent_dir / "tombstone.json")
+    tombstone, present = tombstone_read
     if tombstone is None:
         if present:
             return "failed", "Orphaned (unknown cause)", False
@@ -293,8 +301,10 @@ def _result_written_at(agent_dir: Path) -> float:
 
     Only the run writes ``result.txt`` (as output streams, and once more at its
     ending before ``result_complete``); delivery and retention only read or
-    remove it, so its mtime is when the run stopped producing. A run with no
-    output has no file, and the caller falls back to the tombstone.
+    remove it, so its mtime is when the run stopped producing. That is the run's
+    ending only for a completed run: the other endings leave a file under the cap
+    as it streamed. A run with no output has no file, and the caller falls back
+    to the tombstone.
     """
     try:
         return _finite_time((agent_dir / "result.txt").stat().st_mtime)
@@ -324,18 +334,31 @@ def _panel_record(agent_id: str, *, cutoff: float, include_result: bool) -> dict
         # it compare unequal while still reading as a value.
         return None
     started = _finite_time(state.get("started"))
-    tombstone, _present = _read_tombstone_at(agent_dir / "tombstone.json")
+    tombstone_read = _read_tombstone_at(agent_dir / "tombstone.json")
+    tombstone = tombstone_read[0]
     ended = _finite_time((tombstone or {}).get("died")) or _finite_time(state.get("updated_at"))
-    # The end of the RUN, not of its bookkeeping. On the queued and digest-held
-    # paths the first tombstone is the delivery acknowledgement, so its ``died``
-    # includes the wait for the parent. The earlier of it and the result file's
-    # mtime is the one the run wrote. Only the duration uses it: the age cutoff
-    # stays on the latest timestamp, so a just-delivered run stays in the panel.
-    written = _result_written_at(agent_dir)
-    ran_until = min(ended, written) if (ended and written) else (ended or written)
+    # The runtime the run recorded on its tombstone (an ending of a run that
+    # started writes it, and later writes carry it), the value ``spawn_status``
+    # reports. A tombstone that records none (a refusal, a queued stop, a restart
+    # with no ending to carry) falls back to a derived span: the end of the
+    # RUN, not of its bookkeeping. On the queued and digest-held paths the first
+    # tombstone is the delivery acknowledgement, so its ``died`` includes the wait
+    # for the parent, and the earlier of it and the result file's mtime is taken.
+    # That mtime is the ending only for a completed run, which rewrites the file;
+    # any other ending leaves it at the last streamed chunk. Only the duration
+    # uses these: the age cutoff stays on the latest timestamp, so a
+    # just-delivered run stays in the panel.
+    elapsed = 0.0
+    if (tombstone or {}).get("started") == state.get("started"):
+        # A tombstone left by an earlier claim of the row is another run's.
+        elapsed = _finite_time((tombstone or {}).get("elapsed"))
+    if not elapsed:
+        written = _result_written_at(agent_dir)
+        ran_until = min(ended, written) if (ended and written) else (ended or written)
+        elapsed = ran_until - started if ran_until > started else 0.0
     if max(started, ended) < cutoff:
         return None
-    outcome, error, stopped = classify_persisted_ending(agent_dir)
+    outcome, error, stopped = classify_persisted_ending(agent_dir, tombstone_read)
     if not outcome:
         # No ending is recorded yet, so this run has no outcome to show. A card
         # now could only carry an invented one; the folder is picked up on a
@@ -348,7 +371,7 @@ def _panel_record(agent_id: str, *, cutoff: float, include_result: bool) -> dict
         "app": app,
         "parent_session": parent_session,
         "started": started,
-        "elapsed": ran_until - started if ran_until > started else 0.0,
+        "elapsed": elapsed,
         "outcome": outcome,
         "error": _redact_then_clamp(error, _PANEL_ERROR_CAP),
         "stopped": stopped,

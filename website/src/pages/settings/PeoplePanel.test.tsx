@@ -62,7 +62,7 @@ function mount() {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   // The owner by default; the teammate case overrides it for itself only.
   vi.mocked(api.viewerOwnerOk).mockReset().mockResolvedValue(true)
   // An older gateway: no mode route, so the mode is read from capabilities.
@@ -710,7 +710,12 @@ describe('PeoplePanel connect card, owner rows and Advanced', () => {
     modeApi.mockResolvedValue(modeBody('network'))
     mount()
     const owner = await screen.findByTestId('person-p_o')
-    expect(within(owner).getByTitle('Crew owner')).toBeInTheDocument()
+    const name = within(owner).getByText('Crew owner')
+    expect(name.getAttribute('title')).toBe('')
+    expect(name.getAttribute('tabindex')).toBe('0')
+    fireEvent.focus(name)
+    expect(screen.getByRole('tooltip').textContent).toBe('Crew owner')
+    fireEvent.blur(name)
     expect(within(owner).getByTestId('person-activity')).toHaveTextContent('build-host-7')
     expect(within(owner).getAllByText('Crew owner')).toHaveLength(1)
   })
@@ -766,7 +771,7 @@ describe('PeoplePanel connect card, owner rows and Advanced', () => {
     await waitFor(() => expect(patchApi).toHaveBeenCalledWith('dashboard.shared_crew.admission_enabled', true))
     fireEvent.click(screen.getByRole('switch', { name: 'Direct tailnet link' }))
     await waitFor(() => expect(patchApi).toHaveBeenCalledWith('dashboard.shared_crew.tailnet_direct', true))
-    expect(advanced).toHaveTextContent('changes need a restart')
+    expect(advanced).toHaveTextContent('takes effect after a restart')
     // The SSM switch names its outcome and says where the result shows up.
     expect(advanced).toHaveTextContent("Restart to turn this on. Invite then has an AWS SSM tab.")
     fireEvent.click(screen.getByRole('switch', { name: 'Let teammates join over AWS SSM' }))

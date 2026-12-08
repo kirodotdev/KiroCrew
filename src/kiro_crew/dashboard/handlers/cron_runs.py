@@ -28,6 +28,7 @@ from kiro_crew.dashboard.cron_inject import (
     restore_cron_turn_timeout,
     seed_minted_cron_tab,
     stored_cron_line,
+    take_stored_created_at,
 )
 from kiro_crew.dashboard.cron_note_ack import (
     cron_item_already_recorded,
@@ -163,7 +164,7 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
     if app_denied is not None:
         return app_denied
     slot_name = f"cron-{job_id}"
-    # The job's tab key is held by an app's slot: it is not adopted (see
+    # The job's tab key is held by an app's or a script cron's slot: it is not adopted (see
     # slot_ownership.app_holds_gateway_key), so there is no tab to open.
     if app_holds_gateway_key(
         state, slot_name, "cron.to_chat", actor=str(request.get("app") or "dashboard")
@@ -208,6 +209,7 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
             slot = state.get_or_create_slot(name=slot_name, agent="", origin=SlotOrigin.CRON)
             if not slot.linked_session_key:
                 slot.linked_session_key = session_key
+                take_stored_created_at(slot, stored_line)
                 # A cron link is exempt from the channel class, so this records nothing
                 # in practice -- it is here so that EVERY assignment site reaches the
                 # recorder and the derived pin needs no exception for this one.

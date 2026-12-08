@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 import test_slack_code_channel_board as suite
+from code_channel_tree_helpers import channel_tree
 
 from kiro_crew.dashboard.handlers import worktree as wt
 from kiro_crew.slack import features
@@ -819,7 +820,7 @@ def test_create_pr_appears_once_the_channel_branch_has_a_commit(
     rec = asyncio.run(h.svc.ensure(binding))
     asyncio.run(h.svc.refresh(binding))
     assert ACTION_CREATE_PR not in _keys(h.client.bars()[-1])
-    _commit(Path(rec.worktree), "work.txt")
+    _commit(channel_tree(rec), "work.txt")
     asyncio.run(h.svc.refresh(binding))
     assert _keys(h.client.bars()[-1])[2] == ACTION_CREATE_PR
 
@@ -1047,7 +1048,7 @@ def test_the_agents_bar_tool_names_the_items_the_full_bar_left_out(
     binding = _FakeBinding(project_dir=str(repo))
     rec = asyncio.run(h.svc.ensure(binding))
     asyncio.run(h.svc.refresh(binding))
-    _commit(Path(rec.worktree), "work.txt")
+    _commit(channel_tree(rec), "work.txt")
     h.svc._turning.add(rec.key)  # Stop shown: workers, repo, branch, stop, create-pr
     asyncio.run(h.svc.refresh(binding))
     keys = h.svc.bar_base_keys("T1", "C1")

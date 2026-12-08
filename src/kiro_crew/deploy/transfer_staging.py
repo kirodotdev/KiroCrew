@@ -13,7 +13,12 @@ for a link and then resolved again.
 
 Core owns it, so the MicroVM control calls (``cloud/microvm/api.py``) and an app's own
 CLI calls (``apps/aws_cli_sdk.py``) cut their directories from the same root, and no
-app has to be installed for core to have one. Nothing here names an app.
+app has to be installed for core to have one. Nothing here names an app. A snapshot
+build and a restore cut theirs here too (``snapshot_scratch``): each holds a copy of the
+data home in the clear, which the mask keeps out of every sandbox's reach. The gateway's
+hourly ``staging.sweep_staging`` removes a directory here once nothing in it has been
+written for six hours, so a call that holds one longer than that without writing to it
+can lose it.
 
 The mask hides the directory from the sandboxed CLI as well. :func:`cli_window_dirs`
 names a per-call directory in every spelling the masks use for the data home, which is
@@ -39,7 +44,10 @@ from kiro_crew import platform_compat
 #: agent-writable ancestor could be renamed out from under it mid-transfer. It is also
 #: not an app's ``data`` directory, which holds owner-authorization bits and stays
 #: masked from the CLI child, whereas this one is exactly what that child is granted.
-STAGING_DIR_LEAF = "aws-control-staging"
+#: A generic name, so core names no app. The AWS Control app's own copies stage under
+#: ``aws-control-staging``, which stays masked beside this one
+#: (``sandbox_leaves._CREW_HIDDEN_LEAVES``); nothing here writes it.
+STAGING_DIR_LEAF = "transfer-staging"
 
 #: Tries at an unused per-call directory name before giving up.
 _NAME_TRIES = 64

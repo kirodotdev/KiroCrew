@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { memoryRecordParams } from '../api/client/memory'
+import { ApiError } from '../api/apiError'
 
 /**
  * The memory page's record list: it asks the records route for a sorted page
@@ -69,6 +70,55 @@ describe('the memory list selection', () => {
 })
 
 describe('the memory list', () => {
+  it.each([
+    { q: undefined, mode: undefined }, { q: 'worktree', mode: 'words' as const }, { q: 'worktree', mode: 'meaning' as const },
+  ])('sends the picked layout and search $q ($mode) with the box, including after a kind change', async ({ q, mode }) => {
+    const box = { bbox: '0,0,1,1', layout: 'L1', count: 2, kinds: ['fact', 'lesson'], q, mode }
+    renderWithProviders(<List jump={{ refs: [], box, seq: 1 }} />)
+    await waitFor(() => expect(lastView()[1].filters).toEqual({ box: box.bbox, box_layout: 'L1', box_count: 2, box_kinds: box.kinds }))
+    const params = memoryRecordParams(STORE, lastView()[1], 0, 50)
+    expect(params.get('box_layout')).toBe('L1')
+    expect(params.get('box')).toBe(box.bbox)
+    expect(params.get('q') ?? '').toBe(q ?? '')
+    // The list reads the box in the mode the graph counted it in.
+    expect(lastView()[4].meaning).toBe(mode === 'meaning' ? true : undefined)
+    expect(screen.getByRole('textbox', { name: 'Search memory' })).toHaveValue(q ?? '')
+    fireEvent.click(screen.getByRole('radio', { name: /^Lessons/ }))
+    await waitFor(() => expect(lastView()[1].kind).toBe('directive'))
+    expect(lastView()[1].q).toBe(q ?? '')
+    expect(lastView()[1].filters.box_layout).toBe('L1')
+  })
+
+  it.each([
+    { mode: 'words' as const, offered: true }, { mode: 'meaning' as const, offered: false },
+  ])('offers "all matching" for a box over a $mode search: $offered', async ({ mode, offered }) => {
+    // More matches than the page: "all matching" would edit or copy by the query, not by rows.
+    api.memoryRecords.mockResolvedValue({ entries: [LESSON, EPISODE], total: 900, has_more: false, facets: FACETS })
+    const box = { bbox: '0,0,1,1', layout: 'L1', count: 900, q: 'worktree', mode }
+    renderWithProviders(<List selecting jump={{ refs: [], box, seq: 1 }} />)
+    fireEvent.click(await screen.findByRole('checkbox', { name: /^Select memory: Work in a worktree/ }))
+    // Over a meaning search only the rows shown can be picked: what is edited or copied is what was seen.
+    expect(!!screen.queryByRole('button', { name: /^Select all/ })).toBe(offered)
+  })
+
+  it('shows a stale box refusal instead of an empty list or a meaning error', async () => {
+    api.memoryRecords.mockRejectedValue(new ApiError(409, 'server detail', JSON.stringify({ code: 'stale_memory_box' })))
+    renderWithProviders(<List jump={{ refs: [], box: { bbox: '0,0,1,1', layout: 'L1', count: 2 }, seq: 1 }} />)
+    expect(await screen.findByText('The graph changed since this box was drawn. Draw it again.')).toBeVisible()
+    expect(screen.queryByRole('list', { name: 'Memories' })).toBeNull()
+    expect(screen.queryByText('No memories match your search')).toBeNull()
+    expect(screen.queryByText('Search by meaning is not available')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Search by words', exact: true })).toBeNull()
+  })
+
+  it('shows a stale box refusal over a meaning hand-off as the stale box, not as meaning unavailable', async () => {
+    api.memoryRecords.mockRejectedValue(new ApiError(409, 'server detail', JSON.stringify({ code: 'stale_memory_box' })))
+    renderWithProviders(<List jump={{ refs: [], box: { bbox: '0,0,1,1', layout: 'L1', count: 2, q: 'zebra', mode: 'meaning' }, seq: 1 }} />)
+    expect(await screen.findByText('The graph changed since this box was drawn. Draw it again.')).toBeVisible()
+    expect(screen.queryByText('Search by meaning is not available')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Search by words', exact: true })).toBeNull()
+  })
+
   it('asks for the newest first with facet counts, and labels each pill and score', async () => {
     renderWithProviders(<List />)
     expect(await screen.findByText('Work in a worktree')).toBeVisible()
@@ -198,5 +248,41 @@ describe('the memory list', () => {
     } finally {
       window.matchMedia = original
     }
+  })
+})
+
+describe('a confidence change while its answer loads', () => {
+  // Answers the first list and counts reads; every later read stays in flight.
+  // The list shows a read's state in a deferred render after the one that starts it,
+  // so each case waits on that state, not only on the call.
+  function answerOnceThenHold(first: object) {
+    let calls = 0
+    api.memoryRecords.mockImplementation(() => (calls++ < 2 ? Promise.resolve(first) : new Promise(() => {})))
+  }
+  const savedRange = (conf_min: number) => sessionStorage.setItem(`kirocrew:memory-page-view:${STORE}`, JSON.stringify({ q: '', kind: 'all', sort: 'updated', order: 'desc', filters: { conf_min }, mode: 'words' }))
+
+  it('loads a wider range as a new list, not as the empty one it replaces', async () => {
+    savedRange(0.9)
+    answerOnceThenHold({ entries: [], total: 0, has_more: false, facets: FACETS })
+    renderWithProviders(<List />)
+    expect(await screen.findByText('No memories match your search')).toBeInTheDocument()
+    const reads = api.memoryRecords.mock.calls.length
+    fireEvent.keyDown(screen.getAllByRole('slider')[0], { key: 'ArrowLeft' })
+    await waitFor(() => expect(api.memoryRecords.mock.calls.length).toBeGreaterThan(reads))
+    // The wider range can hold rows the empty answer has not: it shows loading, not the empty state.
+    await waitFor(() => expect(screen.getByRole('status', { name: 'Loading…' })).toBeInTheDocument())
+    expect(screen.queryByText('No memories match your search')).toBeNull()
+  })
+
+  it('keeps the rows of a wider range while a narrower one loads', async () => {
+    savedRange(0.1)
+    answerOnceThenHold({ entries: [LESSON], total: 1, has_more: false, facets: FACETS })
+    renderWithProviders(<List />)
+    await screen.findByText('Work in a worktree')
+    const reads = api.memoryRecords.mock.calls.length
+    fireEvent.keyDown(screen.getAllByRole('slider')[0], { key: 'ArrowRight' })
+    await waitFor(() => expect(api.memoryRecords.mock.calls.length).toBeGreaterThan(reads))
+    await waitFor(() => expect(screen.getByRole('list', { name: 'Memories' })).toHaveAttribute('aria-busy', 'true'))
+    expect(screen.getByText('Work in a worktree')).toBeInTheDocument()
   })
 })

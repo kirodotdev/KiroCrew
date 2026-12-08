@@ -410,14 +410,12 @@ def test_an_unparseable_partial_tail_is_left_for_the_next_read() -> None:
     assert path.stat().st_size == size
 
 
-# --------------------------------------------------------------------------- #
 # Equivalence: a watermark boot serves the tree a full read of the same bytes does.
 #
 # The reference is the cold scan, ``SessionTree().reading(with_edges=True)``, which this
 # PR does not touch: it is main's full read of every unit (``find_last_tree_edge``,
 # ``find_spawned_entries``). Each case boots twice so the unit holds a mark, changes the
 # store while no gateway runs, boots once more, and compares that tree with the scan's.
-# --------------------------------------------------------------------------- #
 
 
 def _tree(nodes: Any) -> dict[str, Any]:

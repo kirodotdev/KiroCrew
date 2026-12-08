@@ -157,7 +157,7 @@ class TestDeferredNoteLostOnClose:
             note_id = slot._deferred_notes[0]["id"]
             slot.flush_deferred_notes(retain=True)
             assert slot.messages[0]["meta"].get("noteRowFor") == note_id
-            _save_slot_to_history(state, slot, closed=False)
+            await asyncio.to_thread(_save_slot_to_history, state, slot, closed=False)
             meta = state.conversation_log._read_metadata(slot_history_key(slot))
             assert [e["id"] for e in meta["deferred_notes"]] == [note_id]
             assert (await client.delete("/api/chat/slots/s1")).status == 200

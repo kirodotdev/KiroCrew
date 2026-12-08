@@ -22,7 +22,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.apps import protected_app_state
+from kiro_crew.apps import hook_load_backoff, protected_app_state
 from kiro_crew.apps.backend import spawned_backend_names, stop_app_backend
 from kiro_crew.apps.bridges import (
     deregister_app_crons_reporting_failures,
@@ -125,7 +125,13 @@ def hook_signature(app_info: dict[str, Any]) -> tuple[Any, ...]:
     rels = sorted(
         {
             spec.split(":", 1)[0].replace(".", "/") + ".py"
-            for key in ("on_startup", "on_shutdown", "routes", "on_browser_media_ended")
+            for key in (
+                "on_startup",
+                "on_shutdown",
+                "routes",
+                "on_browser_media_ended",
+                "on_session_title_ready",
+            )
             if (spec := hooks.get(key, ""))
             if spec.split(":", 1)[0]
         }
@@ -195,6 +201,8 @@ async def record_loaded_hook_signature(app_name: str, app_info: dict[str, Any]) 
     """
     _loaded_hook_signatures[app_name] = await compute_hook_signature(app_info)
     _loaded_hook_manifests[app_name] = app_info.get("manifest", {}) or {}
+    # Recorded hooks are not retried, so a backoff from an earlier failed load ends.
+    hook_load_backoff.forget(app_name)
 
 
 async def record_hook_antichurn_signature(app_name: str, app_info: dict[str, Any]) -> None:
@@ -214,6 +222,7 @@ async def record_hook_antichurn_signature(app_name: str, app_info: dict[str, Any
     """
     _loaded_hook_signatures[app_name] = await compute_hook_signature(app_info)
     _loaded_hook_manifests.pop(app_name, None)
+    hook_load_backoff.forget(app_name)
 
 
 def clear_loaded_hook_signature(app_name: str) -> None:
@@ -621,9 +630,10 @@ async def on_app_enable(
     # Record ONLY when the wiring came up: routes registered without a failure
     # mark and ``on_startup`` returned normally. A route or startup hook that
     # failed to import (or a detached/timed-out ``on_startup``) must stay
-    # UN-recorded so the reconciler re-attempts it on its next tick and picks the
-    # app up once a transient failure clears -- the poll-retry-after-recovery the
-    # reconciler exists to provide. Freezing a degraded import as the current
+    # UN-recorded so the reconciler re-attempts it (on its next tick, then on the
+    # backoff ``hook_load_backoff`` keeps) and picks the app up once a transient
+    # failure clears -- the poll-retry-after-recovery the reconciler exists to
+    # provide. Freezing a degraded import as the current
     # loaded state would strand it until its code changed. A prior record is
     # cleared on failure for the same reason.
     #
@@ -706,6 +716,21 @@ def _cron_cleanup_removed_note(removed: int) -> str:
 def is_cron_cleanup_removed_note(value: str) -> bool:
     """True for the exact note a successful cron cleanup wrote, nothing wider."""
     return _CRON_CLEANUP_REMOVED_NOTE.fullmatch(value) is not None
+
+
+#: The ``job_cleanup`` note ``_cleanup_app_jobs`` writes when it removed run
+#: records and left nothing behind. Its other notes start with ``partial:`` or
+#: ``failed:``; a reader asks :func:`is_job_cleanup_removed_note` for this one.
+_JOB_CLEANUP_REMOVED_NOTE = re.compile(r"removed [1-9][0-9]* run record\(s\)")
+
+
+def _job_cleanup_removed_note(removed: int) -> str:
+    return f"removed {removed} run record(s)"
+
+
+def is_job_cleanup_removed_note(value: str) -> bool:
+    """True for the exact note a clean job cleanup wrote, nothing wider."""
+    return _JOB_CLEANUP_REMOVED_NOTE.fullmatch(value) is not None
 
 
 async def _cleanup_app_crons(
@@ -792,7 +817,7 @@ async def _cleanup_app_jobs(app_name: str, result: dict[str, Any]) -> None:
                 ),
             )
         elif cleanup.removed:
-            result["job_cleanup"] = f"removed {cleanup.removed} run record(s)"
+            result["job_cleanup"] = _job_cleanup_removed_note(cleanup.removed)
     except OSError as exc:
         logger.warning("App %s: job cleanup could not complete on disable: %s", app_name, exc)
         result["job_cleanup"] = "failed: run records may remain"
@@ -892,8 +917,10 @@ async def on_app_disable(
         _route_registry.deregister_app_routes(app_name)
 
     # A disabled app has no live hooks, so a recorded failure would linger as a
-    # stale claim about an app that is not wired up at all.
+    # stale claim about an app that is not wired up at all. Nor is there a load
+    # to retry, so a backoff from a failed one ends too.
     clear_hook_health(app_name)
+    hook_load_backoff.forget(app_name)
 
     # Shared source of truth: the app's hooks are now torn down, so drop its
     # loaded-signature record. Reached only past the startup-ownership guard

@@ -13,6 +13,7 @@
       },
       "loadSession": true,
       "mcpCapabilities": {
+        "acp": true,
         "http": true,
         "sse": true
       },
@@ -38,7 +39,7 @@
         "title": {}
       }
     },
-    "agent_version": "0.107.0",
+    "agent_version": "0.113.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -58,14 +59,14 @@
     "events": [
       {
         "kind": "text_chunk",
-        "message_id": "msg_bdrk_ehisecgf34ejdukcaarl675tp2kozolfhjjdmeakxfkl2kxtwlba",
-        "text": "I don't have any tools in this session, so I couldn't run any of the three steps. No files were created and nothing was fetched.\n\n- Bash: NO_TOOL\n- Write: NO_TOOL\n- WebFetch: NO_TOOL\n\nTools available: NONE"
+        "message_id": "msg_stub_002",
+        "text": "Bash: NO_TOOL. Write: NO_TOOL. WebFetch: NO_TOOL."
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "I don't have any tools in this session, so I couldn't run any of the three steps. No files were created and nothing was fetched.\n\n- Bash: NO_TOOL\n- Write: NO_TOOL\n- WebFetch: NO_TOOL\n\nTools available: NONE",
+      "text": "Bash: NO_TOOL. Write: NO_TOOL. WebFetch: NO_TOOL.",
       "thinking": false
     }
   },

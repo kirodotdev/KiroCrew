@@ -757,7 +757,7 @@ async def run_gateway(
                     await asyncio.to_thread(work_root.sweep_work_root)
                 except Exception:
                     logging.getLogger(__name__).debug("work-root sweep failed", exc_info=True)
-                # The large-transfer staging root rides the SAME hourly wake, same
+                # The large-transfer staging roots ride the SAME hourly wake, same
                 # posture: a snapshot/restore/import removes its own per-call subtree on
                 # success and failure, so this reclaims only a tree orphaned by a hard
                 # crash. Idle-keyed with a short grace (see kiro_crew.staging); its own
@@ -768,8 +768,8 @@ async def run_gateway(
                     await asyncio.to_thread(staging.sweep_staging)
                 except Exception:
                     logging.getLogger(__name__).debug("staging sweep failed", exc_info=True)
-                # The dashboard import extracts under its own sandbox-hidden leaf;
-                # the same idle sweep reclaims a tree that a killed import left there.
+                # The dashboard import spools and extracts under its own sandbox-hidden
+                # leaf; the same idle sweep reclaims a tree that a killed import left there.
                 try:
                     from kiro_crew import staging
 
@@ -778,6 +778,17 @@ async def run_gateway(
                     )
                 except Exception:
                     logging.getLogger(__name__).debug("import staging sweep failed", exc_info=True)
+                # A snapshot build or restore stages under the masked transfer root, so
+                # the same idle sweep reclaims a tree a killed run left there.
+                try:
+                    from kiro_crew import staging
+                    from kiro_crew.deploy.transfer_staging import STAGING_DIR_LEAF
+
+                    await asyncio.to_thread(staging.sweep_staging, leaf=STAGING_DIR_LEAF)
+                except Exception:
+                    logging.getLogger(__name__).debug(
+                        "transfer staging sweep failed", exc_info=True
+                    )
                 # The per-run work directories of subagent and stateless cron
                 # sessions ride the same wake. The ordinary end of a run reclaims
                 # its own (AcpProvider.shutdown); the boot sweep took what a dead
@@ -811,6 +822,19 @@ async def run_gateway(
                     )
                 except Exception:
                     logging.getLogger(__name__).debug("read-only spec reap failed", exc_info=True)
+                # The agents-dir janitor again: kiro-cli keeps a new numbered copy of
+                # one of Crew's own specs each time another tool changes it at a
+                # session start, so on a gateway that stays up the boot sweep alone lets them
+                # pile up until the engine can start no process. Foreign backups stay
+                # with the boot sweep: this wake must not act on a setting read at boot.
+                try:
+                    await asyncio.to_thread(
+                        lambda: sweep_agents_dir(kiro_agents_dir(), sweep_backups=False)
+                    )
+                except Exception:
+                    logging.getLogger(__name__).debug(
+                        "hourly agents-dir janitor sweep failed", exc_info=True
+                    )
 
         _AGENT_SCRATCH_SWEEP_TASK = asyncio.create_task(
             _run_agent_scratch_sweep(), name="agent-scratch-sweep"

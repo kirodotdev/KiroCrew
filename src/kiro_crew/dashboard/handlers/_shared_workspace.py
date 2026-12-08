@@ -212,6 +212,162 @@ def requesting_slot_project(state: DashboardState, session_key: str = "") -> Pat
     return _slot_project(slot)
 
 
+def _effective_key_slot_project(state: DashboardState, session_key: str) -> Path | None:
+    """The project of the slot whose effective session key IS *session_key*.
+
+    A chat linked to a channel thread runs its turns under the channel's session key,
+    which the slot table does not index by; this finds that one slot, and no other.
+    """
+    if not session_key:
+        return None
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    for slot in list((getattr(state, "_slots", {}) or {}).values()):
+        try:
+            if effective_session_key(slot) == session_key:
+                return _slot_project(slot)
+        except Exception:  # noqa: BLE001 - a slot-like object without a key is not this session
+            continue
+    return None
+
+
+#: Deepest chain of sub-agents and task runs :func:`_root_chat_key` follows to a chat.
+_SUBAGENT_PARENT_DEPTH = 16
+
+
+def _run_of_key(state: DashboardState, key: str) -> Any:
+    """The task run whose session *key* is, or ``None``.
+
+    Matched by comparing the whole key with the keys each run's own id makes
+    (``taskrunner:<id>``, ``taskrunner:run:<id>``, ``taskrunner:<id>:runtime``,
+    ``:review``, ``:decompose``, ``:task<n>`` for its steps, and the
+    ``taskrunner:<id>:chat:`` tabs that continue it), never by cutting the key apart: an id
+    is the spec's stem as written, so it can hold colons and can begin with ``run:``. Plans
+    still being decomposed are matched too (``TaskRunner._planning_runs``).
+
+    A run's own keys are matched across every run first; only then is a ``:chat:`` tab
+    matched, to the run with the longest id it continues. So a run named
+    ``<id>:chat:...`` keeps its own keys whatever order the runs were made in.
+    """
+    if not key.startswith("taskrunner:"):
+        return None
+    runner = getattr(state, "task_runner", None)
+    runs = {
+        **dict(getattr(runner, "_planning_runs", None) or {}),
+        **dict(getattr(runner, "_runs", None) or {}),
+    }
+    for run_id, run in runs.items():
+        base = f"taskrunner:{run_id}"
+        if key in (base, f"taskrunner:run:{run_id}"):
+            return run
+        phase = key[len(base) + 1 :] if key.startswith(f"{base}:") else ""
+        if phase in ("runtime", "review", "decompose"):
+            return run
+        if phase.startswith("task") and phase[4:] in {
+            str(getattr(t, "index", "")) for t in list(getattr(run, "tasks", None) or ())
+        }:
+            return run
+    tabs = [
+        (run_id, run)
+        for run_id, run in runs.items()
+        if key.startswith(f"taskrunner:{run_id}:chat:")
+    ]
+    return max(tabs, key=lambda pair: len(pair[0]))[1] if tabs else None
+
+
+def _subagent_parent(state: DashboardState, key: str) -> str:
+    """The session a sub-agent (``subagent:<id>``) was spawned from, ``""`` when unknown.
+
+    Its live record names it, or, once that record was evicted, its persisted state.
+    Reads ``state.json``, so it runs where :func:`kiro_crew.hook_scope.scope_of` runs: off
+    the event loop.
+    """
+    agent_id = key.removeprefix("subagent:")
+    agents = getattr(getattr(state, "subagents", None), "_agents", None) or {}
+    info = agents.get(agent_id)
+    if info is not None:
+        parent = getattr(info, "parent_session_key", "")
+    else:
+        from kiro_crew.subagent_persistence import read_state
+
+        parent = (read_state(agent_id) or {}).get("parent_session", "")
+    return parent if isinstance(parent, str) else ""
+
+
+def _started_from(state: DashboardState, key: str) -> str | None:
+    """The key *key* was started from, ``""`` when that is unknown, or ``None`` when
+    *key* is a chat of its own.
+
+    A sub-agent names its parent (:func:`_subagent_parent`); a task step or run names the
+    session that started the run (``TaskRunner._run_session_keys``).
+    """
+    if key.startswith("subagent:"):
+        return _subagent_parent(state, key)
+    if key.startswith("taskrunner:"):
+        run = _run_of_key(state, key)
+        runner = getattr(state, "task_runner", None)
+        origin = (getattr(runner, "_run_session_keys", None) or {}).get(
+            getattr(run, "task_id", ""), ""
+        )
+        return origin if isinstance(origin, str) else ""
+    return None
+
+
+def _root_chat_key(state: DashboardState, session_key: str) -> str:
+    """The chat *session_key* was started from, through nested sub-agents and task runs.
+
+    Any other key is its own chat. A chain that does not reach a chat within
+    :data:`_SUBAGENT_PARENT_DEPTH` hops answers ``""``: no chat, so no project.
+    """
+    key = session_key
+    for _ in range(_SUBAGENT_PARENT_DEPTH):
+        parent = _started_from(state, key)
+        if parent is None:
+            return key
+        key = parent
+    return key if _started_from(state, key) is None else ""
+
+
+def _folder_of(state: DashboardState, session_key: str) -> str | None:
+    """The folder a turn under *session_key* runs folder-scoped hooks for.
+
+    A task (any of its keys, and every sub-agent under it) has the folder its run stored
+    when it started (``Project.origin_project``), whatever happened to its chat since. A
+    chat has the project its live slot is bound to now, read at each call. A sub-agent of
+    a chat follows that chat.
+    """
+    key = session_key
+    for _ in range(_SUBAGENT_PARENT_DEPTH):
+        run = _run_of_key(state, key)
+        if run is not None:
+            folder = getattr(run, "origin_project", None)
+            return folder if isinstance(folder, str) and folder else None
+        if key.startswith("taskrunner:"):
+            return None  # a task key no run owns: no folder
+        if not key.startswith("subagent:"):
+            project = requesting_slot_project(state, key)
+            if project is None:
+                project = _effective_key_slot_project(state, key)
+            return str(project) if project is not None else None
+        key = _subagent_parent(state, key)
+        if not key:
+            return None
+    return None
+
+
+def install_hook_scope_projects(state: DashboardState) -> None:
+    """Let a folder-scoped hook read the folder each turn runs for (:func:`_folder_of`).
+
+    The hook runner sits below the dashboard, so the dashboard hands it this
+    lookup once at startup (:func:`kiro_crew.hook_scope.set_project_resolver`).
+    """
+    from kiro_crew.hook_scope import set_project_resolver
+
+    set_project_resolver(
+        lambda key: _folder_of(state, key), root=lambda key: _root_chat_key(state, key)
+    )
+
+
 def session_project_for_spawn_gate(state: DashboardState, session_key: str) -> list[Path]:
     """Every project directory *session_key*'s own kiro-cli may be running in.
 

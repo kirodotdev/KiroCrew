@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -53,6 +54,7 @@ from kiro_crew.apps.registry_pipeline.subprocess_env import (
     _GIT_CLONE_LOCALE,
     _git_network_step_env,
     _proxy_env_has_credentials,
+    _with_windows_longpaths,
     anonymous_git_env,
     minimal_env,
 )
@@ -138,6 +140,14 @@ _STRICT_SSH_ROUTE_ERROR = (
     "not used. If this host is reachable only through your ssh config, clone the "
     "repository from your own shell and run `kirocrew app install <dir>`."
 )
+#: The same refusal for a registry row an operator grant could still lift
+#: (:func:`sources._registry_grantable`). ``install_from_registry`` picks it;
+#: every clone, pull and fetch here returns the sentence above.
+_STRICT_SSH_ROUTE_REGISTRY_ERROR = (
+    f"{_STRICT_SSH_ROUTE_ERROR} Or trust this registry in Settings > Security > "
+    "Registry trust: later installs from it then clone with your own git and ssh "
+    "setup and run their install scripts."
+)
 
 
 def _strict_ssh_route_failure(git_url: str, output: str, name: str) -> dict[str, Any] | None:
@@ -156,6 +166,26 @@ def _strict_ssh_route_failure(git_url: str, output: str, name: str) -> dict[str,
     }
 
 
+def _rmtree_force_waiting(path: str | Path) -> bool:
+    """``rmtree_force`` *path*, trying again while another process holds a file in it open.
+
+    Windows refuses to delete a file another process has open, so a clone removed
+    right after its git was killed can stay until that process lets go. While an
+    entry that stayed is held open elsewhere, try again, ``_RMTREE_MAX_ATTEMPTS``
+    times ``_RMTREE_BACKOFF_SECONDS`` apart (the ``remove_with_retry`` budget). Any
+    other refusal, and every one on POSIX, gets one more try. The last try logs
+    what stays. It sleeps, so it runs on the executor.
+    """
+    for _ in range(platform_compat._RMTREE_MAX_ATTEMPTS - 1):
+        stuck: list[str] = []
+        if platform_compat.rmtree_force(path, failures=stuck):
+            return True
+        if not any(map(platform_compat.file_held_open_elsewhere, stuck)):
+            break
+        time.sleep(platform_compat._RMTREE_BACKOFF_SECONDS)
+    return platform_compat.rmtree_force(path)
+
+
 async def _rmtree_force_settled(path: str | Path) -> None:
     """Remove *path* fully before cancellation can escape to a path reuser.
 
@@ -163,10 +193,12 @@ async def _rmtree_force_settled(path: str | Path) -> None:
     that worker is still deleting is unsafe for update rollback: the caller may
     restore an old checkout at the same path, after which the orphaned worker
     can delete the restored tree. Retain and shield the executor future, absorb
-    repeated cancellation until it settles, then propagate cancellation.
+    repeated cancellation until it settles, then propagate cancellation. The
+    worker waits out a held file (:func:`_rmtree_force_waiting`), so a
+    cancellation can wait about three seconds longer.
     """
     loop = asyncio.get_running_loop()
-    worker = loop.run_in_executor(None, platform_compat.rmtree_force, path)
+    worker = loop.run_in_executor(None, _rmtree_force_waiting, path)
     try:
         await asyncio.shield(worker)
     except asyncio.CancelledError:
@@ -525,11 +557,13 @@ async def _git_fetch_ref(
             # repository chose. The network step keeps the operator's config for
             # its credential helpers. Installs do NOT take this branch: the same
             # masking disables Git LFS and would check out pointer files.
-            process_env = {
-                **clone_env,
-                "GIT_CONFIG_NOSYSTEM": "1",
-                "GIT_CONFIG_GLOBAL": os.devnull,
-            }
+            process_env = _with_windows_longpaths(
+                {
+                    **clone_env,
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CONFIG_GLOBAL": os.devnull,
+                }
+            )
         else:
             process_env = clone_env
         proc = await create_subprocess_limited(
@@ -683,7 +717,7 @@ async def _git_fetch_ref(
                 "--quiet",
                 "-B",
                 checkout_branch,
-                f"origin/{checkout_branch}",
+                f"refs/remotes/origin/{checkout_branch}",
             ]
         else:
             checkout_cmd = ["git", "checkout", "--quiet", "--detach", "FETCH_HEAD"]
@@ -705,7 +739,7 @@ async def _git_fetch_ref(
                     "git",
                     "branch",
                     "--set-upstream-to",
-                    f"origin/{checkout_branch}",
+                    f"refs/remotes/origin/{checkout_branch}",
                     checkout_branch,
                 ],
                 cwd=dest,

@@ -8,6 +8,10 @@ Two costs a switch on an unused chat paid before its first reply:
   tried a ``session/load`` of a session with no turn in it, which the load
   refuses, before starting fresh. ``reset(forget_unused_start=True)`` drops that
   pointer, and only for a session still holding its fresh first-turn observation.
+  The prewarm cap's eviction (``remove_if_unclaimed``), a queued reset consumed
+  before a turn (``_consume_pending_reset``) and the retire of what a refused
+  app-owned turn finds registered (``_retire_app_agent_session``) make the same
+  decision.
 * A KAS process spawned for a tool-less agent has MCP switched off, so no server
   can report; the post-``set_mode`` drain still held for a first report until its
   ceiling. It now passes no ceiling for such a process.
@@ -16,14 +20,16 @@ Two costs a switch on an unused chat paid before its first reply:
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from chat_runner_coverage_helpers import _slot, _state
 
 from kiro_crew.acp import runtime_session_load
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.types import ACP_BACKEND_KAS
 from kiro_crew.config import KiroCrewConfig
+from kiro_crew.dashboard import chat_runner
 from kiro_crew.session import FirstTurnState, SessionManager, _Session
 from kiro_crew.start_priority import StartPriority
 
@@ -95,6 +101,63 @@ async def test_a_declined_reset_keeps_the_pointer() -> None:
     assert await manager.reset(_KEY, skip_if_busy=True, forget_unused_start=True) is False
 
     assert _stored_sid(manager) == "sid-of-the-start"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first_turn", "sid_after"),
+    [(FirstTurnState.FRESH, None), (FirstTurnState.RESUMED, "sid-of-the-start")],
+    ids=["an-unused-start", "a-resumed-conversation"],
+)
+async def test_the_prewarm_cap_eviction_forgets_only_an_unused_start(
+    first_turn: FirstTurnState, sid_after: str | None
+) -> None:
+    manager = _manager_with(first_turn)
+
+    assert await manager.remove_if_unclaimed(_KEY) is True
+
+    assert _stored_sid(manager) == sid_after
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first_turn", "sid_after"),
+    [(FirstTurnState.FRESH, None), (FirstTurnState.RESUMED, "sid-of-the-start")],
+    ids=["an-unused-start", "a-resumed-conversation"],
+)
+async def test_a_queued_reset_forgets_only_an_unused_start(
+    tmp_path, first_turn: FirstTurnState, sid_after: str | None
+) -> None:
+    manager = _manager_with(first_turn)
+    state, slot = _state(tmp_path), _slot()
+    state.sessions = manager
+    slot.linked_session_key = _KEY
+    slot._pending_reset_history_key = _KEY
+
+    with patch.object(chat_runner, "subagents_attached_async", AsyncMock(return_value=False)):
+        assert await chat_runner._consume_pending_reset(state, slot) is True
+
+    assert _stored_sid(manager) == sid_after
+    assert slot._pending_reset_history_key is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first_turn", "sid_after"),
+    [(FirstTurnState.FRESH, None), (FirstTurnState.RESUMED, "sid-of-the-start")],
+    ids=["an-unused-start", "a-resumed-conversation"],
+)
+async def test_an_app_turn_refusal_forgets_only_an_unused_start(
+    tmp_path, first_turn: FirstTurnState, sid_after: str | None
+) -> None:
+    manager = _manager_with(first_turn)
+    state, slot = _state(tmp_path), _slot()
+    state.sessions = manager
+
+    await chat_runner._retire_app_agent_session(state, slot, _KEY)
+
+    assert _KEY not in manager._sessions
+    assert _stored_sid(manager) == sid_after
 
 
 _NO_SERVERS: dict[str, Any] = {

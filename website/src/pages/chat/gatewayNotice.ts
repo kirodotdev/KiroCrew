@@ -140,7 +140,10 @@ const NOTICE_FAMILIES = {
   capability_tool_limits_unsupported: { role: 'error', card: 'error' },
   kas_signed_out: { role: 'error', card: 'error' },
   windows_spawn_blocked: { role: 'error', card: 'error' },
+  install_removed: { role: 'error', card: 'error' },
   tools_not_ready: { role: 'error', card: 'error' },
+  credentials_refused: { role: 'error', card: 'error' },
+  credentials_reload_failed: { role: 'error', card: 'error' },
   resource_wake_budget_paused: { role: 'notice', card: 'notice', tone: 'info' },
 } as const satisfies Record<string, Family>
 
@@ -245,7 +248,10 @@ const COPY_KEY = {
   capability_tool_limits_unsupported: 'pages.chat.gatewayNotice.capability_tool_limits_unsupported',
   kas_signed_out: 'pages.chat.gatewayNotice.kas_signed_out',
   windows_spawn_blocked: 'pages.chat.gatewayNotice.windows_spawn_blocked',
+  install_removed: 'pages.chat.gatewayNotice.install_removed',
   tools_not_ready: 'pages.chat.gatewayNotice.tools_not_ready',
+  credentials_refused: 'pages.chat.gatewayNotice.credentials_refused',
+  credentials_reload_failed: 'pages.chat.gatewayNotice.credentials_reload_failed',
   resource_wake_budget_paused: 'pages.chat.gatewayNotice.resource_wake_budget_paused',
 } as const satisfies Record<GatewayNoticeToken, string>
 
@@ -470,6 +476,10 @@ const LEGACY: readonly Legacy[] = [
     token: 'session_reconnect_give_up',
   },
   { re: /^⟳ The agent could not load its cloud credentials — restarting it to load them again…$/u, token: 'credentials_reloading' },
+  {
+    re: /^The agent still could not load its cloud credentials after a restart\. Fix them first\. The provider said: (?<detail>.+) Then send your message again\.$/u,
+    token: 'credentials_reload_failed',
+  },
   {
     re: /^⟳ Preserved model reasoning no longer matches this conversation — rebuilding the model session from this chat and retrying once…$/u,
     token: 'reasoning_mismatch_rebuilding',

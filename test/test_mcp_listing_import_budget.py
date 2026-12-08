@@ -167,11 +167,73 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: its same-line variable-assignment reader into the owner ``security.argv_floor_ssh_assign``,
 #: which the facade imports with the rest of its owners; the module count rose by that one
 #: file and nothing new loads.
+#: Raised by 1 for each server: ``security.shell_normalizer`` moved its
+#: local-assignment value helpers into the new sibling ``security.shell_normalizer_values``
+#: to stay under the 2,000-line cap, and imports them back; the module count rose by that
+#: one file and nothing new loads.
+#: Raised by 1 for each server: ``mcp_gateway.claim`` reads a claim's start token on its
+#: own pool, ``kiro_crew.mcp_gateway.claim_pool`` (so busy teardown work cannot hold a
+#: claim), which it imports at its top; every module that pool imports was loaded
+#: already, so that one file is the whole rise.
+#: Raised by 2 for each server: the line-cap split of ``security.argv_floor_ssh`` moved its
+#: word helpers into the owner ``security.argv_floor_ssh_words`` and its option grammar
+#: into the owner ``security.argv_floor_ssh_options``, which the facade imports with the
+#: rest of its owners; the module count rose by those two files and nothing new loads.
+#: Raised by 1 for each server: the line-cap split of ``security.argv_floor_git_tar`` moved
+#: its reads of a carried command into the owner ``security.argv_floor_git_tar_carried``,
+#: which the facade imports with the rest of its owners; the module count rose by that one
+#: file and nothing new loads.
+#: Raised by 2 for each server: the line-cap split of ``security.shell_normalizer`` moved
+#: its glob reading of a program name into the sibling ``security.shell_normalizer_globs``
+#: and its nested-shell option run into ``security.shell_normalizer_options``, and imports
+#: them back; the module count rose by those two files and nothing new loads.
+#: Raised by 1 for ``mcp-core`` (519 to 520): ``session_ledger``, which core's list already
+#: loads, imports ``kiro_crew.resolved_pass`` (a stdlib-only module that lets one ledger
+#: call resolve each of its paths once); that one file is the whole rise.
+#: Raised by 1 for each server: the git/tar floor asks the new owner
+#: ``security.argv_floor_git_tar_local_forms`` whether a typed line is made wholly of a few
+#: fixed local forms, and the facade imports it with the rest of its owners; the module
+#: count rose by that one file, which imports only ``re``.
+#: Raised by 1 for each server: the line-cap split of ``security.deny_gate`` moved its
+#: shipped-row narrowings into ``security.deny_gate_narrowing``, which the deny gate imports
+#: when the security package loads; the module count rose by that one file and nothing new
+#: loads.
+#: ``mcp-work`` joined at 381 (380 loaded): it declares itself in
+#: ``kiro_crew.mcp_work_tool_list`` and lists before ``kiro_crew.mcp_work`` loads, so it no
+#: longer pays the handler import (and, with a relay, not the boot either) before its list.
+#: ``mcp-panel`` joined at 456 (455 loaded): it declares itself in
+#: ``kiro_crew.mcp_panel_tool_list`` and lists before ``kiro_crew.mcp_panel`` loads. Its
+#: ``dashboard_save`` text reads ``dashboard_agentic.AGENTIC_RETRY_BUDGET``, so the crew log
+#: entry types and the template manifest load with the list; with a relay none of it does.
+#: ``mcp-dashboard`` joined at 383 (382 loaded): its names, descriptions and schemas are in
+#: ``kiro_crew.mcp_dashboard_tool_list``, and ``kiro_crew.mcp_dashboard`` joins its handler
+#: rows to them by name after the list is out.
+#: Raised by 1 for each server: the service-manager self floor lives in the new owner
+#: ``security.argv_floor_self_service`` (``security.argv_floor_self`` sits at the line
+#: cap), which the facade imports with the rest of its owners; the module count rose by
+#: that one file and nothing new loads.
+#: Raised by 1 for ``mcp-core`` (523 to 524) and ``mcp-mate`` (383 to 384): the
+#: check-in save and restore of a goal removal lives in the new owner
+#: ``kiro_crew.member_goals_check_ins`` (``kiro_crew.member_goals`` sits at the line-cap
+#: target), which ``member_goals`` imports; the module count rose by that one file and
+#: nothing new loads. The other servers had room.
+#: Raised by 1 for ``mcp-core``, ``mcp-cron``, ``mcp-guide`` and ``mcp-mate`` (the others had
+#: room): ``kiro_crew.lesson_validation``, which platform boot loads through
+#: ``validation_parts.input_bounds``, builds its model-pin pattern at import from the
+#: sentence-end marks in ``kiro_crew.sentence_marks``, so that one small module loads too.
+#: The pattern is compiled at import, so the import cannot move behind the list.
+#: Raised by 1 for ``mcp-core`` (525 to 526): the lesson tier names live in the leaf
+#: ``kiro_crew.lesson_tiers``, which ``validation_parts.input_bounds`` reads so a relayed list
+#: loads none of the lesson-validation chain. ``lesson_validation`` imports the leaf, so the
+#: module count rose by that one file and nothing new loads. The other servers had room.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 512,
-    "mcp-cron": 376,
-    "mcp-guide": 370,
-    "mcp-mate": 373,
+    "mcp-core": 526,
+    "mcp-cron": 387,
+    "mcp-guide": 381,
+    "mcp-mate": 385,
+    "mcp-work": 382,
+    "mcp-panel": 457,
+    "mcp-dashboard": 384,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
@@ -354,6 +416,7 @@ def test_the_live_hint_readers_are_inside_cores_budget(
 #: Lowered by 180 for ``mcp-cron`` (305 loaded): the cron engine, the script runner, the
 #: trigger client and the hook graph load on a tool's first call, not with the handlers.
 HANDLER_MODULE_CEILING = {
+    "mcp-computer": 320,
     "mcp-cron": 320,
     "mcp-crew-log": 320,
     "mcp-debug": 320,
@@ -379,6 +442,16 @@ FORBIDDEN_IN_A_SMALL_HANDLER["mcp-cron"] = (
     "kiro_crew.cron_script",
     "kiro_crew.cron_trigger",
     "kiro_crew.hooks",
+)
+
+#: ``mcp-computer`` starts only while Computer Use is on, once per session and sub-agent.
+#: It reads the gateway client and the session-key check from the ``mcp_core_parts`` owners,
+#: so the conversation store and the hook graph stay unloaded.
+FORBIDDEN_IN_A_SMALL_HANDLER["mcp-computer"] = (
+    "kiro_crew.history",
+    "kiro_crew.hooks",
+    "pysqlite3",
+    "sqlite3",
 )
 
 _HANDLER_PROBE = f"""
@@ -468,8 +541,9 @@ def loaded_snapshots(
 ) -> tuple[set[str], tuple[str, set[str]], set[str]]:
     tmp_path = tmp_path_factory.mktemp("loaded_snapshots")
     (tmp_path / "home").mkdir()
+    # "keep" carries a starter, so the load cleans one (kiro_crew.control_chars).
     (tmp_path / "home" / "config.json").write_text(
-        json.dumps({"agents": {"../x": {}, "keep": {}}}), encoding="utf-8"
+        json.dumps({"agents": {"../x": {}, "keep": {"starters": ["Hi"]}}}), encoding="utf-8"
     )
     handler_module, _ = mcp_entry.SLIM_SERVERS["mcp-core"]
     done = subprocess.run(

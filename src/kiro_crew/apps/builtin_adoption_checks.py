@@ -246,8 +246,12 @@ def permission_refusal(
 
 def widening_refusal(manifest: Any, baseline: GrantBaseline) -> str | None:
     """E9 of *manifest* against *baseline*, or None. Reads nothing from disk."""
+    from kiro_crew.apps.app_workflows import GRANT_FAMILY as WORKFLOWS_GRANT_FAMILY
     from kiro_crew.apps.manager import _approved_grants_after_manifest_change, _held_back_entries
+    from kiro_crew.apps.members_grant import GRANT_FAMILY as MEMBERS_GRANT_FAMILY
     from kiro_crew.apps.point_grants import grant_source
+    from kiro_crew.apps.slack_grant import GRANT_FAMILY as SLACK_GRANT_FAMILY
+    from kiro_crew.apps.unattended_grant import GRANT_FAMILY as UNATTENDED_GRANT_FAMILY
 
     old = baseline.permissions
     if manifest.permissions.sessionApproval and not (old and old.sessionApproval):
@@ -261,6 +265,15 @@ def widening_refusal(manifest: Any, baseline: GrantBaseline) -> str | None:
         return "permission_widening"
     # The same for its long-lived sandboxed children, also declared at the trust prompt.
     if manifest.permissions.sandboxedChildren and not (old and old.sandboxedChildren):
+        return "permission_widening"
+    # The same for the Bots it creates and retires, also declared at the trust prompt.
+    if manifest.permissions.members and not (old and old.members):
+        return "permission_widening"
+    # The same for its unattended agent tasks, also declared at the trust prompt.
+    if manifest.permissions.unattended and not (old and old.unattended):
+        return "permission_widening"
+    # The same for its Slack posts, also declared at the trust prompt.
+    if manifest.permissions.slack and not (old and old.slack):
         return "permission_widening"
     # The same for the chats its page may open: no prefix, folder, agent or memory
     # mode the wheel copy does not declare.
@@ -276,6 +289,24 @@ def widening_refusal(manifest: Any, baseline: GrantBaseline) -> str | None:
     # An adopted record's agent tools are held to the wheel copy's
     # (``app_agent_tools._within_wheel_copy``), never to an approved set.
     held.pop("agentTools", None)
+    # A workflow is held to the wheel copy's list, never to an approved set: a set the
+    # record stored before the family existed approves none, while each start reads
+    # the owner's approval itself (``workflows_sdk``). So one both copies declare is
+    # no widening, and one only this copy declares is.
+    workflows = (grant_source(manifest) or {}).get(WORKFLOWS_GRANT_FAMILY) or []
+    wheel_workflows = (baseline.grants or {}).get(WORKFLOWS_GRANT_FAMILY) or []
+    if any(workflow not in wheel_workflows for workflow in workflows):
+        return "permission_widening"
+    held.pop(WORKFLOWS_GRANT_FAMILY, None)
+    # ``permissions.members`` is the flag compared with the wheel copy's above. Its
+    # approval is the owner's, asked on the app's page and read on every call
+    # (``app_members_sdk.grant_refusal``), so it is no widening when both declare it.
+    held.pop(MEMBERS_GRANT_FAMILY, None)
+    # ``permissions.unattended`` likewise: compared above, its approval read before every
+    # unattended task (``flag_grant.FlagGrant.refusal``).
+    held.pop(UNATTENDED_GRANT_FAMILY, None)
+    # ``permissions.slack`` likewise: compared above, its approval read on every call.
+    held.pop(SLACK_GRANT_FAMILY, None)
     if any(held.values()):
         return "permission_widening"
     return None

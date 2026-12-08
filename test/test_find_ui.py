@@ -225,7 +225,7 @@ def test_ties_are_ordered_by_id_and_flagged_ambiguous() -> None:
 @pytest.mark.parametrize(("query", "lang"), [("minimize to tray", "en"), ("最小化到托盘", "zh-CN")])
 def test_a_settings_own_name_does_not_tie_with_another_rows_term(query: str, lang: str) -> None:
     d = ui_index.find_ui(query, lang)
-    assert _top(d)["id"] == "setting:display.minimize-to-tray", d["results"]
+    assert _top(d)["id"] == "setting:general.minimize-to-tray", d["results"]
     assert d["ambiguous"] is False
 
 
@@ -287,9 +287,13 @@ def test_a_zh_answer_found_by_a_term_is_labelled_in_chinese() -> None:
                 (
                     "bot sessions not showing in the sidebar",
                     "en",
-                    "setting:chat.show-all-bots-in-my-sessions",
+                    "setting:chat.show-every-bot-s-sessions-in-sessions",
                 ),
-                ("侧边栏看不到 bot 的会话", "zh-CN", "setting:chat.show-all-bots-in-my-sessions"),
+                (
+                    "侧边栏看不到 bot 的会话",
+                    "zh-CN",
+                    "setting:chat.show-every-bot-s-sessions-in-sessions",
+                ),
                 ("show this bot in my sessions", "en", "members.bot-sessions-switch"),
                 ("where is the split view button", "en", "setting:chat.split-view-session-grid"),
                 ("two chats at once", "en", "setting:chat.split-view-session-grid"),
@@ -319,6 +323,13 @@ def test_a_zh_answer_found_by_a_term_is_labelled_in_chinese() -> None:
                 ("which model do new chats use", "en", "setting:chat.default-model"),
                 ("make answers shorter", "en", "setting:chat.response-verbosity"),
                 ("how do i log out", "en", "setting:kiro-account.kiro-sign-in"),
+                # The card's own name in the product's text, and the sign-in people name.
+                ("Kiro sign-in", "en", "setting:kiro-account.kiro-sign-in"),
+                ("Kiro sign-in company SSO", "en", "setting:kiro-account.kiro-sign-in"),
+                ("sign out", "en", "setting:kiro-account.kiro-sign-in"),
+                ("switch account", "en", "setting:kiro-account.kiro-sign-in"),
+                ("Builder ID", "en", "setting:kiro-account.kiro-sign-in"),
+                ("kiro login", "en", "setting:kiro-account.kiro-sign-in"),
                 ("退出登录", "zh-CN", "setting:kiro-account.kiro-sign-in"),
                 (
                     "turn off notification sound",
@@ -327,8 +338,8 @@ def test_a_zh_answer_found_by_a_term_is_labelled_in_chinese() -> None:
                 ),
                 ("answer in chinese", "en", "setting:chat.preferred-reply-language"),
                 ("用中文回答", "zh-CN", "setting:chat.preferred-reply-language"),
-                ("change ui language", "en", "setting:display.language"),
-                ("界面语言", "zh-CN", "setting:display.language"),
+                ("change ui language", "en", "setting:general.language"),
+                ("界面语言", "zh-CN", "setting:general.language"),
                 ("agent stopped after a while", "en", "setting:chat.turn-time-limit-seconds"),
                 ("上下文满了", "zh-CN", "setting:chat.auto-compact-threshold"),
                 ("switch to nightly", "en", "setting:about.update-channel"),
@@ -340,7 +351,7 @@ def test_a_zh_answer_found_by_a_term_is_labelled_in_chinese() -> None:
                 ("what's new", "en", "setting:about.release-notes"),
                 # One-word words GUIDE_ONE_WORD_TERMS keeps for find_ui.
                 ("colors", "en", "setting:display.theme"),
-                ("appearance", "en", "setting:display.theme"),
+                ("appearance", "en", "settings.sub.display.appearance"),
                 # Spoken replies, not the dictation switch that shares the Voice tab.
                 ("turn off read aloud", "en", "setting:voice.auto-speak-responses"),
                 # The session grid, not the diff layout that also says "split".
@@ -639,7 +650,7 @@ def test_a_label_covering_only_part_of_the_question_is_dropped(tmp_path: Path) -
         # The composer's model chip may follow ("change the model for this
         # chat" is one of its terms), never Voice > Model.
         ("chat model", "en", "settings.sub.chat.models", "setting:voice.model"),
-        ("display language", "en", "setting:display.language", "setting:voice.language"),
+        ("general language", "en", "setting:general.language", "setting:voice.language"),
         (
             "slack session folder",
             "en",
@@ -677,7 +688,7 @@ def test_voice_language_offers_both_voice_language_rows_and_not_display(
     d = ui_index.find_ui(query, lang)
     ids = [r["id"] for r in d["results"]]
     assert set(ids) == {"setting:voice.language", "setting:voice.language-2"}, ids
-    assert "setting:display.language" not in ids
+    assert "setting:general.language" not in ids
     assert d["ambiguous"] is True
 
 
@@ -701,7 +712,7 @@ def test_bot_token_stays_a_choice_between_the_bot_token_settings() -> None:
     ("query", "both"),
     [
         ("model", {"setting:voice.model", "settings.sub.chat.models"}),
-        ("language", {"setting:display.language", "setting:voice.language"}),
+        ("language", {"setting:general.language", "setting:voice.language"}),
     ],
 )
 def test_without_context_the_same_label_stays_ambiguous(query: str, both: set[str]) -> None:

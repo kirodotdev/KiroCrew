@@ -505,6 +505,33 @@ the KAS engine, but the grant the row reads as Signed in is one the KAS vault do
 (a kiro-cli mint wrote it), so the row says to sign in again. Any other row has no key and no
 line.
 
+The same lists stamp `harnessSignInUnused` (`mcp_probe._annotate_harness_sign_in`) on the
+same rows (OAuth asked, Crew does not hold the sign-in) while `agent.acp_backend` names a
+backend whose capability record does not honour remote MCP OAuth
+(`honors_remote_mcp_oauth`) and that is not KAS. The row's Sign in runs on kiro-cli there,
+and neither kiro-cli's cache nor the KAS vault is read by such a chat. The value is
+`{backend, crewSignIn}`: `backend` is the chat backend's id, which the row names by its
+display name; `crewSignIn` is true when that backend is in `ACP_BACKENDS_CREW_OAUTH_BRIDGE`,
+the bridge serves the row's entry, and this build lets feature previews change
+(`edition_locks.local_enable_locked`). The row
+shows one line beside its sign-in control, in the sign-in-required and signed-in states
+alike: chats on that harness do not use this sign-in, plus, for `crewSignIn`, that turning
+on MCP sign-in by Kiro Crew gives them one that works and the "Open Kiro Crew sign-in
+setting" link to the highlighted switch. It never says the chat has no tools: a sign-in made
+in the harness itself may work. With the preview on, a bridged backend stamps no value on a
+row whose entry the bridge serves until that row reads signed in (its Sign in then runs
+through Kiro Crew), and a row that reads signed in from a grant Kiro Crew does not hold
+(`authGrantPresent` true, for example a sign-in made on kiro-cli before the preview was on)
+gets `crewSignIn` false, so the line says those chats do not use that sign-in and never
+offers a switch that is already on. An entry the bridge
+does not serve (`crew_oauth.bridge_serves_entry`, `routed_slug`'s per-entry checks without
+the preview or a held grant: for example an owner-added legacy SSE server, whose `type` is
+`sse`, one that sends its own credential header, `crew_oauth.has_credential_header`, one a
+Connections card claims under another name, or one under a name an owner-added sign-in
+cannot carry, `owner_servers.is_signable_name`) always gets `crewSignIn` false and keeps its
+line with the preview on, because any Sign in it offers still runs on kiro-cli. Kiro CLI and
+KAS chat backends and an unreadable config stamp none.
+
 The table's probe carries no token, so a server whose saved sign-in stopped working answers
 it with its challenge and reads the same as a working one: Signed in, no tools listed. A row
 the owner added from the page (`ownerSignIn`) offers Sign in again there, which replaces
@@ -1402,7 +1429,11 @@ half), with the registry's own `client_id` as a last-resort default for the id
 only. `resolve_oauth_client` answers `None` when what is stored cannot attempt
 an authorization (no id, or a confidential client without a secret), and
 `oauth_client_view` is the dashboard shape, which by construction never carries
-a secret value.
+a secret value. Only the gateway reads the environment secret: each
+`KIROCREW_CONNECTIONS_<SLUG>_CLIENT_SECRET` of a pre-registered provider is in
+`sandbox_tiers._AGENT_DENIED_ENV_KEYS`, so agent processes and cron children
+start without it, and the cron vet's by-name scan leaves these names out
+because no cron child can read them.
 
 **How it reaches kiro-cli.** kiro-cli's remote-MCP `oauth` block accepts
 `clientId`, `clientSecret` (when both are set DCR is skipped and the secret is
@@ -1453,7 +1484,11 @@ it), so Connect stays available and the grant it writes is real for kiro-cli
 chats; whether a KAS chat can use that grant is not established. So while the resolved `agent.acp_backend`
 lacks the capability (Bot threads are not read: that field resolves to KAS on every install),
 `/api/connections/status` marks every pre-registered row `backendLacksOauth`,
-connected or not. The card states it without adding a tip or heading key
+connected or not. While that backend is not KAS either (`chat_backend_is_kas`), every
+DCR card (`crew_oauth.DCR_SLUGS`) carries it too: its Connect runs on kiro-cli, whose
+grant such a chat never reads, and Claude Code's own sign-in cannot open a browser in a
+session Kiro Crew starts. A card Crew's sign-in serves (`crew_oauth.owns`) carries
+`crewHeld` and never the flag; on KAS a DCR card keeps `signInInChat` as before. The card states it without adding a tip or heading key
 (connection-card-caveat-tip): inside the tip beside Connect; on a connected row
 with a shared grant, inside the shared-grant tip beside Disconnect; on a
 connected row without one, as an "In chats" line in the status list beside
@@ -1681,7 +1716,12 @@ is a mismatch). A pre-registered provider's callback `iss` is checked the same w
 callback without `iss` is refused, and an entry with no `issuer` (GitHub, Asana, Slack) is not checked.
 All DCR card sign-ins share
 the loopback port `registry.DCR_CALLBACK_PORT` (48100, which no pre-registered
-entry may use) and `state` picks the pending sign-in. A gateway with a public
+entry may use) and `state` picks the pending sign-in. A loopback callback bind that
+fails, this shared one (`crew_oauth_dcr.listen`) or a consent's own port
+(`SignIn._bind`), logs one warning with the provider slug, the port and the OS
+`errno` (10013, WSAEACCES, or 13, EACCES: the OS refused the port, as a Windows
+excluded range does; 10048: another
+program holds it), then fails with `callback_port_busy` either way. A gateway with a public
 HTTPS `dashboard.url` (never the request's `Host`) registers
 `https://<that host>/api/connections/oauth/callback` instead, so a pod's browser lands back on the gateway with no paste
 (`crew_oauth_dcr.gateway_callback`). That route answers `GET` only, without a

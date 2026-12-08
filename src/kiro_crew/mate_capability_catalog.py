@@ -25,12 +25,13 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any
 
 # The worker spec this catalog reads; one name here, so a test can stand in for it.
 from kiro_crew.mate_worker import member_worker_spec as worker_spec  # noqa: F401
 from kiro_crew.mate_worker import server_selectors
+from kiro_crew.validation import MAX_TRIGGER_SKILL_KEY_LEN
 
 logger = logging.getLogger(__name__)
 
@@ -404,6 +405,49 @@ def lookup(spec: dict[str, Any], query: str = "") -> dict[str, Any]:
     out: dict[str, Any] = {"worker_has": bool(matches), **_lookup_names("matches", matches)}
     if lacks:
         out.update(_lookup_names("gateway_only", lacks))
+    return out
+
+
+def _listable_key(key: str) -> bool:
+    """Whether skill *key* can be listed whole: a cut or stripped key names no skill.
+
+    The length bound is the longest key ``session_create(skills=...)`` takes.
+    """
+    return 0 < len(key) <= MAX_TRIGGER_SKILL_KEY_LEN and not _SUMMARY_NAME_STRIP.search(key)
+
+
+def lookup_skills(
+    query: str, worker: Collection[str], installed: Collection[str]
+) -> dict[str, Any]:
+    """The skill half of :func:`lookup`: which skills matching *query* the worker reaches.
+
+    *worker* are the skill keys in the worker's scope and *installed* every key this
+    gateway's catalog holds, both as ``skill_search`` shows them. A key matches when
+    it contains *query*, case-blind, as a server name does. ``skills`` are the
+    worker's matches and ``gateway_only_skills`` the installed ones outside its
+    scope, each capped at :data:`LOOKUP_NAMES` with a ``_more`` count. A key is
+    listed whole or not at all: one outside the summary's character set is counted
+    in ``skills_unlisted`` instead, so the answer never names a key that does not
+    exist. ``{}`` for an empty query or no match. Keys only, never a description, a
+    path or a body.
+    """
+    needle = query.strip().lower()
+    if not needle:
+        return {}
+    has = sorted(k for k in worker if needle in k.lower())
+    mine = set(worker)
+    lacks = sorted(k for k in installed if k not in mine and needle in k.lower())
+    out: dict[str, Any] = {}
+    for field, keys in (("skills", has), ("gateway_only_skills", lacks)):
+        shown = [k for k in keys if _listable_key(k)]
+        if not shown:
+            continue
+        out[field] = shown[:LOOKUP_NAMES]
+        if len(shown) > LOOKUP_NAMES:
+            out[f"{field}_more"] = len(shown) - LOOKUP_NAMES
+    unlisted = sum(1 for k in has if not _listable_key(k))
+    if unlisted:
+        out["skills_unlisted"] = unlisted
     return out
 
 

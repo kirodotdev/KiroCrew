@@ -647,6 +647,10 @@ async def _route_subagent_to_tab(
     body, _ = redact_credentials(body)
 
     if _injection_slot:
+        from kiro_crew.dashboard import stop_report_hold
+
+        # A hold the tab's binding overtook ends before this report arms anything.
+        stop_report_hold.end_if_rebound(self.dashboard_state, _injection_slot)
         # ── Fix 2 (B1): arm a one-shot post-fan-out synthesis turn ──
         # When this is the LAST outstanding sub-agent for the parent,
         # flag the slot so that once every completion has been
@@ -813,6 +817,8 @@ async def _route_subagent_to_tab(
                     self._defer_queued_delivery(
                         _injection_slot, announce, info, flush_only=_flush_only
                     )
+                    # After a person's Stop it waits aside for the tab's next turn.
+                    stop_report_hold.set_aside(self.dashboard_state, _injection_slot)
                     self.dashboard_state.push_slots_update()
                     logger.info("Subagent %s → queued in %s", info.id, _slot_name)
                     return
@@ -840,7 +846,14 @@ async def _route_subagent_to_tab(
             # closing, or was replaced, while this waited for it would drop a
             # queued completion with the slot (a kinded entry is not saved), so
             # such a tab gets the bell instead, as one already gone does.
+            from kiro_crew.dashboard.chat_runner import (
+                _STARTED_QUEUE_IDS,
+                _STARTED_TURN_CONSUMPTION,
+            )
+
             _started = False
+            _started_ids: list[str] = []
+            _started_consumption: dict[str, list[bool]] = {}
             _queue_id = ""
             async with _injection_slot._lock:
                 if _injection_slot.is_closing or (
@@ -863,40 +876,66 @@ async def _route_subagent_to_tab(
                     self._defer_queued_delivery(
                         _injection_slot, announce, info, flush_only=_flush_only
                     )
+                    # After a person's Stop it waits aside for the tab's next turn.
+                    stop_report_hold.set_aside(self.dashboard_state, _injection_slot)
                     # A refusal leaves the card queued; the next drain (a
                     # turn's end, the memory-preparation drain, Run now)
                     # delivers it in order.
                     if idle_slot_admits_drain(self.dashboard_state, _injection_slot):
                         _injection_slot._turn_admission_reserved = True
+                        collecting = _STARTED_QUEUE_IDS.set(_started_ids)
+                        watching = _STARTED_TURN_CONSUMPTION.set(_started_consumption)
                         try:
                             _started = await _start_next_queued_turn(
                                 self.dashboard_state, _injection_slot
                             )
                         finally:
                             _injection_slot._turn_admission_reserved = False
+                            # The slot list read the reservation as running; a
+                            # drain that started nothing has no task to publish
+                            # the idle slot.
+                            self.dashboard_state.push_slots_update()
+                            _STARTED_TURN_CONSUMPTION.reset(watching)
+                            _STARTED_QUEUE_IDS.reset(collecting)
             if _tab_gone:
                 _notify_subagent_tab_gone(self, info, title, body, parent_key, _slot_name)
                 return
             _task = _injection_slot.task
-            if (
-                _started
-                and _task is not None
-                and not any(item.get("id") == _queue_id for item in _injection_slot._queue)
-            ):
-                # A completion drains alone, so once its entry has left the
-                # queue the turn just started is this completion's.
+            if _started and _task is not None and _queue_id in _started_ids:
+                # A completion drains alone, so the turn the drain started for its
+                # entry is this completion's; another entry's turn (a Stop set this
+                # one aside) is not.
+                #
+                # That turn is the parent's whole turn, not the delivery step, so
+                # its failure is a failed delivery only while the model has not
+                # consumed the announce. The drain's per-turn cell says so, and it
+                # is read when the turn ENDS: the first empty reply retracts
+                # consumption to replay the same announce. A consumed result is in
+                # the parent's context and the drain settles its tombstone, so a
+                # later failure (the turn ceiling, a crash) is the turn's own and
+                # its own card shows it. With no cell (the drain wired no
+                # consumption hook) every failure is reported, the safe side.
+                _consumed = _started_consumption.get(_queue_id)
 
                 def _on_inject_done(t: asyncio.Task) -> None:  # type: ignore[type-arg]
-                    if not t.cancelled() and t.exception():
-                        logger.error("Subagent injection _run_chat failed: %s", t.exception())
-                        if self.subagent_mgr:
-                            _reason = str(t.exception())
-                            _reason, _ = redact_exfiltration_urls(_reason)
-                            _reason, _ = redact_credentials(_reason)
-                            self.subagent_mgr.notify_injection_failed(
-                                info,
-                                reason=_reason,
-                            )
+                    if t.cancelled() or t.exception() is None:
+                        return
+                    if _consumed is not None and _consumed[0]:
+                        logger.info(
+                            "Subagent %s: parent turn failed after consuming the result (%s)",
+                            info.id,
+                            type(t.exception()).__name__,
+                        )
+                        return
+                    logger.error("Subagent injection _run_chat failed: %s", t.exception())
+                    if self.subagent_mgr:
+                        _reason = str(t.exception())
+                        _reason, _ = redact_exfiltration_urls(_reason)
+                        _reason, _ = redact_credentials(_reason)
+                        self.subagent_mgr.notify_injection_failed(
+                            info,
+                            reason=_reason,
+                        )
 
                 _task.add_done_callback(_on_inject_done)
             self.dashboard_state.push_slots_update()
@@ -1131,7 +1170,9 @@ async def _inject_subagent_into_channel_parent(
             # through the governed transport ladder; on failure
             # the dashboard notification below still fires.
             if _via_transport and response:
-                await self._deliver_channel_reply(parent_key, response, resolved_link=_reply_link)
+                await self._deliver_channel_reply(
+                    parent_key, response, resolved_link=_reply_link, markdown=True
+                )
             # Post only the LLM's synthesized response to Slack
             try:
                 if response and _via_slack and self.slack and self._owner_id:
@@ -1369,10 +1410,18 @@ async def _finish_subagent_cron_or_notify(
                 # The blocking tool's return value carried it.
                 info._report_delivered = True
             elif parent_gone:
+                # The claim runs only when a session was registered, so a claimed parent
+                # that is gone came back as a new session: it ended while the claim
+                # waited out its cron turn, or its provider had already died.
                 logger.warning(
-                    "Subagent %s: cron parent %s has no live session; only the bell has it",
+                    "Subagent %s: cron parent %s %s; only the bell has it",
                     info.id,
                     parent_key,
+                    (
+                        "came back as a new session when this completion claimed it"
+                        if acquired
+                        else "has no live session"
+                    ),
                 )
                 info._report_undelivered = True
             else:
@@ -1517,7 +1566,11 @@ async def _reset_cron_parent_when_idle(
             # finished run's key is retired now.
             # skip_if_injecting: a hand-off that began after the read above
             # is seen under the reset's own lock; its own reset runs later.
-            reset = await self.sessions.reset(parent_key, skip_if_busy=True, skip_if_injecting=True)
+            from kiro_crew.kas_record_retirement import reset_cron_session
+
+            reset = await reset_cron_session(
+                self.sessions, parent_key, skip_if_busy=True, skip_if_injecting=True
+            )
             if not reset and self._cron_injecting.get(parent_key, 0) > 0:
                 logger.info(
                     "Cron session %s: last subagent done while another delivery began; "

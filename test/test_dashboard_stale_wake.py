@@ -41,6 +41,8 @@ from kiro_crew.dashboard_templates.manifest import parse_manifest
 SLUG = "scout"
 MEMBER = "Scout"
 SLOT_KEY = "member-scout"
+#: Bound before the ``world`` fixture replaces it, for the test that runs the real check.
+_REAL_MONITOR_LOOP_DRIVES = goal_reminder._monitor_loop_drives
 
 
 class _State:
@@ -87,7 +89,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(goal_reminder, "_load_thread", _no_load)
     monkeypatch.setattr(mate_welcome, "hidden_turn_language", lambda: "")
 
-    def _dispatch(state, slot, prompt, *, human_seen):
+    def _dispatch(state, slot, prompt, *, human_seen, sound_automation=None):
+        assert sound_automation is True
         w.turns.append(prompt)
         return True
 
@@ -173,6 +176,32 @@ def test_a_busy_or_held_bot_is_not_woken(world, monkeypatch, case: str) -> None:
     assert len(world.turns) == 1
 
 
+def test_a_bot_whose_patrol_waits_on_a_person_is_woken(world, monkeypatch) -> None:
+    import kiro_crew.autonudge as autonudge
+    from kiro_crew.autonudge_service.model import NudgeLoop
+
+    # The real check over a fake loop table: the thread's patrol is active and
+    # bounded, and in its person-wait hold, which fires no turn until the ledger moves.
+    patrol = NudgeLoop(
+        id="loop-patrol", slot_key=SLOT_KEY, message="patrol", max_cycles=10, waiting_on_person=True
+    )
+    monkeypatch.setattr(goal_reminder, "_monitor_loop_drives", _REAL_MONITOR_LOOP_DRIVES)
+    monkeypatch.setattr(
+        autonudge,
+        "get_instance",
+        lambda: SimpleNamespace(get_by_slot=lambda key: patrol if key == SLOT_KEY else None),
+    )
+    world.stale = [("headline", "2026-11-08T00:00:00+00:00")]
+    assert _tick(world) == "asked 1 Bot(s) to update"
+    assert len(world.turns) == 1
+    # Released, the patrol drives the thread again, so a field stale anew waits.
+    patrol.waiting_on_person = False
+    world.now += 25 * 3600
+    world.stale = [("headline", "2026-11-09T00:00:00+00:00")]
+    assert _tick(world) == "nothing to wake"
+    assert len(world.turns) == 1
+
+
 def test_a_queued_thread_starts_no_turn_and_is_woken_once_its_queue_empties(
     world, tmp_path
 ) -> None:
@@ -213,7 +242,8 @@ def test_the_row_is_saved_before_the_turn_starts(world, monkeypatch, tmp_path) -
     world.stale = [("headline", "2026-11-08T00:00:00+00:00")]
     seen: list[Any] = []
 
-    def _dispatch(state, slot, prompt, *, human_seen):
+    def _dispatch(state, slot, prompt, *, human_seen, sound_automation=None):
+        assert sound_automation is True
         seen.append(json.loads((tmp_path / stale_wake.BOOK_NAME).read_text()).get(SLUG))
         world.turns.append(prompt)
         return True

@@ -791,7 +791,7 @@ async def test_double_cancel_waits_for_fetch_cleanup_before_restoring_checkout(
     async def _spawn(*argv, **_kwargs):
         return _Proc(argv)
 
-    def _gated_rmtree(path):
+    def _gated_rmtree(path, **_kwargs):
         nonlocal cleanup_calls
         cleanup_calls += 1
         if cleanup_calls == 1:
@@ -800,6 +800,7 @@ async def test_double_cancel_waits_for_fetch_cleanup_before_restoring_checkout(
         shutil.rmtree(path, ignore_errors=True)
         if cleanup_calls == 1:
             cleanup_done.set()
+        return True
 
     monkeypatch.setattr(registry, "is_clone_host_trusted", lambda _url: True)
     monkeypatch.setattr(registry, "_clone_origin_url", _origin)

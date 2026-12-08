@@ -571,7 +571,10 @@ test -d <scratch path> && \
 ```
 
 A detached scratch tree needs a branch first (`git -C <scratch path> switch -c
-<branch>`): removing it deletes its HEAD, which would orphan your new commit.
+<branch>`): removing it deletes its HEAD, which would orphan your new commit. A
+locked one (`git worktree list` marks it `locked`) needs `git -C <repo> worktree
+unlock <scratch path>` after the `test -d`, since `worktree remove` refuses a locked
+tree.
 
 `<wt>` is a pod name (up to 61 letters, digits, `.`, `_`, `-`, starting with a
 letter or digit; no `/`) that names a worktree `git worktree list` shows: its

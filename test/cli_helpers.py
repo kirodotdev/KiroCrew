@@ -179,6 +179,7 @@ def _doctor_reads_no_installed_service(_floor_monkeypatch):
     _floor_monkeypatch.setattr(controller, "installed_unit_path", lambda: None)
     _floor_monkeypatch.setattr(controller, "stale_unit_notes", lambda: [])
     _floor_monkeypatch.setattr(controller, "restart_policy_notes", lambda: [])
+    _floor_monkeypatch.setattr(controller, "two_scope_unit_note", lambda: None)
 
 
 class _TestChatPermissionRequestHarness:

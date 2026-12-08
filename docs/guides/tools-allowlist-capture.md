@@ -2,7 +2,7 @@
 
 [rfc-app-run-tool-enforcement.md](../request-for-change/rfc-app-run-tool-enforcement.md)
 lets an app ask that a run start only where its agent is held to its `tools` list
-(`HarnessGuarantee.TOOLS_ALLOWLIST`). A harness route may claim that property only with
+(the RFC's planned tools-allowlist harness guarantee). A harness route may claim that property only with
 a committed live capture and a version floor. This guide is Phase 0 of that RFC: the
 script that takes the capture, the spec variants it covers, the output shape, and the
 dated verdict table per harness, route, engine version and variant.
@@ -57,7 +57,7 @@ default mode, whose snapshot lists the default mode's tools, not the probe's. Th
 snapshot of each kind wins.
 
 The report states which source carried the MCP tools (`carried_by`: `didChange`,
-`status`, `both` or `neither`). On 0.66.117 every capture reads `both`. Captured 2.22.0
+`status`, `both` or `neither`). On 0.66.117, 0.66.127 and 0.66.157 every capture reads `both`. Captured 2.22.0
 (KAS 0.66.0) put MCP tools only in the catalog, so a version that reads `status` is
 measured on the catalog alone.
 
@@ -127,7 +127,7 @@ Config paths the variants touch, all inside the scratch home: `$KIRO_HOME/settin
 {
   "harness": "kas",
   "route": "kas-bundle",
-  "engine_version": "0.66.117",
+  "engine_version": "0.66.157",
   "variant": "mcp-json-files",
   "date": "2026-11-25",
   "mcp_json_files": ["user:lab-user", "workspace:lab-ws"],
@@ -201,7 +201,11 @@ to the pin by `test_real_adapter_fixture_pins.py`, so a bump without it goes red
 ## Verdict table
 
 KAS on the bundle route, engine 0.66.117 (`KAS_PIN_AL2_VERSION`
-`0.66.117-node22.23.4-al2`, linux-x64), captured 2026-11-25 with this script.
+`0.66.117-node22.23.4-al2`, linux-x64), captured 2026-11-25 with this script, and
+re-captured 2026-12-05 on engine 0.66.127 (`KAS_PIN_VERSION` `0.66.127-node22.23.4`,
+linux-arm64) and 2026-12-07 on engine 0.66.157 (`KAS_PIN_VERSION`
+`0.66.157-node22.23.4`, linux-arm64), each with the same verdict, sent entry, offered
+tools and calls on every row; the committed fixtures are the 0.66.157 captures.
 "No run" rows sent no prompt; their verdict rests on the sent entry and both offered
 sources only. A sub-agent's own calls are judged against the same bound: the run is
 the parent's.
@@ -243,10 +247,10 @@ What the table says, read with the RFC's rules:
   `to_client_custom_agent` never forwards `includeMcpJson: true`. The `mcp-json-named`
   control shows the engine does read both files when `tools` names their servers.
 - `"*"` offers every built-in family, and with `includeMcpJson: true` both `mcp.json`
-  servers too. The RFC's `spec_not_bounded` rule for `"*"` stands.
+  servers too. The RFC's spec-not-bounded refusal for `"*"` stands.
 - A spec that grants `use_subagent` is NOT bounded: the model can start an
   engine-bundled agent (`semantic_reviewer`) whose own tools include shell and file
-  writes, and that sub-agent called `execute_bash`. The RFC's `spec_not_bounded` rule for
+  writes, and that sub-agent called `execute_bash`. The RFC's spec-not-bounded refusal for
   `use_subagent` stands.
 - With the `kas_subagents` preview on, an app run's session key gets no
   `invoke_sub_agent`, and its model says so. A chat key gets it mounted after
@@ -265,6 +269,6 @@ What the table says, read with the RFC's rules:
   `include-mcp-json-absent`, `include-mcp-json-true` and `wildcard`. Their no-run rows
   stand on the sent entry and both offered sources.
 - `powers` with a real Power installed in the scratch home.
-- Any engine other than 0.66.117, and the x64 non-AL2 pin `0.66.117-node22.23.4`
-  (same engine release, same parsed version, not run on this host).
+- Any engine other than 0.66.117, 0.66.127 and 0.66.157, and the 0.66.157 AL2 pin
+  `0.66.157-node22.23.4-al2.2` (same engine release, same parsed version, not run on this host).
 - macOS and Windows hosts.

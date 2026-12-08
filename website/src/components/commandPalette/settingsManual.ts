@@ -376,10 +376,21 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
   {
     // Color-dot swatch row — circular color buttons don't fit
     // SettingsButtonGroup's text-button pattern (comment at the render site).
-    id: 'display.default-for-new-sessions',
-    params: { sub: 'sidebar' },
+    id: 'chat.default-for-new-sessions',
+    params: { sub: 'sessions' },
     labelKey: 'pages.settings.displayPanel.default_for_new_sessions',
     descriptionKey: 'pages.settings.displayPanel.none_auto_cycle_or_pick_a_fixed_color',
+    tab: 'chat',
+    type: 'buttonGroup',
+    occurrence: 1,
+  },
+  {
+    // The color theme chips on Display > Appearance -- a grid of radio chips,
+    // the same picker as the first-run look step, so no Settings primitive fits.
+    id: 'display.theme',
+    params: { sub: 'appearance' },
+    labelKey: 'pages.settings.displayPanel.theme',
+    descriptionKey: 'pages.settings.displayPanel.select_a_theme_for_the_dashboard',
     tab: 'display',
     type: 'buttonGroup',
     occurrence: 1,
@@ -496,6 +507,20 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     type: 'buttonGroup',
     occurrence: 1,
     settingId: 'kiro-sign-in',
+  },
+  // Settings → Memory's Pinned memory switch sits on the Memory page's inner
+  // Settings tab, built from a bare Toggle the extractor never sees. `focus`
+  // opens that tab (MEMORY_FOCUS_SETTINGS in pages/overview/MemoryTab.tsx), and
+  // the row's `data-setting-key` is the highlight's anchor.
+  {
+    id: 'memory.pinned-memory',
+    labelKey: 'pages.overview.memoryTab.pinned_memory',
+    descriptionKey: 'pages.overview.memoryTab.pinned_memory_help',
+    tab: 'memory',
+    params: { focus: 'settings' },
+    type: 'toggle',
+    occurrence: 1,
+    configKey: 'memory.pinned_memory',
   },
   // Settings → Connections opens one OAuth app part per PRE-REGISTERED registry
   // provider, so the parts are data, not JSX the extractor can see. Derive an

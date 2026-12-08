@@ -350,6 +350,11 @@ export const safeAssetPath = (p: string): string => {
 /** A `url()` CSS VALUE addressing one asset in an installed pack, for a custom property. */
 export const assetUrlValue = (slug: string, rel: string) => `url('${assetBase(slug)}/${rel}')`
 
+/** The font families a pack's @font-face rules declare, as `buildThemeFontCss` writes them. */
+export function themeFontFamilies(theme: CustomThemeData): string[] {
+  return (theme.assets?.fonts || []).map((f) => _safeFamily(f.family || '')).filter(Boolean)
+}
+
 /**
  * Build @font-face rules + the role font tokens for an installed theme, scoped to
  * that theme's data-theme selectors. Returns '' when no declared face is usable,

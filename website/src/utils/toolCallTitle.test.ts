@@ -129,6 +129,8 @@ describe('mcpIdentityFromTitle', () => {
     ['Running: @kirocrew-dashboard/chat_folder_tree', 'kirocrew-dashboard', 'chat_folder_tree'],
     ['kirocrew-core___wait', 'kirocrew-core', 'wait'],
     ['mcp__github__list_prs', 'github', 'list_prs'],
+    ['kirocrew-core: list_sessions', 'kirocrew-core', 'list_sessions'],
+    ['kirocrew-cron: cron_list', 'kirocrew-cron', 'cron_list'],
   ])('%s', (title, server, tool) => {
     expect(mcpIdentityFromTitle(title)).toEqual({ server, tool })
   })
@@ -137,6 +139,16 @@ describe('mcpIdentityFromTitle', () => {
     expect(mcpIdentityFromTitle('Running: ls -la')).toBeUndefined()
     expect(mcpIdentityFromTitle('Reading a.rs:1-20')).toBeUndefined()
     expect(mcpIdentityFromTitle('user@host/path')).toBeUndefined()
+  })
+
+  it('reads server: tool only for a tool Kiro Crew declares on that server', () => {
+    expect(mcpIdentityFromTitle('github: list_prs')).toBeUndefined()
+    expect(mcpIdentityFromTitle('kirocrew-core: no_such_tool')).toBeUndefined()
+    // `session_send` is declared on kirocrew-dashboard, not on kirocrew-core.
+    expect(mcpIdentityFromTitle('kirocrew-core: session_send')).toBeUndefined()
+    expect(mcpIdentityFromTitle('kirocrew-core: constructor')).toBeUndefined()
+    expect(mcpIdentityFromTitle('Note: done')).toBeUndefined()
+    expect(mcpIdentityFromTitle('kirocrew-core: list_sessions now')).toBeUndefined()
   })
 })
 

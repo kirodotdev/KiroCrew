@@ -60,6 +60,7 @@ from kiro_crew.dashboard.chat_delivery import (
     quote_meta,
     steer_origin_kwargs,
 )
+from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -415,6 +416,8 @@ def take_back(state: "DashboardState", slot: "_ChatSlot", record: SteerRetract) 
             # and its drained row still name the person who sent it.
             author=queue_author_meta(held).get("author"),
             admission=record.admission,
+            # Text the person did not type stays context: the text is unchanged.
+            text_injected=held.get(TEXT_INJECTED_META_KEY) is True,
         )
         crew_steer_requeued(
             slot, record.message, next((e for e in slot._queue if e.get("id") == qid), None)
