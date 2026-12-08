@@ -199,7 +199,7 @@ export type ReadProgress = {
  *  server placing new vectors, as while a store is still embedding), which the
  *  read waits out; otherwise another build. */
 export class LayoutMoved extends Error {
-  constructor(readonly placement = false) { super('layout moved') }
+  constructor(readonly placement = false) { super() }
 }
 /** How long a read waits out a layout that keeps being placed anew before it fails. */
 export const PLACEMENT_WAIT_MS = 60_000
