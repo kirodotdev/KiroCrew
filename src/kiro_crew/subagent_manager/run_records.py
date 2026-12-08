@@ -6,6 +6,9 @@
 the run streams and the ending's rewrite in a worker thread and drain each through
 ``_drain_state_writer_impl``, which holds the run's conversation through
 ``_hold_for_detached_writer_impl`` for a worker it stops awaiting.
+``_await_spawn_record_impl``, ``_write_tombstone_off_loop_impl`` and ``_tombstone_landed_impl``
+wait, the same way, for the two record writes that are queued per run
+(``queue_record_write``): the spawn's folder write and an ending's tombstone.
 ``_cap_unclaimed_result_impl`` caps ``result.txt`` for every ending but a claim.
 ``_remember_identity_off_loop`` and ``_await_identity_write`` persist the protected cleanup
 identity, and ``_forget_finished_live_state`` drops a settled run's transient payload. New
@@ -19,7 +22,7 @@ this module's own globals.
 
 The manager fields this module uses. Writes: ``_abandoned_state_writers``. Reads:
 ``_conversations``, ``_report_owners``, ``_run_events``, ``_tasks``, ``_teardown_gates``,
-``_write_finished_result_off_loop``.
+``_write_finished_result_off_loop``, ``_write_tombstone``.
 """
 
 from __future__ import annotations
@@ -267,6 +270,70 @@ async def _drain_state_writer_impl(
         finally:
             info._state_drain_active = False
         raise
+
+
+async def _write_tombstone_off_loop_impl(
+    self: RunEventCoordinator, info: SubagentInfo, cause: str, *, leaked_process: bool = False
+) -> None:
+    """Write an ending's tombstone off the event loop and wait for it. Never raises.
+
+    An ending in a coroutine records its tombstone through here.
+    ``_write_tombstone`` reads the record's fields on the loop and queues the
+    disk half on a worker thread, behind the run's earlier record write; this
+    waits for it (:meth:`_tombstone_landed_impl`) before the ending goes on, so
+    the teardown and the report that follow read a record that is on disk. A
+    reap is the one ending that queues without waiting here: its report waits
+    instead (``_report_terminal``).
+    """
+    extra = {"leaked_process": True} if leaked_process else {}
+    await self._tombstone_landed_impl(info, self._manager._write_tombstone(info, cause, **extra))
+
+
+async def _tombstone_landed_impl(
+    self: RunEventCoordinator, info: SubagentInfo, writer: Any
+) -> None:
+    """Wait for a tombstone write ``_write_tombstone`` queued. Never raises.
+
+    Called with the write an ending just queued, and by a reader of the record
+    (the terminal report, the teardown) with ``info._record_writer``, the run's
+    newest one. Drained like every other off-loop write of the run, and bounded
+    by ``_STATE_DRAIN_TIMEOUT`` even uncancelled, like the ending's result
+    write: a wedged disk holds the caller for at most that long, then the worker
+    finishes detached under the conversation hold. A cancel that lands during
+    the wait is drained and absorbed, as in ``_cap_unclaimed_result_impl``: the
+    run is recording its ending, and the cost row, the slot release and the
+    report that follow in every caller must still run. *writer* is None when
+    nothing was queued (a run that is not persistent, a write made with no
+    running loop, a caller's substitute for ``_write_tombstone``).
+    """
+    # shortcut: ``cancel_all``'s ``clear_tombstone`` does not wait here for a
+    # tombstone in flight; add the wait if a disk outlasts its report drain.
+    if not isinstance(writer, asyncio.Future) or writer.done():
+        return
+    try:
+        await self._drain_state_writer_impl(info, "tombstone", writer, bound=_STATE_DRAIN_TIMEOUT)
+    except asyncio.CancelledError:
+        logger.debug("tombstone write for %s drained through a cancel", info.id)
+    except Exception:
+        logger.debug("tombstone write for %s failed", info.id, exc_info=True)
+
+
+async def _await_spawn_record_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
+    """Wait until the spawn's folder write has landed and its outcome is recorded.
+
+    ``_log_spawned`` hands the folder write to a worker thread and leaves
+    ``info._spawn_record`` behind, resolved once the write is on disk AND the
+    loop has recorded what it meant: ``_folder_seeded`` and the start's
+    entries, or ``memory_unavailable`` on ``info.error``. The run waits here
+    before it reads that error or starts any writer of the folder, and
+    ``spawn_async`` waits here before it answers, so what held when the write
+    ran on the loop holds here too: no reader and no acknowledgement ahead of
+    the record. Drained on cancellation like a state write, and re-raises it.
+    """
+    settled = info._spawn_record
+    if not isinstance(settled, asyncio.Future) or settled.done():
+        return
+    await self._drain_state_writer_impl(info, "spawn record", settled)
 
 
 def _hold_for_detached_writer_impl(

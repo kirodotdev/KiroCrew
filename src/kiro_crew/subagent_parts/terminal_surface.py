@@ -33,6 +33,7 @@ if TYPE_CHECKING:
         _redact,
         asyncio,
         logger,
+        queue_record_write,
         read_state,
         record_panel_dismissal_outcome,
         tombstone_recovery_action,
@@ -400,7 +401,9 @@ async def _settle_digest_holds(self: SubagentManager, info: SubagentInfo) -> Non
     return await self._waves._settle_digest_holds_impl(info)
 
 
-def _write_tombstone(info: SubagentInfo, cause: str, *, leaked_process: bool = False) -> None:
+def _write_tombstone(
+    info: SubagentInfo, cause: str, *, leaked_process: bool = False
+) -> "asyncio.Future[Any] | None":
     """Best-effort tombstone write for abnormal exits.
 
     A run that is not persistent gets no tombstone. ``write_tombstone``
@@ -413,9 +416,18 @@ def _write_tombstone(info: SubagentInfo, cause: str, *, leaked_process: bool = F
     standing. The tombstone still ends the run (orphan reconciliation will
     not report it again); the flag is what the next start reads to end the
     survivor without a second notice (``list_leaked_processes``).
+
+    The record's fields are read HERE, on the caller's thread, so the
+    tombstone carries the run as it stood when its ending was recorded. The
+    disk half (a state read, then the fsynced write) must not run on the
+    event loop: called there, it is queued behind the run's earlier record
+    write on a worker thread (``queue_record_write``) and that write is
+    answered. An ending waits on it (``_write_tombstone_off_loop``); a reap
+    goes on, and the terminal report waits before it tries delivery. With no
+    running loop it is written here and None is answered.
     """
     if info.memory_mode != "persistent":
-        return
+        return None
     # Finalize the run's elapsed time ONCE, here, before any abnormal-exit
     # tombstone is written. Every abnormal arm (timeout, cancel, reap,
     # error) writes the tombstone before ``_run``'s finally / the reaper
@@ -428,29 +440,43 @@ def _write_tombstone(info: SubagentInfo, cause: str, *, leaked_process: bool = F
     # finalizers preserve an already-set value rather than re-sampling.
     if info.elapsed <= 0:
         info.elapsed = time.time() - info.started
-    try:
+    agent_id = info.id
+    fields: dict[str, Any] = dict(
+        pid=info._pid,
+        turns=info.turns,
+        last_tool=info.last_tool,
+        outcome=info.outcome,
+        elapsed=info.elapsed,
+        credits=info.credits,
+        # ``cause`` is a coarse bucket ("error", "timeout"), which is
+        # not enough to act on. ``info.error`` is in-memory only and
+        # dies with the gateway, so without this the specific reason is
+        # recoverable from nothing but the log.
+        detail=(_redact(info.error)[:MAX_ERROR_DETAIL_LEN] if info.error else ""),
+        **({"leaked_process": True} if leaked_process else {}),
+        # The attempt this ending belongs to, for the boot reconcile.
+        **({"taskq_attempt": info._taskq_attempt} if info._taskq_attempt else {}),
+    )
+    # Resolved now, so the worker runs what this call would have run.
+    write, state_of, action_for = write_tombstone, read_state, tombstone_recovery_action
 
-        write_tombstone(
-            info.id,
-            cause=cause,
-            recovery_action=tombstone_recovery_action(info.id, read_state(info.id) or {}),
-            pid=info._pid,
-            turns=info.turns,
-            last_tool=info.last_tool,
-            outcome=info.outcome,
-            elapsed=info.elapsed,
-            credits=info.credits,
-            # ``cause`` is a coarse bucket ("error", "timeout"), which is
-            # not enough to act on. ``info.error`` is in-memory only and
-            # dies with the gateway, so without this the specific reason is
-            # recoverable from nothing but the log.
-            detail=(_redact(info.error)[:MAX_ERROR_DETAIL_LEN] if info.error else ""),
-            **({"leaked_process": True} if leaked_process else {}),
-            # The attempt this ending belongs to, for the boot reconcile.
-            **({"taskq_attempt": info._taskq_attempt} if info._taskq_attempt else {}),
-        )
-    except Exception:
-        logger.debug("Failed to write tombstone for %s", info.id, exc_info=True)
+    def _write() -> None:
+        try:
+            write(
+                agent_id,
+                cause=cause,
+                recovery_action=action_for(agent_id, state_of(agent_id) or {}),
+                **fields,
+            )
+        except Exception:
+            logger.debug("Failed to write tombstone for %s", agent_id, exc_info=True)
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        _write()
+        return None
+    return queue_record_write(info, _write)
 
 
 def write_refusal_tombstone(agent_id: str, reason: str) -> None:

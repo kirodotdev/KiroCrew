@@ -250,6 +250,9 @@ class RunEventCoordinator(ManagerComponent):
     _append_result_chunk_impl = _run_records._append_result_chunk_impl
     _drain_state_writer_impl = _run_records._drain_state_writer_impl
     _hold_for_detached_writer_impl = _run_records._hold_for_detached_writer_impl
+    _write_tombstone_off_loop_impl = _run_records._write_tombstone_off_loop_impl
+    _tombstone_landed_impl = _run_records._tombstone_landed_impl
+    _await_spawn_record_impl = _run_records._await_spawn_record_impl
     _cap_unclaimed_result_impl = _run_records._cap_unclaimed_result_impl
     _remember_identity_off_loop = _run_records._remember_identity_off_loop
     _await_identity_write = _run_records._await_identity_write

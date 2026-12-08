@@ -26,7 +26,7 @@ The manager fields this module uses. Writes: ``_agents``, ``_conversations``. Re
 ``_leave_startup``, ``_note_tool_dispatch``, ``_note_tool_result``, ``_note_tool_update``,
 ``_provider_label_of``, ``_sessions``, ``_sharing_plan``, ``_shutting_down``,
 ``_start_result_file``, ``_stop_error_text``, ``_stop_recovery_wanted``, ``_touch_activity``,
-``_write_finished_result_off_loop``, ``_write_state_off_loop``, ``_write_tombstone``,
+``_write_finished_result_off_loop``, ``_write_state_off_loop``, ``_write_tombstone_off_loop``,
 ``_yield_for_dependency``, ``_yield_for_infra_retry``, ``_yield_for_stop_recovery``,
 ``arm_report_in_flight``, ``dependency_coordinator_async``, ``hook_store``.
 """
@@ -1324,7 +1324,7 @@ async def _run_inner_impl(
                 run_id=info.id,
             )
         finally:
-            self._manager._write_tombstone(info, cause)
+            await self._manager._write_tombstone_off_loop(info, cause)
 
     async for event in _held_stream.pop():
         # Refresh the activity clock for every event kind that BELONGS to
@@ -1988,7 +1988,7 @@ async def _run_inner_impl(
         Stats().inc_subagent_failed()
         _tombstone_cause = "cancelled" if _stop.name == STOP_CLASS_CANCELLED else "error"
         if not self._leave_for_next_start_impl(info, stop_reason=_stop.stop_reason):
-            self._manager._write_tombstone(info, _tombstone_cause)
+            await self._manager._write_tombstone_off_loop(info, _tombstone_cause)
         logger.warning(
             "Subagent %s ended %s (stop_reason=%r, recovery attempts=%d, partial=%s)",
             info.id,

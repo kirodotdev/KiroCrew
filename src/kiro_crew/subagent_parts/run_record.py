@@ -425,6 +425,17 @@ class SubagentInfo:
     # can decide which runs to leave to that sweep without reading the disk on
     # the event loop.
     _folder_seeded: bool = False
+    # The newest write of this run's record handed to a worker thread: the spawn's
+    # ``state.json`` (``_log_spawned``), then each tombstone. ``queue_record_write``
+    # starts a write only once the one before it has landed, so a run has ONE record
+    # writer at a time and its writes land in the order they were asked for, while
+    # two runs still write in parallel. None until the first one.
+    _record_writer: Any = None
+    # An ``asyncio.Future`` ``seed_run_folder`` resolves once the spawn's write has
+    # landed AND ``_log_spawned`` has recorded the start (or the failure, on
+    # ``error``). The run and ``spawn_async`` wait on it: nothing reads the folder,
+    # and the spawn is not acknowledged, before then. None when the write ran inline.
+    _spawn_record: Any = None
     # True when the gateway QUEUED this completion's injection because the
     # parent's slot was busy. Delivery is not consumption: the announce sits in
     # the slot queue until a turn drains it, and that wait is bounded only by the
@@ -992,6 +1003,99 @@ def idle_since_activity(info: Any, now: float, mono_now: float | None) -> float:
     if mono_now is not None and getattr(info, "_exec_started_mono", None) is not None:
         return mono_now - info._last_activity_mono
     return now - info.last_activity
+
+
+def queue_record_write(info: "SubagentInfo", job: Callable[[], Any]) -> Any:
+    """Run *job*, a blocking write of *info*'s record, on a worker thread, in order.
+
+    Call it on the event loop; it answers the ``asyncio.Future`` of the write. The
+    write starts once the run's earlier one (``_record_writer``) has landed, so the
+    spawn's ``state.json`` is on disk before the run's first tombstone starts, and two
+    tombstones of one run land in the order they were asked for: the later one
+    replaces the file. Nothing here cancels a write, and an awaiter drains it
+    through ``_drain_state_writer``.
+    """
+    import asyncio
+
+    earlier = info._record_writer
+
+    async def _in_order() -> Any:
+        if earlier is not None and not earlier.done():
+            # ``asyncio.wait`` neither cancels its member nor raises its error.
+            await asyncio.wait({earlier})
+        return await asyncio.to_thread(job)
+
+    writer = asyncio.ensure_future(_in_order())
+    info._record_writer = writer
+    return writer
+
+
+def seed_run_folder(
+    info: "SubagentInfo",
+    seed: Callable[..., Any],
+    recorded: "Callable[[BaseException | bool], None]",
+) -> "BaseException | bool | None":
+    """Write *info*'s folder with *seed* (``create_agent_folder``), off a running event loop.
+
+    With no running loop the write runs here, and the answer is True or the error
+    it raised. On the loop it is queued on a worker thread (``queue_record_write``)
+    and the answer is None: once it has landed, the loop calls *recorded* with True
+    or the error, and ``info._spawn_record`` resolves after that call returns, so a
+    waiter on it never runs ahead of what records the write's outcome. The fields
+    are read here, on the caller's thread: the worker gets values, not the live record.
+    """
+    import asyncio
+    import logging
+
+    fields: dict[str, Any] = dict(
+        task=info.task,
+        agent=info.agent,
+        parent_session=info.parent_session_key,
+        max_turns=info.max_turns,
+        context_groups=_context_groups_field(info),
+        delegation=info.delegation,
+        backend=info.backend,
+        depth=info.depth,
+        silent=info.silent,
+        memory_store=info.memory_store,
+        execution_context=info.execution_context,
+        memory_mode=info.memory_mode,
+        app=info.app,
+    )
+
+    def _write() -> None:
+        seed(info.id, **fields)
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        try:
+            _write()
+        except Exception as exc:
+            return exc
+        return True
+    settled: asyncio.Future[None] = loop.create_future()
+
+    def _settled(done: "asyncio.Future[Any]") -> None:
+        failure: BaseException | None = (
+            asyncio.CancelledError("the folder write was cancelled")
+            if done.cancelled()
+            else done.exception()
+        )
+        try:
+            recorded(failure or True)
+        except Exception:
+            # A done-callback's error reaches only the loop's handler.
+            logging.getLogger("kiro_crew.subagent").exception(
+                "Recording the start of subagent %s failed", info.id
+            )
+        finally:
+            if not settled.done():
+                settled.set_result(None)
+
+    info._spawn_record = settled
+    queue_record_write(info, _write).add_done_callback(_settled)
+    return None
 
 
 def _context_groups_of(info: "SubagentInfo") -> frozenset[str]:

@@ -509,6 +509,13 @@ class TerminalCoordinator(ManagerComponent):
                 self._manager._emit_queue_depth(info.parent_session_key, info.batch_id)
             except Exception:
                 logger.debug("queue-depth re-emit failed after terminal", exc_info=True)
+        # The ending's tombstone is written on a worker thread, and a reap queues
+        # it without waiting so its slot release and row settle stay in one loop
+        # step. The wait is here, past the frames above: the record is on disk
+        # before delivery is tried and before the reap that awaits this returns.
+        writer = info._record_writer
+        if writer is not None and not writer.done():
+            await self._manager._tombstone_landed(info, writer)
         if not self._manager._on_done:
             # No parent consumer is wired: nothing will ever deliver it here.
             info._report_delivered = True

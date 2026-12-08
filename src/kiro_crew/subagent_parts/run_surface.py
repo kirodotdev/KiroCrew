@@ -224,12 +224,30 @@ def _hold_for_detached_writer(
     self._run_events._hold_for_detached_writer_impl(info, what, writer)
 
 
+async def _write_tombstone_off_loop(
+    self: SubagentManager, info: SubagentInfo, cause: str, *, leaked_process: bool = False
+) -> None:
+    await self._run_events._write_tombstone_off_loop_impl(
+        info, cause, leaked_process=leaked_process
+    )
+
+
+async def _tombstone_landed(self: SubagentManager, info: SubagentInfo, writer: Any) -> None:
+    await self._run_events._tombstone_landed_impl(info, writer)
+
+
+async def _await_spawn_record(self: SubagentManager, info: SubagentInfo) -> None:
+    await self._run_events._await_spawn_record_impl(info)
+
+
 async def _cap_unclaimed_result(self: SubagentManager, info: SubagentInfo) -> None:
     await self._run_events._cap_unclaimed_result_impl(info)
 
 
-def _record_reap_ending(self: SubagentManager, info: SubagentInfo, unfinished: str) -> None:
-    self._run_events._record_reap_ending_impl(info, unfinished)
+def _record_reap_ending(
+    self: SubagentManager, info: SubagentInfo, unfinished: str
+) -> "asyncio.Future[Any] | None":
+    return self._run_events._record_reap_ending_impl(info, unfinished)
 
 
 def _leave_for_next_start(
@@ -242,6 +260,10 @@ async def _run_inner(self: SubagentManager, info: SubagentInfo, session_key: str
     usage = _RunCreditAccounting(info)
     info._credit_accounting = usage
     try:
+        # The spawn's folder write runs off the event loop (``_log_spawned``). The
+        # run starts nothing, and reads neither ``info.error`` nor the folder,
+        # before that write has landed and its outcome is on the record.
+        await self._run_events._await_spawn_record_impl(info)
         return await self._run_events._run_inner_impl(info, session_key, usage)
     finally:
         # Cancellation may land in the event consumer, outside the stream

@@ -577,6 +577,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
         "(self, info: 'SubagentInfo', session_key: 'str', exc: 'Exception') -> \"'LLMProvider'\"",
     ),
     "_await_report": ("async staticmethod", "(task: \"'asyncio.Task[bool]'\") -> 'bool'"),
+    "_await_spawn_record": ("async method", "(self, info: 'SubagentInfo') -> 'None'"),
     "_bind_shared_handle": (
         "async method",
         "(self, info: 'SubagentInfo', session_key: 'str', runtime: \"'AcpRuntime'\", handle: 'Any') -> \"'LLMProvider'\"",
@@ -729,7 +730,10 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
     "_rebuild_conversation_registry": ("async method", "(self) -> 'None'"),
     "_reconcile_orphans": ("async method", "(self) -> 'None'"),
     "_record_cost": ("method", "(self, info: 'SubagentInfo') -> 'None'"),
-    "_record_reap_ending": ("method", "(self, info: 'SubagentInfo', unfinished: 'str') -> 'None'"),
+    "_record_reap_ending": (
+        "method",
+        "(self, info: 'SubagentInfo', unfinished: 'str') -> \"'asyncio.Future[Any] | None'\"",
+    ),
     "_record_slow_command": ("staticmethod", "(info: 'SubagentInfo', idle: 'float') -> 'None'"),
     "_refresh_learned_settled": ("method", "(self) -> 'None'"),
     "_release_admitted_start": ("method", "(self) -> 'str'"),
@@ -801,6 +805,10 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
         "async method",
         "(self, task: 'str', prepared: 'PreparedSpawn', **kwargs: 'Any') -> 'SubagentInfo | None'",
     ),
+    "_spawn_async_start": (
+        "async method",
+        "(self, task: 'str', **kwargs: 'Any') -> 'SubagentInfo | None'",
+    ),
     "_spawn_terminal_report": (
         "method",
         "(self, info: 'SubagentInfo', *, source: 'str', injection_timeout_reason: 'str', mark_delivered_on_success: 'bool', settle_digest: 'bool' = False, teardown_done: \"'asyncio.Event | None'\" = None, gate: \"'asyncio.Future[bool] | None'\" = None) -> \"'asyncio.Task[bool]'\"",
@@ -833,6 +841,10 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
         "async method",
         "(self, info: 'SubagentInfo', session_key: 'str') -> 'None'",
     ),
+    "_tombstone_landed": (
+        "async method",
+        "(self, info: 'SubagentInfo', writer: 'Any') -> 'None'",
+    ),
     "_touch_activity": ("async method", "(self, info: 'SubagentInfo') -> 'None'"),
     "_try_inject_orphan_notification": (
         "async method",
@@ -849,7 +861,11 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
     ),
     "_write_tombstone": (
         "staticmethod",
-        "(info: 'SubagentInfo', cause: 'str', *, leaked_process: 'bool' = False) -> 'None'",
+        "(info: 'SubagentInfo', cause: 'str', *, leaked_process: 'bool' = False) -> \"'asyncio.Future[Any] | None'\"",
+    ),
+    "_write_tombstone_off_loop": (
+        "async method",
+        "(self, info: 'SubagentInfo', cause: 'str', *, leaked_process: 'bool' = False) -> 'None'",
     ),
     "_yield_for_dependency": (
         "async method",
