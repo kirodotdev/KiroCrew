@@ -1438,8 +1438,11 @@ empty value's list reset and the host-scoped keys `credential.https://<host>.hel
 (`_helper_applies`), and speaks the helper protocol itself: a user name one helper
 returns goes to the next, an expired password is dropped, `quit` stops. The secret
 is read from the helper's stdout pipe only; it is in no argv, environment or
-file. Git Credential Manager, which Git for Windows ships beside `git.exe`
-(`mingw64\bin`), is a candidate there under the same protected-install walk. A
+file. Git Credential Manager, which Git for Windows ships in its prefix's `bin`
+(`mingw64\bin`, `ucrt64\bin`), is a candidate there under the same
+protected-install walk: the folder of the trusted git (often the `cmd\git.exe`
+redirector) and the `bin` beside `git --exec-path`'s `libexec\git-core` are
+both searched. A
 lookup that times out or is cancelled kills the CLI's whole process tree (`az` is
 `az.cmd`). The relay token file gets an owner-only, inheritance-protected DACL
 (Owner Rights and the gateway user's SID), read back before the token is
