@@ -158,3 +158,19 @@ async def test_a_pause_written_by_another_process_is_seen_after_a_timer_tick(
     assert run.ran == []
     rows, _total = await run.svc._history.get_job_history(run.job.id)
     assert [row["error"] for row in rows] == [WITHDRAWN_PAUSED_NOTE]
+
+
+@pytest.mark.asyncio
+async def test_a_store_that_fails_to_load_during_the_wait_does_not_drop_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = await _waiting_run(tmp_path, monkeypatch)
+    # A hand edit breaks the store; the next tick's reload fails and empties the jobs.
+    store_path(run.base_dir).write_text("{not json", encoding="utf-8")
+    await run.svc._on_timer()
+    assert run.svc._load_failed and run.svc.get_job(run.job.id) is None
+
+    await run.end_wait()
+
+    # The job is unknown, not removed: its run still goes ahead.
+    assert run.ran == [run.job.id]

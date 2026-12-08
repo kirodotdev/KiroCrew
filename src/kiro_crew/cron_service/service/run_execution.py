@@ -12,8 +12,8 @@ it on each call (``seams``).
 Instance fields written: ``_fired_schedules``, ``_history``, ``_interrupt_alerts``,
 ``_timeout_alerts``.
 
-Instance fields read: ``_dir``, ``_interrupt_alert``, ``_on_job``, ``_push_refresh``,
-``_run_ending_alert``, ``_running``, ``_runs``, ``_timeout_alert``.
+Instance fields read: ``_dir``, ``_interrupt_alert``, ``_load_failed``, ``_on_job``,
+``_push_refresh``, ``_run_ending_alert``, ``_running``, ``_runs``, ``_timeout_alert``.
 """
 
 from __future__ import annotations
@@ -100,16 +100,18 @@ WITHDRAWN_REMOVED = "removed"
 WITHDRAWN_PAUSED_NOTE = "Not run: the job was paused while this run was waiting to start"
 
 
-def _withdrawal(live: CronJob | None) -> str:
+def _withdrawal(live: CronJob | None, *, load_failed: bool) -> str:
     """Why a run must not start after its wait, or ``""`` when it may.
 
     *live* is the job as the live jobs list it now, None when they do not list it.
     Not the run's own job object: a store reload replaces the registry's
     objects, so a pause or a removal written during the wait (here, or by
     another process and picked up by a timer tick) shows only on the live one.
+    A failed load empties the live jobs, so while *load_failed* a missing job
+    is unknown, not removed, and its run goes ahead (as in job_removal).
     """
     if live is None:
-        return WITHDRAWN_REMOVED
+        return "" if load_failed else WITHDRAWN_REMOVED
     if not live.enabled:
         return WITHDRAWN_PAUSED
     return ""
@@ -188,7 +190,9 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
             # then; the refresh shows it without a reload.
             claim.waiting_until = seams.time.time() + jitter
             # Only what changes DURING the wait withdraws the run.
-            runnable_before_wait = not _withdrawal(self.get_job(job.id))
+            runnable_before_wait = not _withdrawal(
+                self.get_job(job.id), load_failed=self._load_failed
+            )
             try:
                 if self._push_refresh:
                     self._push_refresh("crons")
@@ -215,7 +219,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
             # "do not run this". The timer path re-reads the live jobs after
             # its own await for the same reason (_on_timer).
             if runnable_before_wait:
-                withdrawn = _withdrawal(self.get_job(job.id))
+                withdrawn = _withdrawal(self.get_job(job.id), load_failed=self._load_failed)
             if withdrawn:
                 logger.info(
                     "Cron: job '%s' was %s while its run waited to start; not running it",
