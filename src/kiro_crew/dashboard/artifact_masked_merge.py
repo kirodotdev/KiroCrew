@@ -208,23 +208,43 @@ def _dump(doc: Any) -> str:
 
 
 def _origin_unproven(text: str, path: _Path, hidden: dict[_Path, tuple[str, str]]) -> bool:
-    """Whether the edited masked *text* does not still hold its own note's words.
+    """Whether the edited masked *text* may have come from another hidden note.
 
     Placeholders carry no identity, so a note's value goes back only where the edit
-    is plainly the same note: the words before its first placeholder and after its
-    last, as they were stored, still occur whole in the edit (typing around the
-    placeholder adds to them). A paste of another note's words, edited or not, drops
-    some of them, so it is refused whatever it scores against other notes. With no
-    other hidden note there is no value to land under the wrong words, so any edit
-    that keeps the placeholder's pairing is allowed. shortcut:
-    an owner who cuts or rewords the words next to the placeholder is refused too, and
-    a note with no words of its own (a bare placeholder) keeps nothing to compare, so a
-    paste over it is accepted; upgrade with placeholder identity in the masked read.
+    is plainly the same note. Two tests, both on the words before the first
+    placeholder and after the last (the outer words):
+
+    - the note's own outer words, as stored, still occur whole in the edit (typing
+      around the placeholder adds to them); a paste of another note's words drops some;
+    - no other hidden note's outer words occur whole in the edit and are strictly
+      longer than the note's own: that note explains the edit better, so its words
+      were pasted over this one (``production key <A>`` over ``key <B>``). A tie
+      saves, so two notes that mask alike can each be edited; a bare note has the
+      shortest words, so a paste over it is refused.
+
+    With no other hidden note there is no value to land under the wrong words, so
+    any edit that keeps the placeholder's pairing is allowed. shortcut: an owner who
+    cuts or rewords the words next to the placeholder is refused too, and a paste of
+    words no longer than the note's own (or text typed to match another note's longer
+    words) is not told apart; upgrade with placeholder identity in the masked read.
     """
     runs, now = _TAG_RE.split(hidden[path][0]), _TAG_RE.split(text)
     if len(hidden) < 2 or len(runs) != len(now):
         return False  # the pairing check in _restore_leaf decides these
-    return not (runs[0] in now[0] and runs[-1] in now[-1])
+    if not (runs[0] in now[0] and runs[-1] in now[-1]):
+        return True
+    mine = len(runs[0]) + len(runs[-1])
+    for other_path, (masked, _value) in hidden.items():
+        theirs = _TAG_RE.split(masked)
+        if other_path == path or len(theirs) != len(now):
+            continue
+        if (
+            theirs[0] in now[0]
+            and theirs[-1] in now[-1]
+            and len(theirs[0]) + len(theirs[-1]) > mine
+        ):
+            return True
+    return False
 
 
 #: How close a new note must be to a hidden one to read as a copy of it.

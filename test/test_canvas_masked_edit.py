@@ -804,13 +804,26 @@ class TestPastedThenEditedNote:
             restore_masked_values(stored, save)
         assert err.value.code == "masked_merge_copied"
 
-    def test_a_paste_over_a_bare_note_is_accepted_known_limit(self) -> None:
-        # A bare note has no words of its own to keep, so Alice's text pasted over it
-        # restores the bare note's own value under Alice's words. Reported to the
-        # maintainer, who decides; pinned here so a change is deliberate.
+    def test_a_paste_of_longer_words_over_a_shorter_labelled_note_is_refused(self) -> None:
+        # `production key <A>` pasted over `key <B>`: B's own "key " is inside the pasted
+        # words, but the other note explains the edit with more characters.
+        stored = _doc(_node("a", f"production key {ONE}"), _node("b", f"key {TWO}"))
+        save = _edit(_redact_text(stored), b=f"production key {TAG}")
+        with pytest.raises(MaskedMergeError) as err:
+            restore_masked_values(stored, save)
+        assert err.value.code == "masked_merge_copied"
+
+    def test_a_paste_over_a_bare_note_is_refused(self) -> None:
         stored = _doc(_node("a", ONE), _node("b", f"Alice key {TWO}"))
         save = _edit(_redact_text(stored), a=f"Alice key {TAG}")
-        assert _texts(restore_masked_values(stored, save))["a"] == f"Alice key {ONE}"
+        with pytest.raises(MaskedMergeError) as err:
+            restore_masked_values(stored, save)
+        assert err.value.code == "masked_merge_copied"
+
+    def test_typing_around_a_note_that_another_note_only_ties_still_saves(self) -> None:
+        stored = _doc(_node("a", f"key {ONE}"), _node("b", f"key {TWO}"))
+        save = _edit(_redact_text(stored), a=f"key {TAG} (edited)")
+        assert _texts(restore_masked_values(stored, save))["a"] == f"key {ONE} (edited)"
 
     def test_the_words_around_a_placeholder_replaced_on_one_side_are_refused(self) -> None:
         save = _edit(_redact_text(self.PAIR), b=f"prod key {TAG}")

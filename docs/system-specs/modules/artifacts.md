@@ -849,7 +849,9 @@ page, never an owner.
 The page offers Edit only on a current document of an editable kind whose read
 masked nothing. When the read set `content_redacted`, a Save would write the whole
 text with the placeholders over the text they hide, so the document stays
-read-only on the page, as a masked canvas does. Every other write that sends back
+read-only on the page. A masked canvas is the exception: it stays editable, because the
+server puts each hidden value back under its placeholder (see "Masked text stays the
+owner's" in the canvas section). Every other write that sends back
 what the read showed follows the same rule, on the generic header and on the canvas
 page alike: a past version whose read set `content_redacted` offers no Revert, a
 read that set `name_redacted` offers no rename, and one that set `tags_redacted`
@@ -2279,14 +2281,19 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   credential that was reordered, or typed after the last save, is refused rather
   than allowed to take another value's place (the page reloads). In a canvas
   that hides more than one note, an edited text is also refused, with
-  `masked_merge_copied`, unless the words before its first placeholder and after
-  its last still contain the note's own, whole: typing around the placeholder
-  adds to them, while a paste of another note's words, edited or not, drops some
-  (`TestPastedThenEditedNote`, including `Alice key <A>` pasted over
-  `Bob credential <B>` and then changed by one word). Known limits: an edit that
-  cuts or rewords the words next to the placeholder is refused in such a canvas; a
-  note with no words of its own (a bare placeholder) has nothing to compare, so a
-  paste over it keeps its own value under the pasted words. Known limit: a page that
+  `masked_merge_copied`, unless (1) the words before its first placeholder and after
+  its last still contain the note's own, whole, and (2) no other hidden note's
+  outer words occur whole in the edit and are strictly longer than the note's own:
+  typing around the placeholder adds to the note's words, while a paste of another
+  note's words drops some (`TestPastedThenEditedNote`, including `Alice key <A>`
+  pasted over `Bob credential <B>` and `production key <A>` pasted over
+  `key <B>`) or is explained by that note with more characters. A tie saves, so two
+  notes that mask alike can each be edited, and a paste over a bare note (no words
+  of its own) is refused whenever the pasted words are longer than none. Known
+  limits: an edit that cuts or rewords the words next to the placeholder is
+  refused in a canvas that hides more than one note, and a paste of words that are
+  no longer than the note's own is not told apart from typing; closing that needs
+  placeholder identity in the masked read. Known limit: a page that
   holds a credential it typed gets 200 when the typed text equals the value
   stored in that slot and 400 otherwise, so a save can confirm a whole-value
   guess for that slot. Refusing both would also refuse the page keeping its own
