@@ -189,7 +189,7 @@ export function GeneralSettings() {
           <SettingsToggle
             configKey="dashboard.command_bar_enabled"
             label={i18nT('pages.settings.displayPanel.command_bar')}
-            description={i18nT('pages.settings.displayPanel.command_bar_desc')}
+            hint={i18nT('pages.settings.displayPanel.command_bar_desc')}
             checked={shownCommandBar}
             onChange={v => commandBarMut.mutate(v)}
             disabled={commandBarMut.isPending || !mcQ.isSuccess}
