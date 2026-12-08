@@ -12,6 +12,7 @@ by path.
 from __future__ import annotations
 
 import ast
+import errno
 import os
 from pathlib import Path
 
@@ -22,12 +23,34 @@ from kiro_crew import platform_compat
 from kiro_crew.apps.builtins.dev_fleet import npm_preflight, sync_runner
 
 _BACKUP = sync_runner._BACKUP_SUFFIX
+_AMBIGUOUS = npm_preflight.EXIT_TREE_AMBIGUOUS
+_RESTORE_FAILED = npm_preflight.EXIT_RESTORE_FAILED
 
 
 def _tree(path: Path, marker: str = "x") -> None:
     """Make a directory that stands in for a node_modules tree."""
     path.mkdir(parents=True, exist_ok=True)
     (path / "sentinel").write_text(marker, encoding="utf-8")
+
+
+#: What the OS raises when a restore rename is refused: Windows' WinError 5 for
+#: a file another process holds, and any other OSError the rename can raise.
+_REFUSALS = [
+    pytest.param(PermissionError(errno.EACCES, "Access is denied"), id="permission"),
+    pytest.param(OSError(errno.EBUSY, "Device or resource busy"), id="other-oserror"),
+]
+
+
+def _refuse_rename_from(monkeypatch, src: Path, exc: OSError) -> None:
+    """Make ``os.rename`` raise *exc* for a move FROM *src*; others run for real."""
+    real = os.rename
+
+    def _rename(a, b, *args, **kwargs):
+        if os.fspath(a) == os.fspath(src):
+            raise exc
+        return real(a, b, *args, **kwargs)
+
+    monkeypatch.setattr(sync_runner.os, "rename", _rename)
 
 
 # --- reconcile_leftovers -----------------------------------------------------
@@ -43,7 +66,7 @@ class TestReconcileLeftovers:
         steps = [{"label": "npm ci", "stash": str(stash)}]
 
         with pytest.raises(SystemExit) as exc:
-            sync_runner.reconcile_leftovers(steps, 46)
+            sync_runner.reconcile_leftovers(steps, _AMBIGUOUS, _RESTORE_FAILED)
 
         assert exc.value.code == npm_preflight.EXIT_TREE_AMBIGUOUS
         # Neither was touched -- both are still exactly as they were.
@@ -60,14 +83,38 @@ class TestReconcileLeftovers:
         _tree(backup, "recovered")
         steps = [{"label": "npm ci", "stash": str(stash)}]
 
-        sync_runner.reconcile_leftovers(steps, 46)
+        sync_runner.reconcile_leftovers(steps, _AMBIGUOUS, _RESTORE_FAILED)
 
         assert (stash / "sentinel").read_text() == "recovered"
         assert not backup.exists()
 
     def test_no_stash_step_is_a_noop(self, tmp_path):
         """A step with no stash key is skipped without error."""
-        sync_runner.reconcile_leftovers([{"label": "Pull"}], 46)  # no raise
+        sync_runner.reconcile_leftovers(
+            [{"label": "Pull"}], _AMBIGUOUS, _RESTORE_FAILED
+        )  # no raise
+
+    @pytest.mark.parametrize("exc", _REFUSALS)
+    def test_a_refused_recovery_rename_exits_restore_failed(
+        self, tmp_path, capsys, monkeypatch, exc
+    ):
+        """A lone backup the OS will not rename back: exit EXIT_RESTORE_FAILED,
+        name the backup, keep it, and raise no traceback-bearing OSError."""
+        stash = tmp_path / "node_modules"
+        backup = tmp_path / ("node_modules" + _BACKUP)
+        _tree(backup, "kept")
+        _refuse_rename_from(monkeypatch, backup, exc)
+        steps = [{"label": "npm ci", "stash": str(stash)}]
+
+        with pytest.raises(SystemExit) as raised:
+            sync_runner.reconcile_leftovers(
+                steps, npm_preflight.EXIT_TREE_AMBIGUOUS, npm_preflight.EXIT_RESTORE_FAILED
+            )
+
+        assert raised.value.code == npm_preflight.EXIT_RESTORE_FAILED
+        assert (backup / "sentinel").read_text() == "kept"
+        assert not os.path.lexists(stash)
+        assert "backup: %s" % backup in capsys.readouterr().out
 
 
 # --- NodeModulesTransaction --------------------------------------------------
@@ -140,6 +187,25 @@ class TestNodeModulesTransaction:
         out = capsys.readouterr().out
         assert "partial:" in out
         assert "backup:" in out
+
+    @pytest.mark.parametrize("exc", _REFUSALS)
+    def test_a_refused_restore_rename_overrides_rc(self, tmp_path, capsys, monkeypatch, exc):
+        """The slot is clear but the OS refuses the rename back: keep the backup,
+        name it, set EXIT_RESTORE_FAILED, and let no OSError escape the exit."""
+        stash = tmp_path / "node_modules"
+        backup = tmp_path / ("node_modules" + _BACKUP)
+        _tree(stash, "good")
+        _refuse_rename_from(monkeypatch, backup, exc)
+
+        with sync_runner.NodeModulesTransaction(str(stash), _RESTORE_FAILED) as txn:
+            txn.rc = 1
+
+        assert txn.rc == npm_preflight.EXIT_RESTORE_FAILED
+        assert (backup / "sentinel").read_text() == "good"
+        assert not os.path.lexists(stash)
+        out = capsys.readouterr().out
+        assert "backup: %s" % backup in out
+        assert "restored" not in out
 
     def test_no_stash_is_inert(self, tmp_path):
         """A step with no stash: the transaction does nothing on enter or exit."""
@@ -502,6 +568,24 @@ class TestRunSteps:
         assert (stash / "sentinel").read_text() == "before"
         assert not (tmp_path / "website" / ("node_modules" + _BACKUP)).exists()
 
+    def test_a_refused_restore_after_a_failed_npm_ci_returns_restore_failed(
+        self, tmp_path, monkeypatch
+    ):
+        """Through run_steps: the refused restore outranks the step's own code."""
+        reserved = npm_preflight.RESERVED_EXIT_CODES
+        stash = tmp_path / "website" / "node_modules"
+        backup = tmp_path / "website" / ("node_modules" + _BACKUP)
+        _tree(stash, "before")
+        _refuse_rename_from(monkeypatch, backup, PermissionError(errno.EACCES, "denied"))
+        steps = [_echo_step("npm ci", 3, tmp_path, stash=stash)]
+
+        rc = sync_runner.run_steps(
+            steps, str(tmp_path), reserved, "Verify dependencies", npm_preflight.EXIT_RESTORE_FAILED
+        )
+
+        assert rc == npm_preflight.EXIT_RESTORE_FAILED
+        assert (backup / "sentinel").read_text() == "before"
+
     def test_npm_ci_success_drops_the_backup(self, tmp_path):
         """A succeeding npm ci step (which reinstalls the tree) drops the backup."""
         import sys
@@ -675,6 +759,46 @@ def test_main_runs_the_steps_from_a_file(tmp_path, capsys):
     )
     assert rc == 0
     assert "::step::0::Pull" in capsys.readouterr().out
+
+
+def test_main_exits_restore_failed_when_a_leftover_backup_will_not_rename(
+    tmp_path, capsys, monkeypatch
+):
+    """main() hands --exit-restore-failed to the leftover recovery, so a refused
+    recovery rename ends the run with that code before any step runs."""
+    import hashlib
+    import json
+
+    stash = tmp_path / "website" / "node_modules"
+    backup = tmp_path / "website" / ("node_modules" + _BACKUP)
+    _tree(backup, "kept")
+    _refuse_rename_from(monkeypatch, backup, PermissionError(errno.EACCES, "denied"))
+    payload = json.dumps([_echo_step("npm ci", 0, tmp_path, stash=stash)]).encode("utf-8")
+    steps_json = tmp_path / "steps.json"
+    steps_json.write_bytes(payload)
+    reserved = ",".join(str(c) for c in sorted(npm_preflight.RESERVED_EXIT_CODES))
+
+    with pytest.raises(SystemExit) as raised:
+        sync_runner.main(
+            [
+                str(steps_json),
+                str(tmp_path),
+                "--reserved",
+                reserved,
+                "--preflight-label",
+                "Verify dependencies",
+                "--exit-tree-ambiguous",
+                str(npm_preflight.EXIT_TREE_AMBIGUOUS),
+                "--exit-restore-failed",
+                str(npm_preflight.EXIT_RESTORE_FAILED),
+                "--steps-sha256",
+                hashlib.sha256(payload).hexdigest(),
+            ]
+        )
+
+    assert raised.value.code == npm_preflight.EXIT_RESTORE_FAILED
+    assert (backup / "sentinel").read_text() == "kept"
+    assert "::step::" not in capsys.readouterr().out
 
 
 class TestBootstrap:

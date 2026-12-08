@@ -1658,7 +1658,11 @@ runs, which is precisely the case that needs the restore. When a tree **and** a
 leftover backup are both present the state is genuinely ambiguous (killed during
 the install leaves a partial tree plus the good backup; killed during the success
 cleanup leaves the good tree plus a half-deleted one, and nothing on disk tells
-them apart), so the runner stops and touches neither, naming both paths.
+them apart), so the runner stops and touches neither, naming both paths. A
+restore rename the OS refuses (on Windows, a file in the backup that another
+process holds), after a failed step or when the next run claims a lone backup,
+leaves the backup in place, names it, and ends with the restore-failed code
+rather than a traceback.
 
 **The cause is handled by a `Verify dependencies` step between `fetch` and
 `merge`.** It runs a real script-free `npm ci` in a scratch directory against the
