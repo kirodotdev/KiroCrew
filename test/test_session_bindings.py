@@ -106,6 +106,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_get_or_bootstrap_run_runtime": ("function", True, "2837cd419786", "runtimes"),
     "_get_session_agent": ("function", False, "48f8c3736da9", "claims"),
     "_has_allocation_reservation": ("function", False, "1eda252b53bd", "claims"),
+    "restoring_start_in_flight": ("function", False, "1eda252b53bd", "claims"),
     "_has_attached_subagents": ("function", False, "9c6eda911dd8", "sweeps"),
     "_has_pending_injection": ("function", False, "1eda252b53bd", "sweeps"),
     "_identity_sweep_lock": ("property", False, "fd738ff11600", "state_views"),

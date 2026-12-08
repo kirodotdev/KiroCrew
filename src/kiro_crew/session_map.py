@@ -770,6 +770,18 @@ class SessionMap:
         """
         return self._resolve_alias(key)[1] is not None
 
+    def has_resume_pointer(self, key: str) -> bool:
+        """Read-only, in-memory: does *key* hold a ``sid`` or pending native fork?
+
+        The two pointers :meth:`clear_sid` drops and a cold start loads. No
+        transcript stat and no prune, so it is safe inside a lock hold on the
+        event loop; ``discarded_sid`` does not count.
+        """
+        entry = self._resolve_alias(key)[1]
+        if not entry:
+            return False
+        return bool(entry.get("sid") or entry.get(NATIVE_FORK_FIELD))
+
     def mapped_sid(self, key: str) -> str:
         """Read-only, in-memory: the session ID *key* maps to, or ``""``.
 

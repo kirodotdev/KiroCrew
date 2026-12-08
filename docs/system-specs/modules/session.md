@@ -4381,8 +4381,12 @@ Three properties the route holds, each of which fails silently if broken:
   `has_active_turn`. This is the same contract the sibling reload route rests
   on, so the two teardowns keep one notion of "busy". The same call also
   passes `refuse_if`, read in the same lock hold: it refuses when the key has
-  a start in flight and no session registered (an allocation reservation and
-  no `has_session`). The tab's resume prefetch after a focus or reload
+  a start in flight that may bring back the saved conversation
+  (`SessionManager.restoring_start_in_flight`: an allocation reservation, no
+  `has_session`, and either a `sid` or pending native fork in
+  `SessionMap.has_resume_pointer` or an announced resume prefetch, which
+  covers a fork whose start drops the map's pointer before its load). A new
+  chat's eager start has neither, so a reset during it takes. The tab's resume prefetch after a focus or reload
   `session/load`s the old conversation there; the discard would pop nothing,
   and the start would then register the old conversation and map its id again
   while the route had answered `reset: true`. Starts reserve under that lock,

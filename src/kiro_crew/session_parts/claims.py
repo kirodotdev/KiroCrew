@@ -11,7 +11,8 @@ on an instance reaches every caller.
 
 Instance fields written: ``_allocation``.
 
-Instance fields read: ``_compaction``, ``identity_check_before_acquire``, ``parent_turns``.
+Instance fields read: ``_compaction``, ``_session_map``, ``identity_check_before_acquire``,
+``parent_turns``.
 """
 
 from __future__ import annotations
@@ -145,6 +146,25 @@ def session_keys(self: SessionManager) -> frozenset[str]:
 def _has_allocation_reservation(self: SessionManager, key: str) -> bool:
     """Return whether allocation/claim ownership is reserved for *key*."""
     return self._allocation_boundary().has_allocation_reservation(key)
+
+
+def restoring_start_in_flight(self: SessionManager, key: str) -> bool:
+    """Whether a start in flight on *key* may bring back its saved conversation.
+
+    A reservation with no session registered, while the key still points at a
+    conversation to load (``SessionMap.has_resume_pointer``) or a resume
+    prefetch is announced for it. The announcement covers a native fork, whose
+    start drops the map's pointer before its load. A new chat's eager start has
+    neither, so it does not count. Synchronous and in-memory: callers read it
+    inside the registry lock (``discard_conversation``'s ``refuse_if``).
+    """
+    folded = self._fold_key(key)
+    if not self._has_allocation_reservation(folded) or self.has_session(folded):
+        return False
+    if self._session_map.has_resume_pointer(folded):
+        return True
+    announced = self._allocation_boundary().state.speculative_starts.get(folded)
+    return announced is not None and announced[2]
 
 
 def _spawn_in_flight(self: SessionManager, key: str) -> str | None:

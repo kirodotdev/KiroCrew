@@ -432,18 +432,19 @@ async def api_chat_slot_reset_conversation(request: web.Request) -> web.Response
     # torn down mid-lease.
     #
     # ``refuse_if``: a start in flight on the key with no session registered
-    # yet (the tab's resume prefetch loading the old conversation after a focus
-    # or reload) has nothing to pop, so the discard would only clear the
-    # pointer and the start would then register the old conversation and map
-    # it again. Read under the discard's lock, where starts reserve the key, so
-    # a start that reserves while the discard waits for that lock is seen too.
-    # Refused like a starting turn; a press once the load lands takes.
+    # yet, while the key still points at a saved conversation (the tab's resume
+    # prefetch loading it after a focus or reload), has nothing to pop, so the
+    # discard would only clear the pointer and the start would then register the
+    # old conversation and map it again. Read under the discard's lock, where
+    # starts reserve the key, so a start that reserves while the discard waits
+    # for that lock is seen too. Refused like a starting turn; a press once the
+    # load lands takes. A start with nothing to load (a new chat's eager
+    # spawn) brings nothing back, so the reset takes.
     discarded = await state.sessions.discard_conversation(
         key,
         replay=replay,
         skip_if_busy=True,
-        refuse_if=lambda: state.sessions._has_allocation_reservation(key)
-        and not state.sessions.has_session(key),
+        refuse_if=lambda: state.sessions.restoring_start_in_flight(key),
     )
     if not discarded:
         sel().log_api_access(

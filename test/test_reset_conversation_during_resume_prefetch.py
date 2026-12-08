@@ -41,7 +41,7 @@ SID = "old-conversation-sid"
 KEY = "dashboard:chat-1-foo"
 
 
-def _saved_session_factory(tmp_path, monkeypatch, gate, entered: list):
+def _saved_session_factory(tmp_path, monkeypatch, gate, entered: list, backend: str = ""):
     sessions_dir = tmp_path / "kiro-sessions"
     sessions_dir.mkdir()
     monkeypatch.setattr("kiro_crew.session_map._kiro_sessions_dir", lambda: sessions_dir)
@@ -56,11 +56,17 @@ def _saved_session_factory(tmp_path, monkeypatch, gate, entered: list):
         m.client = MagicMock()
         m.client.resumed = False
         m.client._session_id = SID
+        m.client.backend = backend
 
         def _set_resume(_resume_sid):
             m.client.resumed = True  # the load restores the old transcript
 
         m.client.set_resume_session_id = _set_resume
+
+        def _set_fork(_source_sid, _message_id):
+            m.client.resumed = True  # a fork restores the old transcript too
+
+        m.client.set_fork_request = _set_fork
 
         async def _start():
             entered.append(m)
@@ -88,11 +94,11 @@ def _app(state: DashboardState) -> web.Application:
     return app
 
 
-def _harness(cfg, tmp_path, monkeypatch):
+def _harness(cfg, tmp_path, monkeypatch, backend: str = ""):
     gate = asyncio.Event()
     entered: list = []
     mgr = SessionManager(
-        cfg, provider_factory=_saved_session_factory(tmp_path, monkeypatch, gate, entered)
+        cfg, provider_factory=_saved_session_factory(tmp_path, monkeypatch, gate, entered, backend)
     )
     slot = _ChatSlot("chat-1-foo")
     mgr._session_map.set(KEY, SID)
@@ -164,6 +170,55 @@ async def test_a_reset_during_the_resume_prefetch_does_not_keep_the_old_conversa
             prefetch.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await await_until(prefetch, what="the cancelled prefetch")
+        await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_reset_during_a_native_fork_prefetch_is_refused(cfg, tmp_path, monkeypatch):
+    """A rewind's fork restores history too, and its start drops the map's
+    pointer before the load, so the refusal cannot rest on the map alone. The
+    fork is the claude harness's (``set_fork_request``)."""
+    mgr, state, gate, entered = _harness(cfg, tmp_path, monkeypatch, backend="claude")
+    mgr._session_map.clear_sid(KEY)
+    mgr._session_map.set_native_fork(KEY, SID, "message-1")
+    prefetch = asyncio.create_task(
+        mgr.get_or_create(
+            KEY, speculative=True, speculative_resume=True, start_priority=StartPriority.BACKGROUND
+        )
+    )
+    try:
+        await async_wait_until(lambda: len(entered) == 1, describe=lambda: len(entered))
+        assert mgr._session_map.get_native_fork(KEY) is None  # dropped before the load
+
+        status, body = await _reset(state, False)
+
+        assert (status, body.get("code")) == (409, "turn_in_flight"), (status, body)
+    finally:
+        gate.set()
+        await await_until(prefetch, what="the fork prefetch")
+        mgr.release(KEY)
+        await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_reset_during_a_fresh_start_takes_at_once(cfg, tmp_path, monkeypatch):
+    """Guard: a new chat's eager start has no saved conversation to bring back,
+    so a reset pressed while it starts is not refused."""
+    mgr, state, gate, entered = _harness(cfg, tmp_path, monkeypatch)
+    mgr._session_map.clear_sid(KEY)
+    start = asyncio.create_task(
+        mgr.get_or_create(KEY, speculative=True, start_priority=StartPriority.BACKGROUND)
+    )
+    try:
+        await async_wait_until(lambda: len(entered) == 1, describe=lambda: len(entered))
+
+        status, body = await _reset(state, False)
+
+        assert status == 200 and body["reset"] is True, (status, body)
+    finally:
+        gate.set()
+        await await_until(start, what="the fresh start")
+        mgr.release(KEY)
         await mgr.close_all()
 
 
