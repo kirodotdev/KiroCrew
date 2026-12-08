@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
-import PortabilityTab, { IMPORT_RESULT_KEY, agentsFolderHeader, chatImportLines, importedItemCount, keptSettingsFiles, refusalText, settingsFileLabel, refusedItems, unbundledTemplates } from './PortabilityTab'
+import PortabilityTab, { IMPORT_RESULT_KEY, agentsFolderHeader, chatImportLines, importedItemCount, keptSecuritySettings, keptSettingsFiles, refusalText, settingsFileLabel, refusedItems, unbundledTemplates } from './PortabilityTab'
 import { __resetUiPrefsSyncForTests, resumeUiPrefsSync } from '../../lib/uiPrefs'
 import { i18nT } from '../../i18n/t'
 import { confirmAction } from '../../test/confirmAction'
@@ -483,6 +483,34 @@ describe('PortabilityTab restoring browser settings', () => {
     // The refused item is not counted as imported.
     expect(screen.getByText(/Import complete \(2 items\)\. To apply every change, restart the gateway: Settings → About → Restart gateway\./)).toBeTruthy()
     expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('names the security settings the import kept on one warning line', async () => {
+    await importWith({
+      items: [
+        'config (restored)',
+        'Security settings (kept as they are: agent.sandbox; set them again in Settings)',
+        'Security settings (kept as they are: telegram.enabled; set them again in Settings -> Channels)',
+      ],
+      security_settings_kept: ['agent.sandbox', 'telegram.enabled', 7, 'agent.sandbox'],
+    })
+    const lines = await screen.findAllByTestId('portability-import-warning')
+    expect(lines).toHaveLength(1)
+    expect(lines[0].textContent).toBe(
+      'This install kept its own security settings, so a backup cannot loosen them: agent.sandbox and telegram.enabled. '
+      + "To use the archive's values, set them again: in Settings, in Settings → Channels for Telegram and Discord, "
+      + 'or in config.json for any that Settings does not show.',
+    )
+    // The kept lines are not counted as imported.
+    expect(screen.getByText(/Import complete \(1 item\)\./)).toBeTruthy()
+  })
+})
+
+describe('keptSecuritySettings', () => {
+  it('keeps distinct strings only, bounded', () => {
+    expect(keptSecuritySettings(['agent.sandbox', 3, '', 'agent.sandbox'])).toEqual(['agent.sandbox'])
+    expect(keptSecuritySettings(Array.from({ length: 30 }, (_, i) => `k${i}`))).toHaveLength(20)
+    expect(keptSecuritySettings(undefined)).toEqual([])
   })
 })
 

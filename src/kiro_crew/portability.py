@@ -393,6 +393,39 @@ def _vet_archive_settings(snap: Path, summary: dict) -> dict[str, object]:
     return vetted
 
 
+def _hold_back_security_settings(
+    snap: Path, mc: Path, vetted: dict[str, object], summary: dict, mode: str
+) -> None:
+    """Keep this install's value for each security key the archive's config would loosen.
+
+    Judged on the documents this *mode* installs: Replace installs both archive copies,
+    Merge only ``config.json`` and only where this install has none. Applied to the
+    vetted document (what a Merge installs) and the staged file (what a Replace installs)
+    alike. The held keys are named once, in ``security_settings_kept`` and one summary
+    item per place to set them again.
+    """
+    from kiro_crew import archive_security_holdback as holdback
+    from kiro_crew.config.loader import read_config_for_update
+
+    names: tuple[str, ...] = ("config.json", "config.local.json")
+    if mode != "replace":
+        names = () if os.path.lexists(mc / "config.json") else ("config.json",)
+    installed = {n: d for n in names if isinstance(d := vetted.get(n), dict)}
+    live: dict[str, dict] = {}
+    for name in ("config.json", "config.local.json"):
+        try:
+            live[name] = read_config_for_update(mc / name)
+        except ConfigReadError:
+            live[name] = {}
+    held = holdback.hold_back(installed, live)
+    if not held:
+        return
+    for name, document in installed.items():
+        atomic_write(snap / name, json.dumps(document, indent=2), restrict_to_owner=True)
+    summary["items"].extend(holdback.summary_lines(held))
+    summary["security_settings_kept"] = held
+
+
 #: What a Merge says about a settings document it left alone. Replace is the path
 #: that restores one over this install's own.
 _KEPT_NOTE = "kept this install's; import with Replace to restore the archive's"
@@ -1046,6 +1079,9 @@ def apply_import_zip(
         # Before either branch too: a settings document neither branch may install is
         # removed from the extraction here, and reported.
         vetted_settings = _vet_archive_settings(snap, summary)
+        # Before either branch as well: a vetted config document keeps this install's
+        # value for every security key it would loosen (`archive_security_holdback`).
+        _hold_back_security_settings(snap, mc, vetted_settings, summary, mode)
 
         # Before either branch as well: the archive's agent config under ``workspace/``
         # (``.claude/``, ``.mcp.json``, ``.kiro/`` ...) must not govern the next agent

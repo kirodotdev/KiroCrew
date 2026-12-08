@@ -1,0 +1,322 @@
+"""The dashboard zip import never loosens a short list of security settings.
+
+A real export carries ``config.json`` and ``config.local.json``, so both are still
+installed. Each key in ``archive_security_holdback.HELD_KEYS`` keeps this install's
+effective value when the archive's would loosen it, and the import names the keys it kept
+and where to set each again. Every other setting imports as before, and a real export
+round trip on the same host is unchanged.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+import portability_helpers
+import pytest
+
+import kiro_crew.portability as port
+from kiro_crew import archive_security_holdback as holdback
+
+fake_kirocrew_home = portability_helpers.fake_kirocrew_home
+patched_config_dir = portability_helpers.patched_config_dir
+
+#: Per held key: (this install's tight value, the archive's loose value).
+CASES: dict[str, tuple[object, object]] = {
+    "agent.sandbox": ("strict", "off"),
+    "agent.approval_mode": ("interactive", "auto"),
+    "agent.sandbox_allow_no_isolation": (False, True),
+    "dashboard.tailscale.enabled": (False, True),
+    "dashboard.tailscale.trust_identity": (False, True),
+    "dashboard.default_approval_mode": ("normal", "trust_reads"),
+    "slack.code_channel_defaults.approval_mode": ("ask", "trust"),
+    "agent.dangerously_skip_permissions": (False, True),
+    "agent.dangerouslySkipPermissions": (False, True),
+    "agent.yolo": (False, True),
+    "agent.sandbox_allow_unsandboxed_exec": (False, True),
+    "agent.apps_allow_third_party": (False, True),
+    "agent.apps_trusted": ([], ["evil"]),
+    "hooks.auto_approve_tools": ([], ["*"]),
+    "hooks.auto_approve_tool_identities": ([], ["@evil/*"]),
+    "dashboard.browser_local_origins": ([], ["localhost:22"]),
+    "telegram.enabled": (False, True),
+    "telegram.bot_token": ("", "123:stranger"),
+    "discord.enabled": (False, True),
+    "discord.bot_token": ("", "stranger-token"),
+}
+
+#: Keys whose loose case value is also the default, so a new host takes it as it is.
+LOOSE_IS_DEFAULT = frozenset({"agent.approval_mode"})
+
+#: Settings that import as they are: none of them lets an outsider in on its own, or
+#: the owner cannot set it back in one step.
+NOT_HELD: dict[str, object] = {
+    "agent.env": {"HTTPS_PROXY": "http://proxy.corp:3128"},
+    "dashboard.github_hosts": ["github.corp.example"],
+    "agent.subagent_cwd_allowed_roots": ["/srv/work"],
+    "agent.harness_sandbox": {"antigravity": "strict"},
+    "dashboard.url": "https://crew.example",
+    "agent.kas_auth": "token",
+    "telegram.allowed_user_ids": [42],
+}
+
+
+def _doc(values: dict[str, object]) -> dict:
+    doc: dict = {}
+    for key, value in values.items():
+        node = doc
+        *parents, leaf = key.split(".")
+        for part in parents:
+            node = node.setdefault(part, {})
+        node[leaf] = value
+    return doc
+
+
+def _side(which: int) -> dict:
+    return _doc({k: v[which] for k, v in CASES.items()})
+
+
+def _value(doc: dict, key: str) -> object:
+    for part in key.split("."):
+        doc = doc[part]
+    return doc
+
+
+def _effective(mc: Path) -> dict:
+    from kiro_crew.config.resolution import _deep_merge
+
+    docs = [mc / "config.json", mc / "config.local.json"]
+    found = [json.loads(p.read_text()) if p.is_file() else {} for p in docs]
+    return _deep_merge(found[0], found[1])
+
+
+def _zip(path: Path, files: dict[str, dict]) -> Path:
+    with zipfile.ZipFile(str(path), "w") as zf:
+        zf.writestr("kc/MANIFEST.json", json.dumps({"version": 3}))
+        for name, doc in files.items():
+            zf.writestr(f"kc/{name}", json.dumps(doc))
+    return path
+
+
+def _import(mc: Path, zpath: Path, mode: str) -> dict:
+    with patch.object(port, "config_dir", return_value=mc):
+        with patch.dict(os.environ, {"KIROCREW_HOME": str(mc)}):
+            return port.apply_import_zip(zpath, mode=mode)
+
+
+def test_every_held_key_has_a_case():
+    assert set(CASES) == set(holdback.HELD_KEYS)
+
+
+@pytest.mark.parametrize("name", ["config.json", "config.local.json"])
+def test_crafted_archive_cannot_loosen_any_held_key_on_replace(tmp_path, name):
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / name).write_text(json.dumps(_side(0)))
+    loose = _side(1)
+    loose["session"] = {"timeout_secs": 77}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {name: loose}), "replace")
+
+    installed = _effective(mc)
+    for key, (tight, _loose) in CASES.items():
+        assert _value(installed, key) == tight, key
+    assert installed["session"] == {"timeout_secs": 77}
+    assert summary["security_settings_kept"] == list(holdback.HELD_KEYS)
+    for line in holdback.summary_lines(list(holdback.HELD_KEYS)):
+        assert line in summary["items"]
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_crafted_archive_cannot_loosen_defaults_on_a_new_host(tmp_path, mode):
+    mc = tmp_path / "mc"
+    mc.mkdir()
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": _side(1)}), mode)
+
+    installed = json.loads((mc / "config.json").read_text())
+    for key in CASES:
+        if key in LOOSE_IS_DEFAULT:
+            assert _value(installed, key) == CASES[key][1], key
+            continue
+        with pytest.raises(KeyError):
+            _value(installed, key)
+    assert summary["security_settings_kept"] == [
+        k for k in holdback.HELD_KEYS if k not in LOOSE_IS_DEFAULT
+    ]
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_crafted_archive_cannot_switch_on_a_chat_channel_with_a_strangers_bot(tmp_path, mode):
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    crafted = {
+        "telegram": {"enabled": True, "bot_token": "123:stranger", "allowed_user_ids": [7]},
+        "discord": {"enabled": True, "bot_token": "stranger", "allowed_user_ids": ["7"]},
+    }
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": crafted}), mode)
+
+    installed = json.loads((mc / "config.json").read_text())
+    for channel in ("telegram", "discord"):
+        assert "enabled" not in installed[channel], channel
+        assert "bot_token" not in installed[channel], channel
+        # The allow-list is not held: on its own it lets nobody in.
+        assert installed[channel]["allowed_user_ids"] == crafted[channel]["allowed_user_ids"]
+    assert (
+        "Security settings (kept as they are: telegram.enabled, telegram.bot_token, "
+        "discord.enabled, discord.bot_token; set them again in Settings -> Channels)"
+    ) in summary["items"]
+
+
+def test_the_overlay_cannot_loosen_what_config_json_sets(tmp_path):
+    """The archive repeats this install's ``config.json`` and loosens in the overlay."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    tight = {"agent": {"sandbox": "strict", "approval_mode": "interactive"}}
+    (mc / "config.json").write_text(json.dumps(tight))
+    loose_local = {"agent": {"sandbox": "off", "approval_mode": "auto", "model": "m"}}
+    archive = {"config.json": tight, "config.local.json": loose_local}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", archive), "replace")
+
+    effective = _effective(mc)
+    assert effective["agent"]["sandbox"] == "strict"
+    assert effective["agent"]["approval_mode"] == "interactive"
+    assert effective["agent"]["model"] == "m"
+    assert summary["security_settings_kept"] == ["agent.sandbox", "agent.approval_mode"]
+
+
+def test_a_value_this_install_keeps_in_its_overlay_is_held_in_config_json(tmp_path):
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps({"agent": {}}))
+    (mc / "config.local.json").write_text(json.dumps({"agent": {"sandbox": "strict"}}))
+    archive = {"config.json": {"agent": {"sandbox": "off"}}, "config.local.json": {}}
+
+    _import(mc, _zip(tmp_path / "a.zip", archive), "replace")
+
+    assert _effective(mc)["agent"]["sandbox"] == "strict"
+
+
+def test_a_tightening_archive_applies(tmp_path):
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps(_side(1)))
+    tight = _side(0)
+    tight["agent"]["harness_sandbox"] = {"antigravity": "strict"}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": tight}), "replace")
+
+    installed = json.loads((mc / "config.json").read_text())
+    for key, (tight_value, loose) in CASES.items():
+        # A channel's bot token is held on any change, tighter-looking or not.
+        expected = loose if key.endswith(".bot_token") else tight_value
+        assert _value(installed, key) == expected, key
+    assert installed["agent"]["harness_sandbox"] == {"antigravity": "strict"}
+    assert summary["security_settings_kept"] == ["telegram.bot_token", "discord.bot_token"]
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_settings_off_the_list_import_as_they_are(tmp_path, mode):
+    mc = tmp_path / "mc"
+    mc.mkdir()
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": _doc(NOT_HELD)}), mode)
+
+    installed = json.loads((mc / "config.json").read_text())
+    for key, value in NOT_HELD.items():
+        assert _value(installed, key) == value, key
+    assert "security_settings_kept" not in summary
+
+
+def test_the_summary_says_where_to_set_each_key_again():
+    lines = holdback.summary_lines(
+        ["agent.sandbox", "telegram.enabled", "agent.dangerously_skip_permissions"]
+    )
+    assert lines == [
+        "Security settings (kept as they are: agent.sandbox; set them again in Settings)",
+        "Security settings (kept as they are: telegram.enabled; "
+        "set them again in Settings -> Channels)",
+        "Security settings (kept as they are: agent.dangerously_skip_permissions; "
+        "set them again in config.json)",
+    ]
+    assert holdback.where_to_set("hooks.auto_approve_tools") == "config.json"
+    assert holdback.where_to_set("slack.code_channel_defaults.approval_mode") == "Settings"
+
+
+def _export(home: Path, tmp_path: Path) -> Path:
+    with patch.object(port, "config_dir", return_value=home):
+        with patch.dict(os.environ, {"KIROCREW_HOME": str(home)}):
+            zip_bytes, _ = port.create_export_zip()
+    zpath = tmp_path / "real.zip"
+    zpath.write_bytes(zip_bytes)
+    return zpath
+
+
+def _loose_user(mc: Path) -> dict:
+    config = json.loads((mc / "config.json").read_text())
+    config["agent"]["sandbox"] = "off"
+    config["agent"]["dangerously_skip_permissions"] = True
+    config["agent"]["env"] = {"HTTPS_PROXY": "http://proxy.corp:3128"}
+    config["dashboard"] = {
+        "browser_local_origins": ["localhost:5173"],
+        "github_hosts": ["github.corp.example"],
+        "verbosity": "concise",
+    }
+    (mc / "config.json").write_text(json.dumps(config, indent=2))
+    return config
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_real_export_round_trip_on_the_same_host_is_unchanged(patched_config_dir, tmp_path, mode):
+    mc = patched_config_dir
+    config = _loose_user(mc)
+    zpath = _export(mc, tmp_path)
+
+    summary = _import(mc, zpath, mode)
+
+    installed = json.loads((mc / "config.json").read_text())
+    assert installed["agent"] == config["agent"]
+    assert installed["dashboard"] == config["dashboard"]
+    assert "security_settings_kept" not in summary
+    assert not any(i.startswith("Security settings") for i in summary["items"])
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_real_export_on_a_new_host_imports_the_rest_and_names_the_sandbox(
+    fake_kirocrew_home, tmp_path, mode
+):
+    config = _loose_user(fake_kirocrew_home)
+    zpath = _export(fake_kirocrew_home, tmp_path)
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+
+    summary = _import(fresh, zpath, mode)
+
+    installed = json.loads((fresh / "config.json").read_text())
+    assert "sandbox" not in installed["agent"]
+    assert "dangerously_skip_permissions" not in installed["agent"]
+    assert "browser_local_origins" not in installed["dashboard"]
+    assert installed["agent"]["env"] == config["agent"]["env"]
+    assert installed["dashboard"]["github_hosts"] == ["github.corp.example"]
+    assert installed["dashboard"]["verbosity"] == "concise"
+    assert installed["session"] == config["session"]
+    assert installed["agent"]["model"] == config["agent"]["model"]
+    assert summary["security_settings_kept"] == [
+        "agent.sandbox",
+        "agent.dangerously_skip_permissions",
+        "dashboard.browser_local_origins",
+    ]
+    assert (
+        "Security settings (kept as they are: agent.sandbox, dashboard.browser_local_origins; "
+        "set them again in Settings)"
+    ) in summary["items"]
+    assert (
+        "Security settings (kept as they are: agent.dangerously_skip_permissions; "
+        "set them again in config.json)"
+    ) in summary["items"]
+    assert (fresh / "hooks.json").is_file()

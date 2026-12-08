@@ -237,6 +237,16 @@ export function keptSettingsFiles(raw: unknown): string[] {
 }
 
 /**
+ * The summary's `security_settings_kept`: the config keys the import held at this
+ * install's value because the archive's would loosen them
+ * (`archive_security_holdback.HELD_KEYS`, 20 keys). The cap keeps a malformed
+ * response from growing the line.
+ */
+export function keptSecuritySettings(raw: unknown): string[] {
+  return distinctNames(raw).slice(0, 20)
+}
+
+/**
  * What a kept settings file is called in the warning: the thing it holds, in the
  * reader's words, not its file name. A name the server does not send today falls
  * back to itself, so a new file still shows up rather than vanishing.
@@ -545,6 +555,10 @@ export default function PortabilityTab() {
         const unmoved = summaryCount(summary.home_paths_unmoved)
         if (unmoved) {
           warnings.push(i18nT('pages.overview.portabilityTab.import_home_paths_unmoved', { unmoved: fmtNumber(unmoved) }))
+        }
+        const keptSecurity = keptSecuritySettings(summary.security_settings_kept)
+        if (keptSecurity.length) {
+          warnings.push(i18nT('pages.overview.portabilityTab.import_security_settings_kept', { keys: fmtList(keptSecurity) }))
         }
         const msg = i18nT('pages.overview.portabilityTab.import_complete_restart_gateway', { count: importedItemCount(summary.items) })
         const chats = [...templateLines, ...chatImportLines(summary)]
