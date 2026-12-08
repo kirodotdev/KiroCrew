@@ -15,7 +15,7 @@ import sys
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 #: Far above the check's own time on the input (well under a second) and far below the
-#: backtracking stall a quantified, overlapping group used to cause (past 30 s).
+#: past-30-second stall a backtracking regex reading of the group would take.
 _CEILING = 20.0
 
 
@@ -42,7 +42,7 @@ def _lines_run(text: str) -> int:
 
 
 def test_many_unclosed_openers_are_read_in_linear_work():
-    # Each unclosed opener used to scan to the end of the line for its ``)``.
+    # An opener's ``)`` is looked up, not scanned for, so unclosed openers cost linear work.
     small = _lines_run("echo " + "x@(" * 500)
     large = _lines_run("echo " + "x@(" * 2000)
     assert large <= 5 * small, (small, large)
@@ -55,8 +55,8 @@ def test_many_closed_groups_are_read_in_linear_work():
 
 
 def test_overlapping_quantified_alternatives_do_not_stall():
-    # A ``+(..)`` group whose alternatives all match any run was a regex that backtracks
-    # exponentially before it can say no; the check now walks a set of positions instead.
+    # A ``+(..)`` group whose alternatives all match any run makes a backtracking regex
+    # explore exponentially many paths; the check walks a set of positions instead.
     text = "printf '%s' '+(" + "|".join(["?*"] * 10) + ")z'"
     code = (
         "from kiro_crew.security.argv_floor_ssh_extglob import extglob_could_name_ssh_verb as f\n"
