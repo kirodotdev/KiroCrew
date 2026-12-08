@@ -24,12 +24,25 @@ logger = logging.getLogger("kiro_crew.dashboard.chat_folders")
 _folder_icon_lock = LoopBoundLock()
 
 
+#: The code points with the Unicode ``Emoji`` property (emoji-data.txt) that
+#: are neither "symbol, other" nor above U+1F000, keycap bases aside: their
+#: category is Po, Pd, Ll or Sm (‼ ⁉ ℹ ↔ ◻ ◼ ◽ ◾ ⤴ ⤵ 〰 〽). With
+#: ``_KEYCAP_BASES`` these are all such code points, so the two sets close
+#: the gap the category rule leaves.
+_NON_SO_EMOJI = frozenset(
+    {0x203C, 0x2049, 0x2139, 0x2194, 0x25FB, 0x25FC, 0x25FD, 0x25FE, 0x2934, 0x2935, 0x3030, 0x303D}
+)
+#: Keycap bases ("0"-"9", "#", "*"): an emoji only when U+20E3 follows.
+_KEYCAP_BASES = frozenset(map(ord, "0123456789#*"))
+_KEYCAP_MARK = 0x20E3  # COMBINING ENCLOSING KEYCAP
+
+
 def _is_single_emoji(s: str) -> bool:
     """True if `s` is exactly one emoji grapheme (no letters/digits/text).
 
     Accepts simple emoji, variation-selector / skin-tone modified emoji, ZWJ
-    sequences (families, professions), and two-codepoint flag pairs. Rejects
-    empty strings, plain text, and multiple emoji.
+    sequences (families, professions), two-codepoint flag pairs, and keycaps
+    (``1️⃣``, ``#️⃣``). Rejects empty strings, plain text, and multiple emoji.
     """
     if not s or len(s) > 16:
         return False
@@ -41,6 +54,9 @@ def _is_single_emoji(s: str) -> bool:
             unicodedata.category(c).startswith("So")  # symbol, other
             or o > 0x1F000  # supplementary emoji planes
             or o in modifiers
+            or o in _NON_SO_EMOJI
+            or o in _KEYCAP_BASES
+            or o == _KEYCAP_MARK
             or 0x1F3FB <= o <= 0x1F3FF  # skin-tone modifiers
             or 0x1F1E6 <= o <= 0x1F1FF  # regional indicators (flags)
         )
@@ -53,7 +69,17 @@ def _is_single_emoji(s: str) -> bool:
     clusters = 0
     i = 0
     while i < n:
-        if 0x1F1E6 <= cps[i] <= 0x1F1FF:  # flag = pair of regional indicators
+        if cps[i] == _KEYCAP_MARK:
+            return False  # a keycap mark with no base
+        if cps[i] in _KEYCAP_BASES:  # keycap = base, optional VS-16, U+20E3
+            i += 1
+            if i < n and cps[i] == 0xFE0F:
+                i += 1
+            if i >= n or cps[i] != _KEYCAP_MARK:
+                return False  # a bare digit, "#" or "*" is text, not an emoji
+            clusters += 1
+            i += 1
+        elif 0x1F1E6 <= cps[i] <= 0x1F1FF:  # flag = pair of regional indicators
             clusters += 1
             i += 2 if (i + 1 < n and 0x1F1E6 <= cps[i + 1] <= 0x1F1FF) else 1
         else:
@@ -62,6 +88,8 @@ def _is_single_emoji(s: str) -> bool:
             while i < n and (cps[i] == 0xFE0F or 0x1F3FB <= cps[i] <= 0x1F3FF):
                 i += 1
             while i < n and cps[i] == 0x200D:  # ZWJ joins the following emoji
+                if i + 1 < n and (cps[i + 1] in _KEYCAP_BASES or cps[i + 1] == _KEYCAP_MARK):
+                    return False  # a ZWJ joins pictographs, never a digit or a keycap mark
                 i += 2 if i + 1 < n else 1
                 while i < n and (cps[i] == 0xFE0F or 0x1F3FB <= cps[i] <= 0x1F3FF):
                     i += 1

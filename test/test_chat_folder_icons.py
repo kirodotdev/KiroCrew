@@ -373,6 +373,22 @@ class TestCreateNeverGeneratesAnIcon:
 
 class TestPatchIcon:
     @pytest.mark.asyncio
+    async def test_a_keycap_icon_is_stored_not_refused(self) -> None:
+        """The route a person's Save and a Bot's chat_folder_update both reach."""
+        state = _state(_ChatSlot("chat-1-100"))
+        try:
+            async with TestClient(TestServer(_make_app(state))) as client:
+                resp = await client.patch(
+                    f"/api/chat/folders/{PERSON}", json={"icon": "1\ufe0f\u20e3"}, headers=HEADERS
+                )
+                body = await resp.json()
+            assert resp.status == 200, body
+            stored = _by_id(state, PERSON)
+            assert stored is not None and stored["icon"] == "1\ufe0f\u20e3"
+        finally:
+            chat_folders._CHAT_FOLDER_ICON_EPOCHS.pop(PERSON, None)
+
+    @pytest.mark.asyncio
     async def test_icon_and_regenerate_together_conflict(self) -> None:
         state = _state(_ChatSlot("chat-1-100"))
         async with TestClient(TestServer(_make_app(state))) as client:
