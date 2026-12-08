@@ -207,7 +207,9 @@ def _dump(doc: Any) -> str:
     return _LONE_SURROGATE_RE.sub(lambda m: f"\\u{ord(m.group()):04x}", text)
 
 
-def _origin_unproven(text: str, path: _Path, hidden: dict[_Path, tuple[str, str]]) -> bool:
+def _origin_unproven(
+    texts: tuple[str, str], path: _Path, hidden: dict[_Path, tuple[str, str]]
+) -> bool:
     """Whether the edited masked *text* may have come from another hidden note.
 
     Placeholders carry no identity, so a note's value goes back only where the edit
@@ -222,21 +224,28 @@ def _origin_unproven(text: str, path: _Path, hidden: dict[_Path, tuple[str, str]
       saves, so two notes that mask alike can each be edited; a bare note has the
       shortest words, so a paste over it is refused.
 
-    With no other hidden note there is no value to land under the wrong words, so
-    any edit that keeps the placeholder's pairing is allowed. shortcut: an owner who
+    *texts* is the edit as the page sent it and as the read filter masks it. The
+    outer words are taken from whichever has the note's own number of placeholders:
+    the page's copy when a newly typed credential adds one to the masked form, the
+    masked form when the page still holds a credential it typed before the last
+    save. With no other hidden note there is no value to land under the wrong words,
+    so any edit that keeps the placeholder's pairing is allowed. shortcut: an owner who
     cuts or rewords the words next to the placeholder is refused too, and a paste of
     words of at most the note's own length (or text typed to match another note's longer
     words) is not told apart; upgrade with placeholder identity in the masked read.
     """
-    runs, now = _TAG_RE.split(hidden[path][0]), _TAG_RE.split(text)
-    if len(hidden) < 2 or len(runs) != len(now):
-        return False  # the pairing check in _restore_leaf decides these
+    runs = _TAG_RE.split(hidden[path][0])
+    if len(hidden) < 2:
+        return False
+    now = next((n for n in map(_TAG_RE.split, texts) if len(n) == len(runs)), None)
+    if now is None:
+        return False  # neither pairs with the note: _restore_leaf refuses it
     if not (runs[0] in now[0] and runs[-1] in now[-1]):
         return True
     mine = len(runs[0]) + len(runs[-1])
     for other_path, (masked, _value) in hidden.items():
         theirs = _TAG_RE.split(masked)
-        if other_path == path or len(theirs) != len(now):
+        if other_path == path:
             continue
         if (
             theirs[0] in now[0]
@@ -320,7 +329,9 @@ def restore_masked_values(stored: str, incoming: str, read_filter: Callable[[str
         if path in hidden:
             # A placeholder carries no identity, so an edited note keeps its value only
             # when it still holds its own outer words (see _origin_unproven).
-            if text != hidden[path][0] and _origin_unproven(read_filter(text), path, hidden):
+            if text != hidden[path][0] and _origin_unproven(
+                (text, read_filter(text)), path, hidden
+            ):
                 raise MaskedMergeError(_UNBACKED, CODE_COPIED)
             restored[path] = _restore_leaf(*hidden[path], text, read_filter)
         elif path in stored_leaves:

@@ -21,6 +21,7 @@ from artifacts_handlers_helpers import (  # noqa: F401 -- fixtures are requested
 )
 from redaction_structured_cases import github_classic
 
+from kiro_crew.artifact_store.model import ArtifactValidationError
 from kiro_crew.dashboard.artifact_masked_merge import MaskedMergeError
 from kiro_crew.dashboard.artifact_masked_merge import restore_masked_values as _restore
 from kiro_crew.dashboard.handlers.artifacts import api_artifact_detail, api_artifact_update
@@ -52,6 +53,7 @@ def restore_masked_values(stored: str, incoming: str) -> str:
 TAG = "[REDACTED: credential]"
 ONE = github_classic(seed=36836)
 TWO = github_classic(seed=36837)
+THREE = github_classic(seed=36838)
 
 
 def _node(node_id: str, text: str, x: int = 0) -> dict:
@@ -759,6 +761,14 @@ class TestMergeScope:
         assert resp.status == 409
         assert ONE in isolated_store.get("board").content
 
+    def test_a_refused_kind_change_on_a_canvas_keeps_its_token(self, isolated_store) -> None:
+        isolated_store.create(name="board", content=STORED, slug="board", kind="canvas")
+        token = isolated_store.get("board").content_token
+        with pytest.raises(ArtifactValidationError):
+            isolated_store.update("board", kind="text", event_type="invalid", snapshot=False)
+        stored = isolated_store.get("board")
+        assert (stored.content_token, stored.kind) == (token, "canvas")
+
     def test_a_kind_only_change_on_a_markdown_record_keeps_its_token(self, isolated_store) -> None:
         isolated_store.create(name="doc", content="# Notes", slug="doc", kind="markdown")
         token = isolated_store.get("doc").content_token
@@ -835,6 +845,20 @@ class TestPastedThenEditedNote:
         with pytest.raises(MaskedMergeError) as err:
             restore_masked_values(stored, save)
         assert err.value.code == "masked_merge_copied"
+
+    def test_a_paste_with_a_newly_typed_credential_is_still_refused(self) -> None:
+        # The typed credential adds a placeholder to the masked form, which must not
+        # skip the provenance check: B must never end up under a's words.
+        save = _edit(_redact_text(self.PAIR), b=f"prod key {TAG} extra {THREE}")
+        with pytest.raises(MaskedMergeError) as err:
+            restore_masked_values(self.PAIR, save)
+        assert err.value.code == "masked_merge_copied"
+
+    def test_typing_a_new_credential_after_the_placeholder_still_saves(self) -> None:
+        save = _edit(_redact_text(self.PAIR), b=f"staging key {TAG} extra {THREE}")
+        assert _texts(restore_masked_values(self.PAIR, save))["b"] == (
+            f"staging key {TWO} extra {THREE}"
+        )
 
     def test_a_paste_over_a_bare_note_is_refused(self) -> None:
         stored = _doc(_node("a", ONE), _node("b", f"Alice key {TWO}"))

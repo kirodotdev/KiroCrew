@@ -2247,7 +2247,8 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   end of the text): with nothing to pair against, the page's placeholders would
   replace the stored values. A marked save to a record that is no longer a
   `canvas` is written as sent, as the scope pin says. A write that changes only
-  the kind of a `canvas` rotates the content token (`ArtifactStore.update`), so a
+  the kind of a `canvas` rotates the content token (`ArtifactStore.update`, after
+  the update's own validation, so a refused change keeps the token), so a
   masked save made against the old kind answers 409 instead of writing its
   placeholders over the stored values. A kind-only change on any other kind keeps
   the token, so an editor that changes its own document's type still saves with
@@ -2292,7 +2293,9 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   typing around the placeholder adds to the note's words, while a paste of another
   note's words drops some (`TestPastedThenEditedNote`, including `Alice key <A>`
   pasted over `Bob credential <B>` and `production key <A>` pasted over
-  `key <B>`) or is explained by that note with more characters. A tie saves, so two
+  `key <B>`) or is explained by that note with more characters. The outer words
+  come from the edit as the page sent it when a newly typed credential adds a
+  placeholder to its masked form, so typing a credential does not skip the check. A tie saves, so two
   notes that mask alike can each be edited, and a paste over a bare note (no words
   of its own) is refused whenever the pasted words are longer than none. Known
   limits: an edit that cuts or rewords the words next to the placeholder is
