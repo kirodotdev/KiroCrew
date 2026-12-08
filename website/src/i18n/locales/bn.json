@@ -10425,6 +10425,7 @@
       "thinkingBlock": {
         "collapse_model_reasoning": "মডেলের রিজনিং সংকুচিত করো",
         "expand_model_reasoning": "মডেলের রিজনিং প্রসারিত করো",
+        "copy_reasoning": "রিজনিং কপি করো",
         "hide_reasoning": "রিজনিং লুকাও",
         "show_reasoning": "রিজনিং দেখাও",
         "thinking": "ভাবছে",

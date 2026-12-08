@@ -10425,6 +10425,7 @@
       "thinkingBlock": {
         "collapse_model_reasoning": "मॉडल की रीज़निंग समेटें",
         "expand_model_reasoning": "मॉडल की रीज़निंग विस्तृत करें",
+        "copy_reasoning": "रीज़निंग कॉपी करो",
         "hide_reasoning": "रीज़निंग छिपाएँ",
         "show_reasoning": "रीज़निंग दिखाएँ",
         "thinking": "सोच रहा है",

@@ -10657,6 +10657,7 @@
       "thinkingBlock": {
         "collapse_model_reasoning": "Comprimi il ragionamento del modello",
         "expand_model_reasoning": "Espandi il ragionamento del modello",
+        "copy_reasoning": "Copia il ragionamento",
         "hide_reasoning": "Nascondi il ragionamento",
         "show_reasoning": "Mostra il ragionamento",
         "thinking": "Riflessione",

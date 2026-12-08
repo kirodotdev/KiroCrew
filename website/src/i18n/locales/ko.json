@@ -10193,6 +10193,7 @@
       "thinkingBlock": {
         "collapse_model_reasoning": "모델 추론 접기",
         "expand_model_reasoning": "모델 추론 펼치기",
+        "copy_reasoning": "추론 복사",
         "hide_reasoning": "추론 숨기기",
         "show_reasoning": "추론 표시",
         "thinking": "생각 중",

@@ -5778,6 +5778,7 @@
       "thinkingBlock": {
         "collapse_model_reasoning": "Collapse model reasoning",
         "expand_model_reasoning": "Expand model reasoning",
+        "copy_reasoning": "Copy reasoning",
         "hide_reasoning": "Hide reasoning",
         "show_reasoning": "Show reasoning"
       },
