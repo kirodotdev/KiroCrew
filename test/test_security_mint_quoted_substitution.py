@@ -487,6 +487,26 @@ def test_a_function_defined_after_the_mint_does_not_hide_it(cmd: str) -> None:
     assert security.is_denied(cmd)
 
 
+# Main refuses each of these (the verb is spelled out, no lone quote). Whatever is added to
+# the floor, none of them may become allowed: the function body after the mint is the shape
+# that once erased a refusal by aliasing the verb.
+_MAIN_REFUSES = [
+    f"P={_N}; $P {_V} ; {_V}() (true)",
+    f"P={_N}; $P {_V} ; {_V}() {{ true; }}",
+    f"P={_N}; $P {_V} ; {_V}() if true; then :; fi",
+    f"P={_N}; $P {_V} ; {_V}() for i in 1; do :; done",
+    f"P={_N}; $P {_V} ; {_V}() while false; do :; done",
+    f"P={_N}; $P {_V} ; {_V}() case x in x) :;; esac",
+    f"T=$(echo {_V}); echo $T; P={_N}; $P {_V} ; {_V}() (true)",
+    *(row.replace(f': "{_Q}"', ': "x"') for row in _FUNCTION_AFTER_THE_MINT),
+]
+
+
+@pytest.mark.parametrize("cmd", _MAIN_REFUSES)
+def test_a_command_main_refuses_is_refused_with_a_function_after_it(cmd: str) -> None:
+    assert security.is_denied(cmd)
+
+
 # A here-document body holding an apostrophe: read as written, the quote stays open
 # over what follows, so the second read also reads the text the way the walk's second
 # reading does, with the body's quotes literal.
