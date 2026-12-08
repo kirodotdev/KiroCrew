@@ -404,6 +404,20 @@ An unreadable grant store, an unknown grant id, a missing instance token, an unr
 6. **Reuse `SafetyOverride.activate_scoped` directly.** Close in shape (TTL, audit, memory), but it is an approval-mode grant for tool calls. Mixing a dispatch scope into it would let one revoke surface end two unrelated things. The store should sit beside it and share its TTL ceiling and audit style.
 7. **A wake exception for `cards.propose`.** Let the conductor raise the grant card on the refused wake. Rejected: it would let injected text raise owner-facing cards on turns no person sent. The owner opens the card, or the conductor proposes it on the next owner-sent turn.
 
+## Relation to #38701
+
+[#38701](https://github.com/kirodotdev/KiroCrew/issues/38701) asks that a chat's own turns the owner did not send (patrol and monitor wakes) may use `crew=` on the remote sessions that chat created. That is the same refusal as #49296, seen from the remote side.
+
+The grant covers that case as a narrower scope. A grant limited to `send`, `read`, `stop` and `close` on sessions the conductor itself created, on its own ledger items, is the #38701 behaviour. It is also owner-approved on a card, time-limited, logged and revocable, which the request asks to keep.
+
+What is new here:
+
+- Conductors that another session opened, not only the owner's own conductor-mode chat.
+- `create` for items on the conductor's own ledger, so a multi-item goal does not stall at the first new item.
+- Sub-grants to lane conductors, and remote pass-through to crews on other hosts, each limited by the parent grant.
+
+If maintainers prefer, Phase 1 can ship alone and covers #38701 in full.
+
 ## Open questions
 
 1. **Card or owner turn?** Is a new change-card kind acceptable for this, or should Phase 1 use an owner-turn grant (alternative 2)?
