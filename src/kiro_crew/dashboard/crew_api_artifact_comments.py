@@ -115,15 +115,22 @@ def _author(comment: ArtifactComment, grant_id: str | None) -> dict[str, str]:
     return author
 
 
-def _served(comment: ArtifactComment, grant_id: str | None) -> dict[str, Any]:
-    """The contract's ``Comment`` for *comment*, as the caller of *grant_id* reads it."""
+def _served(
+    comment: ArtifactComment, grant_id: str | None, status: str | None = None
+) -> dict[str, Any]:
+    """The contract's ``Comment`` for *comment*, as the caller of *grant_id* reads it.
+
+    *status*, when given, is its thread root's: a reply inherits the root's status, and
+    the dashboard's resolve, review and reopen routes change the root alone, so the
+    status a reply was stored with is only the thread's at the time it was written.
+    """
     row: dict[str, Any] = {
         "id": comment.id,
         # Stored raw; redacted on the way out, as the dashboard's list does.
         "text": _redact(comment.body),
         "parent_id": comment.parent_id if isinstance(comment.parent_id, str) else None,
         "author": _author(comment, grant_id),
-        "status": comment.status,
+        "status": comment.status if status is None else status,
         "created_at": _unix(comment.created_at),
     }
     return row
@@ -140,15 +147,15 @@ def _list_page(
     except (ArtifactNotFoundError, ArtifactReplacedError) as exc:
         raise _NoSuchArtifact from exc
     every = {c.id: c for c in comments}
+
+    def root(c: ArtifactComment) -> ArtifactComment:
+        return every.get(c.thread_id or c.id, c)
+
     # A reply is read only with its thread root, so no listed comment names a parent
     # the caller cannot read: the rule ``_create_one`` holds a new reply to.
-    by_id = {
-        c.id: c
-        for c in comments
-        if _readable(c, grant_id) and _readable(every.get(c.thread_id or c.id, c), grant_id)
-    }
+    by_id = {c.id: c for c in comments if _readable(c, grant_id) and _readable(root(c), grant_id)}
     page, has_more = _page(list(by_id), after, limit)
-    return [_served(by_id[cid], grant_id) for cid in page], has_more
+    return [_served(by_id[cid], grant_id, root(by_id[cid]).status) for cid in page], has_more
 
 
 async def _list(request: web.Request) -> web.Response:
