@@ -981,6 +981,57 @@ reasoning effort**, `CrewProfileSettings`), written through
 `PUT /api/agents/{name}` under the crew pin's own validators and shipped on
 `GET /api/members` (not on `GET /api/agents`: the crew editor never shows them).
 
+**A bot's workers' session environment.** `agents.<name>.worker_environment`
+(default `""` = this machine) names the session environment profile the bot's
+workers run on; the bot's own thread is never bound by it. `create_session`
+reads it off the same dispatcher record, under the same rule (a caller that is
+a bot, a child that is not one), and binds the child in `_bind_child_environment`
+(`session_create_dispatcher.py`)
+inside the birth record's retraction guard, before `_persist_birth`, through
+`bind_worker_environment` → `apply_default_environment(slot, ..., profile=...)`.
+The worker bind takes the session's switch lock (the one turn admission holds
+while it registers a cold start) before its first suspension, and judges
+`_environment_locked` only before it, so a first turn another tab sends the
+published but unannounced worker registers after the choice is recorded and
+starts on the profile. A bound child skips the eager spawn (a local prewarm would run on the wrong
+machine; the remote start waits for the first message, as an owner chat bound to
+`default_profile` does). The child can be bound only when it starts on KAS,
+the one harness `check_remote_workspace_supported` lets onto a remote workspace;
+the Settings readout offers profiles for the harness `bot_worker_backend` names
+for the bot. The choice's write runs to completion even when the create is
+cancelled, and a retracted worker's row is dropped (`_forget_child_environment`). The provider is
+judged by `apply_default_environment(..., allowed_providers=...)` on the same
+`_profiles()` read the recorded choice takes its provider from: a Coder, Sprites
+or boxd profile (none with session environments off). These sessions keep the
+Crew servers (`_remote_session_servers` drops only `LOCAL_ONLY_SERVERS`), so the
+worker's `work_report` reaches its item. A choice that cannot be honoured (a
+removed profile, another provider, a child on another harness, the flag off, or
+a bind that does not land) FAILS CLOSED: `SessionControlError` 503
+`environment_unavailable`, and the retraction guard removes the unpublished
+child, so it never runs on this machine against the owner's choice. The same conditions are first checked without a write
+(`worker_environment_refusal`, from `_refuse_unusable_worker_environment`) above
+the dry-run return, so a preview refuses what the real create would and the MCP
+folder walk makes no folder for it. The create's
+SEL record names the bound profile as `worker_environment`. A code channel's
+conductor bot is a dispatching bot too, so its workers are bound the same way.
+The Profile card's **Workers run on** row
+offers `worker_environments` from `GET /api/agents/resolved-model` (the
+owner-only harness half of the readout, computed through `bot_worker_backend`).
+It shows while that list is not empty, and while a stored choice is no longer
+offered, so the owner can still see and clear it. `PUT /api/agents/{name}`
+checks only the id's shape (`validate_default_profile`), since profiles change
+after a save. The bot chat's composer draws no environment chip
+(`environmentSlot` is in `SESSION_CHROME_PROPS`); a bot thread already bound to
+a profile shows read-only on the Settings page from
+`GET /api/chat/slots/{slot}/environment`, with **Move back to this machine**
+only while that read says `locked: false`. A bot thread opened in the chat page
+draws no chip either: `ComposerDockView`, and `ChatPane` in a split-view pane,
+pass `environmentChipHidden` for a slot whose `mode` is `member`. Its
+`environmentSlot` still reaches `ChatInput`, so a bot thread already on a
+profile keeps this machine's project picker hidden, as any remote chat does. A
+bot's worker keeps its chip wherever it is opened (the Bots page's side panel
+included), so where it runs stays visible there.
+
 `session_create` also takes an optional `autocompact_pct`: the compaction
 threshold the child starts with, set as the same per-session override the
 context meter's "Auto-compact at" slider sets. It is checked before anything is
