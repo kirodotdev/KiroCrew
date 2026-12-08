@@ -727,6 +727,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         WORKSTREAMS_UNIT_LIMIT,
         _own_board_units,
         _workstreams_advanced,
+        _workstreams_awaited,
+        _workstreams_away,
         _workstreams_bill,
         _workstreams_bind_slot,
         _workstreams_board_of,

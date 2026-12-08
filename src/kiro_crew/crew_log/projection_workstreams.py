@@ -74,9 +74,14 @@ WORKSTREAMS_TASK_LIMIT: Final[int] = 40
 
 #: Ids let go or refused that one fold remembers, this many times the cap: per board
 #: for tasks, per fold for boards. A late entry for one is then dropped rather than
-#: minted back as an untitled row, and each is counted once. Oldest first past it;
-#: an id past that window is still kept out at the cap, where only an opener (see
-#: :data:`_WORKSTREAMS_OPENERS`) makes room.
+#: minted back as an untitled row, and each is counted once. The one touched least
+#: recently goes first past it. An id past that window is still kept out at the cap
+#: by any entry but an opener (:func:`_workstreams_opens`).
+#:
+#: shortcut: an opener for an id past the window shows it again and counts it a
+#: second time, so ``omitted`` and ``tasks_omitted`` can run over by one per such id,
+#: never under; the fold keeps no unbounded record of every id it ever let go. Raise
+#: the factor if a page shows a count that runs over.
 WORKSTREAMS_FORGOTTEN_FACTOR: Final[int] = 4
 _WORKSTREAMS_TASKS_FORGOTTEN: Final[int] = WORKSTREAMS_TASK_LIMIT * WORKSTREAMS_FORGOTTEN_FACTOR
 _WORKSTREAMS_BOARDS_FORGOTTEN: Final[int] = WORKSTREAMS_BOARD_LIMIT * WORKSTREAMS_FORGOTTEN_FACTOR
@@ -182,8 +187,9 @@ def _workstreams_start() -> dict[str, Any]:
         "boards": {},
         "order": [],
         "omitted": 0,
-        # Board ids let go or refused at the board cap, oldest first, as a dict for
-        # O(1) membership. See `WORKSTREAMS_FORGOTTEN_FACTOR`.
+        # Board ids let go or refused at the board cap, oldest first, each mapped to
+        # what it comes back with (`_workstreams_away`). See
+        # `WORKSTREAMS_FORGOTTEN_FACTOR`.
         "boards_forgotten": {},
         # Session units this fold could not read, because the ceiling on what it
         # retains was reached. Seeded by the bind hook from the selection that chose
@@ -328,14 +334,22 @@ def _workstreams_new_item(item_id: str) -> dict[str, Any]:
     }
 
 
-def _workstreams_remember(
-    seen: dict[str, bool], key: str, bound: int, *, final: bool = True
-) -> None:
-    """Add *key* to the ordered set *seen*, dropping the oldest past *bound*. A key
-    remembered with *final* False may come back (see :func:`_workstreams_board_of`)."""
-    seen[key] = final
+def _workstreams_remember(seen: dict[str, Any], key: str, bound: int, value: Any = True) -> None:
+    """Add *key* to the ordered map *seen*, dropping the oldest past *bound*."""
+    seen[key] = value
     while len(seen) > bound:
         del seen[next(iter(seen))]
+
+
+def _workstreams_awaited(state: dict[str, Any]) -> set[Any]:
+    """The worker session keys of the open tasks this fold holds: a sub-conductor in
+    it is one its parent still waits on, so its board can start a new round."""
+    return {
+        item["worker_session_key"]
+        for board in state["boards"].values()
+        for item in board["items"].values()
+        if item["state"] == "open"
+    }
 
 
 def _workstreams_opens(entry: Entry) -> bool:
@@ -353,19 +367,33 @@ def _workstreams_opens(entry: Entry) -> bool:
     return data.get("action") in ("goal", "create") or data.get("baseline") is True
 
 
+def _workstreams_away(kept: Mapping[str, Any], entry: Entry) -> dict[str, Any]:
+    """What a board let go or refused is remembered by (*kept*), with *entry*, its
+    work while it is out of the fold, added: the goal it set, and each task it
+    created counted once. A new dict, because a copy of the state shares *kept*."""
+    data = entry.data
+    away: dict[str, Any] = {"goal": "", "round": 0, "tasks_omitted": 0, "tasks": [], **kept}
+    if data.get("action") == "goal":
+        away["goal"] = _work_text("goal", data.get("goal"))
+        away["round"] = max(away["round"], _as_int(data.get("round")))
+        return away
+    item_id = _as_id(data.get("item_id"))
+    if item_id and item_id not in away["tasks"] and _workstreams_opens(entry):
+        away["tasks"] = [*away["tasks"], item_id][-_WORKSTREAMS_TASKS_FORGOTTEN:]
+        away["tasks_omitted"] += 1
+    return away
+
+
 def _workstreams_let_go_board(state: dict[str, Any]) -> bool:
     """Make room at the board cap by letting go of the least recently active
     FINISHED board: one that is not the subject's own and holds tasks, none open.
     One that is not the worker of an open task on a board this fold holds goes
     first; an awaited one (a sub-conductor whose parent still waits on it can start a
-    new round) goes only when none other is left, and comes back on its next opener.
-    False when there is none, and the new board is refused instead."""
-    awaited = {
-        item["worker_session_key"]
-        for board in state["boards"].values()
-        for item in board["items"].values()
-        if item["state"] == "open"
-    }
+    new round) goes only when none other is left. Either comes back on an opener
+    while it is awaited, with the goal and task count it left with (see
+    :func:`_workstreams_board_of`). False when there is none, and the new board is
+    refused instead."""
+    awaited = _workstreams_awaited(state)
     finished = [
         board
         for board in state["boards"].values()
@@ -379,21 +407,34 @@ def _workstreams_let_go_board(state: dict[str, Any]) -> bool:
     del state["boards"][chosen["id"]]
     state["order"].remove(chosen["id"])
     state["omitted"] += 1
+    # What the board needs to read the same if it comes back: its goal, and every
+    # task it ran counted, the ones it held and the ones its own task cap let go
+    # remembered so a late word on one is dropped rather than drawn untitled.
+    kept = {
+        "goal": chosen["goal"],
+        "round": chosen["round"],
+        "tasks_omitted": chosen["tasks_omitted"] + len(chosen["items"]),
+        "tasks": [*chosen["forgotten"], *chosen["order"]][-_WORKSTREAMS_TASKS_FORGOTTEN:],
+    }
     _workstreams_remember(
-        state["boards_forgotten"],
-        chosen["id"],
-        _WORKSTREAMS_BOARDS_FORGOTTEN,
-        final=chosen["slot"] not in awaited,
+        state["boards_forgotten"], chosen["id"], _WORKSTREAMS_BOARDS_FORGOTTEN, kept
     )
     return True
 
 
-def _workstreams_let_go_task(board: dict[str, Any]) -> bool:
+def _workstreams_let_go_task(state: dict[str, Any], board: dict[str, Any]) -> bool:
     """Make room at the task cap by letting go of the board's oldest-created CLOSED
-    task. False when every task is open, and the new task is refused instead."""
-    item_id = next((key for key in board["order"] if board["items"][key]["state"] != "open"), None)
-    if item_id is None:
+    task. One that is the parent of a board this fold holds goes last, because that
+    board's ``parent`` link is read from it. False when every task is open, and the
+    new task is refused instead."""
+    held = {other["slot"] for other in state["boards"].values()}
+    closed = [key for key in board["order"] if board["items"][key]["state"] != "open"]
+    if not closed:
         return False
+    item_id = next(
+        (key for key in closed if board["items"][key]["worker_session_key"] not in held),
+        closed[0],
+    )
     del board["items"][item_id]
     board["order"].remove(item_id)
     board["tasks_omitted"] += 1
@@ -421,23 +462,42 @@ def _workstreams_board_of(state: dict[str, Any], entry: Entry) -> dict[str, Any]
     board = state["boards"].get(board_id)
     if board is None:
         forgotten = state["boards_forgotten"]
-        if forgotten.get(board_id) is True:
+        kept = forgotten.get(board_id)
+        # A board let go or refused comes back only on an opener, and only while its
+        # parent waits on it, read now: a lead may bind the conductor again after it
+        # was let go. Until then its work is counted into what it is remembered by.
+        if kept is not None and not (
+            _workstreams_opens(entry) and slot in _workstreams_awaited(state)
+        ):
+            # Moved to the newest end: a board still at work while it is out is the
+            # last one the bounded memory forgets.
+            del forgotten[board_id]
+            forgotten[board_id] = _workstreams_away(kept, entry)
             return None
+        # Out of the map while another board is let go, so that one cannot push it out.
+        forgotten.pop(board_id, None)
         if len(state["boards"]) >= WORKSTREAMS_BOARD_LIMIT:
             if not _workstreams_opens(entry):
                 return None
-            if board_id in forgotten:
-                # An awaited board let go comes back; it was counted when it left.
-                del forgotten[board_id]
-                state["omitted"] -= 1
             if not _workstreams_let_go_board(state):
-                state["omitted"] += 1
+                if kept is None:
+                    state["omitted"] += 1
                 _workstreams_remember(
-                    state["boards_forgotten"], board_id, _WORKSTREAMS_BOARDS_FORGOTTEN
+                    forgotten,
+                    board_id,
+                    _WORKSTREAMS_BOARDS_FORGOTTEN,
+                    _workstreams_away(kept or {}, entry),
                 )
                 return None
         board = state["boards"][board_id] = _workstreams_new_board(board_id, slot, generation)
         state["order"].append(board_id)
+        if kept is not None:
+            # It was counted in ``omitted`` once, when it left or was refused.
+            state["omitted"] -= 1
+            board["goal"] = kept["goal"]
+            board["round"] = kept["round"]
+            board["tasks_omitted"] = kept["tasks_omitted"]
+            board["forgotten"] = dict.fromkeys(kept["tasks"], True)
     if entry.time >= board["last_activity_ms"]:
         board["last_activity_ms"] = entry.time
         board["last_activity_at"] = _work_iso(entry.time)
@@ -585,11 +645,13 @@ def _workstreams_work(state: dict[str, Any], entry: Entry) -> None:
     item = board["items"].get(item_id)
     if item is None:
         if item_id in board["forgotten"]:
+            # To the newest end, as a board out of the fold is (`_workstreams_board_of`).
+            board["forgotten"][item_id] = board["forgotten"].pop(item_id)
             return
         if len(board["items"]) >= WORKSTREAMS_TASK_LIMIT:
             if not _workstreams_opens(entry):
                 return
-            if not _workstreams_let_go_task(board):
+            if not _workstreams_let_go_task(state, board):
                 board["tasks_omitted"] += 1
                 _workstreams_remember(board["forgotten"], item_id, _WORKSTREAMS_TASKS_FORGOTTEN)
                 return
@@ -864,11 +926,14 @@ def _workstreams_bound_tasks(state: Mapping[str, Any]) -> dict[str, dict[str, An
     entries, and a link written at step time would then be missing for exactly the
     boards that have one.
 
-    First bind wins, in board order then item order, so a worker bound to two tasks
-    names one parent and names the same one on every read. Bounded by the board and
+    The first open bind wins, else the first bind, in board order then item order,
+    so a worker bound to two tasks names one parent and names the same one on every
+    read, and a conductor bound again hangs under the task that waits on it -- the
+    one :func:`_workstreams_awaited` let its board back for. Bounded by the board and
     task caps already applied, so this map adds no limit of its own.
     """
     bound: dict[str, dict[str, Any]] = {}
+    opened: set[str] = set()
     for board_id in state["order"]:
         board = state["boards"].get(board_id)
         if board is None:
@@ -878,7 +943,11 @@ def _workstreams_bound_tasks(state: Mapping[str, Any]) -> dict[str, dict[str, An
             if item is None:
                 continue
             worker = item["worker_session_key"]
-            if not isinstance(worker, str) or not worker or worker in bound:
+            if not isinstance(worker, str) or not worker or worker in opened:
+                continue
+            if item["state"] == "open":
+                opened.add(worker)
+            elif worker in bound:
                 continue
             bound[worker] = {
                 "board": board_id,
@@ -1180,6 +1249,11 @@ def _workstreams_rows(state: Mapping[str, Any]) -> int:
                     + _rows_in(board.get("forgotten"))
                     + _rows_in(board.get("series"))
                 )
+    forgotten = state.get("boards_forgotten")
+    if isinstance(forgotten, dict):
+        for kept in forgotten.values():
+            if isinstance(kept, Mapping):
+                rows += _rows_in(kept.get("tasks"))
     spend = state.get("spend")
     rows += _rows_in(spend)
     if isinstance(spend, dict):

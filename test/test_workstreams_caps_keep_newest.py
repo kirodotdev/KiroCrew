@@ -211,3 +211,85 @@ def test_the_board_caps_state_stays_bounded() -> None:
     state = _advance(_lead_log(BOARDS + 27).entries).state
     assert len(state["boards"]) == BOARDS
     assert len(state["order"]) == BOARDS
+
+
+def test_the_task_cap_keeps_the_task_a_held_sub_board_hangs_under() -> None:
+    """The lead's oldest closed task is the parent of a sub-board the fold still
+    holds. Letting that task go would draw the sub-board as a top-level board, so a
+    closed task bound to no held board goes first."""
+    log = _lead_log(1, still_running=0)
+    for index in range(TASKS + 5):
+        item_id = f"plain_{index}"
+        log.work("create", item_id=item_id, title=f"plain {index}", round=1)
+        log.work("bind", item_id=item_id, worker_session_key=f"chat-p{index}-worker")
+        log.work("close", item_id=item_id, state="accepted")
+    value = _value(log.entries)
+    lead = next(board for board in value["items"] if board["goal"] == "the lead")
+    (sub,) = [board for board in value["items"] if board["goal"] == "sub 0"]
+    assert sub["parent"] is not None, "the held sub-board lost its parent task"
+    assert "branch 0" in {task["title"] for task in lead["tasks"]}
+    assert lead["tasks_omitted"] == 1 + TASKS + 5 - TASKS
+
+
+def test_a_sub_board_let_go_comes_back_when_its_lead_binds_it_again() -> None:
+    """Nobody awaited the sub-board when it was let go. The lead then opens a new
+    task for the same conductor, so its next round is awaited and must show."""
+    log = _lead_log(BOARDS + 8)
+    sub = "chat-s0-conductor"
+    log.work("create", item_id="lead_again", title="branch again", round=2)
+    log.work("bind", item_id="lead_again", worker_session_key=sub)
+    log.work("create", slot=sub, generation="g0", item_id="it_2", title="next step")
+    value = _value(log.entries)
+    (resumed,) = [board for board in value["items"] if board["goal"] == "sub 0"]
+    assert "next step" in {task["title"] for task in resumed["tasks"]}
+    assert resumed["parent"] is not None
+    assert resumed["parent"]["title"] == "branch again", "it hangs under its closed task"
+    assert value["omitted"] == BOARDS + 8 + 1 - BOARDS
+
+
+def test_a_board_that_comes_back_keeps_its_goal_and_counts_its_earlier_tasks() -> None:
+    """An awaited board let go comes back on a ``create`` that carries no goal. It
+    still reads its goal, and the task it held before it left is counted, not lost."""
+    log = _lead_log(BOARDS - 1, still_running=0, awaited=BOARDS - 1)
+    log.work("create", item_id="lead_new", title="branch new", round=1)
+    log.work("bind", item_id="lead_new", worker_session_key="chat-snew-conductor")
+    log.work("goal", slot="chat-snew-conductor", goal="sub new", round=1, generation="gn")
+    log.work("create", slot="chat-snew-conductor", generation="gn", item_id="it_1", title="step")
+    log.work("create", slot="chat-s0-conductor", generation="g0", item_id="it_2", title="again")
+    # A late word on the task it held before it left does not come back untitled.
+    log.work("report", slot="chat-s0-conductor", generation="g0", actor="worker", item_id="it_1")
+    value = _value(log.entries)
+    (resumed,) = [board for board in value["items"] if board["goal"] == "sub 0"]
+    assert [task["title"] for task in resumed["tasks"]] == ["again"]
+    assert resumed["tasks_omitted"] == 1
+    assert value["omitted"] == 1
+
+
+def test_a_board_that_comes_back_drops_a_late_word_on_a_task_its_own_cap_let_go() -> None:
+    """The board ran past its task cap before it was let go, so its oldest tasks had
+    already left it. A late word on one of those, after it comes back, is dropped:
+    it is counted in ``tasks_omitted`` already."""
+    log = _Log()
+    log.add("session/opened", {"slot": CONDUCTOR})
+    log.work("goal", goal="the lead", round=1)
+    for index in range(BOARDS - 1):
+        sub = f"chat-s{index}-conductor"
+        log.work("create", item_id=f"lead_{index}", title=f"branch {index}", round=1)
+        log.work("bind", item_id=f"lead_{index}", worker_session_key=sub)
+        log.work("goal", slot=sub, goal=f"sub {index}", round=1, generation=f"g{index}")
+        steps = TASKS + 5 if index == 0 else 1
+        for step in range(steps):
+            item = {"slot": sub, "generation": f"g{index}", "item_id": f"it_{step}"}
+            log.work("create", title=f"step {step}", **item)
+            log.work("close", state="accepted", **item)
+    log.work("create", item_id="lead_new", title="branch new", round=1)
+    log.work("bind", item_id="lead_new", worker_session_key="chat-snew-conductor")
+    log.work("goal", slot="chat-snew-conductor", goal="sub new", round=1, generation="gn")
+    log.work("create", slot="chat-snew-conductor", generation="gn", item_id="it_1", title="step")
+    log.work("create", slot="chat-s0-conductor", generation="g0", item_id="again", title="again")
+    log.work("report", slot="chat-s0-conductor", generation="g0", actor="worker", item_id="it_0")
+    value = _value(log.entries)
+    (resumed,) = [board for board in value["items"] if board["goal"] == "sub 0"]
+    assert [task["title"] for task in resumed["tasks"]] == ["again"]
+    assert resumed["tasks_omitted"] == TASKS + 5
+    assert value["omitted"] == 1
