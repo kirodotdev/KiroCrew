@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio as _asyncio
 import logging as _logging
+import os as _os
 import time as _time
 from typing import TYPE_CHECKING, Any
 
@@ -77,7 +78,6 @@ if TYPE_CHECKING:
         asyncio,
         cap_buckets,
         clear_leaked_process,
-        compact_cost_log,
         consult_offloaded,
         has_dashboard_surface,
         list_leaked_processes,
@@ -193,6 +193,39 @@ def tombstone_recovery_action(agent_id: str, state: dict) -> str:
     if not _check_result_available(_agent_dir(agent_id) / "result.txt"):
         return "notification_pending"
     return "result_available" if result_is_whole(state) else "partial_result"
+
+
+def _cost_log_identity() -> tuple[int, int, int, int] | None:
+    """The cost log's inode, size and change times, or ``None`` when it cannot be read."""
+    from ..subagent_cost import _cost_log_path
+
+    try:
+        st = _os.stat(_cost_log_path())
+    except OSError:
+        return None
+    return (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def compact_cost_log_when_changed(seen: list[tuple[int, int, int, int] | None]) -> None:
+    """Trim the cost log unless it is the file the last trim left behind.
+
+    The trim parses every record, so a log that nothing has appended to since
+    the last trim costs a full read for no change. *seen* holds the identity the
+    last trim ended on (one slot, owned by the caller); an unreadable or absent
+    log is never remembered, so it is tried again on the next call. A trim that
+    something outside the log stopped (it returned false: the log could not be
+    read just now, or the replacement could not be written) or that raised
+    leaves *seen* as it was, so the next call tries it again. A trim the log's
+    own contents rule out is remembered like a finished one: the same bytes
+    would be refused again, so it waits for the log to change.
+    """
+    from .. import subagent as _facade
+
+    before = _cost_log_identity()
+    if before is not None and before == seen[0]:
+        return
+    if _facade.compact_cost_log():
+        seen[0] = _cost_log_identity()
 
 
 class OrphanStallMonitor(ManagerComponent):
@@ -1254,6 +1287,11 @@ class OrphanStallMonitor(ManagerComponent):
         or ``reset()`` hanging in the finally block).
         """
 
+        # Imported here: this method runs on the ``subagent`` facade's globals.
+        from kiro_crew.subagent_manager.monitoring import compact_cost_log_when_changed
+
+        compacted_identity: list[Any] = [None]
+
         async def compact_cost_log_off_loop(label: str = "") -> None:
             # Off the loop: the trim reads, fsyncs and replaces a file, and on a
             # slow, saturated disk that held the loop past the stall watchdog.
@@ -1262,7 +1300,7 @@ class OrphanStallMonitor(ManagerComponent):
                 return
             try:
                 await asyncio.get_running_loop().run_in_executor(
-                    maintenance_executor(), compact_cost_log
+                    maintenance_executor(), compact_cost_log_when_changed, compacted_identity
                 )
             except Exception:
                 logger.debug("Reaper: %scost-log compaction failed", label, exc_info=True)
@@ -1755,6 +1793,19 @@ class OrphanStallMonitor(ManagerComponent):
             return VERDICT_UNKNOWN, "superseded mid-consult"
         return verdict
 
+    def _waits_on_moving_children(self, agent_id: str, info: SubagentInfo) -> bool:
+        """True while *info* blocks in its own ``spawn_sub_agents`` (the trusted
+        tool name ``taskq_child_registered`` reads) and a child it started runs
+        unflagged."""
+        tool = info._inflight_tool
+        if tool is None or not str(tool.tool_name or "").endswith("spawn_sub_agents"):
+            return False
+        key = info.conversation_key or f"subagent:{agent_id}"
+        return any(
+            c.parent_session_key == key and not c.done and not c.stalled
+            for c in list(self._manager._agents.values())
+        )
+
     async def _maybe_flag_stall_impl(self, agent_id: str, info: SubagentInfo, now: float) -> None:
         """Idle-stall detection for a running subagent (surface-only).
 
@@ -1788,6 +1839,11 @@ class OrphanStallMonitor(ManagerComponent):
         # wait, so without this a slow approval would be mislabelled idle.
         # Its prompt-start hooks are running: Crew's wait, not the runtime's.
         if info._awaiting_approval or info._prompt_hooks_running:
+            return
+        # Blocked in its own wave: its children stream on their own sessions, so
+        # its silence is their work. Once none moves, idle time decides afresh.
+        if self._waits_on_moving_children(agent_id, info):
+            info._stall_suspect_at = 0.0
             return
         idle = now - info.last_activity
         if not info.stalled and idle > self._manager._stall_idle_secs:

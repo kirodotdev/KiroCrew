@@ -8,6 +8,7 @@ import { ACP_BACKEND_KAS, KAS_API_KEY_SETTING, type AcpBackendConfig } from '../
 import { accountProviderLabel } from '../../components/kasProviderLabel'
 import { KIRO_ACCOUNT_EMAIL_HIDDEN_KEY } from '../../components/KiroAccountModal'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
+import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 import { clearCachedModels } from '../../providers/adapters/acp'
 import ErrorNotice from '../../components/ErrorNotice'
 import { Btn } from '../../components/ui'
@@ -199,9 +200,14 @@ function AccountNameError({ sources, besideChooser }: { sources: KasLoginSources
  * this app, kiro-cli's, or both, one error each, naming the store. Not "signed
  * out": whether that store holds a sign-in is unknown. Shown apart from the
  * account notice, which has nothing to say about an unknown store, and leaves the
- * card's sign-in status and controls as they are.
+ * card's sign-in status and controls as they are. A Shared Crew teammate's hint
+ * asks the owner, whose sign-in it is to make.
  */
 export function SignInStoreUnreadableErrors({ sources }: { sources: KasLoginSources | undefined }) {
+  const { notOwner } = useViewerIsNotOwner()
+  const crewHint = notOwner
+    ? i18nT('components.kasLogin.crew_ask_owner')
+    : i18nT('pages.developer.kiroSignInCard.could_not_check_kiro_crew_hint')
   return (
     <>
       {/* No hand-off: the embedded Company SSO form can hold an unsaved portal URL and region. */}
@@ -209,7 +215,7 @@ export function SignInStoreUnreadableErrors({ sources }: { sources: KasLoginSour
       <ErrorNotice
         className="mb-3"
         title={i18nT('pages.developer.kiroSignInCard.could_not_check_kiro_crew')}
-        message={sources?.kiro_crew.stored === null ? i18nT('pages.developer.kiroSignInCard.could_not_check_kiro_crew_hint') : null}
+        message={sources?.kiro_crew.stored === null ? crewHint : null}
         testId="kiro-sign-in-kiro-crew-unreadable"
       />
       {/* No hand-off: the embedded Company SSO form can hold an unsaved portal URL and region. */}
@@ -225,10 +231,13 @@ export function SignInStoreUnreadableErrors({ sources }: { sources: KasLoginSour
 /**
  * Says which account Kiro Agent runs as when kiro-cli is signed in too:
  * - nothing stored here: sessions use the kiro-cli sign-in, named, and whether
- *   signing in here also moves new chats to the built-in engine;
+ *   signing in here also moves new chats to the built-in engine (a Shared Crew
+ *   teammate, who cannot sign the Crew in, reads only the account);
  * - both stored for different accounts (or not provably the same): names both and
  *   offers to remove the one stored here, so sessions go back to kiro-cli's.
- * Removing asks once, in place, and is undone by signing in here again.
+ * Removing asks once, in place, and is undone by signing in here again. On the
+ * Kiro CLI harness with kiro-cli signed out, a teammate's line stops at why the
+ * agents can't start.
  */
 export function KiroSignInSourcesNotice({
   sources,
@@ -245,6 +254,8 @@ export function KiroSignInSourcesNotice({
   const [confirming, setConfirming] = useState(false)
   const remove = useKiroSignOut(identity)
   const [emailHidden] = usePersistedBool(KIRO_ACCOUNT_EMAIL_HIDDEN_KEY, true)
+  // Signing the Crew in is its owner's: a teammate's lines leave out the sign-in.
+  const { notOwner } = useViewerIsNotOwner()
   // The entry the chat's sign-in card reads (`KiroSignInPrompt`), so the two agree.
   const moves = useQuery<KasBundleStatus>({
     queryKey: ['kas-bundle'],
@@ -272,13 +283,17 @@ export function KiroSignInSourcesNotice({
             </p>
           )}
           <p className={`${hideTitle ? '' : 'mt-0.5 '}text-[13px] leading-relaxed text-muted`}>
-            {cli
-              ? i18nT(moves
-                ? 'pages.developer.kiroSignInCard.using_kiro_cli_body_moves'
-                : 'pages.developer.kiroSignInCard.using_kiro_cli_body', { account: cli })
-              : i18nT(moves
-                ? 'pages.developer.kiroSignInCard.using_kiro_cli_body_unnamed_moves'
-                : 'pages.developer.kiroSignInCard.using_kiro_cli_body_unnamed')}
+            {notOwner
+              ? cli
+                ? i18nT('pages.developer.kiroSignInCard.using_kiro_cli_body_teammate', { account: cli })
+                : i18nT('pages.developer.kiroSignInCard.using_kiro_cli_body_unnamed_teammate')
+              : cli
+                ? i18nT(moves
+                  ? 'pages.developer.kiroSignInCard.using_kiro_cli_body_moves'
+                  : 'pages.developer.kiroSignInCard.using_kiro_cli_body', { account: cli })
+                : i18nT(moves
+                  ? 'pages.developer.kiroSignInCard.using_kiro_cli_body_unnamed_moves'
+                  : 'pages.developer.kiroSignInCard.using_kiro_cli_body_unnamed')}
           </p>
           <AccountNameError sources={sources} besideChooser />
         </div>
@@ -310,7 +325,9 @@ export function KiroSignInSourcesNotice({
           )}
           <p className={`${hideTitle ? '' : 'mt-0.5 '}text-[13px] leading-relaxed text-muted`}>
             {signedOut
-              ? i18nT('pages.developer.kiroSignInCard.kiro_cli_harness_signed_out_body', { command: 'kiro-cli login' })
+              ? notOwner
+                ? i18nT('pages.developer.kiroSignInCard.kiro_cli_harness_signed_out_body_teammate')
+                : i18nT('pages.developer.kiroSignInCard.kiro_cli_harness_signed_out_body', { command: 'kiro-cli login' })
               : cli
                 ? i18nT('pages.developer.kiroSignInCard.kiro_cli_harness_body', { account: cli })
                 : i18nT('pages.developer.kiroSignInCard.kiro_cli_harness_body_unnamed')}

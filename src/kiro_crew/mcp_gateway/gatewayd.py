@@ -64,7 +64,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 import kiro_crew  # noqa: F401 - tests read the package root through gatewayd.kiro_crew
 from kiro_crew.code_fingerprint import code_fingerprint  # noqa: F401 - not a seam
@@ -101,6 +101,7 @@ from kiro_crew.mcp_gateway.admission import (
     Admission,
     OnQueued,
     Permit,
+    QueueTag,
     SpawnGate,
 )
 from kiro_crew.mcp_gateway.apps import sweep_spool as apps_sweep_spool
@@ -154,6 +155,7 @@ from kiro_crew.mcp_gateway.daemon.audit import (  # noqa: F401
     _audit_recycle_server,
     _audit_replacement_validated,
     _audit_reserved_stub_prefix_denied,
+    _audit_spawn_capacity_refused,
     _audit_stand_down,
 )
 from kiro_crew.mcp_gateway.daemon.cli import (  # noqa: F401
@@ -194,6 +196,7 @@ from kiro_crew.mcp_gateway.daemon.control import (  # noqa: F401
     _apply_recycle_server,
     _apply_set_spawn_capacity,
     _apply_stand_down,
+    _control_sender_refusal,
     _owner_sender_refusal,
     _pong_payload,
     _serve_control_frame,
@@ -266,6 +269,7 @@ from kiro_crew.mcp_gateway.daemon.identity import (  # noqa: F401
 from kiro_crew.mcp_gateway.daemon.launch import (  # noqa: F401
     _LAUNCH_APPROVAL_SNAPSHOT,
     _OWNER_PORT_DECLINES_WARNED,
+    CHAT_IDENTITY_ENV,
     OwnerPortUnproven,
     TargetResolver,
     _approval_env_identity,
@@ -820,7 +824,7 @@ async def run_gatewayd(
             max_procs=0,
             max_rss_mb=0,
             max_fds=0,
-            available_mb=None,
+            memory_mb=None,
             max_backends=max_backends,
         )
     admission = Admission(
@@ -1243,6 +1247,7 @@ async def _acquire_backend(
     on_queued: Optional[OnQueued] = None,
     prewarm: bool = False,
     priority: StartPriority = StartPriority.BACKGROUND,
+    queue_session: Optional[Callable[[], str]] = None,
 ) -> tuple[Backend, bool]:
     """Return ``(backend, was_spawned)`` for ``pool_key`` — spawning one via
     the resolver if absent.
@@ -1272,6 +1277,11 @@ async def _acquire_backend(
     called every keepalive tick while waiting), a host-budget charge, and -- for
     a pooled backend -- a resident pool slot. Each is released in reverse on any
     failure before the fork.
+
+    ``queue_session`` answers the asking connection's
+    :func:`~kiro_crew.mcp_gateway.hashing.queue_session_digest`, which names this
+    spawn in the gate snapshot's ``waiting`` list while it queues (see
+    :class:`QueueTag`); ``None`` names no session.
 
     The GATE comes before the budget because the gate waits: a queued waiter
     holding a charge would bill the host for a process that does not exist, and
@@ -1339,6 +1349,11 @@ async def _acquire_backend(
                 deadline=wait_deadline,
                 on_queued=on_queued,
                 priority=priority,
+                tag=(
+                    QueueTag(server=pool_key.server_name, session=queue_session)
+                    if queue_session is not None
+                    else QueueTag(server=pool_key.server_name)
+                ),
             )
             try:
                 charge = admission.budget.reserve(label=label, kind=charge_kind)

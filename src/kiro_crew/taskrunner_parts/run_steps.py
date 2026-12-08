@@ -379,7 +379,11 @@ async def _execute_single_task(
                 await handle.cancel_async(task.error or "run paused")
             else:
                 await handle.fail_async(task.error or "step failed")
-    if service is not None and run.workflow_run_id:
+    # A step back at PENDING did not finish: it paused the run (an [OPTIONS:] ask,
+    # a denied approval) and Resume runs it again under the same agent id, so it
+    # gets no ``agent_finished``, like a step a pause or a restart cut.
+    cut = not success and task.status == TaskStatus.PENDING
+    if service is not None and run.workflow_run_id and not cut:
         try:
             await service.step(
                 run.workflow_run_id,

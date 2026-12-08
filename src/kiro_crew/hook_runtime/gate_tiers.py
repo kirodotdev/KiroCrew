@@ -1148,6 +1148,7 @@ def _operator_confirms(facts: GateFacts, grant_targets: tuple[str, ...]) -> bool
     may hold the list, the call asks.
     """
     from kiro_crew.platform.governance import confirm_tools_unknown_now
+    from kiro_crew.shell_grant_match import confirm_targets
 
     if getattr(facts.config, "confirm_tools_unknown", False):
         return True
@@ -1157,6 +1158,7 @@ def _operator_confirms(facts: GateFacts, grant_targets: tuple[str, ...]) -> bool
         # The stated ``mcp__`` name is what the title was before claude wrote it
         # ``<server>: <tool>``, so a pattern written on that name still asks.
         targets = [*grant_targets, call.title, facts.normalized, call.stated_mcp_name]
+        targets += confirm_targets(call.command, call.is_shell)
         if not call.mcp_server and call.mcp_tool:
             # A built-in answers to its aliases too (``run_command`` -> ``execute_bash``).
             targets += builtin_names(call.mcp_tool)
@@ -1173,12 +1175,8 @@ def _operator_confirms(facts: GateFacts, grant_targets: tuple[str, ...]) -> bool
 def _tier_operator_grants(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
     """The operator's ``auto_approve_tools`` patterns and per-tool identity grants.
 
-    Matched against both the original title (preserves "Running: "/"Reading "
-    prefixes) and the normalized name (stripped), so "Running: *" and bare
-    tool-name patterns both work. This matches the TITLE, which the agent authors
-    -- safe here ONLY because a shell call whose command could not be recovered was
-    already hard-denied by the first tier, so no unverified command can reach it.
-    Do not weaken that refusal without also gating this tier.
+    A shell call meets the patterns through ``kiro_crew.shell_grant_match`` only;
+    any other call is matched against its title and normalized name.
 
     For an MCP-served call whose canonical identity is VERIFIED -- both
     ``_meta.kiro`` fields present AND the ``identity_trusted`` provenance flag set
@@ -1194,8 +1192,7 @@ def _tier_operator_grants(facts: GateFacts, tier: GateTier) -> ToolHookResult | 
     a grant target: a server or tool name may itself contain ``__``, so two
     different verified identities can share one wire spelling, and a grant written
     against it would approve the other tool. The deny list may accept that form
-    (over-denying is safe); a grant may not. An identity that is present but
-    unproven falls back to the title, exactly as before.
+    (over-denying is safe); a grant may not. An unproven identity falls back as above.
 
     ``auto_approve_tool_identities`` (the grants the approval card's "Always
     allow this tool" and the MCP tool list write) uses literal equality against
@@ -1226,6 +1223,10 @@ def _tier_operator_grants(facts: GateFacts, tier: GateTier) -> ToolHookResult | 
         identity_grant = False
     if _operator_confirms(facts, grant_targets):
         return None
+    if call.is_shell and not identity_ref:
+        from kiro_crew.shell_grant_match import operator_shell_grant
+
+        return operator_shell_grant(call.command, facts.config.auto_approve_tools)
     # Launch checks; imported here so the tool list stays light.
     from kiro_crew.tool_grant_launch_audit import identity_grant_approves, observe_granted_call
 
@@ -1435,20 +1436,13 @@ def _write_target_uncovered(target: str, patterns: Sequence[str], cwd: str) -> s
     target uncovered. On Windows a local-drive alias (``\\?\C:\...``) is judged as its plain
     spelling only when Win32 reads that spelling as written, so both open one file; UNC never."""
     from kiro_crew.platform import allowed_paths
-    from kiro_crew.platform_compat_links import names_a_verbatim_only_file
-    from kiro_crew.security import paths_resolver
-    from kiro_crew.security.paths_resolver import PathResolutionStalled, _resolved_forms_bounded
+    from kiro_crew.security.paths_resolver import (
+        PathResolutionStalled,
+        _fold_same_file_alias,
+        _resolved_forms_bounded,
+    )
 
-    raw = os.path.expanduser(target)
-    expanded = paths_resolver._fold_windows_alias(raw)
-    plain = os.path.normcase(expanded)
-    if expanded != raw and (  # kept raw where Win32 opens another file than the plain spelling
-        os.path.normcase(os.path.abspath(expanded)) != plain
-        or (raw.startswith(("\\\\?\\", "\\??")) and "/" in raw)  # verbatim "/", or rooted \??/
-        or plain.endswith(":\\")  # the volume, not the folder
-        or names_a_verbatim_only_file("\\\\?\\" + expanded)
-    ):
-        expanded = raw
+    expanded = _fold_same_file_alias(os.path.expanduser(target))
     if not os.path.isabs(expanded):
         if not os.path.isabs(cwd):
             return "it is a relative path and the session directory is unknown"

@@ -596,8 +596,9 @@ class TestBundleOnly:
         monkeypatch.setattr(catalog, "_recorded_identity", "")
         identity = catalog.vault_identity()
         assert identity.startswith("pod-host-sign-in:")
+        options = [{"value": "auto"}, {"value": "model-x"}]
         assert catalog.record_catalog(
-            {"configOptions": [{"id": "model", "type": "select", "options": [{"value": "auto"}]}]},
+            {"configOptions": [{"id": "model", "type": "select", "options": options}]},
             "kas",
             identity=identity,
         )
@@ -608,7 +609,7 @@ class TestBundleOnly:
         ):
             response = await models.api_models_kas_bundle(SimpleNamespace(app={}))
         assert response.status == 200
-        assert [row["model_name"] for row in json.loads(response.body)] == ["auto"]
+        assert [row["model_name"] for row in json.loads(response.body)] == ["auto", "model-x"]
         probe.assert_not_called()
         monkeypatch.setenv(phs.SOCKET_ENV, str(data_home / "dashboard-5477.sock"))
         assert catalog.vault_identity() != identity

@@ -1,5 +1,7 @@
 # A2UI sample MCP server
 
+<!-- docs-lint: defines feedback_form_messages, status_card_messages -->
+
 A small MCP server that shows [A2UI](https://a2ui.org) 1.0 surfaces in a Kiro Crew
 chat, through the MCP Apps path Kiro Crew already has. It needs no core change and no
 install step. Use it to see how an A2UI payload, a button action and an app-only

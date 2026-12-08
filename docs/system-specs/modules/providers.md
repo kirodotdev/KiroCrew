@@ -1665,6 +1665,15 @@ name their `[CURRENT ASSIGNMENT]` section, the part `save_notes` rewrites. A
 span that does not occur exactly once in the envelope and in its native form is
 ignored, and the bind digests the whole envelope as before.
 
+A member's essentials scope names the model the session serves and the model's
+context window. Both are unknown before the backend answers the first turn (on
+`auto`, `""` and `None`), so each goes through `EssentialDelivery.settled`: the
+first known value after an unknown one keeps the value the scope already named,
+as does an unknown reading later, and only a change between two known values (a
+model or window switch) changes the scope and re-sends the essentials. The
+essentials text takes no window input, and a change in it re-sends through the
+text digest whatever the scope says. Invalidation forgets what was settled.
+
 A cancel voids every receipt, before the cancel is sent and again when the turn
 ends without a real `end_turn`, except on a harness whose
 `SessionCapabilities.keeps_history_on_cancel` is set (KAS): there a turn the

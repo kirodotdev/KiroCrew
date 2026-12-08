@@ -377,7 +377,7 @@ auto-install (see the driver section).
 |---|---|---|
 | macOS, Linux desktop, Windows with Chrome | the user's Chrome | enable `chrome://inspect/#remote-debugging` once, then Allow |
 | Windows without Chrome | Edge | same |
-| Server, no display, remote gateway | Kiro's Chromium, `--headless=new --remote-debugging-pipe --user-data-dir=<data-home>/browser-profile` (`--remote-debugging-port=0` on Windows only) | none |
+| Server, no display, remote gateway | Kiro's Chromium, `--headless=new --user-agent=<windowed string> --remote-debugging-pipe --user-data-dir=<data-home>/browser-profile` (`--remote-debugging-port=0` on Windows only) | none |
 | Chrome's `RemoteDebuggingAllowed` policy is off | Kiro's Chromium | none |
 | Windows without Chrome, Edge's own `RemoteDebuggingAllowed` policy (`SOFTWARE\Policies\Microsoft\Edge`) is off | Kiro's Chromium, with a window | none |
 
@@ -409,6 +409,24 @@ On macOS and Linux Kiro's Chromium speaks CDP over `--remote-debugging-pipe`
 (fds 3 and 4, moved into place by `/bin/sh` before `exec`), so it opens no port
 at all; Python cannot hand a Windows child fds 3 and 4, so there it keeps an
 ephemeral port, reachable by any local process (security table).
+A headless launch also passes `--user-agent=<the windowed string>`
+(`browser_harness/user_agent.py`): headless Chromium's user agent reads
+`HeadlessChrome/<major>.0.0.0`, and some sites answer 403 to any request carrying
+that token, their own sign-in script included, so the page never leaves its
+loading screen. The string is Chromium's reduced user agent, built as Chromium
+builds it: the frozen platform token of the build's OS (`X11; Linux x86_64` on
+every Linux CPU, `Macintosh; Intel Mac OS X 10_15_7`, `Windows NT 10.0; Win64;
+x64`) and `Chrome/<major>.0.0.0`, the major read from the build being launched
+(`ChromiumState.version`), never written out. A platform with no token or a
+version whose major is not a number adds no switch. The switch covers every
+browser context, tab, popup and worker from the first request, which a per-tab
+CDP override could not. The switch does not set the client hint brands. On the
+full build they need nothing: `Sec-CH-UA` names `Chromium` and a GREASE brand,
+never a headless one, and with the switch set Chromium leaves the high-entropy
+`fullVersionList` hint empty. The headless shell still lists a `HeadlessChrome`
+brand in `Sec-CH-UA` and `navigator.userAgentData` (measured on 154.0.8037.0;
+#48941). A windowed Kiro's Chromium and the user's own Chrome or Edge get no
+switch.
 `--no-sandbox` is added only when the gateway runs as root. Kiro's Chromium is
 always launched with `--use-mock-keychain --password-store=basic`: its network
 service otherwise fetches the cookie-encryption key from the OS keystore, and on a
@@ -1012,7 +1030,10 @@ tested on a fake clock.
 `headless`, `step`, `steps`, `rung`, `fps`, `turn_over`, `tab`, `loop`,
 `handback_options`, `ask`, `aim` once something aimed, and
 `started_at_ms`/`ended_at_ms`, the turn's wall-clock start and end in epoch ms, 0
-while not yet). A newly
+while not yet). `title` is the page's own title; a page without one, which Chrome
+titles with its address and so with a GET form's fields, is titled with its
+address as `clean_url` keeps it, `http://` left out (`recording.shown_title`),
+whatever the credential redaction setting and `mask_passwords` say. A newly
 connected owner socket is sent each open chat's last published event
 (`LiveHub.snapshot_events`, from `dashboard/ws.py`), so a reloaded tab shows the
 card, a waiting quick ask included, without waiting for a change. The card takes
@@ -1355,7 +1376,12 @@ picture big; on a phone, or a page with no side panel, it is a full-screen sheet
 (`BrowserLiveSheet.tsx`). The sheet loads in its own chunk the first time the
 stage opens as one, as the Preview tab's stage does; while it loads nothing shows
 under the folded card, and a chunk that will not load shows the stage's failure
-notice there with Try Again. Local preview on the Preview tab's mode row, the Bring
+notice there with Try Again. A Bot's page also hands its Preview tab the Bot's own
+sessions (`followKeys`), whose browsing its thread draws no card for: the tab
+shows a stage opened for any of them, names that session in the stage's header
+(`followTitles`), and its Agent browser switch opens on the one browsing now, else
+the turn that started last. The Bot's own card keeps its full-screen sheet there
+(see [crew-mode](crew-mode.md)). Local preview on the Preview tab's mode row, the Bring
 back button on that row, the panel closing or leaving the tab all bring the
 picture back to the chat; the local preview stays mounted (hidden) throughout, so
 its page and annotation survive. The stage has a Full screen toggle
@@ -2037,7 +2063,11 @@ operator-written list of exact loopback origins (`localhost`, `127.0.0.1` or
 `[::1]` plus a required port, e.g. `localhost:5173`). The config coercer drops
 every other shape; the tool admits a `navigate` whose own `host:port` equals an
 entry byte for byte, after the same refusals and with userinfo refused outright;
-the gateway's own API port is refused even when listed. The list is read fresh
+the gateway's own API port is refused even when listed, and an unreadable gateway
+port refuses every local target. Those two refusals return their own text
+(`url_gate.local_refusal_reason`), which says why and does not suggest listing
+the origin, since listing it cannot help; every other refusal returns the
+generic text that points at the setting. The list is read fresh
 per call and fails closed to empty. The agent cannot extend it: `config.json` is
 read-only inside the sandbox and `PUT /api/dashboard/config` does not accept the
 key. Link and history landings are checked again before a page read, input or

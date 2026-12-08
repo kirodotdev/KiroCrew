@@ -16,6 +16,12 @@ from __future__ import annotations
 import logging
 import re
 
+from kiro_crew.sentence_marks import (
+    LATIN_SENTENCE_ENDS,
+    SPACED_SENTENCE_ENDS,
+    SPACELESS_SENTENCE_ENDS,
+)
+
 logger = logging.getLogger(__name__)
 
 # Whisper models fed silence or low-energy audio produce two artefacts, both worse
@@ -66,10 +72,45 @@ _REPEAT_THRESHOLD = 6
 
 def _is_boilerplate_line(line: str) -> bool:
     """Return True if *line* is exactly (case/punctuation aside) known boilerplate."""
-    stripped = line.strip().rstrip(".!?,;:").strip().lower()
+    stripped = (
+        line.strip()
+        .rstrip(f"{LATIN_SENTENCE_ENDS}{SPACED_SENTENCE_ENDS}{SPACELESS_SENTENCE_ENDS},;:")
+        .strip()
+        .lower()
+    )
     if not stripped:
         return False
     return stripped in _WHISPER_BOILERPLATE
+
+
+#: Where a transcript's sentences meet: whitespace after a Latin or spaced mark, as on
+#: an English transcript, and right after a run of spaceless marks, with or without
+#: whitespace, so a Chinese or Japanese transcript splits too.
+_SENTENCE_GAP_RE = re.compile(
+    rf"(?<=[{re.escape(LATIN_SENTENCE_ENDS)}{SPACED_SENTENCE_ENDS}])\s+"
+    rf"|(?<=[{SPACELESS_SENTENCE_ENDS}])(?![{SPACELESS_SENTENCE_ENDS}])(?:\s+|(?=\S))"
+)
+
+
+def _sentences(text: str) -> list[tuple[str, str]]:
+    """*text*'s ``(sentence, gap)`` pairs; the gap rejoins it to the next sentence.
+
+    After a Latin or spaced mark the gap is one space, as an English transcript is
+    rejoined. After a spaceless mark it is the transcript's own whitespace, so a
+    Chinese or Japanese transcript gains no space it did not have.
+    """
+    pairs: list[tuple[str, str]] = []
+    start = 0
+    for match in _SENTENCE_GAP_RE.finditer(text):
+        spaceless = text[match.start() - 1] in SPACELESS_SENTENCE_ENDS
+        pairs.append((text[start : match.start()], match.group() if spaceless else " "))
+        start = match.end()
+    pairs.append((text[start:], ""))
+    return pairs
+
+
+def _joined(sentences: list[tuple[str, str]]) -> str:
+    return "".join(sentence + gap for sentence, gap in sentences)
 
 
 def _collapse_repeated_phrases(text: str) -> str:
@@ -79,22 +120,24 @@ def _collapse_repeated_phrases(text: str) -> str:
     Only CONSECUTIVE runs collapse: the same sentence recurring later in a
     meeting is ordinary speech, not an artefact.
     """
-    sentences = re.split(r"(?<=[.!?])\s+", text)
+    sentences = _sentences(text)
     if len(sentences) <= 1:
         return text
-    output: list[str] = []
+    output: list[tuple[str, str]] = []
     i = 0
     while i < len(sentences):
-        current_norm = sentences[i].strip().lower()
+        current_norm = sentences[i][0].strip().lower()
         j = i + 1
-        while j < len(sentences) and sentences[j].strip().lower() == current_norm:
+        while j < len(sentences) and sentences[j][0].strip().lower() == current_norm:
             j += 1
         if j - i >= _REPEAT_THRESHOLD:
-            output.append(sentences[i])
+            # The kept copy takes the gap after the whole run, so what follows
+            # the run is spaced as it was.
+            output.append((sentences[i][0], sentences[j - 1][1]))
         else:
             output.extend(sentences[i:j])
         i = j
-    return " ".join(output)
+    return _joined(output)
 
 
 def filter_hallucinations(text: str) -> str:
@@ -117,15 +160,18 @@ def filter_hallucinations(text: str) -> str:
     """
     if not text:
         return text
-    before = len(re.split(r"(?<=[.!?])\s+", text))
+    before = len(_sentences(text))
     text = _collapse_repeated_phrases(text)
-    sentences = re.split(r"(?<=[.!?])\s+", text)
+    sentences = _sentences(text)
     collapsed = before - len(sentences)
 
-    kept: list[str] = []
+    kept: list[tuple[str, str]] = []
     dropped: list[str] = []
-    for sentence in sentences:
-        (dropped if _is_boilerplate_line(sentence) else kept).append(sentence)
+    for sentence, gap in sentences:
+        if _is_boilerplate_line(sentence):
+            dropped.append(sentence)
+        else:
+            kept.append((sentence, gap))
 
     if collapsed or dropped:
         logger.info(
@@ -136,7 +182,7 @@ def filter_hallucinations(text: str) -> str:
             (": " + "; ".join(sorted(set(dropped)))) if dropped else "",
         )
 
-    result = " ".join(kept).strip()
+    result = _joined(kept).strip()
     if not result:
         logger.warning(
             "stt hallucination filter: discarded the entire transcript as "

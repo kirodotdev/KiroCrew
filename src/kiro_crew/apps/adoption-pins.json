@@ -312,9 +312,9 @@
             "GRAPHQL mutation disablePullRequestAutoMerge"
           ],
           "agentTools": [
-            "issue_radar_record_investigation@81390e307611",
-            "issue_radar_crew_read@2f3f1cfbcf3c",
-            "issue_radar_crew_record@aaec88986d42"
+            "issue_radar_record_investigation@81390e3076114b1fa64a49de85fc58a927cf1af0d1e6eacea5016f8dfbbf8c70",
+            "issue_radar_crew_read@2f3f1cfbcf3cdae9567725668c62268f6334c8212f51b66fe4b8e0bfcbf852dc",
+            "issue_radar_crew_record@aaec88986d429fe83e7762e5e1d054b26ddbc07c76db59954881a57a6245619f"
           ]
         },
         "agentTools": {
@@ -609,10 +609,10 @@
     {
       "name": "auto-improvement",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-improvement",
-      "commit": "97ba91f601ca9ef0118cbf675cea2fc33e15b4d2",
-      "version": "1.0.10",
-      "treeSha256": "b572419c1aa777d5ac90db984f9efbecfa507a3dee4a7041b2c9d6eba831b8b1",
-      "archiveSha256": "d376eefa6f501f8471842d42dced10cbe625164d6be5a833ea0bc44e30e8cd62",
+      "commit": "7078677df2b6958fbb81064087ad50ad88fa6f31",
+      "version": "1.0.12",
+      "treeSha256": "4030f516fcf2b2693942156dd123f6d20a28cc53c27a694c03b3a0f3ffca02ee",
+      "archiveSha256": "2ff998b1ba043f41edeb6266365efcf2df5b24f62a412e27495048a3b8f35674",
       "minAppSdkLevel": 36,
       "legacyNav": {
         "route": "/auto-improvement",
@@ -649,7 +649,7 @@
             "/api/chat/slots"
           ],
           "agentTools": [
-            "design_tweak_update_thread@5a64bf635d64"
+            "design_tweak_update_thread@5a64bf635d64aaf9be38dfdc57baa31afc36ccdc21f5adbd613291a7bfd28b3e"
           ]
         },
         "agentTools": {
@@ -795,11 +795,11 @@
     {
       "name": "dev-fleet",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-dev-fleet",
-      "commit": "9eb46b5fa9ce4409a9de87027b02620588cecef3",
-      "version": "1.0.1",
-      "treeSha256": "d23805a2bb02bd372e45f14cfeb0b8cc9cf6857ba82e8eea1a84d25699ff76ce",
-      "archiveSha256": "03a7a476e1d52a3fc58819d9489d77eb42147efb08c99187255c6e217ec5c7d6",
-      "minAppSdkLevel": 7,
+      "commit": "03dd8a8162b23c4696d781bed3161f2fc756022a",
+      "version": "1.0.3",
+      "treeSha256": "44851bebf6d84fc21334f86911dc4d9d1c2d0947e7cdfd6f1fdcd0da3f3ff6a6",
+      "archiveSha256": "e35b9af1d576fe1e58d74d2298f4f5929d42db172f914edc812afbdebf396586",
+      "minAppSdkLevel": 62,
       "legacyNav": {
         "route": "/dev-fleet",
         "icon": "Server"
@@ -1070,7 +1070,7 @@
             "configuredChannels"
           ],
           "agentTools": [
-            "ops_mission_control_api@f9ca1fe71886"
+            "ops_mission_control_api@f9ca1fe718864cb1c9edc263002b47823add681f2c819b806eff25b82380ab8c"
           ]
         },
         "agentNames": [

@@ -87,6 +87,7 @@ from kiro_crew.dashboard.crew_api_response_records import (
     STORE_KEY,
     SWEEP_EVERY_SECS,
     ResponseStore,
+    belongs_to,
     is_conversation_id,
     is_response_id,
 )
@@ -403,11 +404,11 @@ class ConversationStore:
         The conversation's record is what says a turn is one of its turns. A turn's
         own record that names a conversation which is gone, or which does not list
         it, reads as absent: the gateway stopped before it listed the turn, or could
-        neither list it nor remove it. A record that names no conversation, kept by
-        a build that knew none, is served as it is.
+        neither list it nor remove it. Every return requires the turn's own grant
+        to match *caller*, including a record with no conversation.
         """
         kept = responses.load(response_id)
-        if kept is None:
+        if kept is None or not belongs_to(kept, caller.grant):
             return None
         named = kept["response"].get("conversation")
         if named is None:
@@ -697,6 +698,16 @@ async def _updated(request: web.Request, metadata: dict[str, Any]) -> web.Respon
     return web.json_response(served(record, store.is_busy(conversation_id)))
 
 
+async def busy_is_callers(store: ConversationStore, conversation_id: str, caller: Caller) -> bool:
+    """Whether a conversation that is taken is *caller*'s, so it may be told it is busy.
+
+    Another caller's conversation reads as absent, with or without a turn running
+    in it: a route answers ``409`` only after this says yes. Raises ``OSError`` for
+    a record that cannot be read.
+    """
+    return await asyncio.to_thread(store.load, conversation_id, caller) is not None
+
+
 async def _delete(request: web.Request) -> web.Response:
     denied = await _host_owner_refusal(request, DELETE_OPERATION)
     if denied is not None:
@@ -710,6 +721,14 @@ async def _delete(request: web.Request) -> web.Response:
     # Taken as a turn takes it: a turn that runs is not deleted under, and no turn
     # starts in a conversation that is being deleted.
     if not store.claim(conversation_id):
+        try:
+            mine = await busy_is_callers(store, conversation_id, OWNER)
+        except OSError as exc:
+            logger.warning("Crew API conversation was not read: %s", type(exc).__name__)
+            return unavailable(request)
+        if not mine:
+            await audit(request, DELETE_OPERATION, f"conversation={conversation_id} found=no")
+            return missing(request)
         return contract_error(
             409,
             "response_in_progress",

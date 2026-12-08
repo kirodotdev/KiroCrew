@@ -294,8 +294,11 @@ def _project_mcp_servers(
             # same way — requiring the stamp would keep the one case that cannot
             # self-diagnose silent.
             warned_about_the_marker = True
+            # only this warning reads them, so they stay off the module's import path
+            from kiro_crew.kas_registry_loopback import REGISTRY_GOVERNED_ANSWER
             from kiro_crew.platform.governance import registry_mode_set_by_policy
 
+            by_policy = registry_mode_set_by_policy()
             logger.warning(
                 "agent %r: registry mode is on, and this backend's customAgents "
                 "wire schema has no slot for the %r marker Crew stamps on its own "
@@ -306,15 +309,16 @@ def _project_mcp_servers(
                 "this session starts with no Crew control plane: spawn_run, "
                 "cron_add, learn_add, artifacts, knowledge and monitoring are all "
                 "absent, with no error from the host. On an install whose profile "
-                "is not actually registry-governed, %s.",
+                "is not actually registry-governed, %s.%s",
                 agent_id,
                 MCP_REGISTRY_TYPE,
                 # A local write cannot turn off a mode the security policy sets.
                 (
                     "ask the administrator to change mcp_registry_mode in the security policy"
-                    if registry_mode_set_by_policy()
+                    if by_policy
                     else "run `kirocrew config set agent.mcp_registry_mode false`"
                 ),
+                "" if by_policy else f" {REGISTRY_GOVERNED_ANSWER}",
             )
         if name in stub_server_names:
             # LAST of the subtractions, deliberately. A stubbed name is declared by

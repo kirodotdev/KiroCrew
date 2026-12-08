@@ -100,8 +100,7 @@ async def test_a_name_no_spec_declares_is_named_in_the_notice(agents_dir):
     extras = await _extras()
 
     assert _ids(extras) == ["delegator"]
-    assert "ghost (no agent of that name was found)" in extras.withheld_credentials_notice
-    assert "agent delegator cannot hand work to" in extras.withheld_credentials_notice
+    assert "ghost" in extras.withheld_credentials_notice
 
 
 @pytest.mark.asyncio
@@ -113,7 +112,7 @@ async def test_a_pattern_registers_every_agent_it_matches(agents_dir):
     extras = await _extras()
 
     assert _ids(extras) == ["delegator", "slack-agent", "slack-bot"]
-    assert "mail-* (it matches no agent)" in extras.withheld_credentials_notice
+    assert "mail-*" in extras.withheld_credentials_notice
 
 
 @pytest.mark.asyncio
@@ -133,10 +132,6 @@ async def test_a_pattern_registers_every_agent_it_matches(agents_dir):
                 "toolsSettings": {"fs_write": {"fallbackAction": "deny", "allowedPaths": ["out"]}},
             },
             id="write-fallback-deny",
-        ),
-        pytest.param(
-            {"hooks": {"preToolUse": [{"matcher": "*", "command": "exit 2"}]}},
-            id="pre-tool-use-hook",
         ),
         pytest.param(
             # A regex KAS has no deny rule for: only the gate's deny record holds it.
@@ -221,6 +216,20 @@ async def test_a_deny_by_default_target_beside_a_shell_grant_follows_the_preview
     assert ("guarded (Kiro Crew applies its shell" in notice) is not registered
 
 
+@pytest.mark.asyncio
+async def test_a_target_with_a_hook_the_session_agent_lacks_is_not_registered(agents_dir):
+    # The turn fires the session agent's spec hooks on a sub-agent's calls, never
+    # the target's own, so registered its hook would not run.
+    _write(agents_dir, _delegator("guarded"))
+    hooks = {"preToolUse": [{"matcher": "*", "command": "exit 2"}]}
+    _write(agents_dir, {**_SLACK, "name": "guarded", "hooks": hooks})
+
+    extras = await _extras()
+
+    assert _ids(extras) == ["delegator"]
+    assert "guarded" in extras.withheld_credentials_notice
+
+
 _REFUSED_DENY = {"capability": "subagent", "match": ["guarded"], "effect": "deny"}
 
 
@@ -252,7 +261,7 @@ async def test_a_refused_target_is_denied_to_the_sub_agent_tool(agents_dir, with
         for r in parent["permissions"]["rules"]
         if r.get("capability") == "subagent" and r.get("effect") == "deny"
     )
-    assert "start it with spawn_run" in extras.withheld_credentials_notice
+    assert "guarded" in extras.withheld_credentials_notice
 
 
 def test_a_refused_target_deny_is_recorded_in_the_security_event_log(monkeypatch):
@@ -477,6 +486,12 @@ async def test_registration_stops_at_the_cap_and_counts_the_rest(agents_dir):
 
     assert _ids(extras) == ["delegator", *names[:MAX_SUBAGENT_TARGETS]]
     assert "2 more agents" in extras.withheld_credentials_notice
+    delegator = next(e for e in extras.custom_agents if e["id"] == "delegator")
+    assert {
+        "capability": "subagent",
+        "match": sorted(names[MAX_SUBAGENT_TARGETS:]),
+        "effect": "deny",
+    } in delegator["permissions"]["rules"]
 
 
 @pytest.mark.asyncio

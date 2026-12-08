@@ -99,7 +99,7 @@ Three rules keep this layout safe to change:
 
 - Consumers require only the facades, except the update owners `main.js`
   (`gateway-probe.js`, `install-splash.js`) and `ipc-registrar.js`
-  (`policy-channel.js`, `update-arm.js`, `gateway-arm.js`) require directly. Their export names, factory options,
+  (`policy-channel.js`, `update-arm.js`, `gateway-arm.js`, `found-notice.js`) require directly. Their export names, factory options,
   returned object shapes and module-scope constants are the contract. Many tests
   also read source text, so a pinned construct moves only together with its pin,
   and the pin reads the file that defines it: the facade for most, a runtime
@@ -443,7 +443,7 @@ left as the user set it.
   system dropped comes back on the next launch (`close-hide-notice.js`). Right-click the tray icon and choose
   **Quit Kiro Crew** (**Quit Kiro Crew and Stop Background Sessions** while the app runs
   a gateway it started), or press Cmd+Q / Ctrl+Q, to quit. To make the close button quit instead,
-  turn off **Keep running in the background after closing the window** in Settings → Display → View →
+  turn off **Keep running in the background after closing the window** in Settings → General →
   Desktop app. The row appears in the main window only, local or remote
   gateway alike, because it controls that window's close button (connection
   windows always just close).

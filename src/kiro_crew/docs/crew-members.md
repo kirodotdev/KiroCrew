@@ -86,6 +86,10 @@ Bot with the Heartbeat on keeps the mark while it is idle between wakes.
 The mark goes once the loop stops and the Heartbeat is off; the Heartbeat
 is the first switch under [Proactive](#proactive) on the Bot's
 **Schedules** tab.
+**Settings → Display → Appearance → Bot status mark** swaps the moving dot for a
+**Colored dot**: one still dot on the face's corner whose color says what the Bot
+is doing (working, needs you, last turn failed, on watch), with the state named
+when you point at it. The choice is saved on this browser only.
 
 ## The standing thread
 
@@ -300,6 +304,17 @@ from the Bot's next new session.
 shaped like a model id, and a registry spelling kiro-cli does not serve (it
 names the served one). It cannot check whether your account serves an id, since
 that needs a running session; the crew editor in the dashboard does check.
+
+Click the face on the Profile card to change the Bot's avatar there:
+pick in the avatar builder, and **Apply** saves it, with no editor to open.
+
+Each Bot has a **Soul** of its own, in the crew editor's Soul section: who the
+Bot is in your words, its personality and how it talks, up to 4,000 characters.
+It is read as a description, not as rules, so the Bot's permanent rules come
+first. With **This Soul sets how it talks** on, the Bot talks the way its Soul
+says instead of the reply style in Settings; your reply language still applies.
+Off, it uses the Settings reply style like every other chat. Only you can write
+a Bot's Soul; an empty Soul removes it.
 
 Renaming changes only the name a Bot shows: its agent name, short name,
 chat, schedules and memory stay where they are, and `--display-name=` goes

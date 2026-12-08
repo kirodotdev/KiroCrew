@@ -131,15 +131,15 @@ from kiro_crew.computer_use.types import (
 )
 from kiro_crew.loopback_http import loopback_urlopen
 from kiro_crew.mcp_caller import current_tenant_nonce
-from kiro_crew.mcp_core import (
+from kiro_crew.mcp_core_parts.gateway import (
     _http_error_body,
     _internal_secret,
     _replay_target,
     _resolve_api_target,
     _session_key_header_error,
     _session_token_header,
-    require_strict_session_key,
 )
+from kiro_crew.mcp_core_parts.identity import require_strict_session_key
 from kiro_crew.mcp_instructions import COMPUTER as _INSTRUCTIONS
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
 from kiro_crew.validation import MCP_COMPUTER_SCHEMAS, ValidationError, validate_tool_args

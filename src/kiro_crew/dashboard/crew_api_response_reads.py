@@ -43,7 +43,12 @@ from aiohttp import web
 
 from kiro_crew.dashboard.chat_handlers import write_sse_or_abort
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
-from kiro_crew.dashboard.crew_api_conversations import CONVERSATIONS_KEY, OWNER, ConversationStore
+from kiro_crew.dashboard.crew_api_conversations import (
+    CONVERSATIONS_KEY,
+    OWNER,
+    Caller,
+    ConversationStore,
+)
 from kiro_crew.dashboard.crew_api_errors import (
     CREW_API_VERSION,
     REQUEST_ID_HEADER,
@@ -57,9 +62,11 @@ from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_records import (
     STORE_KEY,
     ResponseStore,
+    belongs_to,
     is_response_id,
 )
 from kiro_crew.dashboard.crew_api_response_stream import encode, opening, rebuilt
+from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 from kiro_crew.dashboard.openai_compat import _redact
 from kiro_crew.sel import sel
 
@@ -149,6 +156,7 @@ async def _find(
     operation: str,
     build: Callable[[dict[str, Any]], _Built],
     named: str | None = None,
+    caller: Caller = OWNER,
 ) -> _Built | None:
     """What *build* makes of the turn the path names, or ``None`` when it names none.
 
@@ -164,7 +172,8 @@ async def _find(
     like any file that cannot be believed, and the id reads as absent. Only *build*'s
     own :class:`_Invalid` passes through.
 
-    *named* is the turn to read when the path names none (:func:`replay_turn`).
+    *named* is the turn to read when the path names none (:func:`replay_turn`), and
+    *caller* is whose turn it must be: a turn of another caller reads as absent.
     """
     store: ResponseStore = request.app[STORE_KEY]
     response_id = request.match_info["response_id"] if named is None else named
@@ -174,8 +183,9 @@ async def _find(
     conversations: ConversationStore = request.app[CONVERSATIONS_KEY]
 
     def served() -> _Built | None:
-        found = kept = conversations.kept_turn(store, response_id, OWNER)
-        if found is None and running is not None:
+        found = kept = conversations.kept_turn(store, response_id, caller)
+        # A running turn is its session's owner's, as its record will be.
+        if found is None and running is not None and belongs_to(running, caller.grant):
             found = {**running, "stream": None, "running": True}
         if found is None:
             return None
@@ -326,7 +336,8 @@ async def replay_turn(
     kept, and ``crew_api_idempotency`` answers that the first result is gone. A record
     that cannot be read now raises ``ResultUnreadable``: the record is still there, so
     the key is answered ``503`` as the read route answers it. A turn still running is
-    never replayed: the key's claim holds until the request that runs it ends.
+    never replayed: the key's claim holds until the request that runs it ends. An app
+    credential is answered its own grant's turn only, as its keys are its grant's.
     """
 
     def answer(found: dict[str, Any]) -> dict[str, Any] | list[bytes] | None:
@@ -337,7 +348,11 @@ async def replay_turn(
         return [encode(event) for event in rebuilt(found["response"], found["stream"])]
 
     try:
-        built = await _find(request, OWNER_ONLY_PUBLIC_ROUTES[READ_PATH], answer, response_id)
+        credential = request.get(CREDENTIAL_KEY)
+        caller = OWNER if credential is None else Caller(credential.grant_id)
+        built = await _find(
+            request, OWNER_ONLY_PUBLIC_ROUTES[READ_PATH], answer, response_id, caller
+        )
     except _Unreadable:
         raise ResultUnreadable from None
     if built is None:

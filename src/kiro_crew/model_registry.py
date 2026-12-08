@@ -36,7 +36,7 @@ import json
 import logging
 import math
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TypeGuard
 
@@ -676,6 +676,30 @@ def refresh_advertised_models(
                 _ADVERTISED_META.pop(provider, None)
             changed = True
     return changed
+
+
+#: Told, on the event loop, after a per-chat session's capture changed the cache, so a
+#: picker that already holds a list reads again (the dashboard registers its
+#: ``models_changed`` broadcast). A harness with no shared runtime has no cold probe,
+#: and a session whose start is refused sends no ``spawned`` frame either.
+_advertised_models_changed: Callable[[], None] | None = None
+
+
+def on_advertised_models_changed(listener: Callable[[], None] | None) -> None:
+    """Register the one consumer told when a session changed the cache; ``None`` unregisters."""
+    global _advertised_models_changed
+    _advertised_models_changed = listener
+
+
+def notify_advertised_models_changed() -> None:
+    """Tell the registered consumer the cache changed. Never raises."""
+    listener = _advertised_models_changed
+    if listener is None:
+        return
+    try:
+        listener()
+    except Exception:  # noqa: BLE001 - a consumer's failure does not undo the capture
+        logger.debug("advertised-models listener failed", exc_info=True)
 
 
 def persist_advertised_models() -> None:

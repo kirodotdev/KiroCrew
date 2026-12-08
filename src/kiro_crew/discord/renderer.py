@@ -166,7 +166,7 @@ logger = logging.getLogger("kiro_crew.discord.renderer")
 #: Sent in place of a length-rotation part that could not be delivered, so the
 #: parts on either side of the gap do not read as one continuous answer.
 LOST_PART_NOTICE = "Part of this reply may not have been delivered."
-#: The stop classes a steered turn with nothing left to seal ends quietly on.
+#: The stop classes a turn reads as done on; every other class closes as failed.
 _ENDED_WELL = frozenset({STOP_CLASS_SUCCEEDED, STOP_CLASS_CANCELLED})
 
 _UPLOAD_LIMITS = ExtractLimits(
@@ -1364,7 +1364,11 @@ class DiscordRenderer(Renderer):
         # raise or cancellation in the finalization below can skip it.
         retire_stop_turn(self._stop_nonce)
         self._stop_typing()
-        ok = stop_reason != "error"
+        # Only a succeeded or cancelled stop reads as done. Every other class is a
+        # failure: the ``error:`` family the ACP layer synthesises (a tool stall,
+        # a pipe death), a refusal, the limit and timeout stops, and the bare
+        # ``error`` this renderer's own teardown passes.
+        ok = classify_stop_reason(stop_reason).name in _ENDED_WELL
         if self._ladder is not None:
             self._ladder.finalize(error=not ok)
         # Reasoning that arrived without any answer text still belongs to the
@@ -1415,10 +1419,7 @@ class DiscordRenderer(Renderer):
             # such as a tool stall included) is not carried: the live bubble its
             # `🔧 {tool}…` frame opened gets the failure text below.
             carried = self._seal_count > 0 and components is None and not self.empty_turn_notice
-            failed = not ok or (
-                carried and classify_stop_reason(stop_reason).name not in _ENDED_WELL
-            )
-            if carried and not failed:
+            if carried and ok:
                 await self._maybe_send_redaction_notice()
                 return
             # The driver's verdict first: a turn that CLOSED with no text is
@@ -1427,9 +1428,7 @@ class DiscordRenderer(Renderer):
             # reads as a finished reply. The bare ellipsis remains only for a
             # close the driver did not judge (a cancel); a close after an
             # exception keeps the explicit error placeholder.
-            placeholder = self.empty_turn_notice or (
-                "⚠️ Error — please try again" if failed else "…"
-            )
+            placeholder = self.empty_turn_notice or ("…" if ok else "⚠️ Error — please try again")
             if steer_summary:
                 # The chip is the USER's typed words, and this path hands them to
                 # the client directly rather than through `_seal_current`, so the

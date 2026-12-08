@@ -742,6 +742,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _EMPTY_AUTO_CONTINUE_MSG,
         _POSTTOKEN_RECOVER_MSG,
         _PROMISE_ONLY_CONTINUE_MSG,
+        _QUIET_END_REFUSED_CONTINUE_MSG,
         _SYNTHETIC_RECOVERY_MSGS,
         _SYSTEM_INJECTION_KINDS,
         APP_AGENT_REFUSED_KIND,
@@ -763,6 +764,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         KIRO_CLI_SIGN_IN_KIND,
         MCP_APP_MESSAGE_KIND,
         MCP_SIGN_IN_UNSUPPORTED_NOTICE_KIND,
+        MENTION_TYPED_WORDS_META_KEY,
         MODEL_UNAVAILABLE_KIND,
         MODEL_UNENTITLED_KIND,
         REQUEUED_STEER_ROW_MID_META,
@@ -906,6 +908,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _FOLLOWUP_USER_GATED_RE,
         _LEAKED_INVOKE_BODY_RE,
         _LEAKED_INVOKE_OPEN_RE,
+        _MARKS,
         _NEGATED_PROMISE_RE,
         _NO_ACTION_CLOSER_RE,
         _PROMISE_HAS_FOLLOWING_CONTENT_RE,
@@ -1007,6 +1010,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.security.redaction_allow import (  # noqa: F401
         allowed_hosts_for,
+    )
+    from kiro_crew.sentence_marks import (  # noqa: F401
+        LATIN_SENTENCE_ENDS,
+        SPACED_SENTENCE_ENDS,
+        SPACELESS_SENTENCE_ENDS,
     )
     from kiro_crew.session_surface import (  # noqa: F401
         cron_tab_name,

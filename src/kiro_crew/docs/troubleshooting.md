@@ -691,6 +691,9 @@ there under any other name is left alone (a dated name such as
 `backup-20261105` is not a Kiro Crew name), as is any folder with no `.owner`
 file under `KIROCREW_SCRATCH_ROOT` (Windows only, below), which can hold folders
 of your own.
+`kirocrew doctor` counts the ownerless folders the sweep keeps this way, under
+**Unowned scratch folders**, with their total size and how long ago the oldest was
+last written. It deletes nothing: remove the ones you no longer need yourself.
 On Linux such a directory is also kept while a running process still uses it,
 as above; macOS and Windows have no such check, so a process that uses one
 without writing to it for a week finds it moved.

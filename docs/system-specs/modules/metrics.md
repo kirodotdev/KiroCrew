@@ -1395,6 +1395,7 @@ Each row (`_build_token_record`) carries:
 | `transcript` | str | the key of the transcript the dashboard tab writes to (`slot_history_key(slot)`). A tab linked to another session (a task review, a workflow, a cron run) writes under a key its slot name cannot reach, and the row is the one record that outlives the tab, so this is how the Telemetry card finds a closed tab's transcript. Written by the dashboard's two write sites (the complete path and the abnormal-end seam); every other writer leaves the key off, and rows written before the field have none |
 | `harness` | str | the effective harness of the session the turn ran on, in the `kirocrew.harness` vocabulary (`metrics.harness.harness_of(model_source)`, the same value that labels the turn samples): `kiro`, `kas`, `codex`, …, or `claude_code` on the Claude Code seam. It is what tells a Codex turn from a kiro-cli one, since both record `provider: acp`; Session Activity counts sessions by it (`usage_store._SHARD_COUNTED_HARNESSES`). Written by every writer that passes `model_source`; a writer that passes none, an unresolved harness (`unknown`), and rows written before the field leave the key off |
 | `acp_session_id` | str | the ACP session the turn ran in (`crew_log.emit_state.session_id_of(model_source)`): one per conversation, where a cron job, a heartbeat or a channel thread reuses one `slot` for every run. Session Activity keys a row-counted session by it first (`usage_sessions._shard_sessions`). Written by every writer that passes `model_source`; a provider with no session yet, a writer that passes none, and rows written before the field leave the key off |
+| `tool_calls` | int | how many tool calls the turn ran (`usage.read_tool_calls(model_source)`: the length of the provider's per-turn `last_prompt_stats.tool_calls`). Session Activity adds it up per row-counted session, so a KAS session keeps its tool calls once the engine deletes its record. Written by every writer that passes `model_source`; a provider with no per-turn stats, a writer that passes none, and rows written before the field leave the key off |
 
 The `surface` / `agent` / `context_used` / `context_window` / `context_sum` fields and
 `stop_reason` are all **additive** — every field defaults (`""` / `0`) so existing
@@ -1504,6 +1505,25 @@ model still holds what the session's earlier lines recorded. Incognito and tempo
 thread (no suspension point in the gate) and never fails the turn. Legacy JSONL lesson
 rows have no key: a kept one is not named, and a cut one still counts in `*_omitted`. Lesson
 text is never written. Purpose: scoring which lessons change behaviour.
+
+A build that served lessons no line will name stamps its store instead, in
+`<data home>/usage/injections/unreceipted/<store>` (one owner-only file per store holding a UTC
+instant, replaced atomically so processes never drop each other's stamp; `default` for the
+default store, a hashed name for a store whose name is not a plain file name; no lesson, no
+session): `ContextBuilder.build_message`
+opens a probe collection when none surrounds it (`injection_receipts.open_probe`; a
+channel, cron, heartbeat, hook or CLI build) and, before it returns, calls
+`note_served_without_receipt` with the resolved store, which stamps when the probe,
+or a collection opened with `collect(recorded=False)` (an incognito or temporary
+dashboard chat), recorded a `lessons`, `findings` or `turn_lessons` id; an incognito
+`memory_recall` that delivered ids stamps too, and so does an agent's own `memory_recall`
+answered with status 200 in any mode other than `auto` (`open` and every
+`memory_recall_tools.MODES` mode, stamped once at the route's mode dispatch by
+`memory_member._stamp_mode_recall`, since those modes write no outcome line). The prompt
+build and a `memory_recall` result are the only two ways a lesson reaches a model. A stamp is written only while
+`memory.dream` is `propose`, at most once per store every 600 s per process
+(`UNRECEIPTED_EVERY_SECS`; a build while Dreaming is off does not use up that window), and never fails the build; the built prompt is the same
+either way. Dreaming's `retire_unused` reads it (`unreceipted_at`).
 
 A memory stage running under `shadow` or `enforce` adds one more field, named by
 its kind in `injection_receipts.STAGE_KINDS` (today `rule_authority_order` and

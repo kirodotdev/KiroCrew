@@ -26,7 +26,9 @@ marked ``certain: False``:
 * ``ctx.workflow(...)`` — a nested workflow, whose own body is not read here.
 * ``ctx.phase(<not a literal string>)`` — work certainly happens, under a name only
   the run knows, so it cannot be paired with a ``phase_started`` event at all.
-* ``<helper>(...)`` where ``helper`` is defined in the script — the validator
+* ``<helper>(...)`` where ``helper`` is defined in the script — inside the
+  entrypoint, or at module level and either handed the context or reading the
+  injected global ``ctx`` (itself or through another such helper) — the validator
   deliberately does not scan helper bodies for the ``ctx`` surface, and neither does
   this, so the region is reported as unpredictable rather than as empty.
 
@@ -139,6 +141,11 @@ _BRANCHING_EXPRS: tuple[tuple[type, str], ...] = (
 # The entrypoint every workflow script must define (enforced by ``validate``).
 _ENTRYPOINT = "workflow"
 
+# The global the runner binds the context to (``context.build_safe_globals``), so a
+# module-level helper reaches it without being handed it. Not imported: this module
+# is a leaf (GATE F1); ``test_workflows_preview_module_helper`` pins the two equal.
+_INJECTED_CTX = "ctx"
+
 # Title of the phase that holds work appearing before the first ``ctx.phase()``. The
 # runner tags those events with an empty phase, so the consumer pairs them by the
 # same empty title.
@@ -226,6 +233,62 @@ def _local_function_names(entry: ast.AST) -> set[str]:
     return names
 
 
+def _module_functions(tree: ast.Module) -> dict[str, _FuncDef]:
+    """Module-level ``def`` / ``async def`` helpers other than the entrypoint, by name."""
+    return {
+        stmt.name: stmt
+        for stmt in tree.body
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name != _ENTRYPOINT
+    }
+
+
+def _ctx_reading_helpers(helpers: dict[str, _FuncDef]) -> set[str]:
+    """The module-level helpers that can reach the context without being handed it.
+
+    One whose body names the injected global ``ctx``, or calls another helper that
+    does. A helper that reaches neither can start work only through an argument,
+    which ``_hands_over`` reads at the call site.
+    """
+    reading: set[str] = set()
+    callees: dict[str, set[str]] = {}
+    for name, func in helpers.items():
+        names = {n.id for n in ast.walk(func) if isinstance(n, ast.Name)}
+        if _INJECTED_CTX in names:
+            reading.add(name)
+        callees[name] = names & helpers.keys()
+    grew = True
+    while grew:
+        grew = False
+        for name, called in callees.items():
+            if name not in reading and called & reading:
+                reading.add(name)
+                grew = True
+    return reading
+
+
+def _hands_over(call: ast.Call, name: str) -> bool:
+    """True when *name* itself is an argument of *call*, positional or keyword.
+
+    A direct element of a literal ``*[...]`` / ``**{...}`` counts too. A deeper
+    reference such as ``{"n": ctx.args}`` hands over a value read off the context,
+    not the context.
+    """
+    values: list[ast.AST] = []
+    for arg in call.args:
+        inner = _unwrap(arg)
+        if isinstance(inner, ast.Starred) and isinstance(inner.value, (ast.List, ast.Tuple)):
+            values.extend(inner.value.elts)
+        else:
+            values.append(inner)
+    for kw in call.keywords:
+        if kw.arg is None and isinstance(kw.value, ast.Dict):
+            values.extend(kw.value.values)
+        else:
+            values.append(kw.value)
+    unwrapped = [_unwrap(v) for v in values]
+    return any(isinstance(v, ast.Name) and v.id == name for v in unwrapped)
+
+
 def _find_entrypoint(tree: ast.Module) -> Optional[_FuncDef]:
     """The module-level ``workflow`` function, sync or async, else None."""
     for stmt in tree.body:
@@ -259,9 +322,17 @@ class _Planner:
     — a phase opened inside a ``with`` block stays current after the block ends.
     """
 
-    def __init__(self, ctx_name: str, local_functions: set[str]) -> None:
+    def __init__(
+        self,
+        ctx_name: str,
+        local_functions: set[str],
+        module_functions: set[str],
+        ctx_reading_helpers: set[str],
+    ) -> None:
         self._ctx = ctx_name
         self._locals = local_functions
+        self._module_functions = module_functions
+        self._ctx_readers = ctx_reading_helpers
         self._phases: list[dict[str, Any]] = []
         self._current: Optional[dict[str, Any]] = None
         self._nodes = 0
@@ -451,6 +522,14 @@ class _Planner:
         if isinstance(call.func, ast.Name) and call.func.id in self._locals:
             self._add("unknown", "helper", certain=False)
             return False
+        if (
+            isinstance(call.func, ast.Name)
+            and call.func.id in self._module_functions
+            and (call.func.id in self._ctx_readers or _hands_over(call, self._ctx))
+        ):
+            # A module-level helper that can reach the context: its body is not read either.
+            self._add("unknown", "helper", certain=False)
+            return False
         return False
 
     def _visit_parallel(self, call: ast.Call, *, certain: bool) -> None:
@@ -512,6 +591,12 @@ def plan_from_source(source: str) -> Optional[dict[str, Any]]:
     params = entry.args.posonlyargs + entry.args.args
     if not params:
         return None
-    planner = _Planner(params[0].arg, _local_function_names(entry))
+    helpers = _module_functions(tree)
+    planner = _Planner(
+        params[0].arg,
+        _local_function_names(entry),
+        set(helpers),
+        _ctx_reading_helpers(helpers),
+    )
     planner.visit_body(entry.body, certain=True)
     return planner.result()

@@ -80,6 +80,10 @@ class _ChatTurn:
     # The turn's text is not the person's (a gateway prompt), so its whole prompt
     # goes out as injected context (``chat_runner._segment_user_span``).
     _text_injected: "bool"
+    # The words typed beside an @mention whose prompt body is context (a package's
+    # prompt): the only text of the turn that goes out as the person's
+    # (``prompt_assembly._context_but_typed_words``). ``None`` otherwise.
+    _mention_typed_words: "str | None"
     _replay: "frozenset[ReplayFamily]"
     _synthetic_recovery_turn: "bool"
     _replays_completion: "bool"
@@ -334,6 +338,7 @@ class _ChatTurn:
     _tcid_first_source: "dict[str, str]"
     _terminal_directive_applied: "bool"
     _terminal_directive_kind: "str"
+    _terminal_directive_refused: "bool"
     _terminal_directive_text: "str"
     _terminal_directive_tcids: "set[str]"
     _terminal_synthetic: "bool"
@@ -438,6 +443,7 @@ class _ChatTurn:
         _attachment_meta: "dict[str, list[str]] | None",
         _synthetic_payload: "bool",
         _text_injected: "bool" = False,
+        _typed_beside_mention: "str | None" = None,
         _replay: "frozenset[ReplayFamily]",
         _synthetic_recovery_turn: "bool",
         _replays_completion: "bool",
@@ -483,6 +489,7 @@ class _ChatTurn:
         self._attachment_meta = _attachment_meta
         self._synthetic_payload = _synthetic_payload
         self._text_injected = _text_injected
+        self._mention_typed_words = _typed_beside_mention
         self._replay = _replay
         self._synthetic_recovery_turn = _synthetic_recovery_turn
         self._replays_completion = _replays_completion

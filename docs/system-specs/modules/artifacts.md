@@ -152,7 +152,8 @@ target, the same frame a Bot's Dashboard tab draws. The page comes from the
 shared built-in template catalog (`dashboard_templates/builtin/`, one catalog for
 Bots and sessions alike), and its read is
 `GET /api/chat/slots/{slot}/dashboard`, which answers the member route's body
-(`member_dashboard._serve`, `_render`, `_safe_body`, `_page_safe` redaction) for a
+(`member_dashboard._serve`, `_render`, `_safe_body`, `_page_safe` redaction, which
+asks the redactor once per distinct string of a value) for a
 store key derived from the slot (`instance.session_instance_key`, a digest under
 `session-dashboards/`). Every fold a field reads is read from that slot, so the
 page shows the work ledger and crew log that session wrote. The read is
@@ -782,7 +783,7 @@ code for a responsibility goes to its module:
 | Owner | Responsibility |
 |---|---|
 | `record_serialization.py` | What a route sends back: `_serialize`, the session title it shows, and the redactors (`_redact_text`, webapp and SEL audit metadata, `_redact_remote_response`) |
-| `route_plumbing.py` | The request plumbing every route shares: JSON and error responses (`_json_response` sends a stored `Infinity` / `NaN` as `null`, so a hand-edited `meta.json` never makes a reply invalid JSON), the owner gate (`_non_owner_refusal`), the capped JSON body read, the saving session's key and source, the app whose own token is saving (`creating_app`), `_audit`, the live-refresh broadcast, the off-loop store runner, folder-reference resolution and `_publish_governance_denied` |
+| `route_plumbing.py` | The request plumbing every route shares: JSON and error responses (`_json_response` sends a stored `Infinity` / `NaN` as `null`, so a hand-edited `meta.json` never makes a reply invalid JSON), the owner gate (`_non_owner_refusal`), the capped JSON body read, the saving session's key and source, the app whose own token is saving (`creating_app`), `_audit`, the live-refresh broadcast, the off-loop store runner (`_run_off_loop`) and folder-reference resolution (`_resolve_folder_ref_off_loop`), both on the artifact store's own four-worker `mc-artifacts` pool (`kiro_crew.artifact_store_pool.artifact_store_executor`, never `subprocess_executor`, where spawns and teardowns can hold every worker for minutes), and `_publish_governance_denied` |
 | `library_reads.py` | The read routes: `GET /api/artifacts` with its filters, search snippets and content and snippet caches, and an artifact's detail, asset, versions and event log |
 | `session_documents.py` | `GET /api/artifacts/session-docs` and `POST /api/artifacts/materialize` |
 | `dashboard_package_gate.py` | The `kind="dashboard"` write gate create and update consult: the binding refusals, the promote verdict and the stored-snapshot classification |
@@ -1958,6 +1959,16 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   leaves an end where it is dropped on empty canvas (an attached end dragged off
   its shape included), attaches an end dropped on a shape, and snaps free ends
   to the grid unless Ctrl is held. A line with both ends free moves by its body.
+- A line can carry a text label, written as the standard JSON Canvas edge
+  `label` field (on `edges` and `freeLines` alike); a blank label is dropped on
+  read, and an untouched label is written back as the file has it. The editor
+  starts one from the line's toolbar, Enter on a selected line, or a double-click
+  on the line, draws it as
+  a pill on the line, and the whole typed edit is one undo step.
+- The arrow keys nudge the selected, unlocked shapes to the next grid snap point
+  (half a grid cell) in that direction; a section carries the shapes it holds, as
+  in a drag. A nudge is ignored while a pointer drag is active or a modifier key
+  (Ctrl/Cmd, Alt, Shift) is held.
 - A document written elsewhere reads too: `color` wins over a stale `swatch`,
   presets `"1"`-`"6"` become red, orange, yellow, green, teal and violet, a
   text node without `shape` is a rectangle, a missing `toEnd` is an arrow, and a
@@ -2294,6 +2305,7 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   fallback on `OSError` keeps serving the artifact) and the staging file is removed. The pinned POSIX `dir_fd` branch renames once.
   Cleanup of a leftover legacy staging file is best-effort: an `OSError` is logged
   at debug level and does not fail a save whose replacement already published.
+  A missing legacy file is the normal case and is not logged.
 - **Tolerant load** — `ArtifactStore._read_meta_file()` hands the parsed file to
   `decode_meta` in `kiro_crew.artifact_store.records`, which ignores unknown keys
   and supplies defaults for missing keys, so future schema additions don't break
@@ -2955,6 +2967,14 @@ new snapshot). The Crew API's `POST`, content-carrying `PATCH` and `DELETE` on
 `/v1/crew/artifacts` emit the same event under the same rules. Fire-and-forget.
 A Crew API change does not run the dashboard PATCH's `auto_sync` push: content an app
 wrote reaches a published copy only through a snapshot the owner's own surfaces take.
+A reconnect re-reads what a missed `artifact_update` frame would have refreshed:
+`refreshServerStateAfterReconnect` invalidates `['artifact', slug]` and
+`['artifact-versions', slug]` for each slug an artifact page has open (an active
+`['artifact-versions', slug]` read, which only that page makes), skipping a slug
+with an unsaved edit buffer as the frame does, plus `['artifact-events']` and
+`['artifact-comments']`, so an open artifact page shows a write that landed while
+the socket was down. Library cards that share the `['artifact', slug]` key are not
+re-read, so a reconnect does not re-download every visible card's content.
 
 **Live refresh — file-backed artifacts** — the funnel above only covers
 mutations that pass through a handler, so an agent (or any other tool) writing

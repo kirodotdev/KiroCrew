@@ -789,6 +789,17 @@ itself and the injection works as described above.
   `mc-sysmetrics` pool (`executors.system_metrics_executor`): a busy host can hold every
   worker of either one for longer than a proxy in front of the dashboard waits, and the
   route's lock already runs one collection at a time (`test/test_system_metrics_pool.py`).
+  The artifact routes' store calls (`artifacts_parts/route_plumbing._run_off_loop`, which
+  runs their reads, writes and listings, and its folder-reference resolver) run on their
+  own four-worker `mc-artifacts` pool (`artifact_store_pool.artifact_store_executor`), and
+  the peer checks internal calls over the dashboard or agent Unix socket take (the
+  dashboard socket's tenancy walk and session-token check in `token_auth_callers`, for a
+  call that declares `X-Session-Key`; the agent socket's capability and session-token
+  checks in `agent_ipc`) run on the four-worker `mc-peerid` pool
+  (`internal_caller_pool.peer_identity_executor`): queued on `subprocess_executor`, an
+  `/api/session-keepalive` ping or an `/api/artifacts/{slug}` read would wait behind spawns
+  and teardowns for minutes (`test/test_dashboard_reads_off_subprocess_pool.py`,
+  `test/test_dashboard_peer_auth.py`).
   The Subagents panel's reconnect replay (the crew-log fold, or the run-folder scan with
   the log off) stays off both the default executor and `discovery_executor`, on its own
   two-worker `mc-replay` pool (`subagent_replay_scope.replay_executor`): every tab starts

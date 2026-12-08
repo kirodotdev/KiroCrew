@@ -168,18 +168,19 @@ config loader, which must not pay for the gateway route graph.
 
 **Adopted onto its own repository.** The wheel pins the app (`apps/adoption-pins.json`,
 [app-kit-platform.md § 33](app-kit-platform.md#33-former-built-in-adoption)) at
-`KiroCrewCaptain/kirocrew-app-dev-fleet` with `minAppSdkLevel` 7, the level of the exact
-`=/api/apps` entry its backend-down banner reads (its `agentTools` need level 2), so a
+`KiroCrewCaptain/kirocrew-app-dev-fleet` with `minAppSdkLevel` 62, the level of the backend
+SDK's `copy_file_nofollow`, through which its `feature-demo-recording` skill copies media
+(the exact `/api/gateway/live-target` entries need level 34, the exact `=/api/apps` entry
+its backend-down banner reads level 7, and its `agentTools` level 2), so a
 host whose record is builtin-owned swaps it in place onto that tree at a restart, keeping
 `data/`, `.app_secret`, the approved grants and `enabled`; the rail keeps `/dev-fleet`
 and the `Server` glyph. The repository's `app.json` declares the same `permissions` as
-the wheel copy, less two it no longer calls (its own namespaces, the gateway's `pod-token`
-and `create-release-worktree` routes, the exact entries of the core routes below,
-`=/api/apps`, `network` and `terminal`) and the same `agentTools`, so E9 holds nothing
-back. The wheel copy still declares the retired `make-live` and `restart-gateway`
-entries, served by no route, because the commit the pin names declares them: dropping
-them before the pin moves would make that commit's adoption a widening; its backend starts from a
-launcher file in the adopted tree. The grants in the table above are keyed by the
+the wheel copy (its own namespaces, the gateway's `pod-token` and
+`create-release-worktree` routes, the exact entries of the core routes below, the pod
+host sign-in grant `/api/pods/host-sign-in/*`, `=/api/apps`, `network` and `terminal`)
+and the same `agentTools`, so E9 holds nothing back. Neither declares the retired
+`make-live` and `restart-gateway` entries, which no route serves. Its backend starts
+from a launcher file in the adopted tree. The grants in the table above are keyed by the
 installed name and read from the shipped package, so the adopted record keeps them while
 the wheel copy ships. A fix to the app lands in that repository first; a change to the
 wheel copy needs its `App repo:` line.
@@ -777,6 +778,13 @@ routes admit only an app token whose app holds their approved exact entry.
    branch, so the verdict carries `unmerged_commits` when the branch has commits the
    base branch lacks, and the class is pruned through the MANUAL path only.
 3. **Empty + stale** (`empty`) — zero own commits, not dirty, and older than 48 hours.
+
+The fleet row's `shipped` flag (`fleet_state.py`) picks the page's Remove dialog: true
+offers the "PR merged — safe to remove" dialog, false the unmerged-work one. It is true
+only when the PR is merged into the repository's default branch (the PR lookups read
+`baseRefName`, kept as the internal `_base` field), the worktree is positively clean,
+it is not the main worktree, and its head is known. Like the `merged` verdict it does
+not consult `git cherry`, so a clean squash-merged worktree counts as shipped.
 
 Refusal codes: `merged_dirty`, `merged_unverified` (head or PR OID unknown),
 `merged_new_commits` (commits after the PR head), `closed_dirty`, `closed_unverified`,

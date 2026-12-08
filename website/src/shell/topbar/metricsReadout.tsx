@@ -71,7 +71,7 @@ export function readMetricsFrame(raw: SysMetricsFrame) {
  * the system-metrics control — the inline readings, the narrow-band popover, the
  * hover card and the metrics query they all read.
  */
-export function useMetricsReadout(isMobile: boolean, updateAvailable: boolean, actionsLevel: number) {
+export function useMetricsReadout(isMobile: boolean, updatePillShown: boolean, actionsLevel: number) {
   const [metricsOpen, setMetricsOpen] = useState(() => safeGetItem('mc-topbar-metrics') === '1')
   // The inline metric readings are dropped by a CSS container-query rung when
   // the actions group runs out of room (the ladder in index.css, whose rungs
@@ -160,7 +160,7 @@ export function useMetricsReadout(isMobile: boolean, updateAvailable: boolean, a
     const ro = new ResizeObserver(read)
     ro.observe(group)
     return () => ro.disconnect()
-  }, [updateAvailable, isMobile, actionsLevel])
+  }, [updatePillShown, isMobile, actionsLevel])
   const closeMetricsPopover = useCallback(() => setMetricsPopoverAnchor(null), [])
   const toggleMetricsPopover = useCallback(() => {
     setMetricsPopoverAnchor(prev => {

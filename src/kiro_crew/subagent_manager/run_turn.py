@@ -734,13 +734,19 @@ async def _run_inner_impl(
         capture_prompt_timeout, client, float(info.timeout_secs)
     )
     # ── Per-turn usage row: attribute subagent spend. ──
-    # One row per prompt the child answers, so a Stop-hook continuation is
-    # billed like the dashboard turn it mirrors. ``_row_t0`` is when the
-    # prompt the row describes began.
+    # One row per prompt settled into the run's credits, so a Stop-hook or
+    # recovery continuation is billed like the dashboard turn it mirrors.
+    # ``_row_t0`` is when the prompt the row describes began; ``_rowed`` is the
+    # completion last written, so a withheld one that surfaces is not written twice.
     _row_t0 = [time.monotonic()]
+    _rowed: list[LLMEvent | None] = [None]
 
     def _persist_usage_row(completion: LLMEvent | None) -> None:
         from kiro_crew.subagent_manager.usage_row import persist_usage_row
+
+        if completion is not None and completion is _rowed[0]:
+            return
+        _rowed[0] = completion
 
         persist_usage_row(self, completion, session_key, client, info, agent, is_cc, _row_t0)
 
@@ -1032,6 +1038,7 @@ async def _run_inner_impl(
                         yield _refused_turn
                         return
                     usage.settle(_refused_turn)
+                    _persist_usage_row(_refused_turn)
                     _report_if_landed(_refused_turn)
                     _refusal_resumes[0] += 1
                     logger.info(
@@ -1067,6 +1074,8 @@ async def _run_inner_impl(
                 # Preserve this turn's billing before recovery can cancel
                 # or begin another attempt with a fresh usage baseline.
                 usage.settle(_withheld)
+                # Written before the wait, which a stop can cut.
+                _persist_usage_row(_withheld)
                 await _fire_stop_hooks(_withheld, may_continue=False)
                 if _infra is not None:
                     _nudge = await self._manager._yield_for_infra_retry(info, _infra)
@@ -1303,9 +1312,11 @@ async def _run_inner_impl(
 
     async def _end_limited_prompt(cause: tool_permission.BailReason) -> None:
         # The limit's prompt is cancelled and read on to the terminal that bills it.
-        from kiro_crew.subagent_manager.limit_bail import end_limited_prompt
+        from kiro_crew.subagent_manager.limit_bail import end_limited_prompt, keep_limit_partial
 
         _limit_bailed[0] = True
+        _keep = (self._manager._completion_keep, self._manager._completion_keep_chars)
+        keep_limit_partial(info, result_text, *_keep)
         try:
             await end_limited_prompt(
                 client,

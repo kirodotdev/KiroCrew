@@ -123,7 +123,7 @@ class _StubService(KasLoginService):
         if identity != "social":
             raise ValueError(identity)
 
-    async def begin_loopback(self, provider_str, *, replaces=""):
+    async def begin_loopback(self, provider_str, *, replaces="", **_organization_hints):
         self.calls.append(("loopback", provider_str, replaces))
         if provider_str == "facebook":
             raise ValueError(provider_str)
@@ -435,6 +435,131 @@ async def test_status_refuses_non_owner():
     assert svc.calls == []
 
 
+_TEAMMATE = "teammate"
+
+
+@pytest.fixture(name="teammate_and_audit")
+def _teammate_and_audit(monkeypatch):
+    """A Shared Crew teammate with owner rights is the caller named "teammate";
+    every SEL row a handler writes is recorded."""
+    from kiro_crew.shared_crew import teammate_access
+
+    monkeypatch.setattr(
+        teammate_access,
+        "teammate_passes_owner_gate",
+        lambda request: request.get("app") == "" and request.get("user") == _TEAMMATE,
+    )
+    rows: list[dict] = []
+
+    class _RecordingSel:
+        def log_api_access(self, **kwargs):
+            rows.append(kwargs)
+
+    monkeypatch.setattr(kas_login, "sel", lambda: _RecordingSel())
+    return rows
+
+
+class _NoNetwork:
+    """A session that fails the test if a sign-in reaches the auth service."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"a refused sign-in must not reach the auth service ({name})")
+
+
+_SIGN_IN_ROUTES = (
+    (
+        api_kas_login_begin_device,
+        "kas_login_begin_device",
+        {
+            "provider": "idc",
+            "start_url": "https://example.awsapps.com/start",
+            "region": "us-east-1",
+        },
+    ),
+    (
+        api_kas_login_begin_device,
+        "kas_login_begin_device",
+        {"provider": "google", "replaces": "social"},
+    ),
+    (api_kas_login_begin_loopback, "kas_login_begin_loopback", {"provider": "idc"}),
+    (api_kas_login_logout, "kas_login_logout", {"identity": "social"}),
+)
+_SIGN_IN_IDS = ("company-sign-in", "switch-account", "browser-sign-in", "sign-out")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("handler", "operation", "body"), _SIGN_IN_ROUTES, ids=_SIGN_IN_IDS)
+async def test_a_teammate_cannot_sign_the_crew_in_or_out(
+    tmp_path, teammate_and_audit, handler, operation, body
+):
+    # Which account the Crew runs as is the machine owner's choice: a teammate who
+    # passes the owner gate gets one audited 403 ``owner_only``, and the stored
+    # sign-in and the pending logins are left as they were.
+    from datetime import datetime, timedelta, timezone
+
+    from kiro_crew.auth.store import KasToken, TokenStore
+
+    store = TokenStore(tmp_path)
+    store.save(
+        KasToken(
+            access_token="at-stored",
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+            provider="Google",
+            identity="social",
+            refresh_token="rt-stored",
+        )
+    )
+    before = store.resolve()
+    service = KasLoginService(TokenStore(tmp_path), session=_NoNetwork())
+    req = _FakeRequest(service, body)
+    req._items["user"] = _TEAMMATE
+    assert kas_login.is_owner_dashboard_request(req)
+    resp = await handler(req)
+    assert resp.status == 403
+    assert _body(resp) == {
+        "error": "Only the Crew's owner can sign this Crew in to Kiro or out of it.",
+        "code": "owner_only",
+    }
+    assert [(r["caller"], r["operation"], r["outcome"]) for r in teammate_and_audit] == [
+        (_TEAMMATE, operation, "denied")
+    ]
+    assert TokenStore(tmp_path).resolve() == before
+    assert service._pending == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("handler", "operation", "body"), _SIGN_IN_ROUTES, ids=_SIGN_IN_IDS)
+async def test_the_machine_owner_still_signs_the_crew_in_and_out(
+    teammate_and_audit, handler, operation, body
+):
+    svc = _StubService()
+    resp = await handler(_FakeRequest(svc, body))
+    assert resp.status != 403
+    assert svc.calls
+    assert all(row["outcome"] != "denied" for row in teammate_and_audit)
+
+
+@pytest.mark.asyncio
+async def test_a_teammate_still_reads_polls_and_cancels_a_sign_in(teammate_and_audit):
+    # The status read, the poll and the cancel keep the owner gate a teammate passes.
+    class _Signing(_StubService):
+        def is_profile_change(self, login_id):
+            return False
+
+    for handler, body in (
+        (api_kas_login_status, None),
+        (api_kas_login_poll, {"login_id": "lid-1"}),
+        (api_kas_login_cancel, {"login_id": "lid-1"}),
+    ):
+        svc = _Signing()
+        req = _FakeRequest(svc, body)
+        req._items["user"] = _TEAMMATE
+        resp = await handler(req)
+        assert resp.status == 200
+        assert svc.calls
+    assert all(row["outcome"] != "denied" for row in teammate_and_audit)
+
+
 def _request_as(user, *, body=None, owner_id="U_OWNER", app=""):
     """A request from *user* while *owner_id* is the configured owner."""
     svc = _StubService()
@@ -511,7 +636,7 @@ async def test_begin_answers_409_when_a_sign_out_landed_mid_begin():
         async def begin_device(self, provider_str, *, start_url="", region="", replaces=""):
             raise SignedOutDuringLoginError()
 
-        async def begin_loopback(self, provider_str, *, replaces=""):
+        async def begin_loopback(self, provider_str, *, replaces="", **_organization_hints):
             raise SignedOutDuringLoginError()
 
     for handler in (api_kas_login_begin_device, api_kas_login_begin_loopback):

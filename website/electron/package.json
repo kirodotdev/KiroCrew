@@ -223,6 +223,7 @@
       "runtime/update/managed-exec.js",
       "runtime/update/update-arm.js",
       "runtime/update/gateway-arm.js",
+      "runtime/update/found-notice.js",
       "runtime/update/armed-apply.js",
       "runtime/update/startup-apply.js",
       "runtime/update/gateway-probe.js",

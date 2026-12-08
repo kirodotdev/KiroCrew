@@ -50,6 +50,7 @@ def _handle(**overrides: object) -> SimpleNamespace:
         child_fidelity_aware=False,
         delete_delay_secs=0.0,
         keepalive_routed=False,
+        holds_engine_state=False,
         set_model=AsyncMock(),
         # Each handle has its own report, as each session/load does.
         mcp_session_report=MagicMock(return_value=McpSessionReport()),
@@ -405,6 +406,15 @@ class TestTheApply:
         # The registry /api/session-keepalive reads still holds this provider, so the
         # new handle keeps timing its calls on Kiro Crew's own servers.
         assert runtime.new_handle.keepalive_routed is True
+
+    @pytest.mark.asyncio
+    async def test_what_the_engine_held_before_the_reload_it_still_holds(self) -> None:
+        """A reload of the same session with no replay must not read as never run."""
+        runtime = _runtime()
+        provider = _provider(runtime, _handle(holds_engine_state=True))
+        provider.mark_mcp_config_changed()
+        await provider.apply_pending_mcp_reinjection()
+        assert runtime.new_handle.holds_engine_state is True
 
     @pytest.mark.asyncio
     async def test_an_inherited_model_the_load_re_applied_stands(self) -> None:

@@ -261,9 +261,9 @@ one where it is defined:
 | Name | Constant |
 |---|---|
 | Standing-rule block at session start (window-independent) | `_LESSONS_STARTUP_CAP` |
-| `[Skills:]` startup index (window-independent; the only path a skill's name and description have to the model at session start, so a 15% share of the pinned base named about 25 skills and dropped the rest of a large library without notice; an authored block, so it is not charged to the pool and the memory blocks are not charged for it; the index says how many skills it lists of how many, and Customize → Skills → Context budget shows the same counts) | `_SKILLS_CAP` |
+| `[Skills:]` startup index (the `_SKILLS_CAP` default on every window; `skills.index_budget_chars`, or the security policy's `skill_budgets.index_budget_chars` which wins over it, sets another value, clamped to 5% of the session's model window in characters and never below the default; the only path a skill's name and description have to the model at session start, so a 15% share of the pinned base named about 25 skills and dropped the rest of a large library without notice; an authored block, so it is not charged to the pool and the memory blocks are not charged for it; the index says how many skills it lists of how many, and Customize → Skills → Context budget shows the same counts) | `_SKILLS_CAP` |
 | `[FOLDER STEERING …]` section (window-independent; every document in it is an every-session rule, and on a harness that does not load `.kiro/steering` itself it is the only path those trees have) | `_STEERING_CAP` |
-| Confined project skill bodies | `PROJECT_SKILL_BODY_CAP` in `skills_body_reads.py` |
+| Confined project skill bodies | `PROJECT_SKILL_BODY_CAP` in `skills_body_reads.py` is each body's read limit; the total a trusted project's `always: true` bodies share is `caps.project_skill_bodies`, that same value by default and set by `skills.project_always_budget_chars` or the policy's `skill_budgets.project_always_budget_chars`, clamped like the index |
 | Episodic block on a new session | `_EPISODIC_INJECT_CAP` |
 | Memory activity index | the `cap` default of `activity_index` in `memory.py` |
 | Per-message truncation on the fallback path | `_PER_MESSAGE_CAP` |

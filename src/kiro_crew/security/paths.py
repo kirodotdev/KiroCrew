@@ -1081,6 +1081,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _child_request,
         _expanded_spellings,
         _extend_cooldown,
+        _fold_same_file_alias,
         _inline_bounded,
         _is_unc_path,
         _judgment_budget,

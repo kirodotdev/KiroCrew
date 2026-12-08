@@ -211,7 +211,12 @@ async def _cron_end_run_session(self: GatewayOrchestrator, job: CronJob, session
     # leaves that turn running instead of killing it. skip_if_injecting: a completion
     # hand-off that began after the read above is seen under the reset's own lock, so
     # the session and its key are left to that delivery's deferred reset.
-    reset = await self.sessions.reset(session_key, skip_if_busy=True, skip_if_injecting=True)
+    # Nothing loads a `cron:` key's session again, so a KAS record the reset ends goes too.
+    from kiro_crew.kas_record_retirement import reset_cron_session
+
+    reset = await reset_cron_session(
+        self.sessions, session_key, skip_if_busy=True, skip_if_injecting=True
+    )
     if not reset and self._cron_injecting.get(session_key, 0) > 0:
         logger.info("Cron '%s': deferring reset of %s, an injection began", job.name, session_key)
         return
@@ -635,6 +640,7 @@ async def _cron_stream_with_posttoken_resume(
     result with (``person_only_directive_refuser``, shared with workflow agent
     steps).
     """
+    from kiro_crew.cron_turn_agents import cron_turn_agent
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
     from kiro_crew.session_directive import strip_quoted_markers
 
@@ -666,21 +672,24 @@ async def _cron_stream_with_posttoken_resume(
     msg = message
     while True:
         try:
-            text = await stream_and_collect(
-                client,
-                msg,
-                on_chunk=_on_chunk,
-                # The continuation call owns NO further transient budget: its
-                # in-stream retry re-sends the prompt whenever no text has
-                # streamed, so a mutating tool completed by the continuation
-                # followed by a pre-text transient would be re-run by the
-                # inner replay — amplifying the one-shot. The first call keeps
-                # the default (existing pre-token behaviour, unchanged).
-                retry_transient=not _resume_used,
-                on_event=_on_event,
-                refused_text=unanswered,
-                **stream_kwargs,
-            )
+            # A spawn from this turn is judged as the agent its tool gate judges
+            # it as, so one task profile decides both (``cron_turn_agents``).
+            with cron_turn_agent(stream_kwargs.get("session_key"), stream_kwargs.get("agent")):
+                text = await stream_and_collect(
+                    client,
+                    msg,
+                    on_chunk=_on_chunk,
+                    # The continuation call owns NO further transient budget: its
+                    # in-stream retry re-sends the prompt whenever no text has
+                    # streamed, so a mutating tool completed by the continuation
+                    # followed by a pre-text transient would be re-run by the
+                    # inner replay — amplifying the one-shot. The first call keeps
+                    # the default (existing pre-token behaviour, unchanged).
+                    retry_transient=not _resume_used,
+                    on_event=_on_event,
+                    refused_text=unanswered,
+                    **stream_kwargs,
+                )
             # A directive tool result the reply quotes is protocol, not the run's result.
             return strip_quoted_markers(preserved + text), carried_credits
         except Exception as exc:

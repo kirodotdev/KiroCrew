@@ -143,7 +143,7 @@ Proposed first claims, each only if Phase 0 passes:
 | KAS, bundle | yes, after Phase 0 | `tools` is always a list or `"*"` in `_meta.kiro.customAgents`; `"*"` is refused by the spec rule. Crew pins the engine. |
 | KAS, relay | no | Same wire, but the engine is whatever kiro-cli unpacked: its version is not known before spawn, and kiro-cli can move it with no Crew change. It waits for the follow-up RFC's run-time check of the tools a session reports. |
 | kiro-cli v2 | no | Sends no tool report, is retiring, and a stored Kiro CLI pick moves onto KAS (H1). |
-| Pi | no | Its registry entry says "held to the spec's tools allowlist", but it does not meet the Phase 1 test: its capture headers read `"agent_version": "0.0.35 (pi 1.6.1)"`, which does not parse to its floor `PI_MIN_VERSION = (0, 99, 2)`, and the captures are about MCP mounting, not built-ins. It can join with its own capture. |
+| Pi | no | Its registry entry says "held to the spec's tools allowlist", but it does not meet the Phase 1 test: its capture headers read `"agent_version": "0.0.35 (pi 1.7.0)"`, which does not parse to its floor `PI_MIN_VERSION = (0, 99, 2)`, and the captures are about MCP mounting, not built-ins. It can join with its own capture. |
 | Claude Code | not until #39117 is released and captured | Item 9. |
 | Every other harness | no | Not captured. |
 
@@ -316,7 +316,7 @@ Not captured: main at `37f635e3e1`. There #40671 trims the built-ins (item 9); t
 
 ### Phase 0 capture
 
-Taken 2026-11-25 on KAS 0.66.117 and re-taken 2026-12-05 on KAS 0.66.127 with the same verdicts, bundle route, with `scripts/capture_tools_allowlist.py`. The fixtures are `test/fixtures/acp_frames/kas/tools-allowlist-*-live.jsonl`, and the per-variant verdict table is in [tools-allowlist-capture.md](../guides/tools-allowlist-capture.md#verdict-table). A bounded spec was offered only its own tool on both sources, and an app-run session with the `kas_subagents` preview on got no `invoke_sub_agent`. `"*"`, `use_subagent` (the engine's bundled sub-agent has shell and file tools, and called the shell) and a chat key under the preview (`invoke_sub_agent` mounted after projection) were not bounded, which matches the `spec_not_bounded` rules and the sent-entry check.
+Taken 2026-11-25 on KAS 0.66.117 and re-taken 2026-12-05 on KAS 0.66.127 and 2026-12-07 on KAS 0.66.157 with the same verdicts, bundle route, with `scripts/capture_tools_allowlist.py`. The fixtures are `test/fixtures/acp_frames/kas/tools-allowlist-*-live.jsonl`, and the per-variant verdict table is in [tools-allowlist-capture.md](../guides/tools-allowlist-capture.md#verdict-table). A bounded spec was offered only its own tool on both sources, and an app-run session with the `kas_subagents` preview on got no `invoke_sub_agent`. `"*"`, `use_subagent` (the engine's bundled sub-agent has shell and file tools, and called the shell) and a chat key under the preview (`invoke_sub_agent` mounted after projection) were not bounded, which matches the `spec_not_bounded` rules and the sent-entry check.
 
 ## Open questions
 

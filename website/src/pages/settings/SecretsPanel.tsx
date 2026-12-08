@@ -17,6 +17,8 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../compo
 import { Field, FieldDescription, FieldError, FieldLabel } from '../../components/ui/field'
 import { Form, FormControl, FormField, FormItem, FormLabel } from '../../components/ui/form'
 import InfoTip from '../../components/InfoTip'
+import { useConfirm } from '../../components/ConfirmDialog'
+import { useSidePanelLeaveGuard } from '../../components/SidePanelLayout'
 import {
   api,
   isAuthExpiredError,
@@ -723,11 +725,11 @@ function ManagedPane({
       {deleteMutation.isError && (
         <ErrorNotice variant="inline" askAgent={allowAgentHandoff && !value} message={i18nT('settings.secrets.delete_error', { error: (deleteMutation.error as Error).message })} />
       )}
-      {/* The WakaTime report, where an account is connected, has no card on
-          Overview, so the key's pane carries the way in. */}
+      {/* The WakaTime report, where an account is connected, has no summary
+          card on Usage, so the key's pane carries the way in. */}
       {secret.kind === 'wakatime_api_key' && (
         <Link
-          to={settingsPath({ tab: 'overview', params: { view: 'wakatime' } })}
+          to={settingsPath({ tab: 'usage', params: { view: 'wakatime' } })}
           className="self-start text-[13px] text-accent hover:underline"
         >
           {i18nT('settings.secrets.wakatime_report_link')}
@@ -760,7 +762,7 @@ function WakatimeOAuthTokensPane({ secret }: { secret: ManagedSecret }) {
       <DetailHeader icon={<ShieldCheck aria-hidden />} title={secret.name} />
       <p className="text-[13px] text-muted">{i18nT('settings.secrets.wakatime_oauth_tokens_description')}</p>
       <Link
-        to={settingsPath({ tab: 'overview', params: { view: 'wakatime' } })}
+        to={settingsPath({ tab: 'usage', params: { view: 'wakatime' } })}
         className="self-start text-[13px] text-accent hover:underline"
       >
         {i18nT('settings.secrets.wakatime_oauth_tokens_manage')}
@@ -1117,6 +1119,34 @@ export function SecretsPanel({ basePath }: { basePath?: string } = {}) {
     return rotateBy ? <>{summary}<RotationDueChip name={name} rotateBy={rotateBy} inRow /></> : summary
   }
 
+  // A typed name, value or login is only kept by an explicit Save or Add, so a
+  // Settings tab switch or sidebar jump would drop it. The themed dialog cannot
+  // answer synchronously (plain confirm() is lint-banned), so the guard refuses
+  // the exit while it asks. Discard remounts the panes, which empties the fields
+  // they hold, and finishes the leave when the layout can replay it; Cancel
+  // keeps the draft and stays. Discard is a no-op while a vault write is in
+  // flight: the write would land after the fields were emptied. The ref reads
+  // the latest pending state because Discard runs after the dialog's await.
+  const { confirm, confirmDialog } = useConfirm()
+  const [paneEpoch, setPaneEpoch] = useState(0)
+  const writingRef = useRef(pendingWrites.length > 0)
+  writingRef.current = pendingWrites.length > 0
+  useSidePanelLeaveGuard(proceed => {
+    if (!hasAnyDraft) return true
+    void confirm({
+      title: i18nT('pages.artifactDetailPage.discard_unsaved_changes'),
+      body: i18nT('settings.tabs.secrets.label'),
+      confirmLabel: i18nT('pages.artifactDetailPage.discard_changes_button'),
+    }).then(discard => {
+      if (!discard || writingRef.current) return
+      setAddDraft(false)
+      setManagedDraftNames(new Set())
+      setPaneEpoch(epoch => epoch + 1)
+      proceed?.()
+    })
+    return false
+  }, hasAnyDraft)
+
   const rows: SubNavItem<string>[] = [
     {
       key: ADD_KEY,
@@ -1186,7 +1216,9 @@ export function SecretsPanel({ basePath }: { basePath?: string } = {}) {
   }
 
   return (
+    <>
     <SettingsSubNav
+      key={paneEpoch}
       items={rows}
       railWidth={272}
       listLabel={i18nT('settings.tabs.secrets.label')}
@@ -1248,5 +1280,7 @@ export function SecretsPanel({ basePath }: { basePath?: string } = {}) {
         )
       }}
     </SettingsSubNav>
+    {confirmDialog}
+    </>
   )
 }
