@@ -387,8 +387,13 @@ def _served_rows(path: Path) -> list[dict[str, Any]]:
     return [row for line in lines if (row := _served_row(line)) is not None]
 
 
-def _first_served_row_with_run_id(lines: list[bytes], run_id: str) -> dict[str, Any] | None:
+def _first_served_row_with_run_id(
+    lines: list[bytes], run_id: str, job_id: str | None = None
+) -> dict[str, Any] | None:
     """The first servable row of *lines* whose ``run_id`` is *run_id*, or ``None``.
+
+    Given *job_id*, only a row whose ``job_id`` is *job_id* matches (the shared
+    index holds every job's rows).
 
     Only the lines that can hold the id are decoded, so opening one run does not
     decode every other run's trace. JSON spells a printable ASCII character other
@@ -405,7 +410,7 @@ def _first_served_row_with_run_id(lines: list[bytes], run_id: str) -> dict[str, 
         for index, line in enumerate(lines):
             if needle in line:
                 row = _served_row(line)
-                if row is not None and row.get("run_id") == run_id:
+                if _is_run(row, run_id, job_id):
                     return row
             elif escape.search(line):
                 lines = lines[index:]
@@ -414,9 +419,16 @@ def _first_served_row_with_run_id(lines: list[bytes], run_id: str) -> dict[str, 
             return None
     for line in lines:
         row = _served_row(line)
-        if row is not None and row.get("run_id") == run_id:
+        if _is_run(row, run_id, job_id):
             return row
     return None
+
+
+def _is_run(row: dict[str, Any] | None, run_id: str, job_id: str | None) -> bool:
+    """Whether *row* is run *run_id* (of *job_id*, when one is given)."""
+    if row is None or row.get("run_id") != run_id:
+        return False
+    return job_id is None or row.get("job_id") == job_id
 
 
 def _finished_at(row: dict[str, Any]) -> float:
@@ -805,11 +817,15 @@ class CronHistoryStore:
         return records[offset : offset + limit], total
 
     async def get_run_detail(self, job_id: str, run_id: str) -> dict[str, Any] | None:
-        """Return full record (with trace) for a specific run."""
+        """Return full record (with trace) for a specific run.
+
+        A listed run missing from its job's file answers with its index row,
+        without a trace (see :meth:`_get_listed_run_sync`).
+        """
         if not self._enabled:
             return None
         try:
-            return await asyncio.to_thread(self._get_run_detail_sync, job_id, run_id)
+            return await asyncio.to_thread(self._get_listed_run_sync, job_id, run_id)
         except OSError as exc:
             self._degrade("get_run_detail", exc)
             return None
@@ -823,6 +839,22 @@ class CronHistoryStore:
         except FileNotFoundError:
             return None
         return _first_served_row_with_run_id(lines, run_id)
+
+    def _get_listed_run_sync(self, job_id: str, run_id: str) -> dict[str, Any] | None:
+        """The run's full row from its job's file, else the row the index holds.
+
+        The index keeps more rows than a job file, so a busy job's older runs are
+        still listed by :meth:`get_all_history` after its own file trimmed them.
+        Such a run answers with its index row, which has no trace.
+        """
+        row = self._get_run_detail_sync(job_id, run_id)
+        if row is not None:
+            return row
+        try:
+            lines = _raw_lines(self._index_path)
+        except FileNotFoundError:
+            return None
+        return _first_served_row_with_run_id(lines, run_id, job_id)
 
     def has_run_sync(self, job_id: str, run_id: str) -> bool:
         """Whether *job_id*'s own history file holds a row with *run_id*. WORKER-THREAD ONLY.
