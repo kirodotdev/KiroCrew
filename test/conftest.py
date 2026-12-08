@@ -473,6 +473,7 @@ from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest a
     _forget_decision_model_offers,
     _fresh_decision_provider_error_warnings,
 )
+from conftest_resets_dep_sync import _fresh_dep_sync_write_refusals  # noqa: E402,F401
 from conftest_resets_dev_fleet import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_dev_fleet_inflight_begun,
 )
