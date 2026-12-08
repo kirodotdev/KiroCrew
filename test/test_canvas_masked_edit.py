@@ -759,6 +759,14 @@ class TestMergeScope:
         assert resp.status == 409
         assert ONE in isolated_store.get("board").content
 
+    def test_a_kind_only_change_on_a_markdown_record_keeps_its_token(self, isolated_store) -> None:
+        isolated_store.create(name="doc", content="# Notes", slug="doc", kind="markdown")
+        token = isolated_store.get("doc").content_token
+        isolated_store.update("doc", kind="text", snapshot=False)
+        assert isolated_store.get("doc").content_token == token
+        isolated_store.update("doc", content="typed", expected_token=token, snapshot=False)
+        assert isolated_store.get("doc").content == "typed"
+
 
 class TestPastedThenEditedNote:
     """A note whose words were replaced never keeps another note's credential."""

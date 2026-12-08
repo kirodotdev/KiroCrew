@@ -549,11 +549,13 @@ def update(
             # bump the version; the snapshot branch records the per-version kind.
             new_kind = _validate_kind(kind)
             kind_changed = new_kind != art.kind
-            art.kind = new_kind
-            if kind_changed and content is None:
-                # A save made against the old kind (a masked canvas autosave) must not
-                # land on the new one: a kind-only change rotates the token so it 409s.
+            if kind_changed and content is None and art.kind == "canvas":
+                # A masked canvas autosave made before the change must not land on the
+                # new kind unmerged: a kind-only change away from a canvas rotates the
+                # token so that save answers 409. Other kinds keep theirs, so an editor
+                # that changes its own document's type still saves with its token.
                 art.content_token = self._rotate_content_token_locked(slug)
+            art.kind = new_kind
             # An explicit kind stops re-detection from content on later saves.
             art.kind_auto = False
         if webapp_metadata is not None:
