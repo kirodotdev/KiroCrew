@@ -54,10 +54,11 @@ def _apply_loop_stall_breaker(self: CronService) -> str | None:
     BEFORE they are swept, because the doctor and the restart notification
     read the same evidence afterwards: an ambiguous verdict the breaker
     declined to act on must still reach the operator who can act on it. Each
-    run the newest dump does not explain is filed instead
-    (:meth:`_file_cut_run`) before its marker goes: with no dump at all, or
-    with a dump an earlier boot settled (and swept its own markers for), that
-    is every run a marker names.
+    run other than the one job the verdict blames is filed instead
+    (:meth:`_file_cut_run`) before its marker goes: a candidate the verdict
+    did not blame was cut all the same, and with no dump at all, or with a
+    dump an earlier boot settled (and swept its own markers for), that is
+    every run a marker names.
 
     A dump is CLAIMED, and its markers swept, only once the breaker has
     reached a verdict that survives a restart. A pause the store refused to
@@ -88,6 +89,14 @@ def _loop_stall_breaker_verdict(self: CronService) -> str | None:
         logger.debug("loop-stall attribution failed; breaker skipped", exc_info=True)
         return None
     paused: str | None = None
+    # The one job a verdict blames: a cron-surface stall with exactly one run in
+    # flight. A host-wide pause ended the gateway whatever job was in flight, so
+    # the job is not what the breaker exists to stop.
+    blamed = (
+        attribution.job
+        if attribution is not None and attribution.is_cron and attribution.host_pause_secs is None
+        else None
+    )
     # Only a dump no earlier boot claimed gets a verdict: a claimed one's
     # evidence has been recorded, and re-pausing a job the operator resumed is
     # what the claim prevents.
@@ -100,13 +109,7 @@ def _loop_stall_breaker_verdict(self: CronService) -> str | None:
                 attribution.candidates,
                 attribution.unrelated_abandoned,
             )
-        # A host-wide pause ended the gateway whatever job was in flight, so the
-        # job is not what the breaker exists to stop.
-        if (
-            attribution.is_cron
-            and attribution.job is not None
-            and attribution.host_pause_secs is None
-        ):
+        if blamed is not None:
             settled, paused = self._pause_for_loop_stall(attribution)
             if not settled:
                 return None
@@ -118,13 +121,16 @@ def _loop_stall_breaker_verdict(self: CronService) -> str | None:
         # missing, the markers are the only copy of what the doctor has to show.
         if not (recorded and cron_inflight.write_claim(self._dir, attribution.dump.name)):
             return paused
-    # The dump's own runs are its candidates, and its verdict has consumed them.
-    # Every other abandoned marker names a run cut short by an exit that left no
-    # dump of its own (a crash, a kill, a power loss): a dump stays on disk long
-    # after its stall, so the newest one can be days older than the exit that
-    # cut these. A run still in its jitter wait is never a candidate either. Each
-    # such run is filed before its marker goes.
-    explained = {m.path for m in attribution.candidates} if attribution is not None else set()
+    # The one run a verdict acts on is the job it blames, and that job's pause is
+    # its record. Every other abandoned marker names a run the exit cut
+    # with nothing recorded: a candidate the verdict declined to blame (the loop
+    # was serving a chat turn, the host was paused, several jobs were in
+    # flight), or a run cut by an exit that left no dump of its own (a crash, a
+    # kill, a power loss) -- a dump stays on disk long after its stall, so the
+    # newest one can be days older than the exit that cut these. A run still in
+    # its jitter wait is never a candidate either. Each such run is filed before
+    # its marker goes.
+    explained = {blamed.path} if blamed is not None else set()
     for marker in cron_inflight.abandoned_markers(self._dir):
         if marker.path in explained or self._file_cut_run(marker):
             cron_inflight.remove_markers([marker])
