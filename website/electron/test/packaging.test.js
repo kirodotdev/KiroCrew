@@ -742,6 +742,10 @@ describe("first-download installer design contract", () => {
       buildScript,
       /precompile_windows\.py" \\\r?\n\s*--root "\$out" --module kiro_crew\.cli_server --module kiro_crew\.mcp_gateway\.stub\r?$/m
     );
+    assert.match(
+      buildWorkflow,
+      /precompile_windows\.py --root \$out --module kiro_crew\.cli_server --module kiro_crew\.mcp_gateway\.stub\r?$/m
+    );
   });
 
   it("bundles the voice runtime, downloads models on demand, and gates supported targets", () => {
