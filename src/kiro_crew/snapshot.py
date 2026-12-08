@@ -346,6 +346,19 @@ def _warn_if_transcripts_left_behind(mc: Path, components: list[str] | None) -> 
     )
 
 
+def _report_chats_left_out(selected: list[str]) -> None:
+    """Say at creation what the restore warning above says too late: chats do not ride.
+
+    Printed while the source machine still exists, for any bundle carrying ``config``.
+    """
+    if "config" not in selected:
+        return
+    print(
+        "ℹ️  Chat history is not in this bundle: no component carries sessions/ (the "
+        "dashboard's chats), so a restore leaves the destination's chats as they are."
+    )
+
+
 def _report_unredacted_upload() -> None:
     """Say plainly what an operator gets by turning redaction off."""
     print(
@@ -940,6 +953,7 @@ def snapshot_main(
     # The bundle on local disk is not redacted either, so it gets the same notice as
     # the copy that leaves the host: which components carry credential material.
     _report_unresolved_payload(selected, uploading=False)
+    _report_chats_left_out(selected)
     _report_named_workspaces_left_out(mc, selected)
 
     _audit("snapshot_created", f"{outfile} ({human})")
