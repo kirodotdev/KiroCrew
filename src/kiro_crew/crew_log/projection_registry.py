@@ -650,12 +650,14 @@ _FOLDS: Final[dict[str, _Fold]] = {
         copy_state=_work_copy,
         count_rows=_work_rows,
         count_opaque=_work_opaque,
-        # Three past the base. The state carries ``closed``, ``tombstones`` and
+        # Four past the base. The state carries ``closed``, ``tombstones`` and
         # ``forgotten``, and a closed item past the window leaves ``items``: a
         # savepoint of the shape that holds every item would resume holding them.
         # Each item carries ``pending_since`` and ``pending_wake_at``, which a
-        # savepoint without them would resume short of.
-        state_version=_FOLD_STATE_VERSION_BASE + 3,
+        # savepoint without them would resume short of. And an event line is kept
+        # up to ``WORK_EVENT_TEXT_LIMIT``, so a savepoint that cut it at the shared
+        # width would resume serving the cut line.
+        state_version=_FOLD_STATE_VERSION_BASE + 4,
     ),
     PANEL_FOLD_NAME: _Fold(
         PANEL_FOLD_NAME,

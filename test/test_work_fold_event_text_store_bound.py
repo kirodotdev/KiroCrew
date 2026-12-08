@@ -61,5 +61,4 @@ async def test_the_work_fold_serves_the_whole_report_line(monkeypatch):
     [item] = [row for row in folded["items"] if row["item_id"] == item_id]
     lines = [event["text"] for event in item["events"] if event["kind"] == "report"]
     assert lines == [_SUMMARY]
-    # The item's summary field already comes back whole; only the event line is cut.
     assert item["summary"] == _SUMMARY
