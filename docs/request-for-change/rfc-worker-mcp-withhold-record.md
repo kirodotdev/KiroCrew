@@ -1,6 +1,6 @@
 ---
 title: Record each MCP server Kiro Crew withholds from a bot's worker session
-status: draft
+status: accepted
 author: buluoray
 created: 2026-12-07
 last-audited: 2026-12-07
@@ -14,9 +14,9 @@ superseded-by: []
 
 # RFC: Record each MCP server Kiro Crew withholds from a bot's worker session
 
-**Status:** draft. Nothing is built, and this document changes no code. It answers
-[#48504](https://github.com/kirodotdev/KiroCrew/issues/48504), and acceptance is
-requested from a maintainer. Every claim was checked at `origin/main` `c6372abb8e`;
+**Status:** accepted 2026-12-08 by bolichen97 on #48612. Nothing is built, and this
+document changes no code. It answers
+[#48504](https://github.com/kirodotdev/KiroCrew/issues/48504). Every claim was checked at `origin/main` `c6372abb8e`;
 citations name a file and a symbol.
 
 ## Summary
