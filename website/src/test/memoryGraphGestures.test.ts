@@ -91,6 +91,32 @@ describe('the memory graph gestures (Figma model)', () => {
     } finally { detach() }
   })
 
+  it('keeps a pan and a pinch going when a box is cancelled', () => {
+    const { container, view, cancel, detach } = mount()
+    try {
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ', cancelable: true }))
+      pointer('pointerdown', container, { button: 0, clientX: 100, clientY: 100 })
+      pointer('pointermove', window, { clientX: 80, clientY: 100 })
+      const panned = view.current.cx
+      cancel()
+      pointer('pointermove', window, { clientX: 60, clientY: 100 })
+      expect(view.current.cx).not.toBe(panned)
+      pointer('pointerup', window, { clientX: 60, clientY: 100 })
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', key: ' ' }))
+      const touch = (type: string, target: EventTarget, id: number, x: number) => {
+        const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 100 })
+        Object.assign(event, { pointerId: id, pointerType: 'touch' })
+        target.dispatchEvent(event)
+      }
+      touch('pointerdown', container, 11, 100); touch('pointerdown', container, 12, 200)
+      touch('pointermove', window, 12, 240)
+      const pinched = view.current.k
+      cancel()
+      touch('pointermove', window, 12, 300)
+      expect(view.current.k).not.toBe(pinched)
+    } finally { detach() }
+  })
+
   it('pans on Space + drag, with the grab cursor, and leaves node presses to the click', () => {
     const { container, view, handlers } = mount()
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ', cancelable: true }))

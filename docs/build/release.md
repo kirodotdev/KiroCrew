@@ -436,8 +436,11 @@ Every channel file, on every platform, also carries `releaseNotes`: the version'
 `CHANGELOG.md` section, which the desktop app shows for a pending update before the
 user installs it. `scripts/feed_release_notes.py` picks the section the way the release
 notes in Settings > About do (`0.4.0-insider.14` reads `## [0.4.0]`) and prints it as
-one JSON string, which is also a YAML double-quoted scalar, so no changelog text can
-break the file. A version with no section, in practice a nightly, gets `""`.
+one ASCII YAML double-quoted scalar on one line, so no changelog text can break the
+file. It is the JSON string form, except that a character past U+FFFF (an emoji) is
+written `\UXXXXXXXX`: JSON's surrogate pair is refused by strict YAML parsers,
+libyaml (Homebrew's livecheck) and go-yaml (yq). A version with no section, in
+practice a nightly, gets `""`.
 
 Every public URL is exactly one of two classes, and the class decides the cache
 policy:
@@ -1004,6 +1007,23 @@ What each consumer does with it:
   is updated. The gateway itself keeps running, and every verification or
   parse failure degrades to the ordinary dismissible prompt: the floor fails
   toward freedom, never toward coercion.
+- **Desktop bundles and containers** take no update verdict from the CLI
+  feed, and read it for this one field. Neither has a channel file, so the
+  lane is the one the running build was cut from (an LTS desktop reads
+  `lts`; a promoted stable build with an rc stamp reads stable). The gateway
+  verifies that lane's `latest-cli.json` the same way and keeps the floor
+  only when it is below it. A desktop bundle's offer and bytes stay the
+  app's own feed's, which is published apart from the CLI's: while the build
+  the app offers is still below the floor, the prompt stays an ordinary one
+  that can be closed. That holds for this feed floor alone: when the policy
+  floor (`updates.min_version`) binds the install, the prompt stays locked. A
+  container keeps the floor only once the newer image can be pulled from
+  GHCR: the prompt then shows the `docker pull` command for that image.
+  Before the image is published the container shows nothing, because a floor
+  with nothing to pull asks for what nobody can do. The signature check runs
+  the system `openssl`, looked up in the system folders only. A plain Windows
+  host has none there, so a Windows desktop app drops the feed floor like any
+  unverified one; the policy floor does not depend on it.
 - **The installer** verifies the field's format and otherwise ignores it — it
   always installs the signed version, which is exactly how a floored install
   gets satisfied.
@@ -1023,6 +1043,9 @@ Rules for setting the floor:
 - Never set it in the same release that introduces floor support: clients
   only learn to read the field after updating once, so a floor only moves
   clients that already run a floor-aware build.
+- The floor locks a desktop app's prompt only once the app's own feed offers
+  a build that reaches it. After a floored release, check that feed as in
+  [Verifying a release](#verifying-a-release).
 - Clear or lower it only to roll back a mistake; installs above the floor are
   never affected. `cli-manifest.py` refuses a floor above the manifest's own
   version and any non-bare-release value at publish time.
@@ -1305,6 +1328,19 @@ user just declined does not land on their next quit; a stage they explicitly
 downloaded stays armed, because the preference is not what put it there. The
 stage itself is never discarded, so an explicit Install still applies it with
 nothing to re-download.
+
+**The update-found notification follows "Remind me about updates".** The feed
+lane's `notifyUpdateFound` (`runtime/update/found-notice.js`) raises one system
+notification per version (`lastNudgedVersion`). It is raised by the main process before any window is
+asked, so the shell keeps its own copy of the dashboard's
+`dashboard.update_reminders` switch: `updateReminders` in the electron-store,
+default `true`, written through `updateAPI.setUpdateReminders`
+(`update:set-reminders`). Only a stored `false` keeps the notification quiet, and
+a quiet find does not write `lastNudgedVersion`, so the version still notifies
+once reminders are on again. The dashboard sends the value each time its window
+reads the setting, and sends `true` while the gateway requires the update
+(`hooks/useUpdateReminders.ts`). Downloading, arming and installing do not read
+it.
 
 **This preference and the gateway's `auto_update` are independent.** Neither
 reads or writes the other: `autoDownloadUpdates` lives in the app's

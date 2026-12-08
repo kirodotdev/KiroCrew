@@ -35,6 +35,9 @@ function ThumbShape({ s, box }: { s: Shape; box: { x: number; y: number; w: numb
       borderRadius: 3, background: 'var(--muted)', opacity: 0.5,
     }} />
   }
+  if (s.kind === 'image') {
+    return <span data-testid="canvas-thumb-shape" style={{ ...place, borderRadius: 3, background: 'var(--muted)', opacity: 0.35, border: '1px solid var(--border)' }} />
+  }
   if (s.kind === 'section') {
     return <span data-testid="canvas-thumb-shape" style={{ ...place, borderRadius: 6, background: look.fill, opacity: 0.5, border: '1px solid var(--border)' }} />
   }

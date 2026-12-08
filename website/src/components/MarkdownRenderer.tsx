@@ -28,6 +28,8 @@ import type { Element as HastElement } from 'hast'
 import '../utils/hljs'
 import { useBlockAssembler, maskInlineCode } from '../hooks/useBlockAssembler'
 import SegmentedControl from './SegmentedControl'
+import GoLink from '../guide/GoLink'
+import { isGuideLinkHref } from '../guide/guideLinkHref'
 import { urlTransform, ALLOWED_PROTOCOLS } from '../utils/urlTransform'
 import { isDesktopAppPane } from '../lib/hostRelay'
 import { safeHttpUrl } from '../lib/safeUrl'
@@ -108,6 +110,7 @@ import { APPROVAL_COMMAND_TAG } from '../lib/approvalNotificationBody'
 import { FormattedPayloadCard } from '../pages/chat/ToolDetails'
 import { isGenericLang, looksLikeMarkdown } from './markdown/markdownSniff'
 import { ALLOWED_TAGS, VERBATIM_CONTENT_TAGS, rehypeSanitize, remarkVerbatimUnknownTags } from './markdown/sanitize'
+import { rehypeMarkSvgWithoutWidth } from './markdown/markSvgWithoutWidth'
 import { holdsSessionRef, rehypeMarkFencedCode, rehypeSessionRefPunctuation, rehypeSourcepos, rehypeStableRootKeys, rehypeUnwrapBlocks, remarkSoftBreaks, SESSION_REF_TRAILING } from './markdown/treeTransforms'
 import { GLOW_TAIL_CHARS, REVEAL_IDLE_SETTLE_MS, rehypeStreamingCaret, rehypeStreamingGlow, rehypeStreamingReveal } from './markdown/streamingEffects'
 import { deferIncompleteStreamingTable, holdPartialTableRow } from './markdown/streamingTable'
@@ -156,7 +159,20 @@ function labelIsSourceUrl(label: string, source: PullRequestLink, jiraHosts: rea
   return parseSourceLinkUrl(candidate, [], jiraHosts)?.url === source.url
 }
 
-function MdAnchor({ node, href, children, [SESSION_REF_TRAILING]: trailing }: MdAnchorProps) {
+/** A guide link (`/go/setting/<id>`, `/go/place/<id>`) is claimed before any
+ *  other reading of the href: never probed as a file, never unfurled, and its
+ *  press starts the guide (`GoLink`). A `LinkOverrideCtx` claim still wins. */
+function MdAnchor(props: MdAnchorProps) {
+  const override = useContext(LinkOverrideCtx)
+  const { href, children } = props
+  const claimed = href && override ? override({ href, children }) : null
+  // `InsideLinkCtx`: a code span in the label renders as text, so the press
+  // reaches the link instead of copying the label.
+  if (!claimed && isGuideLinkHref(href)) return <GoLink href={href as string}><InsideLinkCtx.Provider value="local">{children}</InsideLinkCtx.Provider></GoLink>
+  return <MdAnchorBody {...props} />
+}
+
+function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }: MdAnchorProps) {
   const override = useContext(LinkOverrideCtx)
   const probeEnabled = useContext(PathProbeCtx)
   const actions = useContext(PathActionCtx)
@@ -679,7 +695,7 @@ function MdParagraph({ node, children }: React.HTMLAttributes<HTMLParagraphEleme
   // whether the reference ends it or sits mid-sentence. Only such a paragraph
   // gets the slot, so every other paragraph keeps its exact DOM.
   if (holdsSessionRef(node)) return <ParagraphWithNoticeSlot node={node}>{children}</ParagraphWithNoticeSlot>
-  return <p {...sp(node)} className={MD_PARAGRAPH_CLS}>{children}</p>
+  return <p {...sp(node)} data-fills-bubble={unfurl && meta === undefined ? '' : undefined} className={MD_PARAGRAPH_CLS}>{children}</p>
 }
 
 function ParagraphWithNoticeSlot({ node, children }: { node?: HastElement; children?: React.ReactNode }) {
@@ -745,13 +761,14 @@ const MD_COMPONENTS = {
     if (lang === 'mermaid') return <MermaidBlock code={codeStr} />
     if (lang === 'excalidraw') return <ExcalidrawBlock code={codeStr} />
 
-    // No `sourceStartLine` here: top-level fences never reach react-markdown
-    // (the block assembler extracts them first — see `renderBlock`'s 'code'
-    // case, which is the commentable path). A fence that DOES land here is
-    // nested (blockquote / list), where block-relative sourcepos does not map
-    // to a document line without the block-offset dance — so nested fences
-    // stay non-commentable rather than growing a gutter that can't anchor.
-    const block = <CodeBlock code={codeStr} lang={lang} complete={true} />
+    // No `sourceStartLine` here: a fence the block assembler extracts never
+    // reaches react-markdown (see `renderBlock`'s 'code' case, which is the
+    // commentable path). A fence that DOES land here is one it leaves in the
+    // text (e.g. `~~~`, indented, or nested in a blockquote / list), where
+    // block-relative sourcepos does not map to a document line without the
+    // block-offset dance — so these stay non-commentable rather than growing a
+    // gutter that can't anchor.
+    const block = <CodeBlock code={codeStr} lang={lang} complete={true} {...sp(props.node)} />
     return lang === 'plantuml' ? <PlantUmlBlock code={codeStr}>{block}</PlantUmlBlock> : block
   },
   pre({ children }) { return <>{children}</> },
@@ -841,7 +858,7 @@ const REMARK_PLUGINS: PluggableList = [
 // hast conversion can overflow on it.
 // `rehypeSessionRefPunctuation` runs after the sanitizer so the marker it
 // stamps is the only one a session reference can carry into `MdAnchor` / `InlineCode`.
-const REHYPE_PLUGINS: PluggableList = [rehypeBoundRawDepth, [rehypeRaw, { passThrough: ['math', 'inlineMath'] }], rehypeMarkFencedCode, rehypeUnwrapBlocks, rehypeSanitize, rehypeSessionRefPunctuation, rehypeKatexLazy]
+const REHYPE_PLUGINS: PluggableList = [rehypeBoundRawDepth, [rehypeRaw, { passThrough: ['math', 'inlineMath'] }], rehypeMarkFencedCode, rehypeUnwrapBlocks, rehypeSanitize, rehypeMarkSvgWithoutWidth, rehypeSessionRefPunctuation, rehypeKatexLazy]
 
 // User-message variant: base remark chain plus soft-break → hard-break.
 const REMARK_PLUGINS_WITH_BREAKS: PluggableList = [...REMARK_PLUGINS, remarkSoftBreaks]
@@ -860,7 +877,7 @@ const REMARK_PLUGINS_WITH_BREAKS_TEXT_PREVIEWS = withTextPreviews(REMARK_PLUGINS
  *  block of the message after the message itself has re-armed its scan budget. */
 const TextPreviewsCtx = createContext(0)
 
-const REHYPE_PLUGINS_WITH_SOURCEPOS: PluggableList = [rehypeBoundRawDepth, [rehypeRaw, { passThrough: ['math', 'inlineMath'] }], rehypeMarkFencedCode, rehypeUnwrapBlocks, rehypeSanitize, rehypeSessionRefPunctuation, rehypeKatexLazy, rehypeSourcepos]
+const REHYPE_PLUGINS_WITH_SOURCEPOS: PluggableList = [rehypeBoundRawDepth, [rehypeRaw, { passThrough: ['math', 'inlineMath'] }], rehypeMarkFencedCode, rehypeUnwrapBlocks, rehypeSanitize, rehypeMarkSvgWithoutWidth, rehypeSessionRefPunctuation, rehypeKatexLazy, rehypeSourcepos]
 // NOTE: remark plugin config is shared via REMARK_PLUGINS above (singleDollarTextMath:
 // false). The sourcepos variant only differs in the rehype chain.
 
@@ -1314,7 +1331,7 @@ function BlockRenderer({ block, prevBlock, onFileOpen, sourcePos, messageTs, slo
       // (artifact pages); chat renders without them and stays inert.
       const node = readOnlyCode || readOnlyCodeCtx
         ? <CodeBlock code={block.content} lang={block.language} complete={block.complete} />
-        : <RunnableCodeBlock code={block.content} lang={block.language} complete={block.complete} sourceStartLine={sourcePos ? block.startLine : undefined} runYourselfCard={runYourselfCards} info={block.info} unclosed={block.unclosed} />
+        : <RunnableCodeBlock code={block.content} lang={block.language} complete={block.complete} sourceStartLine={sourcePos ? block.startLine : undefined} sourceEndLine={sourcePos ? block.endLine : undefined} runYourselfCard={runYourselfCards} info={block.info} unclosed={block.unclosed} />
       // A closed ```plantuml fence becomes the host's PlantUML picture when it
       // can be drawn, and stays this code block when it cannot. A closed
       // approval command opens on the chat approval card's Formatted view when

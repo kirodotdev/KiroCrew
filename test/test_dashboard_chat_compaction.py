@@ -11,6 +11,7 @@ from real_session_manager import real_sessions
 from redaction_structured_cases import github_classic
 
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO
+from kiro_crew.acp.types_stop import STOP_REASON_END_TURN
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 
 
@@ -255,7 +256,8 @@ class TestRunChatCompactDeferredWait:
         immediately and never call ``wait_for_compaction``."""
         from kiro_crew.providers.base import EVENT_COMPLETE, LLMEvent
 
-        events = [LLMEvent(kind=EVENT_COMPLETE)]
+        # The harness's own end boundary is what an inline compaction is judged on.
+        events = [LLMEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)]
 
         state = self._make_state_for_run_chat(tmp_path, monkeypatch)
         slot = state.get_or_create_slot("s1")

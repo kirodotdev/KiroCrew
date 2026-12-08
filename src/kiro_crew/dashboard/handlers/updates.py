@@ -76,6 +76,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.updates_check import _UPDATE_CHECK_INTERVAL  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _VERSION_RE  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _already_noted  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_check import _build_lane_manifest  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _can_arm_this_install  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _cancel_update_check  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _check_desktop_feed  # noqa: F401
@@ -86,8 +87,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.updates_check import _check_task_generation  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _check_via_provider  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _container_image_fields  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_check import _desktop_floor_fields  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _do_update_check  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _fetch_feed_bytes  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_check import _floor_above_this_install  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _invalidate_update_check  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _judge_install  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _last_update_check  # noqa: F401
@@ -99,6 +102,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.updates_check import _run_update_check  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _upcoming_for_feed  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _update_policy_file  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_check import _verified_feed_floor  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import api_update_check  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import last_checked_at  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import note_installed_beside  # noqa: F401

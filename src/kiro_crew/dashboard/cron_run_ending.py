@@ -11,15 +11,21 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from kiro_crew.cron import cron_job_id_from_session_key
 from kiro_crew.dashboard.cron_inject import (
+    _MARKER_PREFIX,
+    _PROMPT_ROW_PREFIX,
+    _after_separator,
     ensure_cron_slot,
     inject_cron_result_to_dashboard,
     prefetch_cron_history,
     stored_cron_line,
 )
-from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.dashboard.state import MANUAL_RESUME_RECOVERY_PREFIX, DashboardState
+from kiro_crew.history_schema import is_retracted_steer_row
+from kiro_crew.session_summary import is_injected_text
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronJob
@@ -33,6 +39,9 @@ RUN_ENDED_WITHOUT_RESULT = "The run ended without a result:"
 
 #: The run-ending writes in flight, held so a started task is not collected.
 _RUN_ENDING_WRITES: set["asyncio.Task[None]"] = set()
+
+#: The job-record writes of a run a Continue finished, held as the ending writes are.
+_CONTINUED_RUN_WRITES: set["asyncio.Task[None]"] = set()
 
 
 def inject_cron_run_ending_to_dashboard(state: DashboardState, job: "CronJob", reason: str) -> None:
@@ -110,4 +119,97 @@ async def _write_run_ending(
     except Exception:
         logger.warning(
             "Cron '%s': the run's ending was not written to its tab", job.id, exc_info=True
+        )
+
+
+def record_continue_finished_run(
+    state: DashboardState, session_key: str, messages: list[dict[str, Any]], answer: str
+) -> None:
+    """Record on the job a failed run that a Continue in its own tab finished.
+
+    The landed ``end_turn`` turn calls this (``chat_turn/turn_stats.py``) with its
+    whole reply, every segment it wrote, as *answer*. It acts only on a non-empty
+    *answer* (a turn that wrote no reply text lands with none), for the job's own
+    ``cron:<id>`` session, and only when *messages* (the tab's transcript) show,
+    after the newest prompt row, that run's ending row, no row a person typed,
+    and a Continue row (``continue_slot_turn``'s inject row); a recovery turn
+    finishing that Continue's chain counts too. The cron service re-checks the
+    job under its store lock, against the time on the ending row's marker
+    (``CronService.record_continued_run_async``). The write runs as its own
+    task; a failure is logged and never reaches the turn.
+    """
+    job_id = cron_job_id_from_session_key(session_key)
+    if not answer.strip() or not job_id or session_key != f"cron:{job_id}":
+        return
+    ended_at = _continued_ending_at(messages)
+    if ended_at is None:
+        return
+    task = asyncio.get_running_loop().create_task(
+        _record_continued_run(state, job_id, answer, ended_at)
+    )
+    _CONTINUED_RUN_WRITES.add(task)
+    task.add_done_callback(_CONTINUED_RUN_WRITES.discard)
+
+
+def _content(row: dict[str, Any]) -> str:
+    return str(row.get("content") or "").lstrip()
+
+
+def _continued_ending_at(messages: list[dict[str, Any]]) -> float | None:
+    """When the newest run's ending was written, if only automation and a Continue follow it."""
+    prompt = next(
+        (
+            i
+            for i in range(len(messages) - 1, -1, -1)
+            if messages[i].get("role") == "user"
+            and _content(messages[i]).startswith(_PROMPT_ROW_PREFIX)
+        ),
+        None,
+    )
+    if prompt is None:
+        return None
+    result = next(
+        (i for i in range(prompt + 1, len(messages)) if messages[i].get("role") == "assistant"),
+        None,
+    )
+    if result is None:
+        return None
+    ended_at = _ending_written_at(_content(messages[result]))
+    later = messages[result + 1 :]
+    if ended_at is None or any(
+        m.get("role") == "user"
+        and not is_injected_text(_content(m))
+        and not is_retracted_steer_row(m)
+        for m in later
+    ):
+        return None
+    continued = any(
+        m.get("role") == "inject" and _content(m).startswith(MANUAL_RESUME_RECOVERY_PREFIX)
+        for m in later
+    )
+    return ended_at if continued else None
+
+
+def _ending_written_at(content: str) -> float | None:
+    """The marker time of a row :func:`inject_cron_run_ending_to_dashboard` wrote, else ``None``."""
+    header, _sep, body = content.partition("\n\n")
+    if not header.startswith("# Cron Job Result:") or not body.startswith(_MARKER_PREFIX):
+        return None
+    marker, close, rest = body[len(_MARKER_PREFIX) :].partition(" -->")
+    if not close or not _after_separator(rest).startswith(RUN_ENDED_WITHOUT_RESULT):
+        return None
+    try:
+        return float(marker.rpartition(":")[2])
+    except ValueError:
+        return None
+
+
+async def _record_continued_run(
+    state: DashboardState, job_id: str, answer: str, ended_at: float
+) -> None:
+    try:
+        await state.crons.record_continued_run_async(job_id, answer, ended_at)
+    except Exception:
+        logger.warning(
+            "Cron '%s': the run a Continue finished was not recorded", job_id, exc_info=True
         )

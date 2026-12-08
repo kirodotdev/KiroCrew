@@ -52,6 +52,7 @@ from kiro_crew.history_search_listing import (  # noqa: F401 - facade re-exports
     _apply_metadata,
     _cached_head,
     _catalog_title,
+    _epoch_seconds,
     _parse_metadata_line,
     _project_crew_fields,
     _unreadable_session_files_lock,
@@ -989,6 +990,7 @@ class SessionCatalogProjection:
         # private ones can go unreported. An accurate count would reveal them.
         searched = min(eligible, scan_window)
         allowed, rowids, postings = self._index_shortlist(window, needles)
+        self._release_vouched_texts(rowids)
         if keys is None and title_filter is None:
             # Only an unrestricted search sees every live session's row; one
             # restricted by *keys* or by a title would prune entries other
@@ -1133,7 +1135,9 @@ class SessionCatalogProjection:
         if by_meaning and title_filter is None:
             from kiro_crew.history_vectors_search import meaning_route
 
-            meaning = meaning_route(self, query, needles, window, scored, limit, meaning_accept)
+            meaning = meaning_route(
+                self, query, needles, window, scored, limit, meaning_accept, rowids
+            )
             if meaning is not None:
                 routed, semantic = meaning
                 needs = {meta["key"]: needs_snippet for *_rest, meta, needs_snippet in scored}
@@ -1535,6 +1539,22 @@ class SessionCatalogProjection:
                 if live is None:
                     live = _LiveDigests({row.digest for row in rowids.values()})
                 memo.retain(live)
+
+    def _release_vouched_texts(self, rowids: "dict[str, IndexRow]") -> None:
+        """Free the fold and snippet entries of sessions the index now vouches for.
+
+        A session folds into these caches only while no index row matches its
+        file: before the indexer reached it, or while it is being written. Once
+        a row matches, scoring, snippets and the meaning route's literal check
+        read the index instead (``_folded_for``), so the entry
+        is never read again, yet it stays in the window and the prune keeps it.
+        Left there it holds its budget for the life of the process, and because
+        the caches refuse admission when full, the next session written to is
+        the one that cannot be cached.
+        """
+        if rowids:
+            self._log._folded_cache.drop(rowids)
+            self._log._snippet_cache.drop(rowids)
 
     def _prune_search_memos(self, live_keys: set[str]) -> None:
         """Free budget held by sessions that have left the scan window.

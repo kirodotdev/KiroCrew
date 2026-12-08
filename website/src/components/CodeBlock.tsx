@@ -257,13 +257,18 @@ function GutterButton(
 }
 
 export const CodeBlock = memo(function CodeBlock(
-  { code, lang, complete, headerActions, sourceStartLine }: {
+  { code, lang, complete, headerActions, sourceStartLine, sourceEndLine, 'data-sourcepos': sourcepos }: {
     code: string; lang?: string; complete: boolean; headerActions?: React.ReactNode
     /** 1-based line (in the enclosing markdown source) of this block's FIRST
      *  CONTENT line — the block assembler's `startLine`. Only set where the
      *  renderer runs with source positions (artifact pages); combined with a
      *  mounted `CodeCommentContext` it enables line-anchored commenting. */
     sourceStartLine?: number
+    /** The block assembler's `endLine`, set beside `sourceStartLine`. */
+    sourceEndLine?: number
+    /** A fence the block assembler leaves to react-markdown has no `sourceStartLine`;
+     *  its block-relative `data-sourcepos` (rehypeSourcepos) places it instead. */
+    'data-sourcepos'?: string
   },
 ) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
@@ -398,7 +403,17 @@ export const CodeBlock = memo(function CodeBlock(
     // `overflow-clip`, not `overflow-hidden`: clip rounds the corners without
     // making the block a scroll container, so the sticky header below sticks to
     // the page's scroller instead of to this box.
-    <div ref={nearRef} className="code-block group/code rounded-xl border border-border bg-bg-elevated overflow-clip has-[>.pierre-surface:focus-visible]:outline-2 has-[>.pierre-surface:focus-visible]:outline-solid has-[>.pierre-surface:focus-visible]:outline-accent has-[>.pierre-surface:focus-visible]:outline-offset-[-2px]">
+    // `data-source-lines`: the fence's own source lines, opening to closing, which
+    // a copy of a preview selection as Markdown reads (markdownPanelSourcePos.ts),
+    // as it reads `data-sourcepos` on a fence without them.
+    // `pb-7` with the code body's `-mb-7`: the block keeps its height, but its
+    // content box, which bounds how far the sticky header can slide, ends one
+    // code line plus its bottom padding (28px) short of the bottom edge. So the
+    // header leaves with the block before it reaches the last line, and a block
+    // of one line keeps its code in view instead of the header covering it.
+    // In chat the line follows the message font size, and so does this reserve
+    // (styles/message-font-size.css).
+    <div ref={nearRef} data-source-lines={sourceStartLine != null && sourceEndLine != null ? `${sourceStartLine - 1}-${sourceEndLine}` : undefined} data-sourcepos={sourcepos} className="code-block group/code rounded-xl border border-border bg-bg-elevated overflow-clip pb-7 has-[>.pierre-surface:focus-visible]:outline-2 has-[>.pierre-surface:focus-visible]:outline-solid has-[>.pierre-surface:focus-visible]:outline-accent has-[>.pierre-surface:focus-visible]:outline-offset-[-2px]">
       {/* Sticky, so the header stays in view while any part of a long block is
           on screen. In a chat transcript it stops under the title row and the
           pinned prompt (`--mc-transcript-top-inset`, set by usePinnedPrompt);
@@ -441,7 +456,7 @@ export const CodeBlock = memo(function CodeBlock(
           conditioning tabIndex on the tag would move keyboard behavior with content
           type, and a focusable non-scrolling region is harmless. */}
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
-      <div /* focus-cue-ok: the ring is drawn on the .code-block card above, via has-[>.pierre-surface:focus-visible]. */ className="pierre-surface relative z-0 outline-hidden" style={isWrapped ? WRAPPED_SURFACE_STYLE : undefined} tabIndex={0} role="region" aria-label={lang ? i18nT('components.codeBlock.code_region', { lang }) : i18nT('components.codeBlock.code_label')}>
+      <div /* focus-cue-ok: the ring is drawn on the .code-block card above, via has-[>.pierre-surface:focus-visible]. */ className="pierre-surface relative z-0 -mb-7 outline-hidden" style={isWrapped ? WRAPPED_SURFACE_STYLE : undefined} tabIndex={0} role="region" aria-label={lang ? i18nT('components.codeBlock.code_region', { lang }) : i18nT('components.codeBlock.code_label')}>
         {/* The fade sits on this inner box, not on the focusable region: a
             mask hides everything outside its box, the focus ring included. */}
         <div data-fade-right={fadeRight ? 'true' : undefined} className="edge-fade-x">

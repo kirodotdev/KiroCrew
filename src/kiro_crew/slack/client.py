@@ -40,7 +40,8 @@ _HISTORY_PAGE_SIZE = 200
 
 # A Slack file fetch is the one outbound request that carries the bot token in
 # an ``Authorization`` header, and its URL is not ours: it is whatever
-# ``url_private_download`` / ``url_private`` the inbound event envelope carried.
+# ``url_private_download`` / ``url_private`` the inbound event envelope carried,
+# or ``files.info`` returned for a Slack Connect file.
 # So the host is constrained to Slack's own domain, which is the boundary that
 # makes attaching the credential safe at all — anything else is a request to
 # hand bot-level workspace access to a third party. Suffix-matched rather than
@@ -242,6 +243,10 @@ class SlackClientOps(ABC):
     async def canvas_permalink(self, canvas_id: str) -> str:
         """A canvas's permalink (``files.info``), or ``""`` when unavailable."""
         return ""
+
+    async def file_info(self, file_id: str) -> dict:
+        """A file's own entry (``files.info``): name, type and download URL; ``{}`` when unavailable."""
+        return {}
 
     @abstractmethod
     async def upload_file(
@@ -798,9 +803,12 @@ class RealSlackClient(SlackClientOps):
         )
 
     async def canvas_permalink(self, canvas_id: str) -> str:
-        resp = await self._web.files_info(file=canvas_id)
+        return str((await self.file_info(canvas_id)).get("permalink") or "")
+
+    async def file_info(self, file_id: str) -> dict:
+        resp = await self._web.files_info(file=file_id)
         file = resp.get("file")
-        return str(file.get("permalink") or "") if isinstance(file, dict) else ""
+        return dict(file) if isinstance(file, dict) else {}
 
     async def views_publish(self, user_id: str, view: dict) -> None:
         await self._web.views_publish(user_id=user_id, view=view)
@@ -1505,11 +1513,11 @@ class RealSlackClient(SlackClientOps):
                             "Slack sent a sign-in page instead of the file: add the"
                             " files:read bot scope to the Slack app and reinstall it"
                         )
-                    # Off-loop: a 20 MiB document is ~2,500 write() calls, and this
+                    # Off-loop: a 20 MiB document is ~320 write() calls, and this
                     # runs on the gateway's single event loop.
                     fh = await asyncio.to_thread(open, dest, "wb")
                     try:
-                        async for chunk in resp.content.iter_chunked(8192):
+                        async for chunk in resp.content.iter_chunked(65536):
                             await asyncio.to_thread(fh.write, chunk)
                     finally:
                         await asyncio.to_thread(fh.close)

@@ -9,6 +9,13 @@ field to ride in. Every tab of one principal in one session folds into a single
 Nothing here is persisted. An entry lives :data:`PRESENCE_TTL_SECONDS` past its
 last accepted report and goes with its socket on disconnect. Presence never
 grants access, holds capacity or frees a runtime slot.
+
+A connection also says, without content, whether its draft in that session is
+open. Each accepted report states it: ``typing`` or ``"draft": "open"`` keeps it
+open, and any other report closes it. It lapses with the entry, and
+:data:`DRAFT_IDLE_SECONDS` after the connection's last ``typing`` report, so a
+missed close cannot hold an app forever. Nothing pushes it; an app send that
+asks to wait for drafts reads it (:meth:`PresenceRegistry.draft_open_seconds`).
 """
 
 from __future__ import annotations
@@ -33,6 +40,8 @@ from kiro_crew.shared_crew.contracts import Principal
 MAX_TRACKED_CONNECTIONS = 1024
 #: Longest session key a report may name; anything longer is malformed.
 MAX_SESSION_KEY_LEN = 256
+#: Seconds after a connection's last ``typing`` report that its open draft stops counting.
+DRAFT_IDLE_SECONDS = 60
 
 _ACTIVITY_RANK = {Activity.IDLE: 0, Activity.VIEWING: 1, Activity.TYPING: 2}
 
@@ -51,6 +60,11 @@ class _Connection:
     refreshed: float
     #: Wall time of the same report, for the browser-facing ``expires_at``.
     refreshed_wall: float
+    #: Whether this connection's draft in ``session_key`` is open.
+    draft_open: bool = False
+    #: Monotonic time of the last ``typing`` report in ``session_key`` (or of the
+    #: first open-draft report, after a reconnect); 0 when none.
+    typed: float = 0.0
 
 
 def _ends_typing(prior: _Connection, session_key: str, activity: Activity) -> bool:
@@ -83,6 +97,11 @@ def parse_draft_empty(frame: object) -> bool:
     is one. Any other value reads as "not said".
     """
     return isinstance(frame, dict) and frame.get("draft") == "empty"
+
+
+def parse_draft_open(frame: object) -> bool:
+    """Whether a client frame says this tab's draft is open (``"draft": "open"``)."""
+    return isinstance(frame, dict) and frame.get("draft") == "open"
 
 
 def parse_activity_frame(frame: object) -> tuple[str, Activity] | None:
@@ -126,12 +145,19 @@ class PresenceRegistry:
         self._conns: dict[str, _Connection] = {}
 
     def report(
-        self, conn_id: str, principal: Principal, session_key: str, activity: Activity
+        self,
+        conn_id: str,
+        principal: Principal,
+        session_key: str,
+        activity: Activity,
+        *,
+        draft_open: bool = False,
     ) -> ReportResult:
         """Record one connection's activity in one session.
 
         ``principal`` is the connection's verified actor, supplied by the
-        socket handler, never by the frame.
+        socket handler, never by the frame. A ``typing`` report or *draft_open*
+        keeps the connection's draft open; any other report closes it.
         """
         if not conn_id or not session_key or len(session_key) > MAX_SESSION_KEY_LEN:
             return ReportResult(False, reason=REFUSED_MALFORMED)
@@ -151,12 +177,17 @@ class PresenceRegistry:
             old_before = None
             if prior is not None and prior.session_key != session_key:
                 old_before = self._fold_locked(prior.session_key)
+            typed = prior.typed if prior is not None and prior.session_key == session_key else 0.0
+            if activity is Activity.TYPING or (draft_open and not typed):
+                typed = now
             self._conns[conn_id] = _Connection(
                 principal=principal,
                 session_key=session_key,
                 activity=activity,
                 refreshed=now,
                 refreshed_wall=self._wall(),
+                draft_open=draft_open or activity is Activity.TYPING,
+                typed=typed,
             )
             if self._signature(self._fold_locked(session_key)) != self._signature(before):
                 changed.add(session_key)
@@ -166,6 +197,29 @@ class PresenceRegistry:
                 ):
                     changed.add(prior.session_key)
             return ReportResult(True, tuple(sorted(changed)))
+
+    def close_draft(self, conn_id: str, session_key: str) -> None:
+        """*conn_id*'s draft in *session_key* went empty (cleared or sent)."""
+        with self._lock:
+            conn = self._conns.get(conn_id)
+            if conn is not None and conn.session_key == session_key:
+                conn.draft_open = False
+
+    def draft_open_seconds(self, session_key: str) -> float:
+        """Seconds until the newest open draft in *session_key* lapses, or 0 for none.
+
+        Only a person's connection counts (``typing_lease.can_hold``).
+        """
+        with self._lock:
+            now = self._clock()
+            left = [
+                min(self._ttl - (now - c.refreshed), DRAFT_IDLE_SECONDS - (now - c.typed))
+                for c in self._conns.values()
+                if c.session_key == session_key
+                and c.draft_open
+                and typing_lease.can_hold(c.principal)
+            ]
+            return max([0.0, *left])
 
     def disconnect(self, conn_id: str) -> tuple[str, ...]:
         """Drop a closed connection; return the sessions whose presence changed."""
@@ -279,9 +333,14 @@ def handle_activity_frame(
     if not isinstance(slots, dict) or session_key not in slots:
         return ReportResult(False, reason=REFUSED_MALFORMED)
     registry = presence_for(state)
-    result = registry.report(conn_id, principal, session_key, activity)
-    _broadcast(state, registry, result.changed)
     draft_empty = parse_draft_empty(frame)
+    result = registry.report(
+        conn_id, principal, session_key, activity, draft_open=parse_draft_open(frame)
+    )
+    if draft_empty:
+        # Applied even inside the spacing, like the lease release below.
+        registry.close_draft(conn_id, session_key)
+    _broadcast(state, registry, result.changed)
     # The typing lease rides the same report. A typing report renews it only
     # when the presence registry accepted it (so the lease keeps the presence
     # rate limit); an empty-draft report only ever releases, so it applies even

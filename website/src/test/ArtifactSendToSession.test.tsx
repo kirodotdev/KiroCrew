@@ -93,6 +93,14 @@ describe('ArtifactSendToSession', () => {
     expect(names.indexOf('Busy')).toBeLessThan(names.indexOf('Quiet'))
   })
 
+  it('follows the session list while the submenu is open', async () => {
+    const { store } = setup([slot('chat-1', 'Release prep')])
+    await openMenu()
+    await screen.findByRole('menuitem', { name: 'Release prep' })
+    act(() => { store.dispatch(fetchSlots.fulfilled([slot('chat-1', 'Release prep'), slot('chat-2', 'Late arrival')], 'req')) })
+    expect(await screen.findByRole('menuitem', { name: 'Late arrival' })).toBeInTheDocument()
+  })
+
   it('seeds the chosen session with the reference appended to its stored draft', async () => {
     saveDrafts({ 'chat-1': 'half-typed thought' })
     const { onSend } = setup([slot('chat-1', 'Release prep')])

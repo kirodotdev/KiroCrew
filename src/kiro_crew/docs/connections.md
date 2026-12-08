@@ -561,7 +561,7 @@ changes, Details names the folders added and removed. A row's state is one of:
 | State | Meaning |
 |---|---|
 | **shared** | All new chats use one copy |
-| **direct** | Each chat launches its own MCP server. A row with Share on also reads **direct** while the switch at the top is off, when its env names a vault secret, or when it needs a setting each chat keeps. The server's [MCP Apps](mcp-apps.md) need Share on, whatever the switch at the top says; with Share off they show as plain text |
+| **direct** | Each chat launches its own MCP server. A row with Share on also reads **direct** while the switch at the top is off, when its env names a vault secret, or when it needs a setting each chat keeps. On kiro-cli the server's [MCP Apps](mcp-apps.md) need Share on, whatever the switch at the top says; with Share off they show as plain text. On KAS the engine renders them with Share off too |
 | **Can't share** | It has no stdio pipe, it hands out credentials, or its command cannot be approved here, such as when too many agents start it with different settings (the row names the limit and the way back) |
 | **Paused · command changed** | Its command or settings changed since you approved it, so it runs inside each chat until you press **Approve update** |
 | **Paused · not approved yet** | It was added in a config file and never approved here; **Share across chats** shares it |

@@ -5,7 +5,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
+import os
+import sqlite3
 import struct
+import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -15,6 +19,7 @@ from member_memory_helpers import request
 
 from kiro_crew import memory_graph_files
 from kiro_crew import memory_graph_redact as graph_redact
+from kiro_crew import memory_graph_selection as selection
 from kiro_crew import memory_graph_service
 from kiro_crew.dashboard.handlers import memory_edit
 from kiro_crew.dashboard.handlers import memory_graph_layout_api as api
@@ -51,6 +56,12 @@ async def _ready(env, store):
     raise AssertionError("the layout never became ready")
 
 
+def _gid(env, store, raw):
+    """The opaque id every graph route names the memory *raw* by in *store*."""
+    graph = memory_graph_service.graph_for(Path(_tier(env, store)._db_path))
+    return api._graph_id(raw, graph.sidecar.id_salt())
+
+
 def _seed(tier, n, word="zebra", every=1):
     for i in range(n):
         text = f"note {i} about {word}" if i % every == 0 else f"note {i} about otters"
@@ -81,7 +92,8 @@ async def test_each_node_names_its_links_both_ways_and_a_forgotten_memory_loses_
             assert links[b][a] == sim
             assert sim >= 0.55
     gone = next(i for i, out in links.items() if out)
-    tier.delete_semantic(gone, "user_explicit")
+    raw = {n["id"]: n["record"]["id"] for n in page["nodes"]}[gone]
+    tier.delete_semantic(raw, "user_explicit")
     page = await _get(env, api.api_memory_graph_nodes, name, bbox=EVERYWHERE)
     assert all(gone not in {o for o, _ in n["links"]} for n in page["nodes"])
 
@@ -106,7 +118,7 @@ async def test_activity_locates_ids_in_the_overview_without_reading_node_tiles(e
         memory_graph_activity._located_frame, name, "recall", ["user.n0", "user.n29"]
     )
     assert frame["layout"] == overview["layout"]
-    assert set(frame["clusters"]) == {"user.n0", "user.n29"}
+    assert set(frame["clusters"]) == {_gid(env, name, "user.n0"), _gid(env, name, "user.n29")}
     assert set(frame["clusters"].values()) <= {c["id"] for c in overview["clusters"]}
     assert frame["store"] == ("" if name == "default" else name)
 
@@ -120,7 +132,8 @@ async def test_search_finds_every_match_none_of_them_loaded(env, name):
     body = await _get(env, api.api_memory_graph_search, name, q="zebra")
 
     assert body["total"] == 50
-    assert {m["id"] for m in body["matches"]} == {f"user.n{i}" for i in range(0, 300, 6)}
+    lit = {m["id"] for m in body["matches"]}
+    assert lit == {_gid(env, name, f"user.n{i}") for i in range(0, 300, 6)}
     assert all(isinstance(m["x"], float) and isinstance(m["y"], float) for m in body["matches"])
     # Every match names its cluster, so the page counts hits per topic unloaded.
     overview = await _get(env, api.api_memory_graph_overview, name)
@@ -152,8 +165,9 @@ async def test_graph_search_set_and_count_equal_the_list_with_word_and_meaning_h
     assert listed.status == 200
     words = json.loads(listed.text)
     graph = await _get(env, api.api_memory_graph_search, name, q="worktree")
-    assert {m["id"] for m in graph["matches"]} == {row["id"] for row in words["entries"]}
-    assert {m["id"] for m in graph["matches"]} == {"user.word", "user.both"}
+    lit = {m["id"] for m in graph["matches"]}
+    assert lit == {_gid(env, name, row["id"]) for row in words["entries"]}
+    assert lit == {_gid(env, name, "user.word"), _gid(env, name, "user.both")}
     assert graph["total"] == words["total"] == 2
     assert graph["meaning"] is False
 
@@ -196,7 +210,8 @@ async def test_box_search_counts_and_lists_only_matching_memories(env, name):
     assert selected["count"] == searched["total"]
     filters = {"box": EVERYWHERE, "box_layout": selected["layout"]}
     listed = await _get(env, memory_edit.api_memory_records, name, q="zebra", **filters)
-    assert {e["id"] for e in listed["entries"]} == {m["id"] for m in searched["matches"]}
+    lit = {m["id"] for m in searched["matches"]}
+    assert {_gid(env, name, e["id"]) for e in listed["entries"]} == lit
     preview = await memory_edit.api_memory_bulk_preview(
         request(
             env,
@@ -220,6 +235,27 @@ async def test_box_search_counts_and_lists_only_matching_memories(env, name):
 
 
 @pytest.mark.asyncio
+async def test_a_box_over_a_capped_search_counts_only_the_lit_matches(env, monkeypatch):
+    _seed(_tier(env, "default"), 6, every=3)
+    await _ready(env, "default")
+    cap = selection.SEARCH_CAP
+    monkeypatch.setattr(selection, "SEARCH_CAP", 1)
+    searched = await _get(env, api.api_memory_graph_search, "default", q="zebra")
+    assert searched["total"] == 2
+    assert len(searched["matches"]) == 1
+    selected = await _get(env, api.api_memory_graph_select, "default", bbox=EVERYWHERE, q="zebra")
+    assert selected["count"] == 1
+    spec = Path(__file__).parents[1] / "docs/system-specs/modules/memory-skills-hooks.md"
+    (row,) = [
+        line
+        for line in spec.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| GET | `/api/memory/graph/select` |")
+    ]
+    assert f"first {cap:,}" in row
+    assert "all matches" not in row and "every match" not in row
+
+
+@pytest.mark.asyncio
 async def test_a_box_lists_only_the_records_inside_it(env):
     name = "member-alice"
     _seed(_tier(env, name), 40)
@@ -232,7 +268,7 @@ async def test_a_box_lists_only_the_records_inside_it(env):
         request(env, query={"store": name, "box": box, "box_layout": page["layout"]}, owner=True)
     )
     body = json.loads(listed.text)
-    assert [e["id"] for e in body["entries"]] == [one["id"]]
+    assert [e["id"] for e in body["entries"]] == [one["record"]["id"]]
 
 
 @pytest.mark.asyncio
@@ -244,7 +280,8 @@ async def test_box_pages_cover_every_node(env, name):
     for _ in range(75):
         query = {"bbox": EVERYWHERE, "limit": "20", **({"cursor": cursor} if cursor else {})}
         page = await _get(env, api.api_memory_graph_nodes, name, **query)
-        seen += [n["id"] for n in page["nodes"]]
+        seen += [n["record"]["id"] for n in page["nodes"]]
+        assert all(n["id"] == _gid(env, name, n["record"]["id"]) for n in page["nodes"])
         cursor = page["cursor"]
         if cursor is None:
             break
@@ -306,14 +343,14 @@ async def test_box_revision_tracks_reconciled_placements(env, name, change):
     assert graph.sidecar.meta()["built_at"] == built_at
     if change == "forget":
         assert current["layout"] == first["layout"]
-        assert "user.n0" not in {n["id"] for n in current["nodes"]}
+        assert "user.n0" not in {n["record"]["id"] for n in current["nodes"]}
         listed = await _get(env, memory_edit.api_memory_records, name, **filters)
         assert listed["total"] == 29
         return
     if change == "backfill":
         assert graph.sidecar.positions(["user.n0"])["user.n0"] != before
     else:
-        assert "user.late" in {n["id"] for n in current["nodes"]}
+        assert "user.late" in {n["record"]["id"] for n in current["nodes"]}
     assert current["layout"] == f"{built_at}.1"
     listed = await memory_edit.api_memory_records(
         request(env, query={"store": name, **filters}, owner=True)
@@ -421,6 +458,33 @@ async def test_the_overview_revision_moves_when_a_node_page_can_differ(
 
     assert moved not in ("", first)
     assert await _revision(env, name) == moved
+
+
+@pytest.mark.asyncio
+async def test_the_overview_names_the_revision_read_before_its_bounds(env, monkeypatch):
+    """A row placed while the overview reads its bounds leaves the older revision
+    on the reply, so the next poll sees the newer one and reads again."""
+    name = "default"
+    tier = _tier(env, name)
+    _seed_kinds(tier)
+    first = (await _ready(env, name))["revision"]
+    graph = memory_graph_service.graph_for(Path(tier._db_path))
+    summary, nodes_revision = graph.sidecar.summary, graph.sidecar.nodes_revision
+    placed = {"done": False}
+
+    def summary_then_place():
+        out = summary()
+        placed["done"] = True
+        return out
+
+    def revision_after_place():
+        return nodes_revision() + (".placed" if placed["done"] else "")
+
+    monkeypatch.setattr(graph.sidecar, "summary", summary_then_place)
+    monkeypatch.setattr(graph.sidecar, "nodes_revision", revision_after_place)
+    body = await _get(env, api.api_memory_graph_overview, name)
+    assert body["revision"] == first
+    assert await _revision(env, name) != first
 
 
 @pytest.mark.asyncio
@@ -773,8 +837,8 @@ async def test_secret_fact_keys_are_redacted_consistently_in_nodes_and_search(en
     node = page["nodes"][0]
     match = search["matches"][0]
     assert node["id"] == match["id"]
-    assert node["id"].startswith(node["record"]["id"] + "#")
-    assert node["id"] != key
+    assert node["id"][0] == "m" and len(node["id"]) == 17 and node["id"] != key
+    assert node["record"]["id"] not in node["id"]
     for value in (node["id"], node["record"]["id"], node["label"], match["id"]):
         assert token[:4] not in value
         assert token[4:] not in value
@@ -814,16 +878,15 @@ async def test_two_keys_that_redact_alike_stay_two_nodes_each_opening_its_own(en
     assert {m["id"] for m in search["matches"]} == {n["id"] for n in nodes}
     for token in (first, second):
         assert token[4:] not in json.dumps(nodes)
-    # The suffix is keyed with the layout file's own salt, which no reply carries:
+    # The id is keyed with the layout file's own salt, which no reply carries:
     # from the stored id alone, nobody can check a guess against it.
     salt = memory_graph_service.graph_for(Path(tier._db_path)).sidecar.id_salt()
     assert salt.hex() not in json.dumps([nodes, search])
     for token in (first, second):
         raw = f"user.{token}"
-        bare = hashlib.blake2b(raw.encode(), digest_size=4).hexdigest()
-        keyed = hashlib.blake2b(raw.encode(), digest_size=4, key=salt).hexdigest()
-        assert not any(n["id"].endswith(bare) for n in nodes)
-        assert any(n["id"].endswith("#" + keyed) for n in nodes)
+        bare = "m" + hashlib.blake2b(raw.encode(), digest_size=8).hexdigest()
+        assert bare not in {n["id"] for n in nodes}
+    assert all(n["id"][0] == "m" and len(n["id"]) == 17 for n in nodes)
     # Each node's ref still opens its own memory.
     opened = set()
     for n in nodes:
@@ -844,7 +907,7 @@ async def test_a_secret_across_the_label_cut_is_redacted_whole(env):
     await _ready(env, name)
 
     page = await _get(env, api.api_memory_graph_nodes, name, bbox=EVERYWHERE)
-    label = next(n["label"] for n in page["nodes"] if n["id"] == "user.secret")
+    label = next(n["label"] for n in page["nodes"] if n["record"]["id"] == "user.secret")
     assert token[4:30] not in label
     assert len(label) <= memory_graph_files.LABEL_CHARS
 
@@ -1056,6 +1119,8 @@ async def test_a_build_an_earlier_gateway_left_is_removed_when_a_new_build_start
     left.write_bytes(b"half a build")
     journal = Path(f"{left}-journal")
     journal.write_bytes(b"j")
+    status = Path(f"{left}{memory_graph_files.PROGRESS_SUFFIX}")
+    status.write_bytes(b'{"phase": "read", "rows": 30}')
     monkeypatch.setattr(memory_graph_service.gl, "REBUILD_DRIFT", -1.0)
     monkeypatch.setattr(memory_graph_service.gl, "spawn_rebuild", lambda *_a: _HeldBuild())
 
@@ -1065,6 +1130,7 @@ async def test_a_build_an_earlier_gateway_left_is_removed_when_a_new_build_start
     assert memory_graph_service.graph_for(Path(tier._db_path))._build is not None
     assert not left.exists()
     assert not journal.exists()
+    assert not status.exists()
     assert (store_dir / memory_graph_files.GRAPH_LAYOUT_FILE).exists()
 
 
@@ -1149,6 +1215,24 @@ async def test_malformed_queries_are_refused(env, query):
         request(env, query={"store": "member-alice", **query}, owner=True)
     )
     assert response.status == 400
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rowid", [10**20, -(10**20)])
+async def test_a_cursor_row_id_past_the_integer_range_is_refused(env, rowid):
+    _seed(_tier(env, "default"), 30)
+    await _ready(env, "default")
+    first = await _get(env, api.api_memory_graph_nodes, "default", bbox=EVERYWHERE, limit="10")
+    gen, weight, _rowid = first["cursor"].split(":", 2)
+    response = await api.api_memory_graph_nodes(
+        request(
+            env,
+            query={"store": "default", "bbox": EVERYWHERE, "cursor": f"{gen}:{weight}:{rowid}"},
+            owner=True,
+        )
+    )
+    assert response.status == 400
+    assert "cursor is not one this route returned" in response.text
 
 
 @pytest.mark.asyncio
@@ -1245,3 +1329,621 @@ async def test_live_decay_rates_refresh_graph_weights_without_a_write(
     assert memory_graph_service._files_stamp(Path(tier._db_path)) == stamp
     assert after["layout"] == before["layout"]
     assert 0 < after["nodes"][0]["weight"] < before["nodes"][0]["weight"]
+
+
+def _db(env, name) -> Path:
+    return Path(_tier(env, "" if name == "default" else name)._db_path)
+
+
+def _stores(env, *names):
+    """``(name, open store)`` pairs as the gateway's memory loop passes them."""
+    return [(n, _tier(env, n)) for n in names or ("default", "member-alice", "member-bob")]
+
+
+def _closed(env, *names):
+    """``(name, database path)`` pairs: stores the gateway has not opened."""
+    return [(n, _db(env, n)) for n in names]
+
+
+def _written_at(env, name, seconds: int) -> None:
+    """Set store *name*'s database and WAL modification times to *seconds* past
+    a fixed instant, so the pass's order does not hang on the clock's grain."""
+    ns = (10**9 + seconds) * 10**9
+    for path in (_db(env, name), Path(f"{_db(env, name)}-wal")):
+        if path.exists():
+            os.utime(path, ns=(ns, ns))
+
+
+def _spawned(monkeypatch, proc_for=lambda _db, _out: _HeldBuild()):
+    """Record each build child the service starts; *proc_for* makes its stand-in."""
+    started: list[Path] = []
+
+    def spawn(db_path, out):
+        started.append(Path(db_path))
+        return proc_for(db_path, out)
+
+    monkeypatch.setattr(memory_graph_service.gl, "spawn_rebuild", spawn)
+    return started
+
+
+def _layout_file(env, name) -> Path:
+    return _db(env, name).parent / memory_graph_files.GRAPH_LAYOUT_FILE
+
+
+def _build_here(env, name, out: Path | None = None) -> Path:
+    """Build store *name*'s layout in this process (no child), into *out* or its
+    layout file."""
+    out = out or _layout_file(env, name)
+    memory_graph_service.gl.build_sidecar(_db(env, name), out)
+    return out
+
+
+@pytest.mark.asyncio
+async def test_start_up_builds_a_stale_layout_and_leaves_a_current_one_and_an_empty_store(
+    env, monkeypatch
+):
+    for name in STORES:
+        _seed(_tier(env, name), 30)
+        _build_here(env, name)
+    # A layout of another version, as after an update that bumped LAYOUT_VERSION.
+    db = sqlite3.connect(_layout_file(env, "default"))
+    db.execute("UPDATE meta SET value = ? WHERE key = 'version'", (json.dumps(-1),))
+    db.commit()
+    db.close()
+    started = _spawned(monkeypatch)
+    stores = _stores(env)
+
+    assert memory_graph_service.start_due_build(stores) is True
+    assert started == [_db(env, "default")]
+    assert memory_graph_service.start_due_build(stores) is False
+    # The build fails and a graph read takes its exit: the start-up starter does
+    # not try that store again; the read path retries on its own clock.
+    memory_graph_service.graph_for(_db(env, "default"))._build.proc.kill()
+    body = await _get(env, api.api_memory_graph_overview, "default")
+    assert body["status"] == memory_graph_service.STATUS_BUILDING
+    assert memory_graph_service.graph_for(_db(env, "default"))._build is None
+    assert memory_graph_service.start_due_build(stores) is False
+    assert started == [_db(env, "default")]
+    assert not _layout_file(env, "member-bob").exists()
+
+
+@pytest.mark.asyncio
+async def test_start_up_builds_stores_with_memories_and_no_layout_one_at_a_time(env, monkeypatch):
+    _seed(_tier(env, "member-alice"), 30)
+    _seed(_tier(env, "member-bob"), 30)
+    _written_at(env, "member-alice", 2)
+    _written_at(env, "member-bob", 1)
+    started = _spawned(monkeypatch)
+    stores = _stores(env)
+
+    assert memory_graph_service.start_due_build(stores) is True
+    assert started == [_db(env, "member-alice")]
+    # Bob waits while Alice's child runs, and starts once it has exited.
+    assert memory_graph_service.start_due_build(stores) is False
+    memory_graph_service.graph_for(_db(env, "member-alice"))._build.proc.kill()
+    assert memory_graph_service.start_due_build(stores) is True
+    assert started == [_db(env, "member-alice"), _db(env, "member-bob")]
+
+
+@pytest.mark.asyncio
+async def test_start_up_on_a_blank_install_spawns_nothing_and_writes_nothing(env, monkeypatch):
+    started = _spawned(monkeypatch)
+
+    assert memory_graph_service.start_due_build(_stores(env)) is False
+    assert started == []
+    for name in ("default", "member-alice", "member-bob"):
+        assert sorted(p.name for p in _db(env, name).parent.glob("*graph_layout*")) == []
+
+
+@pytest.mark.asyncio
+async def test_start_up_skips_a_store_whose_upkeep_is_off(env, monkeypatch):
+    _seed(_tier(env, "member-alice"), 30)
+    started = _spawned(monkeypatch)
+    asked: list[str] = []
+
+    def allowed(name):
+        asked.append(name)
+        return False
+
+    stores = _stores(env, "member-alice")
+    assert memory_graph_service.start_due_build(stores, allowed) is False
+    assert started == [] and asked == ["member-alice"]
+
+
+def _tied(monkeypatch, tied: bool) -> None:
+    """Tie the build child to the gateway, or not (the plain child)."""
+    monkeypatch.setattr(memory_graph_files, "child_tied_to_gateway", lambda: tied)
+
+
+@pytest.fixture
+def stopping(monkeypatch):
+    """The process-wide stop signal is set, where the child is tied to the
+    gateway: no new build child is admitted."""
+    from kiro_crew import shutdown_event
+
+    _tied(monkeypatch, True)
+    shutdown_event.set()
+    try:
+        yield
+    finally:
+        shutdown_event.clear()
+
+
+@pytest.mark.asyncio
+async def test_once_the_gateway_is_stopping_a_first_graph_open_starts_no_build(
+    env, monkeypatch, stopping
+):
+    name = "member-alice"
+    _seed(_tier(env, name), 30)
+    started = _spawned(monkeypatch)
+
+    body = await _get(env, api.api_memory_graph_overview, name)
+
+    assert body["status"] == memory_graph_service.STATUS_BUILDING
+    assert started == []
+    assert sorted(_db(env, name).parent.glob("*graph_layout*")) == []
+
+
+@pytest.mark.asyncio
+async def test_once_the_gateway_is_stopping_the_background_pass_starts_no_build(
+    env, monkeypatch, stopping
+):
+    name = "member-alice"
+    _seed(_tier(env, name), 30)
+    started = _spawned(monkeypatch)
+
+    assert memory_graph_service.start_due_build(_stores(env, name)) is False
+    assert started == []
+    assert sorted(_db(env, name).parent.glob("*graph_layout*")) == []
+
+
+@pytest.mark.asyncio
+async def test_a_finished_build_an_earlier_gateway_left_is_never_adopted(env, monkeypatch):
+    name = "member-alice"
+    _seed(_tier(env, name), 30)
+    # A complete layout of the current version, left unadopted by a gateway that
+    # stopped: its file proves nothing about the child's exit, so it is dropped.
+    left = _build_here(env, name, _db(env, name).parent / memory_graph_files.building_name(1))
+    assert memory_graph_service.LayoutSidecar(left).meta() is not None
+    started = _spawned(monkeypatch)
+
+    body = await _get(env, api.api_memory_graph_overview, name)
+
+    assert body["status"] == memory_graph_service.STATUS_BUILDING
+    assert started == [_db(env, name)]
+    assert not left.exists()
+    assert not _layout_file(env, name).exists()
+
+
+class _UnendingBuild(_HeldBuild):
+    """A build child that does not exit within the stop's wait."""
+
+    def wait(self, timeout=None):
+        import subprocess
+
+        raise subprocess.TimeoutExpired("build", timeout)
+
+
+def _half_written(out: Path) -> None:
+    """What a child killed inside a write leaves: the file and its journal."""
+    out.write_bytes(b"half a build")
+    Path(f"{out}-journal").write_bytes(b"j")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tied", [True, False], ids=["tied", "untied"])
+async def test_a_failed_build_removes_its_journal_only_when_tied(env, monkeypatch, tied):
+    _tied(monkeypatch, tied)
+    name = "member-alice"
+    _seed(_tier(env, name), 30)
+    outs: list[Path] = []
+
+    def failed(_db, out):
+        outs.append(Path(out))
+        _half_written(Path(out))
+        return _ExitedBuild(1)
+
+    _spawned(monkeypatch, failed)
+    for _ in range(2):
+        body = await _get(env, api.api_memory_graph_overview, name)
+        assert body["status"] == memory_graph_service.STATUS_BUILDING
+
+    assert not outs[0].exists()
+    # Untied, the journal waits for the next build's start.
+    assert Path(f"{outs[0]}-journal").exists() is not tied
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tied", [True, False], ids=["tied", "untied"])
+async def test_a_stop_whose_wait_times_out_removes_the_files_only_when_tied(env, monkeypatch, tied):
+    _tied(monkeypatch, tied)
+    name = "member-alice"
+    _seed(_tier(env, name), 30)
+    outs: list[Path] = []
+
+    def unending(_db, out):
+        outs.append(Path(out))
+        _half_written(Path(out))
+        return _UnendingBuild()
+
+    _spawned(monkeypatch, unending)
+    body = await _get(env, api.api_memory_graph_overview, name)
+    assert body["status"] == memory_graph_service.STATUS_BUILDING
+    graph = memory_graph_service.graph_for(_db(env, name))
+    proc = graph._build.proc
+
+    import subprocess
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        graph.stop()
+
+    assert proc.killed
+    # Untied, the wait raises before the file is removed.
+    assert outs[0].exists() is not tied
+    assert Path(f"{outs[0]}-journal").exists() is not tied
+
+
+@pytest.mark.asyncio
+async def test_the_stop_ends_each_child_and_removes_its_output_and_journal(env, monkeypatch):
+    _tied(monkeypatch, True)
+    outs: dict[str, Path] = {}
+
+    def spawn(db_path, out):
+        out = Path(out)
+        _half_written(out)
+        outs[Path(db_path).parent.name] = out
+        return _UnendingBuild() if Path(db_path) == _db(env, "member-alice") else _HeldBuild()
+
+    _spawned(monkeypatch, spawn)
+    for name in ("member-alice", "member-bob"):
+        _seed(_tier(env, name), 30)
+        body = await _get(env, api.api_memory_graph_overview, name)
+        assert body["status"] == memory_graph_service.STATUS_BUILDING
+    procs = {
+        n: memory_graph_service.graph_for(_db(env, n))._build.proc
+        for n in ("member-alice", "member-bob")
+    }
+
+    # Alice's child does not exit in time; Bob's is still ended.
+    memory_graph_service.stop_builds()
+
+    assert procs["member-alice"].killed and procs["member-bob"].killed
+    for out in outs.values():
+        assert not out.exists() and not Path(f"{out}-journal").exists()
+
+
+@pytest.mark.asyncio
+async def test_opening_the_graph_during_a_start_up_build_waits_for_it(env, monkeypatch):
+    name = "member-alice"
+    _seed(_tier(env, name), 30)
+    started = _spawned(monkeypatch)
+    assert memory_graph_service.start_due_build(_stores(env, name)) is True
+
+    for _ in range(2):
+        body = await _get(env, api.api_memory_graph_overview, name)
+        assert body["status"] == memory_graph_service.STATUS_BUILDING
+    assert started == [_db(env, name)]
+
+
+class _ExitedBuild:
+    """A build child that has exited with *rc*."""
+
+    def __init__(self, rc: int):
+        self.rc = rc
+
+    def poll(self):
+        return self.rc
+
+    def wait(self, timeout=None):
+        return self.rc
+
+
+async def _built_copy(env, name, seconds) -> Path:
+    """A finished layout of store *name* filed with *seconds*, and no layout in place."""
+    built = _build_here(env, name, _layout_file(env, name).with_name("built-copy.sqlite"))
+    db = sqlite3.connect(built)
+    db.execute(
+        "INSERT OR REPLACE INTO meta VALUES (?, ?)",
+        (memory_graph_service.gl.BUILD_SECONDS, json.dumps(seconds)),
+    )
+    db.commit()
+    db.close()
+    return built
+
+
+def _finished_from(built: Path):
+    import shutil
+
+    def finished(_db, out):
+        shutil.copy(built, out)
+        return _ExitedBuild(0)
+
+    return finished
+
+
+def _graph_lines(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if "memory graph" in r.getMessage()]
+
+
+@pytest.mark.asyncio
+async def test_an_adopted_build_logs_its_store_rows_seconds_and_bytes(env, monkeypatch):
+    _tied(monkeypatch, True)
+    name = "member-alice"
+    _seed(_tier(env, name), 30)
+    built = await _built_copy(env, name, 1.25)
+    size = built.stat().st_size
+    _spawned(monkeypatch, _finished_from(built))
+    # The gateway log as it runs by default: ``agent.log_level`` leaves the
+    # ``kiro_crew`` gate at WARNING, and its handlers carry no level of their own.
+    records: list[logging.LogRecord] = []
+    gateway_log = logging.Handler()
+    gateway_log.emit = records.append  # type: ignore[method-assign]
+    crew, own = logging.getLogger("kiro_crew"), memory_graph_service.logger
+    levels = (crew.level, own.level)
+    # The line follows the adoption: a file that was not adopted is never named.
+    lines_at_adoption: list[int] = []
+    adopt = memory_graph_service.LayoutSidecar.adopt
+
+    def adopting(sidecar, built_file):
+        lines_at_adoption.append(sum("memory graph" in r.getMessage() for r in records))
+        return adopt(sidecar, built_file)
+
+    monkeypatch.setattr(memory_graph_service.LayoutSidecar, "adopt", adopting)
+    try:
+        crew.addHandler(gateway_log)
+        crew.setLevel(logging.WARNING)
+        own.setLevel(logging.NOTSET)
+        body = await _get(env, api.api_memory_graph_overview, name)
+        assert body["status"] == memory_graph_service.STATUS_BUILDING
+        body = await _get(env, api.api_memory_graph_overview, name)
+        assert body["status"] == memory_graph_service.STATUS_READY
+    finally:
+        crew.removeHandler(gateway_log)
+        crew.setLevel(levels[0])
+        own.setLevel(levels[1])
+
+    written = [(r.levelno, r.getMessage()) for r in records if "memory graph" in r.getMessage()]
+    assert written == [
+        (
+            logging.INFO,
+            f"memory graph layout of store member-alice built: 30 rows in 1.25 s, {size} bytes",
+        )
+    ]
+    lines = [line for _level, line in written]
+    assert lines_at_adoption == [0]
+    assert str(env.home) not in lines[0]
+
+
+@pytest.mark.asyncio
+async def test_untied_a_built_file_is_opened_only_to_reconcile_and_logs_nothing(
+    env, monkeypatch, caplog
+):
+    _tied(monkeypatch, False)
+    name = "member-alice"
+    _seed(_tier(env, name), 30)
+    # Even a file that carries a build time is not read for it before adoption.
+    built = await _built_copy(env, name, 1.25)
+    _spawned(monkeypatch, _finished_from(built))
+    opened: list[Path] = []
+    real = memory_graph_service.LayoutSidecar
+
+    def sidecar(path, *args, **kwargs):
+        opened.append(Path(path))
+        return real(path, *args, **kwargs)
+
+    caplog.set_level("INFO", logger=memory_graph_service.logger.name)
+    body = await _get(env, api.api_memory_graph_overview, name)
+    assert body["status"] == memory_graph_service.STATUS_BUILDING
+    monkeypatch.setattr(memory_graph_service, "LayoutSidecar", sidecar)
+    body = await _get(env, api.api_memory_graph_overview, name)
+    assert body["status"] == memory_graph_service.STATUS_READY
+
+    # The one sidecar made on the work file is the reconcile's, before its adoption.
+    work_file = memory_graph_files.building_name(os.getpid())
+    assert opened == [_layout_file(env, name).with_name(work_file)]
+    assert _graph_lines(caplog) == []
+
+
+@pytest.mark.asyncio
+async def test_the_loop_adopts_its_own_build_and_the_next_start_builds_nothing(
+    env, monkeypatch, caplog
+):
+    _tied(monkeypatch, True)
+    name = "member-alice"
+    _seed(_tier(env, name), 30)
+    built = await _built_copy(env, name, 2.5)
+    started = _spawned(monkeypatch, _finished_from(built))
+    caplog.set_level("INFO", logger=memory_graph_service.logger.name)
+    stores = _stores(env, name)
+
+    assert memory_graph_service.start_due_build(stores) is True
+    # The next pass adopts the exited build, with no graph read.
+    assert memory_graph_service.start_due_build(stores) is False
+    assert memory_graph_service.graph_for(_db(env, name))._build is None
+    assert memory_graph_service.graph_for(_db(env, name)).sidecar.meta() is not None
+    assert [line.split(":")[0] for line in _graph_lines(caplog)] == [
+        "memory graph layout of store member-alice built"
+    ]
+    assert sorted(p.name for p in _db(env, name).parent.glob(".graph_layout*")) == []
+    # A new gateway on the same store finds the layout current.
+    memory_graph_service.forget_graphs()
+    assert memory_graph_service.start_due_build(stores) is False
+    assert len(started) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("opened", [True, False], ids=["open", "not-open"])
+async def test_the_loop_logs_a_failed_build_and_does_not_start_it_again(
+    env, monkeypatch, caplog, opened
+):
+    name = "member-alice"
+    _seed(_tier(env, name), 30)
+    started = _spawned(monkeypatch, lambda _db, _out: _ExitedBuild(1))
+    caplog.set_level("INFO", logger=memory_graph_service.logger.name)
+    stores = _stores(env, name) if opened else _closed(env, name)
+
+    assert memory_graph_service.start_due_build(stores) is True
+    assert memory_graph_service.start_due_build(stores) is False
+    assert memory_graph_service.start_due_build(stores) is False
+    assert len(started) == 1
+    assert _graph_lines(caplog) == ["memory graph build for store member-alice exited 1"]
+    assert memory_graph_service.graph_for(_db(env, name))._build is None
+    assert sorted(p.name for p in _db(env, name).parent.glob("*graph_layout*")) == []
+
+
+@pytest.mark.asyncio
+async def test_a_pass_checks_a_store_only_when_it_acts_on_it(env, monkeypatch):
+    name = "member-alice"
+    _seed(_tier(env, name), 30)
+    built = await _built_copy(env, name, 1.0)
+    _spawned(monkeypatch, _finished_from(built))
+    checks: list[str] = []
+
+    def admitted(store):
+        checks.append(store)
+        return True
+
+    stores = _stores(env, "default", name)
+    _written_at(env, "default", 2)
+    _written_at(env, name, 1)
+    assert memory_graph_service.start_due_build(stores, admitted=admitted) is True
+    assert checks == ["default", name]
+    checks.clear()
+    # Adopting Alice's finished build is the only act left.
+    assert memory_graph_service.start_due_build(stores, admitted=admitted) is False
+    assert checks == [name]
+    checks.clear()
+    for _ in range(2):
+        assert memory_graph_service.start_due_build(stores, admitted=admitted) is False
+    assert checks == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("opened", [True, False], ids=["open", "not-open"])
+async def test_a_store_the_check_refuses_is_not_probed_started_or_adopted(env, monkeypatch, opened):
+    name = "member-alice"
+    _seed(_tier(env, name), 30)
+    started = _spawned(monkeypatch, lambda _db, _out: _ExitedBuild(0))
+    graph = memory_graph_service.graph_for(_db(env, name))
+    probed: list[str] = []
+    monkeypatch.setattr(
+        memory_graph_service.StoreGraph, "_has_rows", lambda self: probed.append(self.name)
+    )
+    stores = _stores(env, name) if opened else _closed(env, name)
+
+    assert memory_graph_service.start_due_build(stores, admitted=lambda _n: False) is False
+    assert started == [] and probed == [] and graph.due_to_ask()
+    # A build a graph read started is not adopted while the check refuses the store.
+    body = await _get(env, api.api_memory_graph_overview, name)
+    assert body["status"] == memory_graph_service.STATUS_BUILDING
+    held = graph._build
+    assert memory_graph_service.start_due_build(stores, admitted=lambda _n: False) is False
+    assert graph._build is held
+
+
+@pytest.mark.asyncio
+async def test_the_pass_starts_nothing_for_a_store_whose_read_started_build_failed(
+    env, monkeypatch, caplog
+):
+    name = "member-alice"
+    _seed(_tier(env, name), 30)
+    started = _spawned(monkeypatch, lambda _db, _out: _ExitedBuild(1))
+    caplog.set_level("INFO", logger=memory_graph_service.logger.name)
+    body = await _get(env, api.api_memory_graph_overview, name)
+    assert body["status"] == memory_graph_service.STATUS_BUILDING
+
+    assert memory_graph_service.start_due_build(_stores(env, name)) is False
+    assert len(started) == 1
+    assert _graph_lines(caplog) == ["memory graph build for store member-alice exited 1"]
+
+
+@pytest.mark.asyncio
+async def test_a_child_that_lost_its_gateway_is_not_adopted_even_with_a_whole_file(
+    env, monkeypatch
+):
+    from kiro_crew.memory_graph_build_child import OWNER_GONE_EXIT
+
+    name = "member-alice"
+    _seed(_tier(env, name), 30)
+    outs: list[Path] = []
+
+    def spawn(_db, out):
+        # A complete, current layout where the child writes, then the exit a
+        # watcher makes when the gateway's end of the pipe closes.
+        outs.append(_build_here(env, name, Path(out)))
+        return _ExitedBuild(OWNER_GONE_EXIT)
+
+    _spawned(monkeypatch, spawn)
+    for _ in range(2):
+        body = await _get(env, api.api_memory_graph_overview, name)
+        assert body["status"] == memory_graph_service.STATUS_BUILDING
+    graph = memory_graph_service.graph_for(_db(env, name))
+    assert graph.sidecar.meta() is None
+    assert not outs[0].exists()
+
+
+@pytest.mark.asyncio
+async def test_each_attempt_writes_its_own_work_file_and_only_its_own_is_adopted(env, monkeypatch):
+    _tied(monkeypatch, True)
+    name = "member-alice"
+    _seed(_tier(env, name), 30)
+    outs: list[Path] = []
+    # Two distinct draws, pinned so the test does not rest on chance.
+    draws = iter(["a" * 16, "b" * 16])
+    monkeypatch.setattr(
+        memory_graph_service, "secrets", types.SimpleNamespace(token_hex=lambda _n: next(draws))
+    )
+    _spawned(monkeypatch, lambda _db, out: outs.append(Path(out)) or _HeldBuild())
+    db = _db(env, name)
+    assert memory_graph_service.graph_for(db).refresh(_tier(env, name)) == "building"
+    # An in-place restart keeps the pid and forgets the first child, which runs on.
+    with memory_graph_service._GRAPHS_LOCK:
+        memory_graph_service._GRAPHS.clear()
+    left = outs[0]
+    left.write_bytes(b"half a build")
+
+    def successor(_db, out):
+        outs.append(Path(out))
+        _build_here(env, name, Path(out))
+        return _ExitedBuild(0)
+
+    _spawned(monkeypatch, successor)
+    graph = memory_graph_service.graph_for(db)
+    assert graph.refresh(_tier(env, name)) == "building"
+    assert outs[1] != left and outs[1].parent == left.parent
+    # The successor's start dropped the leftover file, whatever its name.
+    assert not left.exists()
+    # The leftover child writes late, to its own path: never the one adopted.
+    left.write_bytes(b"not a layout")
+    assert graph.refresh(_tier(env, name)) == memory_graph_service.STATUS_READY
+    assert graph.sidecar.meta() is not None
+    assert left.read_bytes() == b"not a layout"
+
+
+@pytest.mark.asyncio
+async def test_untied_a_read_builds_whatever_the_stop_signal(env, monkeypatch, caplog):
+    from kiro_crew import shutdown_event
+
+    _tied(monkeypatch, False)
+    name = "member-alice"
+    _seed(_tier(env, name), 30)
+    outs: list[Path] = []
+
+    def plain(_db, out):
+        # What the plain child leaves: a whole layout with no build time.
+        outs.append(_build_here(env, name, Path(out)))
+        return _ExitedBuild(0)
+
+    _spawned(monkeypatch, plain)
+    caplog.set_level("INFO", logger=memory_graph_service.logger.name)
+    shutdown_event.set()
+    try:
+        body = await _get(env, api.api_memory_graph_overview, name)
+    finally:
+        shutdown_event.clear()
+    assert body["status"] == memory_graph_service.STATUS_BUILDING
+    # The plain child's work file, named by the pid alone.
+    assert [p.name for p in outs] == [memory_graph_files.building_name(os.getpid())]
+    body = await _get(env, api.api_memory_graph_overview, name)
+    assert body["status"] == memory_graph_service.STATUS_READY
+    assert _graph_lines(caplog) == []

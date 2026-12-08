@@ -57,10 +57,10 @@ from kiro_crew.platform.tool_paths import (
     split_document_bodies,
 )
 from kiro_crew.security import (
-    is_denied,
     is_denied_synthesized_target,
     redact_credentials,
     redact_exfiltration_urls,
+    would_deny,
 )
 from kiro_crew.security.mcp_body_fields import (
     body_field_keys,
@@ -298,8 +298,23 @@ async def _resolve_permission(
     on_decision: Callable[[str, str, str], None] | None = None,
     spec_floor: Callable[[LLMEvent], Awaitable[tuple[str, bool] | None]] | None = None,
     also_agent: str = "",
+    turn_floor: Callable[[LLMEvent], Awaitable[tuple[str, str] | None]] | None = None,
+    turn_withdrawal: Callable[[], tuple[str, str] | None] | None = None,
 ) -> bool:
     """Resolve a tool permission request. Returns True if approved.
+
+    *turn_floor*, when given, is asked first of all (after a reject-all policy): the
+    turn's own limits on what it may call (an app's pooled task: its allowlist and
+    budget, ``apps/agent_turn_limits.py``, and an unattended task's work-dir rule,
+    ``apps/agent_turn_unattended.py``). A
+    ``(reason, mechanism)`` it returns refuses the call under that ``mechanism``, as
+    surface policy, before any other check runs. It only ever refuses.
+
+    *turn_withdrawal*, when given, is the turn's own authorization ending between that
+    floor and the approval (an unattended task's grant can end while the gate judges the
+    call). It is read right before the approval is sent and, on a provider whose type
+    takes ``withdraw_if``, again by the transport under its write lock; a ``(reason, mechanism)`` it returns refuses the call as the floor does. It is
+    cheap and never raises.
 
     *also_agent*, when given, is a second name the hook gate judges the call under,
     beside *agent*, and the stricter verdict holds: a deny under either name denies,
@@ -336,6 +351,7 @@ async def _resolve_permission(
     """
     from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY
     from kiro_crew.sel import sel
+    from kiro_crew.wrapper_chain import effective_agent
 
     def _log(outcome: str, **extra):
         # Single funnel for every decision path, so the sink cannot miss one.
@@ -401,6 +417,46 @@ async def _resolve_permission(
             "this surface runs under a reject-all tool policy",
             cause=DENY_CAUSE_SURFACE_POLICY,
         )
+        await provider.reject_tool(event.request_id)
+        return False
+
+    if turn_floor is not None:
+        floor_refusal = await turn_floor(event)
+        if floor_refusal is not None:
+            floor_reason, floor_mechanism = floor_refusal
+            _log("denied", error=floor_reason, metadata={"mechanism": floor_mechanism})
+            await _steer_host_deny(provider, event, floor_reason, cause=DENY_CAUSE_SURFACE_POLICY)
+            await provider.reject_tool(event.request_id)
+            return False
+
+    async def _approve(**approved: Any) -> bool:
+        """Send the approval and audit it; True once sent. Refused if the turn withdraws it.
+
+        A withdrawn approval writes nothing (the transport puts the request back), so it
+        is refused here: audited first, steered and rejected.
+        """
+        ended = turn_withdrawal() if turn_withdrawal is not None else None
+        if ended is None:
+            guard: dict[str, Any] = {}
+            if turn_withdrawal is not None and getattr(
+                type(provider), "approval_withdrawable", False
+            ):
+                guard["withdraw_if"] = lambda: turn_withdrawal() is not None
+            try:
+                approval_sent = await provider.approve_tool(event.request_id, **guard)
+                if approval_sent is not False:
+                    _log("auto_approved", **approved)
+                else:
+                    _log_send_refused()
+                return approval_sent is not False
+            except permission_floor.ApprovalWithdrawn:
+                ended = (turn_withdrawal() if turn_withdrawal is not None else None) or (
+                    "this turn's authorization ended before the call was approved",
+                    "turn_withdrawn",
+                )
+        reason, mechanism = ended
+        _log("denied", error=reason, metadata={"mechanism": mechanism})
+        await _steer_host_deny(provider, event, reason, cause=DENY_CAUSE_SURFACE_POLICY)
         await provider.reject_tool(event.request_id)
         return False
 
@@ -492,7 +548,7 @@ async def _resolve_permission(
             # restores the runaway this gate exists to catch.
             logger.debug("deny provenance unresolved; reporting unconditional", exc_info=True)
             return unconditional
-        return unconditional if is_denied(probe, denied_regexes=_unpinned) else "policy_deny"
+        return unconditional if would_deny(probe, denied_regexes=_unpinned) else "policy_deny"
 
     # Defense-in-depth: the title AND every string in event.tool_input go through
     # the same three predicates. The title usually carries the full path/command
@@ -942,6 +998,8 @@ async def _resolve_permission(
             agent=agent,
             app=app,
             app_run=app_run,
+            # The agent that serves the session, so a bound grant's launch is checked.
+            served_agent=effective_agent(provider),
             **hook_gate_kwargs(event),
             # READ_ONLY asks for the classifier's verdict alone: the gate skips
             # its grant tiers (`auto_approve_tools`, app-own-server), which vouch
@@ -963,6 +1021,7 @@ async def _resolve_permission(
                 agent=also_agent,
                 app=app,
                 app_run=app_run,
+                served_agent=effective_agent(provider),
                 **hook_gate_kwargs(event),
                 classifier_only=policy == ToolApprovalPolicy.READ_ONLY,
             )
@@ -1018,12 +1077,7 @@ async def _resolve_permission(
             # silent auto-approve of a shadowed name on an unwatched turn.
             _ng_refusal = await name_grant.refusal_for_event(event)
             if _ng_refusal is None:
-                approval_sent = await provider.approve_tool(event.request_id)
-                if approval_sent is not False:
-                    _log("auto_approved", metadata={"reason": "hook_auto_approve"})
-                else:
-                    _log_send_refused()
-                return approval_sent is not False
+                return await _approve(metadata={"reason": "hook_auto_approve"})
             if name_grant.should_log_decline(session_key, _ng_refusal):
                 logger.warning(
                     "declining a hook auto-approve: %s; the request falls through "
@@ -1151,9 +1205,4 @@ async def _resolve_permission(
             return False
 
     # Default: auto-approve
-    approval_sent = await provider.approve_tool(event.request_id)
-    if approval_sent is not False:
-        _log("auto_approved")
-    else:
-        _log_send_refused()
-    return approval_sent is not False
+    return await _approve()

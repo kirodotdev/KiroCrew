@@ -85,6 +85,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: kiro_crew.acp.kas_engine_subagents.kas_subagents_preview_on
     # mounts the engine's sub-agent tool on a KAS chat's default agent.
     "kas_subagents",
+    # Has server behavior: kiro_crew.pod_host_sign_in lends a pod's bundled KAS
+    # engine this host's Crew sign-in (access tokens only) while it is on.
+    "pod_host_sign_in",
     "remote_crew_chat",
     "session_environments",
     "session_harness",
@@ -493,6 +496,17 @@ class DashboardConfig:
             "Concatenate follow-up messages while the agent is busy instead of queueing them separately.",
         ),
     )
+    title_refresh_enabled: bool = field(
+        default=True,
+        metadata=_meta(
+            "Refresh Auto Titles",
+            "Re-examine a session's auto-generated title as the conversation "
+            "goes on, on the schedule set by title_refresh_every_turns. Off keeps "
+            "the first auto title: the only refresh left is the one after the "
+            "first turn for a title that began as a bare link, a ticket key or "
+            "the truncated first message. Takes effect on the next turn; no restart.",
+        ),
+    )
     title_refresh_every_turns: int = field(
         default=0,
         metadata=_meta(
@@ -526,6 +540,23 @@ class DashboardConfig:
             "none. Names like SHA-256 or ISO-8601 have the same shape and are read "
             "as keys too, which is why this is off by default. A title you renamed "
             "by hand is never changed. Takes effect on the next title; no restart.",
+        ),
+    )
+    title_instructions: str = field(
+        default="",
+        metadata=_meta(
+            "Title Instructions",
+            "How the auto-generated title of a dashboard chat or a Slack or Telegram conversation "
+            'should read, in your own words, for example "Start with the repo name, then a verb". '
+            "It replaces only the built-in style (a short title of 3-6 words, no quotes, no "
+            "punctuation), for a dashboard chat's first title and every refresh and for a Slack "
+            "or Telegram conversation's name. The rules around it stay fixed: the conversation "
+            "is never a task, no tools, and SKIP, plus KEEP and the title language for a "
+            "dashboard chat. A title longer than 12 words (24 characters in Chinese, Japanese or "
+            "Thai; 40 for a Slack or Telegram conversation) or written as a sentence is not used, "
+            "and one longer than 80 characters is cut. Empty (default) keeps the built-in style. "
+            "Up to 1000 characters; a longer hand-edited value is cut at 1000. A title you "
+            "renamed by hand is never changed. Takes effect on the next title; no restart.",
         ),
     )
     upload_max_mb: int = field(
@@ -762,7 +793,7 @@ class DashboardConfig:
         ),
     )
     warm_task_brief: bool = field(
-        default=True,
+        default=False,
         metadata=_meta(
             "Since You Left Briefs",
             "When you return to a conductor mode chat or a bot thread after 30 minutes "
@@ -856,9 +887,9 @@ class DashboardConfig:
     show_bot_sessions_in_list: bool = field(
         default=False,
         metadata=_meta(
-            "Show all bots in my Sessions",
-            "List the sessions your bots open in your Sessions list, each in its "
-            "bot's folder. While on, no bot's own switch applies.",
+            "Show every bot's sessions in Sessions",
+            "Sessions your bots open for their work also show on the Sessions "
+            "page, each in its bot's folder. While on, no bot's own switch applies.",
         ),
     )
     auto_open_conductor_board: bool = field(
@@ -1310,6 +1341,19 @@ class DashboardConfig:
             "no Settings control reads it, so it carries no schema properties.",
         ),
     )
+    # Default TRUE: every install has shown these reminders. A config that never
+    # mentions the key must keep showing them.
+    update_reminders: bool = field(
+        default=True,
+        metadata=_meta(
+            "Remind Me About Updates",
+            "Show update reminders in the dashboard and the desktop app: the update "
+            "popup, the desktop app's system notification and the update pill in the "
+            "top bar. Off hides all three; Settings > About still shows that an update "
+            "exists and every update action. An update the install requires (it is "
+            "below the minimum version) is shown either way.",
+        ),
+    )
     translucent_panels: str = field(
         default="",
         metadata=_meta(
@@ -1532,8 +1576,8 @@ class DashboardConfig:
             "Each listed host authenticates only from its own `gh auth login "
             "--hostname <host>` entry; the github.com token is never sent to it. "
             "A host that is also listed in gitlab_hosts or jira_hosts is refused. "
-            "The Code Review Sage app reads its own github_hosts list from its "
-            "app config, not this one; list a host in both to use it in both.",
+            "An app's own gh commands (permissions.githubCli) reach a GitHub "
+            "Enterprise host only when it is listed here as well.",
         ),
     )
     gitlab_hosts: list[str] = field(

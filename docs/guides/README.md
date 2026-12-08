@@ -7,8 +7,10 @@ system is built, see [../architecture/](../architecture/README.md).
 |---|---|
 | [install.md](install.md) | Installing and building Kiro Crew: source, wheel, and first run. |
 | [worktree-verification-recipes.md](worktree-verification-recipes.md) | Copy-pasteable backend, frontend, agent-driving, diagnosis, and reclamation traces against an isolated worktree pod. |
+| [harness-auto-update.md](harness-auto-update.md) | How a harness pin that fell behind gets its upgrade pull request with nobody starting it: the weekly job and its text, the upgrade step by step, what an upgrade may change, and when it stops as a draft. |
 | [acp-compaction-capture.md](acp-compaction-capture.md) | Driving an ACP harness through `/compact` and MEASURING whether its context really shrank: the credential or local model each harness needs, `scripts/capture_acp_compaction.py`, how to read its verdict, how to review the captured frames, and the file-by-file checklist for landing a capture as `ACP_BACKENDS_COMPACT` membership. |
 | [tools-allowlist-capture.md](tools-allowlist-capture.md) | Recording which tools a KAS session on Kiro Crew's engine bundle is OFFERED for a probe agent, per spec variant: `scripts/capture_tools_allowlist.py`, the scratch home it needs, both offered-tools sources, the output shape, and the dated verdict table Phase 0 of the app-run tool-enforcement RFC rests on. |
+| [a2ui-sample-mcp-server.md](a2ui-sample-mcp-server.md) | Running the A2UI sample MCP server, which renders an interactive form (its Submit calls an app-only tool, and a model tool reads the submission back) and a read-only status card through the MCP Apps path: how to add and route it, what it loads from esm.sh, and how to change a surface. |
 | [windows-install.md](windows-install.md) | Native Windows setup, and the per-feature status on Windows. |
 | [macos-troubleshooting.md](macos-troubleshooting.md) | macOS issues — a CLI that resolves in Terminal but is `command not found` inside the app (and the `launchctl setenv PATH` recipe that fixes it), an MCP server's `${VAR}` that resolves only from Terminal, why the gateway service does not start after a reboot until someone logs in, "Connection unstable" behind a corporate proxy, and security software killing the agent's `git`/`cr` commands. |
 | [endpoint-security-blocking-spawned-tools.md](endpoint-security-blocking-spawned-tools.md) | A behavioral endpoint-security product (EDR) killing the `git`/`cr` processes the agent spawns ("A process was blocked because malicious behavior was detected") while the same commands run fine in your own terminal: why it is a false positive, the exception scoped to the detection id and the parent image's path (the KAS engine's `node.exe` on Windows, the Python interpreter on macOS and Linux), and the interim workaround. |
@@ -46,7 +48,8 @@ system is built, see [../architecture/](../architecture/README.md).
 | — | Other chat channels (Discord, Telegram, Teams, Webex, WeCom, Weixin, WhatsApp, Feishu, iMessage) are documented in [../../src/kiro_crew/docs/](../../src/kiro_crew/docs/README.md); the channel-neutral transport contract is [messaging.md](../system-specs/modules/messaging.md). |
 
 `assets/` holds the copy-pasteable service unit, launchd plist, and setup script
-that [remote-and-mobile.md](remote-and-mobile.md) refers to, plus an example
+that [remote-and-mobile.md](remote-and-mobile.md) refers to, the A2UI sample server
+that [a2ui-sample-mcp-server.md](a2ui-sample-mcp-server.md) describes, plus an example
 `security_policy.json` that
 [governance.md](../system-specs/modules/governance.md) and
 [enterprise-mcp-governance.md](enterprise-mcp-governance.md) refer to.

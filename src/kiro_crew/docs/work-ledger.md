@@ -147,6 +147,25 @@ With the crew log on, a write can still be refused. Each answer carries a `code`
 | `400 work_item_too_large` | The item predates the record and, written whole, does not fit one line; usually its acceptance is too large. | The conductor shrinks it with `work_ledger_record action=accept` and a smaller acceptance. |
 | `409 crew_log_incomplete` | `work_ledger_rebuild` refused: the crew log cannot rebuild this board completely (an unreadable unit, or a goal the log never recorded). | Follow the message: repair those units, or record the goal again, then rebuild. |
 
+**A write whose reply is lost lands once.** Each post waits 30 seconds for the
+gateway's reply. When a slower write ahead of it holds the board, the reply can
+miss that window while the gateway goes on and records the write. So every
+`work_report`, `work_ledger_record` and `work_ask_record` write carries one
+request id, and the tool sends it again under that id while the reply is lost.
+The gateway answers the repeat with the first post's reply instead of recording
+the write twice, and the tool answers `Recorded.` as usual. A close that carries a
+verdict is two writes, each with its own id. All the posts of one tool call share
+65 seconds, so the call ends well inside the harness's 120-second limit.
+
+When no reply comes back in that time, the tool answers `Error: no reply from the
+gateway after N tries (...)` and says the write may still be recorded, never that
+it failed. Before sending it again, a worker reads `work_brief` and a conductor
+reads `work_ledger_read item_id=<id>`. For a close with a verdict, the reply names
+the write whose answer was lost. The gateway keeps the first reply in memory, so a
+gateway restart between two posts runs the repeat as a new write. The tool then
+adds a warning that the write may be recorded twice. `work_ledger_rebuild` carries
+no id: running it again rebuilds the board from the same crew log.
+
 ## Dispatch order: create, bind, seed
 
 The conductor mints the item, attaches the session, and only then sends the seed
@@ -207,7 +226,8 @@ any choice that fits none, so a worker with a recommendation reports
 `question` without it. A wait on a build, service or other item
 carries no reason. It is refused on `progress` and `done`, and every report
 replaces it. When every open item waits on a person (`approval` or
-`needs_human`), the conductor relayed each with a current `ask` record
+`needs_human`, or a `human_approval` bar whose worker is done or that has no
+worker), the conductor relayed each with a current `ask` record
 (`work_ask_record`), and nothing on the ledger changed since the conductor's
 last turn, the conductor's `work-ledger` watch holds: no turns, no extension,
 and the goal popover says it is waiting on you. A worker's new report releases

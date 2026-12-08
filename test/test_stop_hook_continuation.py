@@ -26,6 +26,7 @@ from kiro_crew.dashboard.state import (
     should_queue_hook_continuation,
 )
 from kiro_crew.hooks import HOOK_EVENT_STOP, ScriptHookStore
+from kiro_crew.shell_quoting import shell_quoted
 
 
 class TestParseHookContinuations:
@@ -361,7 +362,8 @@ class TestRealHookProcess:
 
         Silence on the second run is the terminating condition a gate hook
         relies on, so it is exercised here rather than assumed. Invoked through
-        ``sys.executable`` so the test holds on Windows too.
+        ``sys.executable`` so the test holds on Windows too. Each word is quoted for
+        the shell the hook runs under: ``sh``, or ``cmd`` on Windows.
         """
         script = tmp_path / "stop_gate.py"
         script.write_text(
@@ -373,7 +375,7 @@ class TestRealHookProcess:
             '    print(json.dumps({"decision": "block", "reason": "Read the log first."}))\n',
             encoding="utf-8",
         )
-        return f"{sys.executable} {script}"
+        return f"{shell_quoted(sys.executable)} {shell_quoted(script)}"
 
     @pytest.mark.asyncio
     async def test_a_real_hook_process_yields_a_continuation_then_stops(
@@ -417,7 +419,7 @@ class TestRealHookProcess:
             {
                 "name": "noisy-gate",
                 "event": HOOK_EVENT_STOP,
-                "command": f"{sys.executable} {script}",
+                "command": f"{shell_quoted(sys.executable)} {shell_quoted(script)}",
                 "timeout": 30,
             }
         )

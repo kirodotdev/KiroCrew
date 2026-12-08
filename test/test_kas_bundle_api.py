@@ -213,6 +213,35 @@ async def test_status_says_when_a_new_chat_needs_crews_sign_in(
     assert body["chat_needs_sign_in"] is expected
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("lacks", "moves"), [(True, False), (False, True)], ids=["signed-out", "moves"]
+)
+async def test_a_teammate_reads_the_crews_sign_in_state_but_no_move_offer(
+    cfg, monkeypatch, lacks, moves
+):
+    """``chat_needs_sign_in`` is the Crew's state, so a Shared Crew teammate who
+    passes the owner gate reads the owner's answer; ``sign_in_moves_to_engine``
+    only offers a sign-in, which is the machine owner's, so a teammate reads false."""
+    from kiro_crew.shared_crew import teammate_access
+
+    monkeypatch.setattr(
+        teammate_access,
+        "teammate_passes_owner_gate",
+        lambda request: request.get("app") == "" and request.get("user") == "teammate",
+    )
+    cfg.acp_backend = "kas"
+    monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **k: None)
+    monkeypatch.setattr(kas_bundle, "bundle_route_lacks_sign_in", lambda: lacks)
+    monkeypatch.setattr(kas_bundle, "crew_sign_in_moves_to_bundle", lambda: moves)
+    owner = _body(await handler.api_kas_bundle_status(_FakeRequest()))
+    teammate_request = _FakeRequest()
+    teammate_request._items["user"] = "teammate"
+    teammate = _body(await handler.api_kas_bundle_status(teammate_request))
+    assert (owner["chat_needs_sign_in"], owner["sign_in_moves_to_engine"]) == (lacks, moves)
+    assert (teammate["chat_needs_sign_in"], teammate["sign_in_moves_to_engine"]) == (lacks, False)
+
+
 #: A made-up value in the key's place: no test here holds a real key.
 _FAKE_KEY = "fake-key-for-tests-only"
 

@@ -163,6 +163,22 @@ def _read_entry(raw: object) -> dict[str, Any] | None:
     }
 
 
+def other_participants_from_meta(meta: Mapping[str, Any], creator_id: str) -> list[dict[str, Any]]:
+    """The people besides *creator_id* a persisted metadata line names as having
+    written in the session, one public principal per id, each entry read as
+    :func:`restore_from_metadata` reads one. The catalog row carries them for
+    People, which lists its creator from the row's attribution, so a session only
+    its creator wrote in adds nothing to its row."""
+    raw = meta.get("participants")
+    items = raw.get("entries") if isinstance(raw, Mapping) else None
+    found: dict[str, dict[str, Any]] = {}
+    for item in items[:MAX_PARTICIPANTS] if isinstance(items, list) else ():
+        entry = _read_entry(item)
+        if entry is not None and entry["principal"]["id"] != creator_id:
+            found.setdefault(entry["principal"]["id"], entry["principal"])
+    return list(found.values())
+
+
 def _finite(raw: object) -> float:
     """*raw* as a finite float, else ``0.0`` (the line is agent-editable)."""
     if not isinstance(raw, (int, float)) or isinstance(raw, bool):

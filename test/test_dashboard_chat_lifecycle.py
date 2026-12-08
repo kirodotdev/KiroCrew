@@ -94,7 +94,7 @@ class TestSaveDoesNotResurrectDeletedSession:
         slot.append("user", "keep me?", "msg msg-u")
         slot.append("assistant", "sure", "msg msg-a")
         slot.drain()
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
         assert state.conversation_log.delete_session("dashboard:forkclean") is True
         # Model the flush having consumed the delete-won signal already.
@@ -126,7 +126,7 @@ class TestSaveDoesNotResurrectDeletedSession:
         slot = state.get_or_create_slot("bundlegone")
         slot.append("user", "ship me?", "msg msg-u")
         slot.drain()
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
 
         assert state.conversation_log.delete_session("dashboard:bundlegone") is True
         slot._dirty = False
@@ -149,7 +149,7 @@ class TestSaveDoesNotResurrectDeletedSession:
         slot = state.get_or_create_slot("midassembly")
         slot.append("user", "racing", "msg msg-u")
         slot.drain()
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
         slot._dirty = False
 
         real_assemble = st._read_and_assemble
@@ -384,7 +384,7 @@ class TestSaveDoesNotResurrectDeletedSession:
         slot.append("user", "keep me?", "msg msg-u")
         slot.append("assistant", "sure", "msg msg-a")
         slot.drain()
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
         # New unpersisted activity keeps the slot dirty, so the fork takes its
         # durable-flush arm.
         slot.append("user", "one more", "msg msg-u")
@@ -431,7 +431,7 @@ class TestSaveDoesNotResurrectDeletedSession:
         slot.append("user", "delete me", "msg msg-u")
         slot.append("assistant", "noted", "msg msg-a")
         slot.drain()
-        _save_slot_to_history(state, slot, force=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, force=True)
         # Not dirty: the handler's pre-copy flush arms are gated on ``_dirty``,
         # so the ONLY save in this fork is the destination's — which is exactly
         # where the race lives.

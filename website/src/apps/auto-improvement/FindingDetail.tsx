@@ -20,6 +20,11 @@ const API = '/api/apps/auto-improvement'
 // drafted. Named rather than inlined so it reads as protocol, not as display copy.
 const QUEUED_PREFIX = 'QUEUED:'
 
+/** How long a finding's detail read counts as fresh. The host never ages a read on its
+ *  own and the run, not this panel, changes a finding's pull request, gate and history,
+ *  so a detail older than this is re-read when the row opens again or the tab is shown. */
+export const FINDING_DETAIL_STALE_MS = 30_000
+
 export interface FindingDetailData {
   fp: string
   kind?: string
@@ -95,6 +100,7 @@ export default function FindingDetail({ fp }: { fp: string }) {
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       return (await res.json()).finding as FindingDetailData
     },
+    staleTime: FINDING_DETAIL_STALE_MS,
   })
 
   if (isLoading) {

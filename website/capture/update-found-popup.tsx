@@ -16,6 +16,7 @@
  *   apply    — gateway git checkout → Update now primary action
  *   required — mandatory update (feed floor): no dismissal affordances
  *   required-command — mandatory update on a wheel install
+ *   required-image — mandatory update in a container: the image to pull
  *   pill / pill-downloading / pill-downloaded — the top-bar pill states
  *   ready[-armed][-norestart][-noarm][-fail][-low] — the "update ready" dialog
  *     of a desktop app below the minimum version, one flag per dialog state
@@ -124,6 +125,15 @@ if (scene === 'desktop') {
     update_available: true, update_latest_version: '0.6.0', update_can_apply: false,
     update_command: 'curl -fsSL https://download.crew.kiro.dev/cli.sh | sh',
     update_required: true, update_min_version: '0.6.0',
+  } as StatusData))
+} else if (scene === 'required-image') {
+  // A container below the floor: its gateway defers the check, so the status
+  // frame offers no build, only the image it confirmed can be pulled.
+  store.dispatch(sseStatus({
+    update_available: null, update_managed_by: 'container',
+    update_required: true, update_min_version: '0.6.0',
+    update_image_version: '0.6.0',
+    update_image_command: 'docker pull ghcr.io/kirodotdev/kirocrew:0.6.0',
   } as StatusData))
 } else if (scene === 'apply-refused' || scene === 'required-refused') {
   // The gateway refuses the apply before touching the tree (409 `python_floor`:

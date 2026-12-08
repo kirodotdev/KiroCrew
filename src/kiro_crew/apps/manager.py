@@ -198,6 +198,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _import_app_tree_grants,
         _import_app_tree_grants_locked,
         _is_sidecar_entry,
+        _live_manifest,
+        _manifest_reader,
         _next_token_cutoff,
         _now_iso,
         _parse_approved_grants,

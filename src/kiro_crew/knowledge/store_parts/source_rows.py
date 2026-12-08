@@ -257,9 +257,11 @@ def revise_source_properties(
 
     *revise* is called with the row's parsed properties under the write lock
     and mutates them in place; it returns the ``sync_status`` to stamp on
-    the COLUMN, or None to leave the column alone. *last_synced*, when
-    given, lands in the same statement. Returns the properties as
-    persisted, or None when the row is gone.
+    the COLUMN, or None to leave the column alone. A ``'synced'`` is not
+    stamped over a row that reads ``'paused'``: a finished read is not the
+    person's Resume.
+    *last_synced*, when given, lands in the same statement. Returns the
+    properties as persisted, or None when the row is gone.
 
     ``properties`` is a whole-column rewrite, so a read-modify-write split
     across two statements loses a concurrent writer's change: whoever writes
@@ -293,7 +295,7 @@ def revise_source_properties(
     self.db.execute("BEGIN IMMEDIATE")
     try:
         row = self.db.execute(
-            "SELECT properties FROM sources WHERE id = ?", (source_id,)
+            "SELECT properties, sync_status FROM sources WHERE id = ?", (source_id,)
         ).fetchone()
         if row is None:
             self.db.execute("COMMIT")
@@ -305,6 +307,10 @@ def revise_source_properties(
         if not isinstance(props, dict):
             props = {}
         sync_status = revise(props)
+        if sync_status == "synced" and row["sync_status"] == "paused":
+            # A read or sync that finishes is not the person's Resume: a pause
+            # clicked while it ran keeps the row reading paused.
+            sync_status = None
         text = _without_sync_status(json.dumps(props))
         sets = ["properties = ?", "updated_at = ?"]
         params: list = [text, datetime.now().isoformat()]

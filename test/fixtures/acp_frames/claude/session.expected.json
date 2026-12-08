@@ -13,6 +13,7 @@
       },
       "loadSession": true,
       "mcpCapabilities": {
+        "acp": true,
         "http": true,
         "sse": true
       },
@@ -38,7 +39,7 @@
         "title": {}
       }
     },
-    "agent_version": "0.107.0",
+    "agent_version": "0.113.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -48,8 +49,9 @@
     "frame": "_auth/status_update",
     "params": {
       "authStatus": {
-        "kind": "external",
-        "label": "AWS Bedrock"
+        "detail": "ANTHROPIC_API_KEY",
+        "kind": "api_key",
+        "label": "Anthropic API key"
       }
     }
   },
@@ -61,11 +63,13 @@
         {
           "_meta": {
             "claudeCode": {
-              "kind": "external"
+              "detail": "ANTHROPIC_API_KEY",
+              "kind": "api_key"
             }
           },
           "active": true,
-          "label": "AWS Bedrock"
+          "description": "ANTHROPIC_API_KEY",
+          "label": "Anthropic API key"
         }
       ],
       "state": "authenticated"
@@ -73,41 +77,6 @@
   },
   {
     "config_options": [
-      {
-        "category": "mode",
-        "currentValue": "auto",
-        "description": "Session permission mode",
-        "id": "mode",
-        "name": "Mode",
-        "options": [
-          {
-            "description": "Always ask before making changes",
-            "name": "Manual",
-            "value": "default"
-          },
-          {
-            "description": "Automatically accept all file edits",
-            "name": "Accept edits",
-            "value": "acceptEdits"
-          },
-          {
-            "description": "Create a plan before making changes",
-            "name": "Plan",
-            "value": "plan"
-          },
-          {
-            "description": "Claude handles permission decisions",
-            "name": "Auto",
-            "value": "auto"
-          },
-          {
-            "description": "Accepts all permissions",
-            "name": "Bypass permissions",
-            "value": "bypassPermissions"
-          }
-        ],
-        "type": "select"
-      },
       {
         "category": "model",
         "currentValue": "",
@@ -152,6 +121,24 @@
         "type": "select"
       },
       {
+        "category": "speed",
+        "currentValue": "off",
+        "description": "Faster responses on supported models",
+        "id": "fast",
+        "name": "Fast mode",
+        "options": [
+          {
+            "name": "Off",
+            "value": "off"
+          },
+          {
+            "name": "On",
+            "value": "on"
+          }
+        ],
+        "type": "select"
+      },
+      {
         "category": "model_config",
         "currentValue": "off",
         "description": "Dynamic workflows on every task, at any effort level",
@@ -165,6 +152,41 @@
           {
             "name": "Off",
             "value": "off"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "mode",
+        "currentValue": "auto",
+        "description": "Session permission mode",
+        "id": "mode",
+        "name": "Mode",
+        "options": [
+          {
+            "description": "Always ask before making changes",
+            "name": "Manual",
+            "value": "default"
+          },
+          {
+            "description": "Automatically accept all file edits",
+            "name": "Accept edits",
+            "value": "acceptEdits"
+          },
+          {
+            "description": "Create a plan before making changes",
+            "name": "Plan",
+            "value": "plan"
+          },
+          {
+            "description": "Claude handles permission decisions",
+            "name": "Auto",
+            "value": "auto"
+          },
+          {
+            "description": "Accepts all permissions",
+            "name": "Bypass permissions",
+            "value": "bypassPermissions"
           }
         ],
         "type": "select"
@@ -189,15 +211,9 @@
     "action": "update",
     "events": [],
     "frame": "session/update",
-    "session_update": "session_info_update"
-  },
-  {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      16300,
+      13848,
       1000000
     ],
     "usage_cost": null
@@ -208,7 +224,7 @@
       {
         "kind": "tool_call",
         "title": "Preparing file…",
-        "tool_call_id": "toolu_bdrk_017nFrDPBCS8x2h1Mk4GVjxU",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_kind": "edit",
         "wire_title": "Preparing file…"
       }
@@ -225,7 +241,7 @@
           "file_path": "/work/corpus-probe.txt"
         },
         "title": "Write corpus-probe.txt",
-        "tool_call_id": "toolu_bdrk_017nFrDPBCS8x2h1Mk4GVjxU",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_input": "{\n  \"file_path\": \"/work/corpus-probe.txt\"\n}",
         "wire_title": "Write corpus-probe.txt"
       }
@@ -243,7 +259,7 @@
           "content": "hello-from-corpus",
           "file_path": "/work/corpus-probe.txt"
         },
-        "tool_call_id": "toolu_bdrk_017nFrDPBCS8x2h1Mk4GVjxU",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_input": "--- /work/corpus-probe.txt\n+++ /work/corpus-probe.txt\n@@ -0,0 +1 @@\n+hello-from-corpus"
       }
     ],
@@ -256,7 +272,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      16400,
+      13867,
       1000000
     ],
     "usage_cost": null
@@ -288,7 +304,7 @@
         },
         "shell_classified": true,
         "title": "Write corpus-probe.txt",
-        "tool_call_id": "toolu_bdrk_017nFrDPBCS8x2h1Mk4GVjxU",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_input": "--- /work/corpus-probe.txt\n+++ /work/corpus-probe.txt\n@@ -0,0 +1 @@\n+hello-from-corpus",
         "tool_kind": "edit"
       }
@@ -311,7 +327,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_bdrk_017nFrDPBCS8x2h1Mk4GVjxU",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_final": true,
         "tool_status": "completed"
       }
@@ -325,7 +341,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      16475,
+      13983,
       1000000
     ],
     "usage_cost": null
@@ -335,7 +351,7 @@
     "events": [
       {
         "kind": "text_chunk",
-        "message_id": "msg_bdrk_qn77fprxqp2rt2zihi2esvtrwapptdvhj4nnxhq5fi5tkemgixeq",
+        "message_id": "msg_stub_003",
         "text": "Done."
       }
     ],
@@ -352,20 +368,37 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      16475,
+      14002,
       1000000
     ],
-    "usage_cost": 0.03657060000000001
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      14002,
+      1000000
+    ],
+    "usage_cost": 0.11660399999999999
   },
   {
     "frame": "response",
-    "id": 6,
+    "id": 4,
     "prompt_tokens": [
-      4,
-      121,
-      27044,
-      5706
+      27829,
+      40,
+      0,
+      0
     ],
     "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
   }
 ]

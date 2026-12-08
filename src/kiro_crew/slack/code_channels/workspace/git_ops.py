@@ -89,7 +89,8 @@ def run_git_capped(
         raise SandboxUnavailable(str(exc)) from exc
     try:
         argv, env, cleanup = sandboxed_spawn_argv(
-            ["git", *_wt._git_no_repo_code(), *hook_off, *args], mode=_wt._SANDBOX_MODE
+            ["git", *_wt._git_no_repo_code(), *_wt._git_long_paths(), *hook_off, *args],
+            mode=_wt._SANDBOX_MODE,
         )
     except RuntimeError as exc:
         raise SandboxUnavailable(str(exc)) from exc
@@ -189,8 +190,8 @@ class CreatedWorktree:
     path: str
     branch: str
     base_sha: str
-    #: ``origin/HEAD`` when the repo declares a default branch, else ``""``: the
-    #: diff base is then the recorded ``base_sha`` alone.
+    #: ``refs/remotes/origin/HEAD`` when the repo declares a default branch, else
+    #: ``""``: the diff base is then the recorded ``base_sha`` alone.
     base_ref: str
     adopted: bool
 
@@ -376,7 +377,7 @@ def create_or_adopt_worktree(root: str, branch: str) -> CreatedWorktree | str:
     earlier bind (a restart, a lost record) and is adopted rather than refused.
     """
     base_ref = _wt._resolve_base_ref(root)
-    recorded_ref = "origin/HEAD" if base_ref == "origin/HEAD" else ""
+    recorded_ref = base_ref if base_ref == "refs/remotes/origin/HEAD" else ""
     payload, status = _wt._create_worktree_sync(root, branch)
     if status == 200:
         path = str(payload.get("path") or "")
@@ -421,7 +422,7 @@ def adopt_confirmed_worktree(root: str, tree: str, branch: str) -> CreatedWorktr
     base resolved in the checkout as an adoption does.
     """
     base_ref = _wt._resolve_base_ref(root)
-    recorded_ref = "origin/HEAD" if base_ref == "origin/HEAD" else ""
+    recorded_ref = base_ref if base_ref == "refs/remotes/origin/HEAD" else ""
     base_sha = resolve_commit(root, base_ref)
     sha = (merge_base(tree, "HEAD", base_sha) if base_sha else "") or base_sha
     return CreatedWorktree(tree, branch, sha, recorded_ref, True)
@@ -482,10 +483,14 @@ def has_commits_since(cwd: str, base: str) -> bool:
 
 
 def default_branch_name(cwd: str) -> str:
-    """The remote's default branch name (``main``) from ``origin/HEAD``, or ``""``."""
-    proc = run_git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], cwd)
+    """The remote's default branch name (``main``) from ``origin/HEAD``, or ``""``.
+
+    Read in full: beside a local branch named ``origin/main``, ``--short`` prints
+    ``remotes/origin/main``.
+    """
+    proc = run_git(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], cwd)
     name = proc.stdout.strip() if proc.returncode == 0 else ""
-    return name.removeprefix("origin/")
+    return name.removeprefix("refs/remotes/origin/")
 
 
 def remote_url(cwd: str, remote: str = "origin") -> str:

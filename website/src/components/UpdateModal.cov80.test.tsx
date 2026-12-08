@@ -124,7 +124,7 @@ describe('UpdateModal', () => {
 
   it('Escape dismisses it', async () => {
     await mount(downloaded)
-    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
     expect(dialog()).not.toBeInTheDocument()
   })
 
@@ -158,7 +158,7 @@ describe('UpdateModal', () => {
     expect(byName('components.updateModal.later')).toBeDisabled()
 
     // Escape and the Later button must not dismiss while the install runs.
-    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
     fireEvent.click(byName('components.updateModal.later'))
     expect(dialog()).toBeInTheDocument()
   })
@@ -235,7 +235,7 @@ describe('UpdateModal', () => {
       await mount(installing)
       expect(await screen.findByRole('alert')).toBeInTheDocument()
       expect(screen.queryAllByRole('button')).toHaveLength(0)
-      fireEvent.keyDown(window, { key: 'Escape' })
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
       expect(overlay()).toBeInTheDocument()
     })
 
@@ -402,7 +402,7 @@ describe('armed update', () => {
     // Later, the close button and Escape work again.
     expect(byName('components.updateModal.later')).toBeEnabled()
     expect(byName('components.updateModal.dismiss')).toBeEnabled()
-    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
     expect(dialog()).not.toBeInTheDocument()
   })
 

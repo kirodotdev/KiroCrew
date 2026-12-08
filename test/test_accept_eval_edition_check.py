@@ -78,9 +78,7 @@ def _report(verdict, check=CHECK, ref=REF, summary="the summary line"):
     return json.dumps({"check": check, "ref": ref, "verdict": verdict, "summary": summary})
 
 
-# --------------------------------------------------------------------------- #
 # Spec validation
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -157,9 +155,7 @@ def test_the_longest_valid_fields_are_accepted(monkeypatch):
     assert seen == [["kirocrew", "acceptance-check", "--json", check, ref]]
 
 
-# --------------------------------------------------------------------------- #
 # No spec text reaches argv
-# --------------------------------------------------------------------------- #
 
 _HOSTILE_EXTRAS = {
     "argv": ["sh", "-c", "id"],
@@ -202,9 +198,7 @@ def test_the_ledger_mirror_uses_the_evaluators_own_patterns():
     assert wl.ACCEPTANCE_CHECK_REF.pattern == mod._CHECK_REF.pattern
 
 
-# --------------------------------------------------------------------------- #
 # Exit-code mapping
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.parametrize(
@@ -343,9 +337,7 @@ def test_a_hung_check_is_an_error(monkeypatch):
     assert "timed out" in evidence
 
 
-# --------------------------------------------------------------------------- #
 # The whole script, over stdin
-# --------------------------------------------------------------------------- #
 
 
 def test_a_bad_edition_check_spec_is_an_error_end_to_end(tmp_path):
@@ -369,9 +361,7 @@ def test_a_bad_edition_check_spec_is_an_error_end_to_end(tmp_path):
     assert out == {"bad": "error", "human": "pending"}
 
 
-# --------------------------------------------------------------------------- #
 # The written contract
-# --------------------------------------------------------------------------- #
 
 SPEC = (
     Path(__file__).resolve().parents[1]

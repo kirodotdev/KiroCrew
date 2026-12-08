@@ -21,7 +21,7 @@ import MemoryList from './memoryPage/MemoryList'
 import { MemoryEmbeddedLine } from './memoryPage/MemoryEmbeddedLine'
 import { MemoryGraphPanel } from './memoryPage/MemoryGraphPanel'
 import { memoryRoute } from '../settings/memoryRoute'
-import { seedInBatches, sourceRows, type SeedCounts } from './memorySeedBatches'
+import { SEED_FAILED, seedInBatches, sourceRows, type SeedCounts } from './memorySeedBatches'
 import { PILL_ON } from './memoryPage/MemoryListParts'
 import { useIsMobile } from '../../hooks/useIsMobile'
 
@@ -80,7 +80,7 @@ function SeedMemory({ store, member, onClose, onCopied }: { store: string; membe
     },
     onSettled: onCopied,
   })
-  const failedResults = copy.data?.results.filter(r => ['unconfirmed', 'rejected', 'not_attempted'].includes(r.outcome)) ?? []
+  const failedResults = copy.data?.results.filter(r => SEED_FAILED.has(r.outcome)) ?? []
   const failureReasons = failedResults.flatMap(result => result.reason?.trim() ? [result.reason.trim()] : [])
   const copyFailure = [
     copy.data?.partial ? t('memoryV2.copy_partial') : '',
@@ -136,7 +136,7 @@ function SeedMemory({ store, member, onClose, onCopied }: { store: string; membe
       {!data.pending && !data.error && data.more && <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={data.loadingMore || undefined} onClick={() => { if (!data.loadingMore) void data.loadMore() }}>{t('memoryV2.show_more')}</Btn>}
       {!data.pending && !data.error && !visible.length && !data.more && <p className="text-[13px] text-muted">{t('memoryV2.empty')}</p>}
       {copy.data && <div className="text-[13px]">
-        {copy.data.results.filter(r => r.reason && !['unconfirmed', 'rejected', 'not_attempted'].includes(r.outcome)).map((r, i) => <p key={`${r.id}:${i}`}>{r.reason}</p>)}
+        {copy.data.results.filter(r => r.reason && !SEED_FAILED.has(r.outcome)).map((r, i) => <p key={`${r.id}:${i}`}>{r.reason}</p>)}
       </div>}
     </div>
   </Modal>
@@ -184,7 +184,7 @@ export default function MemberMemoryPanel({ store, summary, onDirtyChange, focus
     leave(() => navigate(destination), destination)
   }
   if (!privateMemory && !legacyMemory) {
-    return <div className="min-w-0 space-y-4">{switcher}{notices}<Card className="mb-0 min-w-0 py-4">
+    return <div className="min-w-0 space-y-4">{switcher}{switcherLine}{notices}<Card className="mb-0 min-w-0 py-4">
       <CardTitle>{t('memoryV2.identity_unavailable')}</CardTitle>
       <p className="mt-2 text-[13px] text-muted">{t('pages.kiroCrewAgentsPage.memory_binding_unavailable')}</p>
       <Btn className="mt-3 min-h-11" onClick={() => {

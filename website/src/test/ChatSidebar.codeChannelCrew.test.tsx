@@ -327,7 +327,7 @@ describe('code channel crew: the optional work_aggregate on the conductor slot',
       shapes[key] = mark.querySelector('svg')?.getAttribute('class') ?? null
       cleanup()
     }
-    expect(shapes.needs_you).toMatch(/lucide-shield-check/)
+    expect(shapes.needs_you).toMatch(/lucide-shield-alert/)
     expect(shapes.interrupted).toMatch(/lucide-triangle-alert/)
     expect(shapes.unread).toBeNull()
   })

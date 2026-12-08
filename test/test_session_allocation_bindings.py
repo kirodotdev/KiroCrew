@@ -49,6 +49,7 @@ _HOMES: dict[str, str] = {
     "companions": "kiro_crew.session_allocation_parts.companions",
     "eviction": "kiro_crew.session_allocation_parts.eviction",
     "get_or_create": "kiro_crew.session_allocation_parts.get_or_create",
+    "joined_start": "kiro_crew.session_allocation_parts.joined_start",
 }
 
 #: Member -> (kind, coroutine, signature digest, owner). Frozen at the split: the kind,
@@ -94,6 +95,8 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_starting_pids": ("property", False, "d657ba783a38", "facade"),
     "_subagent_runtime_locks": ("property", False, "ac58df2ab69b", "facade"),
     "_subagent_runtimes": ("property", False, "16d9fe32838b", "facade"),
+    # Added after the split: a person's bounded wait on a joined resume prefetch.
+    "_wait_for_joined_start": ("function", True, "2de8e8e85866", "joined_start"),
     "active_providers": ("function", False, "6d42d4fe7cc2", "facade"),
     "advance_ownership_generation": ("function", False, "028659ce42ac", "facade"),
     "allocation_predecessor": ("function", False, "f1d40e624ae4", "facade"),
@@ -150,6 +153,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "send_refusal": ("function", False, "f1d40e624ae4", "facade"),
     "session_generation": ("function", False, "028659ce42ac", "facade"),
     "session_keys": ("function", False, "602c14087aa8", "facade"),
+    "session_sharing_refusal": ("function", False, "2d09d5ecfcac", "companions"),
     "set_approval_policy": ("function", False, "33c822b68141", "facade"),
     "set_continuable_fallback": ("function", False, "b57343683ce0", "facade"),
     "spawn_in_flight": ("function", False, "4b576121a346", "facade"),

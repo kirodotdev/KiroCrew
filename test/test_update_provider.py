@@ -478,9 +478,7 @@ class TestUpdatePinsCommandFields:
             )
 
 
-# ---------------------------------------------------------------------------
 # Helpers for mocking asyncio subprocesses
-# ---------------------------------------------------------------------------
 
 
 def _stream(data: bytes) -> asyncio.StreamReader:

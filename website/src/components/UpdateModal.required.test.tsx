@@ -49,7 +49,7 @@ function expectLocked(action: string) {
   expect(buttons).toHaveLength(1)
   expect(buttons[0]).toHaveAccessibleName(i18nT(action))
   const backdrop = dialog()!.parentElement!
-  fireEvent.keyDown(window, { key: 'Escape' })
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })
   fireEvent.click(backdrop)
   fireEvent.keyDown(backdrop, { key: 'Enter' })
   expect(dialog()).toBeInTheDocument()

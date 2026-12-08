@@ -468,7 +468,8 @@ describe("first-download installer design contract", () => {
   it("cross-fades native pages without stalling extraction and enforces an install-time ceiling", () => {
     const assistedInstallerTemplate = fs.readFileSync(ASSISTED_INSTALLER_TEMPLATE, "utf8");
     assert.doesNotMatch(installer, /Page custom/);
-    assert.doesNotMatch(installer, /NSD_(?:Create|Kill)Timer|Sleep\s+\d+/);
+    // The one Sleep is the uninstall retry; the "deletes the app executable" test pins where it sits.
+    assert.deepEqual(installer.match(/NSD_(?:Create|Kill)Timer|Sleep\s+\d+/g), ["Sleep 500"]);
     assert.match(installer, /KIRO_SPI_GETCLIENTAREAANIMATION/);
     assert.match(installer, /SystemParametersInfoW/);
     assert.match(installer, /AnimateWindow\(p \$HWNDPARENT, i \$\{KIRO_FADE_IN_MS\}, i \$0/);
@@ -596,6 +597,24 @@ describe("first-download installer design contract", () => {
     }
   });
 
+  it("deletes the app executable with retries before the uninstall's single delete pass", () => {
+    // customUnInstall is inserted before the template's one RMDir /r $INSTDIR,
+    // so the retried delete of the executable runs first. A
+    // customUnInstallSection would add a components page to every interactive
+    // uninstall (installer.nsi inserts MUI_UNPAGE_COMPONENTS for it).
+    const uninstaller = fs.readFileSync(UNINSTALLER_TEMPLATE, "utf8");
+    const hook = uninstaller.search(/^\s*!insertmacro customUnInstall\r?$/m);
+    const removal = uninstaller.search(/^\s*RMDir \/r \$INSTDIR\r?$/m);
+    assert.ok(hook > 0 && removal > hook, "customUnInstall must run before RMDir /r $INSTDIR");
+    assert.doesNotMatch(installer, /customUnInstallSection/);
+
+    const unInstall = normalizedNsisBlock(installer, /!macro customUnInstall\r?\n[\s\S]*?!macroend/);
+    assert.match(
+      unInstall,
+      /^!macro customUnInstall\n\$\{ifNot\} \$\{isUpdated\}\n[\s\S]*\$\{For\} \$R0 1 20\nDelete "\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}"\n\$\{IfNot\} \$\{FileExists\} "\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}"\n\$\{ExitFor\}\n\$\{EndIf\}\nSleep 500\n\$\{Next\}\n\$\{endIf\}\n!macroend$/
+    );
+  });
+
   it("discloses the external Kiro CLI prerequisite before first launch", () => {
     // A fresh install launches the app from the native finish page. The default
     // backend needs Kiro CLI, but the desktop bundle deliberately does not
@@ -721,7 +740,7 @@ describe("first-download installer design contract", () => {
     assert.match(buildScript, /DLLs\/_tkinter\.pyd DLLs\/tcl\*\.dll DLLs\/tk\*\.dll/);
     assert.match(
       buildScript,
-      /precompile_windows\.py" \\\r?\n\s*--root "\$out" --module kiro_crew\.cli_server/
+      /precompile_windows\.py" \\\r?\n\s*--root "\$out" --module kiro_crew\.cli_server --module kiro_crew\.mcp_gateway\.stub\r?$/m
     );
   });
 
@@ -839,7 +858,8 @@ describe("first-download installer design contract", () => {
       installer,
       /Function KiroAbortPre[\s\S]*?\$KiroVisibleUpdate == 1[\s\S]*?Abort[\s\S]*?FunctionEnd[\s\S]*?!define MUI_PAGE_FUNCTION_ABORTWARNING KiroAbortPre/
     );
-    assert.doesNotMatch(installer, /NSD_(?:Create|Kill)Timer|Sleep\s+\d+/);
+    // The one Sleep is the uninstall retry; the "deletes the app executable" test pins where it sits.
+    assert.deepEqual(installer.match(/NSD_(?:Create|Kill)Timer|Sleep\s+\d+/g), ["Sleep 500"]);
   });
 
   it("never relocates the install root on an update", () => {
@@ -1343,6 +1363,17 @@ describe("first-download installer design contract", () => {
       runtimeScript.indexOf("check_windows_path_budget.py") <
         runtimeScript.indexOf('Invoke-SilentReinstall "Re-install with nothing running"')
     );
+  });
+
+  it("names what ran from the install tree and what is still held when the uninstall leaves residue", () => {
+    const snapshot = runtimeScript.indexOf("$runningAtUninstall = @(Get-InstallTreeProcesses)");
+    const uninstall = runtimeScript.indexOf("$uninstallProcess = Start-Process");
+    assert.ok(snapshot >= 0, "the script snapshots the install tree's processes");
+    assert.ok(uninstall >= 0, "the script starts the uninstaller");
+    assert.ok(snapshot < uninstall, "the snapshot is taken before the uninstall starts");
+    assert.ok(runtimeScript.includes("running from the install tree when the uninstall started"));
+    assert.ok(runtimeScript.includes("deletable now: "));
+    assert.ok(runtimeScript.includes("still held: "));
   });
 
   it("reuses the shipped logo and opening-animation ghost artwork", () => {

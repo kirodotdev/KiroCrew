@@ -375,9 +375,10 @@ def note_dashboard_turn(state: Any, slot: Any, turn_kwargs: dict[str, Any]) -> N
     are that call's. Only a turn whose words the owner typed in the dashboard
     (``_directive_owner_origin``, which a queue drain sets only when every entry it
     merges is the owner's) clears. A regenerate (it re-sends a stored row, maybe a
-    shared user's), a recovery or card turn, a channel's text and every wake turn clear
-    nothing. Neither does a send while text is queued in any tab on the session,
-    another tab's turn is under way, or anything holds the session's turn lease
+    shared user's), a recovery or card turn, text marked injected (a launch the owner
+    sent unseen), a channel's text and every wake turn clear nothing. Neither does a
+    send while text is queued in any tab on the session, another tab's turn is under
+    way, or anything holds the session's turn lease
     (:func:`_session_held_elsewhere`: a Slack turn on the session, a cron run, a wake
     turn a shared turn armed); the owner's next send clears it.
     """
@@ -386,6 +387,7 @@ def note_dashboard_turn(state: Any, slot: Any, turn_kwargs: dict[str, Any]) -> N
         and turn_kwargs.get("_directive_user_origin") is True
         and not turn_kwargs.get("_directive_channel_origin")
         and turn_kwargs.get("_message_is_typed", True) is not False
+        and turn_kwargs.get("_text_injected") is not True
         and not turn_kwargs.get("_synthetic_recovery_turn")
         and not turn_kwargs.get("_card_origin")
         and not getattr(slot, "_queue", None)

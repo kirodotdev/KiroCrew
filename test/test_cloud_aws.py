@@ -508,12 +508,10 @@ class TestChokepointHumanActionGuard:
         assert rc == 0
 
 
-# --------------------------------------------------------------------------- #
 # A timed-out ``aws`` call returns promptly even while a child of the CLI holds the
 # pipes: ``proc.kill()`` stops only the CLI, so the drain is bounded. Real ``run_aws``
 # and ``popen_limited``; the stand-ins block on a pipe the test holds, so no sleep
 # decides how long anything runs.
-# --------------------------------------------------------------------------- #
 _JOIN_BOUND_SECS = 8
 
 

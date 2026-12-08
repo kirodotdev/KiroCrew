@@ -1,6 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { apiErrorCode } from '../../api/apiError'
+import { parsePlanLimits } from '../../api/planLimits'
 import modelTokensRaw from '../../model_tokens.json'
 import { markModelsDegraded, markModelsAuthRequired, markModelsCold, modelHealthKey } from '../modelListHealth'
 import { isPricedMultiplier } from '../modelList'
@@ -17,6 +18,7 @@ import type {
   ModelInfo,
   PermissionMode,
 } from '../types'
+import type { ChatSlot } from '../../types'
 
 const MODEL_TOKENS: Record<string, number> = Object.fromEntries(
   Object.entries(modelTokensRaw).filter(([k]) => !k.startsWith('_')) as [string, number][]
@@ -414,7 +416,7 @@ export class AcpAdapter implements ProviderAdapter {
     return agent.kiro_agent || agent.name
   }
 
-  async resolveModel(agentName: string, app?: string): Promise<string> {
+  async resolveModel(agentName: string, app?: string, kind?: ChatSlot['agent_kind']): Promise<string> {
     // Ask the backend which model a new session on this agent would run on, so
     // the composer shows the real value before a session exists to report one.
     //
@@ -430,8 +432,10 @@ export class AcpAdapter implements ProviderAdapter {
     // template — the per-agent default is stored per crew, and several crews can
     // share one template. `app` names the app that owns the session, so the
     // answer includes that app's own model setting as the session start does.
+    // `kind` is the namespace the slot was stamped in, which its turn resolves
+    // the name in too. An empty `app` or `kind` adds nothing to the request.
     try {
-      const d = await (app ? api.agentResolvedModel(agentName, app) : api.agentResolvedModel(agentName))
+      const d = await api.agentResolvedModel(agentName, app, kind)
       return d?.model || ''
     } catch {
       return ''
@@ -504,6 +508,7 @@ export class AcpAdapter implements ProviderAdapter {
       } : null,
       ...tokenUsage(data.tokens),
       localDay: typeof data.local_day === 'string' ? data.local_day : undefined,
+      planLimits: parsePlanLimits(data),
     }
   }
 

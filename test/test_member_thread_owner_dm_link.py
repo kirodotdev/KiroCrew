@@ -54,6 +54,8 @@ class _Discord:
         )
         self._pairings = {DM_CHANNEL: OWNER} if paired else {}
         self.send_message = AsyncMock(return_value="mid-1")
+        # The base transport's ``send_markdown`` is the plain send.
+        self.send_markdown = lambda *args, **kwargs: self.send_message(*args, **kwargs)
 
     def configured_targets(self) -> list[ConfiguredChannelTarget]:
         return [ConfiguredChannelTarget(f"user:{OWNER}", f"DM · {OWNER}")]

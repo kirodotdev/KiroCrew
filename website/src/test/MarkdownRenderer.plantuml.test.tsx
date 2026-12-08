@@ -54,6 +54,20 @@ describe('PlantUML fences', () => {
     expect(container.textContent).toContain('Alice -> Bob: hi')
   })
 
+  it('marks the block as one its crewmate bubble spans the column for, before and after the picture lands', async () => {
+    let release!: () => void
+    vi.spyOn(api, 'plantUmlSvg')
+      .mockImplementation(() => new Promise(resolve => { release = () => resolve({ svg: SVG, failed: false }) }))
+    const { container } = render(<MarkdownRenderer content={FENCE} />)
+    await waitFor(() => expect(release).toBeTypeOf('function'), namedCeiling('PLANTUML_MARK_PENDING', 3000))
+    expect(container.querySelectorAll('[data-fills-bubble]')).toHaveLength(1)
+    await act(async () => { release() })
+    await screen.findByTestId('plantuml-enlarge', {}, namedCeiling('PLANTUML_MARK_DRAWN', 3000))
+    const marked = container.querySelectorAll('[data-fills-bubble]')
+    expect(marked).toHaveLength(1)
+    expect(marked[0].querySelector('[data-testid="plantuml-enlarge"]')).not.toBeNull()
+  })
+
   it('keeps the source open for a reader who reached into it before the picture arrived', async () => {
     // The code block must not remount when the picture lands: the reader's
     // focus sits on one of its buttons.

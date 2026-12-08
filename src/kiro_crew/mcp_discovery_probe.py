@@ -551,7 +551,7 @@ async def probe_server(
     probe_scratch: "Path | None" = None
     # The non-JSON stdout lines both handshake reads skip, for a failed probe's error.
     stdout_skipped: list[str] = []
-    # A tools/list failure returns from inside the try; its cache write waits for the
+    # A handshake failure returns from inside the try; its cache write waits for the
     # finally block, so the cached error carries the stdout and stderr tails too.
     cache_on_exit = False
     # A failed probe's whole redacted stderr, read for an npm sign-in refusal last.
@@ -952,6 +952,9 @@ async def probe_server(
             server.status = "error"
             server.error = await _stopped_or(proc, "no response")
             logger.warning("MCP probe failed [%s]: %s", server.name, server.error)
+            # Cached by the finally block, as a tools/list failure is: an uncached
+            # failure leaves the earlier "ok" in force for the cache's lifetime.
+            cache_on_exit = client_info is None
             return server
 
         if isinstance(resp, dict) and resp.get("error"):
@@ -963,6 +966,7 @@ async def probe_server(
             server.error = (
                 err.get("message", "unknown error") if isinstance(err, dict) else str(err)
             )
+            cache_on_exit = client_info is None
             return server
 
         # Keep the handshake metadata the probe already paid for. Read from the

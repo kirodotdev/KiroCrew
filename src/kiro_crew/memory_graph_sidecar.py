@@ -8,7 +8,8 @@ reads it for the dashboard and keeps it current between full builds:
   loaded or not) and :meth:`~LayoutSidecar.positions` (search hits);
 * :meth:`~LayoutSidecar.place` puts a new or changed row where a full build
   would: by its cluster's linear map when it has a vector, by its tokens when it
-  has none, inside the nearest topic's disc, else on the no-topic disc. No other row moves.
+  has none, inside the nearest topic's disc, else on the no-topic disc, on that
+  disc's free slot nearest the place. No other row moves.
 
 Every read returns plain ids, kinds, positions and weights, so any renderer can
 draw them. Each call opens its own short connection under one lock, so
@@ -36,6 +37,17 @@ from kiro_crew.sqlite_uri import read_write_uri
 
 #: Ids per ``IN (...)`` lookup, under SQLite's variable limit on every build.
 _IN_CHUNK = 500
+
+#: Newest removals the layout file names (:meth:`LayoutSidecar.removed_since`).
+#: A page that last asked before the oldest of them reloads its whole picture.
+REMOVED_KEEP = 20_000
+
+#: Every row that left the layout (:meth:`LayoutSidecar.remove`), by the
+#: ``removals`` counter it moved to. Made by the first removal, so a file
+#: written before it gets it then.
+_REMOVED_TABLE = "CREATE TABLE IF NOT EXISTS removed (seq INTEGER PRIMARY KEY, id TEXT NOT NULL)"
+#: The signed 64-bit range SQLite binds an integer in.
+_SQLITE_INT_MIN, _SQLITE_INT_MAX = -(2**63), 2**63 - 1
 
 Box = tuple[float, float, float, float]  # x0, y0, x1, y1
 
@@ -67,6 +79,79 @@ class _Model:
     proj: gl.Projection | None
     clusters: list[gl.Cluster]
     band: dict[str, gl.Cluster]
+
+
+class _Slots:
+    """The free sunflower slots of each topic's disc, for one placement batch.
+
+    A full build puts a topic's rows on the slots of ``sunflower_disc(count, r)``
+    (``count`` as the build kept it in meta ``slots``); each slot counts the rows
+    of that topic within half a slot spacing of it, and is free at none."""
+
+    def __init__(self, db: sqlite3.Connection, model: _Model, counts: dict) -> None:
+        self._db = db
+        self._by_id = {c.id: c for c in model.clusters}
+        self._counts = counts
+        self._discs: dict[int, tuple[np.ndarray, np.ndarray, float] | None] = {}
+
+    def _disc(self, cid: int) -> tuple[np.ndarray, np.ndarray, float] | None:
+        if cid in self._discs:
+            return self._discs[cid]
+        c = self._by_id.get(cid)
+        n = int(self._counts.get(str(cid)) or 0)
+        if c is None or n <= 0 or c.r <= 0:
+            self._discs[cid] = None
+            return None
+        xy = gl.sunflower_disc(n, c.r) + np.array([c.x, c.y])
+        tol = 0.5 * math.sqrt(math.pi) * c.r / math.sqrt(n)
+        rows = np.zeros(n, np.int64)
+        pts = np.array(
+            self._db.execute("SELECT x, y FROM nodes WHERE cluster = ?", (cid,)).fetchall(),
+            np.float64,
+        ).reshape(-1, 2)
+        for s in range(0, len(pts), 256):
+            d = ((pts[s : s + 256, None, :] - xy[None, :, :]) ** 2).sum(-1)
+            j = d.argmin(1)
+            near = d[np.arange(len(j)), j] <= tol * tol
+            np.add.at(rows, j[near], 1)
+        self._discs[cid] = (xy, rows, tol)
+        return self._discs[cid]
+
+    def _slot_at(self, cid: int, x: float, y: float) -> int | None:
+        """The slot of a cached disc within half a spacing of (*x*, *y*), if any."""
+        disc = self._discs.get(cid)
+        if disc is None:
+            return None
+        xy, _rows, tol = disc
+        d = ((xy - (x, y)) ** 2).sum(1)
+        j = int(d.argmin())
+        return j if d[j] <= tol * tol else None
+
+    def release(self, cid: int, x: float, y: float) -> None:
+        """A row of *cid* at (*x*, *y*) left: its slot holds one row fewer."""
+        disc = self._discs.get(cid)
+        j = self._slot_at(cid, x, y)
+        if disc is not None and j is not None:
+            disc[1][j] = max(int(disc[1][j]) - 1, 0)
+
+    def take(self, cid: int, x: float, y: float) -> tuple[float, float]:
+        """The free slot of *cid* nearest (*x*, *y*), now taken; (*x*, *y*) itself
+        when the disc has no free slot (or the file records no slots)."""
+        disc = self._disc(cid)
+        if disc is None:
+            return x, y
+        xy, rows, _tol = disc
+        if rows.all():
+            # An overflow row: it still counts on the slot it sits on, if any.
+            j_at = self._slot_at(cid, x, y)
+            if j_at is not None:
+                rows[j_at] += 1
+            return x, y
+        d = ((xy - (x, y)) ** 2).sum(1)
+        d[rows > 0] = np.inf
+        j = int(d.argmin())
+        rows[j] += 1
+        return float(xy[j, 0]), float(xy[j, 1])
 
 
 class LayoutSidecar:
@@ -262,6 +347,10 @@ class LayoutSidecar:
         if cursor:
             gen_text, w_text, rowid_text = cursor.split(":", 2)
             w, rowid = float(w_text), int(rowid_text)
+            if not _SQLITE_INT_MIN <= rowid <= _SQLITE_INT_MAX:
+                # sqlite3 raises OverflowError binding it, which is not the ValueError
+                # a malformed cursor promises; no row id this file holds is outside.
+                raise ValueError("cursor row id is outside the SQLite integer range")
             if int(gen_text) == gen:
                 where += " AND (weight < ? OR (weight = ? AND rowid > ?))"
                 args += [w, w, rowid]
@@ -412,8 +501,22 @@ class LayoutSidecar:
                     # its text: the topic goes unnamed until the next build names it from
                     # the rows that are left. A band's name (id < 0) is fixed text.
                     db.execute("UPDATE clusters SET label = NULL WHERE id = ? AND id >= 0", row)
+                    # The page drops the row at once when it next asks what left
+                    # (removed_since), however its own tile reads are going.
+                    db.execute(_REMOVED_TABLE)
+                    _bump(db, "removals")
+                    db.execute(
+                        "INSERT INTO removed (seq, id) "
+                        "SELECT CAST(value AS INTEGER), ? FROM meta WHERE key = 'removals'",
+                        (rid,),
+                    )
                     removed += 1
                 if removed:
+                    db.execute(
+                        "DELETE FROM removed WHERE seq <= "
+                        "(SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'removals') - ?",
+                        (REMOVED_KEEP,),
+                    )
                     # Each forgotten row counts toward the rebuild that names topics again.
                     db.execute(
                         "UPDATE meta SET value = CAST(value AS INTEGER) + ? WHERE key = 'incr_count'",
@@ -421,6 +524,36 @@ class LayoutSidecar:
                     )
                     _bump(db, "content")
                 db.commit()
+            finally:
+                db.close()
+
+    def removed_since(self, since: int | None) -> tuple[str, int, list[str] | None]:
+        """``(built_at, removals, ids)`` read in one snapshot: the file's build,
+        its removals counter, and the ids that left the layout after *since*
+        (that counter as an earlier call returned it), oldest first.
+
+        *ids* is None when it cannot be told: *since* is None, ahead of the
+        counter, or older than the :data:`REMOVED_KEEP` newest removals the file
+        keeps. ``("", 0, None)`` with no usable file.
+        """
+        if self.meta() is None:
+            return "", 0, None
+        with self._lock:
+            db = self._connect()
+            try:
+                db.execute("BEGIN")
+                meta = dict(db.execute("SELECT key, value FROM meta").fetchall())
+                built_at = str(json.loads(meta.get("built_at", '""')))
+                removals = int(meta.get("removals", 0))
+                if since is None or since > removals or since < removals - REMOVED_KEEP:
+                    return built_at, removals, None
+                if since == removals:
+                    return built_at, removals, []
+                rows = db.execute(
+                    "SELECT id FROM removed WHERE seq > ? AND seq <= ? ORDER BY seq",
+                    (since, removals),
+                ).fetchall()
+                return built_at, removals, [r[0] for r in rows]
             finally:
                 db.close()
 
@@ -460,8 +593,9 @@ class LayoutSidecar:
         A row with a vector of the file's width goes where its nearest
         cluster's map puts it. A row without one goes to the rarity-weighted
         mean of its tokens' positions, inside the nearest topic's disc, else onto the
-        no-topic disc. A changed row is
-        moved, never duplicated.
+        no-topic disc. Either way it then takes the free sunflower slot of that
+        disc nearest the place (:class:`_Slots`), while the disc has one. A
+        changed row is moved, never duplicated, and frees the slot it left.
         """
         meta = self.meta()
         if meta is None or not items:
@@ -476,18 +610,25 @@ class LayoutSidecar:
                     (t, (n, sx, sy))
                     for t, n, sx, sy in db.execute("SELECT token, n, sx, sy FROM tokens")
                 )
+                slots = _Slots(db, model, meta.get("slots") or {})
                 for item in items:
-                    old = db.execute(
-                        "SELECT cluster FROM nodes WHERE id = ?", (item.id,)
+                    row = db.execute(
+                        "SELECT cluster, x, y FROM nodes WHERE id = ?", (item.id,)
                     ).fetchone()
-                    if old is not None:
+                    old = None if row is None else (row[0],)
+                    if row is not None:
                         db.execute("DELETE FROM nodes WHERE id = ?", (item.id,))
                         db.execute("DELETE FROM links WHERE a = ? OR b = ?", (item.id, item.id))
                         db.execute(
-                            "UPDATE clusters SET count = MAX(count - 1, 0) WHERE id = ?", old
+                            "UPDATE clusters SET count = MAX(count - 1, 0) WHERE id = ?",
+                            (row[0],),
                         )
+                        slots.release(row[0], row[1], row[2])
                     toks = gl.row_tokens(item.id, item.kind, item.tags)
                     x, y, cid, how = self._where(item, toks, model, token_rows, n_rows)
+                    # Onto the topic's free slot nearest that place, the one it left
+                    # included, so a moved row leaves no hole in the disc.
+                    x, y = slots.take(cid, x, y)
                     if old is not None and old[0] != cid:
                         # The topic it left may be named after it: a later forget only
                         # reaches the topic it moved to (remove clears that one).

@@ -534,6 +534,8 @@ function McpAppBridgeFrame({ payload }: { payload: McpAppRenderPayload }) {
   // not be able to accumulate unbounded in-flight HTTP/socket/backend work.
   // Stable label for log lines emitted by the app (the message handler has []
   // deps, so it must read through a ref rather than close over `payload`).
+  // The name a reader and assistive tech get: the sub-agent, when its call made the app.
+  const appTitle = `${payload.sub_agent ? `${payload.sub_agent} › ` : ''}${payload.server} / ${payload.tool}`
   const labelRef = useRef<string>(`${payload.server}/${payload.tool}`)
   labelRef.current = `${payload.server}/${payload.tool}`
   const inFlightRef = useRef<number>(0)
@@ -1082,7 +1084,7 @@ function McpAppBridgeFrame({ payload }: { payload: McpAppRenderPayload }) {
           ? {
               role: 'dialog',
               'aria-modal': true,
-              'aria-label': `${payload.server} / ${payload.tool}`,
+              'aria-label': appTitle,
               tabIndex: -1,
               // Contain keystrokes while the sheet is open, matching the dialog
               // convention already used elsewhere (see ConnectRepoModal). This is
@@ -1101,6 +1103,12 @@ function McpAppBridgeFrame({ payload }: { payload: McpAppRenderPayload }) {
       >
         <div className="flex items-center justify-between px-3 py-1.5 border-b border-border bg-bg-elevated">
           <span className="text-[12px] font-mono text-muted truncate">
+            {payload.sub_agent && (
+              <>
+                <span>{payload.sub_agent}</span>
+                <span className="mx-1 opacity-60">›</span>
+              </>
+            )}
             <span className="text-text">{payload.server}</span>
             <span className="mx-1 opacity-60">/</span>
             {payload.tool}
@@ -1165,7 +1173,7 @@ function McpAppBridgeFrame({ payload }: { payload: McpAppRenderPayload }) {
           // visual offset with no perspective set. Same remedy as
           // ArtifactBody / WidgetFrame / ArtifactThumbs; keep them in step.
           style={{ height: displayHeight, transform: 'translateZ(0)' }}
-          title={`${payload.server} / ${payload.tool}`}
+          title={appTitle}
         />
       </div>
     </>

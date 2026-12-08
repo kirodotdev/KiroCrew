@@ -489,7 +489,22 @@ Rules:
   rows, so `aria-live` on the scroller would announce old messages again. New
   messages are spoken through the one stable, offscreen polite live region in
   `TranscriptLiveRegion`, with `useTranscriptAnnouncement` deciding when its
-  text changes. Small status regions that update in place still use
+  text changes. It judges the newest row; a polling host (the app embed,
+  `app-sdk/embedPriorRows.ts`) also passes every row above it that the
+  transcript draws, each with its heading's speaker (`useUserRowSpeakers`). Each new message among them
+  (another sender's, a notice, an error) and each turn's last reply, after the
+  rows already seen, is spoken in order ahead of the newest; the reader's own
+  rows, older history a wider window adds, and a turn's other rows are recorded
+  silently. A turn is spoken by its last reply, as on the chat page: a reply
+  above the newest row is its turn's last when the next turn (`opensRunTurn`; a
+  steer opens none, and a send parked behind the turn opens one at the turn's
+  stamped reply, `isTurnEnd`, that no error or stop follows) follows it before
+  more of its own turn (text, a tool call, an approval, an error, a stop) does,
+  or when nothing more of its turn follows it and the turn has ended. The embed
+  passes those rows only from a page it read since it mounted or switched
+  session, and the first page it passes is
+  their baseline, so the first read after a return to a cached page speaks
+  only the newest row it adds, as before. Small status regions that update in place still use
   `aria-live="polite"`.
 - A navigation rail (a column of buttons that each open a section or page) gives the
   row of the open destination `aria-current="page"` and no other row. A class or an
@@ -626,6 +641,15 @@ exception: `data-message-*`, in any casing or dash spelling (the key is compared
 with dashes stripped), is reserved for the transcript's own hooks and is dropped
 from content before that allow.
 
+`class` is admitted too, minus the tokens that would lift content out of its
+message box over the rest of the dashboard: `fixed`, `sticky`, `absolute`, any
+`z-*`, an arbitrary `[position:…]` or `[z-index:…]`, and the product's own
+`position: fixed` classes (`FIXED_PRODUCT_CLASSES`). Variants (`md:`, `[&>*]:`)
+and important marks (`!`) are judged on their base. Every other token is kept,
+so content still styles itself, in normal flow. `markdownPositionClasses.test.tsx`
+fails when a stylesheet under `website/src` adds a `position: fixed` rule whose
+selector names no dropped class.
+
 The shared markdown pass `remarkVerbatimUnknownTags` preserves unknown single
 tags as inert source text, including their case, bare attributes and quoted `>`
 characters. Its single-tag recognizer scans each character with a fixed set of
@@ -708,7 +732,7 @@ alone. That fallback states the failure through an inline `ErrorNotice` beside
 a chip that copies the on-disk path. The notice offers no agent hand-off: the
 renderer also previews unsaved drafts (the Meetings app's note Preview), and the
 navigation would unmount one. Every surface that
-provides `BasePathCtx` gets this (the file preview, the file explorer); outside
+provides `BasePathCtx` gets this (the file preview); outside
 them (chat, artifacts) a leading-slash path stays absolute only.
 
 To SHOW a gateway path's file name, use `pathBasename` (and
@@ -869,13 +893,35 @@ than a counterexample: `sseStatus` replaces `state.status` as a whole object tha
 several panels subscribe to entirely. Converting it is worthwhile but is its own
 change: its consumers need narrowing first, or the merge buys nothing.
 
-Two habits belong to the same concern:
+Four habits belong to the same concern:
 
 - **Subscribe narrowly.** A selector returning a whole map re-renders its
   component on any write to any member; pass `shallowEqual` when the component
-  only reads members out of it, as the sidebar does for `slotStatusDetail`.
+  only reads members out of it, as the sidebar does for `slotStatusDetail`, or
+  select what the component draws, as the `spawn_run` card does with its wave's
+  counts (the sub-agent map moves on every streamed sub-agent chunk).
+  Subscribe in the component that draws the value, not in the container that
+  hosts it: a container's render re-renders every child it keeps mounted (the
+  side panel's activity views and launcher badges hold the sub-agent map and
+  tool log, not the panel).
+  A component that reads only a few fields of each member selects the map with
+  an equality over exactly those fields, so a streamed frame that moves nothing
+  else does not wake it (the side panel's Dashboard does this for sub-agents and
+  workflow runs, and types its input as a `Pick` over the same field list, so a
+  new read outside it fails to compile).
+  A hook a page calls subscribes the whole page: read what a menu draws in the
+  menu, as the artifact page's "Send to a session" submenu does.
 - **Don't re-rank a list on mid-turn activity.** An ordering key should move on
   settled events only, or rows swap under the pointer while several sessions work.
+- **Derive per message, not per frame.** A derivation over the whole transcript
+  that reads message text (the navigation links, the turn list, the Web Preview
+  signal, the plan task id, the edit-run index) keeps each message's own result
+  per message object through `perMessage` (`src/utils/perMessage.ts`), so a
+  streamed frame reads only the message it replaced. Store rows are
+  replaced, never edited in place, so a changed message is scanned again.
+- **Pass a memoized row only what it reads.** A row behind `memo` re-renders
+  whenever any prop changes, so a host value the row ignores is not passed at
+  all.
 
 ## Animations
 
@@ -899,6 +945,7 @@ Two habits belong to the same concern:
 - Do NOT add a new CSS `@keyframes`. The existing ones in the `src/styles/`
   partials back specific low-level effects (skeleton pulse, caret blink,
   indeterminate progress); a new component animation goes through Framer Motion.
+  `src/test/cssKeyframesRatchet.test.ts` holds every file to its current count.
 - **Hover PAINTS; it never moves or resizes.** A hover state may change colour,
   border, brightness or shadow, but not `scale` or `translate` — growing a row
   under the cursor nudges its neighbours and reads as a layout change rather
@@ -952,7 +999,7 @@ files own it:
   enforces it; content revealed from a JS `onMouseEnter` or focus handler follows
   the same rule through `hooks/useTouchReplay.ts`: spread its `pointerProps` on
   the anchor and return early while `fromTouch()` is true, as `useNavTip`,
-  `useHoverIntent`, `RefLink` and `MarkdownToc` do), and
+  `useHoverIntent` and `MarkdownToc` do), and
   emits the iOS safe-area utilities (`p-safe`, `p-safe-or-*`, `top-safe-offset-*`, …) as
   `@utility` blocks; `--safe-area-x` in `src/styles/design-tokens.css` is the wider
   side inset, for a width taken from the viewport. Adding a utility for a new token means adding one
@@ -1220,7 +1267,7 @@ A builtin page still renders while its app is off, and the app's proxied API
 Throw `toApiError` from the page's fetch helpers so the code survives, test it
 with `isAppNotEnabledError` (`src/api/apiError.ts`), and show the disabled-app
 copy (`components.appHost.this_app_is_disabled`) with a way to Apps instead of
-the call's error. File Explorer and Workflows do this.
+the call's error. Workflows does this.
 
 ## Crew capability drafts
 

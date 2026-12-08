@@ -86,9 +86,7 @@ def _raising_flush() -> MagicMock:
     return MagicMock(side_effect=_Boom("flush blew up"))
 
 
-# ---------------------------------------------------------------------------
 # Root cause: the write loop clears before it writes
-# ---------------------------------------------------------------------------
 
 
 class TestPartialFlushKeepsUnwrittenNotes:
@@ -259,9 +257,7 @@ class TestPartialFlushKeepsUnwrittenNotes:
         assert _seats(slot) == [("merged summary", "card-1")]
 
 
-# ---------------------------------------------------------------------------
 # Seam 1 -- _start_next_queued_turn
-# ---------------------------------------------------------------------------
 
 
 class TestSeam1StartNextQueuedTurn:
@@ -287,9 +283,7 @@ class TestSeam1StartNextQueuedTurn:
         slot.task = None
 
 
-# ---------------------------------------------------------------------------
 # Seam 2 -- _finish_queue_cycle
-# ---------------------------------------------------------------------------
 
 
 class TestSeam2FinishQueueCycle:
@@ -323,9 +317,7 @@ class TestSeam2FinishQueueCycle:
         ), "chat_done never broadcast => wedge"
 
 
-# ---------------------------------------------------------------------------
 # Seam 4 -- bulk-cleanup close path
-# ---------------------------------------------------------------------------
 
 
 class TestSeam4BulkCleanup:

@@ -52,7 +52,7 @@ from typing import Any
 from kiro_crew import platform_compat
 from kiro_crew.browser_harness import HARNESS_VERSION, budgets, credentials, discover
 from kiro_crew.browser_harness import governance as browse_governance
-from kiro_crew.browser_harness import install, sign_in_guard
+from kiro_crew.browser_harness import install, sign_in_guard, user_agent
 from kiro_crew.browser_harness.earlier_chromium import held_profile_detail, prepare_profile
 from kiro_crew.browser_harness.env import daemon_env
 from kiro_crew.browser_harness.helper_table import HELPERS
@@ -763,7 +763,13 @@ class HarnessSupervisor:
         self._credentials_relay = relay
         # Held before any await, so a cut run leaves the guard reachable to the next.
         self._guard = sign_in_guard.prepare(
-            self._guard, relay, provider, key[1], choice, self._credential_settings
+            self._guard,
+            relay,
+            provider,
+            key[1],
+            choice,
+            self._credential_settings,
+            self.refresh_credentials_if_source_changed,
         )
         _audit_injection(self._credentials, reason)
         if self._guard is not None and not await sign_in_guard.converge(self._guard):
@@ -825,8 +831,9 @@ class HarnessSupervisor:
         )
 
     async def refresh_credentials_if_source_changed(self) -> bool:
-        """Before an agent navigation: re-pull when the source or the settings moved,
-        or a cookie the gateway set has reached its ``expires``.
+        """Before an agent navigation, and when the sign-in guard lets a bounce go on
+        to the sign-in host or sees a main-frame 401: re-pull when the source or the
+        settings moved, or a cookie the gateway set has reached its ``expires``.
 
         Cheap when nothing changed (one bounded ``fingerprint()`` call and a config
         read; nothing at all without a provider). The re-pull is bounded by
@@ -1003,7 +1010,7 @@ class HarnessSupervisor:
         await prepare_profile(profile)
         argv = [str(exe), *_CHROMIUM_ARGS, f"--user-data-dir={profile}"]
         if choice.headless:
-            argv.append(_HEADLESS_ARG)
+            argv.extend([_HEADLESS_ARG, *user_agent.headless_launch_args(state.chromium)])
         if platform_compat.effective_uid() == _ROOT_UID:
             argv.append(_NO_SANDBOX_ARG)
         if platform_compat.IS_WINDOWS:

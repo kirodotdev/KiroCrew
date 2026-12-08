@@ -55,10 +55,12 @@ from kiro_crew.sandbox_leaves import (
 from kiro_crew.sandbox_plan import scrub_prefixes as _agent_scrub_prefixes
 from kiro_crew.sandbox_seals import (
     SandboxCeilingUnsealable,
+    _materialize_kiro_hooks_dirs,
     _materialize_kiro_mcp_registry,
     _materialize_mate_ledger,
     _materialize_sealable_ceilings,
     _refuse_linked_models_leaf,
+    _resolved_kiro_hooks_targets,
     _resolved_kiro_mcp_registry_targets,
 )
 from kiro_crew.sandbox_staging import (
@@ -88,6 +90,7 @@ from kiro_crew.sandbox_tiers import (
     _SENSITIVE_ENV_PREFIXES,
     _STANDARD_DIRS,
     _crew_home_alias_roots,
+    _pod_host_crew_secret_targets,
     _relocated_crew_targets,
     _relocated_policy_cache_dirs,
     _resolved_install_root_targets,
@@ -441,7 +444,13 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     )
     tier_dirs = (*tier_dirs, *app_hidden)
     relocated_crew_hidden = tuple(
-        _relocated_crew_targets((*_CREW_HIDDEN_LEAVES, *_RELOCATED_CREW_HIDDEN_LEAVES, *app_leaves))
+        (
+            *_relocated_crew_targets(
+                (*_CREW_HIDDEN_LEAVES, *_RELOCATED_CREW_HIDDEN_LEAVES, *app_leaves)
+            ),
+            # Inside a pod, the host's gateway secret, SEL key and local secret.
+            *_pod_host_crew_secret_targets(request.crew_home_aliases),
+        )
     )
     # The spellings of the data home a window is allocated under and a spawn writes
     # through: both ``$HOME`` spellings and the relocated data home. The pod's remapped
@@ -502,10 +511,10 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         )
     )
     # kiro-cli's own trusted files ride one host field: its agents tree, its user MCP
-    # registry and every installed app's ``app.json`` (it names the MCP servers that app
-    # brings, and only the gateway's own app install and update writes it), each sealed
-    # read-only with its parents guarded against rename. The spawn folder's project MCP
-    # files get their own field (``PlanHost.project_mcp_targets``).
+    # registry, the user's hooks directory and every installed app's ``app.json`` (it
+    # names the MCP servers that app brings, and only the gateway's own app install and
+    # update writes it), each sealed read-only with its parents guarded against rename.
+    # The spawn folder's project MCP files get their own field (``PlanHost.project_mcp_targets``).
     # Call-time imports: kept off this module's names, which ``kiro_crew.sandbox`` forwards.
     from kiro_crew.app_manifest_files import app_manifest_targets
     from kiro_crew.project_mcp_files import project_mcp_targets
@@ -513,6 +522,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     kiro_cli_targets = (
         *_resolved_kiro_agents_targets(),
         *_resolved_kiro_mcp_registry_targets(),
+        *_resolved_kiro_hooks_targets(),
         *app_manifest_targets(home),
     )
     kiro_agents_targets = tuple(dict.fromkeys(kiro_cli_targets))
@@ -530,15 +540,17 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # The gateway checkouts' git control files are guarded the same way: sealed files
     # in the person's own folder, whose parents no exception is checked against.
     git_control = resolved_git_control_layout()
+    # Shared by every walk below, so one plan build reads an entry their paths share once.
+    links: dict[str, str | bool] = {}
     project_parents = tuple(
         entry
         for target in project_targets
-        for entry in (os.path.dirname(target), *_resolution_entries(target))
+        for entry in (os.path.dirname(target), *_resolution_entries(target, links))
         if os.path.lexists(entry)
     ) + tuple(
         entry
         for name in git_control.names
-        for entry in (os.path.dirname(name), *_resolution_entries(name))
+        for entry in (os.path.dirname(name), *_resolution_entries(name, links))
         if os.path.lexists(entry)
     )
     mate_ledger_targets = tuple(_resolved_mate_ledger_targets())
@@ -558,7 +570,10 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
             *relocated_crew_readonly,
             *install_root_targets,
         )
-        for entry in (os.path.dirname(os.path.normpath(target)), *_resolution_entries(target))
+        for entry in (
+            os.path.dirname(os.path.normpath(target)),
+            *_resolution_entries(target, links),
+        )
     )
     # Renaming a parent of a hidden crew-home leaf carries the leaf out from under its mask:
     # on Seatbelt the mask is a path rule, so the renamed tree is readable at once, and on
@@ -699,7 +714,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
                 _renameable_ancestor_guards(
                     (
                         os.path.dirname(probe.lexical),
-                        *_resolution_entries(probe.lexical),
+                        *_resolution_entries(probe.lexical, links),
                     ),
                     uid,
                 ),
@@ -1003,8 +1018,9 @@ def namespace_argv(
     # with a keystone the seal could not cover.
     _required_targets: list[str] = []
     _materialize_sealable_ceilings(_required_targets)
-    # kiro-cli's MCP registry the same way, but best-effort: never a refusal.
+    # kiro-cli's MCP registry and the user's hooks dir the same way, but never a refusal.
     _materialize_kiro_mcp_registry()
+    _materialize_kiro_hooks_dirs()
     # The Bot-move ledger (a moved Bot's held limits) refuses like the ceilings.
     _materialize_mate_ledger(_required_targets)
     # The mask loop has the same guard (``isdir``), so the on-demand hidden

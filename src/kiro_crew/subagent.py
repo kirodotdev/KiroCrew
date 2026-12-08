@@ -299,6 +299,7 @@ from kiro_crew.subagent_parts.delivery import (  # noqa: F401
     _AgingIdSet,
     _audit_ids,
     _injection_notice_outcome,
+    completion_notes,
     delivery_is_parked,
 )
 from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
@@ -395,6 +396,7 @@ from kiro_crew.subagent_parts.run_limits import (  # noqa: F401
     _STEER_STARTUP_WAIT_SECS,
     _SUPPRESS_CEILING,
     _SYSTEM_PREFIX,
+    _TEARDOWN_KILL_TIMEOUT,
     _TEARDOWN_REPORT_GRACE,
     _TIMEOUT_SECS,
     _TRANSIENT_CONTINUE_MSG,
@@ -427,12 +429,14 @@ from kiro_crew.subagent_parts.run_record import (  # noqa: F401
     _NEUTRAL_REAP_REASONS,
     CREW_OWN_TOOLS,
     CREW_TOOLS_WITHHELD_NOTE,
+    STALE_TURN_END_NOTE,
     AnnounceCallback,
     SubagentInfo,
     _BareStateView,
     _context_groups_field,
     _context_groups_of,
     _DoneFlag,
+    idle_since_activity,
     wait_done,
 )
 from kiro_crew.subagent_parts.spawn_allowlists import (  # noqa: F401

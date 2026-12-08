@@ -24,6 +24,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.context_assembly import agent_spec as _agent_spec
 from kiro_crew.context_assembly import inclusion as _inclusion
 from kiro_crew.context_assembly import markers as _markers
 
@@ -203,7 +204,8 @@ def _fit_member_guides_into_envelope(
 
     out: list[int] = []
     notice = None
-    for index in reversed([i for i, (source, _) in enumerate(documents) if source in guides]):
+    guide_indices = [i for i, (source, _) in enumerate(documents) if source in guides]
+    for index in reversed(guide_indices):
         out.insert(0, index)
         used -= costs[index]
         notice = _notice(out, used)
@@ -216,6 +218,15 @@ def _fit_member_guides_into_envelope(
         given_back = _notice(rest, used + costs[index]) if rest else None
         if given_back is not None:
             out, used, notice = rest, used + costs[index], given_back
+    from kiro_crew import context_omissions
+
+    context_omissions.record(
+        context_omissions.MEMBER_GUIDES,
+        "cap",
+        omitted=len(out),
+        total=len(guide_indices),
+        budget_chars=cap,
+    )
     logger.warning(
         "essential context for member %s is over its %d-character limit; %d guide(s) left out: %s",
         owner,
@@ -325,6 +336,47 @@ def _read_goal_block(slug: str, member: str) -> str:
         return ""
 
 
+def _resolve_member(cfg: Any, member: str, *, strict: bool) -> tuple[str, str, Any]:
+    """``(slug, config key, config)`` of the member a section is built for.
+
+    *strict* takes *member* as a persisted member ID only; otherwise a configured
+    name with no ID resolves by its slug, and anything else as an ID. Raises
+    ``MemberSlugError`` or ``ValueError`` when it does not resolve.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.execution_context import member_config_for_id
+
+    if not strict and member in cfg.agents and not getattr(cfg.agents[member], "member_id", ""):
+        return ctx.slug_for_name(member), member, cfg.agents[member]
+    alias, crew = member_config_for_id(cfg, member)
+    return member, alias, crew
+
+
+def member_soul(member: str, *, member_is_id: bool) -> tuple[str, bool]:
+    """``(text, voice)`` of the Soul of the member a turn runs as.
+
+    Resolved as :func:`build_member_section` resolves it (*member_is_id* is its
+    ``strict``), so a turn whose member section carries no Soul is never told its
+    Soul replaces the reply style. ``("", False)`` for no member, one that does not
+    resolve, or one with no Soul of its own. Blocking file IO.
+    """
+    if not member:
+        return "", False
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.members import read_member_soul
+
+    try:
+        slug, name, _crew = _resolve_member(ctx.KiroCrewConfig.load(), member, strict=member_is_id)
+    except (ctx.MemberSlugError, ValueError):
+        return "", False
+    text, voice = read_member_soul(slug, name)
+    # The section shows the scrubbed text and skips an empty one; a Soul the scrub
+    # empties must not drop the reply style with nothing in its place.
+    if not _markers._scrub_member_payload(text).strip():
+        return "", False
+    return text, voice
+
+
 def build_member_section(
     member: str,
     *,
@@ -333,11 +385,14 @@ def build_member_section(
     desk_withheld: bool = False,
     dispatch_mounted: bool | None = None,
     briefing_out: list[str] | None = None,
+    soul_override: tuple[str, bool] | None = None,
 ) -> str:
     """Assemble the four-layer identity for a member's bound execution.
 
-    ``briefing_out``, when given, receives the layer-4 text exactly as it sits
-    in the section, so a delivery can acknowledge it apart from the rest.
+    ``briefing_out``, when given, receives the layer-4 text and the
+    ``[DASHBOARD]`` block after it, exactly as they sit in the section, so a
+    delivery can acknowledge them apart from the rest: both change on their own,
+    the briefing on an edit and the block on every ``dashboard_save``.
 
     Layer ownership (precedence is the injection order — earlier outranks
     later — with ONE stated exception: layer 3's header explicitly claims
@@ -400,19 +455,7 @@ def build_member_section(
 
     try:
         cfg = ctx.KiroCrewConfig.load()
-        from kiro_crew.execution_context import member_config_for_id
-
-        if strict:
-            alias, crew = member_config_for_id(cfg, member)
-            slug = member
-            member = alias
-        elif member in cfg.agents and not getattr(cfg.agents[member], "member_id", ""):
-            slug = ctx.slug_for_name(member)
-            crew = cfg.agents[member]
-        else:
-            alias, crew = member_config_for_id(cfg, member)
-            slug = member
-            member = alias
+        slug, member, crew = _resolve_member(cfg, member, strict=strict)
     except (ctx.MemberSlugError, ValueError):
         if strict:
             raise
@@ -444,6 +487,9 @@ def build_member_section(
     # is an operator-level event, not a routine one.)
     rules = ctx.read_member_rules(slug, member)
     goals = _read_goal_block(slug, member)
+    from kiro_crew.members import read_member_soul
+
+    soul, soul_voice = read_member_soul(slug, member) if soul_override is None else soul_override
     from kiro_crew.member_mate_tools import binding_has_file_write, binding_has_mate_tools
 
     has_mate_tools = binding_has_mate_tools(crew, crew_key)
@@ -479,6 +525,7 @@ def build_member_section(
     rules = _markers._scrub_member_payload(rules)
     briefing = _markers._scrub_member_payload(briefing)
     goals = _markers._scrub_member_payload(goals)
+    soul = _markers._scrub_member_payload(soul)
 
     identity = [_fill("conductor.identity_head", name=display, member=member)]
     if description:
@@ -550,6 +597,11 @@ def build_member_section(
             )
             + _MEMBER_DASHBOARD_ITEM
         )
+        # One sentence on pinned memory while it is on; nothing while it is off.
+        from kiro_crew import pinned_memory
+
+        if pinned_memory.configured_mode() != pinned_memory.MODE_OFF:
+            parts.append(_prompt("conductor.pinned_memory_item"))
         # Every crewmate-only concept and tool, named once in one compact block.
         # Its worker line names request_capabilities only while this crewmate's
         # Dynamic capabilities preview is on
@@ -575,13 +627,21 @@ def build_member_section(
             else "conductor.goal_readings_no_tools"
         )
         parts.append(_fill("conductor.goals_head", readings=readings) + goals)
+    if soul:
+        # Below the rules and goals, so both outrank it; data the user wrote, not a
+        # rule. With its voice switch on, the turn leaves out the global reply style
+        # (member_soul_voice), and the header says the Soul takes its place.
+        voice = _prompt("conductor.soul_voice") if soul_voice else ""
+        parts.append(_fill("conductor.soul_head", voice=voice) + soul)
+    # Where the span a delivery acknowledges apart begins: the briefing, else the
+    # ``[DASHBOARD]`` block. Nothing is appended between the two.
+    volatile_from: int | None = None
     if briefing_writable:
         parts.append(
             _fill("conductor.assignment_head", briefing_path=str(briefing_path))
             + (briefing if briefing else _prompt("conductor.assignment_empty"))
         )
-        if briefing_out is not None:
-            briefing_out.append(parts[-1])
+        volatile_from = len(parts) - 1
     elif briefing_ok:
         # Read, but not the member's to write, so the header says whose file it
         # is now: it names the file, so a member can point the user at a stale
@@ -592,8 +652,7 @@ def build_member_section(
             _fill("conductor.assignment_head_read_only", briefing_path=str(briefing_path))
             + (briefing if briefing else _prompt("conductor.assignment_empty_read_only"))
         )
-        if briefing_out is not None:
-            briefing_out.append(parts[-1])
+        volatile_from = len(parts) - 1
     elif desk_withheld:
         # No layer 4 and no placeholder: placeholders speak to a member AT ITS
         # DESK, and a turn off the desk has no layer 4 to miss. Its memory scope
@@ -615,6 +674,10 @@ def build_member_section(
         dashboard = dashboard_agentic.turn_block(slug, member)
         if dashboard:
             parts.append("\n\n" + dashboard)
+            if volatile_from is None:
+                volatile_from = len(parts) - 1
+    if briefing_out is not None and volatile_from is not None:
+        briefing_out.append("".join(parts[volatile_from:]))
     parts.append("\n[END MEMBER IDENTITY]\n\n")
     return "".join(parts)
 
@@ -642,11 +705,17 @@ def build_v2_essentials(
     provider_type: str | None,
     dispatch_mounted: bool | None = None,
     briefing_out: list[str] | None = None,
+    loads_project_memory: bool = False,
+    soul_override: tuple[str, bool] | None = None,
 ) -> str:
     """Refresh complete member essentials without opening learned memory.
 
+    ``soul_override``, when given, is a Soul save's candidate ``(text, voice)``,
+    built in place of the stored Soul so the save can be refused when it would
+    push the envelope over its cap.
+
     ``briefing_out``, when given, receives the member's ``[CURRENT ASSIGNMENT]``
-    text as rendered inside the returned envelope.
+    and ``[DASHBOARD]`` text as rendered inside the returned envelope.
 
     ``desk_withheld`` is :func:`_desk_withheld`'s verdict for the turn being
     built and is handed to the member-section builder unchanged: the
@@ -664,6 +733,12 @@ def build_v2_essentials(
 
     ``template_dir`` is a directory whose ``.kiro/agents`` is searched for the
     templates when ``project`` is ``None``; no project guide is read from it.
+
+    ``loads_project_memory`` is the live provider's record that the session loads
+    the project's memory files (``LLMProvider.loads_project_memory``). With
+    ``provider_type`` it decides whether the harness reads ``<project>/AGENTS.md``
+    itself, the same answer the steering load takes, and the snapshot then leaves
+    that file out.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.member_essential_context import (
@@ -701,6 +776,7 @@ def build_v2_essentials(
         desk_withheld=desk_withheld,
         dispatch_mounted=dispatch_mounted,
         briefing_out=briefing,
+        soul_override=soul_override,
     )
     # A validation pass measures the largest envelope any harness can build,
     # so it keeps inheritance and never reads kiro-cli's opt-out. On a normal
@@ -715,10 +791,23 @@ def build_v2_essentials(
         and ctx.label_inherits_kiro_defaults(provider_type)
     ):
         inherits_default_resources = ctx.member_inherits_default_resources(project)
+    # A validation pass keeps the file, as it keeps inheritance.
+    reads_agents_md = (
+        profile_overrides is None
+        and include_project
+        and _agent_spec.harness_reads_agents_md(
+            provider_type, project, loads_project_memory=loads_project_memory
+        )
+    )
     # The member's CORE (persona prompt, SOUL.md, context settings, the
     # profile anchors and recall note appended below) is never left out; every
     # other document the readers return is a guide the fit below may drop whole.
     core_sources: set[str] = set()
+    # A Bot with a Soul of its own has it in its member section, so the folder's
+    # SOUL.md (shared by every Bot working there) is left out for it.
+    project_soul = not (
+        soul_override if soul_override is not None else member_soul(owner, member_is_id=True)
+    )[0]
     documents = documents_for_member(
         template,
         project,
@@ -727,8 +816,10 @@ def build_v2_essentials(
         trigger_text=trigger_text,
         include_project=include_project,
         inherits_default_resources=inherits_default_resources,
+        harness_reads_agents_md=reads_agents_md,
         core_sources_out=core_sources,
         template_dir=template_dir,
+        project_soul=project_soul,
     )
     if execution_template and execution_template != template:
         sources = dict(documents)
@@ -740,8 +831,10 @@ def build_v2_essentials(
             trigger_text=trigger_text,
             include_project=include_project,
             inherits_default_resources=inherits_default_resources,
+            harness_reads_agents_md=reads_agents_md,
             core_sources_out=core_sources,
             template_dir=template_dir,
+            project_soul=project_soul,
         ):
             if source in sources and sources[source] != body:
                 raise MemberEssentialContextError(

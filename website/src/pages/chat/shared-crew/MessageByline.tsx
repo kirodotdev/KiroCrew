@@ -15,7 +15,7 @@
  *  sender, and with the viewer not known either it is drawn as nobody's
  *  (`otherSender`'s `held`). A message an app sent is the one exception: it
  *  always names the app, by its display name (`AppSenderByline`). */
-import { useContext, useSyncExternalStore, type ReactNode } from 'react'
+import { useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 import { ReactReduxContext } from 'react-redux'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../../api/client'
@@ -88,6 +88,17 @@ interface Reader {
  *  `useTeamAttributionState` fills, never fetched here, so a Crew known to
  *  attribute always knows its reader and the reader's own message never moves
  *  across. */
+/** Whether a user row is known to be the reader's own send, by the byline's
+ *  sender rule. An unstamped row is a personal Crew's own; a held one is not known. */
+export function useOwnMessage(meta: Record<string, unknown> | undefined): boolean {
+  const team = useTeamAttributionState()
+  const reader = useReader()
+  const author = messageAuthor(meta)
+  if (!author) return true
+  const drawn = otherSender(author, team, reader)
+  return drawn.sender === null && !drawn.held
+}
+
 function useReader(enabled = true): Reader {
   const mode = useSharedCrewMode(false).data
   const viewer = useSharedCrewViewer(enabled).data ?? mode?.viewer
@@ -116,6 +127,10 @@ function useAppName(id: string): string {
     enabled: !!id,
     staleTime: 60_000,
   })
+  return appNameIn(apps, id)
+}
+
+function appNameIn(apps: Awaited<ReturnType<typeof api.listApps>> | undefined, id: string): string {
   const app = id ? (apps ?? []).find(a => a.name === id) : undefined
   return (app && appDisplayName(app)) || id
 }
@@ -221,24 +236,66 @@ export function useUserRowSpeaker(
   content?: string,
   sessions?: ReadonlyMap<string, string>,
 ): { speaker: string; own: boolean } {
-  const app = appSender(meta)
-  const appName = useAppName(app?.name ?? '')
-  const author = messageAuthor(meta)
+  const rows = useMemo(() => [{ meta, content }], [meta, content])
+  return useUserRowSpeakers(rows, slotKey, sessions)[0]
+}
+
+/** A row as `useUserRowSpeakers` reads it. */
+export interface SpeakerRow { meta?: Record<string, unknown> | null; content?: string }
+
+/** `useUserRowSpeaker` for every row of a list, with each read made once, so a
+ *  host can resolve a list whose length varies (the app embed's polled page). */
+export function useUserRowSpeakers(
+  rows: readonly SpeakerRow[],
+  slotKey?: string,
+  sessions?: ReadonlyMap<string, string>,
+): Array<{ speaker: string; own: boolean }> {
+  const { data: apps } = useQuery({
+    queryKey: ['apps'],
+    queryFn: () => api.listApps(),
+    enabled: rows.some(r => appSender(r.meta ?? undefined)),
+    staleTime: 60_000,
+  })
   const team = useTeamAttributionState()
-  const reader = useReader(!!author)
+  const reader = useReader(rows.some(r => messageAuthor(r.meta ?? undefined)))
   // A message another session delivered uses the same relayedFrom value as
   // SpeakerHeading: the linked session title when the host can open it, then
   // the sender role from the seed or relay record.
-  const relay = readRelay(meta)
-  const seed = content === undefined ? null : parseSessionSeed(content, meta)
-  const seedFrom = useSeedSender(relay?.senderKey ?? seed?.sender, slotKey)
-  const senderTitle = relay && sessions ? sessions.get(relay.senderKey) : undefined
-  const relayedFrom = senderTitle || seedFrom
-  if (app) return { speaker: appName || i18nT('sharedCrew.sent_by_an_app'), own: false }
-  if ((relay || seed) && relayedFrom) return { speaker: relayedFrom, own: false }
-  const sender = author ? otherSender(author, team, reader).sender : null
-  if (sender) return { speaker: principalName(sender) || i18nT('sharedCrew.unattributed'), own: false }
-  return { speaker: i18nT('pages.chat.userMessage.speaker_heading'), own: true }
+  const seeds = useMemo(() => rows.map(({ meta, content }) => {
+    const relay = readRelay(meta ?? undefined)
+    const seed = content === undefined ? null : parseSessionSeed(content, meta ?? undefined)
+    return { relay, seed, key: relay?.senderKey ?? seed?.sender ?? '' }
+  }), [rows])
+  // The roles as one string, as `useSeedSender` reads one, so a store update
+  // re-renders the host only when a role this list names changes.
+  const redux = useContext(ReactReduxContext)
+  const roles = useSyncExternalStore(redux ? redux.store.subscribe : noSubscribe, () => {
+    if (!seeds.some(s => s.key)) return ''
+    const slots = ((redux?.store.getState() as { dashboard?: { slots?: SeedRow[] } } | undefined)?.dashboard?.slots) ?? []
+    return seeds.map(s => (s.key ? seedSender(slots, s.key, slotKey) : '')).join('\n')
+  })
+  return useMemo(() => {
+    const roleOf = roles.split('\n') as Array<SeedSender | ''>
+    return rows.map(({ meta: m }, i) => {
+      const meta = m ?? undefined
+      const app = appSender(meta)
+      if (app) return { speaker: appNameIn(apps, app.name) || i18nT('sharedCrew.sent_by_an_app'), own: false }
+      const { relay, seed, key } = seeds[i]
+      const seedFrom = key ? seedLabel(roleOf[i] ?? '') : ''
+      const relayedFrom = (relay && sessions ? sessions.get(relay.senderKey) : undefined) || seedFrom
+      if ((relay || seed) && relayedFrom) return { speaker: relayedFrom, own: false }
+      const author = messageAuthor(meta)
+      const sender = author ? otherSender(author, team, reader).sender : null
+      if (sender) return { speaker: principalName(sender) || i18nT('sharedCrew.unattributed'), own: false }
+      return { speaker: i18nT('pages.chat.userMessage.speaker_heading'), own: true }
+    })
+  }, [rows, seeds, roles, apps, team, reader, sessions])
+}
+
+function seedLabel(role: SeedSender | ''): string {
+  if (role === 'conductor') return i18nT('pages.chat.userMessage.seed_from_conductor')
+  if (role === 'worker') return i18nT('pages.chat.userMessage.seed_from_worker')
+  return role ? i18nT('pages.chat.userMessage.seed_from_session') : ''
 }
 
 /**
@@ -254,9 +311,7 @@ export function useSeedSender(sender: string | undefined, slotKey: string | unde
     const rows = ((redux?.store.getState() as { dashboard?: { slots?: SeedRow[] } } | undefined)?.dashboard?.slots) ?? []
     return seedSender(rows, sender, slotKey)
   })
-  if (role === 'conductor') return i18nT('pages.chat.userMessage.seed_from_conductor')
-  if (role === 'worker') return i18nT('pages.chat.userMessage.seed_from_worker')
-  return role ? i18nT('pages.chat.userMessage.seed_from_session') : ''
+  return seedLabel(role)
 }
 
 type DrawBubble = (other: boolean, held: boolean) => ReactNode

@@ -101,3 +101,22 @@ async def read_lease_sign_in(
     # As the relay viewer does: the header follows the sign-in's auth method.
     token_type = TOKEN_TYPE_EXTERNAL_IDP if token.auth_method == "external_idp" else None
     return LeaseSignIn(bearer=bearer, token_type=token_type, profile_arn=profile_arn.strip())
+
+
+def stored_sign_in_can_host() -> bool:
+    """Whether the stored sign-in could own a personal Crew. BLOCKING.
+
+    A plain read of the sign-in vault for a caller with no running relay (the
+    terminal's status): no refresh and no request. So a sign-in whose refresh
+    would be refused still reads as able. An entry the vault cannot open reads
+    as no sign-in, as it does for the lease; a read that raises reads as able.
+    """
+    from kiro_crew.auth.bridge import default_token_store
+
+    try:
+        token = default_token_store().resolve()
+    except Exception:  # noqa: BLE001 - a status read must not fail on the vault
+        return True
+    if token is None or token.identity not in PERSONAL_OWNER_IDENTITIES:
+        return False
+    return bool((token.profile_arn or "").strip())

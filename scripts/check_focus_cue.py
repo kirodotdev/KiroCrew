@@ -807,12 +807,17 @@ def self_test() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         repo = os.path.join(tmp, "r")
         os.makedirs(repo)
-        # The caller's global and system config (a host core.hooksPath) stay out.
-        probe_env = {
-            **os.environ,
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1",
-        }
+        template = os.path.join(tmp, "template")
+        os.makedirs(template)
+        # No caller git setting reaches the probe: a ``core.hooksPath`` or hook
+        # template in any config source would run a host hook in its commits, and
+        # an inherited ``GIT_DIR`` or ``GIT_INDEX_FILE`` would retarget it.
+        probe_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        probe_env.update(
+            GIT_CONFIG_GLOBAL=os.devnull,
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_TEMPLATE_DIR=template,
+        )
 
         def run(*args: str) -> str:
             return subprocess.run(

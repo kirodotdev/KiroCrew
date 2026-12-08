@@ -196,9 +196,7 @@ def run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Run:
     return _Run(monkeypatch, tmp_path)
 
 
-# --------------------------------------------------------------------------- #
 # _amain: the ways out before any bridge runs
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -317,9 +315,7 @@ async def test_an_unrecognised_log_level_falls_back_to_warning(
     assert levels == ["WARNING"]
 
 
-# --------------------------------------------------------------------------- #
 # _amain: the bridge loop and its exits
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -408,9 +404,7 @@ async def test_a_token_carrying_warm_pool_stub_runs_no_recaller(run: _Run) -> No
     assert "recaller" not in run.kinds()
 
 
-# --------------------------------------------------------------------------- #
 # main and the signal handlers
-# --------------------------------------------------------------------------- #
 
 
 def test_main_exits_through_hard_exit_with_the_amain_code(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -464,9 +458,7 @@ def test_a_loop_without_signal_support_is_left_alone(refusal: type[BaseException
     assert not stop.is_set()
 
 
-# --------------------------------------------------------------------------- #
 # The facade's contract
-# --------------------------------------------------------------------------- #
 
 
 def _probe(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:

@@ -216,7 +216,7 @@ def milestones_prompt(
     """The hidden turn after the user confirms the crewmate's milestones card.
 
     Without the ``kirocrew-mate`` tools (*has_mate_tools*) the check-ins are
-    described and left to the user's Goals tab instead of ``set_check_ins``.
+    described and left to the user's Schedules tab instead of ``set_check_ins``.
     *dashboard_line* is ``goal_reminder.dashboard_line`` (the build line or the
     one-time page offer), added last: confirming the milestones is the moment a crewmate first knows what
     its page would be about.

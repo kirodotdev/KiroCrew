@@ -219,7 +219,7 @@ describe('memory store picker — the listing', () => {
 
     fireEvent.click(picker)
     const options = (await screen.findAllByRole('option')).map(o => o.textContent)
-    expect(options).toEqual([`${i18nT('memoryPage.global_memory')} ${i18nT('memoryPage.global_users')}`, CREW_STORE, UNREAD_STORE])
+    expect(options).toEqual([i18nT('memoryPage.global_memory'), CREW_STORE, UNREAD_STORE])
   })
 
   it('names the V2 owner while re-reading every card under the selected store', async () => {
@@ -239,7 +239,7 @@ describe('memory store picker — the listing', () => {
     await waitFor(() => expect(api.memoryBackups).toHaveBeenCalledWith(undefined))
     vi.clearAllMocks()
 
-    await pickStore(picker, `finance-reviewer ${i18nT('memoryPage.bot_users', { name: 'finance-reviewer' })}`)
+    await pickStore(picker, 'finance-reviewer')
     await waitFor(() => expect(screen.getByRole('combobox', { name: PICKER_LABEL })).toHaveAttribute('title', 'finance-reviewer'))
     fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Profile' }), { button: 0, ctrlKey: false })
 

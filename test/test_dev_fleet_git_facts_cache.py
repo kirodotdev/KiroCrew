@@ -164,6 +164,16 @@ async def test_repeat_call_with_unchanged_key_spawns_no_git(spawns, repo, which)
 
 
 @pytest.mark.asyncio
+async def test_a_local_branch_named_origin_main_does_not_move_the_base(spawns, repo):
+    # git reads a short `origin/main` as this local branch, one commit past the base.
+    _sh(repo.main, "branch", "origin/main", "feat")
+
+    assert await repository._own_commits_count(str(repo.feat)) == 1
+    assert await repository._git_ahead(str(repo.feat)) == 1
+    assert (await repository._git_info(str(repo.even)))["behind"] == 0
+
+
+@pytest.mark.asyncio
 async def test_new_commit_on_head_invalidates(spawns, repo):
     info, _ = await git_facts._git_facts(str(repo.feat))
     assert await git_facts._git_ahead_cached(str(repo.feat)) == 1

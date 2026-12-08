@@ -154,6 +154,7 @@ async def _restart_gateway(
     restart_pending.hold(claim)
     admitted = admission_held
     committed = False
+    held_app_updates: Any = None
     try:
         # Read with no await since the claim and hold above, which the lease grant and
         # the cutover read: the callers that skip the route's own check meet it here.
@@ -181,6 +182,22 @@ async def _restart_gateway(
                 state.push_update_progress("error", admission.detail())
                 return False
             admitted = getattr(admission, "admitted", None) is True
+        # The exec below skips the gateway shutdown's app-update drain. An
+        # unattended app update between stopping its app and putting it back
+        # gets the same wait shutdown gives it, and the loop starts no other.
+        # One still applying at the deadline refuses the restart: the exec would
+        # end its copy with the old ``installed.json`` already moved aside.
+        # Only a loaded loop can be applying, hence ``sys.modules``.
+        app_updates = sys.modules.get("kiro_crew.apps.auto_update")
+        if app_updates is not None:
+            from kiro_crew.gateway_shutdown_budget import UPDATE_INSTALLER_STOP_SECS
+
+            # Held from here until the exec, or the release below if it returns.
+            held_app_updates = app_updates
+            if not await app_updates.settle_for_restart(UPDATE_INSTALLER_STOP_SECS):
+                logger.info("Gateway restart refused: an app update is still applying")
+                state.push_update_progress("error", app_updates.RESTART_REFUSED_DETAIL)
+                return False
         # circular import: kiro_crew.dashboard.chat imports from
         # kiro_crew.dashboard.handlers (which re-exports the updates facade), so this
         # must stay inline to avoid an import cycle at module load.
@@ -308,6 +325,8 @@ async def _restart_gateway(
             await _release_admission(state)
         state._gateway_restart_in_progress = False
         restart_pending.release(claim)
+        if held_app_updates is not None:
+            held_app_updates.release_restart_hold()
 
 
 async def _release_admission(state: DashboardState) -> None:

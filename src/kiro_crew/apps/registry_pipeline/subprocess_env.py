@@ -53,9 +53,13 @@ _SAFE_ENV_KEYS = frozenset(
         # `os.environ` on other platforms is not, and this set is matched literally.
         # `ProgramData` is a path, not a credential: Win32-OpenSSH resolves its
         # system config under `%ProgramData%\ssh` and exits 255 with no output when
-        # the variable is unset, so every ssh:// clone needs it.
+        # the variable is unset, so every ssh:// clone needs it. With `HOME` unset,
+        # Git for Windows takes its home (global config, `~/.ssh`) from `HOMEDRIVE`
+        # plus `HOMEPATH` before `USERPROFILE`, so an owner clone needs both.
         "APPDATA",
         "COMSPEC",
+        "HOMEDRIVE",
+        "HOMEPATH",
         "LOCALAPPDATA",
         "PATHEXT",
         "ProgramData",
@@ -390,7 +394,27 @@ def anonymous_git_env(**extra: str) -> dict[str, str]:
     # credential, so it preserves every suppression above.
     env["LC_ALL"] = _GIT_CLONE_LOCALE
     env.update(extra)
-    return env
+    return _with_windows_longpaths(env)
+
+
+def _with_windows_longpaths(env: dict[str, str]) -> dict[str, str]:
+    """*env* plus ``core.longpaths=true`` at command scope, on Windows only.
+
+    Disabling system and global git config also drops a user's
+    ``core.longpaths=true``, so Git for Windows refuses to check out a path past
+    260 characters ("Filename too long"). The key lifts a path length limit and
+    names no program, so carrying it does not weaken the masking. It is appended
+    after *env*'s existing ``GIT_CONFIG_*`` entries so their indices do not move.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return env
+    count = int(env.get("GIT_CONFIG_COUNT") or 0)
+    return {
+        **env,
+        f"GIT_CONFIG_KEY_{count}": "core.longpaths",
+        f"GIT_CONFIG_VALUE_{count}": "true",
+        "GIT_CONFIG_COUNT": str(count + 1),
+    }
 
 
 #: Env names a ``detectInstalled`` probe may receive. Deliberately an explicit

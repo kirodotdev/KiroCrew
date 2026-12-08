@@ -16,8 +16,8 @@ import type { Result, ResourceProvider } from '../types'
  * `api.prompts()` (the `/api/prompts` endpoint that {@link PromptsTab} renders
  * in the overview). Each prompt maps to a {@link Result}:
  *  - `onActivate` (Enter) — **context-aware** (§2 matrix): insert `@<fullName>`
- *    into the active chat composer (mirrors `PromptsTab`'s
- *    `setPendingInput('@'+fullName)`), or — when no chat is active — open a new
+ *    into the active chat composer after the text already there
+ *    (`keepInComposer`), or — when no chat is active — open a new
  *    session seeded with the token.
  *  - `onCmdActivate` (⌘Enter) — always open a new session seeded with the prompt.
  *  - `onAltActivate` (⌥Enter) — **preview** the prompt (defaults to opening the

@@ -12,7 +12,11 @@ export type MemoryRecordFilters = Partial<Record<MemoryRecordFacetGroup, string[
   box?: string; box_layout?: string; box_kinds?: string[]
   /** How many records the box held when it was picked: the chip's count, never sent. */
   box_count?: number }
-export type MemoryRecordQuery = { q: string; kind: MemoryRecordKind | 'all'; filters?: MemoryRecordFilters }
+export type MemoryRecordQuery = {
+  q: string; kind: MemoryRecordKind | 'all'; filters?: MemoryRecordFilters
+  /** A graph box over a search by meaning: the box is the ids the graph lights by meaning (a copy only). */
+  meaning?: true
+}
 export type MemoryRecordSort = 'updated' | 'created' | 'confidence' | 'importance' | 'strength' | 'key' | 'match'
 /** Per group, how many rows each value would list (`kind` counts ignore the kind). */
 export type MemoryRecordFacets = Record<'kind' | MemoryRecordFacetGroup, Record<string, number>>
@@ -72,3 +76,64 @@ export type MemoryAuditEvent = {
 export type MemoryAuditGroup = 'event' | 'kind' | 'source'
 export type MemoryAuditQuery = { q: string; order: 'asc' | 'desc'; filters: Partial<Record<MemoryAuditGroup, string[]>>; since?: string; until?: string }
 export type MemoryAuditPage = { events: MemoryAuditEvent[]; total: number; has_more: boolean; facets: Record<MemoryAuditGroup, Record<string, number>> }
+/** A copy job's phase, as its target store keeps it (`memory_copy_job`). */
+export type MemoryCopyPhase = 'running' | 'done' | 'undoing' | 'undone' | 'ended' | 'undo_ended'
+/** Why a copy or an undo ended before its end, or why Undo cannot run now. */
+export type MemoryCopyReason = 'source_gone' | 'source_unavailable' | 'source_restored' | 'target_unavailable' | 'provider_active' | 'bot_deleted' | 'restored' | 'disk_full' | 'repeated_error'
+/** One copy job (`GET /api/memory/copy-jobs`). Every count is kept on the job's
+ *  row by the step that settled it, never added up by a page. The gateway copies
+ *  and undoes it to the end; a page only sends Start and Undo (naming `run` and
+ *  the target's `store_epoch` it read). */
+export type MemoryCopyJob = {
+  /** The target's copy epoch now; a restore or a bot delete changes it. Undo sends it back. */
+  store_epoch: string
+  /** Why Undo is missing now from a finished job that still holds copies (a provider, a memory no bot uses, a deleted bot). */
+  blocked: MemoryCopyReason | null
+  /** Another copy of the same pair is running, so this one cannot undo now. */
+  pair_busy: boolean
+  /** How far the copy got through what it reads (its source's rowids up to the cutoff,
+   *  or a named list's entries), of `span`: progress, not a count of memories. */
+  checked: number
+  span: number
+  /** `checked` as a whole percent of `span`; 100 once the copy read everything. */
+  percent: number
+  /** A "select all matching" copy: memories added to the source after it started are not copied. */
+  cutoff: boolean
+  job_id: string
+  /** The client-made id of the press that started it. */
+  action_id: string
+  source_store: string
+  target_store: string
+  phase: MemoryCopyPhase
+  version: number
+  /** The start of an undo begins a new run. */
+  run: number
+  /** Its number among the copies from this source to this target. */
+  seq: number
+  /** Bumped by every write, so a page keeps the newest of two reads. */
+  revision: number
+  /** Why it ended before its end (`state` is `ended`); null otherwise. */
+  reason: MemoryCopyReason | null
+  /** Once an undo starts: why the copy itself ended before its total, else null. */
+  copy_reason?: MemoryCopyReason | null
+  copied: number
+  /** The target already held the same memory (same key and value, or the same text). */
+  existing: number
+  /** The target holds the key with another value, or forgot it: it keeps its own. */
+  kept_own: number
+  /** Selected rows the source forgot after the copy started, before it reached them. */
+  deleted: number
+  failed: number
+  /** Why the job's row reads as it does, from the server (`memory_copy_job._state`). */
+  state: 'copying' | 'undoing' | 'done' | 'undone' | 'ended'
+  /** The buttons that would succeed now, from the server (`view_actions`): Undo or none. */
+  actions: 'undo'[]
+  /** When the copy started: also its cutoff. */
+  started_at?: string
+  /** The undo's outcome per copy; `left` is copies it has not reached yet. */
+  undo: { forgot: number; kept: number; absent: number; unchecked: number; left: number }
+  /** ISO-8601 UTC of the job's last write. */
+  updated_at?: string
+}
+/** Every copy-job route's reply: the job as committed, and whether the request named an old run. */
+export type MemoryCopyJobReply = { store: string; job: MemoryCopyJob; stale: boolean; epoch: string }
