@@ -223,6 +223,9 @@ _ERROR_STOP_LABELS: dict[str, str] = {
 }
 _ERROR_STOP_GENERIC_LABEL = "backend error"
 
+#: The ``EVENT_COMPACTION_STATUS`` values that end a compaction.
+_COMPACTION_END_STATUSES = frozenset({"completed", "failed"})
+
 #: What the tool gate answers for a call no ``mc-toolgate`` worker ran inside the
 #: queue bound (``executors.run_in_tool_gate_pool``). Refused like a deny.
 _GATE_UNJUDGED = "unjudged"
@@ -812,6 +815,8 @@ class TurnDriver:
         tail_fed_at = 0
         pending_steer_events = 0
         unmatched_marker_events = 0
+        # The last compaction status was a start, which reached the renderer.
+        compaction_announced = False
         # Monotonic start of this turn, compared with the provider's stamp of
         # its last steer write (``last_steer_monotonic``, 0.0 when the provider
         # has none) to tell whether a steer entered THIS turn.
@@ -1532,9 +1537,21 @@ class TurnDriver:
                 # Before the dispatch, so a renderer that raises cannot lose it.
                 if event.text == "completed":
                     self.compaction_completed = True
-                await self.renderer.dispatch(
-                    OutputEvent(kind=COMPACTION, context_usage_pct=event.context_usage_pct)
-                )
+                # One COMPACTION per compaction: a backend reports its start and
+                # then its end (kiro-cli's ``started`` then ``completed`` or
+                # ``failed``), and a renderer posts a notice for each event, so
+                # an end is held back only when the previous compaction status
+                # was a start, whatever other events came between.
+                # Every other status is sent: a start whose end never comes (an
+                # automatic Claude compaction settles only at turn end, a native
+                # cancel sends no end) must not hide the next compaction's notice.
+                ends = event.text in _COMPACTION_END_STATUSES
+                announce = not (ends and compaction_announced)
+                compaction_announced = event.text == "started"
+                if announce:
+                    await self.renderer.dispatch(
+                        OutputEvent(kind=COMPACTION, context_usage_pct=event.context_usage_pct)
+                    )
             elif kind == EVENT_COMPLETE:
                 # Exposed for the dispatcher's post-turn bookkeeping: a
                 # COMPACTION_FAILED terminal is synthetic (the backend never
