@@ -2975,7 +2975,9 @@ window, not a capability.
 The caller is told which of the two no-op facts it hit. `already_stopping`
 separates "was never running" from "its cancel is still in flight", because a
 de-duplicated retry reaches that reply routinely and rendering both as "nothing to
-stop" would tell the second caller the opposite of what happened.
+stop" would tell the second caller the opposite of what happened. A stop the target's
+own compaction declined (`compacting`) is neither: its turn is still running, so the
+tool says nothing was stopped, as `session_run_queued` says of the same decline.
 
 ## Closing archives, and re-checks at the point of no return
 
