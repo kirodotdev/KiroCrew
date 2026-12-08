@@ -52,6 +52,7 @@ _LIST_FIELDS = (
     "awsCli",
     "workflows",
     "hostData",
+    "harnessRequirements",
 )
 #: ``memberThreads`` is the scope of ``sessionApproval`` that reaches Bot threads. The
 #: manual Update disables an app that newly declares it on a held grant, so turning it
@@ -93,6 +94,7 @@ _NOT_PERMISSIONS = (
     "bad_browser_recipes",
     "bad_aws_cli",
     "bad_host_data",
+    "bad_harness_requirements",
 )
 #: ``permissions.memory`` from narrowest to widest.
 _MEMORY_RANK = {"": 0, "app-scoped": 1, "shared": 2}

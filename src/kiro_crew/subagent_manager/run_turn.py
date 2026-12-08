@@ -358,6 +358,11 @@ async def _run_inner_impl(
     # is a Kiro request and must reach the factory under a non-Kiro default.
     if info.backend is not None:
         extra_kwargs["backend_override"] = info.backend
+    if info.require:
+        # A required run is re-checked at EVERY cold start, before any process (H3/H17).
+        from kiro_crew.required_harness import cold_start_pick
+
+        extra_kwargs["required_pick"] = await cold_start_pick(info, agent)
     if info.bare:
         extra_kwargs["bare"] = True
     if info.allowed_tools:
