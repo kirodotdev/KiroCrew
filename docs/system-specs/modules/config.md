@@ -241,9 +241,10 @@ OAuth client in `default_spec_commit`) reads through `spec_build._load_crew_conf
 that is there and cannot be read, with no endorsed copy standing in, raises
 `CrewConfigUnreadable` instead of reading as absent, so the build fails and the spec on disk
 is kept. `rebuild_agent_config` ends such a cycle the way it ends one whose main spec cannot be
-read (`_skip_unreadable_main_spec`): the kept `kirocrew.json` and its mirrors are re-filtered
-through the current ceiling in place, the sibling installs and the fork pass still run, and a
-fork refresh records each fork failed. Every other raw reader of the file keeps its
+read (`_skip_unreadable_main_spec`): the sibling installs and the fork pass still run, every
+spec Kiro Crew owns that an installer could not rebuild is kept and re-filtered through the
+current ceiling in place (`_refilter_kept_owned_specs`), and a fork refresh records each fork
+failed. Every other raw reader of the file keeps its
 default, and `test/test_crew_config_unreadable.py` lists each one with what it answers. The
 pending diff and Apply compare values type-strictly (`strict_json_equal`: `true` is not `1`),
 and an on-disk document nested past `MAX_DOCUMENT_NESTING` (or one the decoder cannot parse

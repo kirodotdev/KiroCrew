@@ -204,7 +204,10 @@ def test_a_spec_refresh_fails_rather_than_dropping_the_users_hooks(tmp_path: Pat
 def test_a_rebuild_under_an_unreadable_config_keeps_the_hooks_and_narrows_the_grants(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held_flag
 ) -> None:
-    """The kept spec keeps the user's hooks and still goes through a tightened ceiling.
+    """The kept specs keep the user's hooks and still go through a tightened ceiling.
+
+    That is ``kirocrew.json`` and every service spec whose installer fails without the
+    config (here ``kirocrew-research.json``).
 
     Mutation pin: letting ``CrewConfigUnreadable`` escape ``rebuild_agent_config`` before
     the sibling pass (or skipping the in-place re-filter of the kept spec) leaves the
@@ -231,6 +234,11 @@ def test_a_rebuild_under_an_unreadable_config_keeps_the_hooks_and_narrows_the_gr
     # A grant an earlier, looser ceiling left on the spec.
     kept["allowedTools"].append("@kirocrew-core/learn_list")
     spec.write_text(json.dumps(kept), encoding="utf-8")
+    # The same grant on a service spec whose installer derives from a fresh build.
+    research = spec.parent / "kirocrew-research.json"
+    sibling = json.loads(research.read_text(encoding="utf-8"))
+    sibling["allowedTools"].append("@kirocrew-core/learn_list")
+    research.write_text(json.dumps(sibling), encoding="utf-8")
     still_allowed = [ref for ref in kept["allowedTools"] if not ref.startswith("@kirocrew-core")]
     assert still_allowed
 
@@ -248,6 +256,8 @@ def test_a_rebuild_under_an_unreadable_config_keeps_the_hooks_and_narrows_the_gr
     assert "@kirocrew-core/learn_list" not in after["allowedTools"]
     assert all(ref in after["allowedTools"] for ref in still_allowed)
     assert str(guard) in _hook_commands(after)
+    sibling_after = json.loads(research.read_text(encoding="utf-8"))
+    assert "@kirocrew-core/learn_list" not in sibling_after["allowedTools"]
     assert held_flag._main_spec_unreadable is True
 
 

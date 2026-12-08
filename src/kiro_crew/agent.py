@@ -244,8 +244,9 @@ from kiro_crew.agent_parts.spec_rebuild import (
 )
 from kiro_crew.agent_parts.spec_siblings import (
     _install_sibling_specs,
-    _refilter_kept_main_spec,
     _refilter_kept_mirrors,
+    _refilter_kept_owned_specs,
+    _refilter_kept_specs,
 )
 from kiro_crew.agent_parts.spec_unreadable import (
     HELD_SIBLING_PASS_RETRY_SECS,

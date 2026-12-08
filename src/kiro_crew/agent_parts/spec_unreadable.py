@@ -25,7 +25,7 @@ if TYPE_CHECKING:
         _AgentSpecUnreadable,
         _conductor_spec_held,
         _install_sibling_specs,
-        _refilter_kept_main_spec,
+        _refilter_kept_owned_specs,
         logger,
         managed_mcp,
     )
@@ -132,8 +132,8 @@ def _skip_unreadable_main_spec(
     A rebuild that read the main spec but cannot read the crew's ``config.json``
     (*exc* is :class:`CrewConfigUnreadable`) ends here too: a spec built without
     the file would lose the user's hooks, so it is kept the same way, and the
-    sibling pass also re-filters the kept main spec through the current ceiling
-    (:func:`_refilter_kept_main_spec`).
+    sibling pass also re-filters every spec Kiro Crew owns, as kept, through the
+    current ceiling (:func:`_refilter_kept_owned_specs`).
     """
     global _conductor_spec_held, _main_spec_unreadable, _main_spec_skip_generation
     global _main_spec_episode_revision, _main_spec_held_pass_at
@@ -185,11 +185,17 @@ def _skip_unreadable_main_spec(
     if first_skip or generation != _main_spec_skip_generation or held_retry_due:
         try:
             gated_off = managed_mcp._gated_off_servers()
-            main_held = config_unreadable and not _refilter_kept_main_spec(path)
-            sibling_held = (
-                _install_sibling_specs(refresh_forks, gated_off, clean=clean, mirror_main=False)
-                or main_held
-            )
+            try:
+                sibling_held = _install_sibling_specs(
+                    refresh_forks, gated_off, clean=clean, mirror_main=False
+                )
+            finally:
+                # Raise or not: with the config unreadable, every installer that
+                # derives from a fresh build failed and kept its spec, and the
+                # dashboard-author one fails the sibling pass. Each kept spec still
+                # owes the current ceiling.
+                owned_held = config_unreadable and not _refilter_kept_owned_specs()
+            sibling_held = sibling_held or owned_held
         finally:
             # Again after, raise or not: the sibling steps settle the memo to the
             # conductor installers' own verdict, which knows nothing of this skip.

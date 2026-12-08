@@ -15,7 +15,6 @@ here; see :mod:`kiro_crew.agent_parts`.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
@@ -26,6 +25,8 @@ if TYPE_CHECKING:
 
     from kiro_crew.agent import (
         _HEARTBEAT_AGENT_FILENAME,
+        AGENT_FILENAME,
+        OWNED_KIRO_AGENT_FILES,
         WORKER_AGENT_FILENAME,
         PlatformCompositionError,
         _atomic_json_write,
@@ -35,6 +36,7 @@ if TYPE_CHECKING:
         _main_spec_unreadable,
         _read_spec_capped,
         _rebuild_spec_install_admitted,
+        _spec_path_is_safe,
         agents_spec_lock,
         auto_approve,
         conductor_agents,
@@ -423,17 +425,47 @@ def _refilter_kept_mirrors() -> bool:
     installers derive both specs from the main spec, so they cannot run, but each
     rebuild still owes the grants already on disk the current ceiling: kiro-cli
     auto-approves ``allowedTools`` and a server's ``autoApprove`` before the
-    PreToolUse gate sees the call. Each spec is read and run through
-    ``fork_refresh._apply_governance_passes``, the one owner of the two passes the
-    installers run: ``allowedTools`` goes through the ceiling and every server loses
-    an ungoverned ``autoApprove``. A worker spec that carries a KAS
-    ``permissions`` block has it derived again from the filtered list, as its
-    installer does. Nothing is added: no server is copied from the main spec, which
-    cannot be read, and a grant the ceiling still allows stays. The spec is written
-    back only when a pass removed something. Each read-filter-write runs under the
-    locks its installer takes.
+    PreToolUse gate sees the call. Nothing is added: no server is copied from the
+    main spec, which cannot be read, and a grant the ceiling still allows stays.
+    See :func:`_refilter_kept_specs`.
+    """
+    return _refilter_kept_specs(
+        (_HEARTBEAT_AGENT_FILENAME, WORKER_AGENT_FILENAME),
+        source="_refilter_kept_mirrors",
+        reason="the main agent spec could not be read, so it was not re-derived",
+    )
 
-    A missing spec is skipped, and so is a worker file another writer owns
+
+def _refilter_kept_owned_specs() -> bool:
+    """Drop what the current ceiling forbids from every spec Kiro Crew owns, as kept.
+
+    Runs while the crew's ``config.json`` cannot be read (:class:`CrewConfigUnreadable`).
+    Every installer that derives from a fresh build fails then, so ``kirocrew.json``,
+    its mirrors and the service and conductor specs all stay as they are on disk; a
+    spec built without the file would lose the user's hooks. Their grants still owe
+    the current ceiling, so each one is re-filtered in place. See
+    :func:`_refilter_kept_specs`.
+    """
+    return _refilter_kept_specs(
+        OWNED_KIRO_AGENT_FILES,
+        source="_refilter_kept_owned_specs",
+        reason="the crew config could not be read, so it was not rebuilt",
+    )
+
+
+def _refilter_kept_specs(names: "tuple[str, ...]", *, source: str, reason: str) -> bool:
+    """Re-filter each kept spec named in *names* through the current ceiling, in place.
+
+    Each spec is read and run through ``fork_refresh._apply_governance_passes``, the
+    one owner of the two passes the installers run: ``allowedTools`` goes through the
+    ceiling and every server loses an ungoverned ``autoApprove``. A spec other than
+    ``kirocrew.json`` that carries a KAS ``permissions`` block has it derived again
+    from the filtered list, as its installer does; the main spec's block is left as it
+    is, the primary spec's rule. The spec is written back only when a pass removed
+    something. Each read-filter-write runs under the locks its installer takes.
+
+    A missing spec is skipped, and so are a path that is not a plain file in the
+    agents directory (``_spec_path_is_safe``) and a worker file another writer owns
     (``worker_agent._foreign_worker_spec_reason``), which its installer would refuse
     to overwrite too. Returns False when a spec exists but could not be read or
     written, so the caller holds the ceiling memo and the next rebuild retries.
@@ -442,11 +474,11 @@ def _refilter_kept_mirrors() -> bool:
 
     agents_dir = kiro_agents_dir_path()
     ok = True
-    for name in (_HEARTBEAT_AGENT_FILENAME, WORKER_AGENT_FILENAME):
+    for name in names:
         path = agents_dir / name
         try:
             with agents_spec_lock(agents_dir), _mcp_lock():
-                if not path.exists():
+                if not path.exists() or not _spec_path_is_safe(path, agents_dir):
                     continue
                 config = _read_spec_capped(path)
                 if not isinstance(config, dict):
@@ -459,17 +491,17 @@ def _refilter_kept_mirrors() -> bool:
                 # A deep copy through JSON: the spec came from JSON, and the
                 # comparison below must see every nested change.
                 governed = json.loads(json.dumps(config))
-                fork_refresh._apply_governance_passes(governed, source="_refilter_kept_mirrors")
-                if "permissions" in governed:
+                fork_refresh._apply_governance_passes(governed, source=source)
+                if "permissions" in governed and name != AGENT_FILENAME:
                     auto_approve._write_derived_permissions(
                         governed, governed.get("allowedTools") or [], name
                     )
                 if governed != config:
                     _atomic_json_write(path, governed)
                     logger.info(
-                        "re-filtered %s through the current governance ceiling; the main "
-                        "agent spec could not be read, so it was not re-derived",
+                        "re-filtered %s through the current governance ceiling; %s",
                         path,
+                        reason,
                     )
         except Exception:
             ok = False
@@ -480,41 +512,3 @@ def _refilter_kept_mirrors() -> bool:
                 exc_info=True,
             )
     return ok
-
-
-def _refilter_kept_main_spec(path: Path) -> bool:
-    """Drop what the current ceiling forbids from the kept ``kirocrew.json`` at *path*.
-
-    Runs in place of the main spec's write while the crew's ``config.json`` cannot be
-    read (:class:`CrewConfigUnreadable`): a spec built without it would lose the user's
-    hooks, so the spec on disk is kept, but its grants still owe the current ceiling.
-    The same two passes as :func:`_refilter_kept_mirrors`, under the same locks; the
-    KAS ``permissions`` block is left as it is, the primary spec's rule. Written back
-    only when a pass removed something. Returns False when the spec could not be read
-    or written, so the caller holds the ceiling memo and the next rebuild retries.
-    """
-    from kiro_crew.apps.bridges import _mcp_lock  # noqa: PLC0415 - boot path
-
-    try:
-        with agents_spec_lock(path.parent), _mcp_lock():
-            config = _read_spec_capped(path)
-            if not isinstance(config, dict):
-                raise ValueError(f"{path} could not be read as an agent spec")
-            governed = json.loads(json.dumps(config))
-            fork_refresh._apply_governance_passes(governed, source="_refilter_kept_main_spec")
-            if governed != config:
-                _atomic_json_write(path, governed)
-                logger.info(
-                    "re-filtered %s through the current governance ceiling; the crew "
-                    "config could not be read, so it was not rebuilt",
-                    path,
-                )
-    except Exception:
-        logger.warning(
-            "could not re-filter %s through the current governance ceiling; the next "
-            "rebuild retries",
-            path,
-            exc_info=True,
-        )
-        return False
-    return True
