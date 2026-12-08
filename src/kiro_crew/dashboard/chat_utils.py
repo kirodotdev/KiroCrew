@@ -906,6 +906,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _DEFERRED_FOLLOWUP_RE,
         _DEFERRED_FOLLOWUP_TAIL_SENTENCES,
         _FOLLOWUP_USER_GATED_RE,
+        _LEAD_IN_COLON_RE,
         _LEAKED_INVOKE_BODY_RE,
         _LEAKED_INVOKE_OPEN_RE,
         _MARKS,

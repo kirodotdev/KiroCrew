@@ -173,6 +173,16 @@ _UNFINISHED_PROGRESS_RE = re.compile(
 )
 
 
+# A colon that introduces content delivered in the same reply ("I'll give you a
+# summary: the build passed", or "**summary:** ..." with the label in bold). A
+# lead-in colon ends its word, so whitespace follows it. A colon inside a word is
+# a clock time ("15:00"), a port ("localhost:8080") or part of a URL
+# ("https://", "[::1]:8080"), not a lead-in.
+# shortcut: a lead-in with no space after it ("summary:3 failed") reads as no
+# lead-in, which costs one extra notice; widen this if such replies show up.
+_LEAD_IN_COLON_RE = re.compile(r":[*_]*\s+\S")
+
+
 def _terminal_sentence(text: str) -> str:
     """Return the last sentence of ``text`` — the span the terminal promise gate
     matches. Reject gates are scoped to this so a subordinate clause earlier in a
@@ -197,7 +207,7 @@ def has_unfinished_progress_claim(final_segment_text: str) -> bool:
     if match is None:
         return False
     claim = terminal[match.start("claim") :]
-    return not bool(re.search(r":\s*\S", claim))
+    return not bool(_LEAD_IN_COLON_RE.search(claim))
 
 
 # A DEFERRED follow-up promise: the turn says the agent will come back later
@@ -299,7 +309,7 @@ def has_deferred_followup_promise(final_segment_text: str) -> bool:
             continue
         # A colon after the promise introduces what it promised, delivered in
         # the same reply ("I'll give you a summary: the build passed").
-        if re.search(r":\s*\S", sentence[match.start() :]):
+        if _LEAD_IN_COLON_RE.search(sentence[match.start() :]):
             continue
         return True
     return False
