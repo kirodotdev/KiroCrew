@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createConnectedTestStore, renderWithProviders } from './helpers'
 import { RemoteCrewPanel } from '../pages/settings/RemoteCrewPanel'
@@ -1481,6 +1481,69 @@ describe('RemoteCrewPanel', () => {
       await waitFor(() => expect(api.removeInstance).toHaveBeenCalled())
       await waitFor(() => expect(screen.queryByText(/c1: Remote dashboard down/i)).toBeNull())
       expect(screen.queryByText(/Remove only takes it off this list/)).toBeNull()
+    })
+
+    it('drops the diagnosis note once that crew shows Connected, with no Connect pressed', async () => {
+      sessionStorage.clear()
+      ;vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [BROKEN] } as never)
+      ;vi.mocked(api.instanceStatus).mockResolvedValue(DIAGNOSED as never)
+      const u = userEvent.setup()
+      const { queryClient } = renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
+      await screen.findByText('Nimbus')
+      await openRowMenu(u)
+      await u.click(await screen.findByRole('button', { name: /Diagnose Nimbus/i }))
+      await screen.findByText(/c1: Remote dashboard down/i)
+      // Another crew connecting is not this crew connecting.
+      const OTHER = {
+        id: 'c2', name: 'Stratus', connection_method: 'ssh', ssh_host: 'stratus-alias', remote_port: 5477,
+        status: { instance_id: 'c2', state: 'connected', local_port: 53702 },
+      }
+      ;vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [BROKEN, OTHER] } as never)
+      await act(async () => { await queryClient.invalidateQueries({ queryKey: ['instances'] }) })
+      await screen.findByText('Stratus')
+      expect(screen.getByTestId('remote-crew-diagnosis')).toBeInTheDocument()
+      // Auto-connect brings the crew up and the shared list refetches.
+      const CONNECTED = { ...BROKEN, status: { instance_id: 'c1', state: 'connected', local_port: 53701 } }
+      ;vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [CONNECTED, OTHER] } as never)
+      await act(async () => { await queryClient.invalidateQueries({ queryKey: ['instances'] }) })
+      await waitFor(() => expect(screen.queryByTestId('remote-crew-diagnosis')).toBeNull())
+      expect(api.connectInstance).not.toHaveBeenCalled()
+    })
+
+    it('keeps a verdict that finds the crew down while the cached list still says Connected', async () => {
+      sessionStorage.clear()
+      const CONNECTED = { ...BROKEN, status: { instance_id: 'c1', state: 'connected', local_port: 53701 } }
+      ;vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [CONNECTED] } as never)
+      ;vi.mocked(api.instanceStatus).mockResolvedValue(DIAGNOSED as never)
+      const u = userEvent.setup()
+      renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
+      await screen.findByText('Nimbus')
+      // The tunnel dropped since the list was fetched: only the verdict knows it yet,
+      // and the list's refetch is still in flight when the verdict renders.
+      let landList: (v: unknown) => void = () => {}
+      const refetched = new Promise(resolve => { landList = resolve })
+      ;vi.mocked(api.listInstances).mockReturnValue(refetched as never)
+      await openRowMenu(u)
+      await u.click(await screen.findByRole('button', { name: /Diagnose Nimbus/i }))
+      await screen.findByText(/c1: Remote dashboard down/i)
+      expect(screen.getByTestId('remote-crew-diagnosis')).toBeInTheDocument()
+      await act(async () => { landList({ active: true, warm_set_cap: 5, instances: [BROKEN] }) })
+      expect(screen.getByTestId('remote-crew-diagnosis')).toBeInTheDocument()
+    })
+
+    it('keeps a failing verdict that was taken on an already connected crew', async () => {
+      sessionStorage.clear()
+      const CONNECTED = { ...BROKEN, status: { instance_id: 'c1', state: 'connected', local_port: 53701 } }
+      ;vi.mocked(api.listInstances).mockResolvedValue({ active: true, warm_set_cap: 5, instances: [CONNECTED] } as never)
+      ;vi.mocked(api.instanceStatus).mockResolvedValue({ ...DIAGNOSED, state: 'connected', error: undefined } as never)
+      const u = userEvent.setup()
+      renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
+      await screen.findByText('Nimbus')
+      await openRowMenu(u)
+      await u.click(await screen.findByRole('button', { name: /Diagnose Nimbus/i }))
+      await screen.findByText(/c1: Remote dashboard down/i)
+      await waitFor(() => expect(api.listInstances).toHaveBeenCalledTimes(2))
+      expect(screen.getByTestId('remote-crew-diagnosis')).toBeInTheDocument()
     })
 
     it('keeps the typed add-form values across that hand-off', async () => {

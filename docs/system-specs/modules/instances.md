@@ -1323,7 +1323,11 @@ what its own edit invalidated, and never reopens anything on the user's behalf.
 6. **Diagnose** a flaky instance (runs the ladder), or **Disconnect** it, from
    its row's details. A row shows one main action for its state; **Diagnose**,
    **Edit settings**, **Remove** and the rest sit behind the row's chevron, so
-   everything past the main action is one click deep.
+   everything past the main action is one click deep. A Diagnose verdict
+   taken while the crew was not connected goes away on its own once that same
+   crew shows Connected, auto-connect included, so it never sits beside a
+   healthy row. A verdict taken while the crew was connected stays until it
+   is dismissed or replaced.
 
 ### The Remote Crew page
 
