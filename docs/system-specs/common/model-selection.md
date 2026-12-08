@@ -1206,6 +1206,10 @@ its own once the cache refreshes with a list that carries it.
   and the session keeps its model, the same contract as the config-option branch,
   so the dashboard pick answers 4xx instead of resetting. No reply within the wait
   is read as accepted and the model is recorded.
+  The Telegram `/model` press (`telegram/dispatch/pickers._apply_model`) reads
+  `provider_model_pin_refused` after the same call and answers a refusal "Couldn't
+  switch this conversation to X — it applies to your next conversation (/new)" (a
+  resumed session: "the resumed session was not changed"), never "Now using X".
   A startup pin that a kiro session withholds because the account does not serve
   it (`AcpClient._apply_startup_model` on the dedicated runtime,
   `apply_configured_model` on the shared one) is recorded in `model_pin_refused` the same
