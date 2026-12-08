@@ -143,6 +143,18 @@ async def admit_shared_scratch(path: Path | None) -> Path | None:
     return None if refused else path
 
 
+async def parent_scratch(sessions: Any, parent_session_key: str) -> Path | None:
+    """The parent's directory a dedicated subagent process mounts, or None.
+
+    Read through ``parent_work_scratch_dir`` on *sessions* and admitted by
+    :func:`admit_shared_scratch`. The caller also records ``scratch_parent``, the
+    gateway's own record of who spawned the run, whatever this returns, so a
+    resume can still place the run after its record is pruned.
+    """
+    resolve = getattr(sessions, "parent_work_scratch_dir", None)
+    return await admit_shared_scratch(resolve(parent_session_key) if resolve is not None else None)
+
+
 async def get_subagent_runtime(
     self: SessionAllocationService,
     parent_session_key: str,

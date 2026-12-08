@@ -375,14 +375,11 @@ async def _run_inner_impl(
     # the parent has no live provider or spawned without scratch. Also the
     # signal that skips the warm pool, whose mounts were fixed at pre-spawn.
     if info.parent_session_key:
-        from kiro_crew.session_allocation_parts.companions import admit_shared_scratch
+        from kiro_crew.session_allocation_parts.companions import parent_scratch
 
-        resolve_scratch = getattr(self._manager._sessions, "parent_work_scratch_dir", None)
-        parent_scratch = resolve_scratch(info.parent_session_key) if resolve_scratch else None
-        shared_scratch = await admit_shared_scratch(parent_scratch)
+        shared_scratch = await parent_scratch(self._manager._sessions, info.parent_session_key)
         if shared_scratch is not None:
             extra_kwargs["shared_scratch"] = shared_scratch
-        # Who spawned this run, kept so a resume can place it after its record is pruned.
         extra_kwargs["scratch_parent"] = info.parent_session_key
 
     # ── Session sharing: reuse parent's shared AcpRuntime ──
