@@ -209,6 +209,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.quick-send': ['fast send', 'enter to send', 'hotkey'],
   'chat.reasoning-starts-expanded': ['thinking expanded', 'expand reasoning', 'open thinking by default', 'thinking collapsed'],
   'chat.recall-sent-messages-with-arrow-keys': ['up arrow history', 'previous message', 'arrow up to edit', 'message history'],
+  'chat.refresh-auto-titles': ['stop renaming chats', 'keep the first title', 'turn off title refresh', 'freeze session titles'],
   'chat.response-verbosity': ['shorter answers', 'longer answers', 'concise replies', 'verbose replies', 'detailed answers', 'reply length', 'too wordy', 'brief answers'],
   'chat.restore-sessions': ['reopen chats on restart', 'restore open tabs', 'remember open sessions'],
   'chat.restore-window': ['remember window size', 'window position', 'reopen window where it was'],

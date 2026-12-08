@@ -398,6 +398,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # The auto-title naming style (Settings -> Chat -> Sessions). Free text; ""
     # keeps the built-in style. The gate refuses what the loader would cut.
     "dashboard.title_instructions": {"type": "str", "max_len": TITLE_INSTRUCTIONS_MAX_CHARS},
+    "dashboard.title_refresh_enabled": {"type": "bool"},
     # The sidebar's folder sort mode. A view preference the sidebar menu writes and
     # the kirocrew-dashboard MCP server reads back, so the two draw the tree in
     # the same order; the enum is the loader's own list, spelled once.
