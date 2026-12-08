@@ -47,6 +47,15 @@ from typing import Any
 
 from kiro_crew.recovery.policy import LayerPolicy, RecoveryPolicy
 
+from .dependency_budget import (  # noqa: F401 -- re-exported; this module stays the import path
+    DEFAULT_MAX_ATTEMPTS,
+    DEFAULT_WAIT_DEADLINE_SECS,
+    DEFAULT_WAKE_PER_TICK,
+    DEFAULT_WAKE_SPACING_SECS,
+    INFRA_SCOPE_PREFIXES,
+    dependency_backoff,
+    is_infra_scope,
+)
 from .model import (
     FAILED,
     QUEUED,
@@ -133,48 +142,6 @@ _UNREADABLE = "unreadable"
 #: Where an ``auth_failed`` waiter goes: the user must sign in, which is real
 #: input; a row that cannot enter that wait (not running) is ``failed``.
 AUTH_STATE: str = WAITING_INPUT
-
-# Defaults mirror ``agent.dependency_*`` in ``config/sections_agent.py``.
-DEFAULT_MAX_ATTEMPTS = 20
-
-
-def dependency_backoff(policy: RecoveryPolicy | None = None) -> LayerPolicy:
-    """The retry schedule a scope without a server ``retry_at`` follows.
-
-    The shared recovery schedule (``agent.recovery_backoff_*``: capped
-    exponential backoff with equal jitter) with no layer specialisation -- a
-    dependency probe retries on the ladder's clock, never on a schedule of its
-    own. ``None`` takes the ladder's defaults.
-    """
-    base = policy if policy is not None else RecoveryPolicy()
-    return LayerPolicy(
-        layer="dependency",
-        trigger="dependency scope retry with no server retry_at",
-        max_attempts=1,
-        base_secs=base.base_secs,
-        max_secs=base.max_secs,
-        jitter=base.jitter,
-    )
-
-
-#: Scopes whose retry budget is the WALL-CLOCK deadline alone, never the probe
-#: count: an outage of our own infrastructure (the MCP gateway daemon, its
-#: spawn gate) is survived for ``dependency_wait_deadline_secs``, one probe per
-#: backoff step for the whole scope. Twenty probes at a 2 s cadence would fail
-#: every waiter a minute into a twenty-minute outage the deadline was sized
-#: for; a remote provider's budget stays probe-counted because its failures
-#: are the provider's answer, not our own outage.
-INFRA_SCOPE_PREFIXES: tuple[str, ...] = ("mcp_gateway:",)
-
-
-def is_infra_scope(scope: str) -> bool:
-    """Whether *scope* is one of our own infrastructure scopes (deadline-bounded)."""
-    return str(scope or "").startswith(INFRA_SCOPE_PREFIXES)
-
-
-DEFAULT_WAIT_DEADLINE_SECS = 3600.0
-DEFAULT_WAKE_PER_TICK = 0  # 0 = the current effective admission capacity
-DEFAULT_WAKE_SPACING_SECS = 1.0
 
 
 @dataclass(frozen=True)
@@ -354,9 +321,14 @@ class ScopeSchedule:
     server_retry_at: float | None = None
     # task_id -> generation the waiter reported under (None = unfenced).
     waiters: dict[str, int | None] = field(default_factory=dict)
-    #: Woken waiters that have not yet reported again or completed; a fresh
-    #: report from the scope while these are in flight means the probe failed.
+    #: Woken waiters that have not yet reported again or completed; the first report
+    #: from one woken in the current, still uncounted :attr:`wave` fails that wave.
     in_flight: set[str] = field(default_factory=set)
+    #: The wake wave each ``in_flight`` task was woken in. :attr:`wave` counts the
+    #: probes (each ``waiting -> probe`` move starts one), so a member of a wave
+    #: already counted is told apart from the current probe and its ramp.
+    woken_in: dict[str, int] = field(default_factory=dict)
+    wave: int = 0
 
     def public(self) -> dict[str, Any]:
         return {
@@ -616,6 +588,7 @@ class DependencyCoordinator:
                 )
                 return
             sched.in_flight.discard(task_id)
+            sched.woken_in.pop(task_id, None)
             sched.waiters[task_id] = generation
             # Due on the next tick rather than instantly: the wake failed for a
             # reason that is unlikely to have changed within one pass.
@@ -636,6 +609,7 @@ class DependencyCoordinator:
                 return
             sched.waiters.pop(task_id, None)
             sched.in_flight.discard(task_id)
+            sched.woken_in.pop(task_id, None)
             if not sched.waiters and not sched.in_flight:
                 self._scopes.pop(scope, None)
 
@@ -778,7 +752,11 @@ class DependencyCoordinator:
             else:
                 sched.last_kind = signal.kind
                 sched.last_source = signal.source
-                if task_id in sched.in_flight and sched.phase != PHASE_WAITING:
+                if (
+                    task_id in sched.in_flight
+                    and sched.phase != PHASE_WAITING
+                    and sched.woken_in.get(task_id) == sched.wave
+                ):
                     # A waiter this scope WOKE hit the wall again: the scope is
                     # still down, and the wake wave costs it ONE attempt --
                     # ``max_attempts`` bounds probe cycles, not arrivals. Both
@@ -788,7 +766,9 @@ class DependencyCoordinator:
                     # is the wave's uncounted bit, since only :meth:`tick` moves
                     # it off ``waiting`` and the count below moves it back. The
                     # rest of the batch therefore joins the schedule like any
-                    # other waiter rather than each spending a probe of its own.
+                    # other waiter rather than each spending a probe of its own,
+                    # and so does a member of an earlier, already counted wave
+                    # that answers only once the next probe is out (``woken_in``).
                     sched.in_flight.discard(task_id)
                     sched.attempts += 1
                     sched.phase = PHASE_WAITING
@@ -799,6 +779,7 @@ class DependencyCoordinator:
                     sched.retry_at = float(signal.retry_at)
             sched.waiters[task_id] = generation
             sched.in_flight.discard(task_id)
+            sched.woken_in.pop(task_id, None)
             over_attempts = self._attempts_exhausted(sched)
             give_up = over_attempts or self._deadline_passed(sched, now)
             reason = ""
@@ -934,6 +915,7 @@ class DependencyCoordinator:
             for sched in self._scopes.values():
                 sched.waiters.pop(task_id, None)
                 sched.in_flight.discard(task_id)
+                sched.woken_in.pop(task_id, None)
         return Verdict(
             outcome=OUTCOME_TERMINAL, state=state, scope=signal.dependency_scope, reason=reason
         )
@@ -1058,8 +1040,10 @@ class DependencyCoordinator:
                 sched.waiters.pop(task_id, None)
                 if task_id in sched.in_flight:
                     sched.in_flight.discard(task_id)
-                    # A woken task finishing is the probe SUCCEEDING.
-                    if sched.phase == PHASE_PROBE:
+                    woken_in = sched.woken_in.pop(task_id, None)
+                    # A woken task finishing is the probe SUCCEEDING -- when it
+                    # is THIS probe's, not a member of a wave already counted.
+                    if sched.phase == PHASE_PROBE and woken_in == sched.wave:
                         sched.phase = PHASE_RAMP
                         sched.retry_at = min(sched.retry_at, self.now())
                 if not sched.waiters and not sched.in_flight:
@@ -1113,6 +1097,7 @@ class DependencyCoordinator:
                 if sched.phase == PHASE_WAITING:
                     batch = 1
                     sched.phase = PHASE_PROBE
+                    sched.wave += 1
                 else:
                     batch = self._wake_batch()
                     sched.phase = PHASE_RAMP
@@ -1120,6 +1105,7 @@ class DependencyCoordinator:
                 for task_id in list(sched.waiters)[:batch]:
                     generation = sched.waiters.pop(task_id)
                     sched.in_flight.add(task_id)
+                    sched.woken_in[task_id] = sched.wave
                     plan.append((task_id, generation, instant, task_id in self._rowless))
                 if sched.waiters:
                     sched.retry_at = now + self._wake_spacing
