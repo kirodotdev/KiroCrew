@@ -90,7 +90,7 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'McpManagementCwdQuestion.tsx': "McpManagement.tsx's working-folder question dialog, a per-server answer asked before sharing, rendered on the MCP Servers page (`/mcp`), zero settings",
   'McpManagementHero.tsx': "McpManagement.tsx's hero, reload banner and approval card, rendered on the MCP Servers page (`/mcp`), zero settings",
   'McpShareDiagram.tsx': "the MCP sharing hero's non-interactive Off/On picture of what sharing does, rendered on the MCP Servers page (`/mcp`); no controls",
-  'MobileLoginCard.tsx': 'mint-a-sign-in-link action card; the link it returns is a one-time credential, not a persistent setting',
+  'MobileConnectMethodsReadError.tsx': "the Security tab's notice that the phone-connect methods could not be read, with a Try again that reads them again; no setting and no control writes a config path",
   'PhoneAccessSection.tsx': "the Remote Crew tab's phone access card: a wrapper that mounts TailnetMobileCard's guided pairing steps; no Settings* primitive and no control writes a config path",
   'OptionalSdkCard.tsx': 'read-only install-command card the Feishu, Teams and WhatsApp panels mount when their optional SDK is missing; a copy button and, for Feishu on the desktop app, a one-shot Install action, no setting and no control writes a config path',
   'PeoplePanel.tsx': 'read-only list of who has used this Crew and where access is managed; no setting and no control writes a config path',
@@ -280,10 +280,6 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
   'CustomSoundsSection.tsx': {
     counts: { Input: 4 },
     reason: 'add-a-custom-sound forms (tone card: name + per-tone number fields; audio-file card: name + file picker) — they create entries, not persistent settings',
-  },
-  'MobileLoginCard.tsx': {
-    counts: { Input: 1 },
-    reason: 'read-only display of the freshly minted sign-in link (select-on-focus for manual copy) — transient, not a persistent setting',
   },
   'NotificationsBridgeRoute.tsx': {
     counts: { Select: 1, input: 1 },

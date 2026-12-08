@@ -5225,7 +5225,7 @@
       "title": "Mobile connect",
       "user_story": "As a user, I want to pair my phone to this gateway via governed methods and a QR code, so that I can chat on the go.",
       "start_url": "/chat",
-      "entry_path": "Left rail > Connect your phone; Settings > Security > mobile card",
+      "entry_path": "Left rail > Connect your phone",
       "preconditions": {
         "seed": "minimal",
         "members": [],
@@ -5306,7 +5306,7 @@
       "title": "Settings › About",
       "user_story": "As a user, I want version, build info and a diagnostics bundle, so that I can report a problem accurately.",
       "start_url": "/settings/about",
-      "entry_path": "Settings > About (version, licence, update controls, Support/ReportProblemCard, MobileLoginCard)",
+      "entry_path": "Settings > About (version, licence, update controls, Support/ReportProblemCard)",
       "preconditions": {
         "seed": "minimal",
         "members": [],
@@ -6186,7 +6186,7 @@
         "seed": "minimal",
         "members": [],
         "feature_flags": [],
-        "notes": "Update check hits the network; stub it. Do not apply an update. | Rows come from CHANGELOG.md sections plus the running build; five earlier releases, then Show 5 more. | updateAffordance decides apply vs command; About also hosts Support/ReportProblemCard and MobileLoginCard."
+        "notes": "Update check hits the network; stub it. Do not apply an update. | Rows come from CHANGELOG.md sections plus the running build; five earlier releases, then Show 5 more. | updateAffordance decides apply vs command; About also hosts Support/ReportProblemCard."
       },
       "runnable": "nightly",
       "estimated_steps": 3,
@@ -6878,9 +6878,9 @@
       "id": "settings-security-mobile-login-link",
       "feature": "security",
       "title": "Create a mobile login link",
-      "user_story": "As a user, I want to generate a one-time mobile login link from Settings > Security, so that I can sign in on my phone.",
+      "user_story": "As a user, I want to generate a one-time mobile login link from the left rail's Connect your phone dialog, so that I can sign in on my phone.",
       "start_url": "/settings/security/approval",
-      "entry_path": "Settings > Security > MobileLoginCard > Create link > Copy",
+      "entry_path": "Left rail > Connect your phone > Sign-in link > Copy",
       "preconditions": {
         "seed": "minimal",
         "members": [],
@@ -6891,14 +6891,14 @@
       "estimated_steps": 3,
       "rationale": "Mints a short-lived credential via API; testable with a stub but avoid asserting on the token value.",
       "source": [
-        "website/src/pages/settings/MobileLoginCard.tsx",
-        "website/src/pages/settings/SecurityPanel.tsx"
+        "website/src/components/MobileConnectModal.tsx",
+        "website/src/shell/nav/navRail.tsx"
       ],
       "priority": "P2",
       "merged_from": [
         "settings-security-mobile-login-link"
       ],
-      "component": "website/src/pages/settings/MobileLoginCard.tsx"
+      "component": "website/src/components/MobileConnectModal.tsx"
     },
     {
       "id": "settings-security-rules-custom-deny",
