@@ -30,6 +30,7 @@ from unittest.mock import patch
 
 import pytest
 from agent_helpers import _pinned_kiro_cli_version  # noqa: F401
+from hook_root_helpers import admitted_tmp_path_fixture, hook_plant_root_fixture  # noqa: F401
 from mcp_merge_helpers import DEFAULT_MANAGED_MCPS as _DEFAULT_MANAGED_MCPS
 from mcp_merge_helpers import bundled_defaults as _bundled_defaults
 

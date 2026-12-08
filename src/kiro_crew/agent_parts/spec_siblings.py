@@ -15,6 +15,7 @@ here; see :mod:`kiro_crew.agent_parts`.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
@@ -22,8 +23,6 @@ if TYPE_CHECKING:
     # ``global`` and never reads; declared for the type checker only.
     _conductor_installers_held: bool
     _conductor_spec_held: bool
-
-    from pathlib import Path
 
     from kiro_crew.agent import (
         _HEARTBEAT_AGENT_FILENAME,
