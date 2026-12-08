@@ -229,6 +229,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _materialize_refresh_chains_mask_target _create_absent_mask_target
         _materialize_signing_key_mask_target
         _sweep_one_md_notebook_state_dir _materialize_md_notebook_mask_targets
+        _materialize_pod_host_secret_mask_targets
         """.split()),
     "kiro_crew.sandbox_workspace": tuple("""
         _voice_runtime_paths_lock _voice_runtime_paths_cache _ensure_voice_runtime_directory
